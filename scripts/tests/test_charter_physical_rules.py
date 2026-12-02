@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "charter_physical_rules.py"
+sys.path.insert(0, str(SCRIPT_PATH.parent))
+import province_adapter
+
+SPEC = importlib.util.spec_from_file_location("charter_physical_rules", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+
+def plan_row(
+    category: str,
+    group: str,
+    code: str,
+    name: str,
+    note: str = "",
+) -> dict:
+    return {
+        "category": category,
+        "batch": "本科批",
+        "major_group": group,
+        "major_code": code,
+        "major_name": name,
+        "major_note": note,
+    }
+
+
+class CharterPhysicalRuleTests(unittest.TestCase):
+    def test_extracts_color_restrictions_with_exact_plan_major_codes(self) -> None:
+        text = (
+            "1.轻度色觉异常(俗称色弱)不能录取的专业："
+            "理科试验班(生命科学)、农学、园艺、动物医学、中兽医学、"
+            "兽医公共卫生、化学、应用化学等专业。\n"
+            "2.色觉异常II度(俗称色盲)不能录取的专业，"
+            "除同轻度色觉异常外，还包括应用气象学等专业。\n"
+            "3.不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的"
+            "导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括国际经济与贸易、金融学、工商管理、会计学、"
+            "大数据管理与应用、电子商务、农林经济管理、"
+            "公共事业管理等专业。"
+            "不能准确在显示器上识别红、黄、绿、蓝、紫各颜色中任何一种"
+            "颜色的数码、字母者不能录取到计算机科学与技术等专业。"
+        )
+        chunk = {
+            "doc_id": "doc-1",
+            "chunk_id": "chunk-physical",
+            "section_path": "体检要求",
+            "text": text,
+            "text_sha256": "a" * 64,
+            "province": "湖南",
+            "application_year": 2025,
+            "batch": "普通本科批",
+            "university_id": 2578,
+        }
+        rows = [
+            plan_row("物理类", "（103）", "16", "农学"),
+            plan_row("物理类", "（103）", "18", "园艺"),
+            plan_row(
+                "物理类",
+                "（103）",
+                "21",
+                "动物医学类",
+                "（包含专业:动物医学、中兽医学、兽医公共卫生）",
+            ),
+            plan_row(
+                "物理类",
+                "（103）",
+                "27",
+                "理科试验班类",
+                "（生命科学）（包含专业:生物科学类、农学、园艺）",
+            ),
+            plan_row(
+                "物理类",
+                "（103）",
+                "29",
+                "化学类",
+                "（包含专业:化学、应用化学）",
+            ),
+            plan_row(
+                "物理类",
+                "（103）",
+                "34",
+                "计算机类",
+                "（包含专业:计算机科学与技术、数据科学与大数据技术）",
+            ),
+            plan_row(
+                "物理类",
+                "（103）",
+                "37",
+                "环境科学与工程类",
+                "（包含专业:应用气象学、生态学、资源环境科学、环境工程）",
+            ),
+            plan_row(
+                "历史类",
+                "（101）",
+                "7",
+                "经济学类",
+                "（包含专业:国际经济与贸易、金融学、农林经济管理）",
+            ),
+            plan_row(
+                "历史类",
+                "（101）",
+                "12",
+                "工商管理类",
+                "（包含工商管理、会计学、大数据管理与应用三个专业方向）",
+            ),
+            plan_row("历史类", "（102）", "14", "公共事业管理"),
+            plan_row("历史类", "（102）", "15", "电子商务"),
+        ]
+
+        candidates = MODULE.derive_physical_restriction_candidates(
+            chunk=chunk,
+            plan_rows=rows,
+            province_adapter=province_adapter.load_province_adapter("湖南", 2025),
+        )
+
+        self.assertEqual(len(candidates), 4)
+        by_field = {
+            (
+                candidate["normalized_rule"]["expression"]["value"],
+                candidate["normalized_rule"]["scope"]["category"],
+            ): candidate
+            for candidate in candidates
+        }
+        weak = by_field[("COLOR_WEAK", "物理类")]
+        blind = by_field[("COLOR_BLIND", "物理类")]
+        discrimination_physics = by_field[("IMPAIRED", "物理类")]
+        discrimination_history = by_field[("IMPAIRED", "历史类")]
+        self.assertEqual(
+            weak["normalized_rule"]["scope"]["batch"],
+            "本科批",
+        )
+
+        self.assertEqual(
+            weak["normalized_rule"]["scope"]["major_codes"],
+            ["16", "18", "21", "27", "29"],
+        )
+        self.assertEqual(
+            blind["normalized_rule"]["scope"]["major_codes"],
+            ["16", "18", "21", "27", "29"],
+        )
+        self.assertEqual(
+            discrimination_history["normalized_rule"]["scope"]["major_codes"],
+            ["7", "12", "14", "15"],
+        )
+        self.assertEqual(
+            discrimination_physics["normalized_rule"]["scope"]["major_codes"],
+            ["16", "18", "21", "27", "29"],
+        )
+        for candidate in candidates:
+            self.assertEqual(candidate["compile_status"], "PENDING")
+            self.assertNotIn(
+                "subjects",
+                candidate["normalized_rule"]["required_profile_fields"],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

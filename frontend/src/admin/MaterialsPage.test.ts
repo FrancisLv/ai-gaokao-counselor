@@ -1,0 +1,613 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import MaterialsPage from "./MaterialsPage.vue";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("charter materials admin", () => {
+  it("labels a superseded import as replaced instead of waiting for source", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({
+            imports: [
+              {
+                import_id: "charter_import_aaaaaaaaaaaaaaaa",
+                source_channel: "MANUAL_UPLOAD",
+                manifest_sha256: "a".repeat(64),
+                status: "SUPERSEDED",
+                created_by: "reviewer",
+                created_at: "2026-11-26T14:47:47Z",
+                file_count: 1,
+              },
+            ],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+
+    expect(wrapper.find("#upload-charter").exists()).toBe(true);
+    expect(wrapper.find(".material-batch-card").text()).toContain("已被替代");
+    expect(wrapper.find(".material-batch-card").text()).not.toContain(
+      "待补充来源",
+    );
+    wrapper.unmount();
+  });
+
+  it("loads import status and confirms parsing with visible feedback", async () => {
+    let parsed = false;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({
+            imports: [
+              {
+                import_id: "charter_import_aaaaaaaaaaaaaaaa",
+                source_channel: "MANUAL_UPLOAD",
+                manifest_sha256: "a".repeat(64),
+                status: parsed ? "PARSED" : "STAGED",
+                created_by: "reviewer",
+                created_at: "2026-11-24T10:00:00Z",
+                file_count: 1,
+              },
+            ],
+          });
+        }
+        if (
+          url ===
+          "/v1/admin/charter-imports/charter_import_aaaaaaaaaaaaaaaa"
+        ) {
+          return jsonResponse({
+            import_id: "charter_import_aaaaaaaaaaaaaaaa",
+            source_channel: "MANUAL_UPLOAD",
+            manifest_sha256: "a".repeat(64),
+            status: parsed ? "PARSED" : "STAGED",
+            created_by: "reviewer",
+            created_at: "2026-11-24T10:00:00Z",
+            items: [
+              {
+                item_index: 0,
+                revision_id: "00000000-0000-0000-0000-000000000001",
+                charter_id: "00000000-0000-0000-0000-000000000002",
+                file_name: "charter.txt",
+                title: "测试大学2025年普通本科招生章程",
+                university_id: 1001,
+                school_id: "31",
+                application_year: 2025,
+                source_uri: "https://example.edu.cn/charter",
+                status: parsed ? "PARSED" : "STAGED",
+                provenance_status: "SOURCE_DECLARED",
+                error_code: "",
+                error_message: "",
+                created_at: "2026-11-24T10:00:00Z",
+              },
+            ],
+          });
+        }
+        if (
+          url ===
+            "/v1/admin/charter-imports/charter_import_aaaaaaaaaaaaaaaa:parse" &&
+          init?.method === "POST"
+        ) {
+          parsed = true;
+          return jsonResponse({
+            import_id: "charter_import_aaaaaaaaaaaaaaaa",
+            source_channel: "MANUAL_UPLOAD",
+            manifest_sha256: "a".repeat(64),
+            status: "PARSED",
+            created_by: "reviewer",
+            created_at: "2026-11-24T10:00:00Z",
+            items: [],
+          });
+        }
+        if (url.startsWith("/v1/admin/universities?")) {
+          return jsonResponse({ universities: [] });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    expect(wrapper.text()).toContain("材料导入");
+    expect(wrapper.text()).toContain("charter_import_aaaaaaaaaaaaaaaa");
+
+    await wrapper.find(".material-batch-card").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("charter.txt");
+    expect(wrapper.text()).toContain("待解析");
+
+    const parseButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "解析章程")!;
+    await parseButton.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("确认解析章程");
+    const confirm = wrapper.find(".material-confirm");
+    await confirm.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("章程解析已完成");
+    expect(wrapper.text()).toContain("已解析");
+    wrapper.unmount();
+  });
+
+  it("imports one file after inferring all metadata on the server", async () => {
+    let importedManifest:
+      | { documents?: Array<Record<string, unknown>> }
+      | undefined;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({ imports: [] });
+        }
+        if (
+          url === "/v1/admin/charter-imports:infer-metadata" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse({
+            document: {
+              university_id: 1001,
+              school_id: "31",
+              application_year: 2025,
+              title: "湖南大学2025年普通本科招生章程",
+              provinces: ["湖南"],
+              categories: ["物理类", "历史类"],
+              batches: ["本科批"],
+              source_uri: "",
+              acquired_from_uri:
+                "https://gaokao.eol.cn/bei_jing/dongtai/202507/t20250710_2680095.shtml",
+              acquired_at: "2026-11-25T10:00:00Z",
+              acquired_method: "MANUAL_FILE_UPLOAD",
+              effective_from: "2025-01-01",
+              file_name: "湖南大学2025年普通本科招生章程.txt",
+            },
+          });
+        }
+        if (
+          url === "/v1/admin/charter-imports" &&
+          init?.method === "POST"
+        ) {
+          const body = JSON.parse(String(init.body)) as {
+            manifest: {
+              documents?: Array<Record<string, unknown>>;
+            };
+          };
+          importedManifest = body.manifest;
+          return jsonResponse({
+            import_id: "charter_import_aaaaaaaaaaaaaaaa",
+            source_channel: "MANUAL_UPLOAD",
+            manifest_sha256: "a".repeat(64),
+            status: "PARSED",
+            created_by: "reviewer",
+            created_at: "2026-11-25T10:00:00Z",
+            items: [],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    const file = new File(
+      ["湖南大学2025年普通本科招生章程"],
+      "湖南大学2025年普通本科招生章程.txt",
+      { type: "text/plain" },
+    );
+    const fileInput = wrapper.find(
+      'input[type="file"][accept=".pdf,.html,.htm,.txt,.json"]',
+    );
+    Object.defineProperty(fileInput.element, "files", {
+      configurable: true,
+      value: [file],
+    });
+    await fileInput.trigger("change");
+    await wrapper
+      .find('input[name="charter-source-uri"]')
+      .setValue(
+        "https://jwzs.cau.edu.cn/art/2025/5/29/art_4528_1070318.html",
+      );
+    const upload = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自动识别并导入")!;
+    await upload.trigger("click");
+    await vi.waitFor(() => {
+      expect(importedManifest?.documents?.[0]).toBeDefined();
+    });
+
+    expect(importedManifest?.documents?.[0]).toMatchObject({
+      university_id: 1001,
+      application_year: 2025,
+      title: "湖南大学2025年普通本科招生章程",
+      provinces: ["湖南"],
+      source_uri:
+        "https://jwzs.cau.edu.cn/art/2025/5/29/art_4528_1070318.html",
+      acquired_from_uri:
+        "https://gaokao.eol.cn/bei_jing/dongtai/202507/t20250710_2680095.shtml",
+    });
+    expect(wrapper.text()).toContain(
+      "已完成元数据识别和章程解析：湖南大学2025年普通本科招生章程",
+    );
+    wrapper.unmount();
+  });
+
+  it("explains how to recover an upload without an official source", async () => {
+    const batch = {
+      import_id: "charter_import_bbbbbbbbbbbbbbbb",
+      source_channel: "MANUAL_UPLOAD",
+      manifest_sha256: "b".repeat(64),
+      status: "UNVERIFIED_SOURCE",
+      created_by: "reviewer",
+      created_at: "2026-11-26T14:47:47Z",
+      file_count: 1,
+      items: [
+        {
+          item_index: 0,
+          revision_id: "00000000-0000-0000-0000-000000000003",
+          charter_id: "00000000-0000-0000-0000-000000000004",
+          file_name: "中国农业大学.txt",
+          title: "中国农业大学2025年本科招生章程",
+          university_id: 557,
+          school_id: "1112",
+          application_year: 2025,
+          source_uri: "",
+          acquired_from_uri:
+            "https://gaokao.eol.cn/bei_jing/dongtai/202507/t20250710_2680095.shtml",
+          status: "UNVERIFIED_SOURCE",
+          provenance_status: "UNVERIFIED_SOURCE",
+          error_code: "",
+          error_message: "",
+          created_at: "2026-11-26T14:47:47Z",
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({ imports: [batch] });
+        }
+        if (
+          url ===
+          "/v1/admin/charter-imports/charter_import_bbbbbbbbbbbbbbbb"
+        ) {
+          return jsonResponse(batch);
+        }
+        if (
+          url === "/v1/admin/charter-imports:infer-metadata" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse({
+            document: {
+              university_id: 557,
+              school_id: "1112",
+              application_year: 2025,
+              title: "中国农业大学2025年本科招生章程",
+              provinces: ["全国"],
+              categories: ["物理类", "历史类"],
+              batches: ["本科批"],
+              source_uri: "",
+              acquired_from_uri:
+                "https://gaokao.eol.cn/bei_jing/dongtai/202507/t20250710_2680095.shtml",
+              acquired_at: "2026-11-26T14:47:47Z",
+              acquired_method: "MANUAL_FILE_UPLOAD",
+              effective_from: "2025-01-01",
+              file_name: "中国农业大学.txt",
+            },
+          });
+        }
+        if (
+          url === "/v1/admin/charter-imports" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse(batch);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.find(".material-batch-card").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("未识别到官方来源 URL");
+    expect(wrapper.text()).toContain("上传更正版本");
+    expect(wrapper.text()).not.toContain("已完成元数据识别和章程解析");
+
+    const file = new File(["中国农业大学2025年本科招生章程"], "中国农业大学.txt", {
+      type: "text/plain",
+    });
+    const fileInput = wrapper.find(
+      'input[type="file"][accept=".pdf,.html,.htm,.txt,.json"]',
+    );
+    Object.defineProperty(fileInput.element, "files", {
+      configurable: true,
+      value: [file],
+    });
+    await fileInput.trigger("change");
+    const upload = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自动识别并导入")!;
+    await upload.trigger("click");
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain("未识别到官方来源 URL");
+    });
+    expect(wrapper.text()).not.toContain("已完成元数据识别和章程解析");
+    wrapper.unmount();
+  });
+
+  it("shows missing metadata fields returned by inference", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({ imports: [] });
+        }
+        if (url === "/v1/admin/charter-imports:infer-metadata") {
+          return jsonResponse(
+            {
+              message:
+                "METADATA_INCOMPLETE: 无法识别学校、报考年，请上传包含这些信息的完整章程",
+            },
+            400,
+          );
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    const file = new File(["不完整章程"], "charter.txt", {
+      type: "text/plain",
+    });
+    const fileInput = wrapper.find(
+      'input[type="file"][accept=".pdf,.html,.htm,.txt,.json"]',
+    );
+    Object.defineProperty(fileInput.element, "files", {
+      configurable: true,
+      value: [file],
+    });
+    await fileInput.trigger("change");
+    const upload = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自动识别并导入")!;
+    await upload.trigger("click");
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain("无法识别学校、报考年");
+    });
+    wrapper.unmount();
+  });
+
+  it("requires an employee session for an ordinary user", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({ message: "EMPLOYEE_SESSION_REQUIRED" }, 401),
+      ),
+    );
+    const wrapper = mount(MaterialsPage);
+    await flushPromises();
+    expect(wrapper.text()).toContain("登录后继续");
+    expect(
+      wrapper.get(
+        'a[href="/admin/login.html?return=/admin/materials.html"]',
+      ),
+    ).toBeTruthy();
+    wrapper.unmount();
+  });
+
+  it("retries only failed extraction files with confirmation feedback", async () => {
+    let started = false;
+    const importID = "charter_import_bbbbbbbbbbbbbbbb";
+    const item = (
+      index: number,
+      status: string,
+      errorCode = "",
+    ) => ({
+      item_index: index,
+      revision_id: `00000000-0000-0000-0000-00000000000${index}`,
+      charter_id: `00000000-0000-0000-0000-00000000010${index}`,
+      file_name: `charter-${index}.txt`,
+      title: `测试大学2025年招生章程${index}`,
+      university_id: 1000 + index,
+      school_id: String(30 + index),
+      application_year: 2025,
+      source_uri: "https://example.edu.cn/charter",
+      status,
+      provenance_status: "SOURCE_DECLARED",
+      error_code: errorCode,
+      error_message:
+        errorCode === "EXTRACTION_FAILED"
+          ? "供应商输出不符合已注册 response schema"
+          : "",
+      created_at: "2026-11-24T10:00:00Z",
+    });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({
+            imports: [
+              {
+                import_id: importID,
+                source_channel: "BULK_IMPORT",
+                manifest_sha256: "b".repeat(64),
+                status: "PARTIAL",
+                created_by: "reviewer",
+                created_at: "2026-11-24T10:00:00Z",
+                file_count: 2,
+              },
+            ],
+          });
+        }
+        if (url === `/v1/admin/charter-imports/${importID}`) {
+          return jsonResponse({
+            import_id: importID,
+            source_channel: "BULK_IMPORT",
+            manifest_sha256: "b".repeat(64),
+            status: "PARTIAL",
+            created_by: "reviewer",
+            created_at: "2026-11-24T10:00:00Z",
+            items: [
+              item(0, "REVIEW_READY"),
+              item(1, "FAILED", "EXTRACTION_FAILED"),
+            ],
+          });
+        }
+        if (
+          url === `/v1/admin/charter-imports/${importID}:start-extraction` &&
+          init?.method === "POST"
+        ) {
+          started = true;
+          return jsonResponse({
+            import_id: importID,
+            source_channel: "BULK_IMPORT",
+            manifest_sha256: "b".repeat(64),
+            status: "EXTRACTING",
+            created_by: "reviewer",
+            created_at: "2026-11-24T10:00:00Z",
+            items: [
+              item(0, "REVIEW_READY"),
+              item(1, "EXTRACTING"),
+            ],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.find(".material-batch-card").trigger("click");
+    await flushPromises();
+
+    const retry = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "重试失败抽取")!;
+    expect(retry.exists()).toBe(true);
+    await retry.trigger("click");
+    expect(wrapper.text()).toContain("确认重试失败抽取");
+    expect(wrapper.text()).toContain("仅重新抽取失败文件");
+    await wrapper.find(".material-confirm").trigger("click");
+    await flushPromises();
+    expect(started).toBe(true);
+    expect(wrapper.text()).toContain("规则抽取已启动");
+    expect(wrapper.text()).toContain("抽取中");
+    wrapper.unmount();
+  });
+
+  it("polls an extracting batch until review is ready", async () => {
+    vi.useFakeTimers();
+    let detailRequests = 0;
+    const importID = "charter_import_cccccccccccccccc";
+    const batch = (status: string) => ({
+      import_id: importID,
+      source_channel: "MANUAL_UPLOAD",
+      manifest_sha256: "c".repeat(64),
+      status,
+      created_by: "reviewer",
+      created_at: "2026-11-25T10:00:00Z",
+      items: [
+        {
+          item_index: 0,
+          revision_id: "00000000-0000-0000-0000-000000000001",
+          charter_id: "00000000-0000-0000-0000-000000000002",
+          file_name: "charter.txt",
+          title: "测试大学2025年招生章程",
+          university_id: 1001,
+          school_id: "31",
+          application_year: 2025,
+          source_uri: "https://example.edu.cn/charter",
+          status,
+          provenance_status: "SOURCE_DECLARED",
+          error_code: "",
+          error_message: "",
+          created_at: "2026-11-25T10:00:00Z",
+        },
+      ],
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({
+            imports: [
+              {
+                import_id: importID,
+                source_channel: "MANUAL_UPLOAD",
+                manifest_sha256: "c".repeat(64),
+                status:
+                  detailRequests > 1 ? "REVIEW_READY" : "EXTRACTING",
+                created_by: "reviewer",
+                created_at: "2026-11-25T10:00:00Z",
+                file_count: 1,
+              },
+            ],
+          });
+        }
+        if (url === `/v1/admin/charter-imports/${importID}`) {
+          detailRequests += 1;
+          return jsonResponse(
+            batch(detailRequests > 1 ? "REVIEW_READY" : "EXTRACTING"),
+          );
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.find(".material-batch-card").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("抽取中");
+
+    await vi.advanceTimersByTimeAsync(3000);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("待审核");
+    expect(wrapper.text()).toContain("规则抽取完成");
+    wrapper.unmount();
+  });
+});

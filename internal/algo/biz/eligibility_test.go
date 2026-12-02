@@ -179,7 +179,11 @@ func TestEvaluateEligibility_BlocksReleaseAndDoesNotTreatUnknownAsPass(t *testin
 					ReleaseID: "rel-test", ContentSHA: "sha256:invalid-outcome",
 				}},
 			}},
-			Coverage: []RuleCoverage{{RuleType: RuleTypeSubjectRequirement, Status: CoverageFull}},
+			Coverage: []RuleCoverage{{
+				RuleType: RuleTypeSubjectRequirement,
+				Scope:    RuleScope{UniversityID: 1},
+				Status:   CoverageFull,
+			}},
 		}})
 		req := eligibilityFixtureRequest()
 		req.CandidateGroups[0].Majors[0].SubjectRequirement = "首选物理，再选思想政治"
@@ -191,6 +195,47 @@ func TestEvaluateEligibility_BlocksReleaseAndDoesNotTreatUnknownAsPass(t *testin
 			t.Fatalf("major status = %q, want UNKNOWN", got)
 		}
 	})
+}
+
+func TestRuleScopeAppliesToConfiguredMajorCodes(t *testing.T) {
+	scope := RuleScope{
+		UniversityID: 2578,
+		MajorGroup:   "（103）",
+		MajorCodes:   []string{"16", "18"},
+	}
+	group := CandidateGroup{
+		UniversityID: 2578,
+		MajorGroup:   "（103）",
+	}
+	for code, want := range map[string]bool{
+		"16": true,
+		"18": true,
+		"19": false,
+	} {
+		got := scope.Applies(
+			EligibilityScope{},
+			group,
+			CandidateMajor{MajorCode: code},
+		)
+		if got != want {
+			t.Fatalf("major %s applies = %v, want %v", code, got, want)
+		}
+	}
+}
+
+func TestRuleScopeMajorCodeSetsParticipateInOverlapAndCoverage(t *testing.T) {
+	left := RuleScope{MajorCodes: []string{"16", "18"}}
+	right := RuleScope{MajorCodes: []string{"18", "19"}}
+	if !left.Overlaps(right) {
+		t.Fatal("overlapping major code sets should overlap")
+	}
+	if left.Covers(right) {
+		t.Fatal("partial major code set must not cover a different set")
+	}
+	container := RuleScope{MajorCodes: []string{"16", "18", "19"}}
+	if !container.Covers(right) {
+		t.Fatal("container major code set should cover its subset")
+	}
 }
 
 func eligibilityFixtureRequest() EligibilityRequest {

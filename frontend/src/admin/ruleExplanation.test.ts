@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+
+import { explainRule } from "./ruleExplanation";
+
+describe("rule explanation", () => {
+  it("turns an English rejection threshold into a readable minimum score", () => {
+    const explanation = explainRule(
+      JSON.stringify({
+        rule_key: "english-min-115",
+        rule_type: "SINGLE_SUBJECT_MIN",
+        scope: { major_group: "（206）" },
+        expression: {
+          op: "LTE",
+          field: "single_subject_scores.英语",
+          value: 114,
+        },
+        reason_code: "ENGLISH_MIN_115",
+      }),
+    );
+    expect(explanation?.summary).toContain("英语单科成绩不高于114分");
+    expect(explanation?.summary).toContain("判定为不符合");
+    expect(explanation?.summary).toContain("最低要求为115分");
+  });
+
+  it("explains compound rejection conditions", () => {
+    const explanation = explainRule(
+      JSON.stringify({
+        rule_key: "male-english",
+        rule_type: "OTHER_HARD",
+        expression: {
+          op: "AND",
+          left: {
+            op: "LTE",
+            field: "single_subject_scores.英语",
+            value: 114,
+          },
+          right: {
+            op: "EQ",
+            field: "gender",
+            value: "MALE",
+          },
+        },
+      }),
+    );
+    expect(explanation?.condition).toContain("英语单科成绩 ≤ 114");
+    expect(explanation?.condition).toContain("性别 = 男");
+    expect(explanation?.summary).toContain("同时满足");
+  });
+});

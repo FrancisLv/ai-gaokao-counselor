@@ -125,13 +125,23 @@ func validRuleType(ruleType string) bool {
 }
 
 func validRuleScope(scope RuleScope) bool {
-	return scope.ApplicationYear >= 0 &&
-		scope.UniversityID >= 0 &&
-		nonBlankOrEmpty(scope.Province) &&
-		nonBlankOrEmpty(scope.Category) &&
-		nonBlankOrEmpty(scope.Batch) &&
-		nonBlankOrEmpty(scope.MajorGroup) &&
-		nonBlankOrEmpty(scope.MajorCode)
+	if scope.ApplicationYear < 0 ||
+		scope.UniversityID < 0 ||
+		!nonBlankOrEmpty(scope.Province) ||
+		!nonBlankOrEmpty(scope.Category) ||
+		!nonBlankOrEmpty(scope.Batch) ||
+		!nonBlankOrEmpty(scope.MajorGroup) ||
+		!nonBlankOrEmpty(scope.MajorCode) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, code := range scope.MajorCodes {
+		if strings.TrimSpace(code) == "" || seen[code] {
+			return false
+		}
+		seen[code] = true
+	}
+	return scope.MajorCode == "" || len(scope.MajorCodes) == 0
 }
 
 func nonBlankOrEmpty(value string) bool {

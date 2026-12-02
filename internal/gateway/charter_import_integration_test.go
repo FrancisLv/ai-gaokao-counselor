@@ -1,0 +1,279 @@
+//go:build integration
+
+package gateway
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("GATEWAY_CHARTER_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("GATEWAY_CHARTER_TEST_DSN 未设置")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, "DROP SCHEMA public CASCADE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA public"); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range []string{
+		"00_schema.sql",
+		"08_release_and_run_foundation.sql",
+		"60_charter_import.sql",
+		"61_enrollment_plan_renamed_university_backfill.sql",
+	} {
+		content, err := os.ReadFile(filepath.Join(
+			"..", "..", "migrations", migration,
+		))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(content)); err != nil {
+			t.Fatalf("%s: %v", migration, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO university (
+			id, school_id, name, province
+		) VALUES
+			(1001, '31', '测试大学', '湖南'),
+			(1002, '32', '第二测试大学', '湖南')`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := NewLocalCharterObjectStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewPostgresCharterImports(pool, objects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inferred, err := store.InferCharterMetadata(
+		ctx,
+		"测试大学2025年招生章程.txt",
+		CharterSourceFile{
+			MediaType: "text/plain",
+			Content: []byte(`测试大学2025年普通本科招生章程
+学校2025年面向湖南招生，招生科类为物理类、历史类，录取批次为本科批。
+`),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inferred.UniversityID != 1001 ||
+		inferred.ApplicationYear != 2025 ||
+		len(inferred.Provinces) != 1 ||
+		inferred.Provinces[0] != "湖南" {
+		t.Fatalf("inferred metadata = %#v", inferred)
+	}
+	universities, err := store.SearchUniversities(ctx, "测试")
+	if err != nil || len(universities) != 2 ||
+		universities[0].UniversityID != 1001 ||
+		universities[1].UniversityID != 1002 {
+		t.Fatalf("universities = %#v, err = %v", universities, err)
+	}
+	request := CharterImportRequest{
+		SourceChannel: "MANUAL_UPLOAD",
+		Actor:         "reviewer-1",
+		Manifest: CharterImportManifest{
+			SchemaVersion: 1,
+			Documents: []CharterManifestDocument{
+				charterManifestDocument(
+					"charter.txt",
+					"https://example.edu.cn/charter",
+				),
+			},
+		},
+		Files: map[string]CharterSourceFile{
+			"charter.txt": {
+				MediaType: "text/plain",
+				Content:   []byte("第一章 总则\n英语单科成绩不得低于120分。"),
+			},
+		},
+	}
+	batch, err := store.ImportCharterBatch(ctx, "reviewer-1", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batch.Status != "PARSED" || len(batch.Items) != 1 ||
+		batch.Items[0].Status != "PARSED" {
+		t.Fatalf("batch = %#v", batch)
+	}
+	repeated, err := store.ImportCharterBatch(ctx, "reviewer-1", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repeated.ImportID != batch.ImportID {
+		t.Fatalf("idempotency failed: %#v %#v", batch, repeated)
+	}
+	correction := request
+	correction.Manifest.Documents[0].SupersedesRevisionID = batch.Items[0].RevisionID
+	correction.Files = map[string]CharterSourceFile{
+		"charter.txt": {
+			MediaType: "text/plain",
+			Content:   []byte("第一章 总则\n外语语种限英语。"),
+		},
+	}
+	corrected, err := store.ImportCharterBatch(ctx, "reviewer-1", correction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if corrected.Items[0].RevisionID == batch.Items[0].RevisionID {
+		t.Fatal("correction reused the old revision")
+	}
+	var currentRevisionID string
+	if err := pool.QueryRow(ctx, `
+		SELECT identity.current_revision_id::text
+		FROM charter_identity identity
+		JOIN charter_revision revision
+		  ON revision.charter_id = identity.charter_id
+		WHERE revision.revision_id = $1::uuid`,
+		corrected.Items[0].RevisionID,
+	).Scan(&currentRevisionID); err != nil {
+		t.Fatal(err)
+	}
+	if currentRevisionID != corrected.Items[0].RevisionID {
+		t.Fatalf("current revision = %q", currentRevisionID)
+	}
+	superseded, err := store.GetCharterImport(ctx, batch.ImportID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if superseded.Status != "SUPERSEDED" ||
+		superseded.Items[0].Status != "SUPERSEDED" {
+		t.Fatalf("superseded batch = %#v", superseded)
+	}
+	summaries, err := store.ListCharterImports(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSuperseded := false
+	foundCorrected := false
+	for _, summary := range summaries {
+		if summary.ImportID == batch.ImportID {
+			foundSuperseded = summary.Status == "SUPERSEDED"
+		}
+		if summary.ImportID == corrected.ImportID {
+			foundCorrected = summary.Status == "PARSED"
+		}
+	}
+	if !foundSuperseded || !foundCorrected {
+		t.Fatalf("summaries = %#v", summaries)
+	}
+
+	partialDocument := charterManifestDocument(
+		"partial-good.txt",
+		"https://example.edu.cn/partial",
+	)
+	partialDocument.UniversityID = 1002
+	partialDocument.SchoolID = "32"
+	missingDocument := charterManifestDocument(
+		"partial-missing.txt",
+		"https://example.edu.cn/missing",
+	)
+	missingDocument.UniversityID = 1002
+	missingDocument.SchoolID = "32"
+	partial, err := store.ImportCharterBatch(ctx, "reviewer-1", CharterImportRequest{
+		SourceChannel: "BULK_IMPORT",
+		Actor:         "reviewer-1",
+		Manifest: CharterImportManifest{
+			SchemaVersion: 1,
+			Documents:     []CharterManifestDocument{missingDocument, partialDocument},
+		},
+		Files: map[string]CharterSourceFile{
+			"partial-good.txt": {
+				MediaType: "text/plain",
+				Content:   []byte("有效章程"),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if partial.Status != "PARTIAL" ||
+		partial.Items[0].Status != "FAILED" ||
+		partial.Items[0].ErrorCode != "FILE_MISSING" ||
+		partial.Items[1].Status != "PARSED" {
+		t.Fatalf("partial batch = %#v", partial)
+	}
+	if _, err := store.StartCharterExtraction(
+		ctx,
+		"reviewer-1",
+		partial.ImportID,
+	); err == nil {
+		t.Fatal("解析失败项不应被当作可重试的模型抽取失败")
+	}
+
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_import_batch
+		SET status = 'PARTIAL'
+		WHERE import_id = $1`,
+		partial.ImportID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_import_item
+		SET status = 'REVIEW_READY', error_code = '', error_message = ''
+		WHERE import_id = $1 AND item_index = 1`,
+		partial.ImportID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_revision
+		SET status = 'REVIEW_READY'
+		WHERE revision_id = $1::uuid`,
+		partial.Items[1].RevisionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_import_item
+		SET revision_id = $2::uuid, status = 'FAILED',
+		    error_code = 'EXTRACTION_FAILED',
+		    error_message = 'temporary provider error'
+		WHERE import_id = $1 AND item_index = 0`,
+		partial.ImportID,
+		batch.Items[0].RevisionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_revision
+		SET status = 'FAILED'
+		WHERE revision_id = $1::uuid`,
+		batch.Items[0].RevisionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := store.StartCharterExtraction(
+		ctx,
+		"reviewer-1",
+		partial.ImportID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.Status != "EXTRACTING" ||
+		retried.Items[0].Status != "EXTRACTING" ||
+		retried.Items[0].ErrorMessage != "" ||
+		retried.Items[1].Status != "REVIEW_READY" {
+		t.Fatalf("retried batch = %#v", retried)
+	}
+}

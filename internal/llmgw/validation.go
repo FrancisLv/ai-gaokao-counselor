@@ -32,7 +32,7 @@ func normalizeRequest(principalID string, req *llmgwv1.ChatRequest) (governedReq
 	if _, allowed := allowedM5aRoles[role]; !allowed {
 		return governedRequest{}, newStableError(
 			codes.InvalidArgument, 400, ReasonRoleNotAllowed,
-			"M5a 仅允许 profile、report、verify 与 policy_qa 角色",
+			"仅允许 profile、report、verify、policy_qa、rule_extract 与 rule_audit 角色",
 		)
 	}
 	if strings.TrimSpace(req.GetReleaseId()) == "" ||
@@ -355,10 +355,12 @@ func nullableText(value string) any {
 var promptVariablePattern = regexp.MustCompile(`\{\{([\pL_][\pL\pN_]*)\}\}`)
 
 var allowedM5aRoles = map[string]struct{}{
-	"profile":   {},
-	"report":    {},
-	"verify":    {},
-	"policy_qa": {},
+	"profile":      {},
+	"report":       {},
+	"verify":       {},
+	"policy_qa":    {},
+	"rule_extract": {},
+	"rule_audit":   {},
 }
 
 var allowedCallerMessageRoles = map[string]struct{}{

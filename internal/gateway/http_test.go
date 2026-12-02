@@ -64,6 +64,18 @@ func authenticateRequest(req *http.Request, principal string) {
 	req.Header.Set("X-CSRF-Token", "test-csrf")
 }
 
+func authenticateAdminRequest(req *http.Request, employeeID string) {
+	req.AddCookie(&http.Cookie{
+		Name:  employeeSessionCookieName,
+		Value: "test:" + employeeID,
+	})
+	req.AddCookie(&http.Cookie{
+		Name:  employeeCSRFCookieName,
+		Value: "test-admin-csrf",
+	})
+	req.Header.Set("X-CSRF-Token", "test-admin-csrf")
+}
+
 func newGatewayHTTPServer(t *testing.T, client runClient) *httptest.Server {
 	return newGatewayHTTPServerWithOptions(t, client, EventStreamOptions{
 		HeartbeatInterval: time.Hour,
@@ -600,6 +612,42 @@ func TestSaveWishlistDraftRoutesThroughHTTP(t *testing.T) {
 	}
 	if got := client.sessionMeta.Get("x-principal-id"); len(got) != 1 || got[0] != "principal-draft" {
 		t.Fatalf("principal metadata = %v", got)
+	}
+}
+
+func TestPreviewWishlistDraftRiskRoutesThroughHTTP(t *testing.T) {
+	client := &fakeRunClient{}
+	ts := newGatewayHTTPServer(t, client)
+	body := []byte(`{
+		"result_version":"00000000-0000-0000-0000-000000000010",
+		"groups":[{
+			"university_code":"1001",
+			"major_group":"03",
+			"major_codes":["080901","080902"]
+		}]
+	}`)
+	req, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/results/00000000-0000-0000-0000-000000000010/wishlist-draft:preview-risk",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	authenticateRequest(req, "principal-preview")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		payload, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d body=%s", resp.StatusCode, payload)
+	}
+	if got := client.previewDraftReq.Groups[0].GetMajorCodes(); len(got) != 2 {
+		t.Fatalf("major_codes = %v", got)
 	}
 }
 

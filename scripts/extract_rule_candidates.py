@@ -1,0 +1,521 @@
+"""Run release-bound rule extraction through svc-llm-gateway.
+
+The command creates an internal data-publishing principal/run so it never
+forges a user run. Output remains in review tables and cannot affect users
+until a named reviewer publishes the resulting RuleVersions.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import grpc
+import psycopg
+from google.protobuf.json_format import MessageToDict
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from api.common.v1 import common_pb2
+from api.llmgw.v1 import llmgw_pb2, llmgw_pb2_grpc
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from import_rule_extraction_candidates import (
+    profile_field_catalog_text,
+    validate_candidate,
+)
+
+
+PRINCIPAL = "rule-extract-service"
+PROMPT_KEY = "m8_rule_extract"
+PROMPT_VERSION = "v7"
+SCHEMA_KEY = "m8_rule_extract_v1"
+SCHEMA_VERSION = "v7"
+DOCUMENT_TYPES = ("charter", "policy", "physical_exam", "university_notice")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dsn", required=True)
+    parser.add_argument("--gateway", default="127.0.0.1:9001")
+    parser.add_argument(
+        "--config-release-id",
+        required=True,
+        help="已发布且包含 rule_extract route/prompt/schema 的 release",
+    )
+    parser.add_argument("--target-release-id", required=True)
+    parser.add_argument("--created-by", required=True)
+    parser.add_argument("--model-id", default="deepseek-v4-pro")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="0 表示抽取全部材料；正数仅用于联调，不能据此签署 FULL 覆盖",
+    )
+    parser.add_argument("--output", type=Path)
+    return parser.parse_args()
+
+
+def load_chunks(dsn: str, release_id: str, limit: int) -> list[dict[str, Any]]:
+    limit_sql = "LIMIT %s" if limit > 0 else ""
+    parameters = [release_id, list(DOCUMENT_TYPES)]
+    if limit > 0:
+        parameters.append(limit)
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                c.id AS chunk_id,
+                c.doc_id,
+                c.section_path,
+                c.text,
+                c.text_sha256,
+                d.title,
+                d.issuer,
+                d.school_id,
+                d.document_type,
+                scope.application_year
+            FROM release_policy_doc mapped
+            JOIN policy_doc d ON d.id = mapped.doc_id
+            JOIN policy_chunk c
+              ON c.doc_id = mapped.doc_id
+             AND c.chunk_set_version = mapped.chunk_set_version
+            JOIN LATERAL (
+                SELECT application_year
+                FROM release_scope
+                WHERE release_id = mapped.release_id
+                ORDER BY application_year DESC
+                LIMIT 1
+            ) scope ON TRUE
+            WHERE mapped.release_id = %s
+              AND d.document_type = ANY(%s)
+              AND c.text IS NOT NULL
+              AND btrim(c.text) <> ''
+              AND c.text_sha256 IS NOT NULL
+            ORDER BY c.doc_id, c.id
+            {limit_sql}
+            """,
+            parameters,
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def load_profile_fields(
+    dsn: str,
+    release_id: str,
+) -> dict[str, dict[str, Any]]:
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        rows = conn.execute(
+            """
+            SELECT field_key, value_type, allowed_values
+            FROM eligibility_profile_field
+            WHERE release_id = %s
+            ORDER BY field_key
+            """,
+            (release_id,),
+        ).fetchall()
+    return {
+        row["field_key"]: {
+            "value_type": row["value_type"],
+            "allowed_values": row["allowed_values"],
+        }
+        for row in rows
+    }
+
+
+def source_snapshot_sha256(rows: list[dict[str, Any]]) -> str:
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(str(row["doc_id"]).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(row["chunk_id"]).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(row["text_sha256"]).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(str(row["text"]).encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def create_batch(
+    dsn: str,
+    *,
+    config_release_id: str,
+    target_release_id: str,
+    snapshot_sha256: str,
+    model_id: str,
+    created_by: str,
+) -> tuple[str, str, str]:
+    session_id = str(uuid4())
+    run_id = str(uuid4())
+    with psycopg.connect(dsn, autocommit=False) as conn:
+        target_release = conn.execute(
+            "SELECT status FROM release WHERE release_id = %s",
+            (target_release_id,),
+        ).fetchone()
+        if target_release is None:
+            raise SystemExit("target release 不存在")
+        config_release = conn.execute(
+            "SELECT status FROM release WHERE release_id = %s",
+            (config_release_id,),
+        ).fetchone()
+        if config_release is None or config_release[0] != "PUBLISHED":
+            raise SystemExit("config release 必须已发布")
+        batch_id = str(
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_batch (
+                    release_id, source_snapshot_sha256, status,
+                    prompt_template_key, prompt_template_version,
+                    response_schema_key, response_schema_version,
+                    model_id, created_by
+                ) VALUES (
+                    %s, %s, 'EXTRACTING', %s, %s, %s, %s, %s, %s
+                )
+                RETURNING batch_id
+                """,
+                (
+                    target_release_id,
+                    snapshot_sha256,
+                    PROMPT_KEY,
+                    PROMPT_VERSION,
+                    SCHEMA_KEY,
+                    SCHEMA_VERSION,
+                    model_id,
+                    created_by,
+                ),
+            ).fetchone()[0]
+        )
+        conn.execute(
+            """
+            INSERT INTO chat_session (
+                id, user_id, principal_id, status, current_node,
+                created_at, updated_at
+            ) VALUES (%s, %s, %s, 'active', 'RULE_EXTRACTING', NOW(), NOW())
+            """,
+            (session_id, PRINCIPAL, PRINCIPAL),
+        )
+        conn.execute(
+            """
+            INSERT INTO run (
+                run_id, session_id, principal_id, task_kind, task_input,
+                state, stage, release_id, active_execution_started_at
+            ) VALUES (
+                %s, %s, %s, 'POLICY_QA', %s,
+                'RUNNING', 'RULE_EXTRACTING', %s, NOW()
+            )
+            """,
+            (
+                run_id,
+                session_id,
+                PRINCIPAL,
+                Jsonb(
+                    {
+                        "kind": "RULE_EXTRACT",
+                        "batch_id": batch_id,
+                        "target_release_id": target_release_id,
+                    }
+                ),
+                config_release_id,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO llm_budget_scope (
+                principal_id, session_id, token_limit, cost_limit_micro_usd
+            ) VALUES (%s, %s, 5000000, 50000000)
+            """,
+            (PRINCIPAL, session_id),
+        )
+        conn.commit()
+    return batch_id, session_id, run_id
+
+
+def extract_clause(
+    stub,
+    *,
+    batch_id: str,
+    config_release_id: str,
+    session_id: str,
+    run_id: str,
+    chunk: dict[str, Any],
+    profile_fields: dict[str, Any] | None = None,
+    candidate_plan_text: str = "",
+) -> dict[str, Any]:
+    request = llmgw_pb2.ChatRequest(
+        trace=common_pb2.Trace(
+            trace_id=f"rule-extract:{batch_id}",
+            session_id=session_id,
+            node="rule_extract",
+        ),
+        role="rule_extract",
+        messages=(
+            llmgw_pb2.Msg(
+                role="user",
+                content="抽取这段官方招生材料中的资格要求。",
+            ),
+        ),
+        temperature=0,
+        max_tokens=8192,
+        # Route timeout is release-owned; zero lets llm-gateway apply the
+        # configured timeout without the worker drifting from an older route.
+        timeout_ms=0,
+        session_id=session_id,
+        run_id=run_id,
+        release_id=config_release_id,
+        logical_call_id=f"rule-extract:{batch_id}:{chunk['chunk_id']}",
+        prompt_template_key=PROMPT_KEY,
+        prompt_template_version=PROMPT_VERSION,
+        response_schema_key=SCHEMA_KEY,
+        response_schema_version=SCHEMA_VERSION,
+        data_classification="PUBLIC_DATA",
+        data_class=llmgw_pb2.PUBLIC_DATA,
+        prompt_variables={
+            "school_name": str(chunk.get("issuer") or ""),
+            "application_year": str(chunk.get("application_year") or ""),
+            "document_type": str(chunk.get("document_type") or ""),
+            "section_path": str(chunk.get("section_path") or ""),
+            "source_text": str(chunk["text"]),
+            "profile_fields": profile_field_catalog_text(
+                profile_fields or {}
+            ),
+            "candidate_plan": candidate_plan_text,
+        },
+    )
+    response = stub.Chat(
+        request,
+        metadata=(("x-principal-id", PRINCIPAL),),
+    )
+    if not response.HasField("structured_output"):
+        raise ValueError("rule_extract returned no structured output")
+    return MessageToDict(
+        response.structured_output,
+        preserving_proto_field_name=True,
+    )
+
+
+def candidate_rows(
+    chunk: dict[str, Any],
+    output: dict[str, Any],
+    profile_fields: dict[str, Any] | None = None,
+    plan_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    classification = str(output.get("clause_classification") or "")
+    rules = output.get("rules")
+    if not isinstance(rules, list):
+        raise ValueError("rule_extract rules must be an array")
+    if classification != "HARD_REQUIREMENT":
+        rules = []
+    if not rules:
+        compile_reason = str(output.get("review_note") or "")
+        if classification == "HARD_REQUIREMENT":
+            classification = "UNSUPPORTED"
+            compile_reason = (
+                "HARD_REQUIREMENT_UNMAPPED: "
+                + compile_reason
+            )[:2000]
+        return [
+            validate_candidate(
+                {
+                    "doc_id": chunk["doc_id"],
+                    "chunk_id": chunk["chunk_id"],
+                    "source_section": chunk.get("section_path") or "",
+                    "source_text": chunk["text"],
+                    "clause_classification": classification,
+                    "normalized_rule": None,
+                    "compile_status": "NEEDS_REVIEW",
+                    "compile_reason": compile_reason,
+                    "requires_manual_review": (
+                        classification == "UNSUPPORTED"
+                        and compile_reason.startswith(
+                            "HARD_REQUIREMENT_UNMAPPED"
+                        )
+                    ),
+                },
+                profile_fields=profile_fields,
+                plan_rows=plan_rows,
+            )
+        ]
+    rows = []
+    for rule in rules:
+        normalized_rule = json.loads(json.dumps(rule))
+        if not isinstance(normalized_rule, dict):
+            raise ValueError("rule_extract rule must be an object")
+        scope = normalized_rule.setdefault("scope", {})
+        if not isinstance(scope, dict):
+            raise ValueError("rule_extract scope must be an object")
+        defaults = {
+            "province": chunk.get("province"),
+            "application_year": chunk.get("application_year"),
+            "batch": chunk.get("batch"),
+            "university_id": chunk.get("university_id"),
+        }
+        for key, default in defaults.items():
+            if default not in (None, ""):
+                scope[key] = default
+        rows.append(
+            validate_candidate(
+                {
+                    "doc_id": chunk["doc_id"],
+                    "chunk_id": chunk["chunk_id"],
+                    "source_section": chunk.get("section_path") or "",
+                    "source_text": chunk["text"],
+                    "clause_classification": classification,
+                    "normalized_rule": normalized_rule,
+                    "compile_status": "PENDING",
+                },
+                profile_fields=profile_fields,
+                plan_rows=plan_rows,
+            )
+        )
+    return rows
+
+
+def persist_candidates(
+    dsn: str,
+    *,
+    batch_id: str,
+    rows: list[dict[str, Any]],
+    complete_batch: bool = True,
+) -> None:
+    with psycopg.connect(dsn, autocommit=False) as conn:
+        for row in rows:
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_candidate (
+                    batch_id, doc_id, chunk_id, source_section,
+                    source_text, source_sha256, clause_classification,
+                    normalized_rule, compile_status, compile_reason,
+                    requires_manual_review, rule_template_id,
+                    rule_binding_id, mapping_summary, audit_finding_index
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s
+                )
+                """,
+                (
+                    batch_id,
+                    row["doc_id"],
+                    row["chunk_id"],
+                    row["source_section"],
+                    row["source_text"],
+                    row["source_sha256"],
+                    row["clause_classification"],
+                    (
+                        Jsonb(row["normalized_rule"])
+                        if row["normalized_rule"] is not None
+                        else None
+                    ),
+                    row["compile_status"],
+                    row["compile_reason"],
+                    row["requires_manual_review"],
+                    row["rule_template_id"],
+                    row["rule_binding_id"],
+                    Jsonb(row["mapping_summary"]),
+                    row["audit_finding_index"],
+                ),
+            )
+        if complete_batch:
+            conn.execute(
+                """
+                UPDATE rule_extraction_batch
+                SET status = 'REVIEW_READY', completed_at = NOW()
+                WHERE batch_id = %s
+                """,
+                (batch_id,),
+            )
+        conn.commit()
+
+
+def finish_internal_run(dsn: str, *, run_id: str, failed: bool) -> None:
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(
+            """
+            UPDATE run
+            SET state = %s,
+                stage = 'RULE_EXTRACT_COMPLETE',
+                active_execution_started_at = NULL,
+                updated_at = NOW()
+            WHERE run_id = %s
+            """,
+            ("FAILED" if failed else "SUCCEEDED", run_id),
+        )
+
+
+def main() -> None:
+    args = parse_args()
+    chunks = load_chunks(args.dsn, args.target_release_id, args.limit)
+    if not chunks:
+        raise SystemExit("target release 没有可抽取的官方材料 chunk")
+    profile_fields = load_profile_fields(
+        args.dsn,
+        args.target_release_id,
+    )
+    if not profile_fields:
+        raise SystemExit("target release 没有资格画像字段目录")
+    snapshot = source_snapshot_sha256(chunks)
+    batch_id, session_id, run_id = create_batch(
+        args.dsn,
+        config_release_id=args.config_release_id,
+        target_release_id=args.target_release_id,
+        snapshot_sha256=snapshot,
+        model_id=args.model_id,
+        created_by=args.created_by,
+    )
+    rows: list[dict[str, Any]] = []
+    try:
+        with grpc.insecure_channel(args.gateway) as channel:
+            stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
+            for chunk in chunks:
+                output = extract_clause(
+                    stub,
+                    batch_id=batch_id,
+                    config_release_id=args.config_release_id,
+                    session_id=session_id,
+                    run_id=run_id,
+                    chunk=chunk,
+                    profile_fields=profile_fields,
+                )
+                rows.extend(
+                    candidate_rows(
+                        chunk,
+                        output,
+                        profile_fields=profile_fields,
+                    )
+                )
+        persist_candidates(args.dsn, batch_id=batch_id, rows=rows)
+        finish_internal_run(args.dsn, run_id=run_id, failed=False)
+    except Exception as exc:
+        with psycopg.connect(args.dsn, autocommit=True) as conn:
+            conn.execute(
+                """
+                UPDATE rule_extraction_batch
+                SET status = 'FAILED', error_message = %s, completed_at = NOW()
+                WHERE batch_id = %s
+                """,
+                (str(exc)[:1000], batch_id),
+            )
+        finish_internal_run(args.dsn, run_id=run_id, failed=True)
+        raise
+    summary = {
+        "batch_id": batch_id,
+        "target_release_id": args.target_release_id,
+        "source_snapshot_sha256": snapshot,
+        "chunk_count": len(chunks),
+        "candidate_count": len(rows),
+        "source_complete": args.limit == 0,
+        "status": "REVIEW_READY",
+    }
+    if args.output:
+        args.output.write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    print(json.dumps(summary, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

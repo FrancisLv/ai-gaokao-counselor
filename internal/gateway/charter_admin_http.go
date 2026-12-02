@@ -1,0 +1,475 @@
+package gateway
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	khttp "github.com/go-kratos/kratos/v2/transport/http"
+)
+
+const charterImportRequestBodyLimit = 256 << 20
+
+type charterImportHTTPRequest struct {
+	SourceChannel  string                `json:"source_channel"`
+	Manifest       CharterImportManifest `json:"manifest"`
+	Files          []charterHTTPFile     `json:"files"`
+	PackageBase64  string                `json:"package_base64"`
+	IdempotencyKey string                `json:"idempotency_key"`
+}
+
+type charterHTTPFile struct {
+	FileName      string `json:"file_name"`
+	MediaType     string `json:"media_type"`
+	ContentBase64 string `json:"content_base64"`
+}
+
+type charterActionHTTPRequest struct {
+	IdempotencyKey string `json:"idempotency_key"`
+	Reason         string `json:"reason"`
+}
+
+type ruleCandidateRevisionHTTPRequest struct {
+	NormalizedRule json.RawMessage `json:"normalized_rule"`
+	Reason         string          `json:"reason"`
+	IdempotencyKey string          `json:"idempotency_key"`
+}
+
+func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
+	route := server.Route("/")
+	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
+		if _, err := service.requireCharterAdmin(ctx); err != nil {
+			return err
+		}
+		limit := 100
+		if raw := strings.TrimSpace(ctx.Query().Get("limit")); raw != "" {
+			if _, err := fmt.Sscan(raw, &limit); err != nil {
+				return status.Error(codes.InvalidArgument, "INVALID_LIMIT")
+			}
+		}
+		items, err := service.charters.ListCharterImports(ctx, limit)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"imports": items})
+	})
+	route.GET("/v1/admin/universities", func(ctx khttp.Context) error {
+		if _, err := service.requireCharterAdmin(ctx); err != nil {
+			return err
+		}
+		items, err := service.charters.SearchUniversities(
+			ctx,
+			ctx.Query().Get("query"),
+		)
+		if err != nil {
+			return status.Error(codes.Internal, "UNIVERSITY_SEARCH_FAILED")
+		}
+		return ctx.Result(http.StatusOK, map[string]any{
+			"universities": items,
+		})
+	})
+	route.POST("/v1/admin/charter-imports:infer-metadata", func(ctx khttp.Context) error {
+		if _, err := service.requireCharterReviewer(ctx); err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		var request charterHTTPFile
+		if err := decodeCharterFileHTTPRequest(ctx.Request(), &request); err != nil {
+			return status.Error(codes.InvalidArgument, "METADATA_REQUEST_INVALID")
+		}
+		content, err := base64.StdEncoding.DecodeString(request.ContentBase64)
+		if err != nil {
+			return status.Error(codes.InvalidArgument, "FILE_BASE64_INVALID")
+		}
+		document, err := service.charters.InferCharterMetadata(
+			ctx,
+			request.FileName,
+			CharterSourceFile{
+				MediaType: request.MediaType,
+				Content:   content,
+			},
+		)
+		if err != nil {
+			return charterImportStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{
+			"document": document,
+		})
+	})
+	route.POST("/v1/admin/charter-imports", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		request, err := decodeCharterImportHTTPRequest(ctx.Request())
+		if err != nil {
+			return status.Error(codes.InvalidArgument, err.Error())
+		}
+		if strings.TrimSpace(request.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		files := make(map[string]CharterSourceFile, len(request.Files))
+		for _, file := range request.Files {
+			content, err := base64.StdEncoding.DecodeString(file.ContentBase64)
+			if err != nil {
+				return status.Error(codes.InvalidArgument, "FILE_BASE64_INVALID")
+			}
+			files[file.FileName] = CharterSourceFile{
+				MediaType: file.MediaType,
+				Content:   content,
+			}
+		}
+		batch, err := service.charters.ImportCharterBatch(
+			ctx,
+			principal,
+			CharterImportRequest{
+				SourceChannel: request.SourceChannel,
+				Actor:         principal,
+				Manifest:      request.Manifest,
+				Files:         files,
+			},
+		)
+		if err != nil {
+			return charterImportStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, batch)
+	})
+	route.GET("/v1/admin/charter-imports/{import_id}", func(ctx khttp.Context) error {
+		if _, err := service.requireCharterAdmin(ctx); err != nil {
+			return err
+		}
+		batch, err := service.charters.GetCharterImport(
+			ctx,
+			ctx.Vars().Get("import_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, batch)
+	})
+	route.POST("/v1/admin/charter-imports/{import_id}:parse", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if err := requireCharterActionKey(ctx.Request()); err != nil {
+			return err
+		}
+		batch, err := service.charters.ParseCharterImport(
+			ctx,
+			principal,
+			ctx.Vars().Get("import_id"),
+		)
+		if err != nil {
+			return charterImportStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, batch)
+	})
+	route.POST("/v1/admin/charter-imports/{import_id}:start-extraction", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if err := requireCharterActionKey(ctx.Request()); err != nil {
+			return err
+		}
+		batch, err := service.charters.StartCharterExtraction(
+			ctx,
+			principal,
+			ctx.Vars().Get("import_id"),
+		)
+		if err != nil {
+			return charterImportStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, batch)
+	})
+	route.POST("/v1/admin/charter-revisions/{revision_id}:void", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		var payload charterActionHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		if err := service.charters.VoidCharterRevision(
+			ctx,
+			principal,
+			ctx.Vars().Get("revision_id"),
+			payload.Reason,
+		); err != nil {
+			return charterImportStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"accepted": true})
+	})
+	route.POST("/v1/admin/rule-extraction-candidates/{candidate_id}:revise", func(ctx khttp.Context) error {
+		principal, err := service.requireRuleReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		var payload ruleCandidateRevisionHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if len(payload.NormalizedRule) == 0 ||
+			strings.TrimSpace(payload.Reason) == "" ||
+			strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "REVISION_FIELDS_REQUIRED")
+		}
+		var normalizedRule any
+		if err := json.Unmarshal(payload.NormalizedRule, &normalizedRule); err != nil {
+			return status.Error(codes.InvalidArgument, "NORMALIZED_RULE_INVALID")
+		}
+		if _, ok := normalizedRule.(map[string]any); !ok {
+			return status.Error(codes.InvalidArgument, "NORMALIZED_RULE_INVALID")
+		}
+		normalizedJSON, err := json.Marshal(normalizedRule)
+		if err != nil {
+			return status.Error(codes.InvalidArgument, "NORMALIZED_RULE_INVALID")
+		}
+		revision, err := service.admin.ReviseCandidate(
+			ctx,
+			principal,
+			ctx.Vars().Get("candidate_id"),
+			normalizedJSON,
+			payload.Reason,
+			payload.IdempotencyKey,
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, revision)
+	})
+}
+
+func (s *Service) requireRuleReviewer(ctx context.Context) (string, error) {
+	if s.admin == nil {
+		return "", status.Error(codes.Unavailable, "ADMIN_SERVICE_UNAVAILABLE")
+	}
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := s.requireAdminRequest(ctx, principal); err != nil {
+		return "", err
+	}
+	if err := s.admin.RequireRole(ctx, principal, "RULE_REVIEWER"); err != nil {
+		return "", adminStatusError(err)
+	}
+	return principal, nil
+}
+
+func (s *Service) requireCharterAdmin(ctx context.Context) (string, error) {
+	if s.admin == nil || s.charters == nil {
+		return "", status.Error(codes.Unavailable, "CHARTER_IMPORT_UNAVAILABLE")
+	}
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := s.requireAdminRequest(ctx, principal); err != nil {
+		return "", err
+	}
+	return principal, nil
+}
+
+func (s *Service) requireCharterReviewer(ctx context.Context) (string, error) {
+	principal, err := s.requireCharterAdmin(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := s.admin.RequireRole(ctx, principal, "RULE_REVIEWER"); err != nil {
+		return "", adminStatusError(err)
+	}
+	return principal, nil
+}
+
+func decodeCharterImportHTTPRequest(
+	request *http.Request,
+) (charterImportHTTPRequest, error) {
+	var decoded charterImportHTTPRequest
+	body, err := io.ReadAll(io.LimitReader(
+		request.Body,
+		charterImportRequestBodyLimit+1,
+	))
+	if err != nil {
+		return decoded, fmt.Errorf("REQUEST_BODY_INVALID")
+	}
+	if len(body) > charterImportRequestBodyLimit {
+		return decoded, fmt.Errorf("REQUEST_BODY_TOO_LARGE")
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return decoded, fmt.Errorf("REQUEST_BODY_INVALID")
+	}
+	if strings.TrimSpace(decoded.PackageBase64) != "" {
+		manifest, files, err := decodeCharterPackage(decoded.PackageBase64)
+		if err != nil {
+			return decoded, err
+		}
+		decoded.Manifest = manifest
+		decoded.Files = files
+	}
+	return decoded, nil
+}
+
+func decodeCharterFileHTTPRequest(request *http.Request, target any) error {
+	body, err := io.ReadAll(io.LimitReader(
+		request.Body,
+		charterImportRequestBodyLimit+1,
+	))
+	if err != nil {
+		return fmt.Errorf("REQUEST_BODY_INVALID")
+	}
+	if len(body) > charterImportRequestBodyLimit {
+		return fmt.Errorf("REQUEST_BODY_TOO_LARGE")
+	}
+	return json.Unmarshal(body, target)
+}
+
+func decodeCharterPackage(
+	encoded string,
+) (CharterImportManifest, []charterHTTPFile, error) {
+	var manifest CharterImportManifest
+	content, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return manifest, nil, fmt.Errorf("PACKAGE_BASE64_INVALID")
+	}
+	archive, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
+	if err != nil {
+		return manifest, nil, fmt.Errorf("PACKAGE_ZIP_INVALID")
+	}
+	files := []charterHTTPFile{}
+	manifestFound := false
+	for _, entry := range archive.File {
+		name := filepath.Base(entry.Name)
+		if name != entry.Name || strings.TrimSpace(name) == "" {
+			return manifest, nil, fmt.Errorf("PACKAGE_PATH_INVALID")
+		}
+		reader, err := entry.Open()
+		if err != nil {
+			return manifest, nil, fmt.Errorf("PACKAGE_ENTRY_INVALID")
+		}
+		payload, readErr := io.ReadAll(io.LimitReader(
+			reader,
+			charterMaxFileSize+1,
+		))
+		closeErr := reader.Close()
+		if readErr != nil || closeErr != nil {
+			return manifest, nil, fmt.Errorf("PACKAGE_ENTRY_INVALID")
+		}
+		if int64(len(payload)) > charterMaxFileSize {
+			return manifest, nil, fmt.Errorf("FILE_TOO_LARGE:%s", name)
+		}
+		if name == "manifest.json" {
+			manifestFound = true
+			if err := json.Unmarshal(payload, &manifest); err != nil {
+				return manifest, nil, fmt.Errorf("MANIFEST_INVALID")
+			}
+			continue
+		}
+		files = append(files, charterHTTPFile{
+			FileName:      name,
+			MediaType:     mediaTypeForFileName(name),
+			ContentBase64: base64.StdEncoding.EncodeToString(payload),
+		})
+	}
+	if !manifestFound {
+		return manifest, nil, fmt.Errorf("MANIFEST_MISSING")
+	}
+	return manifest, files, nil
+}
+
+func requireCharterActionKey(request *http.Request) error {
+	var payload charterActionHTTPRequest
+	if err := decodeJSONBody(request, &payload); err != nil {
+		return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+	}
+	if strings.TrimSpace(payload.IdempotencyKey) == "" {
+		return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+	}
+	return nil
+}
+
+func decodeJSONBody(request *http.Request, target any) error {
+	body, err := io.ReadAll(io.LimitReader(request.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, target)
+}
+
+func mediaTypeForFileName(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".pdf":
+		return "application/pdf"
+	case ".html", ".htm":
+		return "text/html"
+	case ".json":
+		return "application/json"
+	default:
+		return "text/plain"
+	}
+}
+
+func charterImportStatusError(err error) error {
+	switch {
+	case errorsIsAdmin(err):
+		return adminStatusError(err)
+	case strings.Contains(err.Error(), "METADATA_UNIVERSITY_LOOKUP_FAILED"):
+		return status.Error(codes.Internal, "CHARTER_IMPORT_FAILED")
+	case strings.Contains(err.Error(), "MANIFEST"),
+		strings.Contains(err.Error(), "FILE_"),
+		strings.Contains(err.Error(), "METADATA"),
+		strings.Contains(err.Error(), "INVALID_SOURCE"),
+		strings.Contains(err.Error(), "UNSUPPORTED_FILE"),
+		strings.Contains(err.Error(), "SOURCE_URI"),
+		strings.Contains(err.Error(), "ACQUIRED_AT"),
+		strings.Contains(err.Error(), "EFFECTIVE_"),
+		strings.Contains(err.Error(), "CHARTER_METADATA"),
+		strings.Contains(err.Error(), "VOID_REASON"),
+		strings.Contains(err.Error(), "CHARTER_ID"):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case strings.Contains(err.Error(), "CHARTER_ALREADY_EXISTS"):
+		return status.Error(codes.FailedPrecondition, "CHARTER_ALREADY_EXISTS")
+	default:
+		return status.Error(codes.Internal, "CHARTER_IMPORT_FAILED")
+	}
+}
+
+func errorsIsAdmin(err error) bool {
+	return errors.Is(err, ErrAdminForbidden) ||
+		errors.Is(err, ErrAdminNotFound) ||
+		errors.Is(err, ErrAdminConflict) ||
+		errors.Is(err, ErrAdminDeprecated)
+}

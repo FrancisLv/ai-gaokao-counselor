@@ -317,6 +317,10 @@ L 是硬上限而不是填充目标。可靠候选或资格合格的候选不足
 专业级优先于组级、院校级和省级；同具体度出现多个不同声明时无法得到唯一事实，
 整体结果阻断。FULL 才允许专业 PASS，PARTIAL、NONE 或没有声明都保持 UNKNOWN。
 覆盖在 release 发布后冻结，因此同一 run 不会因后续配置修改得到另一套结果。
+资格覆盖证明必须显式绑定 `university_id`。空 scope 或只有省年科批的声明不能证明
+任意学校章程已经审核，不得用于覆盖其他学校；一所学校的覆盖声明也不能使另一所学校
+的专业通过。审核页按审核任务中的真实学校聚合签署范围，服务端再次校验每个硬规则都
+被同一学校、同一报考范围的声明覆盖。
 
 专业级结果为 `PASS / FAIL / UNKNOWN / NOT_APPLICABLE / MISSING_REQUIRED_FACT`：
 明确限报优先为 FAIL；当前计划外专业为 NOT_APPLICABLE；规则所需画像事实缺失为
@@ -337,9 +341,12 @@ RunLifecycle 在确认画像后，以 run 绑定的 `release_id`、CONFIRMED rev
 事实快照和 `EstimateProb` 返回的当前候选组调用 `EvaluateEligibility`。只有
 `PASS` 或 `PASS_PARTIAL` 候选组可以进入 `OptimizeWishlist`；UNKNOWN、
 MISSING_REQUIRED_FACT、FAIL、BLOCKED 和未被资格结果覆盖的候选均不得进入正式资格
-集合。COMPLETE 才表示资格事实没有 UNKNOWN，可作为正式资格输入；PARTIAL 保留为
-诊断结果并明确 `formal_eligibility_ready=false`。PASS_PARTIAL 可以进入优化，但必须
-在结果中保留受限专业。资格结果不修改候选身份、概率或优化顺序。
+集合。候选池级评估可以为 PARTIAL：被剔除组的 UNKNOWN 只说明该组不能进入正式报告，
+不会把一个已经通过资格的子集重新变成未知。正式门禁的资格摘要只汇总保留下来的
+PASS / PASS_PARTIAL 组；这些组没有 UNKNOWN、没有规则冲突且适用声明为 FULL 时才可
+生成正式报告。若没有任何可保留组则 fail closed 返回候选不足，不得放行未知候选。
+PASS_PARTIAL 可以进入优化，但必须在结果中保留受限专业。资格结果不修改候选身份、
+概率或优化顺序。
 EvaluateEligibility 返回后，RunLifecycle 立即把资格摘要、release manifest 配置身份、
 Verifier 版本和 run 不可变创建日期写入不可变 `run_formal_gate_artifact`。该日期取
 持久化 `run.created_at` 的日期，不读取 worker 当前时钟；同一 run 在不同日期重建

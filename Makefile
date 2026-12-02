@@ -27,8 +27,8 @@ TORCH_INDEX_URL ?= https://download.pytorch.org/whl/cpu
 SQLC_VERSION := v1.30.0
 SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
-.PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-algo \
-        test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import up down logs run-gateway run-llm-gateway run-algo run-orchestrator
+.PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-algo build-charter-import charter-urls charter-manifest charter-import charter-extract charter-extract-worker \
+        test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -66,7 +66,7 @@ sqlc-check: $(SQLC) ## 校验 SQL 与已保存的生成代码一致，不改生�
 tidy: ## 拉取/整理 Go 依赖
 	go mod tidy
 
-build: build-gateway build-llm-gateway build-algo ## 编译三个 Go 服务
+build: build-gateway build-llm-gateway build-algo build-charter-import ## 编译服务与内部工具
 
 build-gateway: ## 编译 svc-gateway
 	go build -o bin/gateway ./cmd/gateway
@@ -74,6 +74,32 @@ build-llm-gateway: ## 编译 svc-llm-gateway
 	go build -o bin/llm-gateway ./cmd/llm-gateway
 build-algo: ## 编译 svc-algo
 	go build -o bin/algo ./cmd/algo
+
+build-charter-import: ## 编译招生章程批量导入工具
+	go build -o bin/charter-import ./cmd/charter-import
+
+charter-urls: ## 补全招生章程官方 URL
+	$(PY) scripts/enrich_charter_urls.py
+
+charter-import: ## 通过 gateway 批量导入招生章程目录
+	go run ./cmd/charter-import
+
+charter-manifest: ## 将旧版 TXT/JSON 章程原料转换为导入包
+	$(PY) scripts/build_charter_import_manifest.py
+
+charter-extract: ## 处理已解析、待抽取的招生章程
+	$(PY) scripts/process_charter_extractions.py
+
+charter-extract-worker: ## 常驻轮询并处理已启动的章程抽取任务；需 DSN/CONFIG_RELEASE_ID
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(CONFIG_RELEASE_ID)" || (echo '需设置 CONFIG_RELEASE_ID'; exit 1)
+	$(PY) scripts/process_charter_extractions.py \
+		--dsn "$(DSN)" \
+		--gateway "$(if $(LLM_GATEWAY_ADDR),$(LLM_GATEWAY_ADDR),127.0.0.1:9001)" \
+		--config-release-id "$(CONFIG_RELEASE_ID)" \
+		--created-by "$(if $(ACTOR),$(ACTOR),charter-extraction-worker)" \
+		--watch \
+		--poll-interval "$(if $(POLL_INTERVAL),$(POLL_INTERVAL),5)"
 
 .PHONY: test-integration test-integration-llmgw test-race coverage bench test-fuzz py-test m5b-release-gate tcp-smoke perf check compose-check docker-build
 
@@ -149,9 +175,91 @@ account-invites: ## 生成一次性账号邀请码；需 DSN，明文仅输出�
 		--count "$(if $(COUNT),$(COUNT),10)" \
 		--expires-days "$(if $(EXPIRES_DAYS),$(EXPIRES_DAYS),30)"
 
-acceptance-eligibility-seed: ## 为隔离验收库发布明确标注的合成 FULL 资格夹具；需 DSN
+acceptance-eligibility-seed: ## 为单所学校发布明确标注的合成 FULL 资格夹具；需 DSN/UNIVERSITY_ID
 	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
-	$(PY) scripts/seed_acceptance_eligibility.py --dsn "$(DSN)" --release-id "$(if $(RELEASE_ID),$(RELEASE_ID),rel_legacy_v1)"
+	@test -n "$(UNIVERSITY_ID)" || (echo '需设置 UNIVERSITY_ID'; exit 1)
+	$(PY) scripts/seed_acceptance_eligibility.py --dsn "$(DSN)" --release-id "$(if $(RELEASE_ID),$(RELEASE_ID),rel_legacy_v1)" --university-id "$(UNIVERSITY_ID)"
+
+rule-import: ## 导入 rule_extract 输出为待审核候选；需 DSN/RELEASE_ID/RULE_INPUT
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(RELEASE_ID)" || (echo '需设置 RELEASE_ID'; exit 1)
+	@test -n "$(RULE_INPUT)" || (echo '需设置 RULE_INPUT'; exit 1)
+	$(PY) scripts/import_rule_extraction_candidates.py \
+		--dsn "$(DSN)" \
+		--release-id "$(RELEASE_ID)" \
+		--input "$(RULE_INPUT)" \
+		--created-by "$(if $(ACTOR),$(ACTOR),rule-editor)"
+
+rule-extract: ## 通过 llm-gateway 从目标 release 官方材料抽取资格规则候选
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(RELEASE_ID)" || (echo '需设置 RELEASE_ID'; exit 1)
+	@test -n "$(CONFIG_RELEASE_ID)" || (echo '需设置 CONFIG_RELEASE_ID'; exit 1)
+	$(PY) scripts/extract_rule_candidates.py \
+		--dsn "$(DSN)" \
+		--gateway "$(if $(LLM_GATEWAY_ADDR),$(LLM_GATEWAY_ADDR),127.0.0.1:9001)" \
+		--config-release-id "$(CONFIG_RELEASE_ID)" \
+		--target-release-id "$(RELEASE_ID)" \
+		--created-by "$(if $(ACTOR),$(ACTOR),rule-editor)" \
+		--limit "$(if $(LIMIT),$(LIMIT),0)"
+
+rule-admin: ## 内部规则审核/发布/覆盖证明 CLI；参数经 ARGS 传入
+	@test -n "$(ARGS)" || (echo '需设置 ARGS，例如 ARGS="review --dsn ..."'; exit 1)
+	go run ./cmd/rule-admin $(ARGS)
+
+admin-provision: ## 开通独立员工账号并输出一次性设置凭据；需 DSN/EMPLOYEE_USERNAME/ADMIN_ROLES
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(EMPLOYEE_USERNAME)" || (echo '需设置 EMPLOYEE_USERNAME'; exit 1)
+	@test -n "$(ADMIN_ROLES)" || (echo '需设置 ADMIN_ROLES'; exit 1)
+	ALGO_DATA_DSN="$(DSN)" go run ./cmd/rule-admin provision-employee \
+		--username "$(EMPLOYEE_USERNAME)" \
+		--display-name "$(if $(EMPLOYEE_DISPLAY_NAME),$(EMPLOYEE_DISPLAY_NAME),内部员工)" \
+		--roles "$(ADMIN_ROLES)" \
+		--actor "$(if $(ACTOR),$(ACTOR),ops-admin)"
+
+admin-grant: ## 给员工授予角色；需 DSN/EMPLOYEE_ID/ADMIN_ROLE
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(EMPLOYEE_ID)" || (echo '需设置 EMPLOYEE_ID'; exit 1)
+	@test -n "$(ADMIN_ROLE)" || (echo '需设置 ADMIN_ROLE'; exit 1)
+	ALGO_DATA_DSN="$(DSN)" go run ./cmd/rule-admin grant-employee-role \
+		--employee-id "$(EMPLOYEE_ID)" \
+		--role "$(ADMIN_ROLE)" \
+		--actor "$(if $(ACTOR),$(ACTOR),ops-admin)"
+
+admin-revoke: ## 撤销员工角色；需 DSN/EMPLOYEE_ID/ADMIN_ROLE
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(EMPLOYEE_ID)" || (echo '需设置 EMPLOYEE_ID'; exit 1)
+	@test -n "$(ADMIN_ROLE)" || (echo '需设置 ADMIN_ROLE'; exit 1)
+	ALGO_DATA_DSN="$(DSN)" go run ./cmd/rule-admin revoke-employee-role \
+		--employee-id "$(EMPLOYEE_ID)" \
+		--role "$(ADMIN_ROLE)" \
+		--actor "$(if $(ACTOR),$(ACTOR),ops-admin)"
+
+admin-disable: ## 停用员工并撤销全部会话；需 DSN/EMPLOYEE_ID/REASON
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(EMPLOYEE_ID)" || (echo '需设置 EMPLOYEE_ID'; exit 1)
+	@test -n "$(REASON)" || (echo '需设置 REASON'; exit 1)
+	ALGO_DATA_DSN="$(DSN)" go run ./cmd/rule-admin disable-employee \
+		--employee-id "$(EMPLOYEE_ID)" \
+		--reason "$(REASON)" \
+		--actor "$(if $(ACTOR),$(ACTOR),ops-admin)"
+
+admin-enable: ## 重新启用员工并显式确认角色；需 DSN/EMPLOYEE_ID/ADMIN_ROLES
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(EMPLOYEE_ID)" || (echo '需设置 EMPLOYEE_ID'; exit 1)
+	@test -n "$(ADMIN_ROLES)" || (echo '需设置 ADMIN_ROLES'; exit 1)
+	ALGO_DATA_DSN="$(DSN)" go run ./cmd/rule-admin enable-employee \
+		--employee-id "$(EMPLOYEE_ID)" \
+		--roles "$(ADMIN_ROLES)" \
+		--actor "$(if $(ACTOR),$(ACTOR),ops-admin)"
+
+admin-reissue: ## 重签员工设置凭据并撤销会话；需 DSN/EMPLOYEE_ID/REASON
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	@test -n "$(EMPLOYEE_ID)" || (echo '需设置 EMPLOYEE_ID'; exit 1)
+	@test -n "$(REASON)" || (echo '需设置 REASON'; exit 1)
+	ALGO_DATA_DSN="$(DSN)" go run ./cmd/rule-admin reissue-employee-setup \
+		--employee-id "$(EMPLOYEE_ID)" \
+		--reason "$(REASON)" \
+		--actor "$(if $(ACTOR),$(ACTOR),ops-admin)"
 
 admission-group-lineage: ## 构建 release 绑定的跨年院校专业组身份映射；默认物理类+历史类，需 DSN
 	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)

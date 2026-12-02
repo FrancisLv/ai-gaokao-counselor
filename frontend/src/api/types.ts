@@ -50,12 +50,22 @@ export interface InterruptView {
   profileVersion?: string;
   fields?: Record<string, ProfileFieldView>;
   regionClarification?: RegionClarification;
+  affectedGroupCount?: number;
   findings?: Array<{
     code: string;
     fieldKeys: string[];
     blocking: boolean;
     messageKey: string;
   }>;
+}
+
+export interface BackfillFieldSpec {
+  key: string;
+  label: string;
+  valueType: "ENUM" | "INT" | "VISION" | "STRING";
+  options?: Array<{ value: string; label: string }>;
+  minimum?: number;
+  maximum?: number;
 }
 
 export interface RegionPreset {
@@ -304,6 +314,12 @@ export interface WishlistDraftRisk {
   expectedSatisfaction?: number;
 }
 
+export interface WishlistDraftRiskPreview {
+  risk: WishlistDraftRisk;
+  requiresConfirmation: boolean;
+  warningCodes: string[];
+}
+
 export interface WishlistDraft {
   draftVersionId: string;
   resultVersion: string;
@@ -424,4 +440,223 @@ export interface ConversationReply {
   status: string;
   assistantMessage: string;
   regionClarification?: RegionClarification;
+}
+
+export interface AdminSession {
+  employeeId?: string;
+  username?: string;
+  displayName?: string;
+  mfaRequired?: boolean;
+  roles: Array<"RULE_REVIEWER" | "RULE_PUBLISHER" | "DATA_GOVERNANCE">;
+}
+
+export interface AdminExtractionBatch {
+  batchId: string;
+  releaseId: string;
+  status: string;
+  sourceSnapshotSha256: string;
+  promptTemplateKey: string;
+  promptTemplateVersion: string;
+  responseSchemaKey: string;
+  responseSchemaVersion: string;
+  modelId: string;
+  createdBy: string;
+  createdAt: string;
+  completedAt?: string;
+  errorMessage?: string;
+  candidateCount: number;
+  pendingCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  schoolNames: string[];
+  applicationYears: number[];
+  reviewPlanStatus?: string;
+}
+
+export interface AdminExtractionCandidate {
+  candidateId: string;
+  batchId: string;
+  docId: string;
+  chunkId: string;
+  sourceSection: string;
+  sourceText: string;
+  sourceSha256: string;
+  clauseClassification: string;
+  normalizedRuleJson: string;
+  compileStatus: string;
+  compileReason: string;
+  reviewStatus:
+    | "PENDING"
+    | "AUTO_APPROVED"
+    | "APPROVED"
+    | "REJECTED"
+    | "EXCLUDED";
+  reviewedBy?: string;
+  reviewedAt?: string;
+  promotedRuleId?: string;
+  promotedRuleVersion: number;
+  createdAt: string;
+  ruleTemplateId?: string;
+  ruleBindingId?: string;
+  mappingSummaryJson?: string;
+  auditFindingIndex?: number;
+  auditDisposition?: string;
+  auditDispositionReason?: string;
+  auditResolvedCandidateId?: string;
+  scopeContext?: AdminRuleScopeContext;
+}
+
+export interface AdminRuleScopeMajor {
+  majorCode: string;
+  majorName: string;
+}
+
+export interface AdminRuleScopeContext {
+  universityId: number;
+  universityName: string;
+  schoolId: string;
+  province: string;
+  applicationYear: number;
+  category: string;
+  batch: string;
+  majorGroup: string;
+  majorCode: string;
+  selectedMajorName: string;
+  majors: AdminRuleScopeMajor[];
+}
+
+export interface AdminRuleReleaseReadiness {
+  ready: boolean;
+  status: string;
+  blockingReasons: string[];
+}
+
+export interface AdminRuleReviewTask {
+  taskId: string;
+  lane: "INFORMATIONAL" | "AUDIT" | "AUTO" | "EXCEPTION" | "SAMPLE";
+  riskReason: string;
+  ruleType: string;
+  taskKey: string;
+  patternFamilyId: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  decisionReason: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  candidateIds: string[];
+  members: AdminExtractionCandidate[];
+}
+
+export interface AdminRuleReviewPlan {
+  planId: string;
+  batchId: string;
+  releaseId: string;
+  sourceSnapshotSha256: string;
+  reviewPolicyVersion: string;
+  planSha256: string;
+  revision: number;
+  status: string;
+  candidateCount: number;
+  informationalCount: number;
+  autoCount: number;
+  autoEligibleCount: number;
+  exceptionCount: number;
+  sampleCount: number;
+  auditFindingCount?: number;
+  auditUnresolvedCount?: number;
+  autoReviewEnabled: boolean;
+  autoReviewShadowEnabled: boolean;
+  patternFamilyCount: number;
+  bindingExceptionClusterCount: number;
+  bindingExceptionClusters: AdminBindingExceptionCluster[];
+  tasks: AdminRuleReviewTask[];
+  readiness: AdminRuleReleaseReadiness;
+}
+
+export interface AdminBindingExceptionCluster {
+  clusterId: string;
+  releaseId: string;
+  province: string;
+  applicationYear: number;
+  category: string;
+  batch: string;
+  kind: string;
+  sourceMajorName: string;
+  adapterVersion: string;
+  adapterSha256: string;
+  status: "OPEN" | "RESOLVED" | "DISMISSED";
+  memberCount: number;
+  resolutionKind: string;
+  targetMajorName: string;
+  resolutionReason: string;
+  reviewedBy: string;
+  resolutionAt: string;
+}
+
+export interface CharterUniversity {
+  university_id: number;
+  school_id: string;
+  name: string;
+  province: string;
+}
+
+export interface CharterImportItem {
+  item_index: number;
+  revision_id: string;
+  charter_id: string;
+  file_name: string;
+  title: string;
+  university_id: number;
+  school_id: string;
+  application_year: number;
+  source_uri: string;
+  acquired_from_uri: string;
+  source_uri_type: string;
+  provinces: string[];
+  categories: string[];
+  batches: string[];
+  effective_from: string;
+  effective_to: string;
+  acquired_method: string;
+  file_sha256: string;
+  status: string;
+  provenance_status: string;
+  error_code: string;
+  error_message: string;
+  created_at: string;
+}
+
+export interface CharterImportBatch {
+  import_id: string;
+  source_channel: string;
+  manifest_sha256: string;
+  status: string;
+  created_by: string;
+  created_at: string;
+  items: CharterImportItem[];
+}
+
+export interface CharterImportSummary {
+  import_id: string;
+  source_channel: string;
+  manifest_sha256: string;
+  status: string;
+  created_by: string;
+  created_at: string;
+  file_count: number;
+}
+
+export interface AdminRuleVersion {
+  ruleId: string;
+  version: number;
+  ruleKey: string;
+  ruleType: string;
+  scopeJson: string;
+  requiredProfileFieldsJson: string;
+  expressionJson: string;
+  reasonCode: string;
+  reviewStatus: string;
+  releaseId?: string;
+  reviewedBy?: string;
+  publishedBy?: string;
+  failureReason?: string;
 }

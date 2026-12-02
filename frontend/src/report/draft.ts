@@ -4,6 +4,40 @@ import type {
   WishlistDraftGroup,
 } from "../api/types";
 
+export interface DraftSaveFeedback {
+  kind: "success";
+  title: string;
+  message: string;
+  status: string;
+}
+
+export function savedDraftFeedback(
+  previousVersion: number,
+  savedVersion: number,
+): DraftSaveFeedback {
+  const updated = previousVersion > 0;
+  return {
+    kind: "success",
+    title: updated ? "草稿更新成功" : "草稿保存成功",
+    message: updated
+      ? `页面修改已保存为新版本 ${savedVersion}，旧版本仍可在“我的志愿表”中查看。`
+      : `当前拟填专业和顺序已保存为版本 ${savedVersion}。`,
+    status: updated
+      ? `草稿已更新，当前版本 ${savedVersion}`
+      : `草稿已保存，当前版本 ${savedVersion}`,
+  };
+}
+
+export function draftRiskWarningLabels(codes: string[]): string[] {
+  const labels: Record<string, string> = {
+    SAFE_GUARD_SHORTFALL:
+      "稳拿保底数量不足，方案的下限保护较弱。",
+    HIGH_SLIP_RATE:
+      "估算滑档率达到高风险阈值，请重点检查保底组。",
+  };
+  return codes.map((code) => labels[code] ?? code);
+}
+
 export function defaultMajorCodes(
   section: Pick<FormalReportSection, "majors">,
 ): string[] {

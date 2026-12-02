@@ -1,10 +1,20 @@
 import type {
+  AdminBindingExceptionCluster,
+  AdminExtractionBatch,
+  AdminExtractionCandidate,
+  AdminRuleReviewPlan,
+  AdminRuleVersion,
+  AdminSession,
   CancelReceipt,
   ChatMessageView,
   ChatSessionDetail,
+  CharterImportBatch,
+  CharterImportSummary,
+  CharterUniversity,
   ConversationReply,
   CreatePlanReply,
   PolicyQueryForm,
+  ProfileFieldView,
   RegionAnswer,
   RunEvent,
   RunView,
@@ -12,6 +22,7 @@ import type {
   SessionSummary,
   WishlistDraft,
   WishlistDraftGroup,
+  WishlistDraftRiskPreview,
 } from "./types";
 
 export class GatewayError extends Error {
@@ -23,13 +34,14 @@ export class GatewayError extends Error {
   }
 }
 
-function headers(contentType = true): Record<string, string> {
+function headers(contentType = true, admin = false): Record<string, string> {
   const result: Record<string, string> = {};
   if (contentType) result["Content-Type"] = "application/json";
+  const cookieName = admin ? "counselor_admin_csrf" : "counselor_csrf";
   const csrf = document.cookie
     .split(";")
     .map((item) => item.trim())
-    .find((item) => item.startsWith("counselor_csrf="))
+    .find((item) => item.startsWith(`${cookieName}=`))
     ?.split("=")
     .slice(1)
     .join("=");
@@ -153,6 +165,583 @@ export async function getAccount(): Promise<{ account: Account }> {
   return parseResponse(response);
 }
 
+export async function getAdminSession(): Promise<AdminSession> {
+  const response = await fetch("/v1/admin/auth/session", {
+    headers: headers(false, true),
+  });
+  const payload = await parseResponse<
+    { employee?: AdminSession } & Partial<AdminSession>
+  >(response);
+  if (payload.employee) {
+    return {
+      ...payload.employee,
+      mfaRequired:
+        payload.mfaRequired ?? payload.employee.mfaRequired ?? true,
+    };
+  }
+  return {
+    employeeId: payload.employeeId,
+    username: payload.username,
+    displayName: payload.displayName,
+    mfaRequired: payload.mfaRequired,
+    roles: payload.roles ?? [],
+  };
+}
+
+export async function getAdminAuthMode(): Promise<{ mfaRequired: boolean }> {
+  const response = await fetch("/v1/admin/auth/mode", {
+    headers: headers(false, true),
+  });
+  return parseResponse(response);
+}
+
+export async function setupEmployeeAccount(input: {
+  setupToken: string;
+  password: string;
+}): Promise<{
+  employee: AdminSession;
+  mfaRequired: boolean;
+  totpSecret: string;
+  totpUri: string;
+  recoveryCodes: string[];
+}> {
+  const response = await fetch("/v1/admin/auth/setup", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify(input),
+  });
+  return parseResponse(response);
+}
+
+export async function loginEmployee(input: {
+  username: string;
+  password: string;
+  totpCode?: string;
+  recoveryCode?: string;
+}): Promise<{ employee: AdminSession; mfaRequired: boolean }> {
+  const response = await fetch("/v1/admin/auth/login", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify(input),
+  });
+  return parseResponse(response);
+}
+
+export async function logoutEmployee(): Promise<void> {
+  const response = await fetch("/v1/admin/auth/logout", {
+    method: "POST",
+    headers: headers(true, true),
+    body: "{}",
+  });
+  await parseResponse(response);
+}
+
+export async function changeEmployeePassword(input: {
+  currentPassword: string;
+  totpCode: string;
+  newPassword: string;
+}): Promise<void> {
+  const response = await fetch("/v1/admin/auth/password:change", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify(input),
+  });
+  await parseResponse(response);
+}
+
+export async function regenerateEmployeeRecoveryCodes(input: {
+  currentPassword: string;
+  totpCode: string;
+}): Promise<string[]> {
+  const response = await fetch(
+    "/v1/admin/auth/recovery-codes:regenerate",
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify(input),
+    },
+  );
+  const payload = await parseResponse<{ recoveryCodes: string[] }>(response);
+  return payload.recoveryCodes;
+}
+
+export async function rotateEmployeeTOTP(input: {
+  currentPassword: string;
+  totpCode: string;
+}): Promise<{
+  employee: AdminSession;
+  totpSecret: string;
+  totpUri: string;
+  recoveryCodes: string[];
+}> {
+  const response = await fetch("/v1/admin/auth/totp:rotate", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify(input),
+  });
+  return parseResponse(response);
+}
+
+export async function listAdminBatches(
+  status = "",
+): Promise<AdminExtractionBatch[]> {
+  const query = new URLSearchParams({ limit: "100", offset: "0" });
+  if (status) query.set("status", status);
+  const response = await fetch(
+    `/v1/admin/rule-extraction-batches?${query}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    batches?: AdminExtractionBatch[];
+  }>(response);
+  return payload.batches ?? [];
+}
+
+export async function listCharterImports(): Promise<CharterImportSummary[]> {
+  const response = await fetch("/v1/admin/charter-imports?limit=100", {
+    headers: headers(false, true),
+  });
+  const payload = await parseResponse<{
+    imports?: CharterImportSummary[];
+  }>(response);
+  return payload.imports ?? [];
+}
+
+export async function getCharterImport(
+  importId: string,
+): Promise<CharterImportBatch> {
+  const response = await fetch(
+    `/v1/admin/charter-imports/${encodeURIComponent(importId)}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<CharterImportBatch>(response);
+}
+
+export async function searchCharterUniversities(
+  query: string,
+): Promise<CharterUniversity[]> {
+  const params = new URLSearchParams({ query });
+  const response = await fetch(`/v1/admin/universities?${params}`, {
+    headers: headers(false, true),
+  });
+  const payload = await parseResponse<{
+    universities?: CharterUniversity[];
+  }>(response);
+  return payload.universities ?? [];
+}
+
+export async function inferCharterMetadata(input: {
+  fileName: string;
+  mediaType: string;
+  contentBase64: string;
+}): Promise<Record<string, unknown>> {
+  const response = await fetch("/v1/admin/charter-imports:infer-metadata", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify({
+      file_name: input.fileName,
+      media_type: input.mediaType,
+      content_base64: input.contentBase64,
+    }),
+  });
+  const payload = await parseResponse<{
+    document?: Record<string, unknown>;
+  }>(response);
+  if (!payload.document) {
+    throw new GatewayError("METADATA_DOCUMENT_MISSING", 500);
+  }
+  return payload.document;
+}
+
+export async function importCharterBatch(input: {
+  sourceChannel: "MANUAL_UPLOAD" | "BULK_IMPORT";
+  manifest: Record<string, unknown>;
+  files: Array<{
+    fileName: string;
+    mediaType: string;
+    contentBase64: string;
+  }>;
+  packageBase64?: string;
+  idempotencyKey: string;
+}): Promise<CharterImportBatch> {
+  const response = await fetch("/v1/admin/charter-imports", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify({
+      source_channel: input.sourceChannel,
+      manifest: input.manifest,
+      files: input.files.map((file) => ({
+        file_name: file.fileName,
+        media_type: file.mediaType,
+        content_base64: file.contentBase64,
+      })),
+      package_base64: input.packageBase64 ?? "",
+      idempotency_key: input.idempotencyKey,
+    }),
+  });
+  return parseResponse<CharterImportBatch>(response);
+}
+
+export async function parseCharterImport(
+  importId: string,
+  idempotencyKey: string,
+): Promise<CharterImportBatch> {
+  const response = await fetch(
+    `/v1/admin/charter-imports/${encodeURIComponent(importId)}:parse`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    },
+  );
+  return parseResponse<CharterImportBatch>(response);
+}
+
+export async function startCharterExtraction(
+  importId: string,
+  idempotencyKey: string,
+): Promise<CharterImportBatch> {
+  const response = await fetch(
+    `/v1/admin/charter-imports/${encodeURIComponent(importId)}:start-extraction`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    },
+  );
+  return parseResponse<CharterImportBatch>(response);
+}
+
+export async function voidCharterRevision(input: {
+  revisionId: string;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<void> {
+  const response = await fetch(
+    `/v1/admin/charter-revisions/${encodeURIComponent(input.revisionId)}:void`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        reason: input.reason,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  await parseResponse(response);
+}
+
+export async function getAdminBatch(batchId: string): Promise<{
+  batch: AdminExtractionBatch;
+  candidates: AdminExtractionCandidate[];
+}> {
+  const response = await fetch(
+    `/v1/admin/rule-extraction-batches/${encodeURIComponent(batchId)}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    batch?: AdminExtractionBatch;
+    candidates?: AdminExtractionCandidate[];
+  }>(response);
+  if (!payload.batch) throw new Error("ADMIN_BATCH_EMPTY");
+  return {
+    batch: payload.batch,
+    candidates: payload.candidates ?? [],
+  };
+}
+
+export async function reviewAdminCandidate(
+  candidateId: string,
+  decision: "APPROVED" | "REJECTED",
+  idempotencyKey: string,
+): Promise<void> {
+  const response = await fetch(
+    `/v1/admin/rule-extraction-candidates/${encodeURIComponent(candidateId)}:review`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        candidate_id: candidateId,
+        decision,
+        idempotency_key: idempotencyKey,
+      }),
+    },
+  );
+  await parseResponse(response);
+}
+
+export async function reviseAdminCandidate(input: {
+  candidateId: string;
+  normalizedRule: Record<string, unknown>;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<{
+  candidateId: string;
+  compileStatus: string;
+  compileReason: string;
+  supersedesCandidateId: string;
+  reviewPlanStale: boolean;
+}> {
+  const response = await fetch(
+    `/v1/admin/rule-extraction-candidates/${encodeURIComponent(input.candidateId)}:revise`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        normalized_rule: input.normalizedRule,
+        reason: input.reason,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  const payload = await parseResponse<{
+    candidate_id: string;
+    compile_status: string;
+    compile_reason: string;
+    supersedes_candidate_id: string;
+    review_plan_stale: boolean;
+  }>(response);
+  return {
+    candidateId: payload.candidate_id,
+    compileStatus: payload.compile_status,
+    compileReason: payload.compile_reason,
+    supersedesCandidateId: payload.supersedes_candidate_id,
+    reviewPlanStale: payload.review_plan_stale,
+  };
+}
+
+export async function promoteAdminCandidate(
+  candidateId: string,
+  idempotencyKey: string,
+): Promise<{ ruleId: string; version: number }> {
+  const response = await fetch(
+    `/v1/admin/rule-extraction-candidates/${encodeURIComponent(candidateId)}:promote`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        candidate_id: candidateId,
+        idempotency_key: idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<{ ruleId: string; version: number }>(response);
+}
+
+export async function attestAdminCoverage(input: {
+  batchId: string;
+  ruleType: string;
+  scopeJson: string;
+  notes: string;
+  idempotencyKey: string;
+}): Promise<void> {
+  const response = await fetch(
+    `/v1/admin/rule-extraction-batches/${encodeURIComponent(input.batchId)}:attest-coverage`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        batch_id: input.batchId,
+        rule_type: input.ruleType,
+        scope_json: input.scopeJson,
+        notes: input.notes,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  await parseResponse(response);
+}
+
+export async function getAdminRuleReviewPlan(
+  batchId: string,
+): Promise<AdminRuleReviewPlan | null> {
+  const response = await fetch(
+    `/v1/admin/rule-extraction-batches/${encodeURIComponent(batchId)}/review-plan`,
+    { headers: headers(false, true) },
+  );
+  if (response.status === 404) {
+    return null;
+  }
+  const payload = await parseResponse<{ plan?: AdminRuleReviewPlan }>(response);
+  return payload.plan ?? null;
+}
+
+export async function resolveAdminBindingExceptionCluster(input: {
+  clusterId: string;
+  resolutionKind:
+    | "ALIAS_TO_MAJOR"
+    | "NO_PLAN_MATCH_CONFIRMED"
+    | "MANUAL_REVIEW_REQUIRED";
+  targetMajorName?: string;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<AdminBindingExceptionCluster> {
+  const response = await fetch(
+    `/v1/admin/binding-exception-clusters/${encodeURIComponent(input.clusterId)}:resolve`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        cluster_id: input.clusterId,
+        resolution_kind: input.resolutionKind,
+        target_major_name: input.targetMajorName ?? "",
+        reason: input.reason,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  const payload = await parseResponse<{
+    cluster?: AdminBindingExceptionCluster;
+  }>(response);
+  if (!payload.cluster) throw new Error("BINDING_EXCEPTION_CLUSTER_EMPTY");
+  return payload.cluster;
+}
+
+export async function prepareAdminRuleReview(
+  batchId: string,
+  policyVersion: string,
+  idempotencyKey: string,
+): Promise<AdminRuleReviewPlan> {
+  const response = await fetch(
+    `/v1/admin/rule-extraction-batches/${encodeURIComponent(batchId)}:prepare-review`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        batch_id: batchId,
+        review_policy_version: policyVersion,
+        idempotency_key: idempotencyKey,
+      }),
+    },
+  );
+  const payload = await parseResponse<{ plan?: AdminRuleReviewPlan }>(response);
+  if (!payload.plan) throw new Error("ADMIN_REVIEW_PLAN_EMPTY");
+  return payload.plan;
+}
+
+export async function submitAdminRuleReview(input: {
+  planId: string;
+  expectedRevision: number;
+  expectedPlanSha256: string;
+  decisions: Array<{
+    taskId: string;
+    decision: "APPROVED" | "REJECTED";
+    reason?: string;
+  }>;
+  auditDispositions?: Array<{
+    candidateId: string;
+    disposition: "NO_RULE_REQUIRED" | "COVERED_BY_RULE" | "DATA_HANDLED";
+    reason: string;
+    coveredCandidateId?: string;
+  }>;
+  signoffs?: Array<{
+    ruleType: string;
+    scopeJson: string;
+    notes: string;
+  }>;
+  idempotencyKey: string;
+}): Promise<AdminRuleReviewPlan> {
+  const response = await fetch(
+    `/v1/admin/rule-review-plans/${encodeURIComponent(input.planId)}:submit`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        plan_id: input.planId,
+        expected_revision: input.expectedRevision,
+        expected_plan_sha256: input.expectedPlanSha256,
+        decisions: input.decisions.map((decision) => ({
+          task_id: decision.taskId,
+          expected_plan_sha256: input.expectedPlanSha256,
+          decision: decision.decision,
+          reason: decision.reason ?? "",
+        })),
+        audit_dispositions: (input.auditDispositions ?? []).map(
+          (disposition) => ({
+            candidate_id: disposition.candidateId,
+            expected_plan_sha256: input.expectedPlanSha256,
+            disposition: disposition.disposition,
+            reason: disposition.reason,
+            covered_candidate_id: disposition.coveredCandidateId ?? "",
+          }),
+        ),
+        signoffs: (input.signoffs ?? []).map((signoff) => ({
+          rule_type: signoff.ruleType,
+          scope_json: signoff.scopeJson,
+          notes: signoff.notes,
+        })),
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  const payload = await parseResponse<{ plan?: AdminRuleReviewPlan }>(response);
+  if (!payload.plan) throw new Error("ADMIN_REVIEW_PLAN_EMPTY");
+  return payload.plan;
+}
+
+export async function publishAdminRuleReview(input: {
+  planId: string;
+  idempotencyKey: string;
+}): Promise<AdminRuleReviewPlan> {
+  const response = await fetch(
+    `/v1/admin/rule-review-plans/${encodeURIComponent(input.planId)}:publish`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        plan_id: input.planId,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  const payload = await parseResponse<{ plan?: AdminRuleReviewPlan }>(response);
+  if (!payload.plan) throw new Error("ADMIN_REVIEW_PLAN_EMPTY");
+  return payload.plan;
+}
+
+export async function listAdminRules(
+  releaseId: string,
+): Promise<AdminRuleVersion[]> {
+  const query = new URLSearchParams({
+    release_id: releaseId,
+    limit: "200",
+    offset: "0",
+  });
+  const response = await fetch(`/v1/admin/rules?${query}`, {
+    headers: headers(false, true),
+  });
+  const payload = await parseResponse<{
+    rules?: AdminRuleVersion[];
+  }>(response);
+  return payload.rules ?? [];
+}
+
+export async function transitionAdminRule(input: {
+  ruleId: string;
+  version: number;
+  target: "REVIEWED" | "PUBLISHED" | "REVOKED";
+  releaseId: string;
+  reason?: string;
+  idempotencyKey: string;
+}): Promise<void> {
+  const response = await fetch(
+    `/v1/admin/rules/${encodeURIComponent(input.ruleId)}/versions/${input.version}:transition`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        rule_id: input.ruleId,
+        version: input.version,
+        target: input.target,
+        release_id: input.releaseId,
+        reason: input.reason ?? "",
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  await parseResponse(response);
+}
+
 export async function updateAccount(
   nickname: string,
 ): Promise<{ account: Account }> {
@@ -214,6 +803,16 @@ export async function revokeSensitiveConsent(): Promise<number> {
   });
   const payload = await parseResponse<{ revokedCount?: number }>(response);
   return payload.revokedCount ?? 0;
+}
+
+export async function grantSensitiveConsent(): Promise<string> {
+  const response = await fetch("/v1/account/consents/sensitive:grant", {
+    method: "POST",
+    headers: headers(),
+    body: "{}",
+  });
+  const payload = await parseResponse<{ policyVersion?: string }>(response);
+  return payload.policyVersion ?? "";
 }
 
 export async function listWishlists(
@@ -523,6 +1122,28 @@ export async function saveWishlistDraft(
   return draft;
 }
 
+export async function previewWishlistDraftRisk(
+  resultVersion: string,
+  groups: WishlistDraftGroup[],
+): Promise<WishlistDraftRiskPreview> {
+  const response = await fetch(
+    `/v1/results/${encodeURIComponent(resultVersion)}/wishlist-draft:preview-risk`,
+    {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({
+        result_version: resultVersion,
+        groups: groups.map((group) => ({
+          university_code: group.universityCode,
+          major_group: group.majorGroup,
+          major_codes: group.majorCodes,
+        })),
+      }),
+    },
+  );
+  return parseResponse<WishlistDraftRiskPreview>(response);
+}
+
 function normalizeWishlistDraft(
   draft: WishlistDraft | undefined,
 ): WishlistDraft | null {
@@ -556,6 +1177,59 @@ export async function confirmProfile(
           profile_version: command.profileVersion,
           idempotency_key: command.idempotencyKey,
           answer: { type: "CONFIRM_PROFILE" },
+        }),
+      }),
+    },
+  );
+  return parseResponse(response);
+}
+
+export async function answerEligibilityBackfill(
+  sessionId: string,
+  command: {
+    runId: string;
+    interruptId: string;
+    expectedStateVersion: number;
+    profileVersion: string;
+    idempotencyKey: string;
+    fields?: Record<string, ProfileFieldView>;
+    declineFieldKeys?: string[];
+  },
+): Promise<{ runId: string; sessionId: string; status: string }> {
+  const answer = command.declineFieldKeys
+    ? {
+        type: "DECLINE_FIELDS",
+        field_keys: command.declineFieldKeys,
+      }
+    : {
+        type: "ANSWER_FIELDS",
+        fields: Object.fromEntries(
+          Object.entries(command.fields ?? {}).map(([key, field]) => [
+            key,
+            {
+              state: field.state,
+              source: field.source,
+              value:
+                field.stringList?.values ??
+                field.intValue ??
+                field.stringValue,
+            },
+          ]),
+        ),
+      };
+  const response = await fetch(
+    `/v1/plans/${encodeURIComponent(sessionId)}/profile:backfill`,
+    {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({
+        backfill_json: JSON.stringify({
+          run_id: command.runId,
+          interrupt_id: command.interruptId,
+          expected_state_version: command.expectedStateVersion,
+          profile_version: command.profileVersion,
+          idempotency_key: command.idempotencyKey,
+          answer,
         }),
       }),
     },

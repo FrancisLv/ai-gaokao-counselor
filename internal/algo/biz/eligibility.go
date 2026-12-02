@@ -42,13 +42,14 @@ type EligibilityScope struct {
 }
 
 type RuleScope struct {
-	Province        string `json:"province,omitempty"`
-	ApplicationYear int    `json:"application_year,omitempty"`
-	Category        string `json:"category,omitempty"`
-	Batch           string `json:"batch,omitempty"`
-	UniversityID    int    `json:"university_id,omitempty"`
-	MajorGroup      string `json:"major_group,omitempty"`
-	MajorCode       string `json:"major_code,omitempty"`
+	Province        string   `json:"province,omitempty"`
+	ApplicationYear int      `json:"application_year,omitempty"`
+	Category        string   `json:"category,omitempty"`
+	Batch           string   `json:"batch,omitempty"`
+	UniversityID    int      `json:"university_id,omitempty"`
+	MajorGroup      string   `json:"major_group,omitempty"`
+	MajorCode       string   `json:"major_code,omitempty"`
+	MajorCodes      []string `json:"major_codes,omitempty"`
 }
 
 type RuleExpression struct {
@@ -121,6 +122,14 @@ func BuiltinEligibilityProfileFields() []ProfileFieldDefinition {
 		{FieldKey: FieldSubjects, ValueType: ProfileFieldTypeStringList},
 		{FieldKey: "rank", ValueType: ProfileFieldTypeInt},
 		{FieldKey: FieldColorVision, ValueType: ProfileFieldTypeString, AllowedValues: []string{"NORMAL", "COLOR_WEAK", "COLOR_BLIND"}},
+		{FieldKey: FieldColorDiscrimination, ValueType: ProfileFieldTypeString, AllowedValues: []string{"NORMAL", "IMPAIRED"}},
+		{FieldKey: "physical_exam.height_cm", ValueType: ProfileFieldTypeInt},
+		{FieldKey: "physical_exam.uncorrected_vision_left_tenths", ValueType: ProfileFieldTypeInt},
+		{FieldKey: "physical_exam.uncorrected_vision_right_tenths", ValueType: ProfileFieldTypeInt},
+		{FieldKey: "physical_exam.corrected_vision_left_tenths", ValueType: ProfileFieldTypeInt},
+		{FieldKey: "physical_exam.corrected_vision_right_tenths", ValueType: ProfileFieldTypeInt},
+		{FieldKey: "physical_exam.hearing", ValueType: ProfileFieldTypeString, AllowedValues: []string{"NORMAL", "IMPAIRED"}},
+		{FieldKey: "physical_exam.speech", ValueType: ProfileFieldTypeString, AllowedValues: []string{"NORMAL", "STUTTER"}},
 		{FieldKey: "foreign_language", ValueType: ProfileFieldTypeString},
 		{FieldKey: FieldGender, ValueType: ProfileFieldTypeString, AllowedValues: []string{"MALE", "FEMALE"}},
 		{FieldKey: "graduate_status", ValueType: ProfileFieldTypeString, AllowedValues: []string{"FRESH", "PREVIOUS"}},
@@ -251,6 +260,7 @@ const (
 	FieldCategory                   = "category"
 	FieldApplicationYear            = "application_year"
 	FieldColorVision                = "physical_exam.color_vision"
+	FieldColorDiscrimination        = "physical_exam.color_discrimination"
 	FieldGender                     = "gender"
 	FieldHouseholdProvince          = "household_province"
 	FieldSchoolRegistrationProvince = "school_registration_province"
@@ -569,7 +579,20 @@ func (s RuleScope) Applies(scope EligibilityScope, group CandidateGroup, major C
 		(s.Batch == "" || s.Batch == scope.Batch) &&
 		(s.UniversityID == 0 || s.UniversityID == group.UniversityID) &&
 		(s.MajorGroup == "" || s.MajorGroup == group.MajorGroup) &&
-		(s.MajorCode == "" || s.MajorCode == major.MajorCode)
+		scopeAppliesToMajor(s.MajorCode, s.MajorCodes, major.MajorCode)
+}
+
+// AppliesAsCoverage distinguishes evidence coverage from rule applicability.
+// V1 eligibility materials are school charters, so a declaration without an
+// explicit school cannot prove that an arbitrary candidate school was reviewed.
+func (s RuleScope) AppliesAsCoverage(
+	scope EligibilityScope,
+	group CandidateGroup,
+	major CandidateMajor,
+) bool {
+	return s.UniversityID > 0 &&
+		s.UniversityID == group.UniversityID &&
+		s.Applies(scope, group, major)
 }
 
 func (s RuleScope) Overlaps(other RuleScope) bool {
@@ -579,7 +602,12 @@ func (s RuleScope) Overlaps(other RuleScope) bool {
 		scopesOverlap(s.Batch, other.Batch) &&
 		scopesOverlapInt(s.UniversityID, other.UniversityID) &&
 		scopesOverlap(s.MajorGroup, other.MajorGroup) &&
-		scopesOverlap(s.MajorCode, other.MajorCode)
+		scopeMajorCodeSetsOverlap(
+			s.MajorCode,
+			s.MajorCodes,
+			other.MajorCode,
+			other.MajorCodes,
+		)
 }
 
 func (s RuleScope) Covers(other RuleScope) bool {
@@ -589,7 +617,12 @@ func (s RuleScope) Covers(other RuleScope) bool {
 		scopeCovers(s.Batch, other.Batch) &&
 		scopeCoversInt(s.UniversityID, other.UniversityID) &&
 		scopeCovers(s.MajorGroup, other.MajorGroup) &&
-		scopeCovers(s.MajorCode, other.MajorCode)
+		scopeMajorCodeSetCovers(
+			s.MajorCode,
+			s.MajorCodes,
+			other.MajorCode,
+			other.MajorCodes,
+		)
 }
 
 func (s RuleScope) Specificity() int {
@@ -612,7 +645,85 @@ func (s RuleScope) Specificity() int {
 	if s.UniversityID != 0 {
 		specificity++
 	}
+	if len(s.MajorCodes) > 0 {
+		specificity++
+	}
 	return specificity
+}
+
+func (s RuleScope) MajorCodeSet() []string {
+	return normalizedScopeMajorCodes(s.MajorCode, s.MajorCodes)
+}
+
+func scopeAppliesToMajor(
+	majorCode string,
+	majorCodes []string,
+	candidateCode string,
+) bool {
+	if majorCode != "" && majorCode != candidateCode {
+		return false
+	}
+	codes := normalizedScopeMajorCodes(majorCode, majorCodes)
+	return len(codes) == 0 || containsString(codes, candidateCode)
+}
+
+func scopeMajorCodeSetsOverlap(
+	leftCode string,
+	leftCodes []string,
+	rightCode string,
+	rightCodes []string,
+) bool {
+	left := normalizedScopeMajorCodes(leftCode, leftCodes)
+	right := normalizedScopeMajorCodes(rightCode, rightCodes)
+	if len(left) == 0 || len(right) == 0 {
+		return true
+	}
+	for _, code := range left {
+		if containsString(right, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func scopeMajorCodeSetCovers(
+	containerCode string,
+	containerCodes []string,
+	targetCode string,
+	targetCodes []string,
+) bool {
+	container := normalizedScopeMajorCodes(containerCode, containerCodes)
+	target := normalizedScopeMajorCodes(targetCode, targetCodes)
+	if len(container) == 0 {
+		return true
+	}
+	if len(target) == 0 {
+		return false
+	}
+	for _, code := range target {
+		if !containsString(container, code) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizedScopeMajorCodes(
+	majorCode string,
+	majorCodes []string,
+) []string {
+	seen := map[string]bool{}
+	result := []string{}
+	for _, code := range append([]string{majorCode}, majorCodes...) {
+		code = strings.TrimSpace(code)
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		result = append(result, code)
+	}
+	sort.Strings(result)
+	return result
 }
 
 func scopesOverlap(left, right string) bool {
@@ -779,7 +890,8 @@ func resolveCoverage(
 	var applicable []RuleCoverage
 	maxSpecificity := -1
 	for _, item := range coverage {
-		if item.RuleType != ruleType || !item.Scope.Applies(scope, group, major) {
+		if item.RuleType != ruleType ||
+			!item.Scope.AppliesAsCoverage(scope, group, major) {
 			continue
 		}
 		specificity := item.Scope.Specificity()

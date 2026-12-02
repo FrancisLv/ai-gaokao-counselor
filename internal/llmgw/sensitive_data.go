@@ -9,26 +9,43 @@ import (
 	"google.golang.org/grpc/codes"
 )
 
-var directIdentifierPatterns = []*regexp.Regexp{
-	// 中国大陆 18 位居民身份证号。
-	regexp.MustCompile(`(?:^|[^0-9])[1-9][0-9]{5}(?:18|19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx](?:[^0-9Xx]|$)`),
-	// 中国大陆手机号，允许 +86 前缀与分隔符。
-	regexp.MustCompile(`(?:^|[^0-9])(?:\+?86[-\s]?)?1[3-9][0-9]{9}(?:[^0-9]|$)`),
-	regexp.MustCompile(`(?i)[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}`),
-	// 常见模型 key、访问 token 和私钥头。只用于拒绝，不回显匹配内容。
+var residentIdentityPattern = regexp.MustCompile(
+	`(?:^|[^0-9])[1-9][0-9]{5}(?:18|19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx](?:[^0-9Xx]|$)`,
+)
+var mobileNumberPattern = regexp.MustCompile(
+	`(?:^|[^0-9])(?:\+?86[-\s]?)?1[3-9][0-9]{9}(?:[^0-9]|$)`,
+)
+var emailAddressPattern = regexp.MustCompile(
+	`(?i)[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}`,
+)
+var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:sk|pk|api|token|secret)[-_][A-Z0-9_-]{8,}\b`),
 	regexp.MustCompile(`(?i)\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`),
 	regexp.MustCompile(`(?i)\bBearer\s+[A-Z0-9._~+\-/]{16,}`),
 	regexp.MustCompile(`(?i)\beyJ[A-Z0-9_-]{8,}\.[A-Z0-9_-]{8,}\.[A-Z0-9_-]{8,}`),
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
 }
+var directIdentifierPatterns = append(
+	[]*regexp.Regexp{
+		residentIdentityPattern,
+		mobileNumberPattern,
+		emailAddressPattern,
+	},
+	secretPatterns...,
+)
+var publicDocumentBlockedPatterns = append(
+	[]*regexp.Regexp{residentIdentityPattern},
+	secretPatterns...,
+)
 
 var compactIdentifierSeparators = regexp.MustCompile(`[\s-]`)
 
-var compactDirectIdentifierPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?:^|[^0-9])[1-9][0-9]{5}(?:18|19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx](?:[^0-9Xx]|$)`),
-	regexp.MustCompile(`(?:^|[^0-9])(?:86)?1[3-9][0-9]{9}(?:[^0-9]|$)`),
-}
+var compactResidentIdentityPattern = regexp.MustCompile(
+	`(?:^|[^0-9])[1-9][0-9]{5}(?:18|19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx](?:[^0-9Xx]|$)`,
+)
+var compactMobileNumberPattern = regexp.MustCompile(
+	`(?:^|[^0-9])(?:86)?1[3-9][0-9]{9}(?:[^0-9]|$)`,
+)
 
 var sanitizedSensitiveConclusionPattern = regexp.MustCompile(
 	`(?i)(?:色觉|辨色(?:力)?|视力|健康(?:状况|情况|限制)?|性别|户籍|学籍|体检(?:结果|结论)?)` +
@@ -56,16 +73,41 @@ func rejectUnsafeInput(req governedRequest) error {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	sourceText := ""
+	publicDocumentValues := []string{}
 	for _, key := range keys {
-		values = append(values, key, req.PromptVariables[key])
+		values = append(values, key)
+		if key == "source_text" {
+			sourceText = req.PromptVariables[key]
+			continue
+		}
+		if isPublicDocumentRole(req.Role) && key == "extraction_output" {
+			publicDocumentValues = append(
+				publicDocumentValues,
+				req.PromptVariables[key],
+			)
+			continue
+		}
+		values = append(values, req.PromptVariables[key])
 	}
-	if containsUnsafeStringValues(values) {
+	unsafe := containsUnsafeStringValues(values)
+	if isPublicDocumentRole(req.Role) &&
+		req.DataClassification == dataClassPublicData {
+		unsafe = unsafe || containsUnsafePublicDocumentStringValues(
+			append(publicDocumentValues, sourceText),
+		)
+	}
+	if unsafe {
 		return sensitiveInputNotAllowed()
 	}
 	return nil
 }
 
-func rejectUnsafeRenderedMessages(messages []ProviderMessage) error {
+func rejectUnsafeRenderedMessages(
+	role string,
+	dataClass string,
+	messages []ProviderMessage,
+) error {
 	values := make([]string, 0, len(messages)*2)
 	for _, message := range messages {
 		if _, allowed := allowedRenderedMessageRoles[message.Role]; !allowed {
@@ -76,7 +118,11 @@ func rejectUnsafeRenderedMessages(messages []ProviderMessage) error {
 		}
 		values = append(values, message.Role, message.Content)
 	}
-	if containsUnsafeStringValues(values) {
+	unsafe := containsUnsafeStringValues(values)
+	if isPublicDocumentRole(role) && dataClass == dataClassPublicData {
+		unsafe = containsUnsafePublicDocumentStringValues(values)
+	}
+	if unsafe {
 		return sensitiveInputNotAllowed()
 	}
 	return nil
@@ -90,6 +136,30 @@ func containsUnsafeStringValues(values []string) bool {
 		}
 		for _, candidate := range candidates {
 			if containsDirectIdentifier(candidate) || containsRawSensitiveFact(candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsUnsafePublicDocumentStringValues(values []string) bool {
+	for _, value := range values {
+		candidates := []string{value}
+		if decoded, ok := decodeJSONEscapedString(value); ok {
+			candidates = append(candidates, decoded)
+		}
+		for _, candidate := range candidates {
+			for _, pattern := range publicDocumentBlockedPatterns {
+				if pattern.MatchString(candidate) {
+					return true
+				}
+			}
+			compact := compactIdentifierSeparators.ReplaceAllString(
+				candidate,
+				"",
+			)
+			if compactResidentIdentityPattern.MatchString(compact) {
 				return true
 			}
 		}
@@ -116,10 +186,9 @@ func containsDirectIdentifier(value string) bool {
 		}
 	}
 	compact := compactIdentifierSeparators.ReplaceAllString(value, "")
-	for _, pattern := range compactDirectIdentifierPatterns {
-		if pattern.MatchString(compact) {
-			return true
-		}
+	if compactResidentIdentityPattern.MatchString(compact) ||
+		compactMobileNumberPattern.MatchString(compact) {
+		return true
 	}
 	return false
 }
@@ -134,15 +203,52 @@ func containsRawSensitiveFact(value string) bool {
 	return false
 }
 
-func containsUnsafeProviderOutput(result providerResult) bool {
-	if containsUnsafeStringValues([]string{
+func containsUnsafeProviderOutput(
+	role string,
+	dataClass string,
+	result providerResult,
+) bool {
+	values := []string{
 		result.Content,
 		result.ProviderRequestID,
 		result.FinishReason,
-	}) {
+	}
+	if isPublicDocumentRole(role) && dataClass == dataClassPublicData {
+		return containsUnsafePublicDocumentStringValues(values) ||
+			containsUnsafePublicDocumentStructuredValue(
+				result.StructuredOutput,
+			)
+	}
+	if containsUnsafeStringValues(values) {
 		return true
 	}
 	return containsUnsafeStructuredValue(result.StructuredOutput)
+}
+
+func isPublicDocumentRole(role string) bool {
+	return role == "rule_extract" || role == "rule_audit"
+}
+
+func containsUnsafePublicDocumentStructuredValue(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		return containsUnsafePublicDocumentStringValues([]string{typed})
+	case []any:
+		for _, item := range typed {
+			if containsUnsafePublicDocumentStructuredValue(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		for key, item := range typed {
+			if containsUnsafePublicDocumentStringValues(
+				[]string{key},
+			) || containsUnsafePublicDocumentStructuredValue(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func containsUnsafeStructuredValue(value any) bool {

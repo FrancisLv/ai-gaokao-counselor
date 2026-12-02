@@ -4,6 +4,7 @@ import {
   getRun,
   getWishlistDraft,
   GatewayError,
+  previewWishlistDraftRisk,
   saveWishlistDraft,
 } from "../api/gateway";
 import type {
@@ -11,6 +12,7 @@ import type {
   RunView,
   WishlistDraft,
   WishlistDraftGroup,
+  WishlistDraftRiskPreview,
 } from "../api/types";
 import {
   canExportPdf,
@@ -20,13 +22,16 @@ import {
   escapeHtml,
   pdfExportLabel,
   pdfFilename,
+  reportVerificationLabel,
   schoolDisplayTitle,
 } from "./model";
 import {
   canSaveDraft,
   defaultMajorCodes,
+  draftRiskWarningLabels,
   groupKey,
   mergeDraftWithDefaults,
+  savedDraftFeedback,
 } from "./draft";
 
 const rootElement = document.querySelector<HTMLDivElement>("#report");
@@ -38,6 +43,11 @@ let currentDraft: WishlistDraft | null = null;
 let currentGroups: WishlistDraftGroup[] = [];
 let dirty = false;
 let statusMessage = "";
+let draftFeedback:
+  | ReturnType<typeof savedDraftFeedback>
+  | { kind: "error"; title: string; message: string; status: string }
+  | null = null;
+let pendingRiskPreview: WishlistDraftRiskPreview | null = null;
 const expandedGroups = new Set<string>();
 const removedGroupSelections = new Map<string, string[]>();
 let titleBeforePrint = document.title;
@@ -112,6 +122,8 @@ function renderReport(run: RunView, draft: WishlistDraft | null): void {
   currentGroups = mergeDraftWithDefaults(sections, draft);
   removedGroupSelections.clear();
   dirty = false;
+  pendingRiskPreview = null;
+  draftFeedback = null;
   paintReport();
 }
 
@@ -219,7 +231,10 @@ function paintReport(): void {
           <div><small>预估位次</small><strong>${escapeHtml(rank)}</strong></div>
           <div><small>${escapeHtml(rankPositionLabel)}</small><strong>${escapeHtml(percentile)}</strong></div>
           <div><small>拟填 / 推荐专业组</small><strong>${currentGroups.length} / ${candidates.length}</strong></div>
-          <div><small>引用覆盖率</small><strong>${Math.round(formal.citationCoverage * 100)}%</strong></div>
+          <div title="报告中保留的关键事实均已执行来源核验；数据缺口会单独展示。">
+            <small>报告核验</small>
+            <strong>${escapeHtml(reportVerificationLabel(formal.verificationStatus))}</strong>
+          </div>
         </div>
         <div class="draft-toolbar">
           <div class="draft-summary">
@@ -228,10 +243,12 @@ function paintReport(): void {
           </div>
           <div class="draft-actions">
             <span class="print-hint">导出时在打印面板选择“另存为 PDF”</span>
-            <button class="secondary-button" id="save-draft" ${canSaveDraft(currentGroups) ? "" : "disabled"}>保存草稿</button>
+            <button class="secondary-button" id="save-draft" ${canSaveDraft(currentGroups) ? "" : "disabled"}>检查并保存</button>
             <button class="primary-button" id="export-pdf" ${canSaveDraft(currentGroups) && exportAllowed ? "" : "disabled"}>${exportAllowed ? pdfExportLabel(hasSavedDraft, dirty) : "结果已失效，无法导出"}</button>
           </div>
         </div>
+        ${renderDraftFeedback()}
+        ${renderRiskPreviewDialog()}
         <div class="screen-draft-risk">${draftRisk}</div>
         ${printWishlist}
         ${
@@ -391,41 +408,73 @@ function renderGroupActions(
   `;
 }
 
-function renderDraftRiskSummary(): string {
+function renderDraftRiskSummary(compact = true): string {
   const risk = currentDraft?.risk;
   if (!risk) {
     return `
-      <div class="draft-risk-card">
+      <div class="draft-risk-card ${compact ? "is-compact is-hint" : "is-full"}">
         <strong>草稿风险摘要</strong>
-        <span>保存草稿后由算法按当前专业组集合生成。</span>
+        <span>点击“检查并保存”后由算法按当前拟填专业组生成风险摘要。</span>
       </div>
     `;
   }
-  const stale = dirty
-    ? '<span class="risk-stale">页面已有未保存修改，以下为已保存版本</span>'
-    : "";
+  const status = risk.safeGuardOk ? "风险已检查" : "保底不足";
   const shortfall = risk.safeGuardOk
     ? ""
     : `<p class="risk-warning"><strong>保底不足：</strong>当前达到稳拿阈值的组为 ${risk.safeGuardCount} 个，配置目标为 ${risk.safeGuardTarget} 个。可以保存，但请谨慎评估滑档风险。</p>`;
+  const metrics = `
+    <div class="draft-risk-metrics">
+      <span>${risk.groupCount} 组</span>
+      <span>冲 ${risk.rushCount}</span>
+      <span>稳 ${risk.stableCount}</span>
+      <span>保 ${risk.safeTierCount}</span>
+      <span>稳拿保底 ${risk.safeGuardCount}/${risk.safeGuardTarget}</span>
+      <span>估算滑档率 ${formatSlipRate(risk.slipRate)}</span>
+      ${
+        risk.expectedSatisfaction === undefined
+          ? ""
+          : `<span>期望满意度 ${Math.round(risk.expectedSatisfaction * 100)}%</span>`
+      }
+    </div>
+  `;
+  if (compact && dirty) {
+    return `
+      <div class="draft-risk-card is-compact is-dirty ${risk.safeGuardOk ? "" : "risk-high"}">
+        <div class="draft-risk-compact-main">
+          <div>
+            <strong>当前修改尚未检查</strong>
+            <span>以下为已保存版本 ${currentDraft?.draftVersion ?? "—"} 的风险，保存时会重新检查。</span>
+          </div>
+          <span class="risk-state">${status}</span>
+        </div>
+        ${metrics}
+      </div>
+    `;
+  }
+  if (compact) {
+    return `
+      <details class="draft-risk-card is-compact ${risk.safeGuardOk ? "" : "risk-high"}">
+        <summary class="draft-risk-summary">
+          <div>
+            <strong>已保存版本 ${currentDraft?.draftVersion ?? "—"} 风险</strong>
+            <span>${risk.groupCount} 组 · 冲 ${risk.rushCount} · 稳 ${risk.stableCount} · 保 ${risk.safeTierCount} · 滑档率 ${formatSlipRate(risk.slipRate)}</span>
+          </div>
+          <span class="risk-state">${status}</span>
+          <span class="risk-expand">查看详情</span>
+        </summary>
+        <div class="draft-risk-detail-body">
+          ${metrics}
+          ${shortfall}
+        </div>
+      </details>
+    `;
+  }
   return `
-    <div class="draft-risk-card ${risk.safeGuardOk ? "" : "risk-high"}">
+    <div class="draft-risk-card is-full ${risk.safeGuardOk ? "" : "risk-high"}">
       <div class="draft-risk-heading">
         <strong>草稿风险摘要</strong>
-        ${stale}
       </div>
-      <div class="draft-risk-metrics">
-        <span>${risk.groupCount} 组</span>
-        <span>冲 ${risk.rushCount}</span>
-        <span>稳 ${risk.stableCount}</span>
-        <span>保 ${risk.safeTierCount}</span>
-        <span>稳拿保底 ${risk.safeGuardCount}/${risk.safeGuardTarget}</span>
-        <span>估算滑档率 ${formatSlipRate(risk.slipRate)}</span>
-        ${
-          risk.expectedSatisfaction === undefined
-            ? ""
-            : `<span>期望满意度 ${Math.round(risk.expectedSatisfaction * 100)}%</span>`
-        }
-      </div>
+      ${metrics}
       ${shortfall}
     </div>
   `;
@@ -450,7 +499,7 @@ function renderPrintWishlist(
   return `
     <section class="print-selected-wishlist">
       <h2>已保存拟填志愿</h2>
-      ${renderDraftRiskSummary()}
+      ${renderDraftRiskSummary(false)}
       ${
         currentGroups.length
           ? currentGroups
@@ -788,10 +837,12 @@ function bindDraftActions(): void {
         const code = button.dataset.code ?? "";
         const sectionKey = button.dataset.sectionKey ?? "";
         if (action === "add-group") {
+          draftFeedback = null;
           addDraftGroup(sectionKey);
           return;
         }
         if (action === "remove-group" && currentGroups[groupIndex]) {
+          draftFeedback = null;
           removeDraftGroup(groupIndex);
           return;
         }
@@ -799,6 +850,7 @@ function bindDraftActions(): void {
           (action === "group-move-up" || action === "group-move-down") &&
           currentGroups[groupIndex]
         ) {
+          draftFeedback = null;
           moveDraftGroupWithinTier(
             groupIndex,
             action === "group-move-up" ? -1 : 1,
@@ -819,6 +871,7 @@ function bindDraftActions(): void {
           if (group.majorCodes.length >= 6) {
             statusMessage = "每组最多选择 6 个专业，请先移除一个专业。";
           } else {
+            draftFeedback = null;
             group.majorCodes.push(code);
             dirty = true;
             statusMessage = "";
@@ -827,11 +880,13 @@ function bindDraftActions(): void {
           if (group.majorCodes.length <= 1) {
             statusMessage = "每个志愿组至少保留 1 个拟填专业。";
           } else {
+            draftFeedback = null;
             group.majorCodes.splice(currentIndex, 1);
             dirty = true;
             statusMessage = "";
           }
         } else if (action === "move-up" && currentIndex > 0) {
+          draftFeedback = null;
           [group.majorCodes[currentIndex - 1], group.majorCodes[currentIndex]] =
             [group.majorCodes[currentIndex], group.majorCodes[currentIndex - 1]];
           dirty = true;
@@ -841,6 +896,7 @@ function bindDraftActions(): void {
           currentIndex >= 0 &&
           currentIndex < group.majorCodes.length - 1
         ) {
+          draftFeedback = null;
           [group.majorCodes[currentIndex + 1], group.majorCodes[currentIndex]] =
             [group.majorCodes[currentIndex], group.majorCodes[currentIndex + 1]];
           dirty = true;
@@ -852,7 +908,13 @@ function bindDraftActions(): void {
   );
   document
     .getElementById("save-draft")
-    ?.addEventListener("click", () => void persistDraft());
+    ?.addEventListener("click", () => void checkRiskAndSave());
+  document
+    .getElementById("confirm-risk-save")
+    ?.addEventListener("click", () => void confirmRiskAndSave());
+  document
+    .getElementById("cancel-risk-save")
+    ?.addEventListener("click", cancelRiskPreview);
   document
     .getElementById("export-pdf")
     ?.addEventListener("click", () => void exportPdf());
@@ -892,6 +954,7 @@ function moveDraftGroupWithinTier(
     0,
     moved,
   );
+  draftFeedback = null;
   dirty = true;
   statusMessage = "已调整本档专业组顺序。";
   paintReport();
@@ -920,6 +983,7 @@ function addDraftGroup(sectionKey: string): void {
       : defaultMajorCodes(school),
   });
   removedGroupSelections.delete(identity);
+  draftFeedback = null;
   dirty = true;
   statusMessage = "";
   paintReport();
@@ -930,6 +994,7 @@ function removeDraftGroup(groupIndex: number): void {
   if (!group) return;
   removedGroupSelections.set(groupKey(group), [...group.majorCodes]);
   currentGroups.splice(groupIndex, 1);
+  draftFeedback = null;
   dirty = true;
   statusMessage = currentGroups.length
     ? ""
@@ -940,6 +1005,8 @@ function removeDraftGroup(groupIndex: number): void {
 async function persistDraft(): Promise<boolean> {
   const formal = currentRun?.formalResult;
   if (!formal || !canSaveDraft(currentGroups)) return false;
+  const previousVersion = currentDraft?.draftVersion ?? 0;
+  draftFeedback = null;
   const button = document.getElementById("save-draft") as
     | HTMLButtonElement
     | null;
@@ -964,16 +1031,78 @@ async function persistDraft(): Promise<boolean> {
     );
     removedGroupSelections.clear();
     dirty = false;
-    statusMessage = `已保存草稿版本 ${response.draftVersion}`;
+    draftFeedback = savedDraftFeedback(
+      previousVersion,
+      response.draftVersion,
+    );
+    statusMessage = draftFeedback.status;
     saved = true;
   } catch (cause) {
-    statusMessage =
+    const message =
       cause instanceof GatewayError && cause.status === 409
         ? "草稿已在其他页面更新，请刷新后重新编辑。"
         : `保存失败：${cause instanceof Error ? cause.message : String(cause)}`;
+    draftFeedback = {
+      kind: "error",
+      title: "草稿保存失败",
+      message,
+      status: message,
+    };
+    statusMessage = message;
   }
   paintReport();
   return saved;
+}
+
+async function checkRiskAndSave(): Promise<void> {
+  const formal = currentRun?.formalResult;
+  if (!formal || !canSaveDraft(currentGroups)) return;
+  const button = document.getElementById("save-draft") as
+    | HTMLButtonElement
+    | null;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "检查风险中…";
+  }
+  draftFeedback = null;
+  try {
+    const preview = await previewWishlistDraftRisk(
+      formal.resultVersion,
+      currentGroups,
+    );
+    if (preview.requiresConfirmation) {
+      pendingRiskPreview = preview;
+      statusMessage = "风险检查已完成，请确认后保存";
+      paintReport();
+      return;
+    }
+    await persistDraft();
+  } catch (cause) {
+    const message =
+      cause instanceof GatewayError && cause.status === 409
+        ? "草稿已在其他页面更新，请刷新后重新编辑。"
+        : `保存前风险检查失败：${cause instanceof Error ? cause.message : String(cause)}`;
+    draftFeedback = {
+      kind: "error",
+      title: "无法检查草稿风险",
+      message,
+      status: message,
+    };
+    statusMessage = message;
+    paintReport();
+  }
+}
+
+async function confirmRiskAndSave(): Promise<void> {
+  if (!pendingRiskPreview) return;
+  pendingRiskPreview = null;
+  await persistDraft();
+}
+
+function cancelRiskPreview(): void {
+  pendingRiskPreview = null;
+  statusMessage = "";
+  paintReport();
 }
 
 async function exportPdf(): Promise<void> {
@@ -1025,6 +1154,70 @@ function statusText(): string {
   return currentDraft
     ? `已恢复草稿版本 ${currentDraft.draftVersion}`
     : "当前为系统默认志愿表";
+}
+
+function renderDraftFeedback(): string {
+  if (!draftFeedback) return "";
+  const success = draftFeedback.kind === "success";
+  return `
+    <div
+      class="draft-feedback ${success ? "success" : "error"}"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="draft-feedback-icon" aria-hidden="true">${success ? "✓" : "!"}</span>
+      <div>
+        <strong>${escapeHtml(draftFeedback.title)}</strong>
+        <p>${escapeHtml(draftFeedback.message)}</p>
+      </div>
+    </div>
+  `;
+}
+
+function renderRiskPreviewDialog(): string {
+  if (!pendingRiskPreview) return "";
+  const risk = pendingRiskPreview.risk;
+  const warnings = draftRiskWarningLabels(
+    pendingRiskPreview.warningCodes,
+  );
+  return `
+    <div class="risk-preview-backdrop">
+      <section
+        class="risk-preview-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="risk-preview-title"
+      >
+        <span class="report-kicker">SAVE CHECK</span>
+        <h2 id="risk-preview-title">保存前请确认草稿风险</h2>
+        <p>
+          当前拟填方案可以保存，但以下风险会在保存后继续保留。
+          确认后才会创建新的草稿版本。
+        </p>
+        <div class="risk-preview-metrics">
+          <span><small>专业组</small><strong>${risk.groupCount} 组</strong></span>
+          <span><small>冲 / 稳 / 保</small><strong>${risk.rushCount} / ${risk.stableCount} / ${risk.safeTierCount}</strong></span>
+          <span><small>稳拿保底</small><strong>${risk.safeGuardCount} / ${risk.safeGuardTarget}</strong></span>
+          <span><small>估算滑档率</small><strong>${formatSlipRate(risk.slipRate)}</strong></span>
+          ${
+            risk.expectedSatisfaction === undefined
+              ? ""
+              : `<span><small>期望满意度</small><strong>${Math.round(risk.expectedSatisfaction * 100)}%</strong></span>`
+          }
+        </div>
+        <ul class="risk-preview-warnings">
+          ${warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}
+        </ul>
+        <p class="risk-preview-note">
+          保存后仍可继续调整并创建新版本。建议先返回补充更稳妥的保底专业组。
+        </p>
+        <footer>
+          <button class="secondary-button" id="cancel-risk-save" type="button">返回调整</button>
+          <button class="primary-button" id="confirm-risk-save" type="button">确认风险并保存</button>
+        </footer>
+      </section>
+    </div>
+  `;
 }
 
 function formatMajorProbability(major: ReportMajor): string {

@@ -121,12 +121,38 @@ func publishEligibilityRuleFixtureScoped(
 	}
 	for _, coverageType := range coverageTypes {
 		if _, err := pool.Exec(context.Background(), `
-			INSERT INTO rule_coverage (
-				release_id, rule_type, scope, status, covered_data_sources, notes
-			) VALUES (
-				$1, $2, '{}'::jsonb, 'FULL', '["major_admission"]'::jsonb, 'test fixture'
+			WITH batch AS (
+				INSERT INTO rule_extraction_batch (
+					release_id, source_snapshot_sha256, status,
+					prompt_template_key, prompt_template_version,
+					response_schema_key, response_schema_version,
+					model_id, created_by
+				) VALUES (
+					$1, repeat('b', 64), 'REVIEW_READY',
+					'm8_rule_extract', 'v1',
+					'm8_rule_extract_v1', 'v1',
+					'deepseek-v4-pro', 'test-suite'
+				)
+				RETURNING batch_id, source_snapshot_sha256
+			), coverage AS (
+				INSERT INTO rule_coverage (
+					release_id, rule_type, scope, status,
+					covered_data_sources, notes
+				) VALUES (
+					$1, $2, '{}'::jsonb, 'FULL',
+					'["major_admission"]'::jsonb, 'test fixture'
+				)
+				ON CONFLICT ON CONSTRAINT rule_coverage_release_type_scope_key_key DO NOTHING
 			)
-			ON CONFLICT ON CONSTRAINT rule_coverage_release_type_scope_key_key DO NOTHING`,
+			INSERT INTO rule_coverage_attestation (
+				release_id, rule_type, scope, batch_id,
+				source_snapshot_sha256, reviewed_by, notes
+			)
+			SELECT $1, $2, '{}'::jsonb, batch_id,
+			       source_snapshot_sha256,
+			       'rule-reviewer', 'test fixture coverage reviewed'
+			FROM batch
+			ON CONFLICT (release_id, rule_type, scope_key) DO NOTHING`,
 			releaseID, coverageType,
 		); err != nil {
 			t.Fatalf("insert eligibility coverage: %v", err)

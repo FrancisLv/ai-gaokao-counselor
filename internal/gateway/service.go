@@ -45,19 +45,48 @@ type runClient interface {
 	SubmitConversationMessage(context.Context, *orchestratorv1.SubmitConversationMessageRequest, ...grpc.CallOption) (*orchestratorv1.SubmitConversationMessageReply, error)
 	GetWishlistDraft(context.Context, *orchestratorv1.GetWishlistDraftRequest, ...grpc.CallOption) (*orchestratorv1.WishlistDraftReply, error)
 	SaveWishlistDraft(context.Context, *orchestratorv1.SaveWishlistDraftRequest, ...grpc.CallOption) (*orchestratorv1.WishlistDraftReply, error)
+	PreviewWishlistDraftRisk(context.Context, *orchestratorv1.PreviewWishlistDraftRiskRequest, ...grpc.CallOption) (*orchestratorv1.WishlistDraftRiskPreviewReply, error)
 	ListWishlists(context.Context, *orchestratorv1.ListWishlistsRequest, ...grpc.CallOption) (*orchestratorv1.ListWishlistsReply, error)
 	ListWishlistHistory(context.Context, *orchestratorv1.GetWishlistDraftRequest, ...grpc.CallOption) (*orchestratorv1.WishlistHistoryReply, error)
 	RestoreWishlistDraftVersion(context.Context, *orchestratorv1.RestoreWishlistDraftVersionRequest, ...grpc.CallOption) (*orchestratorv1.WishlistDraftReply, error)
 	DeleteWishlist(context.Context, *orchestratorv1.DeleteWishlistRequest, ...grpc.CallOption) (*orchestratorv1.DeleteWishlistReply, error)
 	DeletePrincipalData(context.Context, *orchestratorv1.DeletePrincipalDataRequest, ...grpc.CallOption) (*orchestratorv1.DeletePrincipalDataReply, error)
 	RevokeSensitiveConsent(context.Context, *orchestratorv1.RevokeSensitiveConsentRequest, ...grpc.CallOption) (*orchestratorv1.RevokeSensitiveConsentReply, error)
+	GrantSensitiveConsent(context.Context, *orchestratorv1.GrantSensitiveConsentRequest, ...grpc.CallOption) (*orchestratorv1.GrantSensitiveConsentReply, error)
 }
 
 // Service 实现 gateway.v1.GatewayHTTPServer。
 type Service struct {
-	client      runClient
-	identity    identityService
-	authOptions AuthOptions
+	client              runClient
+	identity            identityService
+	employeeIdentity    EmployeeIdentityService
+	admin               AdminStore
+	charters            CharterImportStore
+	authOptions         AuthOptions
+	employeeAuthOptions EmployeeAuthOptions
+}
+
+type CharterImportStore interface {
+	ImportCharterBatch(context.Context, string, CharterImportRequest) (CharterImportBatch, error)
+	InferCharterMetadata(context.Context, string, CharterSourceFile) (CharterManifestDocument, error)
+	GetCharterImport(context.Context, string) (CharterImportBatch, error)
+	ListCharterImports(context.Context, int) ([]CharterImportBatchSummary, error)
+	SearchUniversities(context.Context, string) ([]CharterUniversity, error)
+	ParseCharterImport(context.Context, string, string) (CharterImportBatch, error)
+	StartCharterExtraction(context.Context, string, string) (CharterImportBatch, error)
+	VoidCharterRevision(context.Context, string, string, string) error
+}
+
+func (s *Service) SetCharterImports(store CharterImportStore) {
+	s.charters = store
+}
+
+func (s *Service) SetEmployeeIdentity(
+	identity EmployeeIdentityService,
+	options EmployeeAuthOptions,
+) {
+	s.employeeIdentity = identity
+	s.employeeAuthOptions = options
 }
 
 // NewService 构造 Service；orchestrator 连接由 main 负责生命周期。
@@ -69,6 +98,7 @@ func newServiceWithIdentity(
 	client runClient,
 	identity identityService,
 	options AuthOptions,
+	admins ...AdminStore,
 ) *Service {
 	if options.SessionIdleTTL <= 0 {
 		options.SessionIdleTTL = defaultSessionIdleTTL
@@ -76,11 +106,15 @@ func newServiceWithIdentity(
 	if options.SessionAbsoluteTTL <= 0 {
 		options.SessionAbsoluteTTL = defaultSessionAbsoluteTTL
 	}
-	return &Service{
+	service := &Service{
 		client:      client,
 		identity:    identity,
 		authOptions: options,
 	}
+	if len(admins) > 0 {
+		service.admin = admins[0]
+	}
+	return service
 }
 
 type orchestratorRunClient struct {
@@ -109,6 +143,20 @@ func NewServiceForOrchestratorWithIdentity(
 		orchestratorRunClient{OrchestratorClient: client},
 		identity,
 		options,
+	)
+}
+
+func NewServiceForOrchestratorWithIdentityAndAdmin(
+	client orchestratorv1.OrchestratorClient,
+	identity identityService,
+	admin AdminStore,
+	options AuthOptions,
+) *Service {
+	return newServiceWithIdentity(
+		orchestratorRunClient{OrchestratorClient: client},
+		identity,
+		options,
+		admin,
 	)
 }
 
@@ -525,6 +573,32 @@ func (s *Service) SaveWishlistDraft(
 	)
 }
 
+func (s *Service) PreviewWishlistDraftRisk(
+	ctx context.Context,
+	req *gatewayv1.PreviewWishlistDraftRiskRequest,
+) (*orchestratorv1.WishlistDraftRiskPreviewReply, error) {
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCSRF(ctx); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.GetResultVersion()) == "" {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"RESULT_VERSION_REQUIRED",
+		)
+	}
+	return s.client.PreviewWishlistDraftRisk(
+		outgoingPrincipal(ctx, principal),
+		&orchestratorv1.PreviewWishlistDraftRiskRequest{
+			ResultVersion: req.GetResultVersion(),
+			Groups:        req.GetGroups(),
+		},
+	)
+}
+
 func (s *Service) ListWishlists(
 	ctx context.Context,
 	req *gatewayv1.ListWishlistsRequest,
@@ -680,6 +754,29 @@ func (s *Service) RevokeSensitiveConsent(
 	}
 	return &gatewayv1.RevokeSensitiveConsentReply{
 		RevokedCount: reply.GetRevokedCount(),
+	}, nil
+}
+
+func (s *Service) GrantSensitiveConsent(
+	ctx context.Context,
+	_ *gatewayv1.GrantSensitiveConsentRequest,
+) (*gatewayv1.GrantSensitiveConsentReply, error) {
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCSRF(ctx); err != nil {
+		return nil, err
+	}
+	reply, err := s.client.GrantSensitiveConsent(
+		outgoingPrincipal(ctx, principal),
+		&orchestratorv1.GrantSensitiveConsentRequest{},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayv1.GrantSensitiveConsentReply{
+		PolicyVersion: reply.GetPolicyVersion(),
 	}, nil
 }
 
@@ -843,11 +940,14 @@ func resumeRequest(payload resumePayload, confirmation bool) (*orchestratorv1.Re
 func (s *Service) requirePrincipal(ctx context.Context) (string, error) {
 	if tr, ok := transport.FromServerContext(ctx); ok &&
 		tr.Kind() == transport.KindHTTP {
-		if s.identity == nil {
-			return "", status.Error(codes.Unauthenticated, "PRINCIPAL_REQUIRED")
-		}
 		request, ok := khttp.RequestFromServerContext(ctx)
 		if !ok {
+			return "", status.Error(codes.Unauthenticated, "PRINCIPAL_REQUIRED")
+		}
+		if isAdminHTTPPath(request.URL.Path) {
+			return s.requireEmployeePrincipal(ctx)
+		}
+		if s.identity == nil {
 			return "", status.Error(codes.Unauthenticated, "PRINCIPAL_REQUIRED")
 		}
 		cookie, err := request.Cookie(sessionCookieName)
@@ -872,6 +972,31 @@ func (s *Service) requirePrincipal(ctx context.Context) (string, error) {
 		}
 	}
 	return "", status.Error(codes.Unauthenticated, "PRINCIPAL_REQUIRED")
+}
+
+func (s *Service) requireEmployeePrincipal(ctx context.Context) (string, error) {
+	if s.employeeIdentity == nil {
+		return "", status.Error(codes.Unauthenticated, "EMPLOYEE_SESSION_REQUIRED")
+	}
+	token, err := employeeSessionTokenFromRequest(ctx)
+	if err != nil {
+		return "", err
+	}
+	employee, err := s.employeeIdentity.ResolveSession(ctx, token)
+	if errors.Is(err, ErrEmployeeUnauthenticated) {
+		return "", status.Error(codes.Unauthenticated, "EMPLOYEE_SESSION_REQUIRED")
+	}
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(employee.EmployeeID) == "" {
+		return "", status.Error(codes.Unauthenticated, "EMPLOYEE_SESSION_REQUIRED")
+	}
+	return employee.EmployeeID, nil
+}
+
+func isAdminHTTPPath(path string) bool {
+	return path == "/v1/admin" || strings.HasPrefix(path, "/v1/admin/")
 }
 
 func outgoingPrincipal(ctx context.Context, principal string) context.Context {

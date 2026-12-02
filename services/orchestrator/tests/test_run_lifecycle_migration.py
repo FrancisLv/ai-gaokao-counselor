@@ -7,6 +7,51 @@ from run_lifecycle_support import RunLifecyclePostgresTest
 
 
 class FreshSchemaTests(RunLifecyclePostgresTest):
+    async def test_wishlist_draft_risk_repair_migration_is_idempotent(self):
+        await self.reset_to_fresh_schema()
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                "ALTER TABLE wishlist_draft_version "
+                "DROP COLUMN IF EXISTS risk_summary CASCADE"
+            )
+            await self._apply_sql_file(
+                conn,
+                "migrations/63_ensure_wishlist_draft_risk.sql",
+            )
+            await self._apply_sql_file(
+                conn,
+                "migrations/63_ensure_wishlist_draft_risk.sql",
+            )
+            column = await (
+                await conn.execute(
+                    """
+                    SELECT data_type
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'wishlist_draft_version'
+                      AND column_name = 'risk_summary'
+                    """
+                )
+            ).fetchone()
+            constraint = await (
+                await conn.execute(
+                    """
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE conrelid = 'wishlist_draft_version'::regclass
+                      AND conname =
+                          'wishlist_draft_version_risk_summary_object'
+                    """
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+
+        self.assertIsNotNone(column)
+        self.assertEqual(column["data_type"], "jsonb")
+        self.assertIsNotNone(constraint)
+
     async def test_conversation_history_schema_is_installed(self):
         conn = await self._connect()
         try:

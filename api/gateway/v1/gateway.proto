@@ -91,6 +91,15 @@ service Gateway {
     };
   }
 
+  // 明确同意本次候选人资格核验使用敏感资格数据。
+  rpc GrantSensitiveConsent(GrantSensitiveConsentRequest)
+      returns (GrantSensitiveConsentReply) {
+    option (google.api.http) = {
+      post: "/v1/account/consents/sensitive:grant"
+      body: "*"
+    };
+  }
+
   // 提交一次志愿规划请求（自然语言），返回 session，随后经 SSE 订阅事件。
   rpc CreatePlan(CreatePlanRequest) returns (CreatePlanReply) {
     option (google.api.http) = { post: "/v1/plans" body: "*" };
@@ -185,6 +194,15 @@ service Gateway {
     };
   }
 
+  // 保存前预览草稿风险；不创建草稿版本。
+  rpc PreviewWishlistDraftRisk(PreviewWishlistDraftRiskRequest)
+      returns (orchestrator.v1.WishlistDraftRiskPreviewReply) {
+    option (google.api.http) = {
+      post: "/v1/results/{result_version}/wishlist-draft:preview-risk"
+      body: "*"
+    };
+  }
+
   // 列出当前账号已保存的志愿表。
   rpc ListWishlists(ListWishlistsRequest)
       returns (orchestrator.v1.ListWishlistsReply) {
@@ -215,6 +233,133 @@ service Gateway {
       returns (orchestrator.v1.DeleteWishlistReply) {
     option (google.api.http) = {
       post: "/v1/results/{result_version}/wishlist:delete"
+      body: "*"
+    };
+  }
+
+  // 内部规则审核后台：读取当前员工账号的管理角色。
+  rpc GetAdminSession(GetAdminSessionRequest) returns (AdminSessionReply) {
+    option (google.api.http) = { get: "/v1/admin" };
+  }
+
+  // 列出规则抽取批次。
+  rpc ListRuleExtractionBatches(ListRuleExtractionBatchesRequest)
+      returns (ListRuleExtractionBatchesReply) {
+    option (google.api.http) = {
+      get: "/v1/admin/rule-extraction-batches"
+    };
+  }
+
+  // 读取一个批次的候选原文与规范化规则。
+  rpc GetRuleExtractionBatch(GetRuleExtractionBatchRequest)
+      returns (RuleExtractionBatchReply) {
+    option (google.api.http) = {
+      get: "/v1/admin/rule-extraction-batches/{batch_id}"
+    };
+  }
+
+  // 审核抽取候选：APPROVED / REJECTED。
+  // 已弃用：逐候选审核会绕过审核计划和质量门禁，请使用 SubmitRuleReview。
+  rpc ReviewRuleExtractionCandidate(ReviewRuleExtractionCandidateRequest)
+      returns (AdminMutationReply) {
+    option deprecated = true;
+    option (google.api.http) = {
+      post: "/v1/admin/rule-extraction-candidates/{candidate_id}:review"
+      body: "*"
+    };
+  }
+
+  // 将已批准候选幂等编译为 RuleVersion DRAFT。
+  rpc PromoteRuleExtractionCandidate(PromoteRuleExtractionCandidateRequest)
+      returns (PromoteRuleExtractionCandidateReply) {
+    option (google.api.http) = {
+      post: "/v1/admin/rule-extraction-candidates/{candidate_id}:promote"
+      body: "*"
+    };
+  }
+
+  // 为批次签署指定规则类型和适用域的 FULL 覆盖证明。
+  // 已弃用：覆盖证明必须绑定审核计划，请使用 SubmitRuleReview。
+  rpc AttestRuleCoverage(AttestRuleCoverageRequest)
+      returns (AdminMutationReply) {
+    option deprecated = true;
+    option (google.api.http) = {
+      post: "/v1/admin/rule-extraction-batches/{batch_id}:attest-coverage"
+      body: "*"
+    };
+  }
+
+  // 为抽取批次生成不可变审核计划。
+  rpc PrepareRuleReview(PrepareRuleReviewRequest)
+      returns (RuleReviewPlanReply) {
+    option (google.api.http) = {
+      post: "/v1/admin/rule-extraction-batches/{batch_id}:prepare-review"
+      body: "*"
+    };
+  }
+
+  // 读取批次当前审核计划及其分组任务。
+  rpc GetRuleReviewPlan(GetRuleReviewPlanRequest)
+      returns (RuleReviewPlanReply) {
+    option (google.api.http) = {
+      get: "/v1/admin/rule-extraction-batches/{batch_id}/review-plan"
+    };
+  }
+
+  // 提交一组任务决定，并可选地签署覆盖证明。
+  rpc SubmitRuleReview(SubmitRuleReviewRequest)
+      returns (RuleReviewPlanReply) {
+    option (google.api.http) = {
+      post: "/v1/admin/rule-review-plans/{plan_id}:submit"
+      body: "*"
+    };
+  }
+
+  // 列出当前批次相关计划绑定异常簇。
+  rpc ListBindingExceptionClusters(ListBindingExceptionClustersRequest)
+      returns (ListBindingExceptionClustersReply) {
+    option (google.api.http) = {
+      get: "/v1/admin/rule-extraction-batches/{batch_id}/binding-exception-clusters"
+    };
+  }
+
+  // 数据治理员对异常簇提交不可变处置。
+  rpc ResolveBindingExceptionCluster(ResolveBindingExceptionClusterRequest)
+      returns (ResolveBindingExceptionClusterReply) {
+    option (google.api.http) = {
+      post: "/v1/admin/binding-exception-clusters/{cluster_id}:resolve"
+      body: "*"
+    };
+  }
+
+  // 检查审核计划是否满足发布门禁。
+  rpc EvaluateRuleRelease(EvaluateRuleReleaseRequest)
+      returns (EvaluateRuleReleaseReply) {
+    option (google.api.http) = {
+      get: "/v1/admin/rule-review-plans/{plan_id}/readiness"
+    };
+  }
+
+  // 原子发布审核计划内全部已审核规则。
+  rpc PublishRuleReview(PublishRuleReviewRequest)
+      returns (RuleReviewPlanReply) {
+    option (google.api.http) = {
+      post: "/v1/admin/rule-review-plans/{plan_id}:publish"
+      body: "*"
+    };
+  }
+
+  // 查看 release 内的规则版本和生命周期状态。
+  rpc ListRuleVersions(ListRuleVersionsRequest)
+      returns (ListRuleVersionsReply) {
+    option (google.api.http) = { get: "/v1/admin/rules" };
+  }
+
+  // 规则状态流转：REVIEWED / PUBLISHED / REVOKED。
+  rpc TransitionRuleVersion(TransitionRuleVersionRequest)
+      returns (AdminMutationReply) {
+    option (google.api.http) = {
+      post: "/v1/admin/rules/{rule_id}/versions/{version}:transition"
       body: "*"
     };
   }
@@ -305,6 +450,315 @@ message RevokeSensitiveConsentRequest {}
 
 message RevokeSensitiveConsentReply {
   int32 revoked_count = 1;
+}
+
+message GrantSensitiveConsentRequest {}
+
+message GrantSensitiveConsentReply {
+  string policy_version = 1;
+}
+
+message GetAdminSessionRequest {}
+
+message AdminSessionReply {
+  repeated string roles = 1;
+}
+
+message ListRuleExtractionBatchesRequest {
+  string status = 1;
+  int32 limit = 2;
+  int32 offset = 3;
+}
+
+message RuleExtractionBatchView {
+  string batch_id = 1;
+  string release_id = 2;
+  string status = 3;
+  string source_snapshot_sha256 = 4;
+  string prompt_template_key = 5;
+  string prompt_template_version = 6;
+  string response_schema_key = 7;
+  string response_schema_version = 8;
+  string model_id = 9;
+  string created_by = 10;
+  string created_at = 11;
+  string completed_at = 12;
+  string error_message = 13;
+  int32 candidate_count = 14;
+  int32 pending_count = 15;
+  int32 approved_count = 16;
+  int32 rejected_count = 17;
+  repeated string school_names = 18;
+  repeated int32 application_years = 19;
+  string review_plan_status = 20;
+}
+
+message ListRuleExtractionBatchesReply {
+  repeated RuleExtractionBatchView batches = 1;
+}
+
+message GetRuleExtractionBatchRequest {
+  string batch_id = 1;
+}
+
+message RuleScopeMajorView {
+  string major_code = 1;
+  string major_name = 2;
+}
+
+message RuleScopeContextView {
+  int64 university_id = 1;
+  string university_name = 2;
+  string school_id = 3;
+  string province = 4;
+  int32 application_year = 5;
+  string category = 6;
+  string batch = 7;
+  string major_group = 8;
+  string major_code = 9;
+  string selected_major_name = 10;
+  repeated RuleScopeMajorView majors = 11;
+}
+
+message RuleExtractionCandidateView {
+  string candidate_id = 1;
+  string batch_id = 2;
+  string doc_id = 3;
+  string chunk_id = 4;
+  string source_section = 5;
+  string source_text = 6;
+  string source_sha256 = 7;
+  string clause_classification = 8;
+  string normalized_rule_json = 9;
+  string compile_status = 10;
+  string compile_reason = 11;
+  string review_status = 12;
+  string reviewed_by = 13;
+  string reviewed_at = 14;
+  string promoted_rule_id = 15;
+  int32 promoted_rule_version = 16;
+  string created_at = 17;
+  RuleScopeContextView scope_context = 18;
+  string rule_template_id = 19;
+  string rule_binding_id = 20;
+  string mapping_summary_json = 21;
+  int32 audit_finding_index = 22;
+  string audit_disposition = 23;
+  string audit_disposition_reason = 24;
+  string audit_resolved_candidate_id = 25;
+}
+
+message RuleExtractionBatchReply {
+  RuleExtractionBatchView batch = 1;
+  repeated RuleExtractionCandidateView candidates = 2;
+}
+
+message ReviewRuleExtractionCandidateRequest {
+  string candidate_id = 1;
+  string decision = 2;
+  string idempotency_key = 3;
+}
+
+message PromoteRuleExtractionCandidateRequest {
+  string candidate_id = 1;
+  string idempotency_key = 2;
+}
+
+message PromoteRuleExtractionCandidateReply {
+  string rule_id = 1;
+  int32 version = 2;
+}
+
+message AttestRuleCoverageRequest {
+  string batch_id = 1;
+  string rule_type = 2;
+  string scope_json = 3;
+  string notes = 4;
+  string idempotency_key = 5;
+}
+
+message PrepareRuleReviewRequest {
+  string batch_id = 1;
+  string review_policy_version = 2;
+  string idempotency_key = 3;
+}
+
+message GetRuleReviewPlanRequest {
+  string batch_id = 1;
+}
+
+message SubmitRuleReviewRequest {
+  string plan_id = 1;
+  int64 expected_revision = 2;
+  string expected_plan_sha256 = 3;
+  repeated RuleReviewDecision decisions = 4;
+  repeated RuleCoverageSignoff signoffs = 5;
+  string idempotency_key = 6;
+  repeated RuleAuditDispositionInput audit_dispositions = 7;
+}
+
+message RuleReviewDecision {
+  string task_id = 1;
+  string expected_plan_sha256 = 2;
+  string decision = 3;
+  string reason = 4;
+}
+
+message RuleAuditDispositionInput {
+  string candidate_id = 1;
+  string expected_plan_sha256 = 2;
+  string disposition = 3;
+  string reason = 4;
+  string covered_candidate_id = 5;
+}
+
+message RuleCoverageSignoff {
+  string rule_type = 1;
+  string scope_json = 2;
+  string notes = 3;
+}
+
+message EvaluateRuleReleaseRequest {
+  string plan_id = 1;
+}
+
+message EvaluateRuleReleaseReply {
+  RuleReleaseReadiness readiness = 1;
+}
+
+message PublishRuleReviewRequest {
+  string plan_id = 1;
+  string idempotency_key = 2;
+}
+
+message RuleReleaseReadiness {
+  bool ready = 1;
+  string status = 2;
+  repeated string blocking_reasons = 3;
+}
+
+message RuleReviewPlanReply {
+  RuleReviewPlanView plan = 1;
+}
+
+message RuleReviewPlanView {
+  string plan_id = 1;
+  string batch_id = 2;
+  string release_id = 3;
+  string source_snapshot_sha256 = 4;
+  string review_policy_version = 5;
+  string plan_sha256 = 6;
+  int64 revision = 7;
+  string status = 8;
+  int32 candidate_count = 9;
+  int32 informational_count = 10;
+  int32 auto_count = 11;
+  int32 exception_count = 12;
+  int32 sample_count = 13;
+  repeated RuleReviewTaskView tasks = 14;
+  RuleReleaseReadiness readiness = 15;
+  bool auto_review_enabled = 16;
+  int32 audit_finding_count = 17;
+  int32 audit_unresolved_count = 18;
+  bool auto_review_shadow_enabled = 19;
+  int32 auto_eligible_count = 20;
+  int32 pattern_family_count = 21;
+  int32 binding_exception_cluster_count = 22;
+  repeated BindingExceptionClusterView binding_exception_clusters = 23;
+}
+
+message BindingExceptionClusterView {
+  string cluster_id = 1;
+  string release_id = 2;
+  string province = 3;
+  int32 application_year = 4;
+  string category = 5;
+  string batch = 6;
+  string kind = 7;
+  string source_major_name = 8;
+  string adapter_version = 9;
+  string adapter_sha256 = 10;
+  string status = 11;
+  int32 member_count = 12;
+  string resolution_kind = 13;
+  string target_major_name = 14;
+  string resolution_reason = 15;
+  string reviewed_by = 16;
+  string resolution_at = 17;
+}
+
+message ListBindingExceptionClustersRequest {
+  string batch_id = 1;
+}
+
+message ListBindingExceptionClustersReply {
+  repeated BindingExceptionClusterView clusters = 1;
+}
+
+message ResolveBindingExceptionClusterRequest {
+  string cluster_id = 1;
+  string resolution_kind = 2;
+  string target_major_name = 3;
+  string reason = 4;
+  string idempotency_key = 5;
+}
+
+message ResolveBindingExceptionClusterReply {
+  BindingExceptionClusterView cluster = 1;
+}
+
+message RuleReviewTaskView {
+  string task_id = 1;
+  string lane = 2;
+  string risk_reason = 3;
+  string rule_type = 4;
+  string task_key = 5;
+  string status = 6;
+  string decision_reason = 7;
+  string reviewed_by = 8;
+  string reviewed_at = 9;
+  repeated string candidate_ids = 10;
+  repeated RuleExtractionCandidateView members = 11;
+  string pattern_family_id = 12;
+}
+
+message AdminMutationReply {
+  bool accepted = 1;
+}
+
+message ListRuleVersionsRequest {
+  string release_id = 1;
+  int32 limit = 2;
+  int32 offset = 3;
+}
+
+message RuleVersionAdminView {
+  string rule_id = 1;
+  int32 version = 2;
+  string rule_key = 3;
+  string rule_type = 4;
+  string scope_json = 5;
+  string required_profile_fields_json = 6;
+  string expression_json = 7;
+  string reason_code = 8;
+  string review_status = 9;
+  string release_id = 10;
+  string reviewed_by = 11;
+  string published_by = 12;
+  string failure_reason = 13;
+}
+
+message ListRuleVersionsReply {
+  repeated RuleVersionAdminView rules = 1;
+}
+
+message TransitionRuleVersionRequest {
+  string rule_id = 1;
+  int32 version = 2;
+  string target = 3;
+  string release_id = 4;
+  string reason = 5;
+  string idempotency_key = 6;
 }
 
 message CreatePlanRequest {
@@ -398,6 +852,11 @@ message SaveWishlistDraftRequest {
   int64 expected_version = 2;
   string idempotency_key = 3;
   repeated orchestrator.v1.WishlistDraftGroup groups = 4;
+}
+
+message PreviewWishlistDraftRiskRequest {
+  string result_version = 1;
+  repeated orchestrator.v1.WishlistDraftGroup groups = 2;
 }
 
 message ListWishlistsRequest {

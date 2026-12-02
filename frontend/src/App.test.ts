@@ -248,7 +248,26 @@ describe("conversation-first plan flow", () => {
 
   it("restores a waiting backend profile confirmation", async () => {
     history.replaceState({}, "", "/?run=run-1");
-    vi.stubGlobal("fetch", routeFetch({ run: waitingRunView() }));
+    const profileFields: Record<string, unknown> = structuredClone(
+      waitingRunView().currentInterrupt.fields,
+    );
+    profileFields["single_subject_scores.英语"] = {
+      state: "PROVIDED",
+      source: "USER_FORM",
+      intValue: 120,
+    };
+    const run = waitingRunView();
+    (run.currentInterrupt.fields as Record<string, unknown>)[
+      "single_subject_scores.英语"
+    ] = {
+      state: "PROVIDED",
+      source: "USER_FORM",
+      intValue: 120,
+    };
+    vi.stubGlobal(
+      "fetch",
+      routeFetch({ run, profileFields }),
+    );
     const wrapper = mount(App);
     await flushPromises();
 
@@ -262,7 +281,10 @@ describe("conversation-first plan flow", () => {
     expect(wrapper.text()).toContain("系统默认");
     expect(wrapper.text()).toContain("排除省份");
     expect(wrapper.text()).toContain("广东");
+    expect(wrapper.text()).toContain("英语单科成绩");
+    expect(wrapper.text()).toContain("120 分");
     expect(wrapper.text()).not.toContain("preferences.required cities");
+    expect(wrapper.text()).not.toContain("single_subject_scores.英语");
     expect(wrapper.text()).not.toContain("PROVIDED");
     expect(wrapper.text()).not.toContain("排除城市");
     wrapper.unmount();
@@ -518,6 +540,57 @@ describe("conversation-first plan flow", () => {
     });
     wrapper.unmount();
   });
+
+  it("collects candidate-driven eligibility facts before regenerating", async () => {
+    history.replaceState({}, "", "/?run=run-backfill");
+    const fetchMock = routeFetch({ run: backfillRunView() });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers();
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("补充资格要求信息");
+    expect(wrapper.text()).toContain("2 个专业组待核验");
+    expect(wrapper.text()).toContain("色觉");
+    expect(wrapper.text()).toContain("英语单科成绩");
+
+    const colorVision = wrapper
+      .findAll(".backfill-field")
+      .find((field) => field.text().includes("色觉"))!
+      .get("select");
+    await colorVision.setValue("NORMAL");
+    const english = wrapper
+      .findAll(".backfill-field")
+      .find((field) => field.text().includes("英语单科成绩"))!
+      .get("input");
+    await english.setValue("120");
+    await wrapper.get(".consent-check input").setValue(true);
+    await wrapper.get(".backfill-card .primary-button").trigger("click");
+    await flushPromises();
+
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes("/profile:backfill"),
+    );
+    expect(call).toBeTruthy();
+    const body = JSON.parse(call![1]!.body as string);
+    const payload = JSON.parse(body.backfill_json);
+    expect(payload.answer).toEqual({
+      type: "ANSWER_FIELDS",
+      fields: {
+        "physical_exam.color_vision": {
+          state: "PROVIDED",
+          source: "USER_FORM",
+          value: "NORMAL",
+        },
+        "single_subject_scores.英语": {
+          state: "PROVIDED",
+          source: "USER_FORM",
+          value: 120,
+        },
+      },
+    });
+    wrapper.unmount();
+  });
 });
 
 function routeFetch({
@@ -611,6 +684,18 @@ function routeFetch({
         runId: String(run.runId),
         status: "accepted",
       });
+    }
+    if (
+      url === `/v1/plans/${String(run.sessionId || "session-1")}/profile:backfill`
+    ) {
+      return jsonResponse({
+        sessionId: String(run.sessionId || "session-1"),
+        runId: String(run.runId),
+        status: "accepted",
+      });
+    }
+    if (url === "/v1/account/consents/sensitive:grant") {
+      return jsonResponse({ policyVersion: "m5b-consent-v1" });
     }
     throw new Error(`unexpected request: ${url}`);
   });
@@ -823,6 +908,42 @@ function regionRunView() {
             provinces: ["广东"],
           },
         ],
+      },
+    },
+  };
+}
+
+function backfillRunView() {
+  return {
+    ...waitingRunView(),
+    runId: "run-backfill",
+    stage: "ELIGIBILITY_BACKFILL",
+    currentInterrupt: {
+      interruptId: "backfill-interrupt-1",
+      kind: "BACKFILL_ASK",
+      state: "OPEN",
+      profileVersion: "profile-1",
+      affectedGroupCount: 2,
+      findings: [
+        {
+          code: "ELIGIBILITY_REQUIRED_FACTS",
+          fieldKeys: [
+            "physical_exam.color_vision",
+            "single_subject_scores.英语",
+          ],
+          blocking: true,
+          messageKey: "profile.backfill.eligibility",
+        },
+      ],
+      fields: {
+        "physical_exam.color_vision": {
+          state: "UNKNOWN",
+          source: "ELIGIBILITY_RULE",
+        },
+        "single_subject_scores.英语": {
+          state: "UNKNOWN",
+          source: "ELIGIBILITY_RULE",
+        },
       },
     },
   };

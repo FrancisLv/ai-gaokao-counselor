@@ -314,6 +314,26 @@ class WishlistDraftLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(reply.draft.risk.group_count, 1)
         self.assertEqual(reply.draft.risk.stable_count, 1)
         self.assertEqual(reply.draft.risk.safe_guard_target, 9)
+        preview_reply = await pb_grpc.OrchestratorStub(
+            channel
+        ).PreviewWishlistDraftRisk(
+            pb.PreviewWishlistDraftRiskRequest(
+                result_version=str(result_version),
+                groups=[
+                    pb.WishlistDraftGroup(
+                        university_code="U001",
+                        major_group="01",
+                        major_codes=["M01"],
+                    )
+                ],
+            ),
+            metadata=(("x-principal-id", "principal-draft"),),
+        )
+        self.assertTrue(preview_reply.requires_confirmation)
+        self.assertEqual(
+            list(preview_reply.warning_codes),
+            ["SAFE_GUARD_SHORTFALL"],
+        )
 
         with self.assertRaises(RunLifecycleError) as stale:
             await lifecycle.SaveWishlistDraft(
@@ -393,6 +413,61 @@ class WishlistDraftLifecycleTests(RunLifecyclePostgresTest):
         )
         self.assertEqual(ordered.risk.group_count, 2)
         self.assertEqual(ordered.risk.stable_count, 2)
+
+    async def test_preview_draft_risk_requires_confirmation_without_saving(self):
+        from app.run_lifecycle import RunLifecycle, WishlistDraftGroup
+
+        await self.seed_release()
+        algo = FakeAlgoClient()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            worker_owner="worker-wishlist-preview",
+            algo_client=algo,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        completed = await self._publish_formal(
+            lifecycle,
+            principal="principal-wishlist-preview",
+        )
+
+        preview = await lifecycle.PreviewWishlistDraftRisk(
+            principal_id="principal-wishlist-preview",
+            result_version=completed.result.result_version,
+            groups=(
+                WishlistDraftGroup(
+                    university_code="U001",
+                    major_group="01",
+                    major_codes=("M01",),
+                ),
+            ),
+        )
+
+        self.assertTrue(preview.requires_confirmation)
+        self.assertEqual(
+            preview.warning_codes,
+            ("SAFE_GUARD_SHORTFALL",),
+        )
+        self.assertEqual(preview.risk.group_count, 1)
+        self.assertEqual(preview.risk.safe_guard_count, 0)
+        conn = await self._connect()
+        try:
+            stored = await (
+                await conn.execute(
+                    """
+                    SELECT COUNT(*)::int AS count
+                    FROM wishlist_draft_version
+                    WHERE principal_id = %s AND result_version = %s
+                    """,
+                    (
+                        "principal-wishlist-preview",
+                        completed.result.result_version,
+                    ),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        self.assertEqual(stored["count"], 0)
 
     async def test_draft_rejects_unknown_or_unselectable_major(self):
         from app.run_lifecycle import (

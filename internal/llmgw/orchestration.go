@@ -47,7 +47,11 @@ func (s *Service) executeGovernedCall(
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectUnsafeRenderedMessages(prompt.messages); err != nil {
+	if err := rejectUnsafeRenderedMessages(
+		governed.Role,
+		governed.DataClassification,
+		prompt.messages,
+	); err != nil {
 		return nil, err
 	}
 	schema, err := s.loadResponseSchema(ctx, governed, route)

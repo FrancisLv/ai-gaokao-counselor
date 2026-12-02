@@ -1,11 +1,13 @@
 import { computed, onMounted, onScopeDispose, reactive, ref } from "vue";
 
 import {
+  answerEligibilityBackfill,
   GatewayError,
   confirmProfile,
   createPlan,
   getSession,
   getRun,
+  grantSensitiveConsent,
   listSessions,
   sendConversationMessage,
   submitRegionAnswer,
@@ -13,7 +15,9 @@ import {
 import type {
   ChatMessageView,
   CreatePlanReply,
+  BackfillFieldSpec,
   InterruptView,
+  ProfileFieldView,
   RegionAnswer,
   RegionClarification,
   RunView,
@@ -32,6 +36,7 @@ type Stage =
   | "region"
   | "running"
   | "confirm"
+  | "backfill"
   | "done"
   | "failed";
 
@@ -60,6 +65,108 @@ const OUT_OF_SCOPE_PATTERN =
   /考研|研究生|留学|国外读研|艺术类|体育类|专科|北京高考|上海高考/;
 const OFF_TOPIC_PATTERN =
   /天气|新闻|股票|Python|编程|游戏|电影|笑话|菜谱|彩票/;
+
+const BACKFILL_FIELD_SPECS: Record<string, BackfillFieldSpec> = {
+  "physical_exam.color_vision": {
+    key: "physical_exam.color_vision",
+    label: "色觉",
+    valueType: "ENUM",
+    options: [
+      { value: "NORMAL", label: "正常" },
+      { value: "COLOR_WEAK", label: "色弱" },
+      { value: "COLOR_BLIND", label: "色盲" },
+    ],
+  },
+  "physical_exam.color_discrimination": {
+    key: "physical_exam.color_discrimination",
+    label: "颜色识别能力",
+    valueType: "ENUM",
+    options: [
+      { value: "NORMAL", label: "可准确识别" },
+      { value: "IMPAIRED", label: "有颜色识别障碍" },
+    ],
+  },
+  "physical_exam.height_cm": {
+    key: "physical_exam.height_cm",
+    label: "身高（厘米）",
+    valueType: "INT",
+    minimum: 100,
+    maximum: 250,
+  },
+  "physical_exam.uncorrected_vision_left_tenths": {
+    key: "physical_exam.uncorrected_vision_left_tenths",
+    label: "左眼裸眼视力",
+    valueType: "VISION",
+    minimum: 3,
+    maximum: 6,
+  },
+  "physical_exam.uncorrected_vision_right_tenths": {
+    key: "physical_exam.uncorrected_vision_right_tenths",
+    label: "右眼裸眼视力",
+    valueType: "VISION",
+    minimum: 3,
+    maximum: 6,
+  },
+  "physical_exam.corrected_vision_left_tenths": {
+    key: "physical_exam.corrected_vision_left_tenths",
+    label: "左眼矫正视力",
+    valueType: "VISION",
+    minimum: 3,
+    maximum: 6,
+  },
+  "physical_exam.corrected_vision_right_tenths": {
+    key: "physical_exam.corrected_vision_right_tenths",
+    label: "右眼矫正视力",
+    valueType: "VISION",
+    minimum: 3,
+    maximum: 6,
+  },
+  "physical_exam.hearing": {
+    key: "physical_exam.hearing",
+    label: "两耳听力",
+    valueType: "ENUM",
+    options: [
+      { value: "NORMAL", label: "正常" },
+      { value: "IMPAIRED", label: "有障碍" },
+    ],
+  },
+  "physical_exam.speech": {
+    key: "physical_exam.speech",
+    label: "口吃情况",
+    valueType: "ENUM",
+    options: [
+      { value: "NORMAL", label: "无口吃" },
+      { value: "STUTTER", label: "有口吃" },
+    ],
+  },
+  foreign_language: {
+    key: "foreign_language",
+    label: "外语语种",
+    valueType: "STRING",
+  },
+  ...Object.fromEntries(
+    [
+      "语文",
+      "数学",
+      "英语",
+      "物理",
+      "历史",
+      "化学",
+      "生物",
+      "思想政治",
+      "地理",
+    ].map((subject) => [
+      `single_subject_scores.${subject}`,
+      {
+        key: `single_subject_scores.${subject}`,
+        label: `${subject}单科成绩`,
+        valueType: "INT",
+        minimum: 0,
+        maximum: 150,
+      } satisfies BackfillFieldSpec,
+    ]),
+  ),
+};
 
 export function useConversation() {
   const stage = ref<Stage>("welcome");
@@ -90,10 +197,17 @@ export function useConversation() {
   const selectedRegionPresetIds = ref<string[]>([]);
   const selectedRegionProvinces = ref<string[]>([]);
   const regionMode = ref<"initial" | "report" | null>(null);
+  const backfillValues = ref<Record<string, string>>({});
+  const backfillHealthConsent = ref(false);
   const busy = ref(false);
   const error = ref("");
   const historyEntries = ref<SessionSummary[]>([]);
   const currentInterrupt = computed(() => run.value?.currentInterrupt ?? null);
+  const backfillFields = computed(() =>
+    Object.keys(currentInterrupt.value?.fields ?? {})
+      .map((key) => BACKFILL_FIELD_SPECS[key])
+      .filter((item): item is BackfillFieldSpec => Boolean(item)),
+  );
   const profileReady = computed(
     () =>
       category.value !== "" &&
@@ -122,6 +236,7 @@ export function useConversation() {
   let submitKey = newKey("submit");
   let confirmKey = newKey("confirm");
   let regionKey = newKey("region");
+  let backfillKey = newKey("backfill");
   let lastInterruptId = "";
 
   function newKey(prefix: string): string {
@@ -498,6 +613,20 @@ export function useConversation() {
           stage.value = "region";
           return;
         }
+        if (nextRun.currentInterrupt.kind === "BACKFILL_ASK") {
+          stage.value = "backfill";
+          prepareBackfillForm();
+          const count = Number(
+            nextRun.currentInterrupt.affectedGroupCount ?? 0,
+          );
+          addMessage(
+            "assistant",
+            count > 0
+              ? `有 ${count} 个候选院校专业组存在明确的资格要求，需要你补充以下信息。相关信息只用于本次资格核验。`
+              : "有候选院校专业组存在明确的资格要求，需要你补充以下信息。相关信息只用于本次资格核验。",
+          );
+          return;
+        }
         stage.value = "confirm";
         addMessage(
           "assistant",
@@ -586,6 +715,148 @@ export function useConversation() {
     }
   }
 
+  function prepareBackfillForm(): void {
+    const fields = currentInterrupt.value?.fields ?? {};
+    backfillValues.value = Object.fromEntries(
+      Object.keys(fields)
+        .filter((key) => BACKFILL_FIELD_SPECS[key])
+        .map((key) => [key, ""]),
+    );
+    backfillHealthConsent.value = false;
+  }
+
+  function backfillIntegerValue(field: BackfillFieldSpec): number | null {
+    const raw = String(backfillValues.value[field.key] ?? "").trim();
+    if (!raw) return null;
+    const parsed = Number(raw);
+    if (Number.isNaN(parsed)) return null;
+    return field.valueType === "VISION"
+      ? Math.round(parsed * 10)
+      : Math.round(parsed);
+  }
+
+  async function submitEligibilityBackfill(): Promise<void> {
+    if (
+      busy.value ||
+      !run.value ||
+      !currentInterrupt.value?.profileVersion
+    ) {
+      return;
+    }
+    const fields: Record<string, ProfileFieldView> = {};
+    for (const spec of backfillFields.value) {
+      const raw = String(backfillValues.value[spec.key] ?? "").trim();
+      if (!raw) {
+        error.value = `请补充${spec.label}，或选择“不确定/不提供”。`;
+        return;
+      }
+      if (spec.valueType === "INT" || spec.valueType === "VISION") {
+        const value = backfillIntegerValue(spec);
+        const minimum =
+          spec.valueType === "VISION"
+            ? (spec.minimum ?? 0) * 10
+            : spec.minimum;
+        const maximum =
+          spec.valueType === "VISION"
+            ? (spec.maximum ?? 10) * 10
+            : spec.maximum;
+        if (
+          value === null ||
+          (minimum !== undefined && value < minimum) ||
+          (maximum !== undefined && value > maximum)
+        ) {
+          error.value = `${spec.label}填写不合法，请检查后重试。`;
+          return;
+        }
+        fields[spec.key] = {
+          state: "PROVIDED",
+          source: "USER_FORM",
+          intValue: value,
+        };
+      } else {
+        fields[spec.key] = {
+          state: "PROVIDED",
+          source: "USER_FORM",
+          stringValue: raw,
+        };
+      }
+    }
+    const requiresHealthConsent = backfillFields.value.some((field) =>
+      field.key.startsWith("physical_exam."),
+    );
+    if (requiresHealthConsent && !backfillHealthConsent.value) {
+      error.value = "提交体检相关信息前，请先阅读并勾选敏感数据使用同意。";
+      return;
+    }
+    busy.value = true;
+    error.value = "";
+    try {
+      if (requiresHealthConsent) {
+        await grantSensitiveConsent();
+      }
+      await answerEligibilityBackfill(run.value.sessionId, {
+        runId: run.value.runId,
+        interruptId: currentInterrupt.value.interruptId,
+        expectedStateVersion: Number(run.value.stateVersion),
+        profileVersion: currentInterrupt.value.profileVersion,
+        idempotencyKey: backfillKey,
+        fields,
+      });
+      addMessage("user", "已提交资格核验所需信息");
+      addMessage(
+        "assistant",
+        "已收到。我会先确认更新后的画像，再重新执行资格核验和志愿优化。",
+      );
+      backfillValues.value = {};
+      backfillHealthConsent.value = false;
+      backfillKey = newKey("backfill");
+      stage.value = "running";
+      schedulePoll(run.value.runId, 0);
+    } catch (cause) {
+      failWith(cause);
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  async function declineEligibilityBackfill(): Promise<void> {
+    if (
+      busy.value ||
+      !run.value ||
+      !currentInterrupt.value?.profileVersion
+    ) {
+      return;
+    }
+    const fieldKeys = Object.keys(currentInterrupt.value.fields ?? {});
+    if (!fieldKeys.length) return;
+    busy.value = true;
+    error.value = "";
+    try {
+      await answerEligibilityBackfill(run.value.sessionId, {
+        runId: run.value.runId,
+        interruptId: currentInterrupt.value.interruptId,
+        expectedStateVersion: Number(run.value.stateVersion),
+        profileVersion: currentInterrupt.value.profileVersion,
+        idempotencyKey: backfillKey,
+        declineFieldKeys: fieldKeys,
+      });
+      addMessage("user", "这些信息暂不提供");
+      addMessage(
+        "assistant",
+        "已记录为无法确认。相关专业组不会按符合要求处理，方案将只保留仍能确认符合条件的候选。",
+      );
+      backfillValues.value = {};
+      backfillHealthConsent.value = false;
+      backfillKey = newKey("backfill");
+      stage.value = "running";
+      schedulePoll(run.value.runId, 0);
+    } catch (cause) {
+      failWith(cause);
+    } finally {
+      busy.value = false;
+    }
+  }
+
   function resetConversation(): void {
     clearPoll();
     stage.value = "welcome";
@@ -616,11 +887,14 @@ export function useConversation() {
     selectedRegionPresetIds.value = [];
     selectedRegionProvinces.value = [];
     regionMode.value = null;
+    backfillValues.value = {};
+    backfillHealthConsent.value = false;
     error.value = "";
     busy.value = false;
     submitKey = newKey("submit");
     confirmKey = newKey("confirm");
     regionKey = newKey("region");
+    backfillKey = newKey("backfill");
     lastInterruptId = "";
     sessionStorage.removeItem(ACTIVE_RUN_KEY);
     history.replaceState({}, "", location.pathname);
@@ -841,7 +1115,8 @@ export function useConversation() {
         await refreshRun(latestRun.runId);
         if (
           stage.value === "running" ||
-          stage.value === "confirm"
+          stage.value === "confirm" ||
+          stage.value === "backfill"
         ) {
           schedulePoll(latestRun.runId, 0);
         }
@@ -877,7 +1152,11 @@ export function useConversation() {
     clearPoll();
     pollTimer = window.setTimeout(async () => {
       await refreshRun(runId);
-      if (stage.value === "running" || stage.value === "confirm") {
+      if (
+        stage.value === "running" ||
+        stage.value === "confirm" ||
+        stage.value === "backfill"
+      ) {
         schedulePoll(runId);
       }
     }, delay);
@@ -990,6 +1269,9 @@ export function useConversation() {
     regionClarification,
     selectedRegionPresetIds,
     selectedRegionProvinces,
+    backfillValues,
+    backfillHealthConsent,
+    backfillFields,
     busy,
     error,
     historyEntries,
@@ -1006,6 +1288,8 @@ export function useConversation() {
     togglePreference,
     finishPreferences,
     confirmProfileCard,
+    submitEligibilityBackfill,
+    declineEligibilityBackfill,
     toggleRegionPreset,
     toggleRegionProvince,
     submitRegionClarification,

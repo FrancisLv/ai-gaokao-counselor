@@ -114,33 +114,34 @@ type promptTemplate struct {
 }
 
 type preparedCall struct {
-	logicalCallPK    string
-	ledgerEntryID    string
-	attemptID        string
-	principalID      string
-	sessionID        string
-	runID            string
-	role             string
-	releaseID        string
-	logicalCallID    string
-	requestHash      string
-	route            routeConfig
-	prompt           promptTemplate
-	schema           *responseSchema
-	selected         modelPrice
-	inputBound       int64
-	outputBound      int64
-	reservedTokens   int64
-	reservedCost     int64
-	attemptTokenCap  int64
-	attemptCostCap   int64
-	cacheKeyHash     string
-	cacheClaimToken  string
-	cacheHit         bool
-	providerRequest  ProviderRequest
-	traceID          string
-	startedAt        time.Time
-	attemptStartedAt time.Time
+	logicalCallPK      string
+	ledgerEntryID      string
+	attemptID          string
+	principalID        string
+	sessionID          string
+	runID              string
+	role               string
+	releaseID          string
+	dataClassification string
+	logicalCallID      string
+	requestHash        string
+	route              routeConfig
+	prompt             promptTemplate
+	schema             *responseSchema
+	selected           modelPrice
+	inputBound         int64
+	outputBound        int64
+	reservedTokens     int64
+	reservedCost       int64
+	attemptTokenCap    int64
+	attemptCostCap     int64
+	cacheKeyHash       string
+	cacheClaimToken    string
+	cacheHit           bool
+	providerRequest    ProviderRequest
+	traceID            string
+	startedAt          time.Time
+	attemptStartedAt   time.Time
 }
 
 type canonicalRequest struct {

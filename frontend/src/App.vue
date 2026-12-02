@@ -32,6 +32,7 @@ const showComposer = computed(
     !["welcome", "preferences", "region", "running", "confirm"].includes(
       chat.stage,
     ) &&
+    chat.stage !== "backfill" &&
     (chat.stage !== "failed" || hasReport.value),
 );
 const reportSections = computed(
@@ -105,6 +106,7 @@ const profileStep = computed(() => {
   if (chat.stage === "preferences") return 4;
   if (chat.stage === "region") return 4;
   if (chat.stage === "confirm") return 5;
+  if (chat.stage === "backfill") return 5;
   if (chat.stage === "done") return 6;
   return 5;
 });
@@ -182,6 +184,14 @@ function fieldLabel(key: string): string {
     subjects: "选科组合",
     physical_exam: "体检条件",
     "physical_exam.color_vision": "色觉条件",
+    "physical_exam.color_discrimination": "颜色识别能力",
+    "physical_exam.height_cm": "身高（厘米）",
+    "physical_exam.uncorrected_vision_left_tenths": "左眼裸眼视力",
+    "physical_exam.uncorrected_vision_right_tenths": "右眼裸眼视力",
+    "physical_exam.corrected_vision_left_tenths": "左眼矫正视力",
+    "physical_exam.corrected_vision_right_tenths": "右眼矫正视力",
+    "physical_exam.hearing": "两耳听力",
+    "physical_exam.speech": "口吃情况",
     tuition_budget: "学费预算",
     foreign_language: "外语语种",
     gender: "性别",
@@ -204,16 +214,32 @@ function fieldLabel(key: string): string {
     "preferences.excluded_major_names": "排除指定专业",
     "preferences.excluded_universities": "排除院校",
   };
+  if (key.startsWith("single_subject_scores.")) {
+    return `${key.slice("single_subject_scores.".length)}单科成绩`;
+  }
   return labels[key] || key.replaceAll("_", " ");
 }
 
 function fieldValue(key: string, field: ProfileFieldView): string {
+  if (
+    (key.startsWith("physical_exam.") ||
+      key.startsWith("health.") ||
+      key.startsWith("vision.")) &&
+    field.state === "PROVIDED"
+  ) {
+    return "已提供（已脱敏）";
+  }
   if (field.stringList) {
     return field.stringList.values.length
       ? field.stringList.values.join(" / ")
       : "不限";
   }
-  if (field.intValue !== undefined) return String(field.intValue);
+  if (field.intValue !== undefined) {
+    if (key.startsWith("single_subject_scores.")) {
+      return `${field.intValue} 分`;
+    }
+    return String(field.intValue);
+  }
   if (field.stringValue) {
     if (key === "preferences.risk_appetite") {
       return (
@@ -572,6 +598,101 @@ function showConfirmationField(
               >
                 确认画像并继续
               </button>
+            </div>
+          </div>
+
+          <div
+            v-if="chat.stage === 'backfill' && chat.currentInterrupt"
+            class="chat-message assistant"
+          >
+            <div class="avatar">愿</div>
+            <div class="profile-confirm-card backfill-card">
+              <div class="card-heading">
+                <h3>补充资格要求信息</h3>
+                <span class="session-badge">
+                  {{ chat.currentInterrupt.affectedGroupCount || 0 }} 个专业组待核验
+                </span>
+              </div>
+              <p>
+                下列信息只用于核对当前候选专业的选科、体检、单科成绩和外语语种要求。
+                不提供或无法确认的信息不会按“符合要求”处理。
+              </p>
+              <div class="backfill-grid">
+                <label
+                  v-for="field in chat.backfillFields"
+                  :key="field.key"
+                  class="backfill-field"
+                >
+                  <span>{{ field.label }}</span>
+                  <select
+                    v-if="field.valueType === 'ENUM'"
+                    v-model="chat.backfillValues[field.key]"
+                  >
+                    <option value="">请选择</option>
+                    <option
+                      v-for="option in field.options"
+                      :key="option.value"
+                      :value="option.value"
+                    >
+                      {{ option.label }}
+                    </option>
+                  </select>
+                  <input
+                    v-else-if="field.valueType === 'VISION'"
+                    v-model="chat.backfillValues[field.key]"
+                    max="6"
+                    min="3"
+                    placeholder="例如 4.8"
+                    step="0.1"
+                    type="number"
+                  />
+                  <input
+                    v-else-if="field.valueType === 'INT'"
+                    v-model="chat.backfillValues[field.key]"
+                    :max="field.maximum"
+                    :min="field.minimum"
+                    step="1"
+                    type="number"
+                  />
+                  <input
+                    v-else
+                    v-model="chat.backfillValues[field.key]"
+                    placeholder="例如 英语"
+                    type="text"
+                  />
+                </label>
+              </div>
+              <p class="muted">
+                健康相关信息按最小化原则采集，仅用于本次资格核验；正式报告不会展示这些原始信息。
+              </p>
+              <label
+                v-if="chat.backfillFields.some((field) => field.key.startsWith('physical_exam.'))"
+                class="consent-check"
+              >
+                <input v-model="chat.backfillHealthConsent" type="checkbox" />
+                <span>
+                  我同意将本次填写的体检相关信息用于当前志愿方案的资格核验。
+                  信息按最小化原则处理，正式报告不展示原始健康信息。
+                </span>
+              </label>
+              <div class="region-actions">
+                <button
+                  class="primary-button"
+                  :disabled="chat.busy"
+                  type="button"
+                  @click="chat.submitEligibilityBackfill()"
+                >
+                  提交并重新核验
+                </button>
+                <button
+                  class="secondary-button"
+                  :disabled="chat.busy"
+                  type="button"
+                  @click="chat.declineEligibilityBackfill()"
+                >
+                  不确定或不提供
+                </button>
+              </div>
             </div>
           </div>
 

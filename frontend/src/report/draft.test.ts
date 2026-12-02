@@ -4,7 +4,9 @@ import type { FormalReportSection, WishlistDraft } from "../api/types";
 import {
   canSaveDraft,
   defaultMajorCodes,
+  draftRiskWarningLabels,
   mergeDraftWithDefaults,
+  savedDraftFeedback,
 } from "./draft";
 
 const section: FormalReportSection = {
@@ -68,6 +70,34 @@ const secondSection: FormalReportSection = {
 };
 
 describe("wishlist draft defaults", () => {
+  it("renders stable draft risk warning codes as actionable Chinese", () => {
+    expect(
+      draftRiskWarningLabels([
+        "SAFE_GUARD_SHORTFALL",
+        "HIGH_SLIP_RATE",
+      ]),
+    ).toEqual([
+      "稳拿保底数量不足，方案的下限保护较弱。",
+      "估算滑档率达到高风险阈值，请重点检查保底组。",
+    ]);
+  });
+
+  it("distinguishes initial save feedback from a later version update", () => {
+    expect(savedDraftFeedback(0, 1)).toEqual({
+      kind: "success",
+      title: "草稿保存成功",
+      message: "当前拟填专业和顺序已保存为版本 1。",
+      status: "草稿已保存，当前版本 1",
+    });
+    expect(savedDraftFeedback(1, 2)).toEqual({
+      kind: "success",
+      title: "草稿更新成功",
+      message:
+        "页面修改已保存为新版本 2，旧版本仍可在“我的志愿表”中查看。",
+      status: "草稿已更新，当前版本 2",
+    });
+  });
+
   it("uses recommendation order and excludes ineligible majors", () => {
     expect(defaultMajorCodes(section)).toEqual(["01", "02"]);
   });

@@ -395,6 +395,13 @@ class WishlistDraftRisk:
 
 
 @dataclass(frozen=True, slots=True)
+class WishlistDraftRiskPreview:
+    risk: WishlistDraftRisk
+    requires_confirmation: bool
+    warning_codes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class WishlistDraft:
     draft_version_id: UUID
     result_version: UUID

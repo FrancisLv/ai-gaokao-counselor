@@ -1,0 +1,20 @@
+{
+  "adapter_version": "hunan-2025-v1",
+  "province": "湖南",
+  "application_year": 2025,
+  "exam_model": "3+1+2",
+  "plan_unit": "MAJOR_GROUP",
+  "category_aliases": {
+    "物理": "物理类",
+    "物理类": "物理类",
+    "历史": "历史类",
+    "历史类": "历史类"
+  },
+  "batch_aliases": {
+    "本科": "本科批",
+    "本科批": "本科批",
+    "普通本科": "本科批",
+    "普通本科批": "本科批"
+  },
+  "major_name_aliases": {}
+}

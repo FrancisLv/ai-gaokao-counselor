@@ -307,6 +307,9 @@ Interrupt
 - 专业组集合或顺序变化后，RunLifecycle 调用 algo `SummarizeWishlistDraft`，仅用草稿保留组的
   已验证概率和效用重算组数、冲稳保数量、稳拿保底、滑档率与期望满意度。风险不足允许保存并告警，
   不自动补回已移出的组。
+- 报告页保存前先调用 `PreviewWishlistDraftRisk`，该调用只计算风险、不创建草稿版本。稳拿保底
+  不足或估算滑档率达到高风险阈值时，必须展示风险摘要并由用户显式确认后才调用保存；用户可返回
+  调整。保存成功后同一风险摘要随新草稿版本持久化。
 - 草稿显式保存并携带 expected version：首次创建为 0，后续版本不匹配返回
   `DRAFT_VERSION_CONFLICT`；相同幂等键与相同内容重放返回原版本，不同内容返回
   `IDEMPOTENCY_CONFLICT`。

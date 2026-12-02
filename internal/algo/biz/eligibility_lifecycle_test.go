@@ -160,7 +160,7 @@ func eligibilityFixtureRuleSet() EligibilityRuleSet {
 		Rules: []RuleVersion{{
 			RuleID: "rule-subject", Version: 1, RuleKey: "subject-requirement",
 			RuleType: RuleTypeSubjectRequirement, ReviewState: ReviewStatePublished,
-			Scope:                 RuleScope{MajorCode: "080901"},
+			Scope:                 RuleScope{UniversityID: 1, MajorCode: "080901"},
 			RequiredProfileFields: []string{FieldSubjects, FieldCategory},
 			ExpressionVersion:     ExpressionVersionV1,
 			When: RuleExpression{Operator: OperatorNot, Child: &RuleExpression{
@@ -176,6 +176,7 @@ func eligibilityFixtureRuleSet() EligibilityRuleSet {
 		}},
 		Coverage: []RuleCoverage{{
 			RuleType: RuleTypeSubjectRequirement,
+			Scope:    RuleScope{UniversityID: 1},
 			Status:   CoverageFull,
 		}},
 	}

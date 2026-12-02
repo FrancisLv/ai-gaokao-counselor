@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,13 +31,34 @@ func TestPostgresIdentityRegistersAndResolvesSession(t *testing.T) {
 	t.Cleanup(pool.Close)
 
 	if _, err := pool.Exec(ctx, `
-		DROP TABLE IF EXISTS login_session, recovery_code, invite_code,
+		DROP TABLE IF EXISTS employee_security_event, employee_recovery_code,
+			employee_session, employee_role, employee_account,
+			admin_account_role, login_session,
+			recovery_code, invite_code,
 			account_consent, reserved_username, user_account CASCADE
 	`); err != nil {
 		t.Fatal(err)
 	}
 	migration, err := os.ReadFile(filepath.Join(
 		"..", "..", "migrations", "49_account_authentication.sql",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	migration, err = os.ReadFile(filepath.Join(
+		"..", "..", "migrations", "74_employee_identity_realm.sql",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	migration, err = os.ReadFile(filepath.Join(
+		"..", "..", "migrations", "58_admin_rule_roles.sql",
 	))
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +79,10 @@ func TestPostgresIdentityRegistersAndResolvesSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	admin, err := NewPostgresAdmin(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	registered, err := identity.Register(ctx, RegisterInput{
 		InviteCode:           "INVITE-1",
 		Username:             "Candidate",
@@ -68,6 +94,18 @@ func TestPostgresIdentityRegistersAndResolvesSession(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO admin_account_role (account_id, role, granted_by)
+		VALUES ($1::uuid, 'RULE_REVIEWER', 'test-operator')
+	`, registered.Account.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.RequireAdmin(
+		ctx,
+		registered.Account.AccountID,
+	); !errors.Is(err, ErrAdminForbidden) {
+		t.Fatalf("legacy user role granted admin access: %v", err)
 	}
 	if registered.Account.Username != "Candidate" ||
 		registered.Account.Nickname != "湖南考生" ||

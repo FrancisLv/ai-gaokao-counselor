@@ -38,6 +38,17 @@ func main() {
 	dsn := os.Getenv("GATEWAY_DSN")
 	var pool *pgxpool.Pool
 	var identity *gateway.PostgresIdentity
+	var admin *gateway.PostgresAdmin
+	var charters *gateway.PostgresCharterImports
+	var employees *gateway.PostgresEmployeeIdentity
+	mfaMode, err := gateway.ParseEmployeeMFAMode(os.Getenv("ADMIN_MFA_MODE"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	employeeAuthOptions := gateway.EmployeeAuthOptions{
+		CookieSecure: os.Getenv("GATEWAY_COOKIE_SECURE") != "false",
+		MFAMode:      mfaMode,
+	}
 	if dsn != "" {
 		pool, err = pgxpool.New(context.Background(), dsn)
 		if err != nil {
@@ -45,6 +56,37 @@ func main() {
 		}
 		defer pool.Close()
 		identity, err = gateway.NewPostgresIdentity(pool)
+		if err != nil {
+			log.Fatal(err)
+		}
+		admin, err = gateway.NewPostgresAdmin(pool)
+		if err != nil {
+			log.Fatal(err)
+		}
+		totpKey, err := gateway.LoadTOTPEncryptionKey(
+			os.Getenv("ADMIN_TOTP_ENCRYPTION_KEY"),
+		)
+		if err != nil {
+			log.Printf("管理后台员工认证不可用: %v", err)
+		} else {
+			employees, err = gateway.NewPostgresEmployeeIdentity(
+				pool,
+				totpKey,
+				employeeAuthOptions,
+			)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+		charterStorageDir := os.Getenv("CHARTER_STORAGE_DIR")
+		if charterStorageDir == "" {
+			charterStorageDir = "var/charter-store"
+		}
+		objects, err := gateway.NewLocalCharterObjectStore(charterStorageDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		charters, err = gateway.NewPostgresCharterImports(pool, objects)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -64,13 +106,18 @@ func main() {
 		log.Print("GATEWAY_DSN 未设置：账号与私有接口不可用")
 		service = gateway.NewServiceForOrchestrator(orchestratorClient)
 	} else {
-		service = gateway.NewServiceForOrchestratorWithIdentity(
+		service = gateway.NewServiceForOrchestratorWithIdentityAndAdmin(
 			orchestratorClient,
 			identity,
+			admin,
 			gateway.AuthOptions{
 				CookieSecure: os.Getenv("GATEWAY_COOKIE_SECURE") != "false",
 			},
 		)
+		service.SetCharterImports(charters)
+		if employees != nil {
+			service.SetEmployeeIdentity(employees, employeeAuthOptions)
+		}
 	}
 	gatewayv1.RegisterGatewayHTTPServer(
 		hs,
@@ -81,6 +128,8 @@ func main() {
 		service,
 		gateway.EventStreamOptions{},
 	)
+	gateway.RegisterCharterAdminRoutes(hs, service)
+	gateway.RegisterEmployeeAdminAuthRoutes(hs, service)
 	if identity != nil {
 		go func() {
 			ticker := time.NewTicker(24 * time.Hour)
@@ -90,6 +139,11 @@ func main() {
 					context.Background(),
 				); err != nil {
 					log.Printf("dormant account cleanup failed: %v", err)
+				}
+				if err := service.CleanupDormantEmployees(
+					context.Background(),
+				); err != nil {
+					log.Printf("dormant employee cleanup failed: %v", err)
 				}
 				<-ticker.C
 			}

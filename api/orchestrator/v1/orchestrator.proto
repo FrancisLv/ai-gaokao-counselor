@@ -49,6 +49,10 @@ service Orchestrator {
   rpc SaveWishlistDraft(SaveWishlistDraftRequest)
       returns (WishlistDraftReply);
 
+  // 保存前计算当前选择的草稿风险；不创建草稿版本。
+  rpc PreviewWishlistDraftRisk(PreviewWishlistDraftRiskRequest)
+      returns (WishlistDraftRiskPreviewReply);
+
   // 列出当前 principal 已保存的志愿表；每份正式结果仅返回最新草稿。
   rpc ListWishlists(ListWishlistsRequest) returns (ListWishlistsReply);
 
@@ -70,6 +74,8 @@ service Orchestrator {
   // 撤销当前 principal 的敏感资格数据同意。
   rpc RevokeSensitiveConsent(RevokeSensitiveConsentRequest)
       returns (RevokeSensitiveConsentReply);
+  rpc GrantSensitiveConsent(GrantSensitiveConsentRequest)
+      returns (GrantSensitiveConsentReply);
 }
 
 message StartGraphRequest {
@@ -284,6 +290,7 @@ message InterruptView {
   map<string, ProfileFieldView> fields = 9;
   repeated ProfileFinding findings = 10;
   RegionClarificationView region_clarification = 11;
+  int32 affected_group_count = 12;
 }
 
 message RegionPreset {
@@ -605,6 +612,12 @@ message SaveWishlistDraftRequest {
   repeated WishlistDraftGroup groups = 5; // 用户顺序；正式报告的 1..45 个组子集
 }
 
+message PreviewWishlistDraftRiskRequest {
+  common.v1.Trace trace = 1;
+  string result_version = 2;
+  repeated WishlistDraftGroup groups = 3;
+}
+
 message WishlistDraftRisk {
   int32 group_count = 1;
   int32 rush_count = 2;
@@ -615,6 +628,12 @@ message WishlistDraftRisk {
   bool safe_guard_ok = 7;
   double slip_rate = 8;
   optional double expected_satisfaction = 9;
+}
+
+message WishlistDraftRiskPreviewReply {
+  WishlistDraftRisk risk = 1;
+  bool requires_confirmation = 2;
+  repeated string warning_codes = 3;
 }
 
 message WishlistDraft {
@@ -700,6 +719,14 @@ message RevokeSensitiveConsentRequest {
 
 message RevokeSensitiveConsentReply {
   int32 revoked_count = 1;
+}
+
+message GrantSensitiveConsentRequest {
+  common.v1.Trace trace = 1;
+}
+
+message GrantSensitiveConsentReply {
+  string policy_version = 1;
 }
 
 message StateChangedPayload {

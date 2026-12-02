@@ -1,0 +1,871 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from "vue";
+
+import {
+  GatewayError,
+  getAdminSession,
+  getCharterImport,
+  inferCharterMetadata,
+  importCharterBatch,
+  listCharterImports,
+  parseCharterImport,
+  startCharterExtraction,
+  voidCharterRevision,
+} from "../api/gateway";
+import type {
+  AdminSession,
+  CharterImportBatch,
+  CharterImportItem,
+  CharterImportSummary,
+} from "../api/types";
+import AdminHeader from "./AdminHeader.vue";
+
+type MaterialDialogAction = "parse" | "extract" | "void" | "";
+const extractionPollIntervalMs = 3000;
+
+const session = ref<AdminSession>({ roles: [] });
+const imports = ref<CharterImportSummary[]>([]);
+const selected = ref<CharterImportBatch | null>(null);
+const selectedFile = ref<File | null>(null);
+const packageFile = ref<File | null>(null);
+const sourceURI = ref("");
+const correctionRevisionID = ref("");
+const busy = ref(false);
+const error = ref("");
+const notice = ref("");
+const authRequired = ref(false);
+const uploadMode = ref<"single" | "batch">("single");
+const batchQuery = ref("");
+const dialogAction = ref<MaterialDialogAction>("");
+const dialogResult = ref<{ success: boolean; message: string } | null>(null);
+const voidReason = ref("");
+const voidRevisionID = ref("");
+let extractionPollTimer: ReturnType<typeof setInterval> | null = null;
+let extractionPollInFlight = false;
+let extractionPollFailures = 0;
+
+const canReview = computed(() =>
+  session.value.roles.includes("RULE_REVIEWER"),
+);
+const filteredImports = computed(() => {
+  const query = batchQuery.value.trim().toLowerCase();
+  if (!query) return imports.value;
+  return imports.value.filter((item) =>
+    [
+      item.import_id,
+      item.source_channel,
+      stateLabel(item.status),
+      item.status,
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(query),
+  );
+});
+const totalFileCount = computed(() =>
+  imports.value.reduce((total, item) => total + item.file_count, 0),
+);
+const attentionCount = computed(
+  () =>
+    imports.value.filter((item) =>
+      ["UNVERIFIED_SOURCE", "PARTIAL", "FAILED"].includes(item.status),
+    ).length,
+);
+const readyForReviewCount = computed(
+  () => imports.value.filter((item) => item.status === "REVIEW_READY").length,
+);
+const selectedAttentionCount = computed(
+  () =>
+    selected.value?.items.filter((item) =>
+      ["FAILED", "UNVERIFIED_SOURCE", "OCR_PENDING"].includes(item.status),
+    ).length ?? 0,
+);
+const selectedBusy = computed(() => busy.value);
+const hasRetryableExtractionFailure = computed(
+  () =>
+    selected.value?.status === "PARTIAL" &&
+    selected.value.items.some(
+      (item) =>
+        item.status === "FAILED" &&
+        item.error_code === "EXTRACTION_FAILED",
+    ),
+);
+
+onMounted(loadInitial);
+onUnmounted(stopExtractionPolling);
+
+async function loadInitial(): Promise<void> {
+  await run(async () => {
+    session.value = await getAdminSession();
+    await refreshImports();
+    if (window.location.hash === "#upload-charter") {
+      window.requestAnimationFrame(() => {
+        document
+          .getElementById("upload-charter")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+  });
+}
+
+async function refreshImports(): Promise<void> {
+  imports.value = await listCharterImports();
+  if (
+    selected.value &&
+    !imports.value.some((item) => item.import_id === selected.value?.import_id)
+  ) {
+    selected.value = null;
+  }
+}
+
+async function selectImport(item: CharterImportSummary): Promise<void> {
+  stopExtractionPolling();
+  await run(async () => {
+    selected.value = await getCharterImport(item.import_id);
+    syncExtractionPolling();
+  });
+}
+
+function chooseFile(event: Event): void {
+  const target = event.target as HTMLInputElement | null;
+  selectedFile.value = target?.files?.[0] ?? null;
+}
+
+function choosePackage(event: Event): void {
+  const target = event.target as HTMLInputElement | null;
+  packageFile.value = target?.files?.[0] ?? null;
+}
+
+function dropSingleFile(event: DragEvent): void {
+  selectedFile.value = event.dataTransfer?.files?.[0] ?? null;
+}
+
+function dropPackageFile(event: DragEvent): void {
+  packageFile.value = event.dataTransfer?.files?.[0] ?? null;
+}
+
+function focusUploadPanel(): void {
+  document
+    .getElementById("upload-charter")
+    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function uploadSingle(): Promise<void> {
+  if (!selectedFile.value) {
+    notice.value = "请先选择章程文件。";
+    return;
+  }
+  await run(async () => {
+    const file = selectedFile.value!;
+    const contentBase64 = await fileToBase64(file);
+    const manifestDocument = await inferCharterMetadata({
+      fileName: file.name,
+      mediaType: file.type || mediaTypeFor(file.name),
+      contentBase64,
+    });
+    if (sourceURI.value.trim()) {
+      manifestDocument.source_uri = sourceURI.value.trim();
+    }
+    if (correctionRevisionID.value) {
+      const current = selected.value?.items.find(
+        (item) => item.revision_id === correctionRevisionID.value,
+      );
+      if (
+        current &&
+        (Number(manifestDocument.university_id) !== current.university_id ||
+          Number(manifestDocument.application_year) !==
+            current.application_year)
+      ) {
+        throw new Error(
+          "更正文件的学校或报考年与原章程不一致，已拒绝导入。",
+        );
+      }
+      manifestDocument.supersedes_revision_id = correctionRevisionID.value;
+    }
+    const batch = await importCharterBatch({
+      sourceChannel: "MANUAL_UPLOAD",
+      manifest: { schema_version: 1, documents: [manifestDocument] },
+      files: [
+        {
+          fileName: file.name,
+          mediaType: file.type || mediaTypeFor(file.name),
+          contentBase64,
+        },
+      ],
+      idempotencyKey: newKey("charter-upload"),
+    });
+    selected.value = batch;
+    selectedFile.value = null;
+    sourceURI.value = "";
+    correctionRevisionID.value = "";
+    stopExtractionPolling();
+    notice.value =
+      batch.status === "UNVERIFIED_SOURCE"
+        ? `已导入 ${String(manifestDocument.title)}，但未识别到官方来源 URL；当前仅暂存，补充官方来源 URL 后重新上传才能解析。`
+        : `已完成元数据识别和章程解析：${String(
+            manifestDocument.title,
+          )}。确认后即可开始规则抽取。`;
+    await refreshImports();
+  });
+}
+
+async function uploadPackage(): Promise<void> {
+  if (!packageFile.value) {
+    notice.value = "请选择 ZIP 批量包。";
+    return;
+  }
+  await run(async () => {
+    const batch = await importCharterBatch({
+      sourceChannel: "MANUAL_UPLOAD",
+      manifest: { schema_version: 1, documents: [] },
+      files: [],
+      packageBase64: await fileToBase64(packageFile.value!),
+      idempotencyKey: newKey("charter-package"),
+    });
+    selected.value = batch;
+    packageFile.value = null;
+    syncExtractionPolling();
+    notice.value = "批量包导入和可解析文件处理已完成。";
+    await refreshImports();
+  });
+}
+
+function openAction(action: "parse" | "extract" | "void", item?: CharterImportItem): void {
+  dialogAction.value = action;
+  dialogResult.value = null;
+  voidReason.value = "";
+  voidRevisionID.value = item?.revision_id ?? "";
+}
+
+async function confirmAction(): Promise<void> {
+  if (!selected.value || !dialogAction.value) return;
+  await run(async () => {
+    try {
+      if (dialogAction.value === "parse") {
+        selected.value = await parseCharterImport(
+          selected.value!.import_id,
+          newKey("charter-parse"),
+        );
+        dialogResult.value = { success: true, message: "章程解析已完成。" };
+        notice.value = "章程解析已完成。";
+      } else if (dialogAction.value === "extract") {
+        selected.value = await startCharterExtraction(
+          selected.value!.import_id,
+          newKey("charter-extract"),
+        );
+        syncExtractionPolling();
+        dialogResult.value = { success: true, message: "规则抽取已启动。" };
+        notice.value = "规则抽取已启动。";
+      } else {
+        await voidCharterRevision({
+          revisionId: voidRevisionID.value,
+          reason: voidReason.value,
+          idempotencyKey: newKey("charter-void"),
+        });
+        selected.value = await getCharterImport(selected.value!.import_id);
+        syncExtractionPolling();
+        dialogResult.value = { success: true, message: "错误章程已作废。" };
+        notice.value = "错误章程已作废。";
+      }
+      await refreshImports();
+      dialogAction.value = "";
+    } catch (cause) {
+      dialogResult.value = {
+        success: false,
+        message: cause instanceof Error ? cause.message : String(cause),
+      };
+      dialogAction.value = "";
+    }
+  });
+}
+
+function prepareCorrection(item: CharterImportItem): void {
+  correctionRevisionID.value = item.revision_id;
+  selectedFile.value = null;
+  notice.value = `正在更正 ${item.file_name}，请上传修订后的章程文件。系统会重新识别元数据，并校验学校和报考年与原章程一致。`;
+}
+
+function cancelCorrection(): void {
+  correctionRevisionID.value = "";
+}
+
+function closeDialog(): void {
+  dialogAction.value = "";
+  dialogResult.value = null;
+  voidReason.value = "";
+  voidRevisionID.value = "";
+}
+
+function syncExtractionPolling(): void {
+  if (shouldPollExtraction(selected.value)) {
+    startExtractionPolling();
+  } else {
+    stopExtractionPolling();
+  }
+}
+
+function shouldPollExtraction(batch: CharterImportBatch | null): boolean {
+  return Boolean(
+    batch &&
+      (batch.status === "EXTRACTING" ||
+        batch.items.some((item) => item.status === "EXTRACTING")),
+  );
+}
+
+function startExtractionPolling(): void {
+  extractionPollFailures = 0;
+  if (extractionPollTimer) return;
+  extractionPollTimer = setInterval(
+    pollSelectedExtraction,
+    extractionPollIntervalMs,
+  );
+}
+
+function stopExtractionPolling(): void {
+  if (extractionPollTimer) {
+    clearInterval(extractionPollTimer);
+    extractionPollTimer = null;
+  }
+  extractionPollInFlight = false;
+  extractionPollFailures = 0;
+}
+
+async function pollSelectedExtraction(): Promise<void> {
+  if (extractionPollInFlight || !shouldPollExtraction(selected.value)) {
+    if (!shouldPollExtraction(selected.value)) {
+      stopExtractionPolling();
+    }
+    return;
+  }
+  const importID = selected.value!.import_id;
+  extractionPollInFlight = true;
+  try {
+    const updated = await getCharterImport(importID);
+    if (selected.value?.import_id !== importID) {
+      stopExtractionPolling();
+      return;
+    }
+    selected.value = updated;
+    extractionPollFailures = 0;
+    if (!shouldPollExtraction(updated)) {
+      stopExtractionPolling();
+      notice.value = extractionCompletionMessage(updated);
+      await refreshImports();
+    }
+  } catch (cause) {
+    extractionPollFailures += 1;
+    if (extractionPollFailures >= 3) {
+      notice.value = `自动刷新抽取状态暂时失败：${
+        cause instanceof Error ? cause.message : String(cause)
+      }`;
+    }
+  } finally {
+    extractionPollInFlight = false;
+  }
+}
+
+function extractionCompletionMessage(batch: CharterImportBatch): string {
+  if (batch.status === "REVIEW_READY") {
+    return "规则抽取完成，可以前往规则审核。";
+  }
+  if (
+    batch.status === "PARTIAL" &&
+    batch.items.some(
+      (item) =>
+        item.status === "FAILED" &&
+        item.error_code === "EXTRACTION_FAILED",
+    )
+  ) {
+    return "规则抽取部分失败，可重试失败文件。";
+  }
+  if (batch.status === "FAILED") {
+    return "规则抽取失败，请查看文件错误信息。";
+  }
+  return `规则抽取状态已更新为 ${stateLabel(batch.status)}。`;
+}
+
+async function run(action: () => Promise<void>): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    await action();
+  } catch (cause) {
+    authRequired.value =
+      cause instanceof GatewayError && cause.status === 401;
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      resolve(result.includes(",") ? result.split(",", 2)[1] : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FILE_READ_FAILED"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function mediaTypeFor(fileName: string): string {
+  const extension = fileName.toLowerCase().split(".").pop();
+  if (extension === "pdf") return "application/pdf";
+  if (extension === "html" || extension === "htm") return "text/html";
+  if (extension === "json") return "application/json";
+  return "text/plain";
+}
+
+function newKey(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID()}`;
+}
+
+function stateLabel(status: string): string {
+  return (
+    {
+      VALIDATING: "校验中",
+      STAGED: "待解析",
+      UNVERIFIED_SOURCE: "待补充来源",
+      PARSING: "解析中",
+      PARSED: "已解析",
+      OCR_PENDING: "待 OCR",
+      EXTRACTING: "抽取中",
+      REVIEW_READY: "待审核",
+      PARTIAL: "部分失败",
+      FAILED: "失败",
+      VOIDED: "已作废",
+      SUPERSEDED: "已被替代",
+      PUBLISHED: "已发布",
+    }[status] ?? status
+  );
+}
+
+function stateTone(status: string): string {
+  if (["REVIEW_READY", "PARSED", "PUBLISHED"].includes(status)) return "success";
+  if (["FAILED", "VOIDED"].includes(status)) return "danger";
+  if (["PARTIAL", "UNVERIFIED_SOURCE", "OCR_PENDING"].includes(status)) {
+    return "warning";
+  }
+  if (["PARSING", "EXTRACTING", "VALIDATING"].includes(status)) return "info";
+  return "neutral";
+}
+
+function nextStepMessage(status: string): string {
+  return (
+    {
+      STAGED: "下一步：确认材料信息并解析章程",
+      UNVERIFIED_SOURCE: "下一步：补充学校官网来源后重新上传",
+      PARSED: "下一步：确认解析结果并启动规则抽取",
+      OCR_PENDING: "下一步：补充可识别文本后重新解析",
+      EXTRACTING: "正在抽取规则，完成后可进入规则审核",
+      REVIEW_READY: "已完成抽取，下一步进入规则审核",
+      PARTIAL: "存在失败文件，下一步重试失败抽取",
+      FAILED: "材料处理失败，请先处理文件错误",
+      VOIDED: "该修订版已作废",
+      SUPERSEDED: "该修订版已被新版本替代",
+    }[status] ?? `当前状态：${stateLabel(status)}`
+  );
+}
+</script>
+
+<template>
+  <main class="admin-shell">
+    <AdminHeader
+      active="materials"
+      :session="session"
+    />
+
+    <p v-if="error" class="admin-alert error">{{ error }}</p>
+    <p v-if="authRequired" class="admin-alert error">
+      <a href="/admin/login.html?return=/admin/materials.html">登录后继续</a>
+    </p>
+    <p v-if="notice" class="admin-alert success">{{ notice }}</p>
+
+    <section class="admin-page-heading">
+      <div>
+        <span class="admin-page-kicker">材料资产</span>
+        <h1>招生章程材料</h1>
+        <p>
+          统一管理材料导入、解析、OCR 与抽取准备状态，异常批次会集中提示。
+        </p>
+      </div>
+      <button
+        type="button"
+        class="admin-page-primary"
+        :disabled="!canReview"
+        @click="focusUploadPanel"
+      >
+        导入招生章程
+      </button>
+    </section>
+
+    <section class="admin-metric-grid" aria-label="材料概览">
+      <article class="admin-metric-card">
+        <span>导入批次</span>
+        <strong>{{ imports.length }}</strong>
+        <small>当前材料库全部批次</small>
+      </article>
+      <article class="admin-metric-card">
+        <span>材料文件</span>
+        <strong>{{ totalFileCount }}</strong>
+        <small>已进入材料处理链路</small>
+      </article>
+      <article class="admin-metric-card" :class="{ attention: attentionCount > 0 }">
+        <span>需要处理</span>
+        <strong>{{ attentionCount }}</strong>
+        <small>来源、解析或抽取异常</small>
+      </article>
+      <article class="admin-metric-card accent">
+        <span>待审核</span>
+        <strong>{{ readyForReviewCount }}</strong>
+        <small>已完成规则抽取</small>
+      </article>
+    </section>
+
+    <div class="admin-layout">
+      <aside class="admin-batches admin-queue-panel">
+        <div class="admin-queue-heading">
+          <div>
+            <span class="admin-section-kicker">批次队列</span>
+            <h2>导入记录</h2>
+          </div>
+          <button
+            type="button"
+            class="admin-icon-button"
+            :disabled="busy"
+            aria-label="刷新批次"
+            @click="run(refreshImports)"
+          >
+            刷新
+          </button>
+        </div>
+        <input
+          v-model="batchQuery"
+          class="admin-search-input"
+          type="search"
+          placeholder="搜索批次 ID、来源或状态"
+          aria-label="搜索导入批次"
+        />
+        <button
+          v-for="item in filteredImports"
+          :key="item.import_id"
+          type="button"
+          class="batch-card material-batch-card"
+          :class="{ active: selected?.import_id === item.import_id }"
+          @click="selectImport(item)"
+        >
+          <span
+            class="admin-status"
+            :data-tone="stateTone(item.status)"
+          >
+            {{ stateLabel(item.status) }}
+          </span>
+          <strong>{{ item.import_id }}</strong>
+          <small>
+            {{ item.source_channel === "BULK_IMPORT" ? "批量导入" : "单文件导入" }}
+            · {{ item.file_count }} 个文件
+          </small>
+        </button>
+        <div v-if="!imports.length" class="admin-empty-state compact">
+          <span class="admin-empty-icon">档</span>
+          <strong>还没有导入批次</strong>
+          <p>先导入第一份招生章程，系统会自动识别元数据并解析。</p>
+          <button type="button" :disabled="!canReview" @click="focusUploadPanel">
+            导入第一份章程
+          </button>
+        </div>
+        <div
+          v-else-if="!filteredImports.length"
+          class="admin-empty-state compact"
+        >
+          <strong>没有匹配的批次</strong>
+          <p>换一个批次 ID、来源或状态关键词试试。</p>
+        </div>
+      </aside>
+
+      <section class="admin-content">
+        <article id="upload-charter" class="admin-panel admin-import-panel">
+          <div class="panel-heading">
+            <div>
+              <span class="admin-section-kicker">导入工作台</span>
+              <h2>新增招生章程</h2>
+              <p>
+                选择导入方式后上传文件。系统只做确定性识别，缺少学校或报考年时会
+                直接报错，不会静默猜测。
+              </p>
+            </div>
+            <span v-if="correctionRevisionID" class="admin-chip">更正模式</span>
+          </div>
+          <div class="admin-segmented" role="tablist" aria-label="导入方式">
+            <button
+              type="button"
+              :class="{ active: uploadMode === 'single' }"
+              role="tab"
+              :aria-selected="uploadMode === 'single'"
+              @click="uploadMode = 'single'"
+            >
+              单文件导入
+            </button>
+            <button
+              type="button"
+              :class="{ active: uploadMode === 'batch' }"
+              role="tab"
+              :aria-selected="uploadMode === 'batch'"
+              @click="uploadMode = 'batch'"
+            >
+              ZIP 批量导入
+            </button>
+          </div>
+
+          <template v-if="uploadMode === 'single'">
+            <div class="admin-form-grid">
+              <label
+                class="wide admin-dropzone"
+                @dragenter.prevent
+                @dragover.prevent
+                @drop.prevent="dropSingleFile"
+              >
+                <input
+                  class="admin-file-input"
+                  type="file"
+                  accept=".pdf,.html,.htm,.txt,.json"
+                  @change="chooseFile"
+                />
+                <span class="admin-dropzone-icon">章</span>
+                <strong>
+                  {{ selectedFile?.name || "拖拽招生章程到这里，或点击选择文件" }}
+                </strong>
+                <small>支持 PDF、HTML、TXT、JSON；扫描 PDF 需先完成 OCR</small>
+              </label>
+              <label class="wide">
+                官方来源 URL（可选）
+                <input
+                  v-model="sourceURI"
+                  name="charter-source-uri"
+                  type="url"
+                  placeholder="https://学校招生网/.../招生章程.html"
+                />
+                <small>
+                  转载文件请填写学校官网的原文地址，系统不会为转载链接伪造官方来源。
+                </small>
+              </label>
+            </div>
+            <div class="material-actions">
+              <button type="button" :disabled="busy || !canReview" @click="uploadSingle">
+                自动识别并导入
+              </button>
+              <span v-if="correctionRevisionID">
+                更正目标：{{ correctionRevisionID }}
+                <button type="button" class="secondary" @click="cancelCorrection">
+                  取消更正
+                </button>
+              </span>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="admin-form-grid">
+              <label
+                class="wide admin-dropzone"
+                @dragenter.prevent
+                @dragover.prevent
+                @drop.prevent="dropPackageFile"
+              >
+                <input
+                  class="admin-file-input"
+                  type="file"
+                  accept=".zip"
+                  @change="choosePackage"
+                />
+                <span class="admin-dropzone-icon">包</span>
+                <strong>
+                  {{ packageFile?.name || "拖拽 ZIP 批量包到这里，或点击选择文件" }}
+                </strong>
+                <small>ZIP 根目录必须包含 manifest.json 和对应章程文件</small>
+              </label>
+            </div>
+            <div class="material-actions">
+              <button type="button" :disabled="busy || !canReview" @click="uploadPackage">
+                上传批量包
+              </button>
+            </div>
+          </template>
+        </article>
+
+        <article v-if="selected" class="admin-panel admin-material-detail">
+          <div class="panel-heading">
+            <div>
+              <span class="admin-section-kicker">批次详情</span>
+              <h2>招生章程材料批次</h2>
+              <p>
+                {{ selected.import_id }} ·
+                {{
+                  selected.source_channel === "BULK_IMPORT"
+                    ? "ZIP 批量导入"
+                    : "单文件导入"
+                }}
+              </p>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="stateTone(selected.status)"
+            >
+              {{ stateLabel(selected.status) }}
+            </span>
+          </div>
+          <div class="admin-detail-strip">
+            <div>
+              <span>文件数量</span>
+              <strong>{{ selected.items.length }}</strong>
+            </div>
+            <div>
+              <span>异常文件</span>
+              <strong>{{ selectedAttentionCount }}</strong>
+            </div>
+            <div class="wide">
+              <span>流程提示</span>
+              <strong>{{ nextStepMessage(selected.status) }}</strong>
+            </div>
+          </div>
+          <div class="admin-detail-actions">
+            <div class="material-actions">
+              <a
+                v-if="selected.status === 'REVIEW_READY'"
+                class="admin-role"
+                href="/admin/rules.html"
+              >
+                前往规则审核
+              </a>
+              <button
+                type="button"
+                :disabled="selectedBusy || !canReview || selected.status !== 'STAGED'"
+                @click="openAction('parse')"
+              >
+                解析章程
+              </button>
+              <button
+                v-if="
+                  selected.status === 'PARSED' ||
+                  hasRetryableExtractionFailure
+                "
+                type="button"
+                :disabled="selectedBusy || !canReview"
+                @click="openAction('extract')"
+              >
+                {{
+                  hasRetryableExtractionFailure
+                    ? "重试失败抽取"
+                    : "开始规则抽取"
+                }}
+              </button>
+            </div>
+          </div>
+          <div class="task-list">
+            <article v-for="item in selected.items" :key="item.revision_id" class="task-card">
+              <header>
+                <strong>{{ item.file_name }}</strong>
+                <span class="admin-chip">{{ stateLabel(item.status) }}</span>
+              </header>
+              <p>{{ item.title }} · {{ item.application_year }} · 学校 {{ item.school_id }}</p>
+              <p>
+                官方来源：{{ item.source_uri || "未提供" }}
+                · {{ item.source_uri_type || "未分类" }}
+                · {{ item.provenance_status }}
+              </p>
+              <p v-if="item.acquired_from_uri">
+                取得页：{{ item.acquired_from_uri }}
+              </p>
+              <p v-if="item.error_message" class="admin-alert error">
+                {{ item.error_code }}：{{ item.error_message }}
+              </p>
+              <footer>
+                <button
+                  type="button"
+                  class="secondary"
+                  :disabled="!canReview || item.status === 'VOIDED'"
+                  @click="prepareCorrection(item)"
+                >
+                  上传更正版本
+                </button>
+                <button
+                  type="button"
+                  class="danger"
+                  :disabled="!canReview || item.status === 'VOIDED'"
+                  @click="openAction('void', item)"
+                >
+                  作废错误章程
+                </button>
+              </footer>
+            </article>
+          </div>
+        </article>
+
+        <p
+          v-if="selected?.status === 'UNVERIFIED_SOURCE'"
+          class="admin-alert error"
+        >
+          未识别到官方来源 URL，当前导入批次只能暂存，不能解析或启动规则抽取。
+          请先填写学校官网上的章程原文地址，再上传更正版本。
+        </p>
+      </section>
+    </div>
+
+    <div
+      v-if="dialogAction || dialogResult"
+      class="coverage-modal-backdrop"
+      @click.self="closeDialog"
+    >
+      <section role="dialog" aria-modal="true" class="coverage-modal">
+        <template v-if="dialogAction">
+          <h2>
+            {{
+              dialogAction === "parse"
+                ? "确认解析章程"
+                : dialogAction === "extract"
+                  ? hasRetryableExtractionFailure
+                    ? "确认重试失败抽取"
+                    : "确认开始规则抽取"
+                  : "确认作废错误章程"
+            }}
+          </h2>
+          <p v-if="dialogAction === 'parse'">
+            解析会读取原件并生成纯文本和切分结果，不会调用 LLM。
+          </p>
+          <p v-else-if="dialogAction === 'extract'">
+            {{
+              hasRetryableExtractionFailure
+                ? "仅重新抽取失败文件，已完成的待审核文件不会重复调用模型。"
+                : "规则抽取会产生模型调用。抽取完成后仍需进入规则审核和覆盖签字。"
+            }}
+          </p>
+          <label v-else>
+            作废原因
+            <textarea v-model="voidReason" rows="3" />
+          </label>
+          <footer>
+            <button type="button" class="secondary" @click="closeDialog">取消</button>
+            <button
+              type="button"
+              class="material-confirm"
+              :disabled="busy || (dialogAction === 'void' && !voidReason.trim())"
+              @click="confirmAction"
+            >
+              确认执行
+            </button>
+          </footer>
+        </template>
+        <template v-else>
+          <h2>{{ dialogResult?.success ? "操作成功" : "操作失败" }}</h2>
+          <p>{{ dialogResult?.message }}</p>
+          <footer>
+            <button type="button" @click="closeDialog">知道了</button>
+          </footer>
+        </template>
+      </section>
+    </div>
+  </main>
+</template>

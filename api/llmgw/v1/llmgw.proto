@@ -33,7 +33,7 @@ enum DataClassification {
 
 message ChatRequest {
   common.v1.Trace trace      = 1;
-  string          role       = 2; // profile|strategy|critic|report|verify —— 据此路由模型
+  string          role       = 2; // profile|report|verify|policy_qa|rule_extract —— 据此路由模型
   repeated Msg    messages   = 3;
   string          json_schema = 4; // 旧字段仅保留 wire 兼容；不能授权或覆盖已注册 schema
   double          temperature = 5;

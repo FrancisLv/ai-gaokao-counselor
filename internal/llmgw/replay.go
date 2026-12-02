@@ -89,15 +89,16 @@ func (s *Service) resolveExistingCall(
 		return nil, nil, newStableError(codes.Internal, 500, "INTERNAL", "读取已结算结果失败")
 	}
 	prepared := &preparedCall{
-		logicalCallPK: callPK,
-		ledgerEntryID: ledgerID,
-		principalID:   req.PrincipalID,
-		sessionID:     req.SessionID,
-		runID:         req.RunID,
-		role:          req.Role,
-		releaseID:     req.ReleaseID,
-		logicalCallID: req.LogicalCallID,
-		requestHash:   requestHash,
+		logicalCallPK:      callPK,
+		ledgerEntryID:      ledgerID,
+		principalID:        req.PrincipalID,
+		sessionID:          req.SessionID,
+		runID:              req.RunID,
+		role:               req.Role,
+		releaseID:          req.ReleaseID,
+		dataClassification: req.DataClassification,
+		logicalCallID:      req.LogicalCallID,
+		requestHash:        requestHash,
 		route: routeConfig{
 			version:      row.RouteVersion,
 			priceVersion: row.PriceTableVersion,

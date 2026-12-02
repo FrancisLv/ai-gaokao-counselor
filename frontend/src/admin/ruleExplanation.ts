@@ -1,0 +1,204 @@
+export interface RuleExplanation {
+  condition: string;
+  summary: string;
+  warnings: string[];
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+const fieldLabels: Record<string, string> = {
+  "single_subject_scores.语文": "语文单科成绩",
+  "single_subject_scores.数学": "数学单科成绩",
+  "single_subject_scores.英语": "英语单科成绩",
+  "single_subject_scores.物理": "物理单科成绩",
+  "single_subject_scores.历史": "历史单科成绩",
+  "single_subject_scores.化学": "化学单科成绩",
+  "single_subject_scores.生物": "生物单科成绩",
+  "single_subject_scores.思想政治": "思想政治单科成绩",
+  "single_subject_scores.地理": "地理单科成绩",
+  foreign_language: "高考外语语种",
+  gender: "性别",
+  graduate_status: "应届/往届状态",
+  household_province: "户籍省份",
+  "physical_exam.color_vision": "色觉",
+  "physical_exam.color_discrimination": "颜色识别能力",
+  "physical_exam.height_cm": "身高",
+  "physical_exam.hearing": "听力",
+  "physical_exam.speech": "语言表达",
+  "physical_exam.uncorrected_vision_left_tenths": "左眼裸眼视力",
+  "physical_exam.uncorrected_vision_right_tenths": "右眼裸眼视力",
+  "physical_exam.corrected_vision_left_tenths": "左眼矫正视力",
+  "physical_exam.corrected_vision_right_tenths": "右眼矫正视力",
+  subjects: "选考科目",
+};
+
+const valueLabels: Record<string, string> = {
+  COLOR_BLIND: "色盲",
+  COLOR_WEAK: "色弱",
+  NORMAL: "正常",
+  MALE: "男",
+  FEMALE: "女",
+  FRESH: "应届",
+  PREVIOUS: "往届",
+  IMPAIRED: "异常",
+  STUTTER: "口吃",
+};
+
+const operatorLabels: Record<string, string> = {
+  EQ: "=",
+  NEQ: "≠",
+  GTE: "≥",
+  LTE: "≤",
+};
+
+export function explainRule(value: string): RuleExplanation | null {
+  if (!value) return null;
+  let rule: UnknownRecord;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    rule = parsed as UnknownRecord;
+  } catch {
+    return null;
+  }
+  const expression = rule.expression;
+  if (!expression || typeof expression !== "object" || Array.isArray(expression)) {
+    return null;
+  }
+  const rendered = renderExpression(expression as UnknownRecord);
+  if (!rendered) return null;
+  const condition = rendered.condition;
+  let summary = rendered.summary;
+  const op = (expression as UnknownRecord).op;
+  const field = (expression as UnknownRecord).field;
+  const threshold = (expression as UnknownRecord).value;
+  if (
+    op === "LTE" &&
+    typeof threshold === "number" &&
+    (rule.rule_type === "SINGLE_SUBJECT_MIN" ||
+      String(rule.reason_code ?? "").includes("MIN")) &&
+    field === "single_subject_scores.英语"
+  ) {
+    summary =
+      summary.replace(/。$/, "") +
+      `，等价于英语单科最低要求为${threshold + 1}分。`;
+  }
+  const warnings: string[] = [];
+  const scope = rule.scope;
+  if (scope && typeof scope === "object" && !Array.isArray(scope)) {
+    const scopeRecord = scope as UnknownRecord;
+    if (
+      !scopeRecord.major_group &&
+      !scopeRecord.major_code &&
+      !Array.isArray(scopeRecord.major_codes)
+    ) {
+      warnings.push("该规则未限定专业组或专业，可能是校级宽范围规则。");
+    } else if (
+      scopeRecord.major_group &&
+      !scopeRecord.major_code &&
+      !Array.isArray(scopeRecord.major_codes)
+    ) {
+      warnings.push("该规则只限定到专业组，组内全部专业均可能受影响。");
+    }
+  }
+  return { condition, summary, warnings };
+}
+
+function renderExpression(
+  expression: UnknownRecord,
+): { condition: string; summary: string } | null {
+  const op = String(expression.op ?? "");
+  if (op === "AND" || op === "OR") {
+    const left = renderExpression(asRecord(expression.left));
+    const right = renderExpression(asRecord(expression.right));
+    if (!left || !right) return null;
+    const joiner = op === "AND" ? "且" : "或";
+    return {
+      condition: `${left.condition} ${joiner} ${right.condition}`,
+      summary:
+        op === "AND"
+          ? `同时满足“${left.condition}”和“${right.condition}”时，判定为不符合。`
+          : `满足“${left.condition}”或“${right.condition}”任一条件时，判定为不符合。`,
+    };
+  }
+  if (op === "NOT") {
+    const child = renderExpression(asRecord(expression.child));
+    if (!child) return null;
+    return {
+      condition: `非（${child.condition}）`,
+      summary: `当“${child.condition}”不成立时，判定为不符合。`,
+    };
+  }
+  const field = String(expression.field ?? "");
+  const fieldLabel = fieldLabels[field] ?? field;
+  if (!fieldLabel) return null;
+  if (op === "SUBJECT_MATCH") {
+    const requirement = String(expression.subject_req ?? "");
+    return {
+      condition: `选考科目满足“${requirement}”`,
+      summary: `当选考科目满足“${requirement}”时，判定为不符合。`,
+    };
+  }
+  if (op === "PRESENT") {
+    return {
+      condition: `${fieldLabel}已填写`,
+      summary: `当${fieldLabel}已填写时，判定为不符合。`,
+    };
+  }
+  if (op === "IN") {
+    const values = Array.isArray(expression.values)
+      ? expression.values.map((item) => formatValue(item)).join("、")
+      : "";
+    return {
+      condition: `${fieldLabel}属于（${values}）`,
+      summary: `当${fieldLabel}属于（${values}）时，判定为不符合。`,
+    };
+  }
+  if (op === "CONTAINS_ALL" || op === "CONTAINS_ANY") {
+    const values = Array.isArray(expression.values)
+      ? expression.values.map((item) => formatValue(item)).join("、")
+      : "";
+    const relation = op === "CONTAINS_ALL" ? "全部包含" : "包含任一";
+    return {
+      condition: `${fieldLabel}${relation}（${values}）`,
+      summary: `当${fieldLabel}${relation}（${values}）时，判定为不符合。`,
+    };
+  }
+  const operator = operatorLabels[op];
+  if (!operator) return null;
+  const renderedValue = formatValue(expression.value, field);
+  return {
+    condition: `${fieldLabel} ${operator} ${renderedValue}`,
+    summary: `当${fieldLabel}${operatorLabelText(op)}${renderedValue}时，判定为不符合。`,
+  };
+}
+
+function operatorLabelText(operator: string): string {
+  return (
+    {
+      EQ: "等于",
+      NEQ: "不等于",
+      GTE: "不低于",
+      LTE: "不高于",
+    }[operator] ?? operator
+  );
+}
+
+function formatValue(value: unknown, field = ""): string {
+  if (typeof value === "string") return valueLabels[value] ?? value;
+  if (typeof value === "number") {
+    if (field.startsWith("single_subject_scores.")) return `${value}分`;
+    if (field === "physical_exam.height_cm") return `${value}厘米`;
+    return String(value);
+  }
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return "未提供";
+}
+
+function asRecord(value: unknown): UnknownRecord {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as UnknownRecord)
+    : {};
+}

@@ -23,6 +23,7 @@ type fakeRunClient struct {
 	sessionReq           *orchestratorv1.GetSessionRequest
 	messageReq           *orchestratorv1.SubmitConversationMessageRequest
 	draftReq             *orchestratorv1.SaveWishlistDraftRequest
+	previewDraftReq      *orchestratorv1.PreviewWishlistDraftRiskRequest
 	listWishlistsReq     *orchestratorv1.ListWishlistsRequest
 	historyReq           *orchestratorv1.GetWishlistDraftRequest
 	restoreReq           *orchestratorv1.RestoreWishlistDraftVersionRequest
@@ -224,6 +225,25 @@ func (f *fakeRunClient) SaveWishlistDraft(
 	}, nil
 }
 
+func (f *fakeRunClient) PreviewWishlistDraftRisk(
+	ctx context.Context,
+	req *orchestratorv1.PreviewWishlistDraftRiskRequest,
+	_ ...grpc.CallOption,
+) (*orchestratorv1.WishlistDraftRiskPreviewReply, error) {
+	f.previewDraftReq = req
+	f.sessionMeta, _ = metadata.FromOutgoingContext(ctx)
+	return &orchestratorv1.WishlistDraftRiskPreviewReply{
+		Risk: &orchestratorv1.WishlistDraftRisk{
+			GroupCount:      1,
+			SafeGuardCount:  0,
+			SafeGuardTarget: 9,
+			SlipRate:        0.25,
+		},
+		RequiresConfirmation: true,
+		WarningCodes:         []string{"SAFE_GUARD_SHORTFALL"},
+	}, nil
+}
+
 func (f *fakeRunClient) ListWishlists(
 	ctx context.Context,
 	req *orchestratorv1.ListWishlistsRequest,
@@ -319,6 +339,16 @@ func (f *fakeRunClient) RevokeSensitiveConsent(
 	}, nil
 }
 
+func (f *fakeRunClient) GrantSensitiveConsent(
+	context.Context,
+	*orchestratorv1.GrantSensitiveConsentRequest,
+	...grpc.CallOption,
+) (*orchestratorv1.GrantSensitiveConsentReply, error) {
+	return &orchestratorv1.GrantSensitiveConsentReply{
+		PolicyVersion: "m5b-consent-v1",
+	}, nil
+}
+
 func trustedContext(principal string) context.Context {
 	return metadata.NewIncomingContext(
 		context.Background(),
@@ -408,6 +438,47 @@ func TestSaveWishlistDraftPreservesPrincipalAndGroups(t *testing.T) {
 	}
 	if reply.GetDraft().GetDraftVersion() != 3 {
 		t.Fatalf("draft_version = %d", reply.GetDraft().GetDraftVersion())
+	}
+}
+
+func TestPreviewWishlistDraftRiskPreservesPrincipalAndGroups(t *testing.T) {
+	client := &fakeRunClient{}
+	svc := NewService(client)
+	ctx := trustedContext("principal-preview")
+
+	reply, err := svc.PreviewWishlistDraftRisk(
+		ctx,
+		&gatewayv1.PreviewWishlistDraftRiskRequest{
+			ResultVersion: "00000000-0000-0000-0000-000000000010",
+			Groups: []*orchestratorv1.WishlistDraftGroup{
+				{
+					UniversityCode: "1001",
+					MajorGroup:     "03",
+					MajorCodes:     []string{"080901", "080902"},
+				},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.previewDraftReq.GetResultVersion() != "00000000-0000-0000-0000-000000000010" {
+		t.Fatalf(
+			"result_version = %q",
+			client.previewDraftReq.GetResultVersion(),
+		)
+	}
+	if got := client.previewDraftReq.Groups[0].GetMajorCodes(); len(got) != 2 ||
+		got[0] != "080901" {
+		t.Fatalf("major_codes = %v", got)
+	}
+	if got := client.sessionMeta.Get("x-principal-id"); len(got) != 1 ||
+		got[0] != "principal-preview" {
+		t.Fatalf("principal metadata = %v", got)
+	}
+	if !reply.GetRequiresConfirmation() ||
+		len(reply.GetWarningCodes()) != 1 {
+		t.Fatalf("preview reply = %#v", reply)
 	}
 }
 

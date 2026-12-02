@@ -147,6 +147,53 @@ make test
 make py-check py-test PY="$PY"
 ```
 
+招生章程导入工具：
+
+```bash
+# 旧 TXT/JSON 原料 -> manifest 批量包
+make charter-manifest PY="$PY"
+
+# 补全章程正文或院校表中的官方 URL
+make charter-urls PY="$PY"
+
+# 通过 gateway 批量导入（不直连业务库）
+CHARTER_IMPORT_PASSWORD='<password>' \
+CHARTER_IMPORT_TOTP_CODE='<current-totp>' \
+  go run ./cmd/charter-import \
+  --gateway http://127.0.0.1:18000 \
+  --username <reviewer> \
+  --input-dir <package-dir>
+
+# 处理已点击“开始规则抽取”的章程
+make charter-extract PY="$PY"
+
+# 常驻消费已点击“开始规则抽取”的任务
+make charter-extract-worker PY="$PY" \
+  DSN="$GATEWAY_DSN" \
+  CONFIG_RELEASE_ID=rel_charter_extract_2025_v9 \
+  LLM_GATEWAY_ADDR=127.0.0.1:19001
+```
+
+材料管理页会在批次文件处于 `EXTRACTING` 时自动轮询，抽取完成后无需手动刷新；常驻 worker
+只处理用户已显式启动的批次，不会在上传后自行调用模型。
+
+规则审核页中，审核员可在任务成员上点击“修订候选”修改规则 JSON 并填写原因。系统会创建新
+候选版本、拒绝旧候选并使原审核计划过期；必须点击“重新生成审核计划”后再继续审核。
+来源原文会按规则字段和阈值自动高亮证据句；无法可靠定位时会提示人工核对整段原文。
+右侧会显示规则中文解释、学校名称、专业组、组内全部专业和规则指定专业；ID 解析失败时显示警告。
+
+Gateway 原件目录由 `CHARTER_STORAGE_DIR` 配置；默认 `var/charter-store` 仅供本地开发。完整
+验收步骤见 [招生章程导入验收](charter-import-acceptance.md)，全量 URL 补全结果见
+[2025 招生章程官网 URL 补全报告](charter-url-backfill-report.md)。
+
+管理后台使用独立员工账号。Gateway 必须配置
+`ADMIN_TOTP_ENCRYPTION_KEY=<base64-32-byte-key>`；未配置时员工登录与设置接口返回 503。
+该密钥必须由 secrets 管理并在重启时复用，更换密钥会使既有 TOTP 密钥无法解密。
+`ADMIN_MFA_MODE` 默认 `totp`，正式环境必须保持该值；仅本机面试演示可显式设置为 `off`，
+此时员工仍使用独立账号、角色与审计，但登录只校验密码。
+员工由 `make admin-provision` 开通，角色由 `make admin-grant/admin-revoke` 管理，停用与
+凭据重签分别使用 `make admin-disable/admin-reissue`，不能使用考生邀请码或 `/v1/auth/*`。
+
 - `make api` 生成所有 Go/Python API 与 conf；不手改生成文件。Makefile 自动加入 GOPATH/bin，并从 Kratos 模块目录提供 `google/api/annotations.proto` include。
 - Python 生成树在 `services/orchestrator/pb/api/...`，统一导入 `api.<服务>.v1`。Makefile 设置 orchestrator 与 pb 两个根路径；生成后打出的 wheel 也包含 `api` 命名空间。
 - 首次安装没有 Go CLI/插件时，按 [Go Dockerfile](../deploy/go.Dockerfile) 的固定插件版本和 Kratos CLI 安装方式准备工具；不要把 Python 自带 protoc 与系统 `protoc` 混为一谈。

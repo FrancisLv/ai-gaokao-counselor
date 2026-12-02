@@ -22,8 +22,10 @@ import (
 )
 
 const (
-	sessionCookieName = "counselor_session"
-	csrfCookieName    = "counselor_csrf"
+	sessionCookieName         = "counselor_session"
+	csrfCookieName            = "counselor_csrf"
+	employeeSessionCookieName = "counselor_admin_session"
+	employeeCSRFCookieName    = "counselor_admin_csrf"
 
 	defaultSessionIdleTTL     = 30 * 24 * time.Hour
 	defaultSessionAbsoluteTTL = 90 * 24 * time.Hour
@@ -403,7 +405,11 @@ func validateCSRF(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	cookie, err := request.Cookie(csrfCookieName)
+	cookieName := csrfCookieName
+	if isAdminHTTPPath(request.URL.Path) {
+		cookieName = employeeCSRFCookieName
+	}
+	cookie, err := request.Cookie(cookieName)
 	if err != nil {
 		return status.Error(codes.PermissionDenied, "CSRF_TOKEN_INVALID")
 	}
@@ -413,6 +419,91 @@ func validateCSRF(ctx context.Context) error {
 		return status.Error(codes.PermissionDenied, "CSRF_TOKEN_INVALID")
 	}
 	return nil
+}
+
+func employeeSessionTokenFromRequest(ctx context.Context) (string, error) {
+	request, ok := khttp.RequestFromServerContext(ctx)
+	if !ok {
+		return "", status.Error(codes.Unauthenticated, "EMPLOYEE_SESSION_REQUIRED")
+	}
+	cookie, err := request.Cookie(employeeSessionCookieName)
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		return "", status.Error(codes.Unauthenticated, "EMPLOYEE_SESSION_REQUIRED")
+	}
+	return cookie.Value, nil
+}
+
+func setEmployeeAuthenticatedCookies(
+	ctx context.Context,
+	options EmployeeAuthOptions,
+	sessionToken string,
+	expiresAt time.Time,
+) error {
+	tr, ok := transport.FromServerContext(ctx)
+	if !ok {
+		return status.Error(codes.Internal, "HTTP_TRANSPORT_REQUIRED")
+	}
+	csrfToken, err := randomToken(options.Random)
+	if err != nil {
+		return status.Error(codes.Internal, "CSRF_TOKEN_GENERATION_FAILED")
+	}
+	now := time.Now()
+	if options.Now != nil {
+		now = options.Now()
+	}
+	maxAge := int(expiresAt.Sub(now).Seconds())
+	if maxAge < 1 {
+		maxAge = 1
+	}
+	sessionCookie := &http.Cookie{
+		Name:     employeeSessionCookieName,
+		Value:    sessionToken,
+		Path:     "/",
+		MaxAge:   maxAge,
+		Expires:  expiresAt,
+		HttpOnly: true,
+		Secure:   options.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	}
+	csrfCookie := &http.Cookie{
+		Name:     employeeCSRFCookieName,
+		Value:    csrfToken,
+		Path:     "/",
+		MaxAge:   maxAge,
+		Expires:  expiresAt,
+		HttpOnly: false,
+		Secure:   options.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	}
+	tr.ReplyHeader().Add("Set-Cookie", sessionCookie.String())
+	tr.ReplyHeader().Add("Set-Cookie", csrfCookie.String())
+	return nil
+}
+
+func clearEmployeeAuthenticatedCookies(
+	ctx context.Context,
+	options EmployeeAuthOptions,
+) {
+	tr, ok := transport.FromServerContext(ctx)
+	if !ok {
+		return
+	}
+	for _, name := range []string{
+		employeeSessionCookieName,
+		employeeCSRFCookieName,
+	} {
+		cookie := (&http.Cookie{
+			Name:     name,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			Expires:  time.Unix(1, 0),
+			HttpOnly: name == employeeSessionCookieName,
+			Secure:   options.CookieSecure,
+			SameSite: http.SameSiteLaxMode,
+		}).String()
+		tr.ReplyHeader().Add("Set-Cookie", cookie)
+	}
 }
 
 func setAuthenticatedCookies(

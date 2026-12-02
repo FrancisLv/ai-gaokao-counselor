@@ -157,7 +157,11 @@ func TestService_EvaluateEligibility(t *testing.T) {
 			ReasonCode:      "SUBJECT_NOT_MATCHED",
 			SourceEvidence:  []biz.EvidenceRef{{EvidenceID: "ev-1", EvidenceType: "DOCUMENT", ReleaseID: "rel-test"}},
 		}},
-		Coverage: []biz.RuleCoverage{{RuleType: biz.RuleTypeSubjectRequirement, Status: biz.CoverageFull}},
+		Coverage: []biz.RuleCoverage{{
+			RuleType: biz.RuleTypeSubjectRequirement,
+			Scope:    biz.RuleScope{UniversityID: 1},
+			Status:   biz.CoverageFull,
+		}},
 	}})
 	svc := NewAlgo(nil, nil, nil, uc)
 	request := &algov1.EvaluateEligibilityRequest{
@@ -216,7 +220,11 @@ func TestService_EvaluateEligibility_BlocksInvalidASTContract(t *testing.T) {
 				EvidenceID: "ev-invalid", EvidenceType: "DOCUMENT", ReleaseID: "rel-test",
 			}},
 		}},
-		Coverage: []biz.RuleCoverage{{RuleType: biz.RuleTypeSubjectRequirement, Status: biz.CoverageFull}},
+		Coverage: []biz.RuleCoverage{{
+			RuleType: biz.RuleTypeSubjectRequirement,
+			Scope:    biz.RuleScope{UniversityID: 1},
+			Status:   biz.CoverageFull,
+		}},
 	}})
 	svc := NewAlgo(nil, nil, nil, uc)
 	request := &algov1.EvaluateEligibilityRequest{

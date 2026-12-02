@@ -11,6 +11,37 @@ from test_run_lifecycle_algorithm_preview import FakeAlgoClient
 
 
 class ConsentLifecycleTests(RunLifecyclePostgresTest):
+    async def test_explicit_grant_records_an_idempotent_sensitive_consent(self):
+        lifecycle = await self._start_lifecycle(
+            worker_owner="worker-consent-grant",
+        )
+        principal_id = "principal-consent-grant"
+        first = await lifecycle.GrantSensitiveConsent(
+            principal_id=principal_id,
+        )
+        second = await lifecycle.GrantSensitiveConsent(
+            principal_id=principal_id,
+        )
+        self.assertEqual(first, "m5b-consent-v1")
+        self.assertEqual(second, first)
+        conn = await self._connect()
+        try:
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT COUNT(*) AS count
+                    FROM consent_record
+                    WHERE principal_id = %s
+                      AND purpose = 'SENSITIVE_ELIGIBILITY_EVALUATION'
+                      AND revoked_at IS NULL
+                    """,
+                    (principal_id,),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        self.assertEqual(row["count"], 1)
+
     async def test_sensitive_eligibility_use_without_consent_fails_closed(self):
         principal_id = "principal-consent-required"
         lifecycle = await self._start_lifecycle(

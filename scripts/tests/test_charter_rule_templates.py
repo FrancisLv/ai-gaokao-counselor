@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "charter_rule_templates.py"
+sys.path.insert(0, str(SCRIPT_PATH.parent))
+SPEC = importlib.util.spec_from_file_location("charter_rule_templates", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+
+def plan_row(
+    province: str,
+    category: str,
+    group: str,
+    code: str,
+    name: str,
+    note: str = "",
+) -> dict:
+    return {
+        "province": province,
+        "category": category,
+        "batch": "本科批",
+        "major_group": group,
+        "major_code": code,
+        "major_name": name,
+        "major_note": note,
+    }
+
+
+class CharterRuleTemplateTests(unittest.TestCase):
+    def test_same_template_can_be_bound_to_different_provincial_plans(self) -> None:
+        text = (
+            "轻度色觉异常(俗称色弱)不能录取的专业："
+            "农学、园艺、生物科学、生物技术、生态学、环境工程、"
+            "动物医学、中兽医学、兽医公共卫生、园林、生物工程等专业。"
+        )
+        chunk = {
+            "doc_id": "doc-1",
+            "chunk_id": "chunk-1",
+            "section_path": "体检要求",
+            "text": text,
+            "text_sha256": "a" * 64,
+            "university_id": 2578,
+            "application_year": 2025,
+            "source_revision_id": "00000000-0000-0000-0000-000000000001",
+        }
+        templates = MODULE.derive_physical_rule_templates(chunk)
+        self.assertEqual(len(templates), 1)
+        template = templates[0]
+
+        hunan_rows = [
+            plan_row("湖南", "物理类", "（103）", "16", "农学"),
+            plan_row("湖南", "物理类", "（103）", "18", "园艺"),
+            plan_row(
+                "湖南",
+                "物理类",
+                "（103）",
+                "21",
+                "动物医学类",
+                "（包含专业:动物医学、中兽医学、兽医公共卫生）",
+            ),
+            plan_row(
+                "湖南",
+                "物理类",
+                "（103）",
+                "30",
+                "生物科学类",
+                "（包含专业:生物科学、生物技术）",
+            ),
+            plan_row(
+                "湖南",
+                "物理类",
+                "（103）",
+                "37",
+                "环境科学与工程类",
+                "（包含专业:应用气象学、生态学、资源环境科学、环境工程）",
+            ),
+        ]
+        hunan = MODULE.bind_rule_template(
+            template,
+            plan_rows=hunan_rows,
+            release_id="release-hunan",
+            province="湖南",
+            category="物理类",
+            batch="本科批",
+        )
+        self.assertEqual(hunan["status"], "PARTIAL")
+        self.assertEqual(
+            set(hunan["matched_major_codes"]),
+            {"16", "18", "21", "30"},
+        )
+        self.assertEqual(
+            set(hunan["missing_major_names"]),
+            {"园林", "生物工程"},
+        )
+        self.assertIn("生态学", hunan["ambiguous_major_names"])
+        self.assertIn("环境工程", hunan["ambiguous_major_names"])
+
+        jiangsu_rows = [
+            plan_row("江苏", "物理类", "08", "01", "农学"),
+            plan_row("江苏", "物理类", "08", "02", "园艺"),
+            plan_row(
+                "江苏",
+                "物理类",
+                "08",
+                "03",
+                "动物医学类",
+                "（包含专业:动物医学、中兽医学、兽医公共卫生）",
+            ),
+            plan_row(
+                "江苏",
+                "物理类",
+                "08",
+                "04",
+                "生物科学类",
+                "（包含专业:生物科学、生物技术）",
+            ),
+        ]
+        jiangsu = MODULE.bind_rule_template(
+            template,
+            plan_rows=jiangsu_rows,
+            release_id="release-jiangsu",
+            province="江苏",
+            category="物理类",
+            batch="本科批",
+        )
+        self.assertEqual(jiangsu["template_id"], hunan["template_id"])
+        self.assertEqual(
+            set(jiangsu["matched_major_codes"]),
+            {"01", "02", "03", "04"},
+        )
+        self.assertIn("园林", jiangsu["missing_major_names"])
+        self.assertIn("生物工程", jiangsu["missing_major_names"])
+
+
+if __name__ == "__main__":
+    unittest.main()

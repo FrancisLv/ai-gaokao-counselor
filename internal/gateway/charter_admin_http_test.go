@@ -1,0 +1,390 @@
+package gateway
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type fakeCharterImportStore struct {
+	request           CharterImportRequest
+	batch             CharterImportBatch
+	metadataDocument  CharterManifestDocument
+	metadataErr       error
+	metadataFileName  string
+	metadataMediaType string
+}
+
+func (f *fakeCharterImportStore) ImportCharterBatch(
+	_ context.Context,
+	actor string,
+	request CharterImportRequest,
+) (CharterImportBatch, error) {
+	f.request = request
+	f.request.Actor = actor
+	f.batch = CharterImportBatch{
+		ImportID:      "charter_import_aaaaaaaaaaaaaaaa",
+		SourceChannel: request.SourceChannel,
+		Status:        "STAGED",
+		CreatedBy:     actor,
+	}
+	return f.batch, nil
+}
+
+func (f *fakeCharterImportStore) InferCharterMetadata(
+	_ context.Context,
+	fileName string,
+	file CharterSourceFile,
+) (CharterManifestDocument, error) {
+	f.metadataFileName = fileName
+	f.metadataMediaType = file.MediaType
+	return f.metadataDocument, f.metadataErr
+}
+
+func (f *fakeCharterImportStore) GetCharterImport(
+	context.Context,
+	string,
+) (CharterImportBatch, error) {
+	return f.batch, nil
+}
+
+func (f *fakeCharterImportStore) ListCharterImports(
+	context.Context,
+	int,
+) ([]CharterImportBatchSummary, error) {
+	return []CharterImportBatchSummary{}, nil
+}
+
+func (f *fakeCharterImportStore) SearchUniversities(
+	context.Context,
+	string,
+) ([]CharterUniversity, error) {
+	return []CharterUniversity{}, nil
+}
+
+func (f *fakeCharterImportStore) ParseCharterImport(
+	context.Context,
+	string,
+	string,
+) (CharterImportBatch, error) {
+	return f.batch, nil
+}
+
+func (f *fakeCharterImportStore) StartCharterExtraction(
+	context.Context,
+	string,
+	string,
+) (CharterImportBatch, error) {
+	return f.batch, nil
+}
+
+func (f *fakeCharterImportStore) VoidCharterRevision(
+	context.Context,
+	string,
+	string,
+	string,
+) error {
+	return nil
+}
+
+func TestCharterAdminHTTPImportsSingleFile(t *testing.T) {
+	charters := &fakeCharterImportStore{}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		&fakeAdminStore{roles: []string{"RULE_REVIEWER"}},
+	))
+	service.SetCharterImports(charters)
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	manifest := CharterImportManifest{
+		SchemaVersion: 1,
+		Documents: []CharterManifestDocument{
+			charterManifestDocument(
+				"charter.txt",
+				"https://example.edu.cn/charter",
+			),
+		},
+	}
+	body, err := json.Marshal(map[string]any{
+		"source_channel":  "MANUAL_UPLOAD",
+		"manifest":        manifest,
+		"idempotency_key": "charter-import-1",
+		"files": []map[string]string{
+			{
+				"file_name":  "charter.txt",
+				"media_type": "text/plain",
+				"content_base64": base64.StdEncoding.EncodeToString(
+					[]byte("招生章程正文"),
+				),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-imports",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		var payload map[string]any
+		_ = json.NewDecoder(response.Body).Decode(&payload)
+		t.Fatalf("status = %d payload = %#v", response.StatusCode, payload)
+	}
+	if charters.request.Actor != "account-1" ||
+		charters.request.SourceChannel != "MANUAL_UPLOAD" ||
+		string(charters.request.Files["charter.txt"].Content) != "招生章程正文" {
+		t.Fatalf("request = %#v", charters.request)
+	}
+}
+
+func TestCharterAdminHTTPInfersMetadataBeforeImport(t *testing.T) {
+	charters := &fakeCharterImportStore{
+		metadataDocument: charterManifestDocument(
+			"charter.txt",
+			"https://example.edu.cn/charter",
+		),
+	}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		&fakeAdminStore{roles: []string{"RULE_REVIEWER"}},
+	))
+	service.SetCharterImports(charters)
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	body, err := json.Marshal(charterHTTPFile{
+		FileName:      "charter.txt",
+		MediaType:     "text/plain",
+		ContentBase64: base64.StdEncoding.EncodeToString([]byte("招生章程正文")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-imports:infer-metadata",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		var payload map[string]any
+		_ = json.NewDecoder(response.Body).Decode(&payload)
+		t.Fatalf("status = %d payload = %#v", response.StatusCode, payload)
+	}
+	if charters.metadataFileName != "charter.txt" ||
+		charters.metadataMediaType != "text/plain" {
+		t.Fatalf(
+			"metadata request = %q %q",
+			charters.metadataFileName,
+			charters.metadataMediaType,
+		)
+	}
+}
+
+func TestCharterAdminHTTPReturnsMissingMetadataFields(t *testing.T) {
+	charters := &fakeCharterImportStore{
+		metadataErr: errors.New(
+			"METADATA_INCOMPLETE: 无法识别学校、报考年，请上传包含这些信息的完整章程",
+		),
+	}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		&fakeAdminStore{roles: []string{"RULE_REVIEWER"}},
+	))
+	service.SetCharterImports(charters)
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	body, err := json.Marshal(charterHTTPFile{
+		FileName:      "charter.txt",
+		MediaType:     "text/plain",
+		ContentBase64: base64.StdEncoding.EncodeToString([]byte("招生章程正文")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-imports:infer-metadata",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d", response.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload["message"].(string), "无法识别学校、报考年") {
+		t.Fatalf("payload = %#v", payload)
+	}
+}
+
+func TestAdminHTTPRevisesCandidateAsNewVersion(t *testing.T) {
+	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
+	charters := &fakeCharterImportStore{}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		admin,
+	))
+	service.SetCharterImports(charters)
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	body := []byte(`{
+		"normalized_rule": {
+			"rule_key": "english-min-115",
+			"rule_type": "SINGLE_SUBJECT_MIN",
+			"scope": {"major_group": "206", "major_code": "25"},
+			"required_profile_fields": ["single_subject_scores.英语"],
+			"expression": {
+				"op": "LTE",
+				"field": "single_subject_scores.英语",
+				"value": 114
+			},
+			"reason_code": "ENGLISH_MIN_115"
+		},
+		"reason": "补充专业组与专业代码",
+		"idempotency_key": "revise-candidate-1"
+	}`)
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/rule-extraction-candidates/candidate-1:revise",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		var payload map[string]any
+		_ = json.NewDecoder(response.Body).Decode(&payload)
+		t.Fatalf("status = %d payload = %#v", response.StatusCode, payload)
+	}
+	if admin.revisedID != "candidate-1" ||
+		admin.revisedReason != "补充专业组与专业代码" ||
+		!strings.Contains(string(admin.revisedRule), `"major_code":"25"`) {
+		t.Fatalf(
+			"revision = id:%q reason:%q rule:%s",
+			admin.revisedID,
+			admin.revisedReason,
+			admin.revisedRule,
+		)
+	}
+}
+
+func TestDecodeCharterPackageReadsManifestAndFiles(t *testing.T) {
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	manifestFile, err := writer.Create("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestJSON := `{
+	  "schema_version": 1,
+	  "documents": [{
+	    "university_id": 1001,
+	    "school_id": "31",
+	    "application_year": 2025,
+	    "title": "测试章程",
+	    "provinces": ["湖南"],
+	    "categories": ["物理类"],
+	    "batches": ["本科批"],
+	    "source_uri": "https://example.edu.cn/charter",
+	    "acquired_at": "2026-11-24T10:00:00+08:00",
+	    "acquired_method": "OFFICIAL_WEBSITE_DOWNLOAD",
+	    "effective_from": "2025-01-01",
+	    "file_name": "charter.txt"
+	  }]
+	}`
+	if _, err := manifestFile.Write([]byte(manifestJSON)); err != nil {
+		t.Fatal(err)
+	}
+	charterFile, err := writer.Create("charter.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := charterFile.Write([]byte("招生章程正文")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	manifest, files, err := decodeCharterPackage(
+		base64.StdEncoding.EncodeToString(archive.Bytes()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.SchemaVersion != 1 ||
+		len(manifest.Documents) != 1 ||
+		len(files) != 1 ||
+		files[0].FileName != "charter.txt" {
+		t.Fatalf("manifest = %#v files = %#v", manifest, files)
+	}
+}

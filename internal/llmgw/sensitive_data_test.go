@@ -1,0 +1,128 @@
+package llmgw
+
+import "testing"
+
+func TestRuleExtractAllowsPublicPolicyFactsButRejectsIdentifiers(t *testing.T) {
+	sourceText := "色觉异常考生不得报考临床医学。招生咨询电话：" +
+		"010-12345678，邮箱：admissions@example.edu.cn。"
+	allowed := governedRequest{
+		Role:               "rule_extract",
+		DataClassification: dataClassPublicData,
+		Messages: []ProviderMessage{{
+			Role:    "user",
+			Content: "抽取这段官方招生材料中的资格要求。",
+		}},
+		PromptVariables: map[string]string{
+			"source_text": sourceText,
+		},
+		TraceID: "trace-rule-extract",
+	}
+	if err := rejectUnsafeInput(allowed); err != nil {
+		t.Fatalf("公开章程中的政策限制和招生联系方式被拒绝: %v", err)
+	}
+	audit := allowed
+	audit.Role = "rule_audit"
+	audit.TraceID = "trace-rule-audit"
+	audit.PromptVariables = map[string]string{
+		"source_text": sourceText,
+		"extraction_output": `{"expression":{"field":"physical_exam.color_vision",` +
+			`"value":"COLOR_WEAK"}}`,
+	}
+	if err := rejectUnsafeInput(audit); err != nil {
+		t.Fatalf("公开章程遗漏审计被拒绝: %v", err)
+	}
+
+	residentID := allowed
+	residentID.PromptVariables = map[string]string{
+		"source_text": "身份证 11010519491231002X",
+	}
+	if err := rejectUnsafeInput(residentID); err == nil {
+		t.Fatal("rule_extract 仍应拒绝居民身份证号")
+	}
+
+	personalFact := allowed
+	personalFact.PromptVariables = map[string]string{
+		"source_text":    "普通招生章程",
+		"candidate_name": "考生色弱",
+	}
+	if err := rejectUnsafeInput(personalFact); err == nil {
+		t.Fatal("非公开来源字段中的敏感个人事实仍应拒绝")
+	}
+}
+
+func TestRuleExtractRenderedMessagesUsePublicDocumentPolicy(t *testing.T) {
+	messages := []ProviderMessage{
+		{
+			Role: "system",
+			Content: "你是招生资格规则抽取器。" +
+				"色盲、色弱和视力要求只按原文提取。",
+		},
+		{
+			Role: "user",
+			Content: "招生办电话 010-12345678，" +
+				"咨询邮箱 admissions@example.edu.cn。",
+		},
+	}
+	if err := rejectUnsafeRenderedMessages(
+		"rule_extract",
+		dataClassPublicData,
+		messages,
+	); err != nil {
+		t.Fatalf("公开章程渲染消息被拒绝: %v", err)
+	}
+	if err := rejectUnsafeRenderedMessages(
+		"rule_audit",
+		dataClassPublicData,
+		messages,
+	); err != nil {
+		t.Fatalf("公开章程遗漏审计渲染消息被拒绝: %v", err)
+	}
+	if err := rejectUnsafeRenderedMessages(
+		"report",
+		dataClassPublicData,
+		messages,
+	); err == nil {
+		t.Fatal("非 rule_extract 角色不应获得公开材料的敏感词例外")
+	}
+}
+
+func TestRuleExtractAllowsPolicyTermsInStructuredOutput(t *testing.T) {
+	result := providerResult{
+		Content: `{"clause_classification":"HARD_REQUIREMENT"}`,
+		StructuredOutput: map[string]any{
+			"reason_code": "COLOR_VISION_RESTRICTION",
+			"review_note": "原文提到色盲、色弱和视力要求",
+		},
+		FinishReason: "STOP",
+	}
+	if containsUnsafeProviderOutput(
+		"rule_extract",
+		dataClassPublicData,
+		result,
+	) {
+		t.Fatal("公开规则抽取输出不应因政策敏感词被拒绝")
+	}
+	if containsUnsafeProviderOutput(
+		"rule_audit",
+		dataClassPublicData,
+		result,
+	) {
+		t.Fatal("公开规则审计输出不应因政策敏感词被拒绝")
+	}
+	if !containsUnsafeProviderOutput(
+		"report",
+		dataClassPublicData,
+		result,
+	) {
+		t.Fatal("其他角色仍应拒绝原始敏感事实")
+	}
+
+	result.Content = "身份证 11010519491231002X"
+	if !containsUnsafeProviderOutput(
+		"rule_extract",
+		dataClassPublicData,
+		result,
+	) {
+		t.Fatal("rule_extract 输出仍应拒绝居民身份证号")
+	}
+}

@@ -325,6 +325,13 @@ func setupRuleLifecycleIntegration(t *testing.T) (*pgxpool.Pool, *RuleLifecycleR
 		"eligibility_profile_field",
 		"release_id",
 	)
+	applyMigrationIfNeeded(
+		t,
+		pool,
+		"56_eligibility_backfill_and_rule_extraction.sql",
+		"rule_extraction_batch",
+		"batch_id",
+	)
 
 	t.Setenv("ALGO_DATA_DSN", dsn)
 	d, cleanup, err := NewData(&conf.Bootstrap{
@@ -373,15 +380,37 @@ func insertLifecycleRelease(t *testing.T, pool *pgxpool.Pool, releaseID string) 
 
 func insertLifecycleCoverage(t *testing.T, pool *pgxpool.Pool, releaseID string) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(),
-		`INSERT INTO rule_coverage (
-			release_id, rule_type, scope, status, covered_data_sources, notes
-		 ) VALUES (
-			$1, 'SUBJECT_REQUIREMENT', '{}'::jsonb, 'FULL',
-			'["major_admission"]'::jsonb, 'lifecycle fixture'
-		 )`, releaseID,
+	if _, err := pool.Exec(context.Background(), `
+		WITH batch AS (
+			INSERT INTO rule_extraction_batch (
+				release_id, source_snapshot_sha256, status,
+				prompt_template_key, prompt_template_version,
+				response_schema_key, response_schema_version,
+				model_id, created_by
+			) VALUES (
+				$1, repeat('a', 64), 'REVIEW_READY',
+				'm8_rule_extract', 'v1', 'm8_rule_extract_v1', 'v1',
+				'deepseek-v4-pro', 'test-suite'
+			)
+			RETURNING batch_id, source_snapshot_sha256
+		), coverage AS (
+			INSERT INTO rule_coverage (
+				release_id, rule_type, scope, status, covered_data_sources, notes
+			) VALUES (
+				$1, 'SUBJECT_REQUIREMENT', '{}'::jsonb, 'FULL',
+				'["major_admission"]'::jsonb, 'lifecycle fixture'
+			)
+		)
+		INSERT INTO rule_coverage_attestation (
+			release_id, rule_type, scope, batch_id,
+			source_snapshot_sha256, reviewed_by, notes
+		)
+		SELECT $1, 'SUBJECT_REQUIREMENT', '{}'::jsonb,
+		       batch_id, source_snapshot_sha256,
+		       'rule-reviewer', 'lifecycle fixture coverage reviewed'
+		FROM batch`, releaseID,
 	); err != nil {
-		t.Fatalf("insert lifecycle coverage: %v", err)
+		t.Fatalf("insert lifecycle coverage attestation: %v", err)
 	}
 }
 

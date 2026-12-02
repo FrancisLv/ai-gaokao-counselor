@@ -89,6 +89,9 @@ def populate_interrupt(
         ProfileFindingWire.from_mapping(finding).populate_proto(
             target.findings.add()
         )
+    target.affected_group_count = int(
+        payload.get("affected_group_count") or 0
+    )
     region = payload.get("region_clarification")
     if isinstance(region, dict):
         populate_region_clarification(target.region_clarification, region)

@@ -7,6 +7,7 @@ import {
   pdfExportLabel,
   pdfFilename,
   rankPercentile,
+  reportVerificationLabel,
 } from "./model";
 import type { CandidateSection } from "./model";
 
@@ -29,6 +30,13 @@ describe("candidateIntroduction", () => {
         "该专业组适合继续核对组内专业限制。",
     );
     expect(introduction).not.toMatch(/2022|2023|2024|630|6100|624|6798/);
+  });
+});
+
+describe("report verification", () => {
+  it("uses a user-facing verification label without exposing coverage math", () => {
+    expect(reportVerificationLabel("PASS")).toBe("已通过");
+    expect(reportVerificationLabel("BLOCKED")).toBe("请查看说明");
   });
 });
 

@@ -93,6 +93,43 @@ func (r *RuleLifecycleRepo) CreateDraft(ctx context.Context, draft RuleDraft) er
 }
 
 func (r *RuleLifecycleRepo) Transition(ctx context.Context, change RuleTransition) error {
+	tx, err := r.d.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := r.transitionInTx(ctx, tx, change); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// TransitionMany applies all rule transitions in one database transaction.
+func (r *RuleLifecycleRepo) TransitionMany(
+	ctx context.Context,
+	changes []RuleTransition,
+) error {
+	if len(changes) == 0 {
+		return errs.ErrInvalidQuery
+	}
+	tx, err := r.d.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, change := range changes {
+		if err := r.transitionInTx(ctx, tx, change); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *RuleLifecycleRepo) transitionInTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	change RuleTransition,
+) error {
 	if strings.TrimSpace(change.RuleID) == "" ||
 		change.Version <= 0 ||
 		strings.TrimSpace(change.Actor) == "" {
@@ -104,17 +141,11 @@ func (r *RuleLifecycleRepo) Transition(ctx context.Context, change RuleTransitio
 		return errs.ErrRuleStateConflict
 	}
 
-	tx, err := r.d.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
 	var currentState, ruleKey, ruleType, outcomeWhenTrue, reasonCode string
 	var scope, requiredFieldsJSON, expressionJSON, evidenceJSON []byte
 	var expressionVersion int
 	var validInterval bool
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		SELECT
 			review_status,
 			rule_key,
@@ -205,7 +236,7 @@ func (r *RuleLifecycleRepo) Transition(ctx context.Context, change RuleTransitio
 				return errs.ErrRulePublishIncomplete
 			}
 		}
-		var coverageExists, conflictExists bool
+		var coverageExists, attestationExists, conflictExists bool
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1
@@ -219,6 +250,20 @@ func (r *RuleLifecycleRepo) Transition(ctx context.Context, change RuleTransitio
 			return err
 		}
 		if !coverageExists {
+			return errs.ErrRulePublishIncomplete
+		}
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM rule_coverage_attestation attestation
+				WHERE attestation.release_id = $1
+				  AND attestation.rule_type = $2
+				  AND eligibility_scope_covers(attestation.scope, $3::jsonb)
+			)`, change.ReleaseID, ruleType, string(scope),
+		).Scan(&attestationExists); err != nil {
+			return err
+		}
+		if !attestationExists {
 			return errs.ErrRulePublishIncomplete
 		}
 		if err := tx.QueryRow(ctx, `
@@ -265,7 +310,7 @@ func (r *RuleLifecycleRepo) Transition(ctx context.Context, change RuleTransitio
 	if err != nil {
 		return mapRuleLifecycleDBError(err)
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func decodeLifecycleRule(

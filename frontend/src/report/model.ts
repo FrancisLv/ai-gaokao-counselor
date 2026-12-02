@@ -5,6 +5,10 @@ import type {
   RunView,
 } from "../api/types";
 
+export function reportVerificationLabel(status: string): string {
+  return status === "PASS" ? "已通过" : "请查看说明";
+}
+
 export type CandidateHistoryRow = {
   year: number;
   minScore: number | null;

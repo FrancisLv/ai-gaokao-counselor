@@ -25,8 +25,16 @@ from psycopg.types.json import Jsonb
 from api.algo.v1 import algo_pb2
 from api.common.v1 import common_pb2
 from app.run_lifecycle.algo import AlgoClient, grpc_error_reason
+from app.run_lifecycle.backfill import (
+    BACKFILL_FIELD_SPECS,
+    BACKFILL_ASK_KIND,
+    build_backfill_prompt,
+    collect_missing_eligibility_fields,
+)
 from app.run_lifecycle.consent import (
+    CONSENT_DATA_CLASS,
     CONSENT_POLICY_VERSION,
+    CONSENT_PURPOSE,
     redact_sensitive_profile_fields,
     require_sensitive_consent,
 )
@@ -86,6 +94,7 @@ from app.run_lifecycle.models import (
     WishlistDeletionReceipt,
     WishlistDraftGroup,
     WishlistDraftRisk,
+    WishlistDraftRiskPreview,
     WishlistSummary,
 )
 from app.run_lifecycle.profile import ProfileRuntime, build_profile_fields
@@ -128,6 +137,8 @@ ALGO_BUSINESS_ERROR_REASONS = frozenset({
     "SCORE_BELOW_CONTROL_LINE",
     "NO_RELIABLE_DATA",
 })
+
+DRAFT_HIGH_SLIP_RATE = 0.35
 
 _CONVERSATION_CITIES = (
     "长沙", "武汉", "广州", "深圳", "北京", "上海", "南京",
@@ -1109,6 +1120,69 @@ class RunLifecycle:
         finally:
             await conn.close()
 
+    async def PreviewWishlistDraftRisk(
+        self,
+        *,
+        principal_id: str,
+        result_version: UUID,
+        groups: tuple[WishlistDraftGroup, ...],
+    ) -> WishlistDraftRiskPreview:
+        normalized = self._normalize_draft_groups(groups)
+        conn = await self._connect()
+        try:
+            await self._raise_if_principal_unavailable(conn, principal_id)
+            result_row = await (
+                await conn.execute(
+                    """
+                    SELECT rr.run_id, rr.release_id, r.session_id, rr.payload,
+                           rel.status AS release_status,
+                           result_state.status AS result_state
+                    FROM run_result rr
+                    JOIN run r ON r.run_id = rr.run_id
+                    JOIN release rel ON rel.release_id = rr.release_id
+                    LEFT JOIN LATERAL (
+                        SELECT state.status
+                        FROM run_result_state_event state
+                        WHERE state.result_version = rr.result_version
+                        ORDER BY state.event_id DESC
+                        LIMIT 1
+                    ) result_state ON TRUE
+                    WHERE rr.result_version = %s
+                      AND rr.result_kind = 'V1_FORMAL'
+                      AND r.principal_id = %s
+                    """,
+                    (result_version, principal_id),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        if result_row is None:
+            raise RunLifecycleError("RESULT_NOT_FOUND")
+        if result_row["release_status"] != "PUBLISHED":
+            raise RunLifecycleError("RELEASE_REVOKED")
+        if result_row["result_state"] == "STALE":
+            raise RunLifecycleError("RESULT_STALE")
+        validated = self._validate_draft_selections(
+            result_row["payload"],
+            normalized,
+        )
+        risk = await self._summarize_draft_risk(
+            result_row["payload"],
+            validated,
+            release_id=result_row["release_id"],
+            session_id=result_row["session_id"],
+        )
+        warnings = []
+        if not risk.safe_guard_ok:
+            warnings.append("SAFE_GUARD_SHORTFALL")
+        if risk.slip_rate >= DRAFT_HIGH_SLIP_RATE:
+            warnings.append("HIGH_SLIP_RATE")
+        return WishlistDraftRiskPreview(
+            risk=risk,
+            requires_confirmation=bool(warnings),
+            warning_codes=tuple(warnings),
+        )
+
     async def ListWishlistHistory(
         self,
         *,
@@ -1274,7 +1348,7 @@ class RunLifecycle:
             await conn.close()
 
     async def RevokeSensitiveConsent(self, *, principal_id: str) -> int:
-        conn = await self._connect()
+        conn = await self._connect(autocommit=True)
         try:
             await self._raise_if_principal_unavailable(conn, principal_id)
             result = await conn.execute(
@@ -1288,6 +1362,50 @@ class RunLifecycle:
                 (principal_id,),
             )
             return result.rowcount
+        finally:
+            await conn.close()
+
+    async def GrantSensitiveConsent(self, *, principal_id: str) -> str:
+        conn = await self._connect(autocommit=True)
+        try:
+            await self._raise_if_principal_unavailable(conn, principal_id)
+            active = await (
+                await conn.execute(
+                    """
+                    SELECT 1
+                    FROM consent_record
+                    WHERE principal_id = %s
+                      AND purpose = %s
+                      AND policy_version = %s
+                      AND %s = ANY(data_classes)
+                      AND revoked_at IS NULL
+                    LIMIT 1
+                    """,
+                    (
+                        principal_id,
+                        CONSENT_PURPOSE,
+                        self._consent_policy_version,
+                        CONSENT_DATA_CLASS,
+                    ),
+                )
+            ).fetchone()
+            if active is None:
+                await conn.execute(
+                    """
+                    INSERT INTO consent_record (
+                        consent_id, principal_id, purpose, data_classes,
+                        policy_version, granted_at, guardian_ack_recorded
+                    ) VALUES (%s, %s, %s, %s, %s, NOW(), FALSE)
+                    """,
+                    (
+                        uuid4(),
+                        principal_id,
+                        CONSENT_PURPOSE,
+                        [CONSENT_DATA_CLASS],
+                        self._consent_policy_version,
+                    ),
+                )
+            return self._consent_policy_version
         finally:
             await conn.close()
 
@@ -4133,7 +4251,11 @@ class RunLifecycle:
                                 ),
                                 role="USER",
                                 kind="TEXT",
-                                content="确认画像",
+                                content=(
+                                    "确认画像"
+                                    if interrupt["kind"] == "PROFILE_CONFIRM"
+                                    else "补充资格核验信息"
+                                ),
                             ),
                             ChatMessageInput(
                                 client_message_id=(
@@ -4144,6 +4266,8 @@ class RunLifecycle:
                                 kind="TEXT",
                                 content=(
                                     "已确认画像，正在核验招生计划与资格规则。"
+                                    if interrupt["kind"] == "PROFILE_CONFIRM"
+                                    else "已收到补充信息，请确认更新后的画像。"
                                 ),
                             ),
                         ),
@@ -4823,6 +4947,209 @@ class RunLifecycle:
                 payload_version=1,
             )
 
+    async def _eligibility_backfill_prompt(
+        self,
+        conn,
+        *,
+        row: dict[str, Any],
+        eligibility,
+        profile_version,
+        fields: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        missing, affected_groups = collect_missing_eligibility_fields(
+            eligibility
+        )
+        if not missing:
+            return None
+        count_row = await (
+            await conn.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM run_interrupt
+                WHERE run_id = %s
+                  AND kind IN ('INTAKE_ASK', 'BACKFILL_ASK')
+                """,
+                (row["run_id"],),
+            )
+        ).fetchone()
+        ask_round = int(count_row["count"] if count_row is not None else 0)
+        prompt = build_backfill_prompt(
+            missing_fields=missing,
+            profile_fields=fields,
+            ask_round=ask_round,
+            affected_group_count=affected_groups,
+        )
+        if prompt is None:
+            return None
+        prompt["profile_version"] = str(profile_version)
+        return prompt
+
+    async def _park_eligibility_backfill(
+        self,
+        conn,
+        row: dict[str, Any],
+        payload: dict[str, Any],
+    ) -> None:
+        config = {"configurable": {"thread_id": str(row["run_id"])}}
+        checkpoint = await self._saver.aget_tuple(config)
+        if checkpoint is None or checkpoint.checkpoint.get("id") is None:
+            raise RunLifecycleError(
+                "INTERNAL_ERROR",
+                "资格补问缺少 durable checkpoint",
+            )
+        interrupt_id = uuid4()
+        created_at = self._clock()
+        expires_at = created_at + timedelta(minutes=30)
+        prompt = {
+            "kind": BACKFILL_ASK_KIND,
+            "question_key": "profile.backfill.eligibility",
+            "profile_version": str(payload["profile_version"]),
+            "fields": payload.get("fields") or {},
+            "findings": payload.get("findings") or [],
+            "affected_group_count": int(
+                payload.get("affected_group_count") or 0
+            ),
+            "backfill_round": int(payload.get("backfill_round") or 1),
+        }
+        async with conn.transaction():
+            current = await (
+                await conn.execute(
+                    """
+                    SELECT state, state_version, lease_owner, lease_epoch,
+                           active_execution_remaining_ms,
+                           active_execution_started_at
+                    FROM run
+                    WHERE run_id = %s
+                    FOR UPDATE
+                    """,
+                    (row["run_id"],),
+                )
+            ).fetchone()
+            if (
+                current is None
+                or current["state"] != "RUNNING"
+                or current["lease_owner"] != self._worker_owner
+                or current["lease_epoch"] != row["lease_epoch"]
+            ):
+                raise RunLifecycleError("RUN_STATE_CONFLICT")
+            await conn.execute(
+                """
+                INSERT INTO run_interrupt (
+                    interrupt_id, run_id, kind, state, question_key,
+                    payload_version, payload, answer_schema_version,
+                    checkpoint_id, expires_at
+                )
+                VALUES (%s, %s, %s, 'OPEN', %s, 1, %s, 1, %s, %s)
+                """,
+                (
+                    interrupt_id,
+                    row["run_id"],
+                    BACKFILL_ASK_KIND,
+                    prompt["question_key"],
+                    Jsonb(prompt),
+                    checkpoint.checkpoint["id"],
+                    expires_at,
+                ),
+            )
+            next_version = current["state_version"] + 1
+            now = self._clock()
+            remaining = current["active_execution_remaining_ms"]
+            if current["active_execution_started_at"] is not None:
+                remaining = max(
+                    0,
+                    remaining
+                    - int(
+                        (
+                            now
+                            - current["active_execution_started_at"]
+                        ).total_seconds()
+                        * 1000
+                    ),
+                )
+            parked = await (
+                await conn.execute(
+                    """
+                    UPDATE run
+                    SET state = 'WAITING_HITL',
+                        stage = 'ELIGIBILITY_BACKFILL',
+                        state_version = %s,
+                        lease_owner = NULL,
+                        lease_expires_at = NULL,
+                        active_execution_remaining_ms = %s,
+                        active_execution_started_at = NULL,
+                        updated_at = NOW()
+                    WHERE run_id = %s
+                      AND state = 'RUNNING'
+                      AND state_version = %s
+                      AND lease_owner = %s
+                      AND lease_epoch = %s
+                    RETURNING run_id
+                    """,
+                    (
+                        next_version,
+                        remaining,
+                        row["run_id"],
+                        current["state_version"],
+                        self._worker_owner,
+                        row["lease_epoch"],
+                    ),
+                )
+            ).fetchone()
+            if parked is None:
+                raise RunLifecycleError("RUN_STATE_CONFLICT")
+            await append_event(
+                conn,
+                run_id=row["run_id"],
+                event_type="STATE_CHANGED",
+                stage="ELIGIBILITY_BACKFILL",
+                state_version=next_version,
+                payload={
+                    "from_state": "RUNNING",
+                    "to_state": "WAITING_HITL",
+                },
+            )
+            await append_event(
+                conn,
+                run_id=row["run_id"],
+                event_type="INTERRUPT",
+                stage="ELIGIBILITY_BACKFILL",
+                state_version=next_version,
+                payload={
+                    "interrupt_id": str(interrupt_id),
+                    "kind": BACKFILL_ASK_KIND,
+                    "state": "OPEN",
+                    "question_key": prompt["question_key"],
+                    "payload_version": 1,
+                    "payload": prompt,
+                    "created_at": created_at.isoformat(),
+                    "expires_at": expires_at.isoformat(),
+                },
+            )
+            await self._store_messages(
+                conn,
+                session_id=row["session_id"],
+                run_id=row["run_id"],
+                messages=(
+                    ChatMessageInput(
+                        client_message_id=(
+                            f"server:{row['run_id']}:"
+                            f"{interrupt_id}:backfill"
+                        ),
+                        role="ASSISTANT",
+                        kind="TEXT",
+                        content=(
+                            "部分候选专业组有明确的选科、体检、单科成绩或"
+                            "外语语种要求，需要你补充相关信息后才能继续核验。"
+                            "不提供的信息会按“无法确认”处理，不会视为符合要求。"
+                        ),
+                    ),
+                ),
+            )
+            await conn.execute(
+                "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
+                (row["session_id"],),
+            )
+
     async def _process_algorithm_preview(self, conn, row: dict[str, Any]) -> None:
         config = {"configurable": {"thread_id": str(row["run_id"])}}
         snapshot = await self._profile_graph.aget_state(config)
@@ -4845,6 +5172,9 @@ class RunLifecycle:
         preview = snapshot.values.get("preview")
         if preview is None:
             preview = await self._build_algorithm_preview(conn, row)
+        if preview.get("backfill_required"):
+            await self._park_eligibility_backfill(conn, row, preview)
+            return
         revision = await (
             await conn.execute(
                 """
@@ -5139,6 +5469,19 @@ class RunLifecycle:
                     ),
                 )
             )
+            backfill = await self._eligibility_backfill_prompt(
+                conn,
+                row=row,
+                eligibility=eligibility,
+                profile_version=profile_version,
+                fields=revision["fields"],
+            )
+            if backfill is not None:
+                return {
+                    "backfill_required": True,
+                    **backfill,
+                    "profile_version": str(profile_version),
+                }
             eligibility_gate = self._validate_eligibility_result(
                 eligibility,
                 source_candidates=source_candidates,
@@ -5477,12 +5820,22 @@ class RunLifecycle:
                     ),
                 )
             )
+        original_status = status_name(
+            algo_pb2.EligibilityResultStatus,
+            "ELIGIBILITY_RESULT_STATUS_",
+            eligibility.status,
+        )
+        # UNKNOWN / MISSING_REQUIRED_FACT groups have already been removed
+        # from the optimized candidate set. The formal artifact covers only
+        # retained PASS / PASS_PARTIAL groups, so their qualification is
+        # complete even when the estimate-wide evaluation was PARTIAL.
+        formal_status = (
+            "COMPLETE"
+            if groups and eligibility.diagnostics.conflict_count == 0
+            else original_status
+        )
         return QualificationSummary(
-            status=status_name(
-                algo_pb2.EligibilityResultStatus,
-                "ELIGIBILITY_RESULT_STATUS_",
-                eligibility.status,
-            ),
+            status=formal_status,
             coverage=tuple(
                 QualificationCoverage(
                     rule_type=rule_type,
@@ -5509,7 +5862,7 @@ class RunLifecycle:
                 )
             ),
             conflict_count=eligibility.diagnostics.conflict_count,
-            unknown_count=eligibility.diagnostics.unknown_count,
+            unknown_count=0,
         )
 
     @staticmethod
@@ -5843,7 +6196,7 @@ class RunLifecycle:
                 "没有通过资格的候选组",
             )
         return {
-            "formal_eligibility_ready": status == complete and coverage_full,
+            "formal_eligibility_ready": coverage_full,
             "eligible_group_keys": sorted(eligible_keys),
             "restricted_group_keys": sorted(restricted_keys),
             "unknown_group_keys": sorted(unknown_keys),
@@ -6147,6 +6500,8 @@ class RunLifecycle:
                         error_message=str(exc),
                     )
                 return
+            if await self._apply_consumed_interrupt(conn, row):
+                return
             if row["confirmed_profile_version"] is not None:
                 try:
                     await self._process_algorithm_preview(conn, row)
@@ -6176,9 +6531,6 @@ class RunLifecycle:
                         terminal_reason=exc.reason,
                         error_message=str(exc),
                     )
-                return
-
-            if await self._apply_consumed_interrupt(conn, row):
                 return
 
             if row["working_profile_version"] is None:
@@ -7083,6 +7435,7 @@ class RunLifecycle:
                 """
                 UPDATE run
                 SET working_profile_version = %s,
+                    confirmed_profile_version = NULL,
                     stage = 'INTAKE',
                     state_version = %s,
                     updated_at = NOW()
@@ -7131,6 +7484,7 @@ class RunLifecycle:
                 (interrupt["interrupt_id"],),
             )
         run["working_profile_version"] = new_revision["profile_version"]
+        run["confirmed_profile_version"] = None
         run["state_version"] = next_version
         run["stage"] = "INTAKE"
 
@@ -7151,6 +7505,28 @@ class RunLifecycle:
                 value = None
             elif value is None:
                 raise RunLifecycleError("PROFILE_INVALID_VALUE")
+            spec = BACKFILL_FIELD_SPECS.get(key)
+            if spec is not None and state == "PROVIDED":
+                if spec.value_type in {"INT", "VISION"}:
+                    minimum = spec.minimum
+                    maximum = spec.maximum
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, int)
+                        or (minimum is not None and value < minimum)
+                        or (maximum is not None and value > maximum)
+                    ):
+                        raise RunLifecycleError("PROFILE_INVALID_VALUE")
+                elif spec.value_type == "ENUM":
+                    allowed = {item[0] for item in spec.options}
+                    if not isinstance(value, str) or value not in allowed:
+                        raise RunLifecycleError("PROFILE_INVALID_VALUE")
+                elif (
+                    not isinstance(value, str)
+                    or not value.strip()
+                    or len(value.strip()) > 32
+                ):
+                    raise RunLifecycleError("PROFILE_INVALID_VALUE")
             normalized[key] = {
                 "state": state,
                 "source": "USER_FORM",

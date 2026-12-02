@@ -765,6 +765,7 @@ func evaluateEligibilityWithRules(t *testing.T, rules []RuleVersion, extraFacts 
 	for _, ruleType := range stableStrings(requiredCoverage) {
 		ruleSet.Coverage = append(ruleSet.Coverage, RuleCoverage{
 			RuleType: ruleType,
+			Scope:    RuleScope{UniversityID: 1},
 			Status:   CoverageFull,
 		})
 	}

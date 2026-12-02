@@ -5,7 +5,7 @@
 | 版本 | v1.0 |
 | 状态 | 已确认；作为 M4 资格规则实现基线 |
 | 上游 | [PRD v1.3 FR-03/FR-11/FR-13](../prd.md)、[Profile Contract](./profile-contract.md) |
-| 关联 | [Retrieval Contract](./retrieval-contract.md)、[Evidence Contract](./evidence-contract.md)、[algo.proto](../../api/algo/v1/algo.proto) |
+| 关联 | [Charter Import Contract](./charter-import-contract.md)、[Rule Review Workflow Contract](./rule-review-contract.md)、[Retrieval Contract](./retrieval-contract.md)、[Evidence Contract](./evidence-contract.md)、[algo.proto](../../api/algo/v1/algo.proto) |
 
 ## 1. 目标与边界
 
@@ -14,6 +14,10 @@
 本模块不生成候选，不计算概率，不把自然语言条款直接当规则条件，也不允许 LLM 决定 PASS。
 
 候选身份来自当年的招生计划。历史录取数据只用于概率估计。
+
+V1 的规则来源仅限已经通过受控导入、审核并发布的招生章程。在线请求只读取已发布
+`RuleVersion`，不得现场检索章程原文判断资格；导入、修订与发布边界见
+[Charter Import Contract](./charter-import-contract.md)。
 
 ## 2. 核心不变量
 
@@ -52,6 +56,7 @@ RuleVersion
     university_id
     major_group
     major_code | null
+    major_codes: list<string> | null
   required_profile_fields: list<field_key>
   when: RuleExpression
   expression_version: int32
@@ -64,6 +69,17 @@ RuleVersion
 ```
 
 规则不得使用任意脚本、SQL 片段、网络地址或模型提示词作为条件。
+
+`major_code` 保留用于单专业规则；同一条件适用于多个具体专业时使用 `major_codes`。两者互斥，
+代码必须去重、非空且全部映射到同一报考年招生计划。`major_group` 可与 `major_codes` 共同使用，
+表示只在该专业组内匹配列出的专业代码。专业名称不得写入 `subjects` 等资格事实表达式字段；
+无法唯一映射到计划代码的专业必须保留为待人工复核项，不得扩大或缩小规则范围。
+
+跨省复用使用三层模型：学校级 `rule_template` 保存条件、证据和专业语义选择器；
+`rule_template_plan_binding` 按 release/省份/科类/批次生成招生计划绑定；运行期仍只执行
+release-bound `RuleVersion`。绑定必须记录 `COMPLETE / PARTIAL / NO_MATCH`、已匹配专业、
+本省计划未出现专业、混合大类歧义专业及原因。原文本列出而目标省份未招生的专业不能被解释为
+程序漏抽，也不能为了凑齐而映射到近似专业。
 
 ### 3.2 受限表达式
 
@@ -119,6 +135,8 @@ RuleCoverage
 
 正式推荐的规则集必须明确声明覆盖状态：
 
+- V1 招生章程以学校为来源单位，`FULL` 的 scope 必须显式包含 `university_id`；空 scope、
+  仅省年科批或另一所学校的声明都不能覆盖当前学校；
 - `FULL`：该 `rule_type` 在该 scope 下所有需要检查的候选都已覆盖；
 - `PARTIAL`：只覆盖部分候选/来源，未覆盖项为 `UNKNOWN`；
 - `NONE`：没有可用规则，不能推断“没有要求”。
@@ -241,10 +259,18 @@ EligibilityResult
 字段语义：
 
 - `COMPLETE`：所有候选都有确定性判定，且没有 UNKNOWN；
-- `PARTIAL`：部分候选有判定，但仍存在 UNKNOWN 或覆盖不足；
+- `PARTIAL`：部分候选有确定性判定，但部分候选仍为 UNKNOWN 或覆盖不足；UNKNOWN 候选
+  不得进入优化或正式报告，已经保留的 PASS / PASS_PARTIAL 候选仍可继续生成报告；
 - `BLOCKED`：不能形成合法候选集，例如 release 撤销或规则集冲突。
 
 这是规则层的唯一 seam。调用方不能自行解释规则文本，也不能根据 RAG 是否召回改写结果。
+
+正式发布门禁必须区分“候选池整体是否完整”和“最终保留候选是否可核验”：
+
+- 被优化前资格过滤剔除的 UNKNOWN 不阻断其他已保留候选的报告；
+- 正式资格摘要只包含保留的 PASS / PASS_PARTIAL 组，这些组仍存在 UNKNOWN、规则冲突或
+  适用覆盖非 FULL 时阻断；
+- 没有任何保留候选时返回稳定候选不足错误，不能用 UNKNOWN 填满报告。
 
 内部隐藏：
 

@@ -86,6 +86,8 @@ class EligibilityAlgo(FakeAlgoClient):
 
     async def EvaluateEligibility(self, request):
         self.calls.append(("EvaluateEligibility", request))
+        if isinstance(self.reply, list):
+            return self.reply.pop(0)
         return self.reply
 
     async def OptimizeWishlist(self, request):
@@ -344,15 +346,20 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
                     [
                         algo_pb2.MajorEligibility(
                             major_code="M01",
-                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_MISSING_REQUIRED_FACT,
-                            missing_fields=["single_subject_scores.数学"],
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_UNKNOWN,
                             unknown_reasons=[
-                                "PROFILE_FACT_MISSING",
                                 "RULE_COVERAGE_MISSING",
                             ],
                         )
                     ],
                 ),
+            ],
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="SUBJECT_REQUIREMENT",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                    covered_data_sources=["2025 university charter"],
+                )
             ],
             diagnostics=algo_pb2.EligibilityDiagnostics(unknown_count=1),
         )
@@ -360,14 +367,16 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
 
         _, _, _, completed = await self._run_preview(algo, "partial")
 
-        self.assertEqual(completed.state, "FAILED")
-        self.assertEqual(completed.terminal_reason, "VALIDATION_FAILED")
+        self.assertEqual(completed.state, "SUCCEEDED", completed.terminal_reason)
         self.assertEqual(
             [item.candidate.university_code for item in algo.calls[3][1].candidates],
             ["U001"],
         )
-        self.assertIsNone(completed.result)
-        self.assertIsNone(completed.formal_result)
+        self.assertEqual(completed.result.result_kind, "V1_FORMAL")
+        self.assertEqual(
+            completed.formal_result.verification_report["status"],
+            "PASS",
+        )
 
     async def test_failed_diagnostic_groups_are_excluded_from_formal_qualification(self):
         eligible = _candidate("U001")
@@ -428,6 +437,188 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
         )
         self.assertIn("U001|01=PASS", qualification["body"])
         self.assertNotIn("U002|01", qualification["body"])
+
+    async def test_missing_eligibility_fact_backfills_before_optimization(self):
+        from app.run_lifecycle import (
+            AnswerFields,
+            ConfirmProfileAnswer,
+            ResumeRunCommand,
+            RunLifecycle,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+        from app.run_lifecycle.worker import RunLifecycleWorker
+
+        source = _candidate("U001")
+        missing_reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_PARTIAL,
+            groups=[
+                _group(
+                    "U001",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_UNKNOWN,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_MISSING_REQUIRED_FACT,
+                            missing_fields=["physical_exam.color_vision"],
+                        )
+                    ],
+                )
+            ],
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="PHYSICAL_RESTRICTION",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                    covered_data_sources=["2025 university charter"],
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(unknown_count=1),
+        )
+        passed_reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
+            groups=[
+                _group(
+                    "U001",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_PASS,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                        )
+                    ],
+                )
+            ],
+            coverage=[
+                algo_pb2.EligibilityRuleCoverage(
+                    rule_type="PHYSICAL_RESTRICTION",
+                    status=algo_pb2.RuleCoverageStatus.RULE_COVERAGE_STATUS_FULL,
+                    covered_data_sources=["2025 university charter"],
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(
+                evaluated_rule_count=1,
+                unknown_count=0,
+            ),
+        )
+        algo = EligibilityAlgo([source], [missing_reply, passed_reply])
+        await self.seed_release()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            worker_owner="worker-backfill",
+            algo_client=algo,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        worker = RunLifecycleWorker(lifecycle, poll_interval=0.01)
+        await worker.start()
+        self.addAsyncCleanup(worker.stop)
+        submitted = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-a",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=StructuredProfileInput(
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    score=600,
+                    subjects=("物理", "化学", "生物"),
+                ),
+                idempotency_key="backfill-submit",
+            )
+        )
+        confirmation = await self._wait_for(
+            lifecycle,
+            submitted.run_id,
+            "interrupt",
+        )
+        await lifecycle.ResumeRun(
+            ResumeRunCommand(
+                principal_id="principal-a",
+                run_id=submitted.run_id,
+                interrupt_id=confirmation.current_interrupt.interrupt_id,
+                expected_state_version=confirmation.state_version,
+                profile_version=UUID(
+                    confirmation.current_interrupt.payload["profile_version"]
+                ),
+                answer=ConfirmProfileAnswer(),
+                idempotency_key="backfill-confirm-initial",
+            )
+        )
+        asking = await self._wait_for_kind(
+            lifecycle,
+            submitted.run_id,
+            "BACKFILL_ASK",
+        )
+        self.assertEqual(asking.stage, "ELIGIBILITY_BACKFILL")
+        self.assertEqual(asking.current_interrupt.payload["affected_group_count"], 1)
+        await self.seed_consent(principal_id="principal-a")
+        await lifecycle.ResumeRun(
+            ResumeRunCommand(
+                principal_id="principal-a",
+                run_id=submitted.run_id,
+                interrupt_id=asking.current_interrupt.interrupt_id,
+                expected_state_version=asking.state_version,
+                profile_version=UUID(
+                    asking.current_interrupt.payload["profile_version"]
+                ),
+                answer=AnswerFields(
+                    fields={
+                        "physical_exam.color_vision": {
+                            "state": "PROVIDED",
+                            "source": "USER_FORM",
+                            "value": "NORMAL",
+                        }
+                    }
+                ),
+                idempotency_key="backfill-answer",
+            )
+        )
+        revised = await self._wait_for_kind(
+            lifecycle,
+            submitted.run_id,
+            "PROFILE_CONFIRM",
+        )
+        self.assertEqual(revised.current_interrupt.kind, "PROFILE_CONFIRM")
+        self.assertNotEqual(
+            revised.current_interrupt.payload["profile_version"],
+            confirmation.current_interrupt.payload["profile_version"],
+        )
+        await lifecycle.ResumeRun(
+            ResumeRunCommand(
+                principal_id="principal-a",
+                run_id=submitted.run_id,
+                interrupt_id=revised.current_interrupt.interrupt_id,
+                expected_state_version=revised.state_version,
+                profile_version=UUID(
+                    revised.current_interrupt.payload["profile_version"]
+                ),
+                answer=ConfirmProfileAnswer(),
+                idempotency_key="backfill-confirm-revised",
+            )
+        )
+        completed = await self._wait_for(
+            lifecycle,
+            submitted.run_id,
+            "terminal",
+        )
+        self.assertEqual(completed.state, "SUCCEEDED", completed.terminal_reason)
+        self.assertEqual(
+            [name for name, _ in algo.calls].count("EvaluateEligibility"),
+            2,
+        )
+        second_request = [
+            request
+            for name, request in algo.calls
+            if name == "EvaluateEligibility"
+        ][1]
+        color_fact = next(
+            fact
+            for fact in second_request.profile_facts
+            if fact.field_key == "physical_exam.color_vision"
+        )
+        self.assertEqual(color_fact.string_value, "NORMAL")
         self.assertEqual(
             completed.formal_result.verification_report["status"],
             "PASS",
@@ -612,6 +803,30 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
                 return view
             await asyncio.sleep(0.01)
         self.fail(f"run did not reach {target}")
+
+    async def _wait_for_kind(
+        self,
+        lifecycle,
+        run_id,
+        kind: str,
+        *,
+        attempts: int = 300,
+    ):
+        import asyncio
+
+        for _ in range(attempts):
+            view = await lifecycle.GetRun(
+                principal_id="principal-a",
+                run_id=run_id,
+            )
+            if (
+                view.state == "WAITING_HITL"
+                and view.current_interrupt is not None
+                and view.current_interrupt.kind == kind
+            ):
+                return view
+            await asyncio.sleep(0.01)
+        self.fail(f"run did not reach interrupt {kind}")
 
     async def _error_payload(self, lifecycle, run_id):
         events = lifecycle.WatchRun(

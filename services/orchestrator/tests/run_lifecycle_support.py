@@ -65,6 +65,7 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
                 DROP FUNCTION IF EXISTS reject_eval_run_record_mutation() CASCADE;
                 DROP FUNCTION IF EXISTS reject_release_gate_security_record_mutation() CASCADE;
                 DROP FUNCTION IF EXISTS reject_region_preset_catalog_mutation() CASCADE;
+                DROP FUNCTION IF EXISTS require_rule_coverage_attestation() CASCADE;
                 """
             )
             await conn.execute(
@@ -97,6 +98,9 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
                     run_verification_report,
                     run_evidence_package,
                     consent_record,
+                    rule_extraction_candidate,
+                    rule_coverage_attestation,
+                    rule_extraction_batch,
                     eligibility_profile_field_template,
                     eligibility_profile_field,
                     rule_coverage,
@@ -256,6 +260,12 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
             await conn.execute(migration.read_text(encoding="utf-8"))
             migration = ROOT / "migrations" / "55_wishlist_draft_risk.sql"
             await conn.execute(migration.read_text(encoding="utf-8"))
+            migration = ROOT / "migrations" / "56_eligibility_backfill_and_rule_extraction.sql"
+            await conn.execute(migration.read_text(encoding="utf-8"))
+            migration = ROOT / "migrations" / "57_rule_extraction_candidate_promotion.sql"
+            await conn.execute(migration.read_text(encoding="utf-8"))
+            migration = ROOT / "migrations" / "63_ensure_wishlist_draft_risk.sql"
+            await conn.execute(migration.read_text(encoding="utf-8"))
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS release_component (
@@ -392,6 +402,18 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
             await self._apply_sql_file(
                 conn,
                 "migrations/55_wishlist_draft_risk.sql",
+            )
+            await self._apply_sql_file(
+                conn,
+                "migrations/56_eligibility_backfill_and_rule_extraction.sql",
+            )
+            await self._apply_sql_file(
+                conn,
+                "migrations/57_rule_extraction_candidate_promotion.sql",
+            )
+            await self._apply_sql_file(
+                conn,
+                "migrations/63_ensure_wishlist_draft_risk.sql",
             )
         finally:
             await conn.close()

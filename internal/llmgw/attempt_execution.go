@@ -78,7 +78,11 @@ func (s *Service) executeProviderAttempts(
 		if err != nil {
 			return nil, s.markProviderUnknown(ctx, prepared, err)
 		}
-		if containsUnsafeProviderOutput(result) {
+		if containsUnsafeProviderOutput(
+			prepared.role,
+			prepared.dataClassification,
+			result,
+		) {
 			return nil, s.settleSensitiveOutputFailure(
 				ctx, prepared, result, actualCostMicroUSD, actualTokens,
 			)
@@ -94,7 +98,11 @@ func (s *Service) executeProviderAttempts(
 				)
 			}
 			result.StructuredOutput = structuredOutput
-			if containsUnsafeProviderOutput(result) {
+			if containsUnsafeProviderOutput(
+				prepared.role,
+				prepared.dataClassification,
+				result,
+			) {
 				return nil, s.settleSensitiveOutputFailure(
 					ctx, prepared, result, actualCostMicroUSD, actualTokens,
 				)

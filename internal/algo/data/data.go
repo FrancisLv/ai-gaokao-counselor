@@ -49,3 +49,8 @@ func NewData(bc *conf.Bootstrap) (*Data, func(), error) {
 	cleanup := func() { pool.Close() }
 	return &Data{queries: dbgen.New(pool), pool: pool}, cleanup, nil
 }
+
+// NewDataFromPool adapts an existing pool for internal maintenance commands.
+func NewDataFromPool(pool *pgxpool.Pool) *Data {
+	return &Data{queries: dbgen.New(pool), pool: pool}
+}

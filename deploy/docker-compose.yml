@@ -15,6 +15,8 @@ services:
       - ORCHESTRATOR_ENDPOINT=orchestrator:9100
       - GATEWAY_DSN=postgres://app:app@postgres:5432/gaokao?sslmode=disable
       - GATEWAY_COOKIE_SECURE=false
+      - ADMIN_MFA_MODE=${ADMIN_MFA_MODE:-totp}
+      - "ADMIN_TOTP_ENCRYPTION_KEY=${ADMIN_TOTP_ENCRYPTION_KEY:?ADMIN_TOTP_ENCRYPTION_KEY must be a base64-encoded 32-byte key}"
     depends_on:
       postgres:
         condition: service_healthy

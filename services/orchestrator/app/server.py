@@ -306,7 +306,9 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
 
         answer_kind = request.WhichOneof("answer")
         if answer_kind == "answer_fields":
-            answer = AnswerFields(fields=self._answer_fields(request.answer_fields))
+            answer = AnswerFields(
+                fields=self._answer_fields(request.answer_fields.fields),
+            )
         elif answer_kind == "confirm_profile":
             answer = ConfirmProfileAnswer()
         elif answer_kind == "reject_or_edit_profile":
@@ -480,6 +482,43 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             await self._abort_lifecycle(context, exc)
         return self._wishlist_draft_reply(draft)
 
+    async def PreviewWishlistDraftRisk(
+        self,
+        request,
+        context,
+    ) -> "orchestrator_pb2.WishlistDraftRiskPreviewReply":
+        lifecycle = await self._require_lifecycle(context)
+        principal_id = await self._principal(context)
+        try:
+            result_version = UUID(request.result_version)
+        except ValueError:
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "INVALID_RESULT_VERSION",
+            )
+        groups = tuple(
+            WishlistDraftGroup(
+                university_code=group.university_code,
+                major_group=group.major_group,
+                major_codes=tuple(group.major_codes),
+            )
+            for group in request.groups
+        )
+        try:
+            preview = await lifecycle.PreviewWishlistDraftRisk(
+                principal_id=principal_id,
+                result_version=result_version,
+                groups=groups,
+            )
+        except RunLifecycleError as exc:
+            await self._abort_lifecycle(context, exc)
+        reply = orchestrator_pb2.WishlistDraftRiskPreviewReply(
+            requires_confirmation=preview.requires_confirmation,
+            warning_codes=preview.warning_codes,
+        )
+        self._populate_wishlist_draft_risk(reply.risk, preview.risk)
+        return reply
+
     async def ListWishlists(
         self,
         request,
@@ -639,6 +678,23 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             await self._abort_lifecycle(context, exc)
         return orchestrator_pb2.RevokeSensitiveConsentReply(
             revoked_count=count,
+        )
+
+    async def GrantSensitiveConsent(
+        self,
+        _request,
+        context,
+    ) -> "orchestrator_pb2.GrantSensitiveConsentReply":
+        lifecycle = await self._require_lifecycle(context)
+        principal_id = await self._principal(context)
+        try:
+            policy_version = await lifecycle.GrantSensitiveConsent(
+                principal_id=principal_id,
+            )
+        except RunLifecycleError as exc:
+            await self._abort_lifecycle(context, exc)
+        return orchestrator_pb2.GrantSensitiveConsentReply(
+            policy_version=policy_version,
         )
 
     async def SubmitConversationMessage(
@@ -982,20 +1038,24 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 major_codes=group.major_codes,
             )
         if draft.risk is not None:
-            risk = target.risk
-            risk.group_count = draft.risk.group_count
-            risk.rush_count = draft.risk.rush_count
-            risk.stable_count = draft.risk.stable_count
-            risk.safe_tier_count = draft.risk.safe_tier_count
-            risk.safe_guard_count = draft.risk.safe_guard_count
-            risk.safe_guard_target = draft.risk.safe_guard_target
-            risk.safe_guard_ok = draft.risk.safe_guard_ok
-            risk.slip_rate = draft.risk.slip_rate
-            if draft.risk.expected_satisfaction is not None:
-                risk.expected_satisfaction = (
-                    draft.risk.expected_satisfaction
-                )
+            OrchestratorServicer._populate_wishlist_draft_risk(
+                target.risk,
+                draft.risk,
+            )
         target.created_at.FromDatetime(draft.created_at)
+
+    @staticmethod
+    def _populate_wishlist_draft_risk(target, risk_value) -> None:
+        target.group_count = risk_value.group_count
+        target.rush_count = risk_value.rush_count
+        target.stable_count = risk_value.stable_count
+        target.safe_tier_count = risk_value.safe_tier_count
+        target.safe_guard_count = risk_value.safe_guard_count
+        target.safe_guard_target = risk_value.safe_guard_target
+        target.safe_guard_ok = risk_value.safe_guard_ok
+        target.slip_rate = risk_value.slip_rate
+        if risk_value.expected_satisfaction is not None:
+            target.expected_satisfaction = risk_value.expected_satisfaction
 
     @staticmethod
     def _wishlist_summary_reply(item) -> "orchestrator_pb2.WishlistSummary":

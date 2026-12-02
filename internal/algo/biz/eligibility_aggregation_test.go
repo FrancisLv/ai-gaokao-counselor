@@ -160,6 +160,7 @@ func TestEvaluateEligibility_MissingFactMakesGroupUnknown(t *testing.T) {
 	})
 	set.Coverage = append(set.Coverage, RuleCoverage{
 		RuleType: "SINGLE_SUBJECT_MIN",
+		Scope:    RuleScope{UniversityID: 1},
 		Status:   CoverageFull,
 	})
 	req := eligibilityFixtureRequest()
@@ -234,7 +235,7 @@ func TestEvaluateEligibility_GroupUnknownDominatesPass(t *testing.T) {
 	set := eligibilityFixtureRuleSet()
 	set.Coverage = append(set.Coverage, RuleCoverage{
 		RuleType: RuleTypeSubjectRequirement,
-		Scope:    RuleScope{MajorCode: "080902"},
+		Scope:    RuleScope{UniversityID: 1, MajorCode: "080902"},
 		Status:   CoverageNone,
 		Notes:    "candidate-level gap",
 	})

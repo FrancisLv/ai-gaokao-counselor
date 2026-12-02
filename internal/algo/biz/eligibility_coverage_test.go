@@ -32,12 +32,32 @@ func TestEvaluateEligibility_NonFullCoverageNeverPasses(t *testing.T) {
 	}
 }
 
+func TestEvaluateEligibility_BroadCoverageCannotCoverSchoolCandidate(t *testing.T) {
+	set := eligibilityFixtureRuleSet()
+	set.Coverage = []RuleCoverage{{
+		RuleType:           RuleTypeSubjectRequirement,
+		Status:             CoverageFull,
+		CoveredDataSources: []string{"enrollment_plan"},
+		Notes:              "province-wide declaration without school scope",
+	}}
+
+	result := evaluateCoverageFixture(t, set)
+	major := result.Groups[0].Majors[0]
+	if major.Status != MajorUnknown {
+		t.Fatalf("major status = %q, want UNKNOWN", major.Status)
+	}
+	if len(major.UnknownReasons) != 1 ||
+		major.UnknownReasons[0] != ReasonRuleCoverageMissing {
+		t.Fatalf("unknown reasons = %v", major.UnknownReasons)
+	}
+}
+
 func TestEvaluateEligibility_UsesMostSpecificApplicableCoverage(t *testing.T) {
 	t.Run("specific partial overrides broad full", func(t *testing.T) {
 		set := eligibilityFixtureRuleSet()
 		set.Coverage = append(set.Coverage, RuleCoverage{
 			RuleType: RuleTypeSubjectRequirement,
-			Scope:    RuleScope{UniversityID: 1},
+			Scope:    RuleScope{UniversityID: 1, MajorGroup: "01"},
 			Status:   CoveragePartial,
 			Notes:    "candidate-level gap",
 		})
@@ -85,9 +105,9 @@ func TestEvaluateEligibility_BlocksEquallySpecificCoverageConflict(t *testing.T)
 		},
 		{
 			RuleType: RuleTypeSubjectRequirement,
-			Scope:    RuleScope{MajorGroup: "01"},
+			Scope:    RuleScope{UniversityID: 1},
 			Status:   CoverageNone,
-			Notes:    "group gap",
+			Notes:    "conflicting school gap",
 		},
 	}
 

@@ -1,0 +1,29 @@
+{
+  "双河职业技术学院.json": {
+    "official_source_uri": "",
+    "source_uri_type": "",
+    "source_resolution": "AMBIGUOUS",
+    "source_confidence": "NONE",
+    "review_decision": "REJECTED_NON_SCHOOL_PAGE",
+    "reviewed_at": "2026-11-24T23:10:00+08:00",
+    "source_evidence": "人工复核：搜索候选页面为“兵团高校思想政治工作网”，不是双河职业技术学院官方招生或学校网站。"
+  },
+  "新疆工业职业技术大学.json": {
+    "official_source_uri": "https://www.xjqg.edu.cn/zsw/",
+    "source_uri_type": "ADMISSIONS_SITE",
+    "source_resolution": "FROM_SEARCH",
+    "source_confidence": "HIGH",
+    "review_decision": "CORRECTED_TO_ADMISSIONS_HOME",
+    "reviewed_at": "2026-11-24T23:10:00+08:00",
+    "source_evidence": "人工复核：搜索命中的单篇页面标题为 2026 年章程，改为同域名招生信息网首页。"
+  },
+  "随州职业技术学院.json": {
+    "official_source_uri": "https://zsc.szvtc.cn/",
+    "source_uri_type": "ADMISSIONS_SITE",
+    "source_resolution": "FROM_SEARCH",
+    "source_confidence": "HIGH",
+    "review_decision": "CORRECTED_TO_DEDICATED_ADMISSIONS_SITE",
+    "reviewed_at": "2026-11-24T23:10:00+08:00",
+    "source_evidence": "人工复核：搜索候选明确给出“随州职业技术学院招生信息网”，优先于学校主站。"
+  }
+}

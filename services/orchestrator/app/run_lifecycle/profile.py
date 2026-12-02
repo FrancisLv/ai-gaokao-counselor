@@ -308,11 +308,11 @@ class ProfileRuntime:
         revision = await (
             await conn.execute(
                 """
-                SELECT fields
+                SELECT fields, lifecycle
                 FROM profile_revision
                 WHERE profile_version = %s
                   AND session_id = %s
-                  AND lifecycle = 'DRAFT'
+                  AND lifecycle IN ('DRAFT', 'CONFIRMED')
                 FOR UPDATE
                 """,
                 (base_profile_version, session_id),
@@ -322,14 +322,15 @@ class ProfileRuntime:
             raise RunLifecycleError("PROFILE_VERSION_CONFLICT")
         fields = dict(revision["fields"])
         fields.update(patch)
-        await conn.execute(
-            """
-            UPDATE profile_revision
-            SET lifecycle = 'SUPERSEDED'
-            WHERE profile_version = %s
-            """,
-            (base_profile_version,),
-        )
+        if revision["lifecycle"] == "DRAFT":
+            await conn.execute(
+                """
+                UPDATE profile_revision
+                SET lifecycle = 'SUPERSEDED'
+                WHERE profile_version = %s
+                """,
+                (base_profile_version,),
+            )
         return await self.CreateDraft(
             conn,
             session_id=session_id,

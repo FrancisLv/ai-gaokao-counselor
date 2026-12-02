@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "university_id": 1001,
+      "school_id": "31",
+      "application_year": 2025,
+      "title": "验收测试大学2025年普通本科招生章程",
+      "provinces": ["湖南"],
+      "categories": ["物理类", "历史类"],
+      "batches": ["本科批"],
+      "source_uri": "https://example.edu.cn/acceptance-charter",
+      "acquired_at": "2026-11-24T10:00:00+08:00",
+      "acquired_method": "OFFICIAL_WEBSITE_DOWNLOAD",
+      "effective_from": "2025-01-01",
+      "file_name": "acceptance-charter.txt"
+    }
+  ]
+}
