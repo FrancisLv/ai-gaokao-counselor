@@ -16,6 +16,151 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterExtractionWorkerTests(unittest.TestCase):
+    def test_projection_persistence_placeholder_counts_match(self) -> None:
+        class RecordingConnection:
+            def __init__(self):
+                self.calls = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, query, params):
+                self.calls.append((query, params))
+                return self
+
+            def fetchone(self):
+                return ("binding-id",)
+
+            def commit(self):
+                return None
+
+        template_conn = RecordingConnection()
+        binding_conn = RecordingConnection()
+        template = {
+            "template_id": "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+            "condition": "color_weak",
+            "university_id": 2578,
+            "application_year": 2025,
+            "source_revision_id": "00000000-0000-0000-0000-000000000001",
+            "source_chunk_id": "chunk-1",
+            "source_sha256": "a" * 64,
+            "rule_key": "color-weak",
+            "rule_type": "PHYSICAL_RESTRICTION",
+            "expression": {"op": "EQ", "field": "physical_exam.color_vision"},
+            "required_profile_fields": ["physical_exam.color_vision"],
+            "reason_code": "COLOR_WEAK_RESTRICTED_MAJOR",
+            "major_names": ["农学"],
+        }
+        binding = {
+            "template_id": template["template_id"],
+            "condition": "color_weak",
+            "release_id": "release-1",
+            "province": "湖南",
+            "application_year": 2025,
+            "category": "物理类",
+            "batch": "本科批",
+            "status": "COMPLETE",
+            "matched_offers": [],
+            "missing_major_names": [],
+            "ambiguous_major_names": [],
+            "missing_reason": "",
+            "ambiguous_reason": "",
+            "adapter_version": "hunan-2025-v1",
+            "adapter_sha256": "b" * 64,
+            "plan_snapshot_sha256": "c" * 64,
+            "dependency_sha256": "d" * 64,
+            "projection_sha256": "e" * 64,
+            "quality_status": "HIGH_RISK",
+            "sample_status": "NOT_REQUIRED",
+            "exception_clusters": [],
+        }
+        with patch.object(
+            MODULE.psycopg,
+            "connect",
+            side_effect=[template_conn, binding_conn],
+        ):
+            MODULE.persist_rule_template(
+                "postgresql://test",
+                template,
+                created_by="worker",
+            )
+            MODULE.persist_rule_template_binding(
+                "postgresql://test",
+                binding,
+            )
+
+        for query, params in [
+            *template_conn.calls,
+            *binding_conn.calls,
+        ]:
+            self.assertEqual(query.count("%s"), len(params))
+
+    def test_attaches_template_binding_for_candidate_province(self) -> None:
+        candidates = [
+            {
+                "normalized_rule": {
+                    "expression": {"value": "COLOR_WEAK"},
+                    "scope": {
+                        "province": province,
+                        "category": "物理类",
+                    },
+                }
+            }
+            for province in ("湖南", "安徽")
+        ]
+        templates = [
+            {
+                "condition": "color_weak",
+                "template_id": "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+            }
+        ]
+        bindings = [
+            {
+                "condition": "color_weak",
+                "province": "湖南",
+                "category": "物理类",
+                "binding_id": "binding-hunan",
+                "status": "COMPLETE",
+                "source_major_count": 1,
+                "matched_major_codes": ["16"],
+                "missing_major_names": [],
+                "ambiguous_major_names": [],
+                "missing_reason": "",
+                "ambiguous_reason": "",
+                "adapter_version": "hunan-2025-v1",
+                "adapter_sha256": "a" * 64,
+                "exception_clusters": [],
+            },
+            {
+                "condition": "color_weak",
+                "province": "安徽",
+                "category": "物理类",
+                "binding_id": "binding-anhui",
+                "status": "COMPLETE",
+                "source_major_count": 1,
+                "matched_major_codes": ["16"],
+                "missing_major_names": [],
+                "ambiguous_major_names": [],
+                "missing_reason": "",
+                "ambiguous_reason": "",
+                "adapter_version": "anhui-2025-v1",
+                "adapter_sha256": "b" * 64,
+                "exception_clusters": [],
+            },
+        ]
+
+        MODULE.attach_rule_template_bindings(
+            candidates,
+            templates,
+            bindings,
+        )
+
+        self.assertEqual(candidates[0]["rule_binding_id"], "binding-hunan")
+        self.assertEqual(candidates[1]["rule_binding_id"], "binding-anhui")
+
     def test_missing_province_adapter_defers_binding(self) -> None:
         adapter, deferred_reason = MODULE._province_adapter_for_prepared(
             {

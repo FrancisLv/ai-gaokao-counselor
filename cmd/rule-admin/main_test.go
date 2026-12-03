@@ -57,3 +57,63 @@ func TestBindingResolutionValidation(t *testing.T) {
 		t.Fatal("unknown batch alias accepted")
 	}
 }
+
+func TestRuleProvinceActivationRequiresCleanProjections(t *testing.T) {
+	rows := []ruleProvinceProjectionQuality{
+		{
+			QualityStatus:      "CLEAN",
+			SampleStatus:       "PENDING",
+			AdapterVersion:     "hunan-2025-v1",
+			AdapterSHA256:      strings.Repeat("a", 64),
+			PlanSnapshotSHA256: strings.Repeat("b", 64),
+		},
+		{
+			QualityStatus:      "CLEAN",
+			SampleStatus:       "PASSED",
+			AdapterVersion:     "hunan-2025-v1",
+			AdapterSHA256:      strings.Repeat("a", 64),
+			PlanSnapshotSHA256: strings.Repeat("c", 64),
+		},
+	}
+
+	evidence, blockers := evaluateRuleProvinceActivation(rows)
+
+	if len(blockers) != 0 {
+		t.Fatalf("blockers = %v", blockers)
+	}
+	if evidence.AdapterVersion != "hunan-2025-v1" ||
+		len(evidence.PlanSnapshotSHA256) != 64 {
+		t.Fatalf("evidence = %#v", evidence)
+	}
+}
+
+func TestRuleProvinceActivationBlocksExceptionsAndAdapterConflicts(t *testing.T) {
+	rows := []ruleProvinceProjectionQuality{
+		{
+			QualityStatus:      "EXCEPTION",
+			SampleStatus:       "NOT_REQUIRED",
+			AdapterVersion:     "hunan-2025-v1",
+			AdapterSHA256:      strings.Repeat("a", 64),
+			PlanSnapshotSHA256: strings.Repeat("b", 64),
+		},
+		{
+			QualityStatus:      "CLEAN",
+			SampleStatus:       "FAILED",
+			AdapterVersion:     "hunan-2025-v2",
+			AdapterSHA256:      strings.Repeat("c", 64),
+			PlanSnapshotSHA256: strings.Repeat("d", 64),
+		},
+	}
+
+	_, blockers := evaluateRuleProvinceActivation(rows)
+	got := strings.Join(blockers, ",")
+	for _, expected := range []string{
+		"PROJECTION_EXCEPTION",
+		"SAMPLE_FAILED",
+		"ADAPTER_IDENTITY_CONFLICT",
+	} {
+		if !strings.Contains(got, expected) {
+			t.Fatalf("blockers = %v, missing %s", blockers, expected)
+		}
+	}
+}

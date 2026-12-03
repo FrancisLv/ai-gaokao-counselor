@@ -1,0 +1,283 @@
+"""Deterministic province projection for school-level rule templates."""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Callable
+
+from charter_rule_templates import bind_rule_template
+from province_adapter import ProvinceAdapter, load_province_adapter
+
+
+APPLICABILITY_ALL = "ALL_PLAN_PROVINCES"
+APPLICABILITY_LISTED = "LISTED_PROVINCES"
+APPLICABILITY_EXCLUDED = "EXCLUDED_PROVINCES"
+
+QUALITY_CLEAN = "CLEAN"
+QUALITY_EXCEPTION = "EXCEPTION"
+QUALITY_HIGH_RISK = "HIGH_RISK"
+
+SAMPLE_PENDING = "PENDING"
+SAMPLE_NOT_REQUIRED = "NOT_REQUIRED"
+
+
+def _sha256_json(value: Any) -> str:
+    encoded = json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _province_set(values: Any) -> tuple[str, ...]:
+    if values is None:
+        return ()
+    if not isinstance(values, (list, tuple, set)):
+        raise ValueError("province applicability must be an array")
+    normalized = {
+        str(value).strip()
+        for value in values
+        if str(value).strip()
+    }
+    return tuple(sorted(normalized))
+
+
+def normalize_applicability(
+    template: dict[str, Any],
+) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    mode = str(
+        template.get("applicability_mode") or APPLICABILITY_ALL
+    ).strip()
+    applicable = _province_set(template.get("applicable_provinces"))
+    excluded = _province_set(template.get("excluded_provinces"))
+    if mode == APPLICABILITY_ALL:
+        if applicable or excluded:
+            raise ValueError("ALL_PLAN_PROVINCES cannot list provinces")
+    elif mode == APPLICABILITY_LISTED:
+        if not applicable or excluded:
+            raise ValueError(
+                "LISTED_PROVINCES requires applicable and no excluded provinces"
+            )
+    elif mode == APPLICABILITY_EXCLUDED:
+        if applicable or not excluded:
+            raise ValueError(
+                "EXCLUDED_PROVINCES requires excluded and no applicable provinces"
+            )
+    else:
+        raise ValueError(f"unsupported applicability mode: {mode}")
+    return mode, applicable, excluded
+
+
+def applicable_plan_provinces(
+    template: dict[str, Any],
+    plan_rows: list[dict[str, Any]],
+) -> tuple[str, ...]:
+    mode, applicable, excluded = normalize_applicability(template)
+    plan_provinces = {
+        str(row.get("province") or "").strip()
+        for row in plan_rows
+        if str(row.get("province") or "").strip()
+    }
+    if mode == APPLICABILITY_ALL:
+        selected = plan_provinces
+    elif mode == APPLICABILITY_LISTED:
+        selected = plan_provinces.intersection(applicable)
+    else:
+        selected = plan_provinces.difference(excluded)
+    return tuple(sorted(selected))
+
+
+def plan_snapshot_sha256(plan_rows: list[dict[str, Any]]) -> str:
+    normalized = sorted(
+        (
+            {
+                "province": str(row.get("province") or ""),
+                "category": str(row.get("category") or ""),
+                "batch": str(row.get("batch") or ""),
+                "major_group": str(row.get("major_group") or ""),
+                "major_code": str(row.get("major_code") or ""),
+                "major_name": str(row.get("major_name") or ""),
+                "major_note": str(row.get("major_note") or ""),
+            }
+            for row in plan_rows
+        ),
+        key=lambda row: (
+            row["province"],
+            row["category"],
+            row["batch"],
+            row["major_group"],
+            row["major_code"],
+            row["major_name"],
+            row["major_note"],
+        ),
+    )
+    return _sha256_json(normalized)
+
+
+def template_snapshot_sha256(template: dict[str, Any]) -> str:
+    mode, applicable, excluded = normalize_applicability(template)
+    return _sha256_json(
+        {
+            "template_id": str(template.get("template_id") or ""),
+            "university_id": int(template.get("university_id") or 0),
+            "application_year": int(template.get("application_year") or 0),
+            "source_revision_id": str(
+                template.get("source_revision_id") or ""
+            ),
+            "source_chunk_id": str(template.get("source_chunk_id") or ""),
+            "source_sha256": str(template.get("source_sha256") or ""),
+            "rule_key": str(template.get("rule_key") or ""),
+            "rule_type": str(template.get("rule_type") or ""),
+            "expression": template.get("expression") or {},
+            "required_profile_fields": (
+                template.get("required_profile_fields") or []
+            ),
+            "reason_code": str(template.get("reason_code") or ""),
+            "major_selectors": list(template.get("major_names") or []),
+            "applicability_mode": mode,
+            "applicable_provinces": list(applicable),
+            "excluded_provinces": list(excluded),
+        }
+    )
+
+
+def projection_dependency_sha256(
+    *,
+    template: dict[str, Any],
+    release_id: str,
+    province: str,
+    category: str,
+    batch: str,
+    plan_rows: list[dict[str, Any]],
+    adapter: ProvinceAdapter,
+) -> str:
+    return _sha256_json(
+        {
+            "template_sha256": template_snapshot_sha256(template),
+            "release_id": release_id,
+            "province": province,
+            "application_year": int(template["application_year"]),
+            "category": category,
+            "batch": batch,
+            "adapter_version": adapter.adapter_version,
+            "adapter_sha256": adapter.adapter_sha256,
+            "alias_snapshot_sha256": _sha256_json(
+                adapter.major_name_aliases
+            ),
+            "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
+        }
+    )
+
+
+def projection_quality(
+    *,
+    binding: dict[str, Any],
+    rule_type: str,
+) -> tuple[str, str]:
+    if (
+        binding.get("status") != "COMPLETE"
+        or binding.get("missing_major_names")
+        or binding.get("ambiguous_major_names")
+        or binding.get("exception_clusters")
+    ):
+        return QUALITY_EXCEPTION, SAMPLE_NOT_REQUIRED
+    if rule_type != "SUBJECT_REQUIREMENT":
+        return QUALITY_HIGH_RISK, SAMPLE_NOT_REQUIRED
+    return QUALITY_CLEAN, SAMPLE_PENDING
+
+
+def project_rule_template(
+    template: dict[str, Any],
+    *,
+    release_id: str,
+    plan_rows: list[dict[str, Any]],
+    adapter_loader: Callable[[str, int], ProvinceAdapter] = load_province_adapter,
+) -> dict[str, Any]:
+    application_year = int(template.get("application_year") or 0)
+    if application_year <= 0:
+        raise ValueError("template application year is required")
+    applicable = set(applicable_plan_provinces(template, plan_rows))
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in plan_rows:
+        province = str(row.get("province") or "").strip()
+        category = str(row.get("category") or "").strip()
+        batch = str(row.get("batch") or "").strip()
+        if province not in applicable or not category or not batch:
+            continue
+        grouped.setdefault((province, category, batch), []).append(row)
+
+    bindings = []
+    deferred = []
+    for province, category, batch in sorted(grouped):
+        rows = grouped[(province, category, batch)]
+        try:
+            adapter = adapter_loader(province, application_year)
+        except ValueError as exc:
+            if str(exc).startswith("PROVINCE_ADAPTER_MISSING:"):
+                deferred.append(
+                    {
+                        "province": province,
+                        "application_year": application_year,
+                        "reason": (
+                            "PROVINCE_BINDING_DEFERRED:"
+                            f"{province}:{application_year}"
+                        ),
+                    }
+                )
+                continue
+            raise
+        binding = bind_rule_template(
+            template,
+            plan_rows=rows,
+            release_id=release_id,
+            province=province,
+            category=category,
+            batch=batch,
+            province_adapter=adapter,
+        )
+        dependency_sha256 = projection_dependency_sha256(
+            template=template,
+            release_id=release_id,
+            province=province,
+            category=category,
+            batch=batch,
+            plan_rows=rows,
+            adapter=adapter,
+        )
+        quality_status, sample_status = projection_quality(
+            binding=binding,
+            rule_type=str(template.get("rule_type") or ""),
+        )
+        projection_sha256 = _sha256_json(
+            {
+                "dependency_sha256": dependency_sha256,
+                "binding": {
+                    key: value
+                    for key, value in binding.items()
+                    if key not in {
+                        "dependency_sha256",
+                        "projection_sha256",
+                        "quality_status",
+                        "sample_status",
+                    }
+                },
+            }
+        )
+        bindings.append(
+            {
+                **binding,
+                "plan_snapshot_sha256": plan_snapshot_sha256(rows),
+                "dependency_sha256": dependency_sha256,
+                "projection_sha256": projection_sha256,
+                "quality_status": quality_status,
+                "sample_status": sample_status,
+            }
+        )
+    return {
+        "template_id": str(template.get("template_id") or ""),
+        "template_sha256": template_snapshot_sha256(template),
+        "bindings": bindings,
+        "deferred": deferred,
+    }

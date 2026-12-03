@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -67,6 +68,10 @@ func main() {
 		runResetCharterRules(flags, dsn)
 	case "reset-charter-materials":
 		runResetCharterMaterials(flags, dsn)
+	case "activate-rule-province":
+		runActivateRuleProvince(flags, dsn)
+	case "suspend-rule-province":
+		runSuspendRuleProvince(flags, dsn)
 	default:
 		usage()
 	}
@@ -470,6 +475,7 @@ func runResetCharterRules(flags *flag.FlagSet, dsn *string) {
 		"DELETE FROM rule_binding_exception_resolution",
 		"DELETE FROM rule_binding_exception_member",
 		"DELETE FROM rule_binding_exception_cluster",
+		"DELETE FROM rule_province_activation",
 		"DELETE FROM rule_coverage",
 		"DELETE FROM rule_coverage_attestation",
 		"DELETE FROM rule_review_plan",
@@ -493,6 +499,257 @@ func runResetCharterRules(flags *flag.FlagSet, dsn *string) {
 	writeJSON(map[string]any{
 		"database": database,
 		"deleted":  deleted,
+	})
+}
+
+type ruleProvinceProjectionQuality struct {
+	QualityStatus      string
+	SampleStatus       string
+	AdapterVersion     string
+	AdapterSHA256      string
+	PlanSnapshotSHA256 string
+}
+
+type ruleProvinceActivationEvidence struct {
+	AdapterVersion     string
+	AdapterSHA256      string
+	PlanSnapshotSHA256 string
+}
+
+func evaluateRuleProvinceActivation(
+	rows []ruleProvinceProjectionQuality,
+) (ruleProvinceActivationEvidence, []string) {
+	if len(rows) == 0 {
+		return ruleProvinceActivationEvidence{}, []string{"NO_PROJECTIONS"}
+	}
+	blockers := []string{}
+	adapterVersions := map[string]bool{}
+	adapterSHAs := map[string]bool{}
+	planSHAs := map[string]bool{}
+	for _, row := range rows {
+		if row.QualityStatus != "CLEAN" {
+			blockers = append(
+				blockers,
+				"PROJECTION_"+strings.ToUpper(row.QualityStatus),
+			)
+		}
+		if row.SampleStatus == "FAILED" {
+			blockers = append(blockers, "SAMPLE_FAILED")
+		}
+		if strings.TrimSpace(row.AdapterVersion) == "" ||
+			strings.TrimSpace(row.AdapterSHA256) == "" {
+			blockers = append(blockers, "ADAPTER_IDENTITY_MISSING")
+		} else {
+			adapterVersions[row.AdapterVersion] = true
+			adapterSHAs[row.AdapterSHA256] = true
+		}
+		if strings.TrimSpace(row.PlanSnapshotSHA256) == "" {
+			blockers = append(blockers, "PLAN_SNAPSHOT_MISSING")
+		} else {
+			planSHAs[row.PlanSnapshotSHA256] = true
+		}
+	}
+	if len(adapterVersions) > 1 || len(adapterSHAs) > 1 {
+		blockers = append(blockers, "ADAPTER_IDENTITY_CONFLICT")
+	}
+	blockers = uniqueSortedStrings(blockers)
+	if len(blockers) > 0 {
+		return ruleProvinceActivationEvidence{}, blockers
+	}
+	plans := make([]string, 0, len(planSHAs))
+	for value := range planSHAs {
+		plans = append(plans, value)
+	}
+	sort.Strings(plans)
+	evidenceHash := sha256.Sum256(
+		[]byte(strings.Join(plans, "\x00")),
+	)
+	return ruleProvinceActivationEvidence{
+		AdapterVersion:     firstMapKey(adapterVersions),
+		AdapterSHA256:      firstMapKey(adapterSHAs),
+		PlanSnapshotSHA256: hex.EncodeToString(evidenceHash[:]),
+	}, nil
+}
+
+func uniqueSortedStrings(values []string) []string {
+	seen := map[string]bool{}
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func firstMapKey(values map[string]bool) string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0]
+}
+
+func runActivateRuleProvince(flags *flag.FlagSet, dsn *string) {
+	releaseID := flags.String("release-id", "", "release ID")
+	province := flags.String("province", "", "province")
+	applicationYear := flags.Int("application-year", 0, "application year")
+	actor := flags.String("actor", "", "operator")
+	reason := flags.String("reason", "", "activation reason")
+	_ = flags.Parse(os.Args[2:])
+	require(*dsn != "", "--dsn or ALGO_DATA_DSN is required")
+	require(strings.TrimSpace(*releaseID) != "", "--release-id is required")
+	require(strings.TrimSpace(*province) != "", "--province is required")
+	require(*applicationYear > 0, "--application-year is required")
+	require(strings.TrimSpace(*actor) != "", "--actor is required")
+	require(strings.TrimSpace(*reason) != "", "--reason is required")
+
+	ctx := context.Background()
+	pool := connect(*dsn)
+	defer pool.Close()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		fail(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `
+		SELECT quality_status, sample_status,
+		       COALESCE(adapter_version, ''),
+		       COALESCE(adapter_sha256, ''),
+		       COALESCE(plan_snapshot_sha256, '')
+		FROM rule_template_plan_binding
+		WHERE release_id = $1
+		  AND province = $2
+		  AND application_year = $3
+		FOR SHARE`,
+		strings.TrimSpace(*releaseID),
+		strings.TrimSpace(*province),
+		*applicationYear,
+	)
+	if err != nil {
+		fail(err)
+	}
+	qualities := []ruleProvinceProjectionQuality{}
+	for rows.Next() {
+		var value ruleProvinceProjectionQuality
+		if err := rows.Scan(
+			&value.QualityStatus,
+			&value.SampleStatus,
+			&value.AdapterVersion,
+			&value.AdapterSHA256,
+			&value.PlanSnapshotSHA256,
+		); err != nil {
+			rows.Close()
+			fail(err)
+		}
+		qualities = append(qualities, value)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		fail(err)
+	}
+	rows.Close()
+	evidence, blockers := evaluateRuleProvinceActivation(qualities)
+	if len(blockers) > 0 {
+		fail(fmt.Errorf(
+			"PROVINCE_ACTIVATION_BLOCKED:%s",
+			strings.Join(blockers, ","),
+		))
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO rule_province_activation (
+			release_id, province, application_year,
+			status, adapter_version, adapter_sha256,
+			plan_snapshot_sha256, activated_by,
+			activation_reason, activated_at, updated_at
+		) VALUES (
+			$1, $2, $3, 'ACTIVE', $4, $5,
+			$6, $7, $8, clock_timestamp(), clock_timestamp()
+		)
+		ON CONFLICT (release_id, province, application_year) DO UPDATE SET
+			status = 'ACTIVE',
+			adapter_version = EXCLUDED.adapter_version,
+			adapter_sha256 = EXCLUDED.adapter_sha256,
+			plan_snapshot_sha256 = EXCLUDED.plan_snapshot_sha256,
+			activated_by = EXCLUDED.activated_by,
+			activation_reason = EXCLUDED.activation_reason,
+			activated_at = clock_timestamp(),
+			suspended_at = NULL,
+			updated_at = clock_timestamp()
+	`, strings.TrimSpace(*releaseID), strings.TrimSpace(*province),
+		*applicationYear, evidence.AdapterVersion, evidence.AdapterSHA256,
+		evidence.PlanSnapshotSHA256, strings.TrimSpace(*actor),
+		strings.TrimSpace(*reason)); err != nil {
+		fail(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		fail(err)
+	}
+	writeJSON(map[string]any{
+		"release_id":           strings.TrimSpace(*releaseID),
+		"province":             strings.TrimSpace(*province),
+		"application_year":     *applicationYear,
+		"status":               "ACTIVE",
+		"projection_count":     len(qualities),
+		"adapter_version":      evidence.AdapterVersion,
+		"adapter_sha256":       evidence.AdapterSHA256,
+		"plan_snapshot_sha256": evidence.PlanSnapshotSHA256,
+	})
+}
+
+func runSuspendRuleProvince(flags *flag.FlagSet, dsn *string) {
+	releaseID := flags.String("release-id", "", "release ID")
+	province := flags.String("province", "", "province")
+	applicationYear := flags.Int("application-year", 0, "application year")
+	actor := flags.String("actor", "", "operator")
+	reason := flags.String("reason", "", "suspension reason")
+	_ = flags.Parse(os.Args[2:])
+	require(*dsn != "", "--dsn or ALGO_DATA_DSN is required")
+	require(strings.TrimSpace(*releaseID) != "", "--release-id is required")
+	require(strings.TrimSpace(*province) != "", "--province is required")
+	require(*applicationYear > 0, "--application-year is required")
+	require(strings.TrimSpace(*actor) != "", "--actor is required")
+	require(strings.TrimSpace(*reason) != "", "--reason is required")
+	ctx := context.Background()
+	pool := connect(*dsn)
+	defer pool.Close()
+	tag, err := pool.Exec(ctx, `
+		UPDATE rule_province_activation
+		SET status = 'SUSPENDED',
+		    activation_reason = $4,
+		    suspended_at = clock_timestamp(),
+		    activated_at = NULL,
+		    activated_by = NULL,
+		    updated_at = clock_timestamp()
+		WHERE release_id = $1
+		  AND province = $2
+		  AND application_year = $3
+		  AND status = 'ACTIVE'`,
+		strings.TrimSpace(*releaseID),
+		strings.TrimSpace(*province),
+		*applicationYear,
+		strings.TrimSpace(*reason),
+	)
+	if err != nil {
+		fail(err)
+	}
+	if tag.RowsAffected() != 1 {
+		fail(fmt.Errorf("active province release not found"))
+	}
+	writeJSON(map[string]any{
+		"release_id":       strings.TrimSpace(*releaseID),
+		"province":         strings.TrimSpace(*province),
+		"application_year": *applicationYear,
+		"status":           "SUSPENDED",
+		"actor":            strings.TrimSpace(*actor),
+		"reason":           strings.TrimSpace(*reason),
 	})
 }
 
@@ -532,6 +789,7 @@ func runResetCharterMaterials(flags *flag.FlagSet, dsn *string) {
 		"DELETE FROM rule_binding_exception_resolution",
 		"DELETE FROM rule_binding_exception_member",
 		"DELETE FROM rule_binding_exception_cluster",
+		"DELETE FROM rule_province_activation",
 		"DELETE FROM rule_coverage",
 		"DELETE FROM rule_coverage_attestation",
 		"DELETE FROM rule_review_plan",
@@ -1217,7 +1475,7 @@ func fail(err error) {
 func usage() {
 	fmt.Fprintln(
 		os.Stderr,
-		"usage: rule-admin <provision-employee|grant-employee-role|revoke-employee-role|disable-employee|enable-employee|reissue-employee-setup|list-employees|approve-candidate|promote-candidate|review|publish|revoke|attest-coverage> [flags]",
+		"usage: rule-admin <provision-employee|grant-employee-role|revoke-employee-role|disable-employee|enable-employee|reissue-employee-setup|list-employees|approve-candidate|promote-candidate|review|publish|revoke|attest-coverage|activate-rule-province|suspend-rule-province> [flags]",
 	)
 	os.Exit(2)
 }

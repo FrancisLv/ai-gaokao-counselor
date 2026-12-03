@@ -6483,3 +6483,33 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - 重启 worker 后重新抽取安徽财经大学章程：11 个文本块完成，生成 13 条候选规则。
 - 材料、修订版和抽取批次均进入 `REVIEW_READY`，抽取批次的省份绑定延后标记正确。
 - 该 release 的 `rule_template_plan_binding` 为 0，未使用湖南适配器或其他省份计划代绑。
+
+## 217. 实施规则模板省份投影与激活状态
+
+**日期与范围**：2026-12-03。按 ADR-0055 落地多省投影第一阶段：适用范围、确定性投影、
+依赖失效和省份激活控制面；本轮不包含 LLM 歧义建议与绑定抽样管理 UI。
+
+### 修改
+
+- 迁移 81 为 `rule_template` 增加三种适用范围，并为绑定增加计划快照、依赖、投影哈希、
+  质量状态、抽样状态和投影时间。
+- 新增 `rule_province_activation`，统一 release 下按省份独立记录 `PENDING/ACTIVE/SUSPENDED`。
+- 新增 `rule_projection.py`：适用范围解析、计划快照、模板依赖、适配器依赖、投影质量分类和
+  多省确定性投影。
+- 抽取 worker 改为按学校当年全部招生计划生成省份投影，而不再只绑定当前文档省份。
+- 候选只关联自身省份、科类和专业范围的投影，避免相同专业类别的跨省绑定串用。
+- 绑定写入前比较依赖哈希；已激活省份的投影变化会自动转为 `SUSPENDED`。
+- `rule-admin` 增加 `activate-rule-province` 和 `suspend-rule-province`；激活要求该省全部
+  投影为 `CLEAN`、适配器身份一致、计划快照完整且无抽样失败。
+
+### 验证
+
+- 新增适用三种模式、缺适配器延后、计划/适配器依赖敏感、跨省候选绑定、SQL 参数数量和
+  省份激活门禁测试。
+- Go `cmd/rule-admin`、`internal/gateway` 测试通过；scripts 70 项通过。
+- 迁移 81 已应用到 `ai_gaokao_migration_2025`，现有模板和绑定兼容。
+- 中国农业大学章程重新抽取成功：13 个文本块、24 条候选；湖南 9 条投影均写入 64 位计划、
+  依赖和投影哈希，并按 `EXCEPTION` 进入人工处理。
+- 对包含异常投影的湖南 release 执行激活，稳定返回
+  `PROVINCE_ACTIVATION_BLOCKED:PROJECTION_EXCEPTION`，未写入激活记录。
+- 抽取 worker 已重启并保持 `running`。

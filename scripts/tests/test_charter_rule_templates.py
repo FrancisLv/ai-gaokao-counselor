@@ -35,6 +35,30 @@ def plan_row(
 
 
 class CharterRuleTemplateTests(unittest.TestCase):
+    def test_template_identity_changes_with_province_applicability(self) -> None:
+        base = {
+            "university_id": 2578,
+            "application_year": 2025,
+            "condition": "color_weak",
+            "source_sha256": "a" * 64,
+            "rule_key": "color-weak",
+            "expression": {"op": "EQ"},
+            "major_names": ["农学"],
+            "applicability_mode": "ALL_PLAN_PROVINCES",
+            "applicable_provinces": [],
+            "excluded_provinces": [],
+        }
+        first = MODULE._template_id(**base)
+        second = MODULE._template_id(
+            **{
+                **base,
+                "applicability_mode": "LISTED_PROVINCES",
+                "applicable_provinces": ["湖南"],
+            }
+        )
+
+        self.assertNotEqual(first, second)
+
     def test_same_template_can_be_bound_to_different_provincial_plans(self) -> None:
         text = (
             "轻度色觉异常(俗称色弱)不能录取的专业："

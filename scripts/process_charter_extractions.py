@@ -37,15 +37,13 @@ from extract_rule_candidates import (
     source_snapshot_sha256,
 )
 from charter_physical_rules import derive_physical_restriction_candidates
-from charter_rule_templates import (
-    bind_rule_template,
-    derive_physical_rule_templates,
-)
+from charter_rule_templates import derive_physical_rule_templates
 from import_rule_extraction_candidates import (
     profile_field_catalog_text,
     validate_candidate,
 )
 from province_adapter import load_province_adapter
+from rule_projection import project_rule_template
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
@@ -360,6 +358,32 @@ def load_candidate_plan(
         ),
     ]
     return rows, "\n".join(lines)
+
+
+def load_template_plan_rows(
+    conn,
+    template: dict[str, Any],
+) -> list[dict[str, Any]]:
+    return [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT plan.province, plan.category, plan.batch,
+                   plan.major_group, plan.major_code, plan.major_name,
+                   COALESCE(catalog.major_note, '') AS major_note
+            FROM enrollment_plan plan
+            LEFT JOIN major catalog ON catalog.id = plan.major_id
+            WHERE plan.university_id = %s
+              AND plan.year = %s
+            ORDER BY plan.province, plan.category, plan.batch,
+                     plan.major_group, plan.major_code
+            """,
+            (
+                template["university_id"],
+                template["application_year"],
+            ),
+        ).fetchall()
+    ]
 
 
 def load_profile_fields(
@@ -833,10 +857,13 @@ def persist_rule_template(
                 source_revision_id, source_chunk_id, source_sha256,
                 rule_key, rule_type, expression,
                 required_profile_fields, reason_code, major_selectors,
+                applicability_mode, applicable_provinces,
+                excluded_provinces,
                 created_by
             ) VALUES (
                 %s, %s, %s, %s::uuid, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s
             )
             ON CONFLICT (template_id) DO NOTHING
             """,
@@ -853,6 +880,12 @@ def persist_rule_template(
                 Jsonb(template["required_profile_fields"]),
                 template["reason_code"],
                 template["major_names"],
+                template.get(
+                    "applicability_mode",
+                    "ALL_PLAN_PROVINCES",
+                ),
+                template.get("applicable_provinces") or [],
+                template.get("excluded_provinces") or [],
                 created_by,
             ),
         )
@@ -863,15 +896,62 @@ def persist_rule_template_binding(
     binding: dict[str, Any],
 ) -> str:
     with psycopg.connect(dsn, autocommit=False) as conn:
+        conn.execute(
+            """
+            UPDATE rule_province_activation
+            SET status = 'SUSPENDED',
+                suspended_at = clock_timestamp(),
+                activated_at = NULL,
+                activated_by = NULL,
+                activation_reason = 'PROJECTION_CHANGED',
+                updated_at = clock_timestamp()
+            WHERE release_id = %s
+              AND province = %s
+              AND application_year = %s
+              AND status = 'ACTIVE'
+              AND EXISTS (
+                  SELECT 1
+                  FROM rule_template_plan_binding existing
+                  WHERE existing.template_id = %s
+                    AND existing.release_id = %s
+                    AND existing.province = %s
+                    AND existing.application_year = %s
+                    AND existing.category = %s
+                    AND existing.batch = %s
+                    AND existing.dependency_sha256
+                        IS DISTINCT FROM %s
+              )
+            """,
+            (
+                binding["release_id"],
+                binding["province"],
+                binding["application_year"],
+                binding["template_id"],
+                binding["release_id"],
+                binding["province"],
+                binding["application_year"],
+                binding["category"],
+                binding["batch"],
+                binding.get("dependency_sha256"),
+            ),
+        )
         binding_id = conn.execute(
             """
             INSERT INTO rule_template_plan_binding (
                 template_id, release_id, province, application_year,
                 category, batch, status, matched_offers,
                 missing_major_names, ambiguous_major_names, notes,
-                adapter_version, adapter_sha256
+                adapter_version, adapter_sha256,
+                plan_snapshot_sha256, dependency_sha256,
+                projection_sha256, quality_status,
+                sample_status, blocking_reason, projected_at
             ) VALUES (
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s,
+                CASE WHEN %s::text IS NULL
+                     THEN NULL
+                     ELSE clock_timestamp()
+                END
             )
             ON CONFLICT (
                 template_id, release_id, province,
@@ -883,7 +963,14 @@ def persist_rule_template_binding(
                 ambiguous_major_names = EXCLUDED.ambiguous_major_names,
                 notes = EXCLUDED.notes,
                 adapter_version = EXCLUDED.adapter_version,
-                adapter_sha256 = EXCLUDED.adapter_sha256
+                adapter_sha256 = EXCLUDED.adapter_sha256,
+                plan_snapshot_sha256 = EXCLUDED.plan_snapshot_sha256,
+                dependency_sha256 = EXCLUDED.dependency_sha256,
+                projection_sha256 = EXCLUDED.projection_sha256,
+                quality_status = EXCLUDED.quality_status,
+                sample_status = EXCLUDED.sample_status,
+                blocking_reason = EXCLUDED.blocking_reason,
+                projected_at = EXCLUDED.projected_at
             RETURNING binding_id::text
             """,
             (
@@ -905,6 +992,13 @@ def persist_rule_template_binding(
                 ),
                 binding["adapter_version"],
                 binding["adapter_sha256"],
+                binding.get("plan_snapshot_sha256"),
+                binding.get("dependency_sha256"),
+                binding.get("projection_sha256"),
+                binding.get("quality_status", "PENDING"),
+                binding.get("sample_status", "NOT_REQUIRED"),
+                binding.get("blocking_reason", ""),
+                binding.get("projection_sha256"),
             ),
         ).fetchone()[0]
         for cluster in binding.get("exception_clusters") or []:
@@ -957,8 +1051,12 @@ def attach_rule_template_bindings(
         template["condition"]: template["template_id"]
         for template in templates
     }
-    binding_by_condition_category = {
-        (binding["condition"], binding["category"]): binding
+    binding_by_condition_province_category = {
+        (
+            binding["condition"],
+            binding["province"],
+            binding["category"],
+        ): binding
         for binding in bindings
     }
     value_to_condition = {
@@ -973,11 +1071,15 @@ def attach_rule_template_bindings(
         condition = value_to_condition.get(
             str((rule.get("expression") or {}).get("value") or "")
         )
-        category = str((rule.get("scope") or {}).get("category") or "")
+        scope = rule.get("scope") or {}
+        province = str(scope.get("province") or "")
+        category = str(scope.get("category") or "")
         if condition is None:
             continue
         candidate["rule_template_id"] = template_by_condition.get(condition)
-        binding = binding_by_condition_category.get((condition, category))
+        binding = binding_by_condition_province_category.get(
+            (condition, province, category)
+        )
         if binding is None:
             continue
         candidate["rule_binding_id"] = binding["binding_id"]
@@ -1281,26 +1383,25 @@ def process_charter_batch(
                         created_by=created_by,
                     )
                 rule_bindings = []
-                categories = sorted(
-                    {
-                        str(row.get("category") or "")
-                        for row in prepared["plan_rows"]
-                        if str(row.get("category") or "")
-                    }
-                )
                 for rule_template in rule_templates:
-                    for category in categories:
-                        binding = bind_rule_template(
+                    with psycopg.connect(
+                        dsn,
+                        row_factory=dict_row,
+                    ) as projection_conn:
+                        projected_plan_rows = load_template_plan_rows(
+                            projection_conn,
                             rule_template,
-                            plan_rows=prepared["plan_rows"],
-                            release_id=release_id,
-                            province=str(item["provinces"][0])
-                            if len(item["provinces"]) == 1
-                            else str(chunk.get("province") or ""),
-                            category=category,
-                            batch=str(chunk.get("batch") or ""),
-                            province_adapter=prepared["province_adapter"],
                         )
+                    projection = project_rule_template(
+                        rule_template,
+                        release_id=release_id,
+                        plan_rows=projected_plan_rows,
+                    )
+                    binding_deferred_reasons.extend(
+                        deferred["reason"]
+                        for deferred in projection["deferred"]
+                    )
+                    for binding in projection["bindings"]:
                         binding["binding_id"] = (
                             persist_rule_template_binding(dsn, binding)
                         )

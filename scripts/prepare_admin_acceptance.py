@@ -51,6 +51,7 @@ MIGRATIONS = (
     "78_skill_tighten_prior_scope_inheritance.sql",
     "79_skill_defer_derived_category_binding.sql",
     "80_skill_special_plan_scope_fail_closed.sql",
+    "81_rule_template_projection.sql",
 )
 
 

@@ -18,6 +18,9 @@ def _template_id(
     rule_key: str,
     expression: dict[str, Any],
     major_names: list[str],
+    applicability_mode: str,
+    applicable_provinces: list[str],
+    excluded_provinces: list[str],
 ) -> str:
     raw = json.dumps(
         {
@@ -28,6 +31,9 @@ def _template_id(
             "rule_key": rule_key,
             "expression": expression,
             "major_names": major_names,
+            "applicability_mode": applicability_mode,
+            "applicable_provinces": applicable_provinces,
+            "excluded_provinces": excluded_provinces,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -94,6 +100,9 @@ def derive_physical_rule_templates(chunk: dict[str, Any]) -> list[dict[str, Any]
         )
         )
     templates = []
+    applicability_mode = "ALL_PLAN_PROVINCES"
+    applicable_provinces: list[str] = []
+    excluded_provinces: list[str] = []
     for (
         condition,
         rule_key,
@@ -118,6 +127,9 @@ def derive_physical_rule_templates(chunk: dict[str, Any]) -> list[dict[str, Any]
                         "value": value,
                     },
                     major_names=list(dict.fromkeys(major_names)),
+                    applicability_mode=applicability_mode,
+                    applicable_provinces=applicable_provinces,
+                    excluded_provinces=excluded_provinces,
                 ),
                 "condition": condition,
                 "university_id": int(chunk["university_id"]),
@@ -137,6 +149,9 @@ def derive_physical_rule_templates(chunk: dict[str, Any]) -> list[dict[str, Any]
                     "value": value,
                 },
                 "major_names": list(dict.fromkeys(major_names)),
+                "applicability_mode": applicability_mode,
+                "applicable_provinces": applicable_provinces,
+                "excluded_provinces": excluded_provinces,
             }
         )
     return templates

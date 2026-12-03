@@ -1,0 +1,124 @@
+# 规则模板省份投影契约
+
+## 1. 边界
+
+规则模板是学校级语义审核单位；省份投影是规则模板、版本化省份适配器和 release 招生计划快照
+共同生成的确定性编译产物。投影不是第二次规则审核，也不能反向修改规则模板。
+
+来源决策：
+
+- [ADR-0036](../adr/0036-cross-province-rule-templates.md)
+- [ADR-0043](../adr/0043-versioned-province-adapter.md)
+- [ADR-0055](../adr/0055-review-rule-template-once-and-project-province-bindings.md)
+
+## 2. 适用范围
+
+`rule_template.applicability_mode` 只允许：
+
+```text
+ALL_PLAN_PROVINCES
+LISTED_PROVINCES
+EXCLUDED_PROVINCES
+```
+
+- `ALL_PLAN_PROVINCES`：适用于学校当年招生计划中出现的全部省份。
+- `LISTED_PROVINCES`：只适用于明确列出的省份。
+- `EXCLUDED_PROVINCES`：适用于招生计划省份中排除明确省份后的集合。
+- 省份限制必须从原文或具名审核结论取得，不能由模型猜测。
+
+## 3. 投影流程
+
+```text
+rule_template
+  + province adapter
+  + release enrollment_plan snapshot
+  + approved alias snapshot
+  → deterministic province binding projection
+```
+
+对每个 `province + category + batch`：
+
+1. 选择模板适用省份中的招生计划行。
+2. 加载目标年份版本化省份适配器；缺失时记录绑定延后，不生成可执行投影。
+3. 规范化科类、批次和专业名称，执行确定性的专业匹配。
+4. 保存完整匹配、缺失专业、歧义专业、异常簇及适配器身份。
+5. 计算计划快照、依赖和投影哈希。
+
+不允许 LLM 直接写入专业代码或最终投影。LLM 只能提供别名和歧义建议；新别名进入已批准
+别名库后才参与确定性重算。
+
+## 4. 质量分类
+
+```text
+CLEAN      完整匹配、无缺失、无歧义、无异常；普通规则进入抽样
+HIGH_RISK  完整匹配，但属于体检、单科、性别等高风险规则；人工处理
+EXCEPTION  无匹配、部分匹配、歧义、缺失或异常簇；全量人工处理
+PENDING    尚未完成确定性分类
+STALE      依赖变化后旧投影不再可执行
+```
+
+`sample_status`：
+
+```text
+NOT_REQUIRED | PENDING | PASSED | FAILED
+```
+
+只有 `CLEAN` 投影可进入普通抽样；异常和高风险投影不能通过抽样旁路。
+
+## 5. 依赖与失效
+
+投影依赖至少包含：
+
+- 规则模板语义哈希和模板 ID；
+- 模板适用范围；
+- release ID；
+- 省份、报考年、科类、批次；
+- 省份适配器版本和内容 SHA-256；
+- 已批准专业别名快照；
+- 招生计划行快照 SHA-256。
+
+依赖变化时必须生成新投影。已激活省份的投影依赖发生变化时，省份激活状态自动转为
+`SUSPENDED`，原因记录为 `PROJECTION_CHANGED`。
+
+## 6. 省份激活
+
+统一不可变 release 可包含多个省份投影，每个省份独立维护：
+
+```text
+PENDING | ACTIVE | SUSPENDED
+```
+
+激活门禁：
+
+- 该省至少存在一条投影；
+- 全部投影质量均为 `CLEAN`；
+- 不存在 `sample_status=FAILED`；
+- 适配器版本和 SHA-256 完整且一致；
+- 计划快照依赖完整。
+
+异常或高风险投影存在时必须阻断激活。
+
+管理命令：
+
+```bash
+rule-admin activate-rule-province \
+  --release-id <release> \
+  --province 湖南 \
+  --application-year 2025 \
+  --actor <employee> \
+  --reason <reason>
+
+rule-admin suspend-rule-province \
+  --release-id <release> \
+  --province 湖南 \
+  --application-year 2025 \
+  --actor <employee> \
+  --reason <reason>
+```
+
+## 7. 失败关闭
+
+- 缺少适配器：不生成投影，记录绑定延后。
+- 适配器损坏或身份冲突：拒绝生成投影。
+- 投影未通过门禁：省份保持 `PENDING` 或 `SUSPENDED`。
+- 运行时只加载已激活省份的 `RuleVersion`，未激活省份必须返回 `UNKNOWN` 或不可推荐。
