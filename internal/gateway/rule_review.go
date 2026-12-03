@@ -391,11 +391,11 @@ func ruleReviewGroupKey(
 	meta ruleReviewRuleMeta,
 	patternFamilyID string,
 ) string {
-	if meta.RuleType == "SUBJECT_REQUIREMENT" {
-		return "family:" + patternFamilyID
-	}
 	if templateID := strings.TrimSpace(candidate.RuleTemplateID); templateID != "" {
 		return "template:" + templateID
+	}
+	if meta.RuleType == "SUBJECT_REQUIREMENT" {
+		return "family:" + patternFamilyID
 	}
 	sum := sha256.Sum256([]byte(strings.Join([]string{
 		meta.RuleType,

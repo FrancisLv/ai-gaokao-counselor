@@ -172,13 +172,11 @@ func TestBuildRuleReviewPlanGroupsLowRiskSubjectRulesByPatternFamily(t *testing.
 		"HARD_REQUIREMENT",
 		`{"rule_key":"subject-requirement-a","rule_type":"SUBJECT_REQUIREMENT","scope":{"province":"湖南","application_year":2025,"category":"物理类","batch":"本科批","university_id":1001,"major_group":"01"},"required_profile_fields":["subjects"],"expression":{"op":"SUBJECT_MATCH","subject_req":{"required":["物理"]}},"reason_code":"SUBJECT_REQUIRED"}`,
 	)
-	first.RuleTemplateID = "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa"
 	second := ruleReviewCandidate(
 		"candidate-2",
 		"HARD_REQUIREMENT",
 		`{"rule_key":"subject-requirement-b","rule_type":"SUBJECT_REQUIREMENT","scope":{"province":"湖南","application_year":2025,"category":"物理类","batch":"本科批","university_id":1002,"major_group":"01"},"required_profile_fields":["subjects"],"expression":{"op":"SUBJECT_MATCH","subject_req":{"required":["物理"]}},"reason_code":"SUBJECT_REQUIRED"}`,
 	)
-	second.RuleTemplateID = "rule_template_bbbbbbbbbbbbbbbbbbbbbbbb"
 	physicalA := ruleReviewCandidate(
 		"candidate-3",
 		"HARD_REQUIREMENT",
@@ -222,6 +220,38 @@ func TestBuildRuleReviewPlanGroupsLowRiskSubjectRulesByPatternFamily(t *testing.
 	if familyTask == nil ||
 		!strings.HasPrefix(familyTask.PatternFamilyID, "pattern_") {
 		t.Fatalf("subject family task = %#v", plan.Tasks)
+	}
+}
+
+func TestBuildRuleReviewPlanPrefersTemplateOverPatternFamilyForSubjectRules(t *testing.T) {
+	first := ruleReviewCandidate(
+		"candidate-1",
+		"HARD_REQUIREMENT",
+		`{"rule_key":"subject-requirement-a","rule_type":"SUBJECT_REQUIREMENT","scope":{"province":"湖南","application_year":2025,"category":"物理类","batch":"本科批","university_id":1001,"major_group":"01"},"required_profile_fields":["subjects"],"expression":{"op":"SUBJECT_MATCH","subject_req":{"required":["物理"]}},"reason_code":"SUBJECT_REQUIRED"}`,
+	)
+	first.RuleTemplateID = "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa"
+	second := ruleReviewCandidate(
+		"candidate-2",
+		"HARD_REQUIREMENT",
+		`{"rule_key":"subject-requirement-b","rule_type":"SUBJECT_REQUIREMENT","scope":{"province":"湖北","application_year":2025,"category":"物理类","batch":"本科批","university_id":1002,"major_group":"01"},"required_profile_fields":["subjects"],"expression":{"op":"SUBJECT_MATCH","subject_req":{"required":["物理"]}},"reason_code":"SUBJECT_REQUIRED"}`,
+	)
+	second.RuleTemplateID = "rule_template_bbbbbbbbbbbbbbbbbbbbbbbb"
+
+	plan, err := buildRuleReviewPlan(RuleReviewPlanInput{
+		BatchID:              "batch-1",
+		ReleaseID:            "release-1",
+		SourceSnapshotSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		ReviewPolicyVersion:  "auto-review-disabled-v1",
+		Candidates:           []AdminCandidate{first, second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Tasks) != 2 {
+		t.Fatalf("tasks = %#v, want one task per template", plan.Tasks)
+	}
+	if plan.Tasks[0].TaskKey == plan.Tasks[1].TaskKey {
+		t.Fatalf("subject templates were merged by pattern family: %#v", plan.Tasks)
 	}
 }
 
