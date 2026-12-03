@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+from uuid import uuid4
 
 import grpc
 import psycopg
@@ -20,9 +21,14 @@ from psycopg.types.json import Jsonb
 
 from api.llmgw.v1 import llmgw_pb2_grpc
 from api.llmgw.v1 import llmgw_pb2
+from rag.etl import DocMeta, split_charter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from extract_rule_candidates import (
+    PROMPT_KEY as RULE_EXTRACT_PROMPT_KEY,
+    PROMPT_VERSION as RULE_EXTRACT_PROMPT_VERSION,
+    SCHEMA_KEY as RULE_EXTRACT_SCHEMA_KEY,
+    SCHEMA_VERSION as RULE_EXTRACT_SCHEMA_VERSION,
     candidate_rows,
     create_batch,
     extract_clause,
@@ -42,10 +48,21 @@ from import_rule_extraction_candidates import (
 from province_adapter import load_province_adapter
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
-RULE_AUDIT_PROMPT_VERSION = "v2"
+RULE_AUDIT_PROMPT_VERSION = "v4"
 RULE_AUDIT_SCHEMA_KEY = "m8_rule_audit_v1"
 RULE_AUDIT_SCHEMA_VERSION = "v2"
+RULE_REEXTRACT_PROMPT_KEY = "m8_rule_reextract"
+RULE_REEXTRACT_PROMPT_VERSION = "v1"
 REQUIRED_WORKER_ROLES = ("rule_extract", "rule_audit")
+REQUIRED_WORKER_PROMPTS = (
+    (RULE_EXTRACT_PROMPT_KEY, RULE_EXTRACT_PROMPT_VERSION),
+    (RULE_AUDIT_PROMPT_KEY, RULE_AUDIT_PROMPT_VERSION),
+    (RULE_REEXTRACT_PROMPT_KEY, RULE_REEXTRACT_PROMPT_VERSION),
+)
+REQUIRED_WORKER_SCHEMAS = (
+    (RULE_EXTRACT_SCHEMA_KEY, RULE_EXTRACT_SCHEMA_VERSION),
+    (RULE_AUDIT_SCHEMA_KEY, RULE_AUDIT_SCHEMA_VERSION),
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -84,6 +101,30 @@ def validate_worker_roles(roles: set[str]) -> None:
         )
 
 
+def validate_worker_prompts(prompts: set[tuple[str, str]]) -> None:
+    missing = [
+        f"{key}@{version}"
+        for key, version in REQUIRED_WORKER_PROMPTS
+        if (key, version) not in prompts
+    ]
+    if missing:
+        raise ValueError(
+            "CONFIG_RELEASE_MISSING_PROMPTS:" + ",".join(missing)
+        )
+
+
+def validate_worker_schemas(schemas: set[tuple[str, str]]) -> None:
+    missing = [
+        f"{key}@{version}"
+        for key, version in REQUIRED_WORKER_SCHEMAS
+        if (key, version) not in schemas
+    ]
+    if missing:
+        raise ValueError(
+            "CONFIG_RELEASE_MISSING_SCHEMAS:" + ",".join(missing)
+        )
+
+
 def validate_worker_config(dsn: str, config_release_id: str) -> None:
     with psycopg.connect(dsn) as conn:
         release = conn.execute(
@@ -105,44 +146,70 @@ def validate_worker_config(dsn: str, config_release_id: str) -> None:
                 (config_release_id,),
             ).fetchall()
         }
+        prompts = {
+            (str(key), str(version))
+            for key, version in conn.execute(
+                """
+                SELECT prompt_template_key, prompt_template_version
+                FROM llm_prompt_template
+                WHERE release_id = %s
+                """,
+                (config_release_id,),
+            ).fetchall()
+        }
+        schemas = {
+            (str(key), str(version))
+            for key, version in conn.execute(
+                """
+                SELECT response_schema_key, response_schema_version
+                FROM llm_response_schema
+                WHERE release_id = %s
+                """,
+                (config_release_id,),
+            ).fetchall()
+        }
     validate_worker_roles(roles)
+    validate_worker_prompts(prompts)
+    validate_worker_schemas(schemas)
 
 
 def chunk_text(text: str, *, max_chars: int = 600) -> list[str]:
-    text = "\n".join(
-        line.strip()
-        for line in text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
-        if line.strip()
-    )
-    if not text:
-        return []
-    paragraphs = [part for part in re.split(r"\n+", text) if part]
-    chunks: list[str] = []
-    buffer = ""
-    for paragraph in paragraphs:
-        while len(paragraph) > max_chars:
-            cut = max(
-                paragraph.rfind(mark, 0, max_chars)
-                for mark in "。；;！？!?"
-            )
-            if cut < 1:
-                cut = max_chars
-            else:
-                cut += 1
-            if buffer:
-                chunks.append(buffer)
-                buffer = ""
-            chunks.append(paragraph[:cut])
-            paragraph = paragraph[cut:]
-        candidate = f"{buffer}\n{paragraph}".strip() if buffer else paragraph
-        if len(candidate) <= max_chars:
-            buffer = candidate
-        else:
-            chunks.append(buffer)
-            buffer = paragraph
-    if buffer:
-        chunks.append(buffer)
-    return chunks
+    return [
+        chunk["text"]
+        for chunk in charter_chunks(text, max_chars=max_chars)
+    ]
+
+
+def charter_chunks(
+    text: str,
+    *,
+    max_chars: int = 600,
+) -> list[dict[str, str]]:
+    """Split a charter into clause-aware chunks with provenance and prior context."""
+    previous_context = ""
+    result = []
+    for chunk in split_charter(
+        text,
+        DocMeta(),
+        max_chunk_len=max_chars,
+        min_chunk_len=min(300, max_chars),
+    ):
+        current_text = chunk.text.strip()
+        if not current_text:
+            continue
+        result.append(
+            {
+                "text": current_text,
+                "section_path": chunk.section_path.strip(),
+                "context_text": previous_context,
+            }
+        )
+        previous_context = (
+            f"{chunk.section_path.strip()}\n{current_text}".strip()
+            if chunk.section_path.strip()
+            else current_text
+        )[:max_chars]
+    return result
 
 
 def load_pending(conn, limit: int) -> list[dict[str, Any]]:
@@ -208,17 +275,22 @@ def load_import_items(dsn: str, import_id: str) -> list[dict[str, Any]]:
         ).fetchall()
 
 
-def extraction_chunks(item: dict[str, Any], chunks: list[str]) -> list[dict[str, Any]]:
+def extraction_chunks(
+    item: dict[str, Any],
+    chunks: list[dict[str, str]],
+) -> list[dict[str, Any]]:
     doc_id = f"charter:{item['revision_id']}"
     rows = []
-    for index, text in enumerate(chunks):
+    for index, chunk in enumerate(chunks):
+        text = chunk["text"]
         rows.append(
             {
                 "chunk_id": f"{doc_id}:c{index:04d}",
                 "doc_id": doc_id,
                 "source_revision_id": item["revision_id"],
-                "section_path": "",
+                "section_path": chunk.get("section_path") or "",
                 "text": text,
+                "context_text": chunk.get("context_text") or "",
                 "text_sha256": sha256_text(text),
                 "title": item["title"],
                 "issuer": item["school_name"],
@@ -309,6 +381,19 @@ def load_profile_fields(
             (release_id,),
         ).fetchall()
     }
+
+
+def load_published_extraction_skill(conn) -> str:
+    row = conn.execute(
+        """
+        SELECT content
+        FROM rule_extraction_skill_version
+        WHERE status = 'PUBLISHED'
+        ORDER BY created_at DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    return str(row["content"]) if row else ""
 
 
 def ensure_import_release(
@@ -571,6 +656,7 @@ def audit_extraction(
     extraction_output: dict[str, Any],
     profile_fields: dict[str, Any],
     candidate_plan_text: str,
+    extraction_skill: str = "",
 ) -> dict[str, Any]:
     request = llmgw_pb2.ChatRequest(
         trace={
@@ -603,6 +689,8 @@ def audit_extraction(
             "application_year": str(chunk.get("application_year") or ""),
             "document_type": str(chunk.get("document_type") or ""),
             "section_path": str(chunk.get("section_path") or ""),
+            "context_text": str(chunk.get("context_text") or ""),
+            "extraction_skill": str(extraction_skill or ""),
             "source_text": str(chunk["text"]),
             "profile_fields": profile_field_catalog_text(profile_fields),
             "candidate_plan": candidate_plan_text,
@@ -629,6 +717,9 @@ def audit_extraction(
         raise ValueError("rule_audit returned an invalid status")
     if not isinstance(findings, list):
         raise ValueError("rule_audit findings must be an array")
+    current_source = "".join(str(chunk["text"]).split())
+    valid_findings = []
+    outside_source = 0
     for finding in findings:
         if (
             not isinstance(finding, dict)
@@ -637,12 +728,30 @@ def audit_extraction(
             or not str(finding.get("reason") or "").strip()
         ):
             raise ValueError("rule_audit returned an invalid finding")
-    if findings and status == "COMPLETE":
+        source_quote = "".join(
+            str(finding["source_quote"]).split()
+        )
+        if source_quote in current_source:
+            valid_findings.append(finding)
+        else:
+            outside_source += 1
+    if outside_source > 0:
+        status = "UNKNOWN"
+    elif valid_findings and status == "COMPLETE":
         status = "INCOMPLETE"
+    review_note = str(result.get("review_note") or "")
+    if outside_source > 0:
+        boundary_note = (
+            f"{outside_source} 条审计引用不在当前条款原文内，"
+            "上下文不能作为独立规则证据"
+        )
+        review_note = "; ".join(
+            part for part in (review_note, boundary_note) if part
+        )
     return {
         "status": status,
-        "findings": findings,
-        "review_note": str(result.get("review_note") or ""),
+        "findings": valid_findings,
+        "review_note": review_note,
     }
 
 
@@ -952,8 +1061,17 @@ def _province_adapter_for_prepared(
         or 0
     )
     if not province or application_year <= 0:
-        return None
-    return load_province_adapter(province, application_year)
+        return None, ""
+    try:
+        return load_province_adapter(province, application_year), ""
+    except ValueError as exc:
+        missing_prefix = "PROVINCE_ADAPTER_MISSING:"
+        if str(exc).startswith(missing_prefix):
+            return (
+                None,
+                f"PROVINCE_BINDING_DEFERRED:{province}:{application_year}",
+            )
+        raise
 
 
 def load_binding_alias_resolutions(
@@ -1006,7 +1124,7 @@ def process_charter_batch(
     prepared_items = []
     initial_failures = []
     for item in pending:
-        chunks = chunk_text(item["text_content"] or "")
+        chunks = charter_chunks(item["text_content"] or "")
         if not chunks:
             mark_failed(dsn, item=item, error="PARSED_TEXT_EMPTY")
             initial_failures.append(
@@ -1037,50 +1155,75 @@ def process_charter_batch(
         for row in prepared["chunk_rows"]
     ]
     snapshot = source_snapshot_sha256(all_chunk_rows)
-    with psycopg.connect(dsn, row_factory=dict_row, autocommit=False) as conn:
-        release_id = ensure_import_release(
-            conn,
-            [prepared["item"] for prepared in prepared_items],
-            all_chunk_rows,
-        )
-        profile_fields = load_profile_fields(conn, release_id)
-        prepared_context = []
-        for prepared in prepared_items:
-            plan_rows, candidate_plan_text = load_candidate_plan(
+    binding_deferred_reasons: list[str] = []
+    try:
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            release_id = ensure_import_release(
                 conn,
-                prepared["item"],
+                [prepared["item"] for prepared in prepared_items],
+                all_chunk_rows,
             )
-            province_adapter = _province_adapter_for_prepared(prepared)
-            if province_adapter is not None:
-                province = province_adapter.province
-                province_adapter = province_adapter.with_major_aliases(
-                    load_binding_alias_resolutions(
-                        conn,
-                        release_id=release_id,
-                        province=province,
-                        application_year=province_adapter.application_year,
+            profile_fields = load_profile_fields(conn, release_id)
+            extraction_skill = load_published_extraction_skill(conn)
+            prepared_context = []
+            for prepared in prepared_items:
+                (
+                    province_adapter,
+                    binding_deferred_reason,
+                ) = _province_adapter_for_prepared(prepared)
+                if binding_deferred_reason:
+                    binding_deferred_reasons.append(
+                        binding_deferred_reason
                     )
+                    plan_rows, candidate_plan_text = [], ""
+                else:
+                    plan_rows, candidate_plan_text = load_candidate_plan(
+                        conn,
+                        prepared["item"],
+                    )
+                if province_adapter is not None:
+                    province = province_adapter.province
+                    province_adapter = province_adapter.with_major_aliases(
+                        load_binding_alias_resolutions(
+                            conn,
+                            release_id=release_id,
+                            province=province,
+                            application_year=province_adapter.application_year,
+                        )
+                    )
+                prepared_context.append(
+                    {
+                        **prepared,
+                        "plan_rows": plan_rows,
+                        "candidate_plan_text": candidate_plan_text,
+                        "province_adapter": province_adapter,
+                    }
                 )
-            prepared_context.append(
-                {
-                    **prepared,
-                    "plan_rows": plan_rows,
-                    "candidate_plan_text": candidate_plan_text,
-                    "province_adapter": province_adapter,
-                }
-            )
-        conn.commit()
-    if not profile_fields:
-        raise ValueError("PROFILE_FIELD_CATALOG_EMPTY")
+            conn.commit()
+        if not profile_fields:
+            raise ValueError("PROFILE_FIELD_CATALOG_EMPTY")
 
-    extraction_batch_id, session_id, run_id = create_batch(
-        dsn,
-        config_release_id=config_release_id,
-        target_release_id=release_id,
-        snapshot_sha256=snapshot,
-        model_id=model_id,
-        created_by=created_by,
-    )
+        extraction_batch_id, session_id, run_id = create_batch(
+            dsn,
+            config_release_id=config_release_id,
+            target_release_id=release_id,
+            snapshot_sha256=snapshot,
+            model_id=model_id,
+            created_by=created_by,
+        )
+    except Exception as exc:
+        failure = f"EXTRACTION_ABORTED: {exc}"
+        for prepared in prepared_items:
+            mark_failed(
+                dsn,
+                item=prepared["item"],
+                error=failure,
+            )
+        raise
     results = []
     failures = list(initial_failures)
     audit_findings = 0
@@ -1104,6 +1247,7 @@ def process_charter_batch(
                         chunk=chunk,
                         profile_fields=profile_fields,
                         candidate_plan_text=prepared["candidate_plan_text"],
+                        extraction_skill=extraction_skill,
                     )
                 except grpc.RpcError as error:
                     if not is_rule_extract_schema_rejection(error):
@@ -1195,6 +1339,7 @@ def process_charter_batch(
                     extraction_output=audit_output,
                     profile_fields=profile_fields,
                     candidate_plan_text=prepared["candidate_plan_text"],
+                    extraction_skill=extraction_skill,
                 )
                 persist_omission_audit(
                     dsn,
@@ -1285,11 +1430,19 @@ def process_charter_batch(
                 f"{audit_findings} findings, "
                 f"{audit_unknown_chunks} unknown chunks"
             )
+        completion_notices = [
+            notice
+            for notice in (
+                audit_notice,
+                "; ".join(sorted(set(binding_deferred_reasons))),
+            )
+            if notice
+        ]
         complete_extraction_batch(
             dsn,
             extraction_batch_id,
             failed=False,
-            notice=audit_notice,
+            notice="; ".join(completion_notices),
         )
     except Exception as exc:
         failure = f"EXTRACTION_ABORTED: {exc}"
@@ -1301,6 +1454,547 @@ def process_charter_batch(
     return {
         "processed": len(results),
         "results": results,
+        "failures": failures,
+    }
+
+
+def create_reextraction_runtime(
+    dsn: str,
+    *,
+    job_id: str,
+    config_release_id: str,
+) -> tuple[str, str]:
+    session_id = str(uuid4())
+    run_id = str(uuid4())
+    with psycopg.connect(dsn, autocommit=False) as conn:
+        conn.execute(
+            """
+            INSERT INTO chat_session (
+                id, user_id, principal_id, status, current_node,
+                created_at, updated_at
+            ) VALUES (%s, 'rule-extract-service', 'rule-extract-service',
+                      'active', 'RULE_REEXTRACTING', NOW(), NOW())
+            """,
+            (session_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO run (
+                run_id, session_id, principal_id, task_kind, task_input,
+                state, stage, release_id, active_execution_started_at
+            ) VALUES (
+                %s, %s, 'rule-extract-service', 'POLICY_QA', %s,
+                'RUNNING', 'RULE_REEXTRACTING', %s, NOW()
+            )
+            """,
+            (
+                run_id,
+                session_id,
+                Jsonb({"kind": "RULE_REEXTRACT", "job_id": job_id}),
+                config_release_id,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO llm_budget_scope (
+                principal_id, session_id, token_limit, cost_limit_micro_usd
+            ) VALUES ('rule-extract-service', %s, 1000000, 10000000)
+            ON CONFLICT DO NOTHING
+            """,
+            (session_id,),
+        )
+        conn.execute(
+            """
+            UPDATE rule_reextraction_job
+            SET session_id = %s::uuid, run_id = %s::uuid
+            WHERE job_id = %s::uuid
+            """,
+            (session_id, run_id, job_id),
+        )
+        conn.commit()
+    return session_id, run_id
+
+
+def claim_reextraction_job(dsn: str) -> dict[str, Any] | None:
+    with psycopg.connect(
+        dsn,
+        row_factory=dict_row,
+        autocommit=False,
+    ) as conn:
+        row = conn.execute(
+            """
+            SELECT job.job_id::text, job.feedback_id::text,
+                   feedback.batch_id::text, feedback.doc_id,
+                   COALESCE(feedback.candidate_id::text, '') AS candidate_id,
+                   feedback.feedback_kind, feedback.reason_code,
+                   feedback.reason_label, feedback.review_note,
+                   feedback.clause_id, feedback.clause_section,
+                   feedback.clause_start, feedback.clause_end,
+                   feedback.clause_text,
+                   batch.release_id AS target_release_id,
+                   revision.revision_id::text,
+                   revision.university_id,
+                   revision.application_year,
+                   revision.provinces, revision.categories, revision.batches,
+                   university.name AS school_name,
+                   artifact.text_content AS full_text,
+                   skill.skill_version_id, skill.content AS skill_content,
+                   COALESCE(candidate.normalized_rule::text, '') AS original_rule,
+                   COALESCE(candidate.source_text, '') AS original_source_text
+            FROM rule_reextraction_job job
+            JOIN rule_extraction_feedback feedback
+              ON feedback.feedback_id = job.feedback_id
+            JOIN rule_extraction_batch batch
+              ON batch.batch_id = feedback.batch_id
+            LEFT JOIN rule_extraction_candidate candidate
+              ON candidate.candidate_id = feedback.candidate_id
+            JOIN charter_revision revision
+              ON revision.revision_id =
+                 substring(feedback.doc_id FROM 9)::uuid
+            JOIN university ON university.id = revision.university_id
+            JOIN charter_processing_artifact artifact
+              ON artifact.revision_id = revision.revision_id
+             AND artifact.artifact_kind = 'PARSED_TEXT'
+             AND artifact.artifact_id = 'parsed-text-v1'
+            JOIN rule_extraction_skill_version skill
+              ON skill.skill_version_id = job.skill_version_id
+            WHERE job.status = 'QUEUED'
+            ORDER BY job.created_at
+            LIMIT 1
+            FOR UPDATE OF job SKIP LOCKED
+            """
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return None
+        conn.execute(
+            """
+            UPDATE rule_reextraction_job
+            SET status = 'RUNNING',
+                attempt_count = attempt_count + 1,
+                started_at = clock_timestamp(),
+                error_message = ''
+            WHERE job_id = %s::uuid
+            """,
+            (row["job_id"],),
+        )
+        conn.commit()
+        return dict(row)
+
+
+def reextract_clause(
+    stub,
+    *,
+    job: dict[str, Any],
+    config_release_id: str,
+    session_id: str,
+    run_id: str,
+    profile_fields: dict[str, Any],
+    candidate_plan_text: str,
+) -> dict[str, Any]:
+    full_text = str(job["full_text"])
+    start = max(0, int(job["clause_start"]))
+    context_text = full_text[max(0, start - 600):start]
+    request = llmgw_pb2.ChatRequest(
+        trace={
+            "trace_id": f"rule-reextract:{job['job_id']}",
+            "session_id": session_id,
+            "node": "rule_reextract",
+        },
+        role="rule_extract",
+        messages=(
+            llmgw_pb2.Msg(
+                role="user",
+                content="根据审核反馈重新判断当前招生章程条款。",
+            ),
+        ),
+        temperature=0,
+        max_tokens=8192,
+        timeout_ms=0,
+        session_id=session_id,
+        run_id=run_id,
+        release_id=config_release_id,
+        logical_call_id=f"rule-reextract:{job['job_id']}",
+        prompt_template_key=RULE_REEXTRACT_PROMPT_KEY,
+        prompt_template_version=RULE_REEXTRACT_PROMPT_VERSION,
+        response_schema_key=RULE_EXTRACT_SCHEMA_KEY,
+        response_schema_version=RULE_EXTRACT_SCHEMA_VERSION,
+        data_classification="PUBLIC_DATA",
+        data_class=llmgw_pb2.PUBLIC_DATA,
+        prompt_variables={
+            "school_name": str(job["school_name"]),
+            "application_year": str(job["application_year"]),
+            "document_type": "charter",
+            "section_path": str(job["clause_section"]),
+            "feedback_kind": str(job["feedback_kind"]),
+            "reason_label": str(job["reason_label"]),
+            "review_note": str(job["review_note"]),
+            "extraction_skill": str(job["skill_content"]),
+            "profile_fields": profile_field_catalog_text(profile_fields),
+            "candidate_plan": candidate_plan_text,
+            "original_candidate_json": str(job["original_rule"]),
+            "context_text": context_text,
+            "source_text": str(job["clause_text"]),
+        },
+    )
+    response = stub.Chat(
+        request,
+        metadata=(("x-principal-id", "rule-extract-service"),),
+    )
+    if not response.HasField("structured_output"):
+        raise ValueError("rule_reextract returned no structured output")
+    return MessageToDict(
+        response.structured_output,
+        preserving_proto_field_name=True,
+    )
+
+
+def build_skill_draft(
+    base_content: str,
+    *,
+    job: dict[str, Any],
+    candidate_count: int,
+    output: dict[str, Any],
+    rows: list[dict[str, Any]],
+) -> tuple[str, str, bool]:
+    principle = build_skill_principle(job, output, rows)
+    draft, changed = append_skill_principle(base_content, principle)
+    return principle, draft, changed
+
+
+def build_skill_principle(
+    job: dict[str, Any],
+    output: dict[str, Any],
+    rows: list[dict[str, Any]],
+) -> str:
+    classification = str(output.get("clause_classification") or "")
+    if job.get("feedback_kind") == "WRONG_RULE":
+        if classification in {"ADVISORY", "NOT_RELEVANT"} or not rows:
+            return (
+                "原文使用建议、慎重、提醒等非禁止性表述时，"
+                "不应形成会产生 FAIL 的硬性资格规则。"
+            )
+        return (
+            "审核员判定误抽后，只应保留能唯一映射原文语义并通过确定性校验的"
+            "硬规则，替换候选必须进入人工复核。"
+        )
+    if not rows:
+        return (
+            "审核员确认条款存在硬性资格要求但无法稳定结构化时，"
+            "必须保留为 UNSUPPORTED 并进入人工复核，不能忽略。"
+        )
+    first_rule = rows[0].get("normalized_rule") or {}
+    rule_type = str(first_rule.get("rule_type") or "")
+    if rule_type == "PHYSICAL_RESTRICTION":
+        return (
+            "原文明确列出体检限制和受限专业范围时，"
+            "必须生成对应的体检硬规则并绑定全部可唯一映射的专业。"
+        )
+    if rule_type in {"SINGLE_SUBJECT_MIN", "OTHER_HARD"}:
+        expression = first_rule.get("expression") or {}
+        field = str(expression.get("field") or "")
+        if field == "foreign_language":
+            return (
+                "原文明确限定某专业外语语种时，"
+                "必须生成外语语种硬规则并绑定对应专业范围。"
+            )
+        return (
+            "原文明确存在硬性资格要求时，"
+            "必须按原文字段、比较方向和专业范围生成规则。"
+        )
+    if rule_type == "SUBJECT_REQUIREMENT":
+        return (
+            "原文明确限定选科要求时，必须生成选科硬规则。"
+        )
+    return (
+        "审核员确认条款存在硬性资格要求时，"
+        "必须根据原文证据生成可确定性执行的规则。"
+    )
+
+
+def append_skill_principle(
+    base_content: str,
+    principle: str,
+) -> tuple[str, bool]:
+    normalized = normalize_skill_principle(principle)
+    for line in base_content.splitlines():
+        if normalize_skill_principle(line) == normalized:
+            return base_content, False
+    section = "## 审核经验原则"
+    if section in base_content:
+        draft = base_content.rstrip() + "\n- " + principle
+    else:
+        draft = base_content.rstrip() + "\n\n" + section + "\n- " + principle
+    return draft, True
+
+
+def normalize_skill_principle(value: str) -> str:
+    value = str(value or "").strip()
+    value = re.sub(r"^[\s\d.、_\-*]+", "", value)
+    return re.sub(r"\s+", "", value)
+
+
+def persist_reextraction_success(
+    dsn: str,
+    *,
+    job: dict[str, Any],
+    rows: list[dict[str, Any]],
+    output: dict[str, Any],
+) -> dict[str, Any]:
+    chunk_id = f"{job['doc_id']}:feedback:{job['feedback_id']}"
+    candidate_ids = []
+    principle, skill_content, skill_changed = build_skill_draft(
+        str(job["skill_content"]),
+        job=job,
+        candidate_count=len(rows),
+        output=output,
+        rows=rows,
+    )
+    skill_sha = sha256_text(skill_content)
+    skill_version_id = (
+        "rule_skill_" + sha256_text(job["job_id"] + "\0" + skill_sha)[:24]
+    ) if skill_changed else ""
+    outcome = {
+        "candidate_count": len(rows),
+        "clause_classification": str(
+            output.get("clause_classification") or ""
+        ),
+        "review_note": str(output.get("review_note") or ""),
+    }
+    with psycopg.connect(dsn, autocommit=False) as conn:
+        for row in rows:
+            candidate_ids.append(
+                conn.execute(
+                    """
+                    INSERT INTO rule_extraction_candidate (
+                        batch_id, doc_id, chunk_id, source_section,
+                        source_text, source_sha256, clause_classification,
+                        normalized_rule, compile_status, compile_reason,
+                        requires_manual_review, rule_template_id,
+                        rule_binding_id, mapping_summary, audit_finding_index
+                    ) VALUES (
+                        %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s
+                    )
+                    RETURNING candidate_id::text
+                    """,
+                    (
+                        job["batch_id"],
+                        job["doc_id"],
+                        chunk_id,
+                        row["source_section"],
+                        row["source_text"],
+                        row["source_sha256"],
+                        row["clause_classification"],
+                        (
+                            Jsonb(row["normalized_rule"])
+                            if row["normalized_rule"] is not None
+                            else None
+                        ),
+                        row["compile_status"],
+                        row["compile_reason"],
+                        row["requires_manual_review"],
+                        row["rule_template_id"],
+                        row["rule_binding_id"],
+                        Jsonb(row["mapping_summary"]),
+                        row["audit_finding_index"],
+                    ),
+                ).fetchone()[0]
+            )
+        if skill_changed:
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_skill_version (
+                    skill_version_id, parent_skill_version_id, status,
+                    content, content_sha256, created_by
+                ) VALUES (%s, %s, 'DRAFT', %s, %s, %s)
+                """,
+                (
+                    skill_version_id,
+                    job["skill_version_id"],
+                    skill_content,
+                    skill_sha,
+                    job["reviewed_by"],
+                ),
+            )
+        conn.execute(
+            """
+            INSERT INTO rule_extraction_experience (
+                feedback_id, skill_draft_version_id,
+                source_skill_version_id, principle_text,
+                outcome_json, created_by
+            ) VALUES (
+                %s::uuid, %s, %s, %s, %s, %s
+            )
+            ON CONFLICT (feedback_id) DO NOTHING
+            """,
+            (
+                job["feedback_id"],
+                skill_version_id or None,
+                job["skill_version_id"],
+                principle,
+                Jsonb(outcome),
+                job["reviewed_by"],
+            ),
+        )
+        result_json = {
+            **outcome,
+            "candidate_ids": candidate_ids,
+        }
+        if skill_changed:
+            result_json["skill_draft_version_id"] = skill_version_id
+        conn.execute(
+            """
+            UPDATE rule_reextraction_job
+            SET status = 'SUCCEEDED',
+                result_json = %s,
+                error_message = '',
+                completed_at = clock_timestamp()
+            WHERE job_id = %s::uuid
+            """,
+            (Jsonb(result_json), job["job_id"]),
+        )
+        conn.execute(
+            """
+            UPDATE rule_review_plan
+            SET status = 'STALE',
+                revision = revision + 1,
+                updated_at = clock_timestamp()
+            WHERE batch_id = %s::uuid AND status <> 'STALE'
+            """,
+            (job["batch_id"],),
+        )
+        conn.commit()
+    return result_json
+
+
+def process_reextraction_jobs_once(
+    args: argparse.Namespace,
+    stub,
+    *,
+    limit: int = 3,
+) -> dict[str, Any]:
+    processed = []
+    failures = []
+    for _ in range(limit):
+        job = claim_reextraction_job(args.dsn)
+        if job is None:
+            break
+        session_id = ""
+        run_id = ""
+        try:
+            session_id, run_id = create_reextraction_runtime(
+                args.dsn,
+                job_id=job["job_id"],
+                config_release_id=args.config_release_id,
+            )
+            with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
+                job["reviewed_by"] = conn.execute(
+                    """
+                    SELECT reviewed_by
+                    FROM rule_extraction_feedback
+                    WHERE feedback_id = %s::uuid
+                    """,
+                    (job["feedback_id"],),
+                ).fetchone()["reviewed_by"]
+            with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
+                profile_fields = load_profile_fields(
+                    conn,
+                    job["target_release_id"],
+                )
+                plan_rows, candidate_plan_text = load_candidate_plan(
+                    conn,
+                    job,
+                )
+            output = reextract_clause(
+                stub,
+                job=job,
+                config_release_id=args.config_release_id,
+                session_id=session_id,
+                run_id=run_id,
+                profile_fields=profile_fields,
+                candidate_plan_text=candidate_plan_text,
+            )
+            chunk = {
+                "doc_id": job["doc_id"],
+                "chunk_id": f"{job['doc_id']}:feedback:{job['feedback_id']}",
+                "section_path": job["clause_section"],
+                "text": job["clause_text"],
+                "context_text": str(job["full_text"])[
+                    max(0, int(job["clause_start"]) - 600):
+                    int(job["clause_start"])
+                ],
+                "issuer": job["school_name"],
+                "university_id": job["university_id"],
+                "application_year": job["application_year"],
+                "province": (
+                    job["provinces"][0]
+                    if len(job["provinces"]) == 1
+                    else ""
+                ),
+                "batch": (
+                    job["batches"][0]
+                    if len(job["batches"]) == 1
+                    else ""
+                ),
+                "document_type": "charter",
+            }
+            rows = candidate_rows(
+                chunk,
+                output,
+                profile_fields=profile_fields,
+                plan_rows=plan_rows,
+            )
+            result = persist_reextraction_success(
+                args.dsn,
+                job=job,
+                rows=rows,
+                output=output,
+            )
+            finish_internal_run(
+                args.dsn,
+                run_id=run_id,
+                failed=False,
+                stage="RULE_REEXTRACT_COMPLETE",
+            )
+            processed.append(
+                {
+                    "job_id": job["job_id"],
+                    "feedback_id": job["feedback_id"],
+                    "status": "SUCCEEDED",
+                    "candidate_count": len(result["candidate_ids"]),
+                }
+            )
+        except Exception as exc:
+            with psycopg.connect(args.dsn, autocommit=True) as conn:
+                conn.execute(
+                    """
+                    UPDATE rule_reextraction_job
+                    SET status = 'FAILED',
+                        error_message = %s,
+                        completed_at = clock_timestamp()
+                    WHERE job_id = %s::uuid
+                    """,
+                    (str(exc)[:1000], job["job_id"]),
+                )
+            if run_id:
+                finish_internal_run(
+                    args.dsn,
+                    run_id=run_id,
+                    failed=True,
+                    stage="RULE_REEXTRACT_FAILED",
+                )
+            failures.append(
+                {
+                    "job_id": job["job_id"],
+                    "feedback_id": job["feedback_id"],
+                    "status": "FAILED",
+                    "error": str(exc),
+                }
+            )
+    return {
+        "processed": len(processed),
+        "results": processed,
         "failures": failures,
     }
 
@@ -1323,6 +2017,17 @@ def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
             created_by=args.created_by,
             model_id=args.model_id,
         )
+
+
+def process_worker_once(args: argparse.Namespace) -> dict[str, Any]:
+    extraction = process_pending_once(args)
+    with grpc.insecure_channel(args.gateway) as channel:
+        stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
+        reextraction = process_reextraction_jobs_once(args, stub)
+    extraction["processed"] += reextraction["processed"]
+    extraction.setdefault("results", []).extend(reextraction["results"])
+    extraction.setdefault("failures", []).extend(reextraction["failures"])
+    return extraction
 
 
 def run_watch_loop(
@@ -1382,12 +2087,12 @@ def main() -> None:
         signal.signal(signal.SIGINT, lambda *_: stop_event.set())
         signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
         run_watch_loop(
-            lambda: process_pending_once(args),
+            lambda: process_worker_once(args),
             poll_interval=args.poll_interval,
             stop_event=stop_event,
         )
         return
-    summary = process_pending_once(args)
+    summary = process_worker_once(args)
     print(
         json.dumps(
             summary,

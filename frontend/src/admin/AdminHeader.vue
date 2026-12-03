@@ -6,7 +6,7 @@ import type { AdminSession } from "../api/types";
 
 const props = defineProps<{
   session: AdminSession;
-  active: "materials" | "rules" | "account";
+  active: "materials" | "rules" | "ruleExtraction" | "account";
 }>();
 
 const displayName = computed(
@@ -56,6 +56,14 @@ async function logout(): Promise<void> {
         :aria-current="active === 'rules' ? 'page' : undefined"
       >
         规则审核
+      </a>
+      <a
+        class="admin-nav-link"
+        :class="{ active: active === 'ruleExtraction' }"
+        href="/admin/charter-rule-review.html"
+        :aria-current="active === 'ruleExtraction' ? 'page' : undefined"
+      >
+        新版抽取审核
       </a>
     </nav>
 

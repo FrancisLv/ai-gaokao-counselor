@@ -274,6 +274,106 @@ func TestCharterAdminHTTPReturnsMissingMetadataFields(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing.T) {
+	admin := &fakeAdminStore{
+		roles: []string{"RULE_REVIEWER"},
+		charterRuleReview: CharterRuleReview{
+			Documents: []CharterRuleReviewDocument{{
+				DocID:          "charter:00000000-0000-0000-0000-000000000001",
+				Title:          "测试大学招生章程",
+				UniversityName: "测试大学",
+			}},
+			SelectedDocument: CharterRuleReviewDocument{
+				DocID:          "charter:00000000-0000-0000-0000-000000000001",
+				Title:          "测试大学招生章程",
+				UniversityName: "测试大学",
+			},
+			FeedbackReasonOptions: append(
+				[]RuleFeedbackReasonOption(nil),
+				ruleFeedbackReasonOptions...,
+			),
+		},
+	}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		admin,
+	))
+	service.SetCharterImports(&fakeCharterImportStore{})
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	request, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/admin/charter-rule-reviews/batch-1",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("get status = %d", response.StatusCode)
+	}
+	var reviewPayload map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&reviewPayload); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	reasons := reviewPayload["feedback_reason_options"].([]any)
+	if !strings.Contains(
+		mustJSON(reasons[0]),
+		"这不是报考资格规则",
+	) {
+		t.Fatalf("reason options = %#v", reasons)
+	}
+
+	body := []byte(`{
+		"doc_id":"charter:00000000-0000-0000-0000-000000000001",
+		"candidate_id":"candidate-1",
+		"feedback_kind":"WRONG_RULE",
+		"reason_code":"ADVISORY",
+		"review_note":"慎重报考只是提醒，不应形成硬规则。",
+		"clause_id":"clause_1",
+		"clause_section":"第二章 > 第十条",
+		"clause_start":10,
+		"clause_end":30,
+		"clause_text":"建议色弱考生慎重报考。",
+		"idempotency_key":"feedback-1"
+	}`)
+	request, err = http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-rule-reviews/batch-1/feedback",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("feedback status = %d", response.StatusCode)
+	}
+	if admin.feedbackInput.ReasonCode != "ADVISORY" ||
+		admin.feedbackInput.CandidateID != "candidate-1" ||
+		admin.feedbackInput.DocID == "" {
+		t.Fatalf("feedback input = %#v", admin.feedbackInput)
+	}
+}
+
 func TestAdminHTTPRevisesCandidateAsNewVersion(t *testing.T) {
 	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
 	charters := &fakeCharterImportStore{}

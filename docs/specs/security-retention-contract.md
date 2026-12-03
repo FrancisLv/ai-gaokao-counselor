@@ -98,6 +98,9 @@ ConsentRecord
   渲染后的完整消息，覆盖中国大陆手机号、18 位身份证号、邮箱、常见 key/token
   形态及健康/色觉/视力/性别/户籍/学籍原始事实。当前不尝试对自然语言做不完全
   可靠的自动改写，命中即拒绝；
+- `rule_extract / rule_audit` 的 `PUBLIC_DATA` 只对已注册公开材料变量应用政策词白名单，
+  包括 `source_text`、`context_text`、`candidate_plan` 和 `extraction_output`；居民身份证号、
+  密钥及其他未登记变量始终拒绝，不能用角色白名单扩大为任意数据上云；
 - 只包含字段名与 `PASS/FAIL/UNKNOWN` 的脱敏规则结论可以参与生成；原始敏感
   描述与规则结论同时出现仍按原文拒绝；
 - provider 输出返回前执行同一直接标识与敏感事实检查；结构化输出通过 schema

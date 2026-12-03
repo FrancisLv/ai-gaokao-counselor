@@ -74,6 +74,38 @@ func TestPostgresRuleReviewEndToEnd(t *testing.T) {
 			plan.Tasks,
 		)
 	}
+	for {
+		pending := (*RuleScopeVerification)(nil)
+		for index := range plan.ScopeVerifications {
+			if plan.ScopeVerifications[index].Signoff == nil &&
+				plan.ScopeVerifications[index].MachineStatus ==
+					ruleScopeStatusNeedsReview {
+				pending = &plan.ScopeVerifications[index]
+				break
+			}
+		}
+		if pending == nil {
+			break
+		}
+		notes := ""
+		if pending.MachineStatus == ruleScopeStatusNeedsReview {
+			notes = "integration data governance range confirmation"
+		}
+		plan, err = admin.ConfirmRuleScopeVerification(
+			ctx,
+			reviewerEmployeeID,
+			plan.PlanID,
+			pending.VerificationID,
+			plan.PlanSHA256,
+			plan.Revision,
+			"VERIFIED",
+			notes,
+			"scope-confirm-"+pending.VerificationID,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	decisions := make([]RuleReviewDecision, 0, len(plan.Tasks))
 	for _, task := range plan.Tasks {
 		if task.Lane == "AUDIT" {
@@ -274,6 +306,18 @@ func TestPostgresRuleReviewEndToEnd(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, verification := range plan.ScopeVerifications {
+		if verification.MachineStatus != ruleScopeStatusPassed {
+			continue
+		}
+		if verification.Signoff == nil ||
+			verification.Signoff.Conclusion != "VERIFIED" {
+			t.Fatalf(
+				"passed scope was not signed with rule approval: %#v",
+				verification,
+			)
+		}
 	}
 	if !plan.Readiness.Ready {
 		t.Fatalf(

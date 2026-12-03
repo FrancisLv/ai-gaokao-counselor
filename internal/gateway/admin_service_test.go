@@ -30,6 +30,8 @@ type fakeAdminStore struct {
 	revisedRule       json.RawMessage
 	revisedReason     string
 	bindingResolution BindingExceptionResolutionInput
+	charterRuleReview CharterRuleReview
+	feedbackInput     RuleExtractionFeedbackInput
 }
 
 func (f *fakeAdminStore) Roles(context.Context, string) ([]string, error) {
@@ -90,6 +92,49 @@ func (f *fakeAdminStore) ReviseCandidate(
 		SupersedesID:    candidateID,
 		ReviewPlanStale: true,
 	}, nil
+}
+
+func (f *fakeAdminStore) GetCharterRuleReview(
+	context.Context,
+	string,
+	string,
+	string,
+) (CharterRuleReview, error) {
+	return f.charterRuleReview, nil
+}
+
+func (f *fakeAdminStore) SubmitRuleExtractionFeedback(
+	_ context.Context,
+	_ string,
+	input RuleExtractionFeedbackInput,
+) (CharterRuleReview, error) {
+	f.feedbackInput = input
+	return f.charterRuleReview, nil
+}
+
+func (f *fakeAdminStore) CompleteCharterRuleExtractionReview(
+	context.Context,
+	string,
+	string,
+	string,
+) (CharterRuleReview, error) {
+	return CharterRuleReview{}, nil
+}
+
+func (f *fakeAdminStore) RetryRuleReextractionJob(
+	context.Context,
+	string,
+	string,
+) (CharterRuleReview, error) {
+	return f.charterRuleReview, nil
+}
+
+func (f *fakeAdminStore) PublishRuleExtractionSkill(
+	context.Context,
+	string,
+	string,
+) (RuleExtractionSkill, error) {
+	return RuleExtractionSkill{}, nil
 }
 
 func (f *fakeAdminStore) PromoteCandidate(context.Context, string, string) (string, int, error) {
@@ -160,6 +205,25 @@ func (f *fakeAdminStore) SubmitRuleReview(_ context.Context, _ string, planID st
 	f.auditDispositions = auditDispositions
 	f.signoffs = signoffs
 	return f.PrepareRuleReview(context.Background(), "", "batch-1", "auto-review-disabled-v1")
+}
+
+func (f *fakeAdminStore) ConfirmRuleScopeVerification(
+	_ context.Context,
+	_ string,
+	_ string,
+	_ string,
+	_ string,
+	_ int64,
+	_ string,
+	_ string,
+	_ string,
+) (RuleReviewPlan, error) {
+	return f.PrepareRuleReview(
+		context.Background(),
+		"",
+		"batch-1",
+		"auto-review-disabled-v1",
+	)
 }
 
 func TestAdminMapsAuditDispositionIntoRuleReviewRequest(t *testing.T) {

@@ -44,6 +44,11 @@ func (p *PostgresAdmin) PrepareRuleReview(
 	if err != nil {
 		return RuleReviewPlan{}, ErrAdminConflict
 	}
+	verifications, err := buildRuleScopeVerifications(plan)
+	if err != nil {
+		return RuleReviewPlan{}, ErrAdminConflict
+	}
+	plan.ScopeVerifications = verifications
 	summary, err := json.Marshal(map[string]int{
 		"candidate_count":                 plan.CandidateCount,
 		"informational_count":             plan.InformationalCount,
@@ -54,7 +59,12 @@ func (p *PostgresAdmin) PrepareRuleReview(
 		"sample_count":                    plan.SampleCount,
 		"pattern_family_count":            plan.PatternFamilyCount,
 		"binding_exception_cluster_count": plan.BindingExceptionClusterCount,
-		"task_count":                      len(plan.Tasks),
+		"scope_verification_count":        len(plan.ScopeVerifications),
+		"scope_verification_pending":      len(plan.ScopeVerifications),
+		"scope_verification_blocked": countScopeBlocked(
+			plan.ScopeVerifications,
+		),
+		"task_count": len(plan.Tasks),
 	})
 	if err != nil {
 		return RuleReviewPlan{}, err
@@ -166,6 +176,60 @@ func (p *PostgresAdmin) PrepareRuleReview(
 			pgx.CopyFromRows(memberRows),
 		); err != nil {
 			return RuleReviewPlan{}, err
+		}
+	}
+	for _, verification := range plan.ScopeVerifications {
+		layersJSON, err := json.Marshal(verification.Layers)
+		if err != nil {
+			return RuleReviewPlan{}, err
+		}
+		var bindingID any
+		if strings.TrimSpace(verification.RuleBindingID) != "" {
+			bindingID = verification.RuleBindingID
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_scope_verification (
+				verification_id, plan_id, group_key, rule_template_id,
+				rule_binding_id, source_sha256, scope_sha256,
+				professional_object_type, machine_status, layers, evidence,
+				binding_snapshot, binding_sha256, dependency_sha256,
+				auto_policy_version, blocking_reason
+			) VALUES (
+				$1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10::jsonb,
+				$11::jsonb, $12::jsonb, $13, $14, $15, $16
+			)
+			ON CONFLICT (plan_id, group_key) DO NOTHING`,
+			verification.VerificationID,
+			plan.PlanID,
+			verification.GroupKey,
+			verification.RuleTemplateID,
+			bindingID,
+			verification.SourceSHA256,
+			verification.ScopeSHA256,
+			verification.ProfessionalObjectType,
+			verification.MachineStatus,
+			string(layersJSON),
+			verification.EvidenceJSON,
+			verification.BindingSnapshotJSON,
+			verification.BindingSHA256,
+			verification.DependencySHA256,
+			verification.AutoPolicyVersion,
+			verification.BlockingReason,
+		); err != nil {
+			return RuleReviewPlan{}, err
+		}
+		for _, candidateID := range verification.CandidateIDs {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO rule_scope_verification_member (
+					plan_id, verification_id, candidate_id
+				) VALUES ($1, $2, $3::uuid)
+				ON CONFLICT (plan_id, candidate_id) DO NOTHING`,
+				plan.PlanID,
+				verification.VerificationID,
+				candidateID,
+			); err != nil {
+				return RuleReviewPlan{}, err
+			}
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -355,6 +419,19 @@ func (p *PostgresAdmin) SubmitRuleReview(
 		).Scan(&lane); err != nil {
 			return RuleReviewPlan{}, err
 		}
+		if decision.Decision == "APPROVED" &&
+			(lane == ruleReviewLaneException || lane == ruleReviewLaneAuto) {
+			if err := p.confirmApprovedTaskScopes(
+				ctx,
+				tx,
+				accountID,
+				planID,
+				decision.TaskID,
+				planSHA,
+			); err != nil {
+				return RuleReviewPlan{}, err
+			}
+		}
 		candidateStatus := decision.Decision
 		if lane == ruleReviewLaneSample && decision.Decision == "APPROVED" {
 			candidateStatus = "EXCLUDED"
@@ -450,6 +527,146 @@ func (p *PostgresAdmin) SubmitRuleReview(
 		}
 	}
 	return p.loadRuleReviewPlanByID(ctx, planID)
+}
+
+func (p *PostgresAdmin) confirmApprovedTaskScopes(
+	ctx context.Context,
+	tx pgx.Tx,
+	accountID string,
+	planID string,
+	taskID string,
+	planSHA string,
+) error {
+	var missing int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM rule_review_member member
+		WHERE member.plan_id = $1
+		  AND member.task_id = $2
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM rule_scope_verification_member verification_member
+		      WHERE verification_member.plan_id = member.plan_id
+		        AND verification_member.candidate_id = member.candidate_id
+		  )`,
+		planID,
+		taskID,
+	).Scan(&missing); err != nil {
+		return err
+	}
+	if missing > 0 {
+		return ErrAdminConflict
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT
+		       verification.verification_id,
+		       verification.machine_status,
+		       verification.dependency_sha256,
+		       COALESCE(signoff.conclusion, ''),
+		       COALESCE(signoff.dependency_sha256, '')
+		FROM rule_review_member member
+		JOIN rule_scope_verification_member verification_member
+		  ON verification_member.plan_id = member.plan_id
+		 AND verification_member.candidate_id = member.candidate_id
+		JOIN rule_scope_verification verification
+		  ON verification.verification_id =
+		     verification_member.verification_id
+		LEFT JOIN rule_scope_verification_signoff signoff
+		  ON signoff.verification_id = verification.verification_id
+		WHERE member.plan_id = $1
+		  AND member.task_id = $2
+		ORDER BY verification.verification_id`,
+		planID,
+		taskID,
+	)
+	if err != nil {
+		return err
+	}
+	type pendingSignoff struct {
+		verificationID   string
+		dependencySHA256 string
+	}
+	pending := []pendingSignoff{}
+	for rows.Next() {
+		var verificationID, machineStatus string
+		var dependencySHA256, existingConclusion string
+		var existingDependencySHA256 string
+		if err := rows.Scan(
+			&verificationID,
+			&machineStatus,
+			&dependencySHA256,
+			&existingConclusion,
+			&existingDependencySHA256,
+		); err != nil {
+			rows.Close()
+			return err
+		}
+		needed, err := scopeSignoffNeededForRuleApproval(
+			machineStatus,
+			existingConclusion,
+			existingDependencySHA256,
+			dependencySHA256,
+		)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		if needed {
+			pending = append(pending, pendingSignoff{
+				verificationID:   verificationID,
+				dependencySHA256: dependencySHA256,
+			})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, verification := range pending {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_scope_verification_signoff (
+				signoff_id, verification_id, plan_id, plan_sha256,
+				dependency_sha256, conclusion, notes, reviewed_by
+			) VALUES (
+				gen_random_uuid(), $1, $2, $3, $4, 'VERIFIED',
+				'随具名规则审核一并确认机器预审通过的范围证据',
+				$5
+			)`,
+			verification.verificationID,
+			planID,
+			planSHA,
+			verification.dependencySHA256,
+			accountID,
+		); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(map[string]any{
+			"verification_id":   verification.verificationID,
+			"conclusion":        "VERIFIED",
+			"confirmation_from": "RULE_APPROVAL",
+			"task_id":           taskID,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_review_event (
+				plan_id, event_kind, actor, reason, payload
+			) VALUES (
+				$1, 'SCOPE_VERIFICATION_SIGNED', $2,
+				'规则批准时一并确认机器预审通过的范围', $3::jsonb
+			)`,
+			planID,
+			accountID,
+			string(payload),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *PostgresAdmin) recordRuleAuditDispositions(
@@ -1182,6 +1399,9 @@ func (p *PostgresAdmin) loadRuleReviewPlanByID(
 	plan.SampleCount = counts["sample_count"]
 	plan.PatternFamilyCount = counts["pattern_family_count"]
 	plan.BindingExceptionClusterCount = counts["binding_exception_cluster_count"]
+	plan.ScopeVerificationCount = counts["scope_verification_count"]
+	plan.ScopeVerificationPending = counts["scope_verification_pending"]
+	plan.ScopeVerificationBlocked = counts["scope_verification_blocked"]
 	plan.AutoReviewEnabled = autoReviewPolicyEnabled(plan.ReviewPolicyVersion)
 	plan.AutoReviewShadowEnabled = autoReviewShadowEnabled(
 		plan.ReviewPolicyVersion,
@@ -1348,6 +1568,9 @@ func (p *PostgresAdmin) loadRuleReviewPlanByID(
 			candidate := &plan.Tasks[taskIndex].Members[memberIndex]
 			candidate.ScopeContext = contexts[candidate.CandidateID]
 		}
+	}
+	if err := p.loadRuleScopeVerifications(ctx, planID, &plan); err != nil {
+		return RuleReviewPlan{}, err
 	}
 	signoffs, err := p.loadRuleReviewSignoffs(ctx, planID)
 	if err != nil {

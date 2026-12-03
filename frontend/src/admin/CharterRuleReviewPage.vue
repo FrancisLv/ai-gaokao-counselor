@@ -1,0 +1,746 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from "vue";
+
+import {
+  GatewayError,
+  completeAdminCharterRuleExtractionReview,
+  getAdminCharterRuleReview,
+  getAdminSession,
+  listAdminBatches,
+  publishAdminRuleExtractionSkill,
+  retryAdminRuleReextractionJob,
+  submitAdminRuleExtractionFeedback,
+} from "../api/gateway";
+import type {
+  AdminExtractionBatch,
+  AdminSession,
+  CharterRuleReview,
+  CharterRuleReviewCandidate,
+  CharterRuleReviewFeedback,
+} from "../api/types";
+import AdminHeader from "./AdminHeader.vue";
+import {
+  mapCandidatesToClauses,
+  splitCharterClauses,
+  selectRuleClauseExcerpt,
+  visibleRuleCandidates,
+  clauseRuleTextSegments,
+  type CharterClause,
+} from "./charterRuleReviewModel";
+import { explainRule } from "./ruleExplanation";
+
+const session = ref<AdminSession>({ roles: [] });
+const batches = ref<AdminExtractionBatch[]>([]);
+const selectedBatch = ref<AdminExtractionBatch | null>(null);
+const review = ref<CharterRuleReview | null>(null);
+const selectedDocumentID = ref("");
+const selectedCandidateID = ref("");
+const selectedClauseID = ref("");
+const skillOpen = ref(false);
+const busy = ref(false);
+const error = ref("");
+const notice = ref("");
+const authRequired = ref(false);
+const feedbackKind = ref<"WRONG_RULE" | "MISSING_RULE" | "">("");
+const feedbackCandidate = ref<CharterRuleReviewCandidate | null>(null);
+const feedbackClause = ref<CharterClause | null>(null);
+const feedbackReasonCode = ref("");
+const feedbackNote = ref("");
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollInFlight = false;
+const reviewableBatchStatuses = ["REVIEW_READY", "REVIEWING"] as const;
+
+const canReview = computed(() =>
+  session.value.roles.includes("RULE_REVIEWER"),
+);
+const canPublish = computed(() =>
+  session.value.roles.includes("RULE_PUBLISHER"),
+);
+const candidates = computed(() =>
+  visibleRuleCandidates(review.value?.candidates ?? []),
+);
+const clauses = computed<CharterClause[]>(() =>
+  review.value
+    ? mapCandidatesToClauses(
+        splitCharterClauses(review.value.full_text),
+        candidates.value,
+      )
+    : [],
+);
+const candidateByID = computed(
+  () =>
+    new Map(
+      candidates.value.map((candidate) => [
+        candidate.candidate_id,
+        candidate,
+      ]),
+    ),
+);
+const selectedCandidate = computed(
+  () => candidateByID.value.get(selectedCandidateID.value) ?? null,
+);
+const activeJobs = computed(
+  () =>
+    review.value?.jobs.filter(
+      (job) => job.status === "QUEUED" || job.status === "RUNNING",
+    ) ?? [],
+);
+const blockingJobs = computed(
+  () =>
+    review.value?.jobs.filter((job) => job.status !== "SUCCEEDED") ?? [],
+);
+const reasonOptions = computed(() =>
+  (review.value?.feedback_reason_options ?? []).filter(
+    (option) => option.kind === feedbackKind.value,
+  ),
+);
+const selectedReasonDescription = computed(
+  () =>
+    reasonOptions.value.find(
+      (option) => option.code === feedbackReasonCode.value,
+    )?.description ?? "",
+);
+const feedbackTitle = computed(() =>
+  feedbackKind.value === "WRONG_RULE"
+    ? "反馈这条规则抽取错误"
+    : "反馈这里漏掉了规则",
+);
+
+onMounted(loadInitial);
+onUnmounted(stopPolling);
+
+function newKey(prefix: string): string {
+  return `${prefix}:${crypto.randomUUID()}`;
+}
+
+async function run(action: () => Promise<void>): Promise<void> {
+  busy.value = true;
+  error.value = "";
+  try {
+    await action();
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 401) {
+      authRequired.value = true;
+    } else {
+      error.value = cause instanceof Error ? cause.message : String(cause);
+    }
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function loadInitial(): Promise<void> {
+  await run(async () => {
+    session.value = await getAdminSession();
+    const batchGroups = await Promise.all(
+      reviewableBatchStatuses.map((status) => listAdminBatches(status)),
+    );
+    batches.value = batchGroups
+      .flat()
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    if (batches.value[0]) await selectBatch(batches.value[0]);
+  });
+}
+
+async function selectBatch(batch: AdminExtractionBatch): Promise<void> {
+  selectedBatch.value = batch;
+  selectedDocumentID.value = "";
+  selectedCandidateID.value = "";
+  selectedClauseID.value = "";
+  await loadReview();
+}
+
+async function selectBatchFromEvent(event: Event): Promise<void> {
+  const batchID = (event.target as HTMLSelectElement).value;
+  const batch = batches.value.find((item) => item.batchId === batchID);
+  if (batch) await selectBatch(batch);
+}
+
+async function loadReview(): Promise<void> {
+  if (!selectedBatch.value) return;
+  review.value = await getAdminCharterRuleReview(
+    selectedBatch.value.batchId,
+    selectedDocumentID.value,
+  );
+  selectedDocumentID.value = review.value.selected_document.doc_id;
+  syncPolling();
+}
+
+async function selectDocument(event: Event): Promise<void> {
+  const value = (event.target as HTMLSelectElement).value;
+  if (!selectedBatch.value || value === selectedDocumentID.value) return;
+  selectedDocumentID.value = value;
+  selectedCandidateID.value = "";
+  selectedClauseID.value = "";
+  await run(loadReview);
+}
+
+function syncPolling(): void {
+  if (activeJobs.value.length && !pollTimer) {
+    pollTimer = setInterval(pollReview, 2000);
+  } else if (!activeJobs.value.length) {
+    stopPolling();
+  }
+}
+
+function stopPolling(): void {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+async function pollReview(): Promise<void> {
+  if (!selectedBatch.value || pollInFlight) return;
+  pollInFlight = true;
+  try {
+    review.value = await getAdminCharterRuleReview(
+      selectedBatch.value.batchId,
+      selectedDocumentID.value,
+    );
+    syncPolling();
+  } catch {
+    stopPolling();
+  } finally {
+    pollInFlight = false;
+  }
+}
+
+function candidateNumber(candidateID: string): number {
+  return candidates.value.findIndex(
+    (candidate) => candidate.candidate_id === candidateID,
+  ) + 1;
+}
+
+function candidateClause(candidateID: string): CharterClause | null {
+  return (
+    clauses.value.find((clause) =>
+      clause.candidateIDs.includes(candidateID),
+    ) ?? null
+  );
+}
+
+function focusCandidate(candidate: CharterRuleReviewCandidate): void {
+  selectedCandidateID.value = candidate.candidate_id;
+  const clause = candidateClause(candidate.candidate_id);
+  selectedClauseID.value = clause?.clauseId ?? "";
+  document
+    .getElementById(`clause-${clause?.clauseId ?? ""}`)
+    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function focusClause(clause: CharterClause): void {
+  selectedClauseID.value = clause.clauseId;
+  selectedCandidateID.value = "";
+}
+
+function openWrongFeedback(candidate: CharterRuleReviewCandidate): void {
+  const clause = candidateClause(candidate.candidate_id);
+  if (!clause) {
+    notice.value = "当前规则没有匹配到明确条款，请先在右侧检查规则来源。";
+    return;
+  }
+  feedbackKind.value = "WRONG_RULE";
+  feedbackCandidate.value = candidate;
+  feedbackClause.value = clause;
+  feedbackReasonCode.value = "";
+  feedbackNote.value = "";
+}
+
+function openMissingFeedback(clause: CharterClause): void {
+  feedbackKind.value = "MISSING_RULE";
+  feedbackCandidate.value = null;
+  feedbackClause.value = clause;
+  feedbackReasonCode.value = "";
+  feedbackNote.value = "";
+}
+
+function closeFeedback(): void {
+  if (busy.value) return;
+  feedbackKind.value = "";
+  feedbackCandidate.value = null;
+  feedbackClause.value = null;
+  feedbackReasonCode.value = "";
+  feedbackNote.value = "";
+}
+
+async function submitFeedback(): Promise<void> {
+  const kind = feedbackKind.value;
+  const clause = feedbackClause.value;
+  const currentReview = review.value;
+  if (
+    !currentReview ||
+    !clause ||
+    (kind !== "WRONG_RULE" && kind !== "MISSING_RULE") ||
+    !feedbackReasonCode.value ||
+    !feedbackNote.value.trim()
+  ) {
+    notice.value = "请选择审核原因并填写审核说明。";
+    return;
+  }
+  await run(async () => {
+    review.value = await submitAdminRuleExtractionFeedback(
+      currentReview.batch.batch_id,
+      {
+        doc_id: currentReview.selected_document.doc_id,
+        candidate_id: feedbackCandidate.value?.candidate_id,
+        feedback_kind: kind,
+        reason_code: feedbackReasonCode.value,
+        review_note: feedbackNote.value.trim(),
+        clause_id: clause.clauseId,
+        clause_section: clause.sectionPath,
+        clause_start: clause.start,
+        clause_end: clause.end,
+        clause_text: clause.text,
+        idempotency_key: newKey("rule-feedback"),
+      },
+    );
+    closeFeedback();
+    notice.value =
+      "审核反馈已提交，后台正在重新抽取；处理完成后会自动刷新。";
+    syncPolling();
+  });
+}
+
+async function completeReview(): Promise<void> {
+  if (!review.value) return;
+  await run(async () => {
+    review.value = await completeAdminCharterRuleExtractionReview({
+      batchId: review.value!.batch.batch_id,
+      docId: review.value!.selected_document.doc_id,
+      idempotencyKey: newKey("complete-rule-review"),
+    });
+    notice.value = "本份章程已标记为抽取审核完成。";
+  });
+}
+
+async function retryJob(jobID: string): Promise<void> {
+  await run(async () => {
+    review.value = await retryAdminRuleReextractionJob({
+      jobId: jobID,
+      idempotencyKey: newKey("retry-rule-reextract"),
+    });
+    notice.value = "失败任务已重新进入后台抽取队列。";
+    syncPolling();
+  });
+}
+
+async function publishSkill(): Promise<void> {
+  if (!review.value?.latest_draft_skill) return;
+  await run(async () => {
+    await publishAdminRuleExtractionSkill({
+      skillVersionId: review.value!.latest_draft_skill!.skill_version_id,
+      idempotencyKey: newKey("publish-rule-skill"),
+    });
+    await loadReview();
+    notice.value = "新的规则抽取 Skill 已发布，将从后续重新抽取任务开始生效。";
+  });
+}
+
+function feedbackForCandidate(
+  candidateID: string,
+): CharterRuleReviewFeedback[] {
+  return (review.value?.feedbacks ?? []).filter(
+    (feedback) => feedback.candidate_id === candidateID,
+  );
+}
+
+function feedbackForClause(clauseID: string): CharterRuleReviewFeedback[] {
+  return (review.value?.feedbacks ?? []).filter(
+    (feedback) => feedback.clause_id === clauseID,
+  );
+}
+
+function ruleSummary(candidate: CharterRuleReviewCandidate): string {
+  return (
+    explainRule(candidate.normalized_rule_json)?.summary ||
+    candidate.compile_reason ||
+    "规则结构尚未生成中文解释。"
+  );
+}
+
+function candidateEvidenceText(candidate: CharterRuleReviewCandidate): string {
+  for (const clause of clauses.value) {
+    if (!clause.candidateIDs.includes(candidate.candidate_id)) continue;
+    const excerpt = selectRuleClauseExcerpt(
+      clause.text,
+      candidate.normalized_rule_json,
+    );
+    if (excerpt) return excerpt;
+  }
+  return "";
+}
+
+function clauseEvidenceSegments(clause: CharterClause) {
+  const highlighted = new Set<string>();
+  for (const candidateID of clause.candidateIDs) {
+    const candidate = candidateByID.value.get(candidateID);
+    if (!candidate || candidate.review_status === "REJECTED") continue;
+    for (const segment of clauseRuleTextSegments(
+      clause.text,
+      candidate.normalized_rule_json,
+    )) {
+      if (segment.highlighted) highlighted.add(segment.text);
+    }
+  }
+  const fallback = clauseRuleTextSegments(clause.text, "");
+  return fallback.map((segment) => ({
+    text: segment.text,
+    highlighted: highlighted.has(segment.text.trim()),
+  }));
+}
+
+function candidateStatusLabel(status: string): string {
+  return (
+    {
+      PENDING: "待核对",
+      APPROVED: "已批准",
+      AUTO_APPROVED: "自动批准",
+      REJECTED: "已判定误抽",
+      EXCLUDED: "无需审核",
+    }[status] ?? status
+  );
+}
+
+function jobStatusLabel(status: string): string {
+  return (
+    {
+      QUEUED: "等待重新抽取",
+      RUNNING: "正在重新抽取",
+      SUCCEEDED: "重新抽取完成",
+      FAILED: "重新抽取失败",
+    }[status] ?? status
+  );
+}
+</script>
+
+<template>
+  <main class="admin-shell charter-rule-review-shell">
+    <AdminHeader :session="session" active="ruleExtraction" />
+
+    <section class="admin-page-heading">
+      <div>
+        <span class="admin-page-kicker">新版抽取审核</span>
+        <h1>招生章程规则逐条核验</h1>
+        <p>左侧查看完整章程，右侧核对规则；误抽和漏抽会触发后台重新抽取。</p>
+      </div>
+      <div class="admin-page-actions">
+        <a class="button-link secondary" href="/admin/rules.html">返回旧版审核</a>
+        <button type="button" class="secondary" :disabled="busy" @click="skillOpen = true">
+          抽取经验与 Skill
+          <span v-if="review?.latest_draft_skill" class="action-count">有草稿</span>
+        </button>
+      </div>
+    </section>
+
+    <p v-if="authRequired" class="admin-alert error">
+      需要员工登录。请前往 <a href="/admin/login.html">员工登录</a>。
+    </p>
+    <p v-if="error" class="admin-alert error">{{ error }}</p>
+    <p v-if="notice" class="admin-alert success">{{ notice }}</p>
+
+    <section v-if="!authRequired" class="admin-panel charter-review-picker">
+      <label>
+        抽取批次
+        <select
+          :value="selectedBatch?.batchId ?? ''"
+          @change="selectBatchFromEvent"
+        >
+          <option value="" disabled>选择待审核批次</option>
+          <option v-for="batch in batches" :key="batch.batchId" :value="batch.batchId">
+            {{ batch.schoolNames.join("、") || "未命名学校" }}
+            · {{ batch.applicationYears.join("、") }} ·
+            {{ batch.candidateCount }} 条候选
+          </option>
+        </select>
+      </label>
+      <p v-if="!batches.length" class="admin-empty-state">
+        当前没有待审核或审核中的抽取批次。请先在材料管理完成规则抽取。
+      </p>
+      <label v-if="review && review.documents.length > 1">
+        审核文档
+        <select :value="selectedDocumentID" @change="selectDocument">
+          <option
+            v-for="document in review.documents"
+            :key="document.doc_id"
+            :value="document.doc_id"
+          >
+            {{ document.university_name }} · {{ document.title }}
+          </option>
+        </select>
+      </label>
+      <div v-if="review" class="charter-review-status">
+        <strong>
+          {{
+            review.document_review_status === "COMPLETED"
+              ? "抽取审核已完成"
+              : activeJobs.length
+                ? `后台重新抽取中 ${activeJobs.length} 项`
+                : blockingJobs.length
+                  ? `有 ${blockingJobs.length} 个任务失败，需重试`
+                : "抽取审核进行中"
+          }}
+        </strong>
+        <small>{{ review.selected_document.university_name }}</small>
+      </div>
+    </section>
+
+    <section v-if="review" class="charter-review-columns">
+      <article class="admin-panel charter-source-panel">
+        <header class="charter-panel-header">
+          <div>
+            <span class="panel-kicker">完整招生章程</span>
+            <h2>{{ review.selected_document.title }}</h2>
+            <p>点击条款可提交漏抽反馈；编号徽标对应右侧规则。</p>
+          </div>
+          <span class="admin-chip">{{ clauses.length }} 个条款块</span>
+        </header>
+        <div class="charter-clause-list">
+          <article
+            v-for="clause in clauses"
+            :id="`clause-${clause.clauseId}`"
+            :key="clause.clauseId"
+            class="charter-clause"
+            :class="{
+              active: selectedClauseID === clause.clauseId,
+              'has-rules': clause.candidateIDs.length,
+            }"
+            @click="focusClause(clause)"
+          >
+            <header>
+              <div>
+                <span class="clause-label">{{ clause.label }}</span>
+                <small>{{ clause.sectionPath }}</small>
+              </div>
+              <div class="clause-markers">
+                <button
+                  v-for="candidateID in clause.candidateIDs"
+                  :key="candidateID"
+                  type="button"
+                  class="rule-marker"
+                  :class="{
+                    rejected:
+                      candidateByID.get(candidateID)?.review_status ===
+                      'REJECTED',
+                  }"
+                  @click.stop="focusCandidate(candidateByID.get(candidateID)!)"
+                >
+                  R{{ candidateNumber(candidateID) }}
+                </button>
+              </div>
+            </header>
+            <p class="charter-clause-text">
+              <template
+                v-for="(segment, index) in clauseEvidenceSegments(clause)"
+                :key="`${clause.clauseId}-${index}`"
+              >
+                <mark v-if="segment.highlighted">{{ segment.text }}</mark>
+                <template v-else>{{ segment.text }}</template>
+              </template>
+            </p>
+            <div class="charter-clause-actions">
+              <button type="button" class="secondary compact-button" @click.stop="openMissingFeedback(clause)">
+                这里漏掉了规则
+              </button>
+              <span
+                v-for="feedback in feedbackForClause(clause.clauseId)"
+                :key="feedback.feedback_id"
+                class="feedback-status"
+                :data-tone="feedback.reextraction_status"
+              >
+                {{ feedback.reason_label }} ·
+                {{ jobStatusLabel(feedback.reextraction_status) }}
+              </span>
+              <button
+                v-for="feedback in feedbackForClause(clause.clauseId).filter(
+                  (item) => item.reextraction_status === 'FAILED',
+                )"
+                :key="`retry-${feedback.feedback_id}`"
+                type="button"
+                class="secondary compact-button"
+                :disabled="busy"
+                @click.stop="retryJob(feedback.reextraction_job_id)"
+              >
+                重试任务
+              </button>
+            </div>
+          </article>
+        </div>
+      </article>
+
+      <article class="admin-panel charter-rules-panel">
+        <header class="charter-panel-header">
+          <div>
+            <span class="panel-kicker">抽取出的规则</span>
+            <h2>{{ candidates.length }} 条待核对规则</h2>
+            <p>点击规则可定位左侧条款；认为抽取错误时提交审核说明。</p>
+          </div>
+          <button
+            type="button"
+            :disabled="
+              busy ||
+              !canReview ||
+              blockingJobs.length > 0 ||
+              review.document_review_status === 'COMPLETED'
+            "
+            @click="completeReview"
+          >
+            标记抽取审核完成
+          </button>
+        </header>
+        <div class="charter-rule-list">
+          <article
+            v-for="candidate in candidates"
+            :key="candidate.candidate_id"
+            class="charter-rule-card"
+            :class="{
+              active: selectedCandidateID === candidate.candidate_id,
+              rejected: candidate.review_status === 'REJECTED',
+            }"
+            @click="focusCandidate(candidate)"
+          >
+            <header>
+              <span class="rule-marker">R{{ candidateNumber(candidate.candidate_id) }}</span>
+              <strong>规则原文证据</strong>
+              <span class="admin-chip">{{ candidateStatusLabel(candidate.review_status) }}</span>
+            </header>
+            <blockquote
+              v-if="candidateEvidenceText(candidate)"
+              class="charter-rule-evidence"
+            >
+              {{ candidateEvidenceText(candidate) }}
+            </blockquote>
+            <p v-else class="charter-rule-evidence-missing">
+              未能自动定位到可靠原文证据，请根据条款位置人工核对。
+            </p>
+            <p>{{ candidate.source_section || "未标注章节" }}</p>
+            <details class="technical-details compact-details">
+              <summary>查看规则解释</summary>
+              <p>{{ ruleSummary(candidate) }}</p>
+            </details>
+            <div class="charter-rule-actions">
+              <button
+                type="button"
+                class="secondary compact-button"
+                :disabled="candidate.review_status === 'REJECTED'"
+                @click.stop="openWrongFeedback(candidate)"
+              >
+                这条不应当抽取
+              </button>
+              <span
+                v-for="feedback in feedbackForCandidate(candidate.candidate_id)"
+                :key="feedback.feedback_id"
+                class="feedback-status"
+                :data-tone="feedback.reextraction_status"
+              >
+                {{ feedback.reason_label }} · {{ jobStatusLabel(feedback.reextraction_status) }}
+              </span>
+              <button
+                v-for="feedback in feedbackForCandidate(
+                  candidate.candidate_id,
+                ).filter((item) => item.reextraction_status === 'FAILED')"
+                :key="`retry-${feedback.feedback_id}`"
+                type="button"
+                class="secondary compact-button"
+                :disabled="busy"
+                @click.stop="retryJob(feedback.reextraction_job_id)"
+              >
+                重试任务
+              </button>
+            </div>
+            <details v-if="selectedCandidateID === candidate.candidate_id" class="technical-details compact-details">
+              <summary>查看规则结构</summary>
+              <pre>{{ candidate.normalized_rule_json }}</pre>
+            </details>
+          </article>
+          <div v-if="!candidates.length" class="admin-empty-state compact">
+            <strong>当前文档没有需要核对的规则候选</strong>
+            <p>可以在左侧条款提交漏抽反馈。</p>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <div v-if="feedbackKind" class="coverage-modal-backdrop">
+      <section class="coverage-modal charter-feedback-modal" role="dialog" aria-modal="true">
+        <header>
+          <div>
+            <span class="panel-kicker">{{ feedbackTitle }}</span>
+            <h2>{{ feedbackClause?.label }} · {{ feedbackClause?.sectionPath }}</h2>
+          </div>
+          <button type="button" class="secondary compact-button" @click="closeFeedback">关闭</button>
+        </header>
+        <blockquote>{{ feedbackClause?.text }}</blockquote>
+        <fieldset class="feedback-reason-list">
+          <legend>请选择审核原因</legend>
+          <label v-for="option in reasonOptions" :key="option.code" class="feedback-reason-option">
+            <input v-model="feedbackReasonCode" type="radio" :value="option.code" />
+            <span>
+              <strong>{{ option.label }}</strong>
+              <small>{{ option.description }}</small>
+            </span>
+          </label>
+        </fieldset>
+        <p v-if="selectedReasonDescription" class="feedback-reason-help">
+          {{ selectedReasonDescription }}
+        </p>
+        <label class="wide">
+          审核说明
+          <textarea
+            v-model="feedbackNote"
+            rows="5"
+            placeholder="请说明为什么误抽，或这里漏掉了什么规则。不要填写考生个人健康信息。"
+          />
+        </label>
+        <footer>
+          <button type="button" class="secondary" :disabled="busy" @click="closeFeedback">取消</button>
+          <button type="button" :disabled="busy" @click="submitFeedback">
+            提交并重新抽取
+          </button>
+        </footer>
+      </section>
+    </div>
+
+    <div v-if="skillOpen" class="coverage-modal-backdrop">
+      <section class="coverage-modal charter-skill-drawer" role="dialog" aria-modal="true">
+        <header>
+          <div>
+            <span class="panel-kicker">规则抽取经验</span>
+            <h2>Skill 草稿与发布</h2>
+          </div>
+          <button type="button" class="secondary compact-button" @click="skillOpen = false">关闭</button>
+        </header>
+        <section class="skill-summary">
+          <div>
+            <span>当前生效版本</span>
+            <strong>{{ review?.published_skill?.skill_version_id || "暂无" }}</strong>
+          </div>
+          <div>
+            <span>最新草稿</span>
+            <strong>{{ review?.latest_draft_skill?.skill_version_id || "暂无" }}</strong>
+          </div>
+        </section>
+        <div class="experience-list">
+          <article v-for="experience in review?.experiences ?? []" :key="experience.experience_id">
+            <strong>{{ experience.principle_text }}</strong>
+            <small>{{ experience.created_by }} · {{ experience.created_at }}</small>
+          </article>
+          <p v-if="!review?.experiences.length">尚未形成抽取经验。</p>
+        </div>
+        <details v-if="review?.latest_draft_skill" class="technical-details">
+          <summary>查看最新 Skill 草稿内容</summary>
+          <pre>{{ review.latest_draft_skill.content }}</pre>
+        </details>
+        <footer>
+          <button
+            v-if="review?.latest_draft_skill"
+            type="button"
+            :disabled="busy || !canPublish"
+            @click="publishSkill"
+          >
+            发布最新 Skill 草稿
+          </button>
+          <span v-if="!canPublish">需要规则发布员角色</span>
+        </footer>
+      </section>
+    </div>
+  </main>
+</template>

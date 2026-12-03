@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 
 import {
   GatewayError,
+  confirmAdminRuleScopeVerification,
   getAdminRuleReviewPlan,
   getAdminSession,
   listAdminBatches,
@@ -20,6 +21,7 @@ import type {
   AdminExtractionCandidate,
   AdminRuleReviewPlan,
   AdminRuleReviewTask,
+  AdminRuleScopeVerification,
   AdminRuleVersion,
   AdminSession,
 } from "../api/types";
@@ -56,6 +58,7 @@ const auditResolutionReasons = ref<Record<string, string>>({});
 const auditCoveredCandidateIDs = ref<Record<string, string>>({});
 const auditTaskReasons = ref<Record<string, string>>({});
 const auditTaskCoveredCandidateIDs = ref<Record<string, string>>({});
+const scopeVerificationNotes = ref<Record<string, string>>({});
 const bindingClusterDrafts = ref<
   Record<
     string,
@@ -121,6 +124,26 @@ const failedBatchCount = computed(
 );
 const selectedExceptionCount = computed(
   () => reviewPlan.value?.exceptionCount ?? 0,
+);
+const scopeVerificationGroups = computed(() => {
+  const groups = new Map<string, AdminRuleScopeVerification>();
+  for (const task of reviewPlan.value?.tasks ?? []) {
+    for (const member of task.members ?? []) {
+      const verification = member.scopeVerification;
+      if (verification) {
+        groups.set(verification.verificationId, verification);
+      }
+    }
+  }
+  return [...groups.values()];
+});
+const scopeVerificationRemaining = computed(
+  () =>
+    scopeVerificationGroups.value.filter(
+      (verification) =>
+        !verification.conclusion &&
+        verification.machineStatus !== "PASSED",
+    ).length,
 );
 const reviewRemainingCount = computed(
   () => rulePendingTasks.value.length + unresolvedStagedFindings.value.length,
@@ -271,6 +294,7 @@ const evidenceSegmentsByCandidate = computed(() => {
         highlightRuleEvidence(
           candidate.sourceText,
           candidate.normalizedRuleJson,
+          candidate.scopeContext,
         ),
       );
     }
@@ -445,6 +469,105 @@ async function selectBatch(batch: AdminExtractionBatch): Promise<void> {
     selectedTaskIDs.value = [];
     coverageNotes.value = "";
     rules.value = await listAdminRules(batch.releaseId);
+  });
+}
+
+function scopeLayerTone(status: string): string {
+  if (status === "PASSED") return "success";
+  if (status === "NEEDS_REVIEW") return "warning";
+  return "danger";
+}
+
+function scopeSourceTypeLabel(sourceType: string): string {
+  return (
+    {
+      SOURCE_TEXT: "章程原文",
+      SEMANTIC_DEFAULT: "语义默认：未限定专业",
+      DOCUMENT_METADATA: "文档身份元数据",
+      PROVINCE_ADAPTER: "版本化省份适配器",
+      ADMISSION_PLAN_BINDING: "当年招生计划绑定",
+      MANUAL_REVISION: "人工修订",
+    }[sourceType] ?? sourceType
+  );
+}
+
+function professionalObjectLabel(value: string): string {
+  return (
+    {
+      ALL_CURRENT_PLAN_MAJORS: "全部当年计划专业",
+      MAJOR_GROUP: "指定院校专业组",
+      SPECIFIC_MAJORS: "指定专业",
+      UNRESOLVED: "专业对象待解析",
+    }[value] ?? value
+  );
+}
+
+function scopeVerificationStatusLabel(status?: string): string {
+  return (
+    {
+      VERIFIED: "范围已核验",
+      UNVERIFIED: "范围未核验",
+      LEGACY_SCOPE_UNVERIFIED: "旧规则范围未核验",
+    }[status ?? ""] ?? "范围状态未知"
+  );
+}
+
+function scopeVerificationStatusTone(status?: string): string {
+  return status === "VERIFIED" ? "success" : "warning";
+}
+
+function scopeRequiresGovernance(
+  verification: AdminRuleScopeVerification,
+): boolean {
+  return verification.layers.some(
+    (layer) =>
+      layer.key === "PLAN_BINDING" && layer.status === "NEEDS_REVIEW",
+  );
+}
+
+function canConfirmScope(
+  verification: AdminRuleScopeVerification,
+): boolean {
+  return (
+    canReview.value &&
+    !planStale.value &&
+    verification.machineStatus === "NEEDS_REVIEW" &&
+    verification.conclusion !== "VERIFIED" &&
+    (!scopeRequiresGovernance(verification) || canGovernData.value)
+  );
+}
+
+async function confirmScope(
+  verification: AdminRuleScopeVerification,
+  conclusion: "VERIFIED" | "REJECTED",
+): Promise<void> {
+  if (!reviewPlan.value) return;
+  const notes = (
+    scopeVerificationNotes.value[verification.verificationId] ?? ""
+  ).trim();
+  if (
+    (verification.machineStatus === "NEEDS_REVIEW" ||
+      conclusion === "REJECTED") &&
+    !notes
+  ) {
+    notice.value = "请填写范围核验说明后再提交。";
+    return;
+  }
+  await run(async () => {
+    reviewPlan.value = await confirmAdminRuleScopeVerification({
+      planId: reviewPlan.value!.planId,
+      verificationId: verification.verificationId,
+      expectedRevision: reviewPlan.value!.revision,
+      expectedPlanSha256: reviewPlan.value!.planSha256,
+      conclusion,
+      notes,
+      idempotencyKey: newKey("scope-verification"),
+    });
+    scopeVerificationNotes.value[verification.verificationId] = "";
+    notice.value =
+      conclusion === "VERIFIED"
+        ? "规则范围核验已完成。"
+        : "规则范围核验已标记为不通过。";
   });
 }
 
@@ -1179,6 +1302,10 @@ function blockingReasonLabel(reason: string): string {
       COVERAGE_NOT_ATTESTED: "尚未签署覆盖证明",
       QUALITY_SAMPLE_FAILED: "质量抽样未通过",
       OMISSION_AUDIT_INCOMPLETE: "遗漏审计仍有未解决发现",
+      SCOPE_VERIFICATION_MISSING: "存在规则尚未建立范围核验",
+      SCOPE_VERIFICATION_BLOCKED: "存在范围阻断项",
+      SCOPE_VERIFICATION_PENDING: "仍有规则范围未完成核验",
+      SCOPE_VERIFICATION_REJECTED: "存在范围核验不通过的规则",
     }[reason] ?? "存在其他发布阻断项"
   );
 }
@@ -1219,7 +1346,7 @@ function stateLabel(state: string): string {
 </script>
 
 <template>
-  <main class="admin-shell">
+  <main class="admin-shell rules-admin-shell">
     <AdminHeader
       active="rules"
       :session="session"
@@ -1442,9 +1569,6 @@ function stateLabel(state: string): string {
                 {{ rulePendingTasks.length }} 个，遗漏审计
                 {{ auditFindingCount }} 条，规则待处置
                 {{ unresolvedAuditFindings.length }} 条
-                <template v-if="reviewPlan.patternFamilyCount">
-                  ，{{ reviewPlan.patternFamilyCount }} 个规则模式族
-                </template>
                 <template v-if="reviewPlan.bindingExceptionClusterCount">
                   ，{{ reviewPlan.bindingExceptionClusterCount }} 个绑定异常簇
                 </template>
@@ -1495,40 +1619,27 @@ function stateLabel(state: string): string {
                 <strong>{{ reviewPlan.exceptionCount }}</strong>
                 <span>需人工判断</span>
               </div>
-              <div><strong>{{ reviewPlan.sampleCount }}</strong><span>抽查复核</span></div>
-              <div class="metric-status">
-                <strong>
-                  {{
-                    reviewPlan.autoReviewEnabled
-                      ? reviewPlan.autoCount
-                      : reviewPlan.autoReviewShadowEnabled
-                        ? reviewPlan.autoEligibleCount
-                      : "未启用"
-                  }}
-                </strong>
-                <span>
-                  {{
-                    reviewPlan.autoReviewShadowEnabled
-                      ? "影子候选"
-                      : "系统初审"
-                  }}
-                </span>
+              <div>
+                <strong>{{ scopeVerificationRemaining }}</strong>
+                <span>范围需独立核验</span>
               </div>
+              <div><strong>{{ reviewPlan.sampleCount }}</strong><span>抽查复核</span></div>
             </div>
-            <p class="review-metrics-note">
-              <template v-if="reviewPlan.autoReviewShadowEnabled">
-                影子模式只统计满足低风险结构条件的候选，不会自动批准；
-                当前仍由审核员完成全部规则判断。
-              </template>
-              <template v-else-if="!reviewPlan.autoReviewEnabled">
-                当前为全量人工审核，系统初审未启用，所有硬性规则都需要人工判断。
-              </template>
-              <template v-else-if="reviewPlan.autoCount === 0">
-                系统初审已启用，本次没有规则达到自动初审条件；抽查复核仍从相关条款中抽取。
-              </template>
-              <template v-else>
-                系统初审通过的规则仍需质量抽查和覆盖签字；抽查复核不是额外新增的条款。
-              </template>
+            <p v-if="reviewPlan.autoReviewEnabled" class="review-metrics-note">
+              系统初审通过的规则仍需质量抽查和覆盖签字，审核员继续承担发布责任。
+            </p>
+            <details
+              v-else-if="reviewPlan.autoReviewShadowEnabled"
+              class="technical-details compact-details"
+            >
+              <summary>查看自动审核影子统计</summary>
+              <p class="review-metrics-note">
+                本批次有 {{ reviewPlan.autoEligibleCount }} 条结构上符合条件的影子候选；
+                影子模式不会自动批准，当前仍由审核员完成规则判断。
+              </p>
+            </details>
+            <p v-else class="review-metrics-note">
+              当前为全量人工审核，所有硬性规则都需要人工判断。
             </p>
             <div class="readiness-card" :class="{ ready: reviewPlan.readiness.ready }">
               <strong>{{ stateLabel(reviewPlan.readiness.status) }}</strong>
@@ -1548,7 +1659,12 @@ function stateLabel(state: string): string {
             <div class="review-actions">
               <button
                 type="button"
-                :disabled="busy || !canReview || planStale || !selectedTaskIDs.length"
+                :disabled="
+                  busy ||
+                  !canReview ||
+                  planStale ||
+                  !selectedTaskIDs.length
+                "
                 @click="submitSelected('APPROVED')"
               >
                 批准所选
@@ -1756,15 +1872,6 @@ function stateLabel(state: string): string {
                   class="admin-chip"
                 >
                   模板组
-                </span>
-                <span
-                  v-if="
-                    task.lane !== 'AUDIT' &&
-                    task.taskKey.startsWith('family:')
-                  "
-                  class="admin-chip"
-                >
-                  模式族
                 </span>
                 <span class="task-source-count">
                   {{ taskMembers(task).length }} 个来源
@@ -2039,6 +2146,206 @@ function stateLabel(state: string): string {
                       >
                         当前招生计划中未找到对应专业组或专业，请核对规则范围。
                       </p>
+                    </div>
+                    <div
+                      v-if="candidate.scopeVerification"
+                      class="scope-verification-card"
+                    >
+                      <header>
+                        <div>
+                          <small>四层范围核验</small>
+                          <strong>
+                            {{
+                              professionalObjectLabel(
+                                candidate.scopeVerification
+                                  .professionalObjectType,
+                              )
+                            }}
+                          </strong>
+                        </div>
+                        <span
+                          class="admin-status"
+                          :data-tone="
+                            scopeLayerTone(
+                              candidate.scopeVerification.machineStatus,
+                            )
+                          "
+                        >
+                          {{
+                            candidate.scopeVerification.machineStatus ===
+                            "PASSED"
+                              ? "机器核验通过"
+                              : candidate.scopeVerification.machineStatus ===
+                                  "NEEDS_REVIEW"
+                                ? "需要人工确认"
+                                : "范围阻断"
+                          }}
+                        </span>
+                      </header>
+                      <p class="scope-verification-meta">
+                        覆盖
+                        {{ candidate.scopeVerification.candidateIds.length }}
+                        条规则 · 自动预审
+                        {{ candidate.scopeVerification.autoPolicyVersion }}
+                      </p>
+                      <div class="scope-layer-list">
+                        <article
+                          v-for="layer in candidate.scopeVerification.layers"
+                          :key="layer.key"
+                          class="scope-layer-row"
+                        >
+                          <span
+                            class="admin-status"
+                            :data-tone="scopeLayerTone(layer.status)"
+                          >
+                            {{
+                              layer.status === "PASSED"
+                                ? "通过"
+                                : layer.status === "NEEDS_REVIEW"
+                                  ? "待确认"
+                                  : "阻断"
+                            }}
+                          </span>
+                          <div>
+                            <strong>{{ layer.label }}</strong>
+                            <p>{{ layer.summary }}</p>
+                            <small>
+                              来源：{{ scopeSourceTypeLabel(layer.sourceType) }}
+                            </small>
+                          </div>
+                        </article>
+                      </div>
+                      <details class="technical-details compact-details">
+                        <summary>查看计划绑定快照与依赖哈希</summary>
+                        <dl class="technical-list">
+                          <div>
+                            <dt>规则模板</dt>
+                            <dd>
+                              {{
+                                candidate.scopeVerification.ruleTemplateId ||
+                                "—"
+                              }}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>省份绑定</dt>
+                            <dd>
+                              {{
+                                candidate.scopeVerification.ruleBindingId ||
+                                "—"
+                              }}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>依赖快照</dt>
+                            <dd>
+                              {{
+                                candidate.scopeVerification.dependencySha256
+                              }}
+                            </dd>
+                          </div>
+                        </dl>
+                        <pre>{{
+                          prettyJSON(
+                            candidate.scopeVerification.bindingSnapshotJson,
+                          )
+                        }}</pre>
+                      </details>
+                      <div
+                        v-if="candidate.scopeVerification.conclusion"
+                        class="scope-verification-signoff"
+                        :class="{
+                          rejected:
+                            candidate.scopeVerification.conclusion ===
+                            'REJECTED',
+                        }"
+                      >
+                        <strong>
+                          {{
+                            candidate.scopeVerification.conclusion === "VERIFIED"
+                              ? "范围核验已确认"
+                              : "范围核验不通过"
+                          }}
+                        </strong>
+                        <p v-if="candidate.scopeVerification.notes">
+                          {{ candidate.scopeVerification.notes }}
+                        </p>
+                        <small>
+                          {{ candidate.scopeVerification.reviewedBy }} ·
+                          {{ candidate.scopeVerification.reviewedAt }}
+                        </small>
+                      </div>
+                      <p
+                        v-else-if="
+                          candidate.scopeVerification.machineStatus === 'PASSED'
+                        "
+                        class="scope-verification-auto-note"
+                      >
+                        系统预审已通过；批准对应规则任务时将一并记录具名范围确认。
+                      </p>
+                      <template v-else>
+                        <label class="wide">
+                          核验说明
+                          <textarea
+                            v-model="
+                              scopeVerificationNotes[
+                                candidate.scopeVerification.verificationId
+                              ]
+                            "
+                            rows="2"
+                            placeholder="说明原文语义、计划绑定和异常处理依据"
+                          />
+                        </label>
+                        <div class="scope-verification-actions">
+                          <button
+                            type="button"
+                            :disabled="
+                              busy ||
+                              !canConfirmScope(candidate.scopeVerification)
+                            "
+                            @click="
+                              confirmScope(
+                                candidate.scopeVerification,
+                                'VERIFIED',
+                              )
+                            "
+                          >
+                            确认范围核验
+                          </button>
+                          <button
+                            type="button"
+                            class="danger"
+                            :disabled="busy || !canReview || planStale"
+                            @click="
+                              confirmScope(
+                                candidate.scopeVerification,
+                                'REJECTED',
+                              )
+                            "
+                          >
+                            标记范围不通过
+                          </button>
+                        </div>
+                        <p
+                          v-if="
+                            candidate.scopeVerification.machineStatus ===
+                            'BLOCKED'
+                          "
+                          class="admin-alert error"
+                        >
+                          范围存在阻断项，必须先修订候选或完成数据治理并重新生成审核计划。
+                        </p>
+                        <p
+                          v-else-if="
+                            scopeRequiresGovernance(
+                              candidate.scopeVerification,
+                            ) && !canGovernData
+                          "
+                          class="audit-staged-hint"
+                        >
+                          计划绑定异常需要数据治理权限确认后才能完成范围核验。
+                        </p>
+                      </template>
                     </div>
                     <div
                       v-if="mappingSummary(candidate)"
@@ -2404,6 +2711,21 @@ function stateLabel(state: string): string {
                   <small>规则版本 v{{ rule.version }} · {{ rule.ruleKey }}</small>
                 </div>
                 <span class="admin-chip">{{ stateLabel(rule.reviewStatus) }}</span>
+                <span
+                  v-if="rule.scopeVerificationStatus"
+                  class="admin-status"
+                  :data-tone="
+                    scopeVerificationStatusTone(
+                      rule.scopeVerificationStatus,
+                    )
+                  "
+                >
+                  {{
+                    scopeVerificationStatusLabel(
+                      rule.scopeVerificationStatus,
+                    )
+                  }}
+                </span>
               </header>
               <details class="technical-details compact-details">
                 <summary>查看规则技术信息</summary>

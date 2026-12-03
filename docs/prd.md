@@ -2,8 +2,8 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.3 + 2026-12-01 管理后台员工身份增补（保留招生章程导入增补；已吸收 agent-architecture-review.md 的目标态内容，成为**目标态唯一权威**） |
-| 撰写日期 | 2026-11-07（v1.1 对齐：2026-11-18；v1.2 收口：2026-11-18；v1.3 评审修订：2026-11-18；面试范围精简与专业组级草稿：2026-11-23；章程导入：2026-11-24；管理后台身份分域：2026-12-01） |
+| 文档版本 | v1.3 + 2026-12-02 规则范围核验增补（保留员工身份与招生章程导入增补；已吸收 agent-architecture-review.md 的目标态内容，成为**目标态唯一权威**） |
+| 撰写日期 | 2026-11-07（v1.1 对齐：2026-11-18；v1.2 收口：2026-11-18；v1.3 评审修订：2026-11-18；面试范围精简与专业组级草稿：2026-11-23；章程导入：2026-11-24；管理后台身份分域：2026-12-01；规则范围核验：2026-12-02） |
 | 需求来源 | 原架构设计 HTML（2026-10-16 版）为本 PRD 早期转写来源，已过时并被移除（见 git 历史）；现 [agent-architecture.md](./agent-architecture.md) 为图示总览，**待按本 PRD v1.3 重新派生，非权威** |
 | 关联文档 | [可执行规格](./specs/README.md)（Profile / Run 已建立）、[agent-architecture.md](./agent-architecture.md)（图示总览·非权威，待按 v1.3 重派生；[HTML 版](./agent-architecture.html)）、[agent-architecture-review.md](./agent-architecture-review.md)（架构审查报告，结论已吸收进本文，**降级为历史存档**）、[gap-analysis.md](./gap-analysis.md)（代码现状·活文档）、[docs/adr/](./adr/)（决策理由）、[algorithms.md](./algorithms.md)、[development-guide.md](./development-guide.md) |
 | 状态 | 已评审（v1.3 + 2026-11-24 增补） |
@@ -330,7 +330,9 @@ run 生命周期状态：
   到待审核/失败结果，不依赖人工刷新；
 - 同一学校同一报考年只能有一个当前有效章程修订版；错误上传、元数据更正和官方重新发布都创建
   新的不可变修订版，禁止原地覆盖；
-- 切分策略：政策按条款切分，保留父级标题路径，块 300–600 字，重叠 15%；表格转 KV 文本并保留 table_id 回溯；原始文件入对象存储供溯源；
+- 切分策略：政策按条款切分，保留父级标题路径，块 300–600 字；规则抽取额外携带上一篇条款作为
+  指代上下文，但上下文不得单独形成规则证据，当前条款原文和哈希仍是唯一证据边界；表格转 KV
+  文本并保留 table_id 回溯；原始文件入对象存储供溯源；
 - V1 关键词检索使用 `pg_trgm`，接受长句中文关键词路的已知局限；只有 golden set 证明关键词路成为召回瓶颈后，才复评 zhparser / pg_jieba / pg_bigm（见 ADR-0001）；
 - `docs/charters/2025` 的既有 TXT/JSON 原料须转换为 manifest 批量包，通过新链路重新导入；
   旧 `ingest_charters.py` 退出正式增量写库路径。
@@ -498,6 +500,23 @@ run 生命周期状态：
 - 迁移后旧 `admin_account_role` 不再产生管理权限；只有新员工账号和 `employee_role` 可进入
   管理后台。
 
+#### FR-27 规则范围核验（P0）
+
+- 规则范围拆为学校/报考年、适用域、专业作用对象和招生计划绑定四层；每层展示来源类型、
+  原文/计划证据和 `PASSED / NEEDS_REVIEW / BLOCKED` 状态；
+- 无专业指向时默认覆盖当前 release 的全部当年计划专业；`本专业/该专业/上述专业`等代词必须
+  继承上文，无法解析时进入人工异常；
+- 低风险且无歧义的范围可自动预审 `PASSED`；具名审核员批准对应规则时在同一事务中一并确认
+  该范围，不增加独立点击。高风险体检限制、映射歧义、缺失专业和跨规则冲突仍不得由自动预审
+  替代人工，必须保留独立范围核验或数据治理流程；
+- 范围核验按“模板语义 × 省份计划绑定快照”复用，证据完全相同的规则可批量签署，但每个候选
+  独立绑定核验记录；
+- 范围核验记录独立、不可变，保存四层状态、证据、自动预审政策、适配器/计划快照哈希和签署人；
+  任一依赖变化后旧记录失效；
+- 任一范围未核验、被驳回或阻断时，候选批准、覆盖签字和发布全部失败关闭；
+- 未发布审核计划迁移后立即失效；旧 release 已发布规则标记为“旧范围核验缺失”，保留只读复现，
+  完成四层核验前不得进入新 release。
+
 ---
 
 ## 7. 非功能需求
@@ -575,6 +594,7 @@ run 生命周期状态：
 | `POST /v1/admin/auth/setup`、`POST /v1/admin/auth/login` | 内部员工认证 HTTP 路由 | 一次性员工设置凭据；密码 + TOTP/恢复码；独立员工 Cookie |
 | `GET /v1/admin/auth/session`、`POST /v1/admin/auth/logout` | 内部员工会话 HTTP 路由 | 只接受员工登录会话；与用户登录会话互不影响 |
 | `POST /v1/admin/auth/password:change`、`recovery-codes:regenerate`、`totp:rotate` | 员工账户安全 HTTP 路由 | 校验当前密码与 TOTP；改密和轮换撤销全部员工会话 |
+| `POST /v1/admin/rule-review-plans/{plan_id}/scope-verifications/{verification_id}:confirm` | `ConfirmRuleScopeVerification` | 具名员工确认或驳回一组四层范围核验；自动预审不能代替签署 |
 | `GET /v1/account`、`PATCH /v1/account` | `GetAccount/UpdateAccount` | 当前账号资料，禁止客户端指定主体 |
 | `POST /v1/account/*` | 账户安全命令 | 密码、恢复码、同意撤销、退出与不可逆账户删除 |
 | `GET /v1/wishlists` | `ListWishlists` | 每份正式结果只返回最新已保存草稿及状态 |
@@ -634,6 +654,7 @@ run 生命周期状态：
 | LLM 记账 | `llm_call_log` | 扩展预占、结算、逻辑调用与供应商尝试，**不依赖 token_used 事后累加** |
 | 用户账号与会话 | `user_account`、`login_session`、`recovery_code`、`invite_code` | svc-gateway 拥有；只用于用户端，不得进入管理后台 |
 | 员工账号与会话 | `employee_account`、`employee_role`、`employee_session`、`employee_recovery_code`、`employee_security_event` | svc-gateway 拥有；只用于管理后台，员工 ID 与用户账号 ID 不得互换 |
+| 规则范围核验 | `rule_scope_verification`、`rule_scope_verification_member`、`rule_scope_verification_signoff`、`legacy_scope_unverified_rule` | 自动预审和人工签署归 gateway 管理；不写入候选 JSON，不跨依赖快照复用 |
 | 已保存志愿表 | `wishlist_draft_version`、`wishlist_deletion` | 草稿版本归 orchestrator；删除 tombstone 不含拟填专业正文 |
 
 - 需新增/扩展的逻辑记录：run、interrupt、命令幂等回执、执行租约、事件/outbox、画像版本、artifact/结果、数据发布清单、规则及审核记录、模型预占与 attempt 账本——**可在现有 PostgreSQL 实现，不意味每项都要一个服务**。
@@ -781,7 +802,7 @@ run 生命周期状态：
 
 ---
 
-## 13. 关键验收场景（26 条 · 端到端门禁）
+## 13. 关键验收场景（27 条 · 端到端门禁）
 
 > 吸收自审查报告 §10.2。每条既是验收用例，也是 §5.2 主链路各门禁的可测化。测试分层：纯状态/规则单测、跨服务契约测试、受控故障注入、真实数据回归、上线前隐私/安全检查——**不必每次单测都调用付费模型**（M2 起用测试替身，见 ADR-0003）。
 
@@ -813,5 +834,6 @@ run 生命周期状态：
 | T24 | 用户缺少单科/体检事实后拒绝提供 | 只过滤依赖该事实的专业；候选不足时明确说明，不使用 UNKNOWN 凑数 |
 | T25 | 用户 Cookie 调用管理接口，或伪造员工会话/Cookie | 全部拒绝；只有有效员工登录会话可解析员工 principal，用户端和员工端退出互不影响 |
 | T26 | 员工账号连续 90 天未登录后重新访问 | 自动停用并撤销会话；CLI 重新启用时必须显式确认角色，不能仅凭旧密码/TOTP 恢复 |
+| T27 | 规则未点专业、写“本专业”、计划映射缺失或范围未签署 | 无专业指向绑定全部当年计划专业；代词继承上下文；映射缺失阻断；范围未签署时不能批准或发布 |
 
 > 观测口径：同时统计主动执行时间、人工等待、排队、节点重试、预算预占/结算、未知资格与门禁拒绝率。里程碑退出条件见 §9；实施顺序（A→F）见 §9 与 gap-analysis §5。

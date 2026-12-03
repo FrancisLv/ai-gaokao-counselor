@@ -20,6 +20,7 @@
 | [Eligibility Rules Contract](./eligibility-rules-contract.md) | 结构化规则、覆盖声明、三态判定、发布与回滚 | 已确认 |
 | [Charter Import Contract](./charter-import-contract.md) | 招生章程人工/批量导入、修订、处理状态、覆盖与在线资格链 | 已确认 |
 | [Rule Review Workflow Contract](./rule-review-contract.md) | 审核计划、风险分层、自动审核、质量抽样与发布就绪度 | 已确认 |
+| [Charter Rule Review V2 Contract](./charter-rule-review-v2.md) | 完整条款对照、误抽/漏抽异步重抽取、经验与 Skill 版本 | 实施中 |
 | [Evidence Contract](./evidence-contract.md) | 文档/结构化/派生证据、claim 验证与发布门禁 | 已确认 |
 | [LLM Gateway Contract](./llm-gateway-contract.md) | 角色路由、预算预占结算、缓存、重试与调用账本 | 已确认 |
 | [Evaluation and SLO Contract](./evaluation-slo-contract.md) | golden set、指标公式、基线、CI 与发布门禁 | 已确认 |

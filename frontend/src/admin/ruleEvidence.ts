@@ -5,7 +5,8 @@ export interface RuleEvidenceSegment {
 
 type UnknownRecord = Record<string, unknown>;
 
-const sentencePattern = /[^。；;！？!?\n]+[。；;！？!?]?/g;
+const evidenceSentencePattern = /[^。；;！？!?\n]+[。；;！？!?]?/g;
+const evidenceClausePattern = /[^，,。；;！？!?\n]+[，,。；;！？!?]?/g;
 
 const fieldKeywords: Record<string, string[]> = {
   "single_subject_scores.语文": ["语文"],
@@ -44,11 +45,9 @@ const fieldKeywords: Record<string, string[]> = {
 };
 
 const ruleTypeKeywords: Record<string, string[]> = {
-  SUBJECT_REQUIREMENT: ["选科", "科目", "首选", "再选"],
-  SINGLE_SUBJECT_MIN: ["单科", "外语", "英语", "成绩"],
+  SUBJECT_REQUIREMENT: ["选科", "首选科目", "再选科目", "科目要求"],
+  SINGLE_SUBJECT_MIN: ["单科"],
   PHYSICAL_RESTRICTION: [
-    "体检",
-    "身体",
     "色盲",
     "色弱",
     "色觉",
@@ -59,27 +58,36 @@ const ruleTypeKeywords: Record<string, string[]> = {
   GENDER_RESTRICTION: ["性别", "男生", "女生"],
   BATCH_RESTRICTION: ["批次", "提前批", "本科批"],
   TUITION_LIMIT: ["学费", "收费"],
-  OTHER_HARD: ["不得", "不予录取", "限报"],
+  OTHER_HARD: [],
 };
 
 const actionPattern =
   /不得|不予|不能|限报|仅招|只招|须|应当|要求|不低于|不高于|达到|低于|高于/;
+const scopeConditionPattern = /报考|仅限|只限|限报|限定|面向|适用于|招收|招生/;
 
 export function highlightRuleEvidence(
   sourceText: string,
   normalizedRuleJson: string,
+  scopeContext?: {
+    selectedMajorName?: string;
+    majors?: Array<{ majorCode: string; majorName: string }>;
+  },
 ): RuleEvidenceSegment[] {
   const whitespaceNormalized = sourceText.replace(/\r\n?/g, "\n");
-  const sentences = (
-    whitespaceNormalized.match(sentencePattern) ?? [whitespaceNormalized]
+  const evidenceSentences = (
+    whitespaceNormalized.match(evidenceSentencePattern) ??
+    [whitespaceNormalized]
   )
     .map((text) => text.trim())
     .filter(Boolean);
-  if (!sentences.length) return [];
+  if (!evidenceSentences.length) return [];
 
   const rule = parseRule(normalizedRuleJson);
   if (!rule) {
-    return sentences.map((text) => ({ text, highlighted: false }));
+    return evidenceSentences.map((text) => ({
+      text,
+      highlighted: false,
+    }));
   }
   const fields = new Set<string>();
   const numericValues = new Set<number>();
@@ -91,42 +99,107 @@ export function highlightRuleEvidence(
       fieldTokens.add(keyword);
     }
   }
+  const ruleTypeTokens = new Set<string>();
   for (const keyword of ruleTypeKeywords[String(rule.rule_type ?? "")] ?? []) {
-    fieldTokens.add(keyword);
+    ruleTypeTokens.add(keyword);
   }
-  for (const token of stableTokens(rule.reason_code)) {
-    if (token === "ENGLISH") {
-      fieldTokens.add("英语");
-      fieldTokens.add("外语");
-      fieldTokens.add("英文");
-    }
-    if (token === "TUITION") fieldTokens.add("学费");
-    if (token === "GENDER") fieldTokens.add("性别");
+  const scopeTokens = new Set<string>();
+  for (const name of scopeSpecificMajorNames(scopeContext)) {
+    if (name.length >= 2) scopeTokens.add(name);
   }
-  for (const token of stableTokens(rule.rule_key)) {
-    for (const value of String(token).matchAll(/\d{2,3}/g)) {
-      numericValues.add(Number(value[0]));
-    }
-  }
-  for (const value of String(rule.reason_code ?? "").matchAll(/\d{2,3}/g)) {
-    numericValues.add(Number(value[0]));
-  }
+  const strongTokens = new Set([
+    ...fieldTokens,
+    ...ruleTypeTokens,
+    ...scopeTokens,
+  ]);
 
-  return sentences.map((text) => {
-    const fieldMatches = [...fieldTokens].filter((token) =>
-      text.includes(token),
-    ).length;
-    const numberMatches = [...numericValues].filter((value) =>
-      text.includes(String(value)),
-    ).length;
-    const hasAction = actionPattern.test(text);
-    const score =
-      fieldMatches * 4 + numberMatches * 4 + (hasAction ? 2 : 0);
-    return {
-      text,
-      highlighted: fieldMatches > 0 && score >= 6,
-    };
-  });
+  const result: RuleEvidenceSegment[] = [];
+  for (const sentence of evidenceSentences) {
+    if (
+      isRuleSectionHeading(sentence) &&
+      [...strongTokens].some((token) => sentence.includes(token))
+    ) {
+      result.push({ text: sentence, highlighted: true });
+      continue;
+    }
+    const clauses = (
+      sentence.match(evidenceClausePattern) ?? [sentence]
+    )
+      .map((text) => text.trim())
+      .filter(Boolean);
+    const highlighted = clauses.map((text) =>
+      isStrongEvidenceClause(
+        text,
+        fieldTokens,
+        ruleTypeTokens,
+        scopeTokens,
+        numericValues,
+      ),
+    );
+    if (highlighted.some(Boolean) && isProfessionalListSentence(sentence)) {
+      result.push({ text: sentence, highlighted: true });
+      continue;
+    }
+    clauses.forEach((text, index) => {
+      result.push({ text, highlighted: highlighted[index] });
+    });
+  }
+  return result;
+}
+
+function isRuleSectionHeading(sentence: string): boolean {
+  return (
+    /^第[一二三四五六七八九十百千0-9]+条(?:\s|$)/.test(sentence) ||
+    /^[一二三四五六七八九十]+、\s*/.test(sentence)
+  );
+}
+
+function isStrongEvidenceClause(
+  text: string,
+  fieldTokens: Set<string>,
+  ruleTypeTokens: Set<string>,
+  scopeTokens: Set<string>,
+  numericValues: Set<number>,
+): boolean {
+  const fieldMatches = [...fieldTokens].filter((token) =>
+    text.includes(token),
+  ).length;
+  const ruleTypeMatches = [...ruleTypeTokens].filter((token) =>
+    text.includes(token),
+  ).length;
+  const scopeMatches = [...scopeTokens].filter((token) =>
+    text.includes(token),
+  ).length;
+  const numberMatches = [...numericValues].filter((value) =>
+    text.includes(String(value)),
+  ).length;
+  const hasAction = actionPattern.test(text);
+  const hasScopeCondition =
+    scopeMatches > 0 && scopeConditionPattern.test(text);
+  const hasScopedRestriction = scopeMatches > 0 && hasAction;
+  const hasConstraintEvidence =
+    (fieldMatches > 0 || ruleTypeMatches > 0) &&
+    (hasAction || numberMatches > 0) &&
+    (numericValues.size === 0 || numberMatches > 0);
+  return (
+    hasScopeCondition ||
+    hasScopedRestriction ||
+    hasConstraintEvidence
+  );
+}
+
+function isProfessionalListSentence(sentence: string): boolean {
+  if (!sentence.includes("专业") || !sentence.includes("、")) {
+    return false;
+  }
+  return (
+    sentence.includes("专业：") ||
+    sentence.includes("专业:") ||
+    sentence.includes("专业，") ||
+    sentence.includes("专业,") ||
+    sentence.includes("包括") ||
+    sentence.includes("等专业")
+  );
 }
 
 function parseRule(value: string): UnknownRecord | null {
@@ -167,9 +240,19 @@ function collectExpressionEvidence(
   collectExpressionEvidence(node.child, fields, numericValues);
 }
 
-function stableTokens(value: unknown): string[] {
-  return String(value ?? "")
-    .toUpperCase()
-    .split(/[^A-Z0-9]+/)
-    .filter((token) => token.length >= 2);
+function scopeSpecificMajorNames(
+  scopeContext:
+    | {
+        selectedMajorName?: string;
+        majors?: Array<{ majorCode: string; majorName: string }>;
+      }
+    | undefined,
+): string[] {
+  if (!scopeContext) return [];
+  const selected = (scopeContext.selectedMajorName ?? "")
+    .split(/[、,，]/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (selected.length > 0) return selected;
+  return [];
 }

@@ -33,6 +33,22 @@ var directIdentifierPatterns = append(
 	},
 	secretPatterns...,
 )
+var publicDocumentPromptVariableKeys = map[string]struct{}{
+	"application_year":        {},
+	"candidate_plan":          {},
+	"context_text":            {},
+	"document_type":           {},
+	"extraction_skill":        {},
+	"extraction_output":       {},
+	"feedback_kind":           {},
+	"original_candidate_json": {},
+	"profile_fields":          {},
+	"reason_label":            {},
+	"review_note":             {},
+	"school_name":             {},
+	"section_path":            {},
+	"source_text":             {},
+}
 var publicDocumentBlockedPatterns = append(
 	[]*regexp.Regexp{residentIdentityPattern},
 	secretPatterns...,
@@ -73,15 +89,14 @@ func rejectUnsafeInput(req governedRequest) error {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	sourceText := ""
 	publicDocumentValues := []string{}
 	for _, key := range keys {
 		values = append(values, key)
-		if key == "source_text" {
-			sourceText = req.PromptVariables[key]
-			continue
-		}
-		if isPublicDocumentRole(req.Role) && key == "extraction_output" {
+		_, publicDocumentVariable :=
+			publicDocumentPromptVariableKeys[key]
+		if isPublicDocumentRole(req.Role) &&
+			req.DataClassification == dataClassPublicData &&
+			publicDocumentVariable {
 			publicDocumentValues = append(
 				publicDocumentValues,
 				req.PromptVariables[key],
@@ -94,7 +109,7 @@ func rejectUnsafeInput(req governedRequest) error {
 	if isPublicDocumentRole(req.Role) &&
 		req.DataClassification == dataClassPublicData {
 		unsafe = unsafe || containsUnsafePublicDocumentStringValues(
-			append(publicDocumentValues, sourceText),
+			publicDocumentValues,
 		)
 	}
 	if unsafe {

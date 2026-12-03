@@ -315,6 +315,15 @@ service Gateway {
     };
   }
 
+  // 对 NEEDS_REVIEW 或需独立驳回的四层范围完成核验；PASSED 范围随规则批准确认。
+  rpc ConfirmRuleScopeVerification(ConfirmRuleScopeVerificationRequest)
+      returns (RuleReviewPlanReply) {
+    option (google.api.http) = {
+      post: "/v1/admin/rule-review-plans/{plan_id}/scope-verifications/{verification_id}:confirm"
+      body: "*"
+    };
+  }
+
   // 列出当前批次相关计划绑定异常簇。
   rpc ListBindingExceptionClusters(ListBindingExceptionClustersRequest)
       returns (ListBindingExceptionClustersReply) {
@@ -546,6 +555,7 @@ message RuleExtractionCandidateView {
   string audit_disposition = 23;
   string audit_disposition_reason = 24;
   string audit_resolved_candidate_id = 25;
+  RuleScopeVerificationView scope_verification = 26;
 }
 
 message RuleExtractionBatchReply {
@@ -612,6 +622,16 @@ message RuleAuditDispositionInput {
   string covered_candidate_id = 5;
 }
 
+message ConfirmRuleScopeVerificationRequest {
+  string plan_id = 1;
+  string verification_id = 2;
+  int64 expected_revision = 3;
+  string expected_plan_sha256 = 4;
+  string conclusion = 5;
+  string notes = 6;
+  string idempotency_key = 7;
+}
+
 message RuleCoverageSignoff {
   string rule_type = 1;
   string scope_json = 2;
@@ -665,6 +685,39 @@ message RuleReviewPlanView {
   int32 pattern_family_count = 21;
   int32 binding_exception_cluster_count = 22;
   repeated BindingExceptionClusterView binding_exception_clusters = 23;
+  int32 scope_verification_count = 24;
+  int32 scope_verification_pending = 25;
+  int32 scope_verification_blocked = 26;
+}
+
+message RuleScopeVerificationLayerView {
+  string key = 1;
+  string label = 2;
+  string status = 3;
+  string source_type = 4;
+  string summary = 5;
+  string evidence_json = 6;
+}
+
+message RuleScopeVerificationView {
+  string verification_id = 1;
+  string group_key = 2;
+  string rule_template_id = 3;
+  string rule_binding_id = 4;
+  string professional_object_type = 5;
+  string machine_status = 6;
+  repeated RuleScopeVerificationLayerView layers = 7;
+  string evidence_json = 8;
+  string binding_snapshot_json = 9;
+  string binding_sha256 = 10;
+  string dependency_sha256 = 11;
+  string auto_policy_version = 12;
+  string blocking_reason = 13;
+  repeated string candidate_ids = 14;
+  string conclusion = 15;
+  string notes = 16;
+  string reviewed_by = 17;
+  string reviewed_at = 18;
 }
 
 message BindingExceptionClusterView {
@@ -746,6 +799,7 @@ message RuleVersionAdminView {
   string reviewed_by = 11;
   string published_by = 12;
   string failure_reason = 13;
+  string scope_verification_status = 14;
 }
 
 message ListRuleVersionsReply {

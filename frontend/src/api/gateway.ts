@@ -10,12 +10,14 @@ import type {
   ChatSessionDetail,
   CharterImportBatch,
   CharterImportSummary,
+  CharterRuleReview,
   CharterUniversity,
   ConversationReply,
   CreatePlanReply,
   PolicyQueryForm,
   ProfileFieldView,
   RegionAnswer,
+  RuleExtractionSkill,
   RunEvent,
   RunView,
   StructuredProfileForm,
@@ -679,6 +681,36 @@ export async function submitAdminRuleReview(input: {
   return payload.plan;
 }
 
+export async function confirmAdminRuleScopeVerification(input: {
+  planId: string;
+  verificationId: string;
+  expectedRevision: number;
+  expectedPlanSha256: string;
+  conclusion: "VERIFIED" | "REJECTED";
+  notes?: string;
+  idempotencyKey: string;
+}): Promise<AdminRuleReviewPlan> {
+  const response = await fetch(
+    `/v1/admin/rule-review-plans/${encodeURIComponent(input.planId)}/scope-verifications/${encodeURIComponent(input.verificationId)}:confirm`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        plan_id: input.planId,
+        verification_id: input.verificationId,
+        expected_revision: input.expectedRevision,
+        expected_plan_sha256: input.expectedPlanSha256,
+        conclusion: input.conclusion,
+        notes: input.notes ?? "",
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  const payload = await parseResponse<{ plan?: AdminRuleReviewPlan }>(response);
+  if (!payload.plan) throw new Error("ADMIN_REVIEW_PLAN_EMPTY");
+  return payload.plan;
+}
+
 export async function publishAdminRuleReview(input: {
   planId: string;
   idempotencyKey: string;
@@ -697,6 +729,98 @@ export async function publishAdminRuleReview(input: {
   const payload = await parseResponse<{ plan?: AdminRuleReviewPlan }>(response);
   if (!payload.plan) throw new Error("ADMIN_REVIEW_PLAN_EMPTY");
   return payload.plan;
+}
+
+export async function getAdminCharterRuleReview(
+  batchId: string,
+  docId = "",
+): Promise<CharterRuleReview> {
+  const query = new URLSearchParams();
+  if (docId) query.set("doc_id", docId);
+  const encodedQuery = query.toString();
+  const suffix = encodedQuery ? `?${encodedQuery}` : "";
+  const response = await fetch(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(batchId)}${suffix}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<CharterRuleReview>(response);
+}
+
+export async function submitAdminRuleExtractionFeedback(
+  batchId: string,
+  input: {
+    doc_id: string;
+    candidate_id?: string;
+    feedback_kind: "WRONG_RULE" | "MISSING_RULE";
+    reason_code: string;
+    review_note: string;
+    clause_id: string;
+    clause_section: string;
+    clause_start: number;
+    clause_end: number;
+    clause_text: string;
+    clause_sha256?: string;
+    idempotency_key: string;
+  },
+): Promise<CharterRuleReview> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(batchId)}/feedback`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify(input),
+    },
+  );
+  return parseResponse<CharterRuleReview>(response);
+}
+
+export async function completeAdminCharterRuleExtractionReview(input: {
+  batchId: string;
+  docId: string;
+  idempotencyKey: string;
+}): Promise<CharterRuleReview> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(input.batchId)}:complete`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        doc_id: input.docId,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<CharterRuleReview>(response);
+}
+
+export async function retryAdminRuleReextractionJob(input: {
+  jobId: string;
+  idempotencyKey: string;
+}): Promise<CharterRuleReview> {
+  const response = await fetch(
+    `/v1/admin/rule-reextraction-jobs/${encodeURIComponent(input.jobId)}:retry`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({ idempotency_key: input.idempotencyKey }),
+    },
+  );
+  return parseResponse<CharterRuleReview>(response);
+}
+
+export async function publishAdminRuleExtractionSkill(input: {
+  skillVersionId: string;
+  idempotencyKey: string;
+}): Promise<RuleExtractionSkill> {
+  const response = await fetch(
+    `/v1/admin/rule-extraction-skills/${encodeURIComponent(input.skillVersionId)}:publish`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({ idempotency_key: input.idempotencyKey }),
+    },
+  );
+  return parseResponse<RuleExtractionSkill>(response);
 }
 
 export async function listAdminRules(

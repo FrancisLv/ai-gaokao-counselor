@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 文档版本 | v1.0 |
-| 目的 | 把 `prd.md` 的 26 条 FR 逐条对照**真实代码**，给「现状 / 证据文件 / 剩余工作」，并合并 `agent-architecture-review.md` 的 19 项问题，作为拆票与 Codex 上下文的事实底座 |
+| 目的 | 把 `prd.md` 的 27 条 FR 逐条对照**真实代码**，给「现状 / 证据文件 / 剩余工作」，并合并 `agent-architecture-review.md` 的 19 项问题，作为拆票与 Codex 上下文的事实底座 |
 | 基准 | 现状以**仓库代码实测**为准；目标态以 `prd.md` **v1.3** 为准（已修正矛盾与发布范围、为目标态唯一权威）；决策理由以 `docs/adr/` 为准；`agent-architecture-review.md` 已降级为历史存档 |
 | 方法 | 通读 gateway / orchestrator / algo / llmgw / rag / migrations 源码，grep 调用点与表名，不轻信任何登记文本（含审查报告本身） |
 | 生成时间 | 2026-11-18 |
@@ -96,7 +96,7 @@
 | --- | --- | --- | --- | --- | --- |
 | FR-08 结构化/非结构化分流检索（P0） | 🟡 在线 keyword / vector / hybrid + 可选 rerank，POLICY_QA 浏览器证据查看已接 | 唯一主 seam `rag/policy_retrieval.py::RetrievePolicy` 已实现 release 可用性校验、release/候选共享只读快照、`UNSUPPORTED_SCOPE`/`NO_EVIDENCE`、省份/科类/批次/学校/文档类型/有效区间 SQL 共同硬过滤、pg_trgm 关键词路、pgvector 余弦向量路、`RRF(k=60)` 与稳定证据投影；学校筛选保留 `school_id=NULL` 的全国/省级政策，校级文档缺学校身份或全部候选不可投影时统一返回 `NO_EVIDENCE`；hybrid 对单路技术故障按同范围另一路降级并给出稳定 `degraded_reason`，两路均不可用返回 `RETRIEVAL_UNAVAILABLE`；向量查询以有界 `ann_candidates` 直接触发 `idx_chunk_embedding` HNSW 距离访问，并用 `strict_order` 迭代扫描防止域外高相似度候选耗尽；release 可在 RRF 池内启用版本化 rerank；`RunLifecycle` 接受 typed POLICY_QA 并发布 `POLICY_EVIDENCE`，gateway `/v1/policy-queries` 与前端证据卡展示 source/hash/locator/release；验收手册见 `docs/m4a-frontend-acceptance.md` | 最终政策解释、golden set 真实签字基线 | P1-04, P1-13, §9.2 | M4 进行中 |
 | FR-09 非结构化知识问答（P1） | 🟡 子图路由部分接线 | POLICY_QA 已走独立检索生命周期；报告后的 `EXPLAIN_RESULT` 与 `REVISE_PLAN` 路由已接，解释只读父正式结果。通用政策答案生成和可验证解释文案仍待补 | 完整子图路由与 LLM 政策答案生成；依赖 FR-08 在线化 | P2-02 | M6 进行中 |
-| FR-10 离线数据采集与索引管线（P0） | 🟡 首个章程导入闭环 | 迁移 60 新增导入批次、章程身份、不可变修订版、处理事件、解析产物和 release 映射；`internal/gateway/charter_*` 实现 manifest 校验、单文件元数据识别、文件哈希、本地对象存储、PDF/HTML/TXT/JSON 解析、重复/更正/作废、材料 API 和 `OCR_PENDING`；`/admin/materials.html`、`cmd/charter-import`、旧数据 manifest 转换工具和抽取 worker 已建立；`docs/charters/2025/` 仍有 5700+ 原料 | 生产 S3/MinIO 适配器、真实 llm-gateway 下完整抽取验收、全量数据迁移、影子质量评估和在线端到端验收仍待完成；旧 `ingest_charters.py` 不得继续作为正式增量写库入口 | P2-03, ADR-0034 | M4 进行中 |
+| FR-10 离线数据采集与索引管线（P0） | 🟡 首个章程导入闭环 | 迁移 60 新增导入批次、章程身份、不可变修订版、处理事件、解析产物和 release 映射；`internal/gateway/charter_*` 实现 manifest 校验、单文件元数据识别、文件哈希、本地对象存储、PDF/HTML/TXT/JSON 解析、重复/更正/作废、材料 API 和 `OCR_PENDING`；`/admin/materials.html`、`cmd/charter-import`、旧数据 manifest 转换工具和抽取 worker 已建立；抽取 worker 复用条款切分器，保存 `section_path` 并把上一篇条款作为仅用于指代解析的上下文；`docs/charters/2025/` 仍有 5700+ 原料 | 生产 S3/MinIO 适配器、真实 llm-gateway 下完整抽取验收、全量数据迁移、影子质量评估和在线端到端验收仍待完成；旧 `ingest_charters.py` 不得继续作为正式增量写库入口 | P2-03, ADR-0034 | M4 进行中 |
 | FR-11 ETL 四层质检防线（P0） | 🟡 | `scripts/qa_check.py` 存在 | 按 FR-11 四层（结构/语义/交叉/抽样）逐层核实；`etl_run_id` 回溯链 | P1-01 | M4 |
 
 ### 1.3 算法与方案（FR-12 ~ FR-17）
@@ -121,6 +121,7 @@
 | FR | 现状 | 证据（文件:行） | 剩余工作 | 关联 | 里程碑 |
 | --- | --- | --- | --- | --- | --- |
 | FR-26 管理后台身份、页面与访问控制（P0） | ✅ 主流程已接 | 迁移 74 新增 `employee_account`、`employee_role`、`employee_session`、`employee_recovery_code` 和 `employee_security_event`；`internal/gateway/employee_identity.go` 实现一次性设置、Argon2id、TOTP、恢复码、2h/12h 会话、90 天休眠停用与安全事件；`ADMIN_MFA_MODE` 正式默认 `totp`，本机演示可显式 `off`；`employee_http.go` 提供 `/v1/admin/auth/*` 独立 Cookie/CSRF 路由；`admin_store.go` 只接受员工角色；`cmd/rule-admin` 提供开通、授权、停用、重签和列表；前端新增 `/admin/login.html`、`/admin/account.html` 并在材料/规则页统一导航 | 多实例部署前需共享员工登录失败限流；正式环境需注入并轮换 `ADMIN_TOTP_ENCRYPTION_KEY` | ADR-0047、ADR-0048、ADR-0049、ADR-0050 | 2026-12-01 已接 |
+| FR-27 规则范围核验（P0） | ✅ 核心闭环已接 | 迁移 75 新增不可变范围核验、成员映射、人工签署和旧规则标记；`rule_scope_verification.go` 实现学校/年、适用域、专业作用对象、计划绑定四层预审，支持全专业默认、代词异常和高风险人工复核；`PASSED` 范围随具名规则批准在同一事务中签署，`NEEDS_REVIEW/BLOCKED/REJECTED` 仍须独立处理；候选批准和发布 readiness 均检查有效签署 | 还需补正式库全量迁移重放、跨省多绑定 UI 压测和自动预审策略运营报表 | ADR-0051、ADR-0052 | 2026-12-02 已接 |
 
 ### 1.4 生成、校验与治理（FR-18 ~ FR-24）
 
@@ -302,6 +303,8 @@
 - `migrations/49_account_authentication.sql` / `internal/gateway/identity.go` — 受控邀请账号、Argon2id、Cookie 登录、恢复码与删除
 - `migrations/74_employee_identity_realm.sql` / `internal/gateway/employee_identity.go` — 独立员工账号、角色、会话、强制 TOTP、恢复码与 90 天休眠停用
 - `internal/gateway/employee_http.go` / `cmd/rule-admin/main.go` — `/v1/admin/auth/*` 独立认证域与员工生命周期 CLI
+- `migrations/75_rule_scope_verification.sql` / `internal/gateway/rule_scope_verification.go` — 四层范围预审、证据快照、人工签署和发布门禁
+- `internal/gateway/rule_scope_verification_store.go` — 核验组、成员、不可变 signoff 与候选批准门禁
 - `migrations/50_wishlist_deletion.sql` / `services/orchestrator/app/run_lifecycle/service.py` — “我的志愿表”列表、状态、历史、恢复、删除与长期保留
 - `frontend/src/auth` / `frontend/src/account` / `frontend/src/wishlists` — 登录注册、账户自助与志愿表页面
 - `frontend/e2e/real-gateway.spec.ts` — 真实链路生成、低分终态、报告解释、筛选修订与刷新恢复
@@ -314,7 +317,7 @@
 - `migrations/07_policy_chunk_trgm.sql:19,30` — policy_doc / policy_chunk
 - `migrations/15_policy_retrieval_release_scope.sql` — policy 适用域、`policy_chunk_set`、`release_policy_doc` 与检索索引
 - `migrations/16_policy_vector_release_identity.sql` — release 级 policy embedding 模型、向量维度与 index version
-- `docs/prd.md` **v1.3 + 管理后台身份增补**（26 条 FR + §5.2 端到端 15 步 + §8 服务/契约/表映射/证据/旁路 + §9 里程碑 + §10 风险 + §12 验收总则 + §13 26 验收场景）
+- `docs/prd.md` **v1.3 + 规则范围核验增补**（27 条 FR + §5.2 端到端 15 步 + §8 服务/契约/表映射/证据/旁路 + §9 里程碑 + §10 风险 + §12 验收总则 + §13 27 验收场景）
 - `docs/agent-architecture-review.md`（**历史存档**，结论已吸收进 PRD v1.3；P1-01~P1-15 + P2-01~P2-04 + §6.3 + §9 + §10.1）
 - `docs/adr/0034-charter-import-and-eligibility-review.md` — V1 招生章程导入边界、版本/更正、在线资格链
 - `docs/specs/charter-import-contract.md` — 导入清单、状态机、模块接口、覆盖与验收场景

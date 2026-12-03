@@ -1,0 +1,239 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import CharterRuleReviewPage from "./CharterRuleReviewPage.vue";
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function batchPayload(input: {
+  batchId: string;
+  status: string;
+  createdAt?: string;
+  schoolName?: string;
+}) {
+  return {
+    batchId: input.batchId,
+    releaseId: "release-1",
+    status: input.status,
+    sourceSnapshotSha256: "a".repeat(64),
+    promptTemplateKey: "extract",
+    promptTemplateVersion: "v8",
+    responseSchemaKey: "schema",
+    responseSchemaVersion: "v7",
+    modelId: "model",
+    createdBy: "reviewer",
+    createdAt: input.createdAt ?? "2026-12-03T10:00:00Z",
+    candidateCount: 1,
+    pendingCount: 1,
+    approvedCount: 0,
+    rejectedCount: 0,
+    schoolNames: [input.schoolName ?? "测试大学"],
+    applicationYears: [2025],
+  };
+}
+
+function reviewPayload() {
+  return {
+    batch: {
+      batch_id: "batch-1",
+      release_id: "release-1",
+      status: "REVIEW_READY",
+      candidate_count: 1,
+    },
+    documents: [
+      {
+        doc_id: "charter:00000000-0000-0000-0000-000000000001",
+        title: "测试大学2025年招生章程",
+        university_name: "测试大学",
+        application_year: 2025,
+        candidate_count: 1,
+      },
+    ],
+    selected_document: {
+      doc_id: "charter:00000000-0000-0000-0000-000000000001",
+      title: "测试大学2025年招生章程",
+      university_name: "测试大学",
+      application_year: 2025,
+      candidate_count: 1,
+    },
+    revision_id: "00000000-0000-0000-0000-000000000001",
+    full_text:
+      "第一章 总则\n第一条 为规范招生工作，制定本章程。\n第二章 录取规则\n第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。\n第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+    candidates: [
+      {
+        candidate_id: "candidate-1",
+        source_section: "第二章 录取规则 > 第十七条~第十八条",
+        source_text:
+          "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。\n第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json:
+          '{"rule_key":"english","rule_type":"SUBJECT_REQUIREMENT","scope":{"province":"湖南","application_year":2025,"category":"历史类","batch":"本科批","university_id":1},"required_profile_fields":["foreign_language"],"expression":{"op":"NEQ","field":"foreign_language","value":"英语"},"reason_code":"ENGLISH_ONLY"}',
+        compile_status: "VALID",
+        compile_reason: "",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "2026-12-03T10:00:00Z",
+      },
+      {
+        candidate_id: "candidate-not-a-rule",
+        source_section: "第一章 总则 > 第一条",
+        source_text: "为规范招生工作，制定本章程。",
+        clause_classification: "NOT_RELEVANT",
+        normalized_rule_json: "",
+        compile_status: "NEEDS_REVIEW",
+        compile_reason: "",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "2026-12-03T10:01:00Z",
+      },
+    ],
+    feedbacks: [],
+    jobs: [],
+    experiences: [],
+    published_skill: {
+      skill_version_id: "rule_skill_1",
+      parent_version_id: "",
+      status: "PUBLISHED",
+      content: "Skill v1",
+      content_sha256: "a".repeat(64),
+      created_by: "system",
+      created_at: "",
+      published_by: "system",
+      published_at: "",
+    },
+    latest_draft_skill: null,
+    document_review_status: "IN_REVIEW",
+    review_completed_by: "",
+    review_completed_at: "",
+    feedback_reason_options: [
+      {
+        kind: "MISSING_RULE",
+        code: "MISSING_HARD_REQUIREMENT",
+        label: "漏掉了硬性资格要求",
+        description: "原文明确存在不得录取、限报或退档条件。",
+      },
+    ],
+  };
+}
+
+describe("charter rule review page", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the complete charter with rule markers and Chinese feedback reasons", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          const status = new URL(url, "http://localhost").searchParams.get(
+            "status",
+          );
+          return jsonResponse({
+            batches:
+              status === "REVIEW_READY"
+                ? [batchPayload({ batchId: "batch-1", status })]
+                : [],
+          });
+        }
+        if (url === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(reviewPayload());
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("第一章 总则");
+    expect(wrapper.text()).toContain("第十七条");
+    expect(wrapper.text()).toContain("R1");
+    expect(wrapper.text()).toContain("外语语种要求为英语");
+    expect(wrapper.text()).toContain("其他专业不限语种");
+    expect(wrapper.get(".charter-rule-evidence").text()).toContain(
+      "报考英语专业的考生，外语语种要求为英语。",
+    );
+    expect(wrapper.get(".charter-clause-text mark").text()).toContain(
+      "报考英语专业的考生",
+    );
+    expect(wrapper.findAll(".charter-rule-card")).toHaveLength(1);
+    expect(wrapper.findAll(".charter-clause .rule-marker")).toHaveLength(1);
+    expect(
+      wrapper
+        .findAll(".charter-rules-panel .rule-marker")
+        .map((marker) => marker.text()),
+    ).toEqual(["R1"]);
+
+    const missing = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "这里漏掉了规则");
+    expect(missing).toBeTruthy();
+    await missing!.trigger("click");
+
+    expect(wrapper.text()).toContain("漏掉了硬性资格要求");
+    expect(wrapper.text()).toContain(
+      "原文明确存在不得录取、限报或退档条件",
+    );
+    expect(wrapper.text()).not.toContain("MISSING_HARD_REQUIREMENT");
+    wrapper.unmount();
+  });
+
+  it("only lists review-ready and reviewing batches", async () => {
+    const requestedStatuses: string[] = [];
+    const batches = [
+      batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+      batchPayload({
+        batchId: "batch-2",
+        status: "REVIEWING",
+        createdAt: "2026-12-03T09:00:00Z",
+      }),
+      batchPayload({
+        batchId: "batch-extracting",
+        status: "EXTRACTING",
+        createdAt: "2026-12-03T11:00:00Z",
+      }),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          const status = url.searchParams.get("status") ?? "";
+          requestedStatuses.push(status);
+          return jsonResponse({
+            batches: batches.filter((batch) => batch.status === status),
+          });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(reviewPayload());
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(requestedStatuses.sort()).toEqual(["REVIEWING", "REVIEW_READY"]);
+    const batchValues = wrapper
+      .get(".charter-review-picker select")
+      .findAll("option")
+      .map((option) => option.attributes("value"));
+    expect(batchValues).toEqual(["", "batch-1", "batch-2"]);
+    expect(batchValues).not.toContain("batch-extracting");
+    wrapper.unmount();
+  });
+});

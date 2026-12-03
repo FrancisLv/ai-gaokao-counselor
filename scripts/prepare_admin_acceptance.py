@@ -45,6 +45,12 @@ MIGRATIONS = (
     "72_rule_binding_exception_cluster.sql",
     "73_binding_exception_resolution.sql",
     "74_employee_identity_realm.sql",
+    "75_rule_scope_verification.sql",
+    "76_rule_extraction_review_v2.sql",
+    "77_skill_sequential_restriction_dependencies.sql",
+    "78_skill_tighten_prior_scope_inheritance.sql",
+    "79_skill_defer_derived_category_binding.sql",
+    "80_skill_special_plan_scope_fail_closed.sql",
 )
 
 

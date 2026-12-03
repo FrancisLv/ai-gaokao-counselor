@@ -35,6 +35,10 @@ class RuleExtractionRunnerTests(unittest.TestCase):
         third = extractor.source_snapshot_sha256(rows)
         self.assertEqual(first, second)
         self.assertNotEqual(first, third)
+        rows[0]["text"] = "英语专业只招英语语种考生。"
+        rows[0]["section_path"] = "第二章 录取规则 > 第五条"
+        fourth = extractor.source_snapshot_sha256(rows)
+        self.assertNotEqual(first, fourth)
 
     def test_advisory_output_is_not_promoted_to_a_hard_rule(self):
         rows = extractor.candidate_rows(

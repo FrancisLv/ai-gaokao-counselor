@@ -504,6 +504,7 @@ export interface AdminExtractionCandidate {
   auditDispositionReason?: string;
   auditResolvedCandidateId?: string;
   scopeContext?: AdminRuleScopeContext;
+  scopeVerification?: AdminRuleScopeVerification;
 }
 
 export interface AdminRuleScopeMajor {
@@ -525,10 +526,152 @@ export interface AdminRuleScopeContext {
   majors: AdminRuleScopeMajor[];
 }
 
+export interface AdminRuleScopeVerificationLayer {
+  key: "IDENTITY" | "APPLICABILITY" | "PROFESSIONAL_OBJECT" | "PLAN_BINDING";
+  label: string;
+  status: "PASSED" | "NEEDS_REVIEW" | "BLOCKED";
+  sourceType: string;
+  summary: string;
+  evidenceJson: string;
+}
+
+export interface AdminRuleScopeVerification {
+  verificationId: string;
+  groupKey: string;
+  ruleTemplateId: string;
+  ruleBindingId: string;
+  professionalObjectType:
+    | "ALL_CURRENT_PLAN_MAJORS"
+    | "MAJOR_GROUP"
+    | "SPECIFIC_MAJORS"
+    | "UNRESOLVED";
+  machineStatus: "PASSED" | "NEEDS_REVIEW" | "BLOCKED";
+  layers: AdminRuleScopeVerificationLayer[];
+  evidenceJson: string;
+  bindingSnapshotJson: string;
+  bindingSha256: string;
+  dependencySha256: string;
+  autoPolicyVersion: string;
+  blockingReason: string;
+  candidateIds: string[];
+  conclusion: "" | "VERIFIED" | "REJECTED";
+  notes: string;
+  reviewedBy: string;
+  reviewedAt: string;
+}
+
 export interface AdminRuleReleaseReadiness {
   ready: boolean;
   status: string;
   blockingReasons: string[];
+}
+
+export interface CharterRuleReviewDocument {
+  doc_id: string;
+  title: string;
+  university_name: string;
+  application_year: number;
+  candidate_count: number;
+}
+
+export interface RuleFeedbackReasonOption {
+  kind: "WRONG_RULE" | "MISSING_RULE";
+  code: string;
+  label: string;
+  description: string;
+}
+
+export interface CharterRuleReviewFeedback {
+  feedback_id: string;
+  doc_id: string;
+  candidate_id: string;
+  feedback_kind: "WRONG_RULE" | "MISSING_RULE";
+  reason_code: string;
+  reason_label: string;
+  review_note: string;
+  clause_id: string;
+  clause_section: string;
+  clause_start: number;
+  clause_end: number;
+  clause_text: string;
+  clause_sha256: string;
+  reviewed_by: string;
+  created_at: string;
+  reextraction_job_id: string;
+  reextraction_status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED";
+}
+
+export interface RuleReextractionJob {
+  job_id: string;
+  feedback_id: string;
+  skill_version_id: string;
+  status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED";
+  attempt_count: number;
+  result_candidate_ids: string[];
+  error_message: string;
+  created_at: string;
+  started_at: string;
+  completed_at: string;
+}
+
+export interface RuleExtractionSkill {
+  skill_version_id: string;
+  parent_version_id: string;
+  status: "DRAFT" | "PUBLISHED" | "SUPERSEDED";
+  content: string;
+  content_sha256: string;
+  created_by: string;
+  created_at: string;
+  published_by: string;
+  published_at: string;
+}
+
+export interface RuleExtractionExperience {
+  experience_id: string;
+  feedback_id: string;
+  skill_draft_version_id: string;
+  source_skill_version_id: string;
+  principle_text: string;
+  outcome_json: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CharterRuleReviewCandidate {
+  candidate_id: string;
+  source_section: string;
+  source_text: string;
+  clause_classification: string;
+  normalized_rule_json: string;
+  compile_status: string;
+  compile_reason: string;
+  review_status: string;
+  reviewed_by: string;
+  reviewed_at: string;
+  created_at: string;
+}
+
+export interface CharterRuleReview {
+  batch: {
+    batch_id: string;
+    release_id: string;
+    status: string;
+    candidate_count: number;
+  };
+  documents: CharterRuleReviewDocument[];
+  selected_document: CharterRuleReviewDocument;
+  revision_id: string;
+  full_text: string;
+  candidates: CharterRuleReviewCandidate[];
+  feedbacks: CharterRuleReviewFeedback[];
+  jobs: RuleReextractionJob[];
+  experiences: RuleExtractionExperience[];
+  published_skill: RuleExtractionSkill | null;
+  latest_draft_skill: RuleExtractionSkill | null;
+  document_review_status: "IN_REVIEW" | "COMPLETED";
+  review_completed_by: string;
+  review_completed_at: string;
+  feedback_reason_options: RuleFeedbackReasonOption[];
 }
 
 export interface AdminRuleReviewTask {
@@ -568,6 +711,9 @@ export interface AdminRuleReviewPlan {
   patternFamilyCount: number;
   bindingExceptionClusterCount: number;
   bindingExceptionClusters: AdminBindingExceptionCluster[];
+  scopeVerificationCount: number;
+  scopeVerificationPending: number;
+  scopeVerificationBlocked: number;
   tasks: AdminRuleReviewTask[];
   readiness: AdminRuleReleaseReadiness;
 }
@@ -659,4 +805,5 @@ export interface AdminRuleVersion {
   reviewedBy?: string;
   publishedBy?: string;
   failureReason?: string;
+  scopeVerificationStatus?: "VERIFIED" | "UNVERIFIED" | "LEGACY_SCOPE_UNVERIFIED";
 }

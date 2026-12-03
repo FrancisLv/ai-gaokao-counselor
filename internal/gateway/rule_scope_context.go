@@ -86,10 +86,6 @@ func (p *PostgresAdmin) loadRuleScopeContext(
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(scope.MajorGroup) == "" &&
-		len(scope.MajorCodeSet()) == 0 {
-		return contextValue, nil
-	}
 	majorCodes := scope.MajorCodeSet()
 	rows, err := p.pool.Query(ctx, `
 		SELECT DISTINCT major_code, major_name
@@ -103,6 +99,8 @@ func (p *PostgresAdmin) loadRuleScopeContext(
 		      ($6 <> '' AND btrim(major_group, '（）()') = btrim($6, '（）()'))
 		      OR
 		      ($6 = '' AND cardinality($7::text[]) > 0 AND major_code = ANY($7))
+		      OR
+		      ($6 = '' AND cardinality($7::text[]) = 0)
 		  )
 		ORDER BY major_code, major_name`,
 		scope.UniversityID,

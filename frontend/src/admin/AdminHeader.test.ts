@@ -20,6 +20,7 @@ describe("admin header", () => {
     expect(primaryLinks.map((link) => link.text())).toEqual([
       "材料管理",
       "规则审核",
+      "新版抽取审核",
     ]);
     expect(wrapper.get(".admin-main-nav a.active").text()).toBe("规则审核");
     expect(wrapper.find('.admin-main-nav a[href="/admin/account.html"]').exists())

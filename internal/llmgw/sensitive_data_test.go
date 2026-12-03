@@ -50,6 +50,36 @@ func TestRuleExtractAllowsPublicPolicyFactsButRejectsIdentifiers(t *testing.T) {
 	}
 }
 
+func TestRuleRolesAllowPolicyFactsInPublicDocumentPromptVariables(t *testing.T) {
+	request := governedRequest{
+		Role:               "rule_extract",
+		DataClassification: dataClassPublicData,
+		Messages: []ProviderMessage{{
+			Role:    "user",
+			Content: "抽取这段官方招生材料中的资格要求。",
+		}},
+		PromptVariables: map[string]string{
+			"source_text":    "本条规定新生入学后的复查程序。",
+			"context_text":   "色觉异常考生不得报考相关专业。",
+			"candidate_plan": "物理类|本科批|01|080901|计算机科学与技术|色盲色弱限报",
+		},
+		TraceID: "trace-rule-extract-context",
+	}
+	if err := rejectUnsafeInput(request); err != nil {
+		t.Fatalf("公开章程的上下文和计划备注被拒绝: %v", err)
+	}
+
+	request.Role = "rule_audit"
+	if err := rejectUnsafeInput(request); err != nil {
+		t.Fatalf("公开章程遗漏审计的上下文被拒绝: %v", err)
+	}
+
+	request.PromptVariables["context_text"] = "身份证 11010519491231002X"
+	if err := rejectUnsafeInput(request); err == nil {
+		t.Fatal("公开材料上下文仍应拒绝居民身份证号")
+	}
+}
+
 func TestRuleExtractRenderedMessagesUsePublicDocumentPolicy(t *testing.T) {
 	messages := []ProviderMessage{
 		{

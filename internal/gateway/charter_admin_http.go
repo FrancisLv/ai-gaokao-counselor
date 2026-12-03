@@ -46,6 +46,26 @@ type ruleCandidateRevisionHTTPRequest struct {
 	IdempotencyKey string          `json:"idempotency_key"`
 }
 
+type charterRuleReviewFeedbackHTTPRequest struct {
+	DocID          string `json:"doc_id"`
+	CandidateID    string `json:"candidate_id"`
+	FeedbackKind   string `json:"feedback_kind"`
+	ReasonCode     string `json:"reason_code"`
+	ReviewNote     string `json:"review_note"`
+	ClauseID       string `json:"clause_id"`
+	ClauseSection  string `json:"clause_section"`
+	ClauseStart    int    `json:"clause_start"`
+	ClauseEnd      int    `json:"clause_end"`
+	ClauseText     string `json:"clause_text"`
+	ClauseSHA256   string `json:"clause_sha256"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+type charterRuleReviewCompleteHTTPRequest struct {
+	DocID          string `json:"doc_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 	route := server.Route("/")
 	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
@@ -271,6 +291,130 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		}
 		return ctx.Result(http.StatusOK, revision)
 	})
+	route.GET("/v1/admin/charter-rule-reviews/{batch_id}", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		review, err := service.admin.GetCharterRuleReview(
+			ctx,
+			principal,
+			ctx.Vars().Get("batch_id"),
+			ctx.Query().Get("doc_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, review)
+	})
+	route.POST("/v1/admin/charter-rule-reviews/{batch_id}/feedback", func(ctx khttp.Context) error {
+		principal, err := service.requireRuleReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		var payload charterRuleReviewFeedbackHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		review, err := service.admin.SubmitRuleExtractionFeedback(
+			ctx,
+			principal,
+			RuleExtractionFeedbackInput{
+				BatchID:        ctx.Vars().Get("batch_id"),
+				DocID:          payload.DocID,
+				CandidateID:    payload.CandidateID,
+				FeedbackKind:   payload.FeedbackKind,
+				ReasonCode:     payload.ReasonCode,
+				ReviewNote:     payload.ReviewNote,
+				ClauseID:       payload.ClauseID,
+				ClauseSection:  payload.ClauseSection,
+				ClauseStart:    payload.ClauseStart,
+				ClauseEnd:      payload.ClauseEnd,
+				ClauseText:     payload.ClauseText,
+				ClauseSHA256:   payload.ClauseSHA256,
+				IdempotencyKey: payload.IdempotencyKey,
+			},
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, review)
+	})
+	route.POST("/v1/admin/charter-rule-reviews/{batch_id}:complete", func(ctx khttp.Context) error {
+		principal, err := service.requireRuleReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		var payload charterRuleReviewCompleteHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.DocID) == "" ||
+			strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "DOC_AND_IDEMPOTENCY_KEY_REQUIRED")
+		}
+		review, err := service.admin.CompleteCharterRuleExtractionReview(
+			ctx,
+			principal,
+			ctx.Vars().Get("batch_id"),
+			payload.DocID,
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, review)
+	})
+	route.POST("/v1/admin/rule-reextraction-jobs/{job_id}:retry", func(ctx khttp.Context) error {
+		principal, err := service.requireRuleReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if err := requireCharterActionKey(ctx.Request()); err != nil {
+			return err
+		}
+		review, err := service.admin.RetryRuleReextractionJob(
+			ctx,
+			principal,
+			ctx.Vars().Get("job_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, review)
+	})
+	route.POST("/v1/admin/rule-extraction-skills/{skill_version_id}:publish", func(ctx khttp.Context) error {
+		principal, err := service.requireRulePublisher(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if err := requireCharterActionKey(ctx.Request()); err != nil {
+			return err
+		}
+		skill, err := service.admin.PublishRuleExtractionSkill(
+			ctx,
+			principal,
+			ctx.Vars().Get("skill_version_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, skill)
+	})
 }
 
 func (s *Service) requireRuleReviewer(ctx context.Context) (string, error) {
@@ -285,6 +429,23 @@ func (s *Service) requireRuleReviewer(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if err := s.admin.RequireRole(ctx, principal, "RULE_REVIEWER"); err != nil {
+		return "", adminStatusError(err)
+	}
+	return principal, nil
+}
+
+func (s *Service) requireRulePublisher(ctx context.Context) (string, error) {
+	if s.admin == nil {
+		return "", status.Error(codes.Unavailable, "ADMIN_SERVICE_UNAVAILABLE")
+	}
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := s.requireAdminRequest(ctx, principal); err != nil {
+		return "", err
+	}
+	if err := s.admin.RequireRole(ctx, principal, "RULE_PUBLISHER"); err != nil {
 		return "", adminStatusError(err)
 	}
 	return principal, nil

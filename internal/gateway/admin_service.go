@@ -389,6 +389,46 @@ func (s *Service) SubmitRuleReview(
 	return &gatewayv1.RuleReviewPlanReply{Plan: adminRuleReviewPlanView(plan)}, nil
 }
 
+func (s *Service) ConfirmRuleScopeVerification(
+	ctx context.Context,
+	req *gatewayv1.ConfirmRuleScopeVerificationRequest,
+) (*gatewayv1.RuleReviewPlanReply, error) {
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireAdminRequest(ctx, principal); err != nil {
+		return nil, err
+	}
+	if err := validateCSRF(ctx); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.GetPlanId()) == "" ||
+		strings.TrimSpace(req.GetVerificationId()) == "" ||
+		req.GetExpectedRevision() <= 0 ||
+		strings.TrimSpace(req.GetExpectedPlanSha256()) == "" ||
+		strings.TrimSpace(req.GetIdempotencyKey()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "SCOPE_VERIFICATION_IDENTITY_REQUIRED")
+	}
+	plan, err := s.admin.ConfirmRuleScopeVerification(
+		ctx,
+		principal,
+		req.GetPlanId(),
+		req.GetVerificationId(),
+		req.GetExpectedPlanSha256(),
+		req.GetExpectedRevision(),
+		req.GetConclusion(),
+		req.GetNotes(),
+		req.GetIdempotencyKey(),
+	)
+	if err != nil {
+		return nil, adminStatusError(err)
+	}
+	return &gatewayv1.RuleReviewPlanReply{
+		Plan: adminRuleReviewPlanView(plan),
+	}, nil
+}
+
 func (s *Service) EvaluateRuleRelease(
 	ctx context.Context,
 	req *gatewayv1.EvaluateRuleReleaseRequest,
@@ -479,6 +519,7 @@ func (s *Service) ListRuleVersions(
 			ReviewedBy:                rule.ReviewedBy,
 			PublishedBy:               rule.PublishedBy,
 			FailureReason:             rule.FailureReason,
+			ScopeVerificationStatus:   rule.ScopeVerificationStatus,
 		})
 	}
 	return reply, nil
@@ -606,6 +647,48 @@ func adminCandidateView(
 	if candidate.ScopeContext != nil {
 		view.ScopeContext = adminRuleScopeContextView(candidate.ScopeContext)
 	}
+	if candidate.ScopeVerification != nil {
+		view.ScopeVerification = adminRuleScopeVerificationView(
+			candidate.ScopeVerification,
+		)
+	}
+	return view
+}
+
+func adminRuleScopeVerificationView(
+	verification *RuleScopeVerification,
+) *gatewayv1.RuleScopeVerificationView {
+	view := &gatewayv1.RuleScopeVerificationView{
+		VerificationId:         verification.VerificationID,
+		GroupKey:               verification.GroupKey,
+		RuleTemplateId:         verification.RuleTemplateID,
+		RuleBindingId:          verification.RuleBindingID,
+		ProfessionalObjectType: verification.ProfessionalObjectType,
+		MachineStatus:          verification.MachineStatus,
+		EvidenceJson:           verification.EvidenceJSON,
+		BindingSnapshotJson:    verification.BindingSnapshotJSON,
+		BindingSha256:          verification.BindingSHA256,
+		DependencySha256:       verification.DependencySHA256,
+		AutoPolicyVersion:      verification.AutoPolicyVersion,
+		BlockingReason:         verification.BlockingReason,
+		CandidateIds:           append([]string(nil), verification.CandidateIDs...),
+	}
+	for _, layer := range verification.Layers {
+		view.Layers = append(view.Layers, &gatewayv1.RuleScopeVerificationLayerView{
+			Key:          layer.Key,
+			Label:        layer.Label,
+			Status:       layer.Status,
+			SourceType:   layer.SourceType,
+			Summary:      layer.Summary,
+			EvidenceJson: layer.EvidenceJSON,
+		})
+	}
+	if verification.Signoff != nil {
+		view.Conclusion = verification.Signoff.Conclusion
+		view.Notes = verification.Signoff.Notes
+		view.ReviewedBy = verification.Signoff.ReviewedBy
+		view.ReviewedAt = adminOptionalTime(verification.Signoff.ReviewedAt)
+	}
 	return view
 }
 
@@ -657,7 +740,10 @@ func adminRuleReviewPlanView(plan RuleReviewPlan) *gatewayv1.RuleReviewPlanView 
 		BindingExceptionClusterCount: int32(
 			plan.BindingExceptionClusterCount,
 		),
-		Readiness: adminRuleReleaseReadiness(plan.Readiness),
+		ScopeVerificationCount:   int32(plan.ScopeVerificationCount),
+		ScopeVerificationPending: int32(plan.ScopeVerificationPending),
+		ScopeVerificationBlocked: int32(plan.ScopeVerificationBlocked),
+		Readiness:                adminRuleReleaseReadiness(plan.Readiness),
 	}
 	for _, task := range plan.Tasks {
 		taskView := &gatewayv1.RuleReviewTaskView{

@@ -31,7 +31,7 @@ from import_rule_extraction_candidates import (
 
 PRINCIPAL = "rule-extract-service"
 PROMPT_KEY = "m8_rule_extract"
-PROMPT_VERSION = "v7"
+PROMPT_VERSION = "v9"
 SCHEMA_KEY = "m8_rule_extract_v1"
 SCHEMA_VERSION = "v7"
 DOCUMENT_TYPES = ("charter", "policy", "physical_exam", "university_notice")
@@ -134,6 +134,10 @@ def source_snapshot_sha256(rows: list[dict[str, Any]]) -> str:
         digest.update(str(row["chunk_id"]).encode("utf-8"))
         digest.update(b"\0")
         digest.update(str(row["text_sha256"]).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(str(row.get("section_path") or "").encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(row.get("context_text") or "").encode("utf-8"))
         digest.update(b"\0")
         digest.update(str(row["text"]).encode("utf-8"))
         digest.update(b"\0")
@@ -244,6 +248,7 @@ def extract_clause(
     chunk: dict[str, Any],
     profile_fields: dict[str, Any] | None = None,
     candidate_plan_text: str = "",
+    extraction_skill: str = "",
 ) -> dict[str, Any]:
     request = llmgw_pb2.ChatRequest(
         trace=common_pb2.Trace(
@@ -278,6 +283,8 @@ def extract_clause(
             "application_year": str(chunk.get("application_year") or ""),
             "document_type": str(chunk.get("document_type") or ""),
             "section_path": str(chunk.get("section_path") or ""),
+            "context_text": str(chunk.get("context_text") or ""),
+            "extraction_skill": str(extraction_skill or ""),
             "source_text": str(chunk["text"]),
             "profile_fields": profile_field_catalog_text(
                 profile_fields or {}
@@ -430,18 +437,24 @@ def persist_candidates(
         conn.commit()
 
 
-def finish_internal_run(dsn: str, *, run_id: str, failed: bool) -> None:
+def finish_internal_run(
+    dsn: str,
+    *,
+    run_id: str,
+    failed: bool,
+    stage: str = "RULE_EXTRACT_COMPLETE",
+) -> None:
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute(
             """
             UPDATE run
             SET state = %s,
-                stage = 'RULE_EXTRACT_COMPLETE',
+                stage = %s,
                 active_execution_started_at = NULL,
                 updated_at = NOW()
             WHERE run_id = %s
             """,
-            ("FAILED" if failed else "SUCCEEDED", run_id),
+            ("FAILED" if failed else "SUCCEEDED", stage, run_id),
         )
 
 

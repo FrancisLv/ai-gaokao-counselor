@@ -1,0 +1,419 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  clauseRuleTextSegments,
+  mapCandidatesToClauses,
+  selectRuleClauseExcerpt,
+  splitCharterClauses,
+  visibleRuleCandidates,
+} from "./charterRuleReviewModel";
+
+describe("charter rule review model", () => {
+  it("splits complete charter into clause blocks", () => {
+    const text = [
+      "第一章 总则",
+      "第一条 为规范招生工作，制定本章程。",
+      "第二章 录取规则",
+      "第五条 报考英语专业的考生，本专业只招英语语种考生。",
+    ].join("\n");
+
+    const clauses = splitCharterClauses(text);
+
+    expect(clauses.map((clause) => clause.label)).toContain("第一条");
+    expect(clauses.map((clause) => clause.label)).toContain("第五条");
+    expect(clauses.at(-1)?.sectionPath).toContain("第二章 录取规则");
+  });
+
+  it("maps one clause to multiple candidates", () => {
+    const clauses = splitCharterClauses(
+      "第一条 色盲和色弱考生不得报考农学。",
+    );
+    const mapped = mapCandidatesToClauses(clauses, [
+      {
+        candidate_id: "candidate-1",
+        source_section: "第一章 > 第一条",
+        source_text: "色盲和色弱考生不得报考农学。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json: JSON.stringify({
+          rule_type: "PHYSICAL_RESTRICTION",
+          expression: {
+            op: "EQ",
+            field: "physical_exam.color_vision",
+            value: "COLOR_BLIND",
+          },
+        }),
+        compile_status: "VALID",
+        compile_reason: "",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "",
+      },
+      {
+        candidate_id: "candidate-2",
+        source_section: "第一章 > 第一条",
+        source_text: "色盲和色弱考生不得报考农学。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json: JSON.stringify({
+          rule_type: "PHYSICAL_RESTRICTION",
+          expression: {
+            op: "EQ",
+            field: "physical_exam.color_vision",
+            value: "COLOR_WEAK",
+          },
+        }),
+        compile_status: "VALID",
+        compile_reason: "",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "",
+      },
+    ]);
+
+    expect(mapped[0].candidateIDs).toEqual(["candidate-1", "candidate-2"]);
+  });
+
+  it("does not put a language rule marker on a shared following clause", () => {
+    const clauses = splitCharterClauses(
+      "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。\n" +
+        "第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+    );
+    const mapped = mapCandidatesToClauses(clauses, [
+      {
+        candidate_id: "english",
+        source_section: "第五章 > 第十七条~第十八条",
+        source_text:
+          "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。\n" +
+          "第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json: JSON.stringify({
+          rule_type: "SUBJECT_REQUIREMENT",
+          expression: {
+            op: "NEQ",
+            field: "foreign_language",
+            value: "英语",
+          },
+        }),
+        compile_status: "NEEDS_REVIEW",
+        compile_reason: "",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "2026-12-03T10:00:00Z",
+      },
+    ]);
+
+    expect(
+      mapped.find((clause) => clause.label === "第十七条")?.candidateIDs,
+    ).toEqual(["english"]);
+    expect(
+      mapped.find((clause) => clause.label === "第十八条")?.candidateIDs,
+    ).toEqual([]);
+  });
+
+  it("hides candidates without a normalized rule and renumbers visible rules implicitly", () => {
+    const visible = visibleRuleCandidates([
+      {
+        candidate_id: "not-a-rule",
+        source_section: "第一章 > 第一条",
+        source_text: "这是一般说明。",
+        clause_classification: "NOT_RELEVANT",
+        normalized_rule_json: "",
+        compile_status: "NEEDS_REVIEW",
+        compile_reason: "",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "2026-12-03T10:00:00Z",
+      },
+      {
+        candidate_id: "real-rule",
+        source_section: "第一章 > 第二条",
+        source_text: "色弱考生不得报考农学。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json: '{"rule_key":"color-weak"}',
+        compile_status: "VALID",
+        compile_reason: "",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "2026-12-03T10:01:00Z",
+      },
+    ]);
+
+    expect(visible.map((candidate) => candidate.candidate_id)).toEqual([
+      "real-rule",
+    ]);
+  });
+
+  it("keeps the complete single-rule clause including heading and trailing scope", () => {
+    const excerpt = selectRuleClauseExcerpt(
+      "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。",
+      JSON.stringify({
+        rule_type: "OTHER_HARD",
+        required_profile_fields: ["foreign_language"],
+        expression: {
+          op: "NEQ",
+          field: "foreign_language",
+          value: "ENGLISH",
+        },
+      }),
+    );
+
+    expect(excerpt).toBe(
+      "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。",
+    );
+  });
+
+  it("keeps only the matching numbered restriction inside a multi-item clause", () => {
+    const clause =
+      "1.轻度色觉异常不能录取的专业：农学、园林等专业。\n" +
+      "2.色觉异常II度不能录取的专业：应用气象学等专业。";
+    const excerpt = selectRuleClauseExcerpt(
+      clause,
+      JSON.stringify({
+        rule_type: "PHYSICAL_RESTRICTION",
+        required_profile_fields: ["physical_exam.color_vision"],
+        expression: {
+          op: "EQ",
+          field: "physical_exam.color_vision",
+          value: "COLOR_WEAK",
+        },
+      }),
+    );
+
+    expect(excerpt).toContain("1.轻度色觉异常");
+    expect(excerpt).not.toContain("2.色觉异常II度");
+    expect(
+      clauseRuleTextSegments(
+        clause,
+        JSON.stringify({
+          rule_type: "PHYSICAL_RESTRICTION",
+          expression: {
+            op: "EQ",
+            field: "physical_exam.color_vision",
+            value: "COLOR_WEAK",
+          },
+        }),
+      ).filter((segment) => segment.highlighted),
+    ).toHaveLength(1);
+  });
+
+  it("includes explicitly referenced prior items without including later items", () => {
+    const clause =
+      "1.轻度色觉异常(俗称色弱)不能录取的专业：农学、园林等专业。\n" +
+      "2.色觉异常II度(俗称色盲)不能录取的专业，除同轻度色觉异常外，还包括应用气象学等专业。\n" +
+      "3.不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的导线、按键、信号灯、几何图形者不能录取的专业：除同轻度色觉异常、色觉异常II度两类列出专业外，还包括土地资源管理等专业。";
+    const colorWeak = selectRuleClauseExcerpt(
+      clause,
+      JSON.stringify({
+        rule_type: "PHYSICAL_RESTRICTION",
+        required_profile_fields: ["physical_exam.color_vision"],
+        expression: {
+          op: "EQ",
+          field: "physical_exam.color_vision",
+          value: "COLOR_WEAK",
+        },
+      }),
+    );
+    const colorBlind = selectRuleClauseExcerpt(
+      clause,
+      JSON.stringify({
+        rule_type: "PHYSICAL_RESTRICTION",
+        required_profile_fields: ["physical_exam.color_vision"],
+        expression: {
+          op: "EQ",
+          field: "physical_exam.color_vision",
+          value: "COLOR_BLIND",
+        },
+      }),
+    );
+    const colorDiscrimination = selectRuleClauseExcerpt(
+      clause,
+      JSON.stringify({
+        rule_type: "PHYSICAL_RESTRICTION",
+        required_profile_fields: ["physical_exam.color_discrimination"],
+        expression: {
+          op: "EQ",
+          field: "physical_exam.color_discrimination",
+          value: "IMPAIRED",
+        },
+      }),
+    );
+
+    expect(colorWeak).toContain("1.轻度色觉异常");
+    expect(colorWeak).not.toContain("2.色觉异常II度");
+    expect(colorBlind).toContain("1.轻度色觉异常");
+    expect(colorBlind).toContain("2.色觉异常II度");
+    expect(colorBlind).not.toContain("3.不能准确识别");
+    expect(colorDiscrimination).toContain("1.轻度色觉异常");
+    expect(colorDiscrimination).toContain("2.色觉异常II度");
+    expect(colorDiscrimination).toContain("3.不能准确识别");
+  });
+
+  it("locates graduate-status evidence in the second clause instead of falling back to language requirements", () => {
+    const languageClause =
+      "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。";
+    const graduateClause =
+      "第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。";
+    const rule = JSON.stringify({
+      rule_type: "OTHER_HARD",
+      required_profile_fields: ["graduate_status"],
+      expression: {
+        op: "NEQ",
+        field: "graduate_status",
+        value: "FRESH",
+      },
+    });
+
+    expect(selectRuleClauseExcerpt(languageClause, rule)).toBe("");
+    expect(selectRuleClauseExcerpt(graduateClause, rule)).toContain("第十八条");
+  });
+
+  it("hides a limited special-plan rule when its professional scope is unresolved", () => {
+    const visible = visibleRuleCandidates([
+      {
+        candidate_id: "r5",
+        source_section: "第五章 > 第十七条~第十八条",
+        source_text:
+          "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json: JSON.stringify({
+          rule_type: "OTHER_HARD",
+          scope: {
+            province: "湖南",
+            university_id: 2578,
+            application_year: 2025,
+            batch: "本科批",
+          },
+          required_profile_fields: ["graduate_status"],
+          expression: {
+            op: "NEQ",
+            field: "graduate_status",
+            value: "FRESH",
+          },
+        }),
+        compile_status: "NEEDS_REVIEW",
+        compile_reason: "OMISSION_AUDIT_AMBIGUOUS_MAPPING",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "2026-12-03T10:00:00Z",
+      },
+    ]);
+
+    expect(visible).toEqual([]);
+  });
+
+  it("keeps an English rule with resolved major scope when the shared chunk also contains an unresolved special plan", () => {
+    const source =
+      "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。\n第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。";
+    const candidate = (
+      id: string,
+      rule: Record<string, unknown>,
+    ) => ({
+      candidate_id: id,
+      source_section: "第五章 > 第十七条~第十八条",
+      source_text: source,
+      clause_classification: "HARD_REQUIREMENT",
+      normalized_rule_json: JSON.stringify(rule),
+      compile_status: "NEEDS_REVIEW",
+      compile_reason: "OMISSION_AUDIT_AMBIGUOUS_MAPPING",
+      review_status: "PENDING",
+      reviewed_by: "",
+      reviewed_at: "",
+      created_at: "2026-12-03T10:00:00Z",
+    });
+    const visible = visibleRuleCandidates([
+      candidate("english", {
+        rule_type: "SUBJECT_REQUIREMENT",
+        scope: {
+          province: "湖南",
+          university_id: 2578,
+          application_year: 2025,
+          category: "历史类",
+          batch: "本科批",
+          major_group: "（101）",
+          major_code: "11",
+        },
+        expression: {
+          op: "NEQ",
+          field: "foreign_language",
+          value: "英语",
+        },
+      }),
+      candidate("orientation", {
+        rule_type: "OTHER_HARD",
+        scope: {
+          province: "湖南",
+          university_id: 2578,
+          application_year: 2025,
+          batch: "本科批",
+        },
+        expression: {
+          op: "NEQ",
+          field: "graduate_status",
+          value: "FRESH",
+        },
+      }),
+    ]);
+
+    expect(visible.map((item) => item.candidate_id)).toEqual(["english"]);
+  });
+
+  it("deduplicates the same extracted rule when only category and plan codes differ", () => {
+    const source =
+      "3.不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的导线、按键、信号灯、几何图形者不能录取的专业：农学、园林等专业。";
+    const candidate = (
+      id: string,
+      category: string,
+      codes: string[],
+      createdAt: string,
+    ) => ({
+      candidate_id: id,
+      source_section: "第五章 > 第二十四条",
+      source_text: source,
+      clause_classification: "HARD_REQUIREMENT",
+      normalized_rule_json: JSON.stringify({
+        rule_type: "PHYSICAL_RESTRICTION",
+        scope: {
+          province: "湖南",
+          university_id: 2578,
+          application_year: 2025,
+          category,
+          batch: "本科批",
+          major_codes: codes,
+        },
+        required_profile_fields: ["physical_exam.color_discrimination"],
+        expression: {
+          op: "EQ",
+          field: "physical_exam.color_discrimination",
+          value: "IMPAIRED",
+        },
+      }),
+      compile_status: "PENDING",
+      compile_reason: "",
+      review_status: "PENDING",
+      reviewed_by: "",
+      reviewed_at: "",
+      created_at: createdAt,
+    });
+    const visible = visibleRuleCandidates([
+      candidate(
+        "physical",
+        "物理类",
+        ["16", "17", "18"],
+        "2026-12-03T10:00:00Z",
+      ),
+      candidate(
+        "history",
+        "历史类",
+        ["7", "12"],
+        "2026-12-03T10:01:00Z",
+      ),
+    ]);
+
+    expect(visible.map((item) => item.candidate_id)).toEqual(["physical"]);
+  });
+});

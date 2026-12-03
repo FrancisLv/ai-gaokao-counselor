@@ -60,6 +60,10 @@ type RuleReviewPlan struct {
 	PatternFamilyCount           int
 	BindingExceptionClusterCount int
 	BindingExceptionClusters     []BindingExceptionCluster
+	ScopeVerifications           []RuleScopeVerification
+	ScopeVerificationCount       int
+	ScopeVerificationPending     int
+	ScopeVerificationBlocked     int
 	Tasks                        []RuleReviewTask
 	Readiness                    RuleReleaseReadiness
 }
@@ -633,6 +637,10 @@ func evaluateRuleRelease(
 	blocking := []string{}
 	pending := false
 	sampleFailed := false
+	scopePending := false
+	scopeRejected := false
+	scopeBlocked := false
+	scopeMissing := false
 	requiredRuleTypes := map[string]bool{}
 	for _, task := range plan.Tasks {
 		if task.Lane != ruleReviewLaneAudit &&
@@ -646,12 +654,44 @@ func evaluateRuleRelease(
 			(task.Lane == ruleReviewLaneException || task.Lane == ruleReviewLaneAuto) {
 			requiredRuleTypes[task.RuleType] = true
 		}
+		if task.Lane == ruleReviewLaneException ||
+			task.Lane == ruleReviewLaneAuto {
+			for _, member := range task.Members {
+				if member.ScopeVerification == nil {
+					scopeMissing = true
+				}
+			}
+		}
+	}
+	for _, verification := range plan.ScopeVerifications {
+		if verification.MachineStatus == ruleScopeStatusBlocked {
+			scopeBlocked = true
+		}
+		if verification.Signoff == nil {
+			scopePending = true
+			continue
+		}
+		if verification.Signoff.Conclusion == "REJECTED" {
+			scopeRejected = true
+		}
 	}
 	if pending {
 		blocking = append(blocking, "REVIEW_TASKS_PENDING")
 	}
 	if sampleFailed {
 		blocking = append(blocking, "QUALITY_SAMPLE_FAILED")
+	}
+	if scopeMissing {
+		blocking = append(blocking, "SCOPE_VERIFICATION_MISSING")
+	}
+	if scopeBlocked {
+		blocking = append(blocking, "SCOPE_VERIFICATION_BLOCKED")
+	}
+	if scopePending {
+		blocking = append(blocking, "SCOPE_VERIFICATION_PENDING")
+	}
+	if scopeRejected {
+		blocking = append(blocking, "SCOPE_VERIFICATION_REJECTED")
 	}
 	if plan.OmissionAuditStatus != "" &&
 		plan.OmissionAuditStatus != "COMPLETE" {
@@ -737,4 +777,29 @@ func validateRuleAuditDispositionForOwner(owner, disposition string) error {
 		}
 	}
 	return ErrAdminConflict
+}
+
+// A named reviewer approving a rule also signs scope groups that already passed
+// deterministic pre-review. Scope groups requiring manual review, a stale
+// signature, or an explicit rejection remain independent gates.
+func scopeSignoffNeededForRuleApproval(
+	machineStatus string,
+	existingConclusion string,
+	existingDependencySHA256 string,
+	dependencySHA256 string,
+) (bool, error) {
+	switch strings.ToUpper(strings.TrimSpace(existingConclusion)) {
+	case "VERIFIED":
+		if existingDependencySHA256 == dependencySHA256 {
+			return false, nil
+		}
+		return false, ErrAdminConflict
+	case "":
+	default:
+		return false, ErrAdminConflict
+	}
+	if strings.ToUpper(strings.TrimSpace(machineStatus)) != ruleScopeStatusPassed {
+		return false, ErrAdminConflict
+	}
+	return true, nil
 }

@@ -76,6 +76,7 @@ type AdminCandidate struct {
 	AuditDispositionReason   string
 	AuditResolvedCandidateID string
 	ScopeContext             *AdminRuleScopeContext
+	ScopeVerification        *RuleScopeVerification
 }
 
 type AdminRuleScopeMajor struct {
@@ -98,19 +99,20 @@ type AdminRuleScopeContext struct {
 }
 
 type AdminRule struct {
-	RuleID             string
-	Version            int
-	RuleKey            string
-	RuleType           string
-	ScopeJSON          string
-	RequiredFieldsJSON string
-	ExpressionJSON     string
-	ReasonCode         string
-	ReviewStatus       string
-	ReleaseID          string
-	ReviewedBy         string
-	PublishedBy        string
-	FailureReason      string
+	RuleID                  string
+	Version                 int
+	RuleKey                 string
+	RuleType                string
+	ScopeJSON               string
+	RequiredFieldsJSON      string
+	ExpressionJSON          string
+	ReasonCode              string
+	ReviewStatus            string
+	ReleaseID               string
+	ReviewedBy              string
+	PublishedBy             string
+	FailureReason           string
+	ScopeVerificationStatus string
 }
 
 type RuleCandidateRevision struct {
@@ -157,6 +159,11 @@ type AdminStore interface {
 	GetBatch(context.Context, string) (AdminBatch, []AdminCandidate, error)
 	ReviewCandidate(context.Context, string, string, string) error
 	ReviseCandidate(context.Context, string, string, json.RawMessage, string, string) (RuleCandidateRevision, error)
+	GetCharterRuleReview(context.Context, string, string, string) (CharterRuleReview, error)
+	SubmitRuleExtractionFeedback(context.Context, string, RuleExtractionFeedbackInput) (CharterRuleReview, error)
+	RetryRuleReextractionJob(context.Context, string, string) (CharterRuleReview, error)
+	CompleteCharterRuleExtractionReview(context.Context, string, string, string) (CharterRuleReview, error)
+	PublishRuleExtractionSkill(context.Context, string, string) (RuleExtractionSkill, error)
 	PromoteCandidate(context.Context, string, string) (string, int, error)
 	AttestCoverage(context.Context, string, string, string, map[string]any, string) error
 	PrepareRuleReview(context.Context, string, string, string) (RuleReviewPlan, error)
@@ -164,6 +171,7 @@ type AdminStore interface {
 	ListBindingExceptionClusters(context.Context, string) ([]BindingExceptionCluster, error)
 	ResolveBindingExceptionCluster(context.Context, string, BindingExceptionResolutionInput) (BindingExceptionCluster, error)
 	SubmitRuleReview(context.Context, string, string, int64, string, []RuleReviewDecision, []RuleAuditDisposition, []RuleCoverageSignoff) (RuleReviewPlan, error)
+	ConfirmRuleScopeVerification(context.Context, string, string, string, string, int64, string, string, string) (RuleReviewPlan, error)
 	EvaluateRuleRelease(context.Context, string) (RuleReleaseReadiness, error)
 	PublishRuleReview(context.Context, string, string) (RuleReviewPlan, error)
 	ListRules(context.Context, string, int, int) ([]AdminRule, error)
@@ -733,7 +741,32 @@ func (p *PostgresAdmin) ListRules(
 		        rule.review_status, COALESCE(rule.release_id, ''),
 		        COALESCE(rule.reviewed_by, ''),
 		        COALESCE(rule.published_by, ''),
-		        COALESCE(rule.revoke_reason, '')
+		        COALESCE(rule.revoke_reason, ''),
+		        CASE
+		            WHEN EXISTS (
+		                SELECT 1 FROM legacy_scope_unverified_rule legacy
+		                WHERE legacy.rule_id = rule.rule_id
+		                  AND legacy.version = rule.version
+		            ) THEN 'LEGACY_SCOPE_UNVERIFIED'
+		            WHEN EXISTS (
+		                SELECT 1
+		                FROM rule_extraction_candidate candidate
+		                JOIN rule_scope_verification_member member
+		                  ON member.candidate_id = candidate.candidate_id
+		                JOIN rule_scope_verification verification
+		                  ON verification.verification_id =
+		                     member.verification_id
+		                JOIN rule_scope_verification_signoff signoff
+		                  ON signoff.verification_id =
+		                     verification.verification_id
+		                WHERE candidate.promoted_rule_id = rule.rule_id
+		                  AND candidate.promoted_rule_version = rule.version
+		                  AND signoff.conclusion = 'VERIFIED'
+		                  AND signoff.dependency_sha256 =
+		                      verification.dependency_sha256
+		            ) THEN 'VERIFIED'
+		            ELSE 'UNVERIFIED'
+		        END
 		 FROM rule_version rule
 		 WHERE (
 		     $1 = ''
@@ -775,6 +808,7 @@ func (p *PostgresAdmin) ListRules(
 			&rule.ReviewedBy,
 			&rule.PublishedBy,
 			&rule.FailureReason,
+			&rule.ScopeVerificationStatus,
 		); err != nil {
 			return nil, err
 		}

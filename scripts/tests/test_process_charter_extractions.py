@@ -16,6 +16,55 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterExtractionWorkerTests(unittest.TestCase):
+    def test_missing_province_adapter_defers_binding(self) -> None:
+        adapter, deferred_reason = MODULE._province_adapter_for_prepared(
+            {
+                "item": {
+                    "provinces": ["安徽"],
+                    "application_year": 2025,
+                },
+                "chunk_rows": [{}],
+            }
+        )
+
+        self.assertIsNone(adapter)
+        self.assertEqual(
+            deferred_reason,
+            "PROVINCE_BINDING_DEFERRED:安徽:2025",
+        )
+
+    def test_invalid_province_adapter_still_fails_closed(self) -> None:
+        with patch.object(
+            MODULE,
+            "load_province_adapter",
+            side_effect=ValueError("PROVINCE_ADAPTER_IDENTITY_MISMATCH:安徽:2025"),
+        ):
+            with self.assertRaisesRegex(
+                ValueError,
+                "PROVINCE_ADAPTER_IDENTITY_MISMATCH",
+            ):
+                MODULE._province_adapter_for_prepared(
+                    {
+                        "item": {
+                            "provinces": ["安徽"],
+                            "application_year": 2025,
+                        },
+                        "chunk_rows": [{}],
+                    }
+                )
+
+    def test_loads_published_extraction_skill_from_mapping_row(self) -> None:
+        class FakeConnection:
+            def execute(self, _query):
+                return self
+
+            def fetchone(self):
+                return {"content": "规则抽取 Skill v5"}
+
+        skill = MODULE.load_published_extraction_skill(FakeConnection())
+
+        self.assertEqual(skill, "规则抽取 Skill v5")
+
     def test_loads_active_major_alias_resolutions_for_binding(self) -> None:
         class FakeConnection:
             def execute(self, _query, _params):
@@ -62,17 +111,71 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             chunk={
                 "chunk_id": "chunk-1",
                 "text": "色盲考生不得报考农学。",
+                "context_text": "第四条 农学专业介绍。",
                 "text_sha256": "a" * 64,
             },
             extraction_output={"clause_classification": "NOT_RELEVANT", "rules": []},
             profile_fields={},
             candidate_plan_text="",
+            extraction_skill="规则抽取 Skill v1",
         )
 
         self.assertEqual(result["status"], "INCOMPLETE")
         self.assertEqual(len(result["findings"]), 1)
         self.assertEqual(result["review_note"], "发现遗漏")
         self.assertEqual(stub.request.timeout_ms, 0)
+        self.assertEqual(
+            stub.request.prompt_variables["context_text"],
+            "第四条 农学专业介绍。",
+        )
+        self.assertEqual(
+            stub.request.prompt_variables["extraction_skill"],
+            "规则抽取 Skill v1",
+        )
+
+    def test_rule_audit_cannot_quote_previous_clause_as_current_evidence(self) -> None:
+        class FakeStub:
+            def Chat(self, request, metadata):
+                self.request = request
+                self.metadata = metadata
+                return MODULE.llmgw_pb2.ChatResponse(
+                    structured_output={
+                        "status": "COMPLETE",
+                        "findings": [
+                            {
+                                "kind": "MISSING_REQUIREMENT",
+                                "source_quote": "上一篇条款才有英语限制。",
+                                "reason": "审计误把上文当作当前证据。",
+                            }
+                        ],
+                        "review_note": "",
+                    }
+                )
+
+        result = MODULE.audit_extraction(
+            FakeStub(),
+            batch_id="00000000-0000-0000-0000-000000000001",
+            config_release_id="config-release",
+            session_id="00000000-0000-0000-0000-000000000002",
+            run_id="00000000-0000-0000-0000-000000000003",
+            chunk={
+                "chunk_id": "chunk-1",
+                "text": "当前条款只规定复查程序。",
+                "context_text": "上一篇条款才有英语限制。",
+                "text_sha256": "a" * 64,
+            },
+            extraction_output={
+                "clause_classification": "NOT_RELEVANT",
+                "rules": [],
+            },
+            profile_fields={},
+            candidate_plan_text="",
+            extraction_skill="规则抽取 Skill v1",
+        )
+
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["findings"], [])
+        self.assertIn("审计引用不在当前条款原文内", result["review_note"])
 
     def test_rule_extract_uses_server_configured_timeout(self) -> None:
         class FakeStub:
@@ -96,14 +199,24 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             chunk={
                 "chunk_id": "chunk-1",
                 "text": "第一章 总则。",
+                "context_text": "上文条款。",
                 "text_sha256": "a" * 64,
             },
             profile_fields={},
             candidate_plan_text="",
+            extraction_skill="规则抽取 Skill v1",
         )
 
         self.assertEqual(result["clause_classification"], "NOT_RELEVANT")
         self.assertEqual(stub.request.timeout_ms, 0)
+        self.assertEqual(
+            stub.request.prompt_variables["context_text"],
+            "上文条款。",
+        )
+        self.assertEqual(
+            stub.request.prompt_variables["extraction_skill"],
+            "规则抽取 Skill v1",
+        )
 
     def test_worker_rejects_config_release_without_audit_role(self) -> None:
         with self.assertRaisesRegex(
@@ -111,6 +224,117 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             "CONFIG_RELEASE_MISSING_ROLES:rule_audit",
         ):
             MODULE.validate_worker_roles({"rule_extract"})
+
+    def test_worker_rejects_config_release_with_stale_prompt_versions(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CONFIG_RELEASE_MISSING_PROMPTS:m8_rule_extract@v9",
+        ):
+            MODULE.validate_worker_prompts(
+                {
+                    (
+                        MODULE.RULE_AUDIT_PROMPT_KEY,
+                        MODULE.RULE_AUDIT_PROMPT_VERSION,
+                    )
+                }
+            )
+
+    def test_worker_accepts_current_prompt_and_schema_versions(self) -> None:
+        MODULE.validate_worker_prompts(set(MODULE.REQUIRED_WORKER_PROMPTS))
+        MODULE.validate_worker_schemas(set(MODULE.REQUIRED_WORKER_SCHEMAS))
+
+    def test_reextraction_builds_draft_skill_without_overwriting_published(self) -> None:
+        principle, draft, changed = MODULE.build_skill_draft(
+            "# 已发布 Skill\n- 原规则",
+            job={
+                "feedback_kind": "WRONG_RULE",
+                "reason_label": "这只是建议或提醒",
+                "review_note": "慎重报考只是提醒，不应形成硬规则。",
+                "clause_text": "建议色弱考生慎重报考。",
+            },
+            candidate_count=0,
+            output={
+                "clause_classification": "ADVISORY",
+                "review_note": "无硬规则",
+            },
+            rows=[],
+        )
+
+        self.assertIn("建议、慎重、提醒", principle)
+        self.assertTrue(changed)
+        self.assertTrue(draft.startswith("# 已发布 Skill"))
+        self.assertIn("审核经验原则", draft)
+
+    def test_skill_draft_deduplicates_an_existing_principle(self) -> None:
+        principle, draft, changed = MODULE.build_skill_draft(
+            "## 审核经验原则\n- 原文使用建议、慎重、提醒等非禁止性表述时，不应形成会产生 FAIL 的硬性资格规则。",
+            job={
+                "feedback_kind": "WRONG_RULE",
+                "reason_label": "这只是建议或提醒",
+                "review_note": "重复原则不应再次写入。",
+                "clause_text": "建议色弱考生慎重报考。",
+            },
+            candidate_count=0,
+            output={
+                "clause_classification": "ADVISORY",
+                "review_note": "无硬规则",
+            },
+            rows=[],
+        )
+
+        self.assertFalse(changed)
+        self.assertNotIn("重复原则不应再次写入", draft)
+
+    def test_reextraction_prompt_uses_bound_skill_and_review_feedback(self) -> None:
+        class FakeStub:
+            def Chat(self, request, metadata):
+                self.request = request
+                self.metadata = metadata
+                return MODULE.llmgw_pb2.ChatResponse(
+                    structured_output={
+                        "clause_classification": "NOT_RELEVANT",
+                        "rules": [],
+                    }
+                )
+
+        stub = FakeStub()
+        result = MODULE.reextract_clause(
+            stub,
+            job={
+                "job_id": "00000000-0000-0000-0000-000000000004",
+                "school_name": "测试大学",
+                "application_year": 2025,
+                "clause_section": "第二章 > 第十条",
+                "feedback_kind": "WRONG_RULE",
+                "reason_label": "这只是建议或提醒",
+                "review_note": "慎重报考不是硬规则。",
+                "skill_content": "只有明确限报表述才形成规则。",
+                "original_rule": '{"rule_type":"OTHER_HARD"}',
+                "clause_start": 20,
+                "clause_end": 40,
+                "clause_text": "建议色弱考生慎重报考。",
+                "full_text": "第一章 总则\n建议色弱考生慎重报考。",
+            },
+            config_release_id="config-release",
+            session_id="00000000-0000-0000-0000-000000000002",
+            run_id="00000000-0000-0000-0000-000000000003",
+            profile_fields={},
+            candidate_plan_text="",
+        )
+
+        self.assertEqual(result["clause_classification"], "NOT_RELEVANT")
+        self.assertEqual(
+            stub.request.prompt_template_key,
+            MODULE.RULE_REEXTRACT_PROMPT_KEY,
+        )
+        self.assertEqual(
+            stub.request.prompt_variables["extraction_skill"],
+            "只有明确限报表述才形成规则。",
+        )
+        self.assertEqual(
+            stub.request.prompt_variables["review_note"],
+            "慎重报考不是硬规则。",
+        )
 
     def test_audit_findings_force_rules_in_the_chunk_to_manual_review(self) -> None:
         candidates = [
@@ -169,6 +393,71 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         self.assertIs(got[0], info)
         self.assertIs(got[1], deterministic)
 
+    def test_pre_batch_failure_marks_item_failed(self) -> None:
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def commit(self):
+                return None
+
+        item = {
+            "import_id": "charter_import_aaaaaaaaaaaaaaaa",
+            "item_index": 0,
+            "revision_id": "00000000-0000-0000-0000-000000000001",
+            "text_content": "第一章 总则",
+        }
+        mark_failed = Mock()
+        with (
+            patch.object(MODULE.psycopg, "connect", return_value=FakeConnection()),
+            patch.object(MODULE, "chunk_text", return_value=["第一章 总则"]),
+            patch.object(
+                MODULE,
+                "extraction_chunks",
+                return_value=[{"chunk_id": "c1"}],
+            ),
+            patch.object(
+                MODULE,
+                "source_snapshot_sha256",
+                return_value="a" * 64,
+            ),
+            patch.object(
+                MODULE,
+                "ensure_import_release",
+                return_value="target-release",
+            ),
+            patch.object(
+                MODULE,
+                "load_profile_fields",
+                return_value={"field": {}},
+            ),
+            patch.object(
+                MODULE,
+                "load_published_extraction_skill",
+                side_effect=KeyError(0),
+            ),
+            patch.object(MODULE, "mark_failed", mark_failed),
+        ):
+            with self.assertRaises(KeyError):
+                MODULE.process_charter_batch(
+                    "postgresql://test",
+                    [item],
+                    stub=object(),
+                    config_release_id="config-release",
+                    created_by="worker",
+                    model_id="deepseek-v4-pro",
+                )
+
+        mark_failed.assert_called_once()
+        self.assertEqual(mark_failed.call_args.kwargs["item"], item)
+        self.assertIn(
+            "EXTRACTION_ABORTED",
+            mark_failed.call_args.kwargs["error"],
+        )
+
     def test_gateway_transport_failure_marks_outstanding_item_failed(self) -> None:
         class FakeConnection:
             def __enter__(self):
@@ -201,6 +490,11 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             patch.object(MODULE, "source_snapshot_sha256", return_value="a" * 64),
             patch.object(MODULE, "ensure_import_release", return_value="target-release"),
             patch.object(MODULE, "load_profile_fields", return_value={"field": {}}),
+            patch.object(
+                MODULE,
+                "load_published_extraction_skill",
+                return_value="规则抽取 Skill v1",
+            ),
             patch.object(MODULE, "load_candidate_plan", return_value=([], "plan")),
             patch.object(
                 MODULE,
@@ -262,6 +556,57 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         self.assertIn("第一章 总则", chunks[0])
         self.assertEqual("".join(chunks).count("甲"), 320)
         self.assertEqual("".join(chunks).count("乙"), 320)
+
+    def test_charter_chunks_keep_clause_path_and_previous_context(self) -> None:
+        text = "\n".join(
+            [
+                "第一章 总则",
+                "第一条 为规范招生工作，制定本章程。",
+                "第二章 录取规则",
+                "第五条 报考英语专业的考生，本专业只招收英语语种考生。",
+                "第六条 其他专业不限语种。",
+            ]
+        )
+
+        chunks = MODULE.charter_chunks(text)
+
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(
+            chunks[1]["section_path"],
+            "第二章 录取规则 > 第五条~第六条",
+        )
+        self.assertIn("本专业只招收英语语种考生", chunks[1]["text"])
+        self.assertIn("第一条", chunks[1]["context_text"])
+        self.assertIn("为规范招生工作", chunks[1]["context_text"])
+        self.assertEqual(chunks[0]["context_text"], "")
+
+    def test_extraction_chunks_carry_section_and_context(self) -> None:
+        item = {
+            "revision_id": "00000000-0000-0000-0000-000000000001",
+            "title": "测试大学章程",
+            "school_name": "测试大学",
+            "university_id": 1001,
+            "provinces": ["湖南"],
+            "batches": ["本科批"],
+            "application_year": 2025,
+        }
+        rows = MODULE.extraction_chunks(
+            item,
+            [
+                {
+                    "text": "第五条 本专业只招英语语种考生。",
+                    "section_path": "第二章 录取规则 > 第五条",
+                    "context_text": "第四条 英语专业……",
+                }
+            ],
+        )
+
+        self.assertEqual(
+            rows[0]["section_path"],
+            "第二章 录取规则 > 第五条",
+        )
+        self.assertEqual(rows[0]["context_text"], "第四条 英语专业……")
+        self.assertEqual(rows[0]["text_sha256"], MODULE.sha256_text(rows[0]["text"]))
 
     def test_schema_rejection_is_retained_as_manual_review_candidate(self) -> None:
         class FakeRpcError(MODULE.grpc.RpcError):

@@ -203,6 +203,10 @@ CREATED
 - `charter_processing_artifact`：解析文本、切分结果和规则抽取批次映射；
 - `release_charter_revision`：release 绑定的章程修订版与证据集合。
 
+规则抽取块必须复用解析层的条款切分结果，保存 `section_path`，并携带上一篇条款作为指代上下文。
+上下文只用于解析“本专业/该专业/上述专业”等跨句引用，不能单独生成规则；候选证据仍只绑定当前
+条款原文及其哈希。抽取批次来源快照必须同时覆盖条款正文、`section_path` 和指代上下文。
+
 约束建议：
 
 - `charter_identity` 对“学校 + 报考年 + `document_type=charter`”唯一；

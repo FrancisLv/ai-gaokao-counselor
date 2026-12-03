@@ -565,6 +565,65 @@ func TestRuleAuditDispositionIsRestrictedToFindingOwner(t *testing.T) {
 	}
 }
 
+func TestScopeSignoffNeededForRuleApproval(t *testing.T) {
+	const dependency = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tests := []struct {
+		name               string
+		machineStatus      string
+		existingConclusion string
+		existingDependency string
+		wantNeeded         bool
+		wantError          bool
+	}{
+		{
+			name:          "passed scope is signed with rule approval",
+			machineStatus: ruleScopeStatusPassed,
+			wantNeeded:    true,
+		},
+		{
+			name:               "existing verified scope is not duplicated",
+			machineStatus:      ruleScopeStatusPassed,
+			existingConclusion: "VERIFIED",
+			existingDependency: dependency,
+		},
+		{
+			name:               "stale verified scope is rejected",
+			machineStatus:      ruleScopeStatusPassed,
+			existingConclusion: "VERIFIED",
+			existingDependency: strings.Repeat("b", 64),
+			wantError:          true,
+		},
+		{
+			name:          "needs review scope remains independent",
+			machineStatus: ruleScopeStatusNeedsReview,
+			wantError:     true,
+		},
+		{
+			name:               "rejected scope remains blocked",
+			machineStatus:      ruleScopeStatusPassed,
+			existingConclusion: "REJECTED",
+			existingDependency: dependency,
+			wantError:          true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			needed, err := scopeSignoffNeededForRuleApproval(
+				test.machineStatus,
+				test.existingConclusion,
+				test.existingDependency,
+				dependency,
+			)
+			if (err != nil) != test.wantError {
+				t.Fatalf("error = %v, wantError %v", err, test.wantError)
+			}
+			if needed != test.wantNeeded {
+				t.Fatalf("needed = %v, want %v", needed, test.wantNeeded)
+			}
+		})
+	}
+}
+
 func TestValidateRuleCoverageSignoffsRequiresExplicitSchoolScope(t *testing.T) {
 	plan := ruleCoverageValidationPlan()
 	err := validateRuleCoverageSignoffs(plan, []RuleCoverageSignoff{{

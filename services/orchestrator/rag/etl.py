@@ -208,10 +208,13 @@ def _merge_short_articles(
     articles: list[tuple[str, str]],
     chapter_prefix: str,
     max_len: int = MAX_CHUNK_LEN,
+    min_len: int = MIN_CHUNK_LEN,
 ) -> list[Chunk]:
     """将短条合并到 300-600 字区间，输出 Chunk 列表。"""
     if max_len <= 0:
         raise ValueError("max_len 必须为正整数")
+    if min_len < 0 or min_len > max_len:
+        raise ValueError("min_len 必须位于 0 到 max_len 之间")
     chunks: list[Chunk] = []
     buf_text = ""
     buf_articles: list[str] = []
@@ -243,7 +246,7 @@ def _merge_short_articles(
         if len(candidate) > max_len:
             _flush()
             candidate = text
-        if len(candidate) >= min(MIN_CHUNK_LEN, max_len):
+        if len(candidate) >= min(min_len, max_len):
             # 合并后达到下限 → 产出
             buf_text = candidate
             buf_articles.append(title)
@@ -253,7 +256,7 @@ def _merge_short_articles(
             buf_articles.append(title)
 
     # 处理尾部短条：如果 < MIN_CHUNK_LEN，合并到上一个 chunk
-    if buf_text and len(buf_text) < MIN_CHUNK_LEN:
+    if buf_text and len(buf_text) < min_len:
         if chunks and len(chunks[-1].text) + 1 + len(buf_text) <= max_len:
             # 合并到最后一个 chunk
             last_chunk = chunks[-1]
@@ -269,11 +272,21 @@ def _merge_short_articles(
     return chunks
 
 
-def split_charter(text: str, meta: DocMeta) -> list[Chunk]:
+def split_charter(
+    text: str,
+    meta: DocMeta,
+    *,
+    max_chunk_len: int = MAX_CHUNK_LEN,
+    min_chunk_len: int = MIN_CHUNK_LEN,
+) -> list[Chunk]:
     """将一份章程文本切分为 Chunk 列表。
 
     核心入口。实现「条为原子 + 智能合并」策略。
     """
+    if max_chunk_len < 2:
+        raise ValueError("max_chunk_len 必须至少为 2")
+    if min_chunk_len < 0 or min_chunk_len > max_chunk_len:
+        raise ValueError("min_chunk_len 必须位于 0 到 max_chunk_len 之间")
     sections = _split_into_sections(text)
     all_chunks: list[Chunk] = []
 
@@ -291,8 +304,8 @@ def split_charter(text: str, meta: DocMeta) -> list[Chunk]:
         else:
             path = f"{buf_sections[0]}~{buf_sections[-1]}"
         # 如果超过 MAX_CHUNK_LEN，拆分
-        if len(buf_text) > MAX_CHUNK_LEN:
-            sub_parts = _split_long_text(buf_text, MAX_CHUNK_LEN)
+        if len(buf_text) > max_chunk_len:
+            sub_parts = _split_long_text(buf_text, max_chunk_len)
             for part in sub_parts:
                 all_chunks.append(Chunk(text=part, section_path=path))
         else:
@@ -311,10 +324,10 @@ def split_charter(text: str, meta: DocMeta) -> list[Chunk]:
             if chapter_summary or chapter_title:
                 # 尝试合并短章
                 candidate = f"{buf_text}\n{prefix}".strip() if buf_text else prefix
-                if len(candidate) > MAX_CHUNK_LEN and buf_text:
+                if len(candidate) > max_chunk_len and buf_text:
                     _flush_buf()
                     candidate = prefix
-                if len(candidate) >= MIN_CHUNK_LEN:
+                if len(candidate) >= min_chunk_len:
                     # 合并后达到下限 → 产出
                     buf_text = candidate
                     buf_sections.append(chapter_prefix)
@@ -330,7 +343,15 @@ def split_charter(text: str, meta: DocMeta) -> list[Chunk]:
         # 重复上下文限制长度，完整章名在路径中、完整概述在正文中。
         summary = re.split(r"(?<=[。；;！？!?])", chapter_summary, maxsplit=1)[0][:80]
         prefix = f"【{chapter_prefix[:100]}】{summary}"
-        merged = _merge_short_articles(articles, chapter_prefix, MAX_CHUNK_LEN - len(prefix) - 1)
+        if len(prefix) > max_chunk_len - 2:
+            prefix = prefix[: max(0, max_chunk_len - 2)]
+        body_max_len = max(1, max_chunk_len - len(prefix) - 1)
+        merged = _merge_short_articles(
+            articles,
+            chapter_prefix,
+            body_max_len,
+            min_len=min(min_chunk_len, body_max_len),
+        )
 
         # 给每个 chunk 加上章概述前缀
         for chunk in merged:

@@ -198,6 +198,10 @@ ChatRequest
 - `SENSITIVE_ELIGIBILITY_DATA`、`SECRET`、route 未允许的类别，以及无法可靠
   分离的手机号/身份证号/邮箱/健康等直接敏感原文，均在持久化和 provider 调用前
   返回 `SENSITIVE_DATA_NOT_ALLOWED`。
+- `rule_extract / rule_audit + PUBLIC_DATA` 的 Prompt 变量使用显式公开材料白名单：
+  `source_text`、`context_text`、`candidate_plan`、`extraction_output`、学校/年份/章节和画像字段
+  目录按公开招生材料处理，允许“色盲、色弱、视力”等政策词及官方联系邮箱/电话；居民身份证号、
+  密钥和其他未知 Prompt 变量仍按严格规则拒绝。
 - 已脱敏规则只发送字段语义与 `PASS/FAIL/UNKNOWN` 结论，不发送原始健康、色觉、
   视力、性别、户籍或学籍事实。provider 回显未脱敏内容时按实际 usage 结算后
   丢弃响应并返回同一稳定错误。

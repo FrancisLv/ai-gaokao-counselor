@@ -29,6 +29,10 @@ export default defineConfig({
         report: resolve(__dirname, "report.html"),
         school: resolve(__dirname, "school.html"),
         admin: resolve(__dirname, "admin/rules.html"),
+        charterRuleReview: resolve(
+          __dirname,
+          "admin/charter-rule-review.html",
+        ),
         materials: resolve(__dirname, "admin/materials.html"),
         adminLogin: resolve(__dirname, "admin/login.html"),
         adminAccount: resolve(__dirname, "admin/account.html"),

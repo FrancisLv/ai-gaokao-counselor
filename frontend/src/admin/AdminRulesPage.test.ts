@@ -457,8 +457,6 @@ describe("rule review admin", () => {
     expect(wrapper.text()).toContain("未发现硬性要求");
     expect(wrapper.text()).toContain("需人工判断");
     expect(wrapper.text()).toContain("抽查复核");
-    expect(wrapper.text()).toContain("系统初审");
-    expect(wrapper.text()).toContain("未启用");
     expect(wrapper.text()).toContain(
       "所有硬性规则都需要人工判断",
     );
@@ -1930,6 +1928,240 @@ describe("rule review admin", () => {
     expect(wrapper.text()).toContain("缺少书面申请要求");
     expect(wrapper.text()).toContain("缺少监护人签署要求");
     expect(wrapper.text()).toContain("缺少应届高中毕业身份要求");
+    wrapper.unmount();
+  });
+
+  it("shows four-layer evidence for a scope that needs independent review", async () => {
+    let confirmedBody: Record<string, unknown> | undefined;
+    const verification = {
+      verificationId: "scope_aaaaaaaaaaaaaaaa",
+      groupKey: "a".repeat(64),
+      ruleTemplateId: "template-1",
+      ruleBindingId: "binding-1",
+      professionalObjectType: "ALL_CURRENT_PLAN_MAJORS",
+      machineStatus: "NEEDS_REVIEW",
+      layers: [
+        {
+          key: "IDENTITY",
+          label: "学校与报考年",
+          status: "PASSED",
+          sourceType: "DOCUMENT_METADATA",
+          summary: "学校名称、内部学校 ID 和报考年可投影",
+          evidenceJson: "{}",
+        },
+        {
+          key: "APPLICABILITY",
+          label: "适用域",
+          status: "PASSED",
+          sourceType: "PROVINCE_ADAPTER",
+          summary: "省份、科类、批次与当前招生计划一致",
+          evidenceJson: "{}",
+        },
+        {
+          key: "PROFESSIONAL_OBJECT",
+          label: "专业作用对象",
+          status: "PASSED",
+          sourceType: "SEMANTIC_DEFAULT",
+          summary: "原文未限定专业，按当前 release 全部专业核验",
+          evidenceJson: "{}",
+        },
+        {
+          key: "PLAN_BINDING",
+          label: "招生计划绑定",
+          status: "PASSED",
+          sourceType: "ADMISSION_PLAN_BINDING",
+          summary: "专业组和专业代码可在当前 release 招生计划中唯一解析",
+          evidenceJson: "{}",
+        },
+      ],
+      evidenceJson: "{}",
+      bindingSnapshotJson: JSON.stringify({ release_id: "release-1" }),
+      bindingSha256: "b".repeat(64),
+      dependencySha256: "c".repeat(64),
+      autoPolicyVersion: "scope-auto-v1",
+      blockingReason: "高风险规则范围必须人工复核",
+      candidateIds: ["candidate-1"],
+      conclusion: "",
+      notes: "",
+      reviewedBy: "",
+      reviewedAt: "",
+    };
+    const candidate = {
+      candidateId: "candidate-1",
+      batchId: "batch-1",
+      docId: "doc-1",
+      chunkId: "chunk-1",
+      sourceSection: "录取规则",
+      sourceText: "考生须符合学校招生章程中的相应要求。",
+      sourceSha256: "d".repeat(64),
+      clauseClassification: "HARD_REQUIREMENT",
+      normalizedRuleJson: JSON.stringify({
+        rule_key: "scope-test",
+        rule_type: "SUBJECT_REQUIREMENT",
+        scope: {
+          university_id: 1,
+          application_year: 2025,
+          province: "湖南",
+          category: "物理类",
+          batch: "本科批",
+        },
+        expression: { op: "EXISTS", field: "openid" },
+      }),
+      compileStatus: "VALID",
+      compileReason: "",
+      reviewStatus: "PENDING",
+      promotedRuleVersion: 0,
+      createdAt: "2026-12-02T10:00:00Z",
+      scopeContext: {
+        universityId: 1,
+        universityName: "测试大学",
+        schoolId: "1001",
+        province: "湖南",
+        applicationYear: 2025,
+        category: "物理类",
+        batch: "本科批",
+        majorGroup: "",
+        majorCode: "",
+        selectedMajorName: "",
+        majors: [
+          { majorCode: "01", majorName: "计算机科学与技术" },
+          { majorCode: "02", majorName: "软件工程" },
+        ],
+      },
+      scopeVerification: verification,
+    };
+    const plan = (confirmed = false) => ({
+      plan: {
+        planId: "review_aaaaaaaaaaaaaaaa",
+        batchId: "batch-1",
+        releaseId: "release-1",
+        sourceSnapshotSha256: "a".repeat(64),
+        reviewPolicyVersion: "auto-review-disabled-v1",
+        planSha256: "c".repeat(64),
+        revision: confirmed ? 2 : 1,
+        status: "PREPARED",
+        candidateCount: 1,
+        informationalCount: 0,
+        autoCount: 0,
+        exceptionCount: 1,
+        sampleCount: 0,
+        autoReviewEnabled: false,
+        scopeVerificationCount: 1,
+        scopeVerificationPending: confirmed ? 0 : 1,
+        scopeVerificationBlocked: 0,
+        readiness: {
+          ready: false,
+          status: "BLOCKED",
+          blockingReasons: [
+            confirmed
+              ? "REVIEW_TASKS_PENDING"
+              : "SCOPE_VERIFICATION_PENDING",
+          ],
+        },
+        tasks: [
+          {
+            taskId: "task_1111111111111111",
+            lane: "EXCEPTION",
+            riskReason: "AUTO_REVIEW_DISABLED",
+            ruleType: "SUBJECT_REQUIREMENT",
+            taskKey: "scope-test",
+            status: "PENDING",
+            decisionReason: "",
+            candidateIds: ["candidate-1"],
+            members: [
+              confirmed
+                ? {
+                    ...candidate,
+                    scopeVerification: {
+                      ...verification,
+                      conclusion: "VERIFIED",
+                      notes: "四层证据一致",
+                      reviewedBy: "reviewer",
+                      reviewedAt: "2026-12-02T10:30:00Z",
+                    },
+                  }
+                : candidate,
+            ],
+          },
+        ],
+      },
+    });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER", "DATA_GOVERNANCE"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          return jsonResponse({
+            batches: [
+              {
+                batchId: "batch-1",
+                releaseId: "release-1",
+                status: "REVIEW_READY",
+                sourceSnapshotSha256: "a".repeat(64),
+                promptTemplateKey: "scope",
+                promptTemplateVersion: "v1",
+                responseSchemaKey: "scope",
+                responseSchemaVersion: "v1",
+                modelId: "model",
+                createdBy: "reviewer",
+                createdAt: "2026-12-02T10:00:00Z",
+                candidateCount: 1,
+                pendingCount: 1,
+                approvedCount: 0,
+                rejectedCount: 0,
+                schoolNames: ["测试大学"],
+                applicationYears: [2025],
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/review-plan")) {
+          return jsonResponse(plan());
+        }
+        if (url.startsWith("/v1/admin/rules?")) {
+          return jsonResponse({ rules: [] });
+        }
+        if (
+          url.endsWith(
+            "/scope-verifications/scope_aaaaaaaaaaaaaaaa:confirm",
+          ) &&
+          init?.method === "POST"
+        ) {
+          confirmedBody = JSON.parse(init.body as string) as Record<
+            string,
+            unknown
+          >;
+          return jsonResponse(plan(true));
+        }
+        throw new Error(`unexpected request: ${url}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(AdminRulesPage);
+    await flushPromises();
+    await wrapper.find(".batch-card").trigger("click");
+    await flushPromises();
+
+    const panel = wrapper.get(".scope-verification-card");
+    expect(panel.text()).toContain("全部当年计划专业");
+    expect(panel.text()).toContain("学校与报考年");
+    expect(panel.text()).toContain("适用域");
+    expect(panel.text()).toContain("专业作用对象");
+    expect(panel.text()).toContain("招生计划绑定");
+    await panel.find("textarea").setValue("人工复核专业范围与原文一致");
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "确认范围核验")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(confirmedBody).toMatchObject({
+      verification_id: "scope_aaaaaaaaaaaaaaaa",
+      conclusion: "VERIFIED",
+    });
+    expect(wrapper.text()).toContain("范围核验已确认");
     wrapper.unmount();
   });
 });

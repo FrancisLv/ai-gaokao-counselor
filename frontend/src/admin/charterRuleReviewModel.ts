@@ -1,0 +1,361 @@
+import type { CharterRuleReviewCandidate } from "../api/types";
+
+export interface CharterClause {
+  clauseId: string;
+  index: number;
+  label: string;
+  sectionPath: string;
+  start: number;
+  end: number;
+  text: string;
+  candidateIDs: string[];
+}
+
+export interface RuleTextSegment {
+  text: string;
+  highlighted: boolean;
+}
+
+const articlePattern =
+  /第[一二三四五六七八九十百千零〇两0-9]+条(?:\s|$|[、：:])/g;
+const chapterPattern = /^\s*(第[一二三四五六七八九十百千零〇两0-9]+章.*)$/;
+
+function stableClauseID(index: number, text: string): string {
+  let hash = 2166136261;
+  for (let offset = 0; offset < text.length; offset += 1) {
+    hash ^= text.charCodeAt(offset);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `clause_${index}_${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function chapterAt(fullText: string, offset: number): string {
+  let chapter = "";
+  for (const line of fullText.slice(0, offset).split(/\r?\n/)) {
+    const match = chapterPattern.exec(line);
+    if (match) chapter = match[1].trim();
+  }
+  return chapter;
+}
+
+export function splitCharterClauses(fullText: string): CharterClause[] {
+  const matches = Array.from(fullText.matchAll(articlePattern));
+  if (!matches.length) {
+    const text = fullText.trim();
+    if (!text) return [];
+    return [
+      {
+        clauseId: stableClauseID(0, text),
+        index: 0,
+        label: "完整章程",
+        sectionPath: "招生章程",
+        start: fullText.indexOf(text),
+        end: fullText.indexOf(text) + text.length,
+        text,
+        candidateIDs: [],
+      },
+    ];
+  }
+  const clauses: CharterClause[] = [];
+  const prefaceEnd = matches[0].index ?? 0;
+  const preface = fullText.slice(0, prefaceEnd).trim();
+  if (preface) {
+    clauses.push({
+      clauseId: stableClauseID(0, preface),
+      index: 0,
+      label: "章程前言",
+      sectionPath: chapterAt(fullText, prefaceEnd) || "章程前言",
+      start: fullText.indexOf(preface),
+      end: fullText.indexOf(preface) + preface.length,
+      text: preface,
+      candidateIDs: [],
+    });
+  }
+  for (let index = 0; index < matches.length; index += 1) {
+    const start = matches[index].index ?? 0;
+    const end =
+      index + 1 < matches.length
+        ? (matches[index + 1].index ?? fullText.length)
+        : fullText.length;
+    const text = fullText.slice(start, end).trim();
+    const label = matches[index][0].replace(/[\s、：:]$/, "").trim();
+    const chapter = chapterAt(fullText, start);
+    clauses.push({
+      clauseId: stableClauseID(clauses.length, text),
+      index: clauses.length,
+      label,
+      sectionPath: chapter ? `${chapter} > ${label}` : label,
+      start,
+      end: start + text.length,
+      text,
+      candidateIDs: [],
+    });
+  }
+  return clauses;
+}
+
+export function mapCandidatesToClauses(
+  clauses: CharterClause[],
+  candidates: CharterRuleReviewCandidate[],
+): CharterClause[] {
+  return clauses.map((clause) => ({
+    ...clause,
+    candidateIDs: candidates
+      .filter((candidate) => {
+        const section = candidate.source_section.trim();
+        if (!section) return clause.label === "章程前言";
+        return (
+          section.includes(clause.label) &&
+          selectRuleClauseExcerpt(
+            clause.text,
+            candidate.normalized_rule_json,
+          ) !== ""
+        );
+      })
+      .map((candidate) => candidate.candidate_id),
+  }));
+}
+
+export function visibleRuleCandidates(
+  candidates: CharterRuleReviewCandidate[],
+): CharterRuleReviewCandidate[] {
+  const filtered = candidates
+    .filter(
+      (candidate) =>
+        candidate.normalized_rule_json.trim() !== "" &&
+        candidate.review_status !== "EXCLUDED" &&
+        !unresolvedLimitedProfessionalScope(candidate),
+    )
+    .slice()
+    .sort((left, right) => {
+      const created = left.created_at.localeCompare(right.created_at);
+      return created || left.candidate_id.localeCompare(right.candidate_id);
+    });
+  const seen = new Set<string>();
+  return filtered.filter((candidate) => {
+    const key = extractionSemanticRuleKey(candidate);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function selectRuleClauseExcerpt(
+  clauseText: string,
+  normalizedRuleJson: string,
+): string {
+  const tokens = ruleEvidenceTokens(normalizedRuleJson);
+  if (!tokens.length) return "";
+  const items = numberedRuleItems(clauseText);
+  if (!items.length) {
+    return tokens.some((token) => clauseText.includes(token))
+      ? clauseText.trim()
+      : "";
+  }
+  const selected = selectedRuleItemIndexes(items, tokens);
+  return selected.length
+    ? selected.map((index) => items[index].text.trim()).join("\n")
+    : "";
+}
+
+export function clauseRuleTextSegments(
+  clauseText: string,
+  normalizedRuleJson: string,
+): RuleTextSegment[] {
+  const tokens = ruleEvidenceTokens(normalizedRuleJson);
+  const items = numberedRuleItems(clauseText);
+  if (!items.length) {
+    return [
+      {
+        text: clauseText.trim(),
+        highlighted: Boolean(tokens.length),
+      },
+    ];
+  }
+  const selected = new Set(selectedRuleItemIndexes(items, tokens));
+  return items.map((item, index) => ({
+    text: item.text.trim(),
+    highlighted: selected.has(index),
+  }));
+}
+
+function selectedRuleItemIndexes(
+  items: RuleTextSegment[],
+  tokens: string[],
+): number[] {
+  const selected = new Set<number>();
+  items.forEach((item, index) => {
+    const conditionBoundary = item.text.search(
+      /不能录取|不予录取|不得录取|限报|不得报考/,
+    );
+    const condition =
+      conditionBoundary >= 0
+        ? item.text.slice(0, conditionBoundary)
+        : item.text;
+    if (!tokens.some((token) => condition.includes(token))) return;
+    const inheritsPriorItems =
+      /除同|除上述|前述|前款|前项/.test(item.text);
+    const start = inheritsPriorItems ? 0 : index;
+    for (let selectedIndex = start; selectedIndex <= index; selectedIndex += 1) {
+      selected.add(selectedIndex);
+    }
+  });
+  return [...selected].sort((left, right) => left - right);
+}
+
+function numberedRuleItems(clauseText: string): RuleTextSegment[] {
+  const normalized = clauseText.replace(/\r\n?/g, "\n");
+  const indexes = Array.from(
+    normalized.matchAll(/^[ \t]*\d+[.、][ \t]*/gm),
+  ).map((match) => match.index ?? -1);
+  if (indexes.length < 2) return [];
+  const items: RuleTextSegment[] = [];
+  for (let index = 0; index < indexes.length; index += 1) {
+    const start = indexes[index];
+    const end =
+      index + 1 < indexes.length ? indexes[index + 1] : normalized.length;
+    items.push({
+      text: normalized.slice(start, end).trim(),
+      highlighted: false,
+    });
+  }
+  return items;
+}
+
+function ruleEvidenceTokens(normalizedRuleJson: string): string[] {
+  if (!normalizedRuleJson) return [];
+  let rule: unknown;
+  try {
+    rule = JSON.parse(normalizedRuleJson) as unknown;
+  } catch {
+    return [];
+  }
+  if (!rule || typeof rule !== "object" || Array.isArray(rule)) return [];
+  const record = rule as Record<string, unknown>;
+  const tokens = new Set<string>();
+  const field = String(record.field ?? "");
+  const ruleType = String(record.rule_type ?? "");
+  const expression = record.expression;
+  if (ruleType === "SUBJECT_REQUIREMENT") {
+    for (const token of ["选科", "首选科目", "再选科目", "科目要求"]) {
+      tokens.add(token);
+    }
+  }
+  if (expression && typeof expression === "object" && !Array.isArray(expression)) {
+    const node = expression as Record<string, unknown>;
+    const nodeField = String(node.field ?? "");
+    if (nodeField === "physical_exam.color_vision") {
+      if (String(node.value ?? "").toUpperCase() === "COLOR_WEAK") {
+        tokens.add("色弱");
+        tokens.add("轻度色觉异常");
+      } else if (String(node.value ?? "").toUpperCase() === "COLOR_BLIND") {
+        tokens.add("色盲");
+        tokens.add("色觉异常II度");
+        tokens.add("色觉异常Ⅱ度");
+      }
+    } else if (nodeField === "physical_exam.color_discrimination") {
+      tokens.add("不能准确识别");
+      tokens.add("颜色");
+    } else if (nodeField === "foreign_language") {
+      const language = String(node.value ?? "");
+      if (language.toUpperCase() === "ENGLISH" || language === "英语") {
+        tokens.add("英语");
+        tokens.add("外语语种");
+      } else if (language.trim()) {
+        tokens.add(language.trim());
+        tokens.add("外语语种");
+      }
+    } else if (nodeField === "graduate_status") {
+      tokens.add("应届");
+      tokens.add("往届");
+      tokens.add("毕业");
+    } else if (nodeField === "gender") {
+      tokens.add("性别");
+      tokens.add("男生");
+      tokens.add("女生");
+      tokens.add("男性");
+      tokens.add("女性");
+    } else if (nodeField === "household_province") {
+      tokens.add("户籍");
+      tokens.add("生源地");
+    } else if (
+      nodeField.startsWith("single_subject_scores.") ||
+      nodeField === "foreign_language" ||
+      nodeField === "subjects"
+    ) {
+      const subject = String(nodeField.split(".").pop() ?? "");
+      if (subject) tokens.add(subject);
+    }
+    if (typeof node.value === "number") {
+      tokens.add(String(node.value));
+    }
+  }
+  return [...tokens].filter(Boolean);
+}
+
+function unresolvedLimitedProfessionalScope(
+  candidate: CharterRuleReviewCandidate,
+): boolean {
+  if (candidate.compile_status !== "NEEDS_REVIEW") return false;
+  let rule: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(candidate.normalized_rule_json) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return false;
+    }
+    rule = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  const scope =
+    rule.scope && typeof rule.scope === "object" && !Array.isArray(rule.scope)
+      ? (rule.scope as Record<string, unknown>)
+      : {};
+  if (
+    String(scope.major_group ?? "").trim() !== "" ||
+    String(scope.major_code ?? "").trim() !== "" ||
+    (Array.isArray(scope.major_codes) && scope.major_codes.length > 0)
+  ) {
+    return false;
+  }
+  const source = candidate.source_text;
+  if (/全校所有专业|所有专业/.test(source)) return false;
+  return /定向就业专业|专项计划|只录取[^。；]{0,80}专业|仅限[^。；]{0,80}专业/.test(
+    source,
+  );
+}
+
+function extractionSemanticRuleKey(
+  candidate: CharterRuleReviewCandidate,
+): string {
+  let rule: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(candidate.normalized_rule_json) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return candidate.candidate_id;
+    }
+    rule = parsed as Record<string, unknown>;
+  } catch {
+    return candidate.candidate_id;
+  }
+  const scope =
+    rule.scope && typeof rule.scope === "object" && !Array.isArray(rule.scope)
+      ? (rule.scope as Record<string, unknown>)
+      : {};
+  const explicitCategory =
+    /仅招物理类|仅招历史类|物理类考生|历史类考生|只招物理类|只招历史类/.test(
+      candidate.source_text,
+    )
+      ? String(scope.category ?? "")
+      : "";
+  return JSON.stringify({
+    rule_type: rule.rule_type ?? "",
+    expression: rule.expression ?? null,
+    required_profile_fields: rule.required_profile_fields ?? [],
+    university_id: scope.university_id ?? null,
+    application_year: scope.application_year ?? null,
+    source_section: candidate.source_section,
+    source_text: candidate.source_text,
+    explicit_category: explicitCategory,
+  });
+}
