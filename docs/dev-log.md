@@ -6544,3 +6544,23 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - 异常投影生成 27 条 LLM 待审建议，其中 20 条含计划专业代码；所有建议均为 `PENDING`，
   未自动修改绑定或 DSL。
 - 当前 18 条投影全部为 `EXCEPTION`，因此不进入抽样且省份激活保持阻断。
+
+## 219. 重置第二轮招生章程验收数据
+
+**日期与范围**：2026-12-04。为重新验收招生章程导入、规则抽取、省份投影、LLM 建议和抽样
+流程，重置本地测试库 `ai_gaokao_migration_2025`。
+
+### 删除前备份与清理
+
+- 使用 `pg_dump --format=custom --no-owner` 完整备份到
+  `/private/tmp/ai-gaokao-migration-2025-pre-reset-20261204.dump`（24 MB，982 个对象）。
+- 暂停 v13 抽取 worker，执行
+  `rule-admin reset-charter-materials --confirm RESET_CHARTER_MATERIALS`，完成后恢复 worker。
+- 删除 3 个章程批次、3 个章程修订版、6 个抽取批次、94 条候选、6 个规则模板、18 条省份投影、
+  27 条 LLM 映射建议、53 个绑定异常簇和 1 个审核计划。
+
+### 验证
+
+- 章程、抽取、候选、模板、投影、抽样、建议、激活、审核和规则版本表均为 0。
+- 保留 5 个规则抽取 Skill 版本和 2 个员工账号。
+- worker 已恢复为 v13 `running`，轮询无待处理任务或失败。
