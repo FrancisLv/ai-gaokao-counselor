@@ -19,6 +19,7 @@ import type {
   CharterRuleReviewFeedback,
 } from "../api/types";
 import AdminHeader from "./AdminHeader.vue";
+import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
 import {
   mapCandidatesToClauses,
   splitCharterClauses,
@@ -37,6 +38,7 @@ const selectedDocumentID = ref("");
 const selectedCandidateID = ref("");
 const selectedClauseID = ref("");
 const skillOpen = ref(false);
+const samplingOpen = ref(false);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
@@ -428,6 +430,14 @@ function jobStatusLabel(status: string): string {
           抽取经验与 Skill
           <span v-if="review?.latest_draft_skill" class="action-count">有草稿</span>
         </button>
+        <button
+          type="button"
+          class="secondary"
+          :disabled="busy || !selectedBatch"
+          @click="samplingOpen = true"
+        >
+          省份投影与抽样
+        </button>
       </div>
     </section>
 
@@ -742,5 +752,12 @@ function jobStatusLabel(status: string): string {
         </footer>
       </section>
     </div>
+
+    <RuleBindingSamplingPanel
+      v-if="samplingOpen && selectedBatch"
+      :release-id="selectedBatch.releaseId"
+      :can-review="canReview"
+      @close="samplingOpen = false"
+    />
   </main>
 </template>

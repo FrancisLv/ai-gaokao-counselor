@@ -473,6 +473,42 @@ export interface AdminExtractionBatch {
   reviewPlanStatus?: string;
 }
 
+export interface AdminRuleProvinceProjection {
+  release_id: string;
+  province: string;
+  application_year: number;
+  projection_count: number;
+  clean_count: number;
+  high_risk_count: number;
+  exception_count: number;
+  pending_count: number;
+  stale_count: number;
+  sample_pending_count: number;
+  sample_failed_count: number;
+  activation_status: string;
+}
+
+export interface AdminRuleBindingSample {
+  sample_id: string;
+  binding_id: string;
+  release_id: string;
+  template_id: string;
+  province: string;
+  application_year: number;
+  category: string;
+  batch: string;
+  projection_sha256: string;
+  policy_version: string;
+  status: string;
+  matched_offers_json: string;
+  missing_major_names: string[];
+  ambiguous_major_names: string[];
+  reviewed_by: string;
+  review_reason: string;
+  created_at: string;
+  reviewed_at: string | null;
+}
+
 export interface AdminExtractionCandidate {
   candidateId: string;
   batchId: string;
@@ -736,6 +772,12 @@ export interface AdminBindingExceptionCluster {
   resolutionReason: string;
   reviewedBy: string;
   resolutionAt: string;
+  suggestedTargetMajorName: string;
+  suggestedTargetMajorGroup: string;
+  suggestedTargetMajorCode: string;
+  suggestionRationale: string;
+  suggestionStatus: string;
+  suggestionModelId: string;
 }
 
 export interface CharterUniversity {

@@ -355,12 +355,13 @@ func nullableText(value string) any {
 var promptVariablePattern = regexp.MustCompile(`\{\{([\pL_][\pL\pN_]*)\}\}`)
 
 var allowedM5aRoles = map[string]struct{}{
-	"profile":      {},
-	"report":       {},
-	"verify":       {},
-	"policy_qa":    {},
-	"rule_extract": {},
-	"rule_audit":   {},
+	"profile":              {},
+	"report":               {},
+	"verify":               {},
+	"policy_qa":            {},
+	"rule_extract":         {},
+	"rule_audit":           {},
+	"rule_binding_suggest": {},
 }
 
 var allowedCallerMessageRoles = map[string]struct{}{

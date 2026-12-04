@@ -653,6 +653,12 @@ function bindingClusterDraft(cluster: AdminBindingExceptionCluster) {
   return bindingClusterDrafts.value[cluster.clusterId];
 }
 
+function applyBindingSuggestion(cluster: AdminBindingExceptionCluster): void {
+  const draft = bindingClusterDraft(cluster);
+  draft.resolutionKind = "ALIAS_TO_MAJOR";
+  draft.targetMajorName = cluster.suggestedTargetMajorName;
+}
+
 function bindingClusterKindLabel(kind: string): string {
   return (
     {
@@ -1737,6 +1743,33 @@ function stateLabel(state: string): string {
                   </div>
                 </dl>
               </details>
+              <div
+                v-if="cluster.suggestionRationale"
+                class="admin-alert info"
+              >
+                <strong>
+                  LLM 建议：
+                  {{ cluster.suggestedTargetMajorName || "未找到可靠匹配" }}
+                  <template v-if="cluster.suggestedTargetMajorCode">
+                    · {{ cluster.suggestedTargetMajorGroup }}组
+                    · 专业代码 {{ cluster.suggestedTargetMajorCode }}
+                  </template>
+                </strong>
+                <p>{{ cluster.suggestionRationale }}</p>
+                <small>
+                  {{ cluster.suggestionStatus }} · {{ cluster.suggestionModelId }}
+                </small>
+                <button
+                  v-if="cluster.suggestionStatus === 'PENDING' &&
+                    cluster.suggestedTargetMajorName &&
+                    canGovernData"
+                  type="button"
+                  class="secondary compact-button"
+                  @click="applyBindingSuggestion(cluster)"
+                >
+                  采用为待提交映射
+                </button>
+              </div>
               <div
                 v-if="cluster.status === 'OPEN' && canGovernData"
                 class="admin-form-grid"

@@ -22,6 +22,69 @@ type fakeCharterImportStore struct {
 	metadataMediaType string
 }
 
+type fakeRuleBindingSamplingStore struct {
+	generated RuleBindingSampleGenerationInput
+	reviewed  RuleBindingSampleReviewInput
+}
+
+func (f *fakeRuleBindingSamplingStore) ListRuleProvinceProjectionSummaries(
+	context.Context,
+	string,
+	string,
+) ([]RuleProvinceProjectionSummary, error) {
+	return []RuleProvinceProjectionSummary{{
+		ReleaseID:        "release-1",
+		Province:         "湖南",
+		ApplicationYear:  2025,
+		ProjectionCount:  3,
+		CleanCount:       2,
+		ExceptionCount:   1,
+		ActivationStatus: "PENDING",
+	}}, nil
+}
+
+func (f *fakeRuleBindingSamplingStore) ListRuleBindingSamples(
+	context.Context,
+	string,
+	string,
+	string,
+	int,
+) ([]RuleBindingSample, error) {
+	return []RuleBindingSample{{
+		SampleID:            "sample-1",
+		BindingID:           "binding-1",
+		ReleaseID:           "release-1",
+		Province:            "湖南",
+		ApplicationYear:     2025,
+		Category:            "物理类",
+		Batch:               "本科批",
+		Status:              "PENDING",
+		MissingMajorNames:   []string{},
+		AmbiguousMajorNames: []string{},
+	}}, nil
+}
+
+func (f *fakeRuleBindingSamplingStore) GenerateRuleBindingSamples(
+	_ context.Context,
+	_ string,
+	input RuleBindingSampleGenerationInput,
+) ([]RuleBindingSample, error) {
+	f.generated = input
+	return f.ListRuleBindingSamples(context.Background(), "", "", "", 0)
+}
+
+func (f *fakeRuleBindingSamplingStore) ReviewRuleBindingSample(
+	_ context.Context,
+	_ string,
+	input RuleBindingSampleReviewInput,
+) (RuleBindingSample, error) {
+	f.reviewed = input
+	return RuleBindingSample{
+		SampleID: input.SampleID,
+		Status:   input.Decision,
+	}, nil
+}
+
 func (f *fakeCharterImportStore) ImportCharterBatch(
 	_ context.Context,
 	actor string,
@@ -159,6 +222,99 @@ func TestCharterAdminHTTPImportsSingleFile(t *testing.T) {
 		charters.request.SourceChannel != "MANUAL_UPLOAD" ||
 		string(charters.request.Files["charter.txt"].Content) != "招生章程正文" {
 		t.Fatalf("request = %#v", charters.request)
+	}
+}
+
+func TestRuleBindingSamplingHTTPGeneratesAndReviewsSamples(t *testing.T) {
+	sampling := &fakeRuleBindingSamplingStore{}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		&fakeAdminStore{roles: []string{"RULE_REVIEWER"}},
+	))
+	service.SetCharterImports(&fakeCharterImportStore{})
+	service.SetRuleBindingSampling(sampling)
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	request, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/admin/rule-province-projections?release_id=release-1",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("projection status = %d", response.StatusCode)
+	}
+
+	body := []byte(`{
+		"release_id":"release-1",
+		"province":"湖南",
+		"application_year":2025,
+		"policy_version":"rule-binding-sampling-initial-v1",
+		"idempotency_key":"sample-generate-1"
+	}`)
+	request, err = http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/rule-binding-samples:generate",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("generate status = %d", response.StatusCode)
+	}
+	if sampling.generated.Province != "湖南" ||
+		sampling.generated.PolicyVersion != "rule-binding-sampling-initial-v1" {
+		t.Fatalf("generated = %#v", sampling.generated)
+	}
+
+	body = []byte(`{
+		"decision":"PASSED",
+		"reason":"专业映射与原文一致",
+		"idempotency_key":"sample-review-1"
+	}`)
+	request, err = http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/rule-binding-samples/sample-1:review",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("review status = %d", response.StatusCode)
+	}
+	if sampling.reviewed.SampleID != "sample-1" ||
+		sampling.reviewed.Decision != "PASSED" {
+		t.Fatalf("reviewed = %#v", sampling.reviewed)
 	}
 }
 

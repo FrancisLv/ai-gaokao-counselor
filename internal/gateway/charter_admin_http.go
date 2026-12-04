@@ -66,6 +66,20 @@ type charterRuleReviewCompleteHTTPRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+type ruleBindingSampleGenerateHTTPRequest struct {
+	ReleaseID       string `json:"release_id"`
+	Province        string `json:"province"`
+	ApplicationYear int    `json:"application_year"`
+	PolicyVersion   string `json:"policy_version"`
+	IdempotencyKey  string `json:"idempotency_key"`
+}
+
+type ruleBindingSampleReviewHTTPRequest struct {
+	Decision       string `json:"decision"`
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 	route := server.Route("/")
 	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
@@ -306,6 +320,118 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			return adminStatusError(err)
 		}
 		return ctx.Result(http.StatusOK, review)
+	})
+	route.GET("/v1/admin/rule-province-projections", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if service.ruleBindingSampling == nil {
+			return status.Error(codes.Unavailable, "RULE_BINDING_SAMPLING_UNAVAILABLE")
+		}
+		items, err := service.ruleBindingSampling.ListRuleProvinceProjectionSummaries(
+			ctx,
+			principal,
+			ctx.Query().Get("release_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{
+			"provinces": items,
+		})
+	})
+	route.GET("/v1/admin/rule-binding-samples", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if service.ruleBindingSampling == nil {
+			return status.Error(codes.Unavailable, "RULE_BINDING_SAMPLING_UNAVAILABLE")
+		}
+		applicationYear := 0
+		if raw := strings.TrimSpace(ctx.Query().Get("application_year")); raw != "" {
+			if _, err := fmt.Sscan(raw, &applicationYear); err != nil {
+				return status.Error(codes.InvalidArgument, "INVALID_APPLICATION_YEAR")
+			}
+		}
+		items, err := service.ruleBindingSampling.ListRuleBindingSamples(
+			ctx,
+			principal,
+			ctx.Query().Get("release_id"),
+			ctx.Query().Get("province"),
+			applicationYear,
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"samples": items})
+	})
+	route.POST("/v1/admin/rule-binding-samples:generate", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.ruleBindingSampling == nil {
+			return status.Error(codes.Unavailable, "RULE_BINDING_SAMPLING_UNAVAILABLE")
+		}
+		var payload ruleBindingSampleGenerateHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		items, err := service.ruleBindingSampling.GenerateRuleBindingSamples(
+			ctx,
+			principal,
+			RuleBindingSampleGenerationInput{
+				ReleaseID:       payload.ReleaseID,
+				Province:        payload.Province,
+				ApplicationYear: payload.ApplicationYear,
+				PolicyVersion:   payload.PolicyVersion,
+			},
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"samples": items})
+	})
+	route.POST("/v1/admin/rule-binding-samples/{sample_id}:review", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.ruleBindingSampling == nil {
+			return status.Error(codes.Unavailable, "RULE_BINDING_SAMPLING_UNAVAILABLE")
+		}
+		var payload ruleBindingSampleReviewHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		item, err := service.ruleBindingSampling.ReviewRuleBindingSample(
+			ctx,
+			principal,
+			RuleBindingSampleReviewInput{
+				SampleID:  ctx.Vars().Get("sample_id"),
+				Decision:  payload.Decision,
+				Reason:    payload.Reason,
+				AccountID: principal,
+			},
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, item)
 	})
 	route.POST("/v1/admin/charter-rule-reviews/{batch_id}/feedback", func(ctx khttp.Context) error {
 		principal, err := service.requireRuleReviewer(ctx)

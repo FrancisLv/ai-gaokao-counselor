@@ -47,6 +47,10 @@ rule_template
 不允许 LLM 直接写入专业代码或最终投影。LLM 只能提供别名和歧义建议；新别名进入已批准
 别名库后才参与确定性重算。
 
+LLM 建议写入 `rule_binding_alias_suggestion`，初始状态为 `PENDING`。建议中的专业代码必须
+已经存在于当前招生计划；数据治理员接受建议后仍通过异常簇处置流程形成别名，不直接修改
+可执行 DSL。
+
 ## 4. 质量分类
 
 ```text
@@ -64,6 +68,13 @@ NOT_REQUIRED | PENDING | PASSED | FAILED
 ```
 
 只有 `CLEAN` 投影可进入普通抽样；异常和高风险投影不能通过抽样旁路。
+
+抽样记录保存于 `rule_binding_sample`：
+
+- 初始阶段：抽取 10%，每省至少 5 条；
+- 稳定阶段：抽取 2%，每省至少 2 条；
+- 抽样按投影哈希确定性选取，重复生成不会创建同一投影的重复样本；
+- 抽样失败会同步把对应绑定标记为 `sample_status=FAILED`，并暂停已激活省份。
 
 ## 5. 依赖与失效
 
@@ -98,6 +109,9 @@ PENDING | ACTIVE | SUSPENDED
 
 异常或高风险投影存在时必须阻断激活。
 
+运行期资格加载必须检查 `rule_province_activation`。没有 `ACTIVE` 记录的省份返回
+`RULE_PROVINCE_NOT_ACTIVE`，不得回退加载该 release 下其他省份的规则。
+
 管理命令：
 
 ```bash
@@ -114,6 +128,15 @@ rule-admin suspend-rule-province \
   --application-year 2025 \
   --actor <employee> \
   --reason <reason>
+```
+
+抽样管理接口：
+
+```text
+GET  /v1/admin/rule-province-projections?release_id=...
+GET  /v1/admin/rule-binding-samples?release_id=...&province=...&application_year=...
+POST /v1/admin/rule-binding-samples:generate
+POST /v1/admin/rule-binding-samples/{sample_id}:review
 ```
 
 ## 7. 失败关闭

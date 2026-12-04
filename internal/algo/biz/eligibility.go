@@ -17,12 +17,14 @@ type EligibilityRepo interface {
 
 // EligibilityRuleSet 是单个 release 的只读资格规则快照。
 type EligibilityRuleSet struct {
-	ReleaseStatus         string
-	Rules                 []RuleVersion
-	Coverage              []RuleCoverage
-	ProfileFields         []ProfileFieldDefinition
-	RevokedRules          []RevokedRuleVersion
-	ReleaseScopeSupported bool
+	ReleaseStatus             string
+	Rules                     []RuleVersion
+	Coverage                  []RuleCoverage
+	ProfileFields             []ProfileFieldDefinition
+	RevokedRules              []RevokedRuleVersion
+	ReleaseScopeSupported     bool
+	ProvinceActivationChecked bool
+	ProvinceActivated         bool
 }
 
 type RevokedRuleVersion struct {
@@ -287,6 +289,7 @@ const (
 	ReasonCandidateNotInPlan      = "CANDIDATE_NOT_IN_PLAN"
 	ReasonEligibilityScopeInvalid = "ELIGIBILITY_SCOPE_INVALID"
 	ReasonProfileUnsupportedScope = "PROFILE_UNSUPPORTED_SCOPE"
+	ReasonProvinceRulesInactive   = "RULE_PROVINCE_NOT_ACTIVE"
 	ReasonRuleSourceMissing       = "RULE_SOURCE_MISSING"
 	ReasonBatchUnsupported        = "BATCH_UNSUPPORTED"
 )
@@ -366,6 +369,12 @@ func (u *EligibilityUsecase) EvaluateEligibility(ctx context.Context, req Eligib
 		result.Status = EligibilityBlocked
 		result.Diagnostics.UnknownCount = maxInt(1, candidateMajorCount(req.CandidateGroups))
 		result.Groups = blockedGroups(req.CandidateGroups, ReasonProfileUnsupportedScope)
+		return result, nil
+	}
+	if set.ProvinceActivationChecked && !set.ProvinceActivated {
+		result.Status = EligibilityBlocked
+		result.Diagnostics.UnknownCount = maxInt(1, candidateMajorCount(req.CandidateGroups))
+		result.Groups = blockedGroups(req.CandidateGroups, ReasonProvinceRulesInactive)
 		return result, nil
 	}
 	for _, group := range req.CandidateGroups {

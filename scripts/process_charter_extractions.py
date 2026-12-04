@@ -43,6 +43,14 @@ from import_rule_extraction_candidates import (
     validate_candidate,
 )
 from province_adapter import load_province_adapter
+from rule_binding_suggestions import (
+    PROMPT_KEY as RULE_BINDING_SUGGEST_PROMPT_KEY,
+    PROMPT_VERSION as RULE_BINDING_SUGGEST_PROMPT_VERSION,
+    SCHEMA_KEY as RULE_BINDING_SUGGEST_SCHEMA_KEY,
+    SCHEMA_VERSION as RULE_BINDING_SUGGEST_SCHEMA_VERSION,
+    persist_binding_alias_suggestions,
+    suggest_binding_aliases,
+)
 from rule_projection import project_rule_template
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
@@ -51,15 +59,27 @@ RULE_AUDIT_SCHEMA_KEY = "m8_rule_audit_v1"
 RULE_AUDIT_SCHEMA_VERSION = "v2"
 RULE_REEXTRACT_PROMPT_KEY = "m8_rule_reextract"
 RULE_REEXTRACT_PROMPT_VERSION = "v1"
-REQUIRED_WORKER_ROLES = ("rule_extract", "rule_audit")
+REQUIRED_WORKER_ROLES = (
+    "rule_extract",
+    "rule_audit",
+    "rule_binding_suggest",
+)
 REQUIRED_WORKER_PROMPTS = (
     (RULE_EXTRACT_PROMPT_KEY, RULE_EXTRACT_PROMPT_VERSION),
     (RULE_AUDIT_PROMPT_KEY, RULE_AUDIT_PROMPT_VERSION),
     (RULE_REEXTRACT_PROMPT_KEY, RULE_REEXTRACT_PROMPT_VERSION),
+    (
+        RULE_BINDING_SUGGEST_PROMPT_KEY,
+        RULE_BINDING_SUGGEST_PROMPT_VERSION,
+    ),
 )
 REQUIRED_WORKER_SCHEMAS = (
     (RULE_EXTRACT_SCHEMA_KEY, RULE_EXTRACT_SCHEMA_VERSION),
     (RULE_AUDIT_SCHEMA_KEY, RULE_AUDIT_SCHEMA_VERSION),
+    (
+        RULE_BINDING_SUGGEST_SCHEMA_KEY,
+        RULE_BINDING_SUGGEST_SCHEMA_VERSION,
+    ),
 )
 
 
@@ -1406,6 +1426,41 @@ def process_charter_batch(
                             persist_rule_template_binding(dsn, binding)
                         )
                         rule_bindings.append(binding)
+                        clusters = [
+                            cluster
+                            for cluster in binding.get(
+                                "exception_clusters"
+                            )
+                            or []
+                            if cluster.get("kind")
+                            in {"MISSING_MAJOR", "AMBIGUOUS_MAJOR"}
+                        ]
+                        if clusters:
+                            matching_plan_rows = [
+                                row
+                                for row in projected_plan_rows
+                                if str(row.get("province") or "")
+                                == str(binding.get("province") or "")
+                                and str(row.get("category") or "")
+                                == str(binding.get("category") or "")
+                                and str(row.get("batch") or "")
+                                == str(binding.get("batch") or "")
+                            ]
+                            suggestions = suggest_binding_aliases(
+                                stub,
+                                config_release_id=config_release_id,
+                                session_id=session_id,
+                                run_id=run_id,
+                                binding=binding,
+                                clusters=clusters,
+                                plan_rows=matching_plan_rows,
+                            )
+                            persist_binding_alias_suggestions(
+                                dsn,
+                                clusters=clusters,
+                                suggestions=suggestions,
+                                model_id=model_id,
+                            )
                 attach_rule_template_bindings(
                     physical_candidates,
                     rule_templates,

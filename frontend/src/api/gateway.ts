@@ -2,6 +2,8 @@ import type {
   AdminBindingExceptionCluster,
   AdminExtractionBatch,
   AdminExtractionCandidate,
+  AdminRuleBindingSample,
+  AdminRuleProvinceProjection,
   AdminRuleReviewPlan,
   AdminRuleVersion,
   AdminSession,
@@ -744,6 +746,85 @@ export async function getAdminCharterRuleReview(
     { headers: headers(false, true) },
   );
   return parseResponse<CharterRuleReview>(response);
+}
+
+export async function listAdminRuleProvinceProjections(
+  releaseId: string,
+): Promise<AdminRuleProvinceProjection[]> {
+  const query = new URLSearchParams({ release_id: releaseId });
+  const response = await fetch(
+    `/v1/admin/rule-province-projections?${query}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    provinces?: AdminRuleProvinceProjection[];
+  }>(response);
+  return payload.provinces ?? [];
+}
+
+export async function listAdminRuleBindingSamples(
+  releaseId: string,
+  province = "",
+  applicationYear = 0,
+): Promise<AdminRuleBindingSample[]> {
+  const query = new URLSearchParams({ release_id: releaseId });
+  if (province) query.set("province", province);
+  if (applicationYear > 0) {
+    query.set("application_year", String(applicationYear));
+  }
+  const response = await fetch(
+    `/v1/admin/rule-binding-samples?${query}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    samples?: AdminRuleBindingSample[];
+  }>(response);
+  return payload.samples ?? [];
+}
+
+export async function generateAdminRuleBindingSamples(input: {
+  releaseId: string;
+  province: string;
+  applicationYear: number;
+  policyVersion: string;
+  idempotencyKey: string;
+}): Promise<AdminRuleBindingSample[]> {
+  const response = await fetch("/v1/admin/rule-binding-samples:generate", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify({
+      release_id: input.releaseId,
+      province: input.province,
+      application_year: input.applicationYear,
+      policy_version: input.policyVersion,
+      idempotency_key: input.idempotencyKey,
+    }),
+  });
+  const payload = await parseResponse<{
+    samples?: AdminRuleBindingSample[];
+  }>(response);
+  return payload.samples ?? [];
+}
+
+export async function reviewAdminRuleBindingSample(input: {
+  sampleId: string;
+  decision: "PASSED" | "FAILED";
+  reason: string;
+  idempotencyKey: string;
+}): Promise<AdminRuleBindingSample> {
+  const response = await fetch(
+    `/v1/admin/rule-binding-samples/${encodeURIComponent(input.sampleId)}:review`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        decision: input.decision,
+        reason: input.reason,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<AdminRuleBindingSample>(response);
 }
 
 export async function submitAdminRuleExtractionFeedback(

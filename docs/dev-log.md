@@ -6513,3 +6513,34 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - 对包含异常投影的湖南 release 执行激活，稳定返回
   `PROVINCE_ACTIVATION_BLOCKED:PROJECTION_EXCEPTION`，未写入激活记录。
 - 抽取 worker 已重启并保持 `running`。
+
+## 218. 完成省份绑定抽样、LLM 建议与运行期激活门禁
+
+**日期与范围**：2026-12-04。补齐 ADR-0055 的剩余闭环：LLM 专业映射建议、普通投影抽样、
+管理页面和运行期省份激活阻断。
+
+### 修改
+
+- 迁移 82 新增 `rule_binding_sample`，支持初始/稳定抽样政策、通过/失败复核和抽样失败暂停。
+- 迁移 83 新增 `rule_binding_alias_suggestion`，LLM 建议只能待数据治理复核，不能直接生效。
+- 新增 `rule_binding_suggest` LLM 角色、`m8_rule_binding_suggest@v1` Prompt 和 Schema；
+  建议中的专业代码必须来自当前招生计划。
+- 抽取 worker 在省份投影出现缺失或歧义专业时调用建议模型，并把建议绑定到异常簇。
+- 新版抽取审核页新增“省份投影与抽样”面板，可查看省份质量、生成抽样、记录通过/失败。
+- 旧版异常簇面板展示 LLM 建议，并允许数据治理员将建议预填为待提交映射。
+- 运行期资格加载新增省份激活检查；无 `ACTIVE` 记录时返回
+  `RULE_PROVINCE_NOT_ACTIVE`，不再继续加载规则。
+- 抽样失败会暂停已激活省份；绑定依赖变化仍会自动暂停。
+
+### 验证
+
+- 全仓 Go `make check test` 通过。
+- orchestrator 457 项、scripts 73 项通过。
+- 前端 85 项测试和生产构建通过。
+- 迁移 82、83 已应用到 `ai_gaokao_migration_2025`。
+- 配置 release `rel_charter_extract_2025_v13` 已发布，包含 6 个 Prompt 和
+  `rule_binding_suggest` 路由；worker 已切换并正常轮询。
+- 中国农业大学章程使用 v13 重抽取成功：13 个文本块、28 条候选。
+- 异常投影生成 27 条 LLM 待审建议，其中 20 条含计划专业代码；所有建议均为 `PENDING`，
+  未自动修改绑定或 DSL。
+- 当前 18 条投影全部为 `EXCEPTION`，因此不进入抽样且省份激活保持阻断。

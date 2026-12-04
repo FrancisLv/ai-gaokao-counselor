@@ -161,6 +161,28 @@ func TestEvaluateEligibility_BlocksReleaseAndDoesNotTreatUnknownAsPass(t *testin
 		}
 	})
 
+	t.Run("province rules inactive", func(t *testing.T) {
+		set := eligibilityFixtureRuleSet()
+		set.ProvinceActivationChecked = true
+		set.ProvinceActivated = false
+		uc := NewEligibilityUsecase(fakeEligibilityRepo{set: set})
+
+		result, err := uc.EvaluateEligibility(
+			context.Background(),
+			eligibilityFixtureRequest(),
+		)
+		if err != nil {
+			t.Fatalf("EvaluateEligibility: %v", err)
+		}
+		if result.Status != EligibilityBlocked {
+			t.Fatalf("status = %q, want BLOCKED", result.Status)
+		}
+		reasons := result.Groups[0].Majors[0].UnknownReasons
+		if len(reasons) != 1 || reasons[0] != ReasonProvinceRulesInactive {
+			t.Fatalf("unknown reasons = %v", reasons)
+		}
+	})
+
 	t.Run("invalid outcome is unknown", func(t *testing.T) {
 		uc := NewEligibilityUsecase(fakeEligibilityRepo{set: EligibilityRuleSet{
 			ReleaseStatus: "PUBLISHED",

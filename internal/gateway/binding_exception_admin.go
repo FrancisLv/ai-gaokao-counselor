@@ -24,7 +24,55 @@ func (p *PostgresAdmin) ListBindingExceptionClusters(
 		       COALESCE(resolution.target_major_name, ''),
 		       COALESCE(resolution.resolution_reason, ''),
 		       COALESCE(resolution.reviewed_by::text, ''),
-		       resolution.created_at
+		       resolution.created_at,
+		       COALESCE((
+		           SELECT suggestion.target_major_name
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.target_major_group
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.target_major_code
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.rationale
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.status
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.model_id
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), '')
 		FROM rule_binding_exception_cluster cluster
 		JOIN rule_binding_exception_member member
 		  ON member.cluster_id = cluster.cluster_id
@@ -126,6 +174,34 @@ func (p *PostgresAdmin) ResolveBindingExceptionCluster(
 	); err != nil {
 		return BindingExceptionCluster{}, ErrAdminConflict
 	}
+	if input.ResolutionKind == "ALIAS_TO_MAJOR" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE rule_binding_alias_suggestion
+			SET status = 'ACCEPTED',
+			    reviewed_by = $2::uuid,
+			    reviewed_at = clock_timestamp()
+			WHERE cluster_id = $1
+			  AND status = 'PENDING'
+			  AND target_major_name = $3`,
+			input.ClusterID,
+			accountID,
+			input.TargetMajorName,
+		); err != nil {
+			return BindingExceptionCluster{}, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE rule_binding_alias_suggestion
+		SET status = 'REJECTED',
+		    reviewed_by = $2::uuid,
+		    reviewed_at = clock_timestamp()
+		WHERE cluster_id = $1
+		  AND status = 'PENDING'`,
+		input.ClusterID,
+		accountID,
+	); err != nil {
+		return BindingExceptionCluster{}, err
+	}
 	nextStatus := "RESOLVED"
 	if input.ResolutionKind == "MANUAL_REVIEW_REQUIRED" {
 		nextStatus = "DISMISSED"
@@ -161,7 +237,55 @@ func (p *PostgresAdmin) bindingExceptionClusterByID(
 		       COALESCE(resolution.target_major_name, ''),
 		       COALESCE(resolution.resolution_reason, ''),
 		       COALESCE(resolution.reviewed_by::text, ''),
-		       resolution.created_at
+		       resolution.created_at,
+		       COALESCE((
+		           SELECT suggestion.target_major_name
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.target_major_group
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.target_major_code
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.rationale
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.status
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE((
+		           SELECT suggestion.model_id
+		           FROM rule_binding_alias_suggestion suggestion
+		           WHERE suggestion.cluster_id = cluster.cluster_id
+		           ORDER BY suggestion.created_at DESC,
+		                    suggestion.suggestion_id DESC
+		           LIMIT 1
+		       ), '')
 		FROM rule_binding_exception_cluster cluster
 		LEFT JOIN rule_binding_exception_member member
 		  ON member.cluster_id = cluster.cluster_id
@@ -202,6 +326,12 @@ func scanBindingExceptionCluster(
 		&cluster.ResolutionReason,
 		&cluster.ReviewedBy,
 		&cluster.ResolutionAt,
+		&cluster.SuggestedTargetMajorName,
+		&cluster.SuggestedTargetMajorGroup,
+		&cluster.SuggestedTargetMajorCode,
+		&cluster.SuggestionRationale,
+		&cluster.SuggestionStatus,
+		&cluster.SuggestionModelID,
 	)
 	return cluster, err
 }

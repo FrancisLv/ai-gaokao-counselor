@@ -52,6 +52,8 @@ MIGRATIONS = (
     "79_skill_defer_derived_category_binding.sql",
     "80_skill_special_plan_scope_fail_closed.sql",
     "81_rule_template_projection.sql",
+    "82_rule_binding_sampling.sql",
+    "83_rule_binding_alias_suggestions.sql",
 )
 
 

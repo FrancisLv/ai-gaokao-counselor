@@ -108,11 +108,18 @@ func TestRuleExtractRenderedMessagesUsePublicDocumentPolicy(t *testing.T) {
 		t.Fatalf("公开章程遗漏审计渲染消息被拒绝: %v", err)
 	}
 	if err := rejectUnsafeRenderedMessages(
+		"rule_binding_suggest",
+		dataClassPublicData,
+		messages,
+	); err != nil {
+		t.Fatalf("公开专业映射建议渲染消息被拒绝: %v", err)
+	}
+	if err := rejectUnsafeRenderedMessages(
 		"report",
 		dataClassPublicData,
 		messages,
 	); err == nil {
-		t.Fatal("非 rule_extract 角色不应获得公开材料的敏感词例外")
+		t.Fatal("非规则材料角色不应获得公开材料的敏感词例外")
 	}
 }
 

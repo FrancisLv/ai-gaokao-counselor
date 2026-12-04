@@ -1,0 +1,111 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("rule binding sampling panel", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("loads province projections and reviews a pending sample", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        requests.push(`${init?.method ?? "GET"} ${url}`);
+        if (url.startsWith("/v1/admin/rule-province-projections?")) {
+          return jsonResponse({
+            provinces: [
+              {
+                release_id: "release-1",
+                province: "湖南",
+                application_year: 2025,
+                projection_count: 12,
+                clean_count: 10,
+                high_risk_count: 1,
+                exception_count: 1,
+                pending_count: 0,
+                stale_count: 0,
+                sample_pending_count: 1,
+                sample_failed_count: 0,
+                activation_status: "PENDING",
+              },
+            ],
+          });
+        }
+        if (url.startsWith("/v1/admin/rule-binding-samples?")) {
+          return jsonResponse({
+            samples: [
+              {
+                sample_id: "sample-1",
+                binding_id: "binding-1",
+                release_id: "release-1",
+                template_id: "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+                province: "湖南",
+                application_year: 2025,
+                category: "物理类",
+                batch: "本科批",
+                projection_sha256: "a".repeat(64),
+                policy_version: "rule-binding-sampling-initial-v1",
+                status: "PENDING",
+                matched_offers_json:
+                  '[{"major_group":"01","major_code":"16","major_name":"农学"}]',
+                missing_major_names: [],
+                ambiguous_major_names: [],
+                reviewed_by: "",
+                review_reason: "",
+                created_at: "2026-12-04T10:00:00Z",
+                reviewed_at: null,
+              },
+            ],
+          });
+        }
+        if (
+          url === "/v1/admin/rule-binding-samples/sample-1:review" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse({
+            sample_id: "sample-1",
+            status: "PASSED",
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(RuleBindingSamplingPanel, {
+      props: { releaseId: "release-1", canReview: true },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("湖南 · 2025");
+    expect(wrapper.text()).toContain("完整 10");
+    expect(wrapper.text()).toContain("异常 1");
+
+    await wrapper.get(".rule-sampling-province").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("01组 16 农学");
+
+    await wrapper.get("textarea").setValue("专业范围与原文一致");
+    const pass = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "抽样通过");
+    expect(pass).toBeTruthy();
+    await pass!.trigger("click");
+    await flushPromises();
+
+    expect(requests).toContain(
+      "POST /v1/admin/rule-binding-samples/sample-1:review",
+    );
+    expect(wrapper.text()).toContain("抽样已通过");
+    wrapper.unmount();
+  });
+});

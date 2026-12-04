@@ -115,6 +115,7 @@ func main() {
 			},
 		)
 		service.SetCharterImports(charters)
+		service.SetRuleBindingSampling(admin)
 		if employees != nil {
 			service.SetEmployeeIdentity(employees, employeeAuthOptions)
 		}

@@ -124,23 +124,29 @@ type RuleCandidateRevision struct {
 }
 
 type BindingExceptionCluster struct {
-	ClusterID        string
-	ReleaseID        string
-	Province         string
-	ApplicationYear  int
-	Category         string
-	Batch            string
-	Kind             string
-	SourceMajorName  string
-	AdapterVersion   string
-	AdapterSHA256    string
-	Status           string
-	MemberCount      int
-	ResolutionKind   string
-	TargetMajorName  string
-	ResolutionReason string
-	ReviewedBy       string
-	ResolutionAt     *time.Time
+	ClusterID                 string
+	ReleaseID                 string
+	Province                  string
+	ApplicationYear           int
+	Category                  string
+	Batch                     string
+	Kind                      string
+	SourceMajorName           string
+	AdapterVersion            string
+	AdapterSHA256             string
+	Status                    string
+	MemberCount               int
+	ResolutionKind            string
+	TargetMajorName           string
+	ResolutionReason          string
+	ReviewedBy                string
+	ResolutionAt              *time.Time
+	SuggestedTargetMajorName  string
+	SuggestedTargetMajorGroup string
+	SuggestedTargetMajorCode  string
+	SuggestionRationale       string
+	SuggestionStatus          string
+	SuggestionModelID         string
 }
 
 type BindingExceptionResolutionInput struct {

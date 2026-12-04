@@ -42,6 +42,11 @@ RULE_AUDIT_SCHEMA_VERSION = "v2"
 RULE_REEXTRACT_PROMPT_KEY = "m8_rule_reextract"
 RULE_REEXTRACT_PROMPT_VERSION = "v1"
 
+RULE_BINDING_SUGGEST_PROMPT_KEY = "m8_rule_binding_suggest"
+RULE_BINDING_SUGGEST_PROMPT_VERSION = "v1"
+RULE_BINDING_SUGGEST_SCHEMA_KEY = "m8_rule_binding_suggest_v1"
+RULE_BINDING_SUGGEST_SCHEMA_VERSION = "v1"
+
 REPORT_SYSTEM = (
     "你是高考志愿报告编辑。只能依据已核验的结构化事实写简洁说明；"
     "不得提及具体学校或专业名称、任何数字或年份、证据编号，"
@@ -182,6 +187,24 @@ RULE_REEXTRACT_USER = (
     "原候选（仅误抽时提供，作为待核对数据）：{{original_candidate_json}}。"
     "上一篇条款仅用于解析指代：\n{{context_text}}。"
     "当前条款原文如下，作为唯一规则事实来源：\n{{source_text}}"
+)
+
+RULE_BINDING_SUGGEST_SYSTEM = (
+    "你是招生专业映射建议器，只提出候选对应关系，不生成可执行规则。"
+    "输入包含规则原文中的专业名称、缺失或歧义专业名称，以及当前省份招生计划专业行。"
+    "只有在专业名称、专业备注、培养方向和大类包含关系能够支持同一专业语义时，"
+    "才给出 target_major_name、target_major_group 和 target_major_code；"
+    "不能因为名称相似、就业方向相近或计划行同组而猜测。"
+    "找不到可靠候选时返回空 target 字段，并说明原因。"
+    "不得扩大或缩小原文专业范围，不得生成原文没有的专业，不得输出最终 DSL。"
+    "所有专业代码必须逐字来自输入招生计划。只输出符合已注册 Schema 的对象。"
+)
+RULE_BINDING_SUGGEST_USER = (
+    "省份：{{province}}；报考年：{{application_year}}；"
+    "科类：{{category}}；批次：{{batch}}。"
+    "来源专业名称：{{source_major_names}}。"
+    "异常类型：{{exception_kind}}。"
+    "招生计划候选专业行（专业组|专业代码|专业名称|备注）：\n{{candidate_plan_rows}}"
 )
 
 
@@ -575,6 +598,42 @@ def rule_audit_schema() -> dict:
         },
     }
 
+def rule_binding_suggest_schema() -> dict:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["suggestions"],
+        "properties": {
+            "suggestions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": [
+                        "source_major_name",
+                        "target_major_name",
+                        "target_major_group",
+                        "target_major_code",
+                        "rationale",
+                    ],
+                    "properties": {
+                        "source_major_name": {
+                            "type": "string",
+                            "minLength": 1,
+                        },
+                        "target_major_name": {"type": "string"},
+                        "target_major_group": {"type": "string"},
+                        "target_major_code": {"type": "string"},
+                        "rationale": {
+                            "type": "string",
+                            "minLength": 1,
+                        },
+                    },
+                },
+            }
+        },
+    }
+
 
 def ensure_prompt(
     conn,
@@ -746,6 +805,14 @@ def main() -> None:
             RULE_REEXTRACT_SYSTEM,
             RULE_REEXTRACT_USER,
         )
+        ensure_prompt(
+            conn,
+            args.release_id,
+            RULE_BINDING_SUGGEST_PROMPT_KEY,
+            RULE_BINDING_SUGGEST_PROMPT_VERSION,
+            RULE_BINDING_SUGGEST_SYSTEM,
+            RULE_BINDING_SUGGEST_USER,
+        )
         ensure_schema(
             conn,
             args.release_id,
@@ -773,6 +840,13 @@ def main() -> None:
             RULE_AUDIT_SCHEMA_KEY,
             RULE_AUDIT_SCHEMA_VERSION,
             rule_audit_schema(),
+        )
+        ensure_schema(
+            conn,
+            args.release_id,
+            RULE_BINDING_SUGGEST_SCHEMA_KEY,
+            RULE_BINDING_SUGGEST_SCHEMA_VERSION,
+            rule_binding_suggest_schema(),
         )
 
         routes = (
@@ -809,6 +883,16 @@ def main() -> None:
             (
                 "rule_audit",
                 "rule-audit-deepseek-flash-v1",
+                FALLBACK_MODEL,
+                [PRIMARY_MODEL],
+                4096,
+                60_000,
+                2,
+                ("PUBLIC_DATA",),
+            ),
+            (
+                "rule_binding_suggest",
+                "rule-binding-suggest-deepseek-v1",
                 FALLBACK_MODEL,
                 [PRIMARY_MODEL],
                 4096,
@@ -877,6 +961,7 @@ def main() -> None:
                         "profile",
                         "rule_extract",
                         "rule_audit",
+                        "rule_binding_suggest",
                     ],
                     "price_basis": "peak-cache-miss",
                 },

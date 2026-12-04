@@ -738,6 +738,12 @@ message BindingExceptionClusterView {
   string resolution_reason = 15;
   string reviewed_by = 16;
   string resolution_at = 17;
+  string suggested_target_major_name = 18;
+  string suggested_target_major_group = 19;
+  string suggested_target_major_code = 20;
+  string suggestion_rationale = 21;
+  string suggestion_status = 22;
+  string suggestion_model_id = 23;
 }
 
 message ListBindingExceptionClustersRequest {

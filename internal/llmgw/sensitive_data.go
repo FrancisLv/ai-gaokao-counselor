@@ -241,7 +241,9 @@ func containsUnsafeProviderOutput(
 }
 
 func isPublicDocumentRole(role string) bool {
-	return role == "rule_extract" || role == "rule_audit"
+	return role == "rule_extract" ||
+		role == "rule_audit" ||
+		role == "rule_binding_suggest"
 }
 
 func containsUnsafePublicDocumentStructuredValue(value any) bool {

@@ -47,6 +47,30 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 	if err != nil {
 		return biz.EligibilityRuleSet{}, err
 	}
+	var activationStatus string
+	err = r.d.pool.QueryRow(ctx, `
+		SELECT COALESCE((
+			SELECT status
+			FROM rule_province_activation
+			WHERE release_id = $1
+			  AND province = $2
+			  AND application_year = $3
+		), '')`,
+		releaseID,
+		scope.Province,
+		scope.ApplicationYear,
+	).Scan(&activationStatus)
+	if err != nil {
+		return biz.EligibilityRuleSet{}, err
+	}
+	if activationStatus != "ACTIVE" {
+		return biz.EligibilityRuleSet{
+			ReleaseStatus:             status,
+			ReleaseScopeSupported:     scopeSupported,
+			ProvinceActivationChecked: true,
+			ProvinceActivated:         false,
+		}, nil
+	}
 
 	ruleRows, err := r.d.queries.ListPublishedEligibilityRules(ctx, releaseID)
 	if err != nil {
@@ -142,12 +166,14 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 		})
 	}
 	return biz.EligibilityRuleSet{
-		ReleaseStatus:         status,
-		Rules:                 rules,
-		Coverage:              coverage,
-		ProfileFields:         profileFields,
-		RevokedRules:          revokedRules,
-		ReleaseScopeSupported: scopeSupported,
+		ReleaseStatus:             status,
+		Rules:                     rules,
+		Coverage:                  coverage,
+		ProfileFields:             profileFields,
+		RevokedRules:              revokedRules,
+		ReleaseScopeSupported:     scopeSupported,
+		ProvinceActivationChecked: true,
+		ProvinceActivated:         true,
 	}, nil
 }
 
