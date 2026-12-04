@@ -69,7 +69,7 @@ describe("employee authentication", () => {
     history.replaceState(
       {},
       "",
-      "/admin/login.html?token=setup-token&return=/admin/rules.html",
+      "/admin/login.html?token=setup-token&return=/admin/charter-rule-review.html",
     );
     const fetchMock = vi.fn(async (
       input: RequestInfo | URL,

@@ -15,7 +15,7 @@ const returnTo = computed(() => {
   const value = params.get("return");
   return value?.startsWith("/admin/") && !value.startsWith("//")
     ? value
-    : "/admin/rules.html";
+    : "/admin/charter-rule-review.html";
 });
 
 const username = ref("");

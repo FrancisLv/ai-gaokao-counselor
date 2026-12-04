@@ -608,6 +608,11 @@ describe("charter materials admin", () => {
 
     expect(wrapper.text()).toContain("待审核");
     expect(wrapper.text()).toContain("规则抽取完成");
+    expect(
+      wrapper
+        .get('.material-actions a[href="/admin/charter-rule-review.html"]')
+        .text(),
+    ).toBe("前往规则审核");
     wrapper.unmount();
   });
 });

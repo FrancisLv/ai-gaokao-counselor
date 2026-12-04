@@ -736,7 +736,7 @@ function nextStepMessage(status: string): string {
               <a
                 v-if="selected.status === 'REVIEW_READY'"
                 class="admin-role"
-                href="/admin/rules.html"
+                href="/admin/charter-rule-review.html"
               >
                 前往规则审核
               </a>
