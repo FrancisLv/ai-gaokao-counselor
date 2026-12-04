@@ -1,14 +1,31 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  activationStatusLabel,
   clauseRuleTextSegments,
   mapCandidatesToClauses,
+  readinessBlockingLabel,
+  ruleSetStatusLabel,
+  sampleStatusLabel,
   selectRuleClauseExcerpt,
   splitCharterClauses,
   visibleRuleCandidates,
 } from "./charterRuleReviewModel";
 
 describe("charter rule review model", () => {
+  it("translates technical review states for reviewers", () => {
+    expect(ruleSetStatusLabel("REVIEW_READY")).toBe("待抽样");
+    expect(ruleSetStatusLabel("PUBLISHED")).toBe("已发布");
+    expect(activationStatusLabel("SUSPENDED")).toBe("已暂停");
+    expect(sampleStatusLabel("PENDING")).toBe("待复核");
+    expect(readinessBlockingLabel("SAMPLE_NOT_PASSED")).toBe(
+      "抽样尚未全部通过",
+    );
+    expect(readinessBlockingLabel("PROJECTION_EXCEPTION")).toBe(
+      "存在专业映射异常",
+    );
+  });
+
   it("splits complete charter into clause blocks", () => {
     const text = [
       "第一章 总则",

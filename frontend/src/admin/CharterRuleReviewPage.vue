@@ -31,6 +31,9 @@ import AdminHeader from "./AdminHeader.vue";
 import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
 import {
   mapCandidatesToClauses,
+  activationStatusLabel,
+  readinessBlockingLabel,
+  ruleSetStatusLabel,
   splitCharterClauses,
   selectRuleClauseExcerpt,
   visibleRuleCandidates,
@@ -507,7 +510,7 @@ function candidateStatusLabel(status: string): string {
       AUTO_APPROVED: "自动批准",
       REJECTED: "已判定误抽",
       EXCLUDED: "无需审核",
-    }[status] ?? status
+    }[status] ?? "状态未知"
   );
 }
 
@@ -518,7 +521,7 @@ function jobStatusLabel(status: string): string {
       RUNNING: "正在重新抽取",
       SUCCEEDED: "重新抽取完成",
       FAILED: "重新抽取失败",
-    }[status] ?? status
+    }[status] ?? "状态未知"
   );
 }
 </script>
@@ -614,7 +617,8 @@ function jobStatusLabel(status: string): string {
           v-if="latestRuleSet"
           class="admin-chip"
         >
-          第 {{ latestRuleSet.revision }} 版 · {{ latestRuleSet.status }}
+          第 {{ latestRuleSet.revision }} 版 ·
+          {{ ruleSetStatusLabel(latestRuleSet.status) }}
         </span>
       </header>
       <div class="charter-province-options">
@@ -659,7 +663,7 @@ function jobStatusLabel(status: string): string {
           <span>
             发布就绪：
             {{ ruleSetReadiness.publish_ready ? "是" : "否" }}
-            · 规则集状态 {{ latestRuleSet.status }}
+            · 规则集状态 {{ ruleSetStatusLabel(latestRuleSet.status) }}
           </span>
           <button
             type="button"
@@ -675,7 +679,10 @@ function jobStatusLabel(status: string): string {
           class="charter-province-readiness"
         >
           <header>
-            <strong>{{ province.province }} · {{ province.activation_status }}</strong>
+            <strong>
+              {{ province.province }} ·
+              {{ activationStatusLabel(province.activation_status) }}
+            </strong>
             <span>
               完整 {{ province.clean_count }} ·
               高风险 {{ province.high_risk_count }} ·
@@ -684,7 +691,7 @@ function jobStatusLabel(status: string): string {
             </span>
           </header>
           <p v-if="province.blocking_reasons.length">
-            {{ province.blocking_reasons.join("、") }}
+            {{ province.blocking_reasons.map(readinessBlockingLabel).join("、") }}
           </p>
           <div class="charter-province-activation">
             <input

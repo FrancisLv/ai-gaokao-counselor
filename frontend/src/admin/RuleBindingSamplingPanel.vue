@@ -11,6 +11,10 @@ import type {
   AdminRuleBindingSample,
   AdminRuleProvinceProjection,
 } from "../api/types";
+import {
+  activationStatusLabel,
+  sampleStatusLabel,
+} from "./charterRuleReviewModel";
 
 const props = defineProps<{
   releaseId: string;
@@ -169,7 +173,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
             @click="selectProvince(projection)"
           >
             <strong>{{ projection.province }} · {{ projection.application_year }}</strong>
-            <span>{{ projection.activation_status }}</span>
+            <span>{{ activationStatusLabel(projection.activation_status) }}</span>
             <small>
               完整 {{ projection.clean_count }} · 高风险 {{ projection.high_risk_count }} ·
               异常 {{ projection.exception_count }}
@@ -222,7 +226,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
           <article class="admin-panel">
             <h3>抽样复核</h3>
             <p v-if="!samples.length" class="admin-empty-state compact">
-              尚无抽样记录。只有完整匹配的 CLEAN 投影可生成抽样。
+              尚无抽样记录。只有已完整匹配且无异常的投影可以生成抽样。
             </p>
             <article
               v-for="sample in samples"
@@ -235,7 +239,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
                   <small>{{ sample.template_id }}</small>
                 </div>
                 <span class="admin-status" :data-tone="sampleTone(sample.status)">
-                  {{ sample.status }}
+                  {{ sampleStatusLabel(sample.status) }}
                 </span>
               </header>
               <p>

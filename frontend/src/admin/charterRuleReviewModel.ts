@@ -16,6 +16,66 @@ export interface RuleTextSegment {
   highlighted: boolean;
 }
 
+export function ruleSetStatusLabel(status: string): string {
+  return (
+    {
+      PROJECTING: "正在生成省份投影",
+      REVIEW_READY: "待抽样",
+      PUBLISHED: "已发布",
+      FAILED: "生成失败",
+      STALE: "已失效",
+    }[status] ?? "状态未知"
+  );
+}
+
+export function activationStatusLabel(status: string): string {
+  return (
+    {
+      PENDING: "未启用",
+      ACTIVE: "已启用",
+      SUSPENDED: "已暂停",
+    }[status] ?? "状态未知"
+  );
+}
+
+export function sampleStatusLabel(status: string): string {
+  return (
+    {
+      PENDING: "待复核",
+      PASSED: "已通过",
+      FAILED: "未通过",
+      NOT_REQUIRED: "无需抽样",
+    }[status] ?? "状态未知"
+  );
+}
+
+export function bindingQualityLabel(status: string): string {
+  return (
+    {
+      CLEAN: "已完整匹配",
+      HIGH_RISK: "需人工复核",
+      EXCEPTION: "存在映射异常",
+      PENDING: "待处理",
+      STALE: "已失效",
+    }[status] ?? "状态未知"
+  );
+}
+
+export function readinessBlockingLabel(reason: string): string {
+  return (
+    {
+      NO_PROJECTION: "尚未生成省份投影",
+      PROJECTION_EXCEPTION: "存在专业映射异常",
+      PROJECTION_PENDING: "省份投影尚未完成",
+      PROJECTION_STALE: "省份投影已失效",
+      SAMPLE_FAILED: "抽样未通过",
+      HIGH_RISK_REVIEW_REQUIRED: "高风险规则需要人工复核",
+      SAMPLE_NOT_PASSED: "抽样尚未全部通过",
+      PROVINCE_PROJECTION_NOT_READY: "省份投影尚未全部就绪",
+    }[reason] ?? "存在未完成的审核条件"
+  );
+}
+
 const articlePattern =
   /第[一二三四五六七八九十百千零〇两0-9]+条(?:\s|$|[、：:])/g;
 const chapterPattern = /^\s*(第[一二三四五六七八九十百千零〇两0-9]+章.*)$/;
