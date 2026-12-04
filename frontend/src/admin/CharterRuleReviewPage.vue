@@ -617,8 +617,7 @@ function jobStatusLabel(status: string): string {
           v-if="latestRuleSet"
           class="admin-chip"
         >
-          第 {{ latestRuleSet.revision }} 版 ·
-          {{ ruleSetStatusLabel(latestRuleSet.status) }}
+          第 {{ latestRuleSet.revision }} 版，{{ ruleSetStatusLabel(latestRuleSet.status) }}
         </span>
       </header>
       <div class="charter-province-options">
@@ -640,10 +639,16 @@ function jobStatusLabel(status: string): string {
         </p>
       </div>
       <div class="charter-rule-set-actions">
-        <span>
-          已选 {{ selectedProvinces.length }} 个省份 ·
-          {{ latestRuleSet?.rule_count ?? 0 }} 条已批准规则
-        </span>
+        <div class="charter-rule-set-summary">
+          <span>
+            <small>已选省份</small>
+            <strong>{{ selectedProvinces.length }} 个</strong>
+          </span>
+          <span>
+            <small>已批准规则</small>
+            <strong>{{ latestRuleSet?.rule_count ?? 0 }} 条</strong>
+          </span>
+        </div>
         <button type="button" :disabled="!canApproveCharter" @click="approveCharter">
           {{
             latestRuleSet
@@ -659,12 +664,24 @@ function jobStatusLabel(status: string): string {
         v-if="latestRuleSet && ruleSetReadiness"
         class="charter-rule-set-release"
       >
-        <header class="charter-rule-set-actions">
-          <span>
-            发布就绪：
-            {{ ruleSetReadiness.publish_ready ? "是" : "否" }}
-            · 规则集状态 {{ ruleSetStatusLabel(latestRuleSet.status) }}
-          </span>
+        <header class="charter-release-summary">
+          <div>
+            <small>发布准备情况</small>
+            <strong
+              class="charter-readiness-badge"
+              :data-ready="ruleSetReadiness.publish_ready"
+            >
+              {{
+                ruleSetReadiness.publish_ready
+                  ? "可以发布"
+                  : "暂不可发布"
+              }}
+            </strong>
+          </div>
+          <div>
+            <small>规则集状态</small>
+            <strong>{{ ruleSetStatusLabel(latestRuleSet.status) }}</strong>
+          </div>
           <button
             type="button"
             :disabled="busy || !canPublishRuleSet"
@@ -679,16 +696,18 @@ function jobStatusLabel(status: string): string {
           class="charter-province-readiness"
         >
           <header>
-            <strong>
-              {{ province.province }} ·
-              {{ activationStatusLabel(province.activation_status) }}
-            </strong>
-            <span>
-              完整 {{ province.clean_count }} ·
-              高风险 {{ province.high_risk_count }} ·
-              异常 {{ province.exception_count }} ·
-              抽样通过 {{ province.sample_passed_count }}
-            </span>
+            <div class="charter-province-title">
+              <strong>{{ province.province }}</strong>
+              <span class="admin-status" :data-tone="province.activation_status === 'ACTIVE' ? 'success' : 'warning'">
+                {{ activationStatusLabel(province.activation_status) }}
+              </span>
+            </div>
+            <div class="charter-province-metrics">
+              <span><small>完整匹配</small><strong>{{ province.clean_count }}</strong></span>
+              <span><small>高风险</small><strong>{{ province.high_risk_count }}</strong></span>
+              <span><small>映射异常</small><strong>{{ province.exception_count }}</strong></span>
+              <span><small>抽样通过</small><strong>{{ province.sample_passed_count }}</strong></span>
+            </div>
           </header>
           <p v-if="province.blocking_reasons.length">
             {{ province.blocking_reasons.map(readinessBlockingLabel).join("、") }}
