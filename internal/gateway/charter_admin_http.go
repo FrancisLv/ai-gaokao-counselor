@@ -87,6 +87,11 @@ type charterRuleSetApprovalHTTPRequest struct {
 	IdempotencyKey    string   `json:"idempotency_key"`
 }
 
+type charterRuleSetActionHTTPRequest struct {
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 	route := server.Route("/")
 	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
@@ -401,6 +406,114 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			return adminStatusError(err)
 		}
 		return ctx.Result(http.StatusOK, ruleSet)
+	})
+	route.GET("/v1/admin/charter-rule-sets/{rule_set_id}/readiness", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		readiness, err := service.charterRuleSets.GetCharterRuleSetReadiness(
+			ctx,
+			principal,
+			ctx.Vars().Get("rule_set_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, readiness)
+	})
+	route.POST("/v1/admin/charter-rule-sets/{rule_set_id}:publish", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		var payload charterRuleSetActionHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		readiness, err := service.charterRuleSets.PublishCharterRuleSet(
+			ctx,
+			principal,
+			ctx.Vars().Get("rule_set_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, readiness)
+	})
+	route.POST("/v1/admin/charter-rule-sets/{rule_set_id}/provinces/{province}:activate", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		var payload charterRuleSetActionHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" ||
+			strings.TrimSpace(payload.Reason) == "" {
+			return status.Error(codes.InvalidArgument, "ACTIVATION_FIELDS_REQUIRED")
+		}
+		readiness, err := service.charterRuleSets.ActivateCharterRuleSetProvince(
+			ctx,
+			principal,
+			ctx.Vars().Get("rule_set_id"),
+			ctx.Vars().Get("province"),
+			payload.Reason,
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, readiness)
+	})
+	route.POST("/v1/admin/charter-rule-sets/{rule_set_id}/provinces/{province}:suspend", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		var payload charterRuleSetActionHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" ||
+			strings.TrimSpace(payload.Reason) == "" {
+			return status.Error(codes.InvalidArgument, "SUSPEND_FIELDS_REQUIRED")
+		}
+		readiness, err := service.charterRuleSets.SuspendCharterRuleSetProvince(
+			ctx,
+			principal,
+			ctx.Vars().Get("rule_set_id"),
+			ctx.Vars().Get("province"),
+			payload.Reason,
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, readiness)
 	})
 	route.GET("/v1/admin/rule-province-projections", func(ctx khttp.Context) error {
 		principal, err := service.requireCharterReviewer(ctx)

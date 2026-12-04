@@ -2,20 +2,26 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import {
+  activateCharterRuleSetProvince,
   approveCharterRuleSet,
   GatewayError,
+  getCharterRuleSetReadiness,
   getAdminCharterRuleReview,
   getAdminSession,
   getLatestCharterRuleSet,
   listAvailableCharterRuleProvinces,
   listAdminBatches,
+  publishCharterRuleSet,
   publishAdminRuleExtractionSkill,
   retryAdminRuleReextractionJob,
   submitAdminRuleExtractionFeedback,
+  suspendCharterRuleSetProvince,
 } from "../api/gateway";
 import type {
   AdminExtractionBatch,
   AdminCharterRuleSet,
+  AdminCharterRuleSetProvinceReadiness,
+  AdminCharterRuleSetReadiness,
   AdminSession,
   CharterRuleReview,
   CharterRuleReviewCandidate,
@@ -38,6 +44,8 @@ const batches = ref<AdminExtractionBatch[]>([]);
 const selectedBatch = ref<AdminExtractionBatch | null>(null);
 const review = ref<CharterRuleReview | null>(null);
 const latestRuleSet = ref<AdminCharterRuleSet | null>(null);
+const ruleSetReadiness = ref<AdminCharterRuleSetReadiness | null>(null);
+const provinceReasons = ref<Record<string, string>>({});
 const availableProvinces = ref<string[]>([]);
 const selectedProvinces = ref<string[]>([]);
 const selectedDocumentID = ref("");
@@ -129,6 +137,12 @@ const canApproveCharter = computed(
     selectedProvinces.value.length > 0 &&
     !ruleSetInProgress.value,
 );
+const canPublishRuleSet = computed(
+  () =>
+    canPublish.value &&
+    latestRuleSet.value?.status === "REVIEW_READY" &&
+    ruleSetReadiness.value?.publish_ready === true,
+);
 
 onMounted(loadInitial);
 onUnmounted(stopPolling);
@@ -205,6 +219,9 @@ async function loadRuleSetContext(): Promise<void> {
   ]);
   availableProvinces.value = provinces;
   latestRuleSet.value = ruleSet;
+  ruleSetReadiness.value = ruleSet
+    ? await getCharterRuleSetReadiness(ruleSet.rule_set_id)
+    : null;
   selectedProvinces.value = ruleSet?.selected_provinces ?? [];
 }
 
@@ -227,6 +244,48 @@ async function approveCharter(): Promise<void> {
     latestRuleSet.value = ruleSet;
     notice.value = "整份章程已批准，正在生成所选省份的规则投影。";
     await loadReview();
+  });
+}
+
+async function publishRuleSet(): Promise<void> {
+  if (!latestRuleSet.value) return;
+  await run(async () => {
+    ruleSetReadiness.value = await publishCharterRuleSet({
+      ruleSetId: latestRuleSet.value!.rule_set_id,
+      idempotencyKey: newKey("publish-charter-rule-set"),
+    });
+    latestRuleSet.value = await getLatestCharterRuleSet(
+      selectedBatch.value!.batchId,
+      selectedDocumentID.value,
+    );
+    notice.value = "章程规则集已发布，可以按省份启用。";
+  });
+}
+
+async function updateProvinceActivation(
+  province: AdminCharterRuleSetProvinceReadiness,
+  activate: boolean,
+): Promise<void> {
+  if (!latestRuleSet.value) return;
+  const reason = (provinceReasons.value[province.province] ?? "").trim();
+  if (!reason) {
+    error.value = "请填写启用或暂停说明。";
+    return;
+  }
+  await run(async () => {
+    const input = {
+      ruleSetId: latestRuleSet.value!.rule_set_id,
+      province: province.province,
+      reason,
+      idempotencyKey: newKey(
+        activate ? "activate-rule-province" : "suspend-rule-province",
+      ),
+    };
+    ruleSetReadiness.value = activate
+      ? await activateCharterRuleSetProvince(input)
+      : await suspendCharterRuleSetProvince(input);
+    provinceReasons.value[province.province] = "";
+    notice.value = activate ? "省份规则已启用。" : "省份规则已暂停。";
   });
 }
 
@@ -592,6 +651,71 @@ function jobStatusLabel(status: string): string {
       <p v-if="latestRuleSet?.error_message" class="admin-alert error">
         {{ latestRuleSet.error_message }}
       </p>
+      <div
+        v-if="latestRuleSet && ruleSetReadiness"
+        class="charter-rule-set-release"
+      >
+        <header class="charter-rule-set-actions">
+          <span>
+            发布就绪：
+            {{ ruleSetReadiness.publish_ready ? "是" : "否" }}
+            · 规则集状态 {{ latestRuleSet.status }}
+          </span>
+          <button
+            type="button"
+            :disabled="busy || !canPublishRuleSet"
+            @click="publishRuleSet"
+          >
+            发布规则集
+          </button>
+        </header>
+        <article
+          v-for="province in ruleSetReadiness.provinces"
+          :key="province.province"
+          class="charter-province-readiness"
+        >
+          <header>
+            <strong>{{ province.province }} · {{ province.activation_status }}</strong>
+            <span>
+              完整 {{ province.clean_count }} ·
+              高风险 {{ province.high_risk_count }} ·
+              异常 {{ province.exception_count }} ·
+              抽样通过 {{ province.sample_passed_count }}
+            </span>
+          </header>
+          <p v-if="province.blocking_reasons.length">
+            {{ province.blocking_reasons.join("、") }}
+          </p>
+          <div class="charter-province-activation">
+            <input
+              v-model="provinceReasons[province.province]"
+              placeholder="填写启用或暂停说明"
+            />
+            <button
+              v-if="province.activation_status !== 'ACTIVE'"
+              type="button"
+              :disabled="
+                busy ||
+                !canPublish ||
+                latestRuleSet.status !== 'PUBLISHED' ||
+                !province.ready_for_activation
+              "
+              @click="updateProvinceActivation(province, true)"
+            >
+              启用省份
+            </button>
+            <button
+              v-else
+              type="button"
+              class="danger"
+              :disabled="busy || !canPublish"
+              @click="updateProvinceActivation(province, false)"
+            >
+              暂停省份
+            </button>
+          </div>
+        </article>
+      </div>
     </section>
 
     <section v-if="review" class="charter-review-columns">

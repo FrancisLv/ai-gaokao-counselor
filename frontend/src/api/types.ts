@@ -523,6 +523,35 @@ export interface AdminCharterRuleSet {
   error_message: string;
 }
 
+export interface AdminCharterRuleSetProvinceReadiness {
+  province: string;
+  application_year: number;
+  projection_count: number;
+  clean_count: number;
+  high_risk_count: number;
+  exception_count: number;
+  pending_count: number;
+  stale_count: number;
+  sample_passed_count: number;
+  sample_pending_count: number;
+  sample_failed_count: number;
+  activation_status: string;
+  adapter_version: string;
+  adapter_sha256: string;
+  plan_snapshot_sha256: string;
+  ready_for_publish: boolean;
+  ready_for_activation: boolean;
+  blocking_reasons: string[];
+}
+
+export interface AdminCharterRuleSetReadiness {
+  rule_set_id: string;
+  status: string;
+  publish_ready: boolean;
+  blocking_reasons: string[];
+  provinces: AdminCharterRuleSetProvinceReadiness[];
+}
+
 export interface AdminExtractionCandidate {
   candidateId: string;
   batchId: string;

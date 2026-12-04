@@ -66,6 +66,55 @@ func (f *fakeCharterRuleSetStore) ApproveCharterRuleSet(
 	}, nil
 }
 
+func (f *fakeCharterRuleSetStore) GetCharterRuleSetReadiness(
+	context.Context,
+	string,
+	string,
+) (CharterRuleSetReadiness, error) {
+	return CharterRuleSetReadiness{
+		RuleSetID:    "rule-set-1",
+		Status:       "REVIEW_READY",
+		PublishReady: true,
+		Provinces: []CharterRuleSetProvinceReadiness{{
+			Province:           "湖南",
+			ApplicationYear:    2025,
+			ProjectionCount:    4,
+			CleanCount:         4,
+			SamplePassedCount:  4,
+			ReadyForPublish:    true,
+			ReadyForActivation: true,
+		}},
+	}, nil
+}
+
+func (f *fakeCharterRuleSetStore) PublishCharterRuleSet(
+	context.Context,
+	string,
+	string,
+) (CharterRuleSetReadiness, error) {
+	return f.GetCharterRuleSetReadiness(context.Background(), "", "")
+}
+
+func (f *fakeCharterRuleSetStore) ActivateCharterRuleSetProvince(
+	context.Context,
+	string,
+	string,
+	string,
+	string,
+) (CharterRuleSetReadiness, error) {
+	return f.GetCharterRuleSetReadiness(context.Background(), "", "")
+}
+
+func (f *fakeCharterRuleSetStore) SuspendCharterRuleSetProvince(
+	context.Context,
+	string,
+	string,
+	string,
+	string,
+) (CharterRuleSetReadiness, error) {
+	return f.GetCharterRuleSetReadiness(context.Background(), "", "")
+}
+
 func (f *fakeRuleBindingSamplingStore) ListRuleProvinceProjectionSummaries(
 	context.Context,
 	string,

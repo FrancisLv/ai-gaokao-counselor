@@ -1,6 +1,7 @@
 import type {
   AdminBindingExceptionCluster,
   AdminCharterRuleSet,
+  AdminCharterRuleSetReadiness,
   AdminExtractionBatch,
   AdminExtractionCandidate,
   AdminRuleBindingSample,
@@ -800,6 +801,74 @@ export async function approveCharterRuleSet(input: {
     }),
   });
   return parseResponse<AdminCharterRuleSet>(response);
+}
+
+export async function getCharterRuleSetReadiness(
+  ruleSetId: string,
+): Promise<AdminCharterRuleSetReadiness> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/${encodeURIComponent(ruleSetId)}/readiness`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<AdminCharterRuleSetReadiness>(response);
+}
+
+export async function publishCharterRuleSet(input: {
+  ruleSetId: string;
+  idempotencyKey: string;
+}): Promise<AdminCharterRuleSetReadiness> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/${encodeURIComponent(input.ruleSetId)}:publish`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        reason: "发布章程规则集",
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<AdminCharterRuleSetReadiness>(response);
+}
+
+export async function activateCharterRuleSetProvince(input: {
+  ruleSetId: string;
+  province: string;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<AdminCharterRuleSetReadiness> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/${encodeURIComponent(input.ruleSetId)}/provinces/${encodeURIComponent(input.province)}:activate`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        reason: input.reason,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<AdminCharterRuleSetReadiness>(response);
+}
+
+export async function suspendCharterRuleSetProvince(input: {
+  ruleSetId: string;
+  province: string;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<AdminCharterRuleSetReadiness> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/${encodeURIComponent(input.ruleSetId)}/provinces/${encodeURIComponent(input.province)}:suspend`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        reason: input.reason,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<AdminCharterRuleSetReadiness>(response);
 }
 
 export async function listAdminRuleProvinceProjections(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -31,6 +32,30 @@ type CharterRuleSetStore interface {
 		string,
 		CharterRuleSetApprovalInput,
 	) (CharterRuleSet, error)
+	GetCharterRuleSetReadiness(
+		context.Context,
+		string,
+		string,
+	) (CharterRuleSetReadiness, error)
+	PublishCharterRuleSet(
+		context.Context,
+		string,
+		string,
+	) (CharterRuleSetReadiness, error)
+	ActivateCharterRuleSetProvince(
+		context.Context,
+		string,
+		string,
+		string,
+		string,
+	) (CharterRuleSetReadiness, error)
+	SuspendCharterRuleSetProvince(
+		context.Context,
+		string,
+		string,
+		string,
+		string,
+	) (CharterRuleSetReadiness, error)
 }
 
 type CharterRuleSet struct {
@@ -51,6 +76,35 @@ type CharterRuleSetApprovalInput struct {
 	BatchID           string
 	DocID             string
 	SelectedProvinces []string
+}
+
+type CharterRuleSetProvinceReadiness struct {
+	Province           string   `json:"province"`
+	ApplicationYear    int      `json:"application_year"`
+	ProjectionCount    int      `json:"projection_count"`
+	CleanCount         int      `json:"clean_count"`
+	HighRiskCount      int      `json:"high_risk_count"`
+	ExceptionCount     int      `json:"exception_count"`
+	PendingCount       int      `json:"pending_count"`
+	StaleCount         int      `json:"stale_count"`
+	SamplePassedCount  int      `json:"sample_passed_count"`
+	SamplePendingCount int      `json:"sample_pending_count"`
+	SampleFailedCount  int      `json:"sample_failed_count"`
+	ActivationStatus   string   `json:"activation_status"`
+	AdapterVersion     string   `json:"adapter_version"`
+	AdapterSHA256      string   `json:"adapter_sha256"`
+	PlanSnapshotSHA256 string   `json:"plan_snapshot_sha256"`
+	ReadyForPublish    bool     `json:"ready_for_publish"`
+	ReadyForActivation bool     `json:"ready_for_activation"`
+	BlockingReasons    []string `json:"blocking_reasons"`
+}
+
+type CharterRuleSetReadiness struct {
+	RuleSetID       string                            `json:"rule_set_id"`
+	Status          string                            `json:"status"`
+	PublishReady    bool                              `json:"publish_ready"`
+	BlockingReasons []string                          `json:"blocking_reasons"`
+	Provinces       []CharterRuleSetProvinceReadiness `json:"provinces"`
 }
 
 type charterRuleCandidate struct {
@@ -394,6 +448,675 @@ func (p *PostgresAdmin) loadLatestCharterRuleSet(
 		&item.ErrorMessage,
 	)
 	return item, err
+}
+
+func (p *PostgresAdmin) loadCharterRuleSetByID(
+	ctx context.Context,
+	ruleSetID string,
+) (CharterRuleSet, error) {
+	var item CharterRuleSet
+	err := p.pool.QueryRow(ctx, `
+		SELECT rule_set_id::text, batch_id::text, doc_id, revision,
+		       status, selected_provinces, rule_count, rules_sha256,
+		       approved_by, approved_at, error_message
+		FROM charter_rule_set
+		WHERE rule_set_id = $1::uuid`,
+		ruleSetID,
+	).Scan(
+		&item.RuleSetID,
+		&item.BatchID,
+		&item.DocID,
+		&item.Revision,
+		&item.Status,
+		&item.SelectedProvinces,
+		&item.RuleCount,
+		&item.RulesSHA256,
+		&item.ApprovedBy,
+		&item.ApprovedAt,
+		&item.ErrorMessage,
+	)
+	return item, err
+}
+
+func (p *PostgresAdmin) GetCharterRuleSetReadiness(
+	ctx context.Context,
+	accountID string,
+	ruleSetID string,
+) (CharterRuleSetReadiness, error) {
+	if err := p.RequireAdmin(ctx, accountID); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	ruleSet, err := p.loadCharterRuleSetByID(ctx, ruleSetID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CharterRuleSetReadiness{}, ErrAdminNotFound
+	}
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	return p.charterRuleSetReadiness(ctx, ruleSet)
+}
+
+func (p *PostgresAdmin) charterRuleSetReadiness(
+	ctx context.Context,
+	ruleSet CharterRuleSet,
+) (CharterRuleSetReadiness, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT province,
+		       COUNT(binding.binding_id)::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.quality_status = 'CLEAN'
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.quality_status = 'HIGH_RISK'
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.quality_status = 'EXCEPTION'
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.quality_status = 'PENDING'
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.quality_status = 'STALE'
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.sample_status = 'PASSED'
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.sample_status = 'PENDING'
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.sample_status = 'FAILED'
+		       )::int,
+		       COALESCE(MAX(activation.status), 'PENDING'),
+		       COALESCE(MAX(binding.adapter_version), ''),
+		       COALESCE(MAX(binding.adapter_sha256), ''),
+		       COALESCE(MAX(binding.plan_snapshot_sha256), '')
+		FROM (
+		    SELECT unnest($2::text[]) AS province
+		) selected
+		LEFT JOIN rule_template_plan_binding binding
+		  ON binding.release_id = (
+		      SELECT release_id FROM rule_extraction_batch
+		      WHERE batch_id = $1::uuid
+		  )
+		 AND binding.province = selected.province
+		 AND binding.template_id IN (
+		     SELECT candidate.rule_template_id
+		     FROM charter_rule_set_candidate member
+		     JOIN rule_extraction_candidate candidate
+		       ON candidate.candidate_id = member.candidate_id
+		     WHERE member.rule_set_id = $3::uuid
+		 )
+		LEFT JOIN rule_province_activation activation
+		  ON activation.release_id = binding.release_id
+		 AND activation.province = binding.province
+		 AND activation.application_year = binding.application_year
+		GROUP BY selected.province
+		ORDER BY selected.province`,
+		ruleSet.BatchID,
+		ruleSet.SelectedProvinces,
+		ruleSet.RuleSetID,
+	)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	defer rows.Close()
+	readiness := CharterRuleSetReadiness{
+		RuleSetID: ruleSet.RuleSetID,
+		Status:    ruleSet.Status,
+		Provinces: []CharterRuleSetProvinceReadiness{},
+	}
+	publishReady := true
+	for rows.Next() {
+		var item CharterRuleSetProvinceReadiness
+		if err := rows.Scan(
+			&item.Province,
+			&item.ProjectionCount,
+			&item.CleanCount,
+			&item.HighRiskCount,
+			&item.ExceptionCount,
+			&item.PendingCount,
+			&item.StaleCount,
+			&item.SamplePassedCount,
+			&item.SamplePendingCount,
+			&item.SampleFailedCount,
+			&item.ActivationStatus,
+			&item.AdapterVersion,
+			&item.AdapterSHA256,
+			&item.PlanSnapshotSHA256,
+		); err != nil {
+			return CharterRuleSetReadiness{}, err
+		}
+		item.ApplicationYear = 0
+		item.BlockingReasons = []string{}
+		if item.ProjectionCount == 0 {
+			item.BlockingReasons = append(
+				item.BlockingReasons,
+				"NO_PROJECTION",
+			)
+		}
+		if item.ExceptionCount > 0 {
+			item.BlockingReasons = append(
+				item.BlockingReasons,
+				"PROJECTION_EXCEPTION",
+			)
+		}
+		if item.PendingCount > 0 {
+			item.BlockingReasons = append(
+				item.BlockingReasons,
+				"PROJECTION_PENDING",
+			)
+		}
+		if item.StaleCount > 0 {
+			item.BlockingReasons = append(
+				item.BlockingReasons,
+				"PROJECTION_STALE",
+			)
+		}
+		if item.SampleFailedCount > 0 {
+			item.BlockingReasons = append(
+				item.BlockingReasons,
+				"SAMPLE_FAILED",
+			)
+		}
+		if item.CleanCount != item.ProjectionCount {
+			item.BlockingReasons = append(
+				item.BlockingReasons,
+				"HIGH_RISK_REVIEW_REQUIRED",
+			)
+		}
+		if item.SamplePassedCount != item.ProjectionCount {
+			item.BlockingReasons = append(
+				item.BlockingReasons,
+				"SAMPLE_NOT_PASSED",
+			)
+		}
+		item.ReadyForPublish = item.ProjectionCount > 0 &&
+			item.ExceptionCount == 0 &&
+			item.PendingCount == 0 &&
+			item.StaleCount == 0
+		item.ReadyForActivation = item.ReadyForPublish &&
+			item.CleanCount == item.ProjectionCount &&
+			item.SamplePassedCount == item.ProjectionCount
+		if !item.ReadyForPublish {
+			publishReady = false
+		}
+		readiness.Provinces = append(readiness.Provinces, item)
+	}
+	if err := rows.Err(); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if ruleSet.Status == "PUBLISHED" {
+		publishReady = true
+	}
+	readiness.PublishReady = publishReady
+	readiness.BlockingReasons = []string{}
+	if !publishReady {
+		readiness.BlockingReasons = append(
+			readiness.BlockingReasons,
+			"PROVINCE_PROJECTION_NOT_READY",
+		)
+	}
+	return readiness, nil
+}
+
+type charterExecutableBinding struct {
+	TemplateID       string
+	UniversityID     int64
+	ApplicationYear  int
+	SourceRevisionID string
+	SourceChunkID    string
+	SourceSHA256     string
+	RuleKey          string
+	RuleType         string
+	Expression       []byte
+	RequiredFields   []byte
+	ReasonCode       string
+	Province         string
+	Category         string
+	Batch            string
+	MatchedOffers    []byte
+}
+
+func (p *PostgresAdmin) PublishCharterRuleSet(
+	ctx context.Context,
+	accountID string,
+	ruleSetID string,
+) (CharterRuleSetReadiness, error) {
+	if err := p.RequireRole(ctx, accountID, "RULE_PUBLISHER"); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	ruleSet, err := p.loadCharterRuleSetByID(ctx, ruleSetID)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if ruleSet.Status == "PUBLISHED" {
+		return p.charterRuleSetReadiness(ctx, ruleSet)
+	}
+	readiness, err := p.charterRuleSetReadiness(ctx, ruleSet)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if !readiness.PublishReady {
+		return CharterRuleSetReadiness{}, ErrAdminConflict
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT template.template_id, template.university_id,
+		       template.application_year,
+		       COALESCE(template.source_revision_id::text, ''),
+		       template.source_chunk_id, template.source_sha256,
+		       template.rule_key, template.rule_type,
+		       template.expression, template.required_profile_fields,
+		       template.reason_code,
+		       binding.province, binding.category, binding.batch,
+		       binding.matched_offers
+		FROM charter_rule_set_candidate member
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		JOIN rule_template template
+		  ON template.template_id = candidate.rule_template_id
+		JOIN rule_extraction_batch batch
+		  ON batch.batch_id = $1::uuid
+		JOIN rule_template_plan_binding binding
+		  ON binding.template_id = template.template_id
+		 AND binding.release_id = batch.release_id
+		 AND binding.province = ANY($2::text[])
+		 AND binding.quality_status IN ('CLEAN', 'HIGH_RISK')
+		WHERE member.rule_set_id = $3::uuid
+		ORDER BY template.template_id, binding.province,
+		         binding.category, binding.batch`,
+		ruleSet.BatchID,
+		ruleSet.SelectedProvinces,
+		ruleSetID,
+	)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	bindings := []charterExecutableBinding{}
+	for rows.Next() {
+		var item charterExecutableBinding
+		if err := rows.Scan(
+			&item.TemplateID,
+			&item.UniversityID,
+			&item.ApplicationYear,
+			&item.SourceRevisionID,
+			&item.SourceChunkID,
+			&item.SourceSHA256,
+			&item.RuleKey,
+			&item.RuleType,
+			&item.Expression,
+			&item.RequiredFields,
+			&item.ReasonCode,
+			&item.Province,
+			&item.Category,
+			&item.Batch,
+			&item.MatchedOffers,
+		); err != nil {
+			rows.Close()
+			return CharterRuleSetReadiness{}, err
+		}
+		bindings = append(bindings, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return CharterRuleSetReadiness{}, err
+	}
+	rows.Close()
+	if len(bindings) == 0 {
+		return CharterRuleSetReadiness{}, ErrAdminConflict
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var releaseID, sourceSnapshot string
+	if err := tx.QueryRow(ctx, `
+		SELECT release_id, source_snapshot_sha256
+		FROM rule_extraction_batch
+		WHERE batch_id = $1::uuid`,
+		ruleSet.BatchID,
+	).Scan(&releaseID, &sourceSnapshot); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	ruleTypes := map[string]bool{}
+	for _, binding := range bindings {
+		ruleTypes[binding.RuleType] = true
+	}
+	coverageScope, _ := json.Marshal(map[string]any{
+		"university_id":    bindingUniversityID(bindings),
+		"application_year": bindingApplicationYear(bindings),
+	})
+	for ruleType := range ruleTypes {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_coverage (
+				release_id, rule_type, scope, status,
+				covered_data_sources, notes
+			) VALUES (
+				$1, $2, $3::jsonb, 'FULL', $4::jsonb, $5
+			)
+			ON CONFLICT (release_id, rule_type, scope) DO UPDATE SET
+				status = 'FULL',
+				covered_data_sources = EXCLUDED.covered_data_sources,
+				notes = EXCLUDED.notes`,
+			releaseID,
+			ruleType,
+			string(coverageScope),
+			`["`+ruleSetID+`"]`,
+			"章程规则集人工完整性确认",
+		); err != nil {
+			return CharterRuleSetReadiness{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_coverage_attestation (
+				release_id, rule_type, scope, batch_id,
+				source_snapshot_sha256, reviewed_by, notes
+			) VALUES (
+				$1, $2, $3::jsonb, $4::uuid, $5, $6, $7
+			)
+			ON CONFLICT (release_id, rule_type, scope_key) DO NOTHING`,
+			releaseID,
+			ruleType,
+			string(coverageScope),
+			ruleSet.BatchID,
+			sourceSnapshot,
+			accountID,
+			"章程规则集人工完整性确认",
+		); err != nil {
+			return CharterRuleSetReadiness{}, err
+		}
+	}
+	for _, binding := range bindings {
+		scope, err := executableRuleScope(binding)
+		if err != nil {
+			return CharterRuleSetReadiness{}, err
+		}
+		ruleID := executableRuleID(ruleSetID, binding)
+		evidenceID := "evidence_" + ruleReviewHash(
+			binding.TemplateID + "\x00" + releaseID,
+		)[:24]
+		evidence, _ := json.Marshal([]map[string]any{{
+			"evidence_id":    evidenceID,
+			"evidence_type":  "POLICY_CHUNK",
+			"release_id":     releaseID,
+			"content_sha256": binding.SourceSHA256,
+		}})
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_version (
+				rule_id, version, rule_key, rule_type, scope,
+				required_profile_fields, expression, outcome_when_true,
+				reason_code, review_status, release_id,
+				source_evidence, created_by
+			) VALUES (
+				$1, 1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb,
+				'FAIL', $7, 'DRAFT', $8, $9::jsonb, $10
+			)`,
+			ruleID,
+			binding.RuleKey,
+			binding.RuleType,
+			string(scope),
+			string(binding.RequiredFields),
+			string(binding.Expression),
+			binding.ReasonCode,
+			releaseID,
+			string(evidence),
+			accountID,
+		); err != nil {
+			if strings.Contains(err.Error(), "duplicate key") {
+				continue
+			}
+			return CharterRuleSetReadiness{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE rule_version
+			SET review_status = 'REVIEWED',
+			    reviewed_by = $1,
+			    reviewed_at = clock_timestamp()
+			WHERE rule_id = $2 AND version = 1`,
+			accountID,
+			ruleID,
+		); err != nil {
+			return CharterRuleSetReadiness{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE rule_version
+			SET review_status = 'PUBLISHED',
+			    published_by = $1,
+			    published_at = clock_timestamp()
+			WHERE rule_id = $2 AND version = 1`,
+			accountID,
+			ruleID,
+		); err != nil {
+			return CharterRuleSetReadiness{}, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE charter_rule_set
+		SET status = 'PUBLISHED',
+		    error_message = '',
+		    updated_at = clock_timestamp()
+		WHERE rule_set_id = $1::uuid`,
+		ruleSetID,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE release
+		SET status = 'PUBLISHED',
+		    published_at = COALESCE(published_at, clock_timestamp())
+		WHERE release_id = $1 AND status = 'STAGING'`,
+		releaseID,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	ruleSet.Status = "PUBLISHED"
+	return p.charterRuleSetReadiness(ctx, ruleSet)
+}
+
+func bindingUniversityID(bindings []charterExecutableBinding) int64 {
+	if len(bindings) == 0 {
+		return 0
+	}
+	return bindings[0].UniversityID
+}
+
+func bindingApplicationYear(bindings []charterExecutableBinding) int {
+	if len(bindings) == 0 {
+		return 0
+	}
+	return bindings[0].ApplicationYear
+}
+
+func executableRuleScope(
+	binding charterExecutableBinding,
+) ([]byte, error) {
+	var offers []struct {
+		MajorGroup string `json:"major_group"`
+		MajorCode  string `json:"major_code"`
+	}
+	if err := json.Unmarshal(binding.MatchedOffers, &offers); err != nil {
+		return nil, err
+	}
+	codes := []string{}
+	seen := map[string]bool{}
+	for _, offer := range offers {
+		code := strings.TrimSpace(offer.MajorCode)
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		codes = append(codes, code)
+	}
+	sort.Strings(codes)
+	if len(codes) == 0 {
+		return nil, ErrAdminConflict
+	}
+	return json.Marshal(map[string]any{
+		"province":         binding.Province,
+		"application_year": binding.ApplicationYear,
+		"category":         binding.Category,
+		"batch":            binding.Batch,
+		"university_id":    binding.UniversityID,
+		"major_codes":      codes,
+	})
+}
+
+func executableRuleID(
+	ruleSetID string,
+	binding charterExecutableBinding,
+) string {
+	raw := strings.Join([]string{
+		ruleSetID,
+		binding.TemplateID,
+		binding.Province,
+		binding.Category,
+		binding.Batch,
+	}, "\x00")
+	return "charter_rule_" + ruleReviewHash(raw)[:24]
+}
+
+func (p *PostgresAdmin) ActivateCharterRuleSetProvince(
+	ctx context.Context,
+	accountID string,
+	ruleSetID string,
+	province string,
+	reason string,
+) (CharterRuleSetReadiness, error) {
+	if err := p.RequireRole(ctx, accountID, "RULE_PUBLISHER"); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return CharterRuleSetReadiness{}, ErrAdminConflict
+	}
+	ruleSet, err := p.loadCharterRuleSetByID(ctx, ruleSetID)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if ruleSet.Status != "PUBLISHED" {
+		return CharterRuleSetReadiness{}, ErrAdminConflict
+	}
+	readiness, err := p.charterRuleSetReadiness(ctx, ruleSet)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	var target *CharterRuleSetProvinceReadiness
+	for index := range readiness.Provinces {
+		if readiness.Provinces[index].Province == strings.TrimSpace(province) {
+			target = &readiness.Provinces[index]
+			break
+		}
+	}
+	if target == nil || !target.ReadyForActivation {
+		return CharterRuleSetReadiness{}, ErrAdminConflict
+	}
+	var releaseID string
+	if err := p.pool.QueryRow(ctx, `
+		SELECT release_id FROM rule_extraction_batch
+		WHERE batch_id = $1::uuid`,
+		ruleSet.BatchID,
+	).Scan(&releaseID); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if _, err := p.pool.Exec(ctx, `
+		INSERT INTO rule_province_activation (
+			release_id, province, application_year, status,
+			adapter_version, adapter_sha256, plan_snapshot_sha256,
+			activated_by, activation_reason, activated_at, updated_at
+		) VALUES (
+			$1, $2, $3, 'ACTIVE', $4, $5, $6, $7, $8,
+			clock_timestamp(), clock_timestamp()
+		)
+		ON CONFLICT (release_id, province, application_year) DO UPDATE SET
+			status = 'ACTIVE',
+			adapter_version = EXCLUDED.adapter_version,
+			adapter_sha256 = EXCLUDED.adapter_sha256,
+			plan_snapshot_sha256 = EXCLUDED.plan_snapshot_sha256,
+			activated_by = EXCLUDED.activated_by,
+			activation_reason = EXCLUDED.activation_reason,
+			activated_at = clock_timestamp(),
+			suspended_at = NULL,
+			updated_at = clock_timestamp()`,
+		releaseID,
+		target.Province,
+		ruleSetApplicationYear(ctx, p, ruleSet),
+		target.AdapterVersion,
+		target.AdapterSHA256,
+		target.PlanSnapshotSHA256,
+		accountID,
+		reason,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	return p.charterRuleSetReadiness(ctx, ruleSet)
+}
+
+func ruleSetApplicationYear(
+	ctx context.Context,
+	p *PostgresAdmin,
+	ruleSet CharterRuleSet,
+) int {
+	var year int
+	_ = p.pool.QueryRow(ctx, `
+		SELECT MIN(template.application_year)
+		FROM charter_rule_set_candidate member
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		JOIN rule_template template
+		  ON template.template_id = candidate.rule_template_id
+		WHERE member.rule_set_id = $1::uuid`,
+		ruleSet.RuleSetID,
+	).Scan(&year)
+	return year
+}
+
+func (p *PostgresAdmin) SuspendCharterRuleSetProvince(
+	ctx context.Context,
+	accountID string,
+	ruleSetID string,
+	province string,
+	reason string,
+) (CharterRuleSetReadiness, error) {
+	if err := p.RequireRole(ctx, accountID, "RULE_PUBLISHER"); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return CharterRuleSetReadiness{}, ErrAdminConflict
+	}
+	ruleSet, err := p.loadCharterRuleSetByID(ctx, ruleSetID)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	var releaseID string
+	if err := p.pool.QueryRow(ctx, `
+		SELECT release_id FROM rule_extraction_batch
+		WHERE batch_id = $1::uuid`,
+		ruleSet.BatchID,
+	).Scan(&releaseID); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if _, err := p.pool.Exec(ctx, `
+		UPDATE rule_province_activation
+		SET status = 'SUSPENDED',
+		    activated_at = NULL,
+		    activated_by = NULL,
+		    suspended_at = clock_timestamp(),
+		    activation_reason = $3,
+		    updated_at = clock_timestamp()
+		WHERE release_id = $1
+		  AND province = $2
+		  AND status = 'ACTIVE'`,
+		releaseID,
+		strings.TrimSpace(province),
+		reason,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	return p.charterRuleSetReadiness(ctx, ruleSet)
 }
 
 func normalizedRuleSetProvinces(values []string) []string {
