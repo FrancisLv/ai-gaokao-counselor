@@ -509,6 +509,20 @@ export interface AdminRuleBindingSample {
   reviewed_at: string | null;
 }
 
+export interface AdminCharterRuleSet {
+  rule_set_id: string;
+  batch_id: string;
+  doc_id: string;
+  revision: number;
+  status: string;
+  selected_provinces: string[];
+  rule_count: number;
+  rules_sha256: string;
+  approved_by: string;
+  approved_at: string;
+  error_message: string;
+}
+
 export interface AdminExtractionCandidate {
   candidateId: string;
   batchId: string;

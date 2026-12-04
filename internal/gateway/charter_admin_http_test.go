@@ -27,6 +27,45 @@ type fakeRuleBindingSamplingStore struct {
 	reviewed  RuleBindingSampleReviewInput
 }
 
+type fakeCharterRuleSetStore struct {
+	approved CharterRuleSetApprovalInput
+}
+
+func (f *fakeCharterRuleSetStore) ListAvailableCharterRuleProvinces(
+	context.Context,
+	string,
+	string,
+	string,
+) ([]string, error) {
+	return []string{"安徽", "湖南"}, nil
+}
+
+func (f *fakeCharterRuleSetStore) GetLatestCharterRuleSet(
+	context.Context,
+	string,
+	string,
+	string,
+) (*CharterRuleSet, error) {
+	return nil, nil
+}
+
+func (f *fakeCharterRuleSetStore) ApproveCharterRuleSet(
+	_ context.Context,
+	_ string,
+	input CharterRuleSetApprovalInput,
+) (CharterRuleSet, error) {
+	f.approved = input
+	return CharterRuleSet{
+		RuleSetID:         "rule-set-1",
+		BatchID:           input.BatchID,
+		DocID:             input.DocID,
+		Revision:          1,
+		Status:            "PROJECTING",
+		SelectedProvinces: input.SelectedProvinces,
+		RuleCount:         4,
+	}, nil
+}
+
 func (f *fakeRuleBindingSamplingStore) ListRuleProvinceProjectionSummaries(
 	context.Context,
 	string,
@@ -315,6 +354,70 @@ func TestRuleBindingSamplingHTTPGeneratesAndReviewsSamples(t *testing.T) {
 	if sampling.reviewed.SampleID != "sample-1" ||
 		sampling.reviewed.Decision != "PASSED" {
 		t.Fatalf("reviewed = %#v", sampling.reviewed)
+	}
+}
+
+func TestCharterRuleSetHTTPApprovesWholeCharter(t *testing.T) {
+	ruleSets := &fakeCharterRuleSetStore{}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		&fakeAdminStore{roles: []string{"RULE_REVIEWER"}},
+	))
+	service.SetCharterImports(&fakeCharterImportStore{})
+	service.SetCharterRuleSets(ruleSets)
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	request, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/admin/charter-rule-sets/available-provinces?batch_id=batch-1&doc_id=charter%3A00000000-0000-0000-0000-000000000001",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("provinces status = %d", response.StatusCode)
+	}
+
+	body := []byte(`{
+		"batch_id":"batch-1",
+		"doc_id":"charter:00000000-0000-0000-0000-000000000001",
+		"selected_provinces":["湖南"],
+		"idempotency_key":"approve-charter-1"
+	}`)
+	request, err = http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-rule-sets:approve",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("approve status = %d", response.StatusCode)
+	}
+	if len(ruleSets.approved.SelectedProvinces) != 1 ||
+		ruleSets.approved.SelectedProvinces[0] != "湖南" {
+		t.Fatalf("approved = %#v", ruleSets.approved)
 	}
 }
 

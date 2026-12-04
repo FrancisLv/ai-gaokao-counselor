@@ -216,6 +216,43 @@ func (p *PostgresAdmin) ResolveBindingExceptionCluster(
 	); err != nil {
 		return BindingExceptionCluster{}, err
 	}
+	if _, err := tx.Exec(ctx, `
+		WITH affected AS (
+		    SELECT DISTINCT ruleset_member.rule_set_id
+		    FROM rule_binding_exception_member member
+		    JOIN rule_extraction_candidate candidate
+		      ON candidate.rule_binding_id = member.binding_id
+		    JOIN charter_rule_set_candidate ruleset_member
+		      ON ruleset_member.candidate_id = candidate.candidate_id
+		    WHERE member.cluster_id = $1
+		),
+		queued AS (
+		    INSERT INTO charter_rule_projection_job (
+		        rule_set_id, status, attempt_count,
+		        result_json, error_message,
+		        started_at, completed_at
+		    )
+		    SELECT rule_set_id, 'QUEUED', 0,
+		           '{}'::jsonb, '', NULL, NULL
+		    FROM affected
+		    ON CONFLICT (rule_set_id) DO UPDATE SET
+		        status = 'QUEUED',
+		        attempt_count = 0,
+		        result_json = '{}'::jsonb,
+		        error_message = '',
+		        started_at = NULL,
+		        completed_at = NULL
+		    RETURNING rule_set_id
+		)
+		UPDATE charter_rule_set
+		SET status = 'PROJECTING',
+		    error_message = '',
+		    updated_at = clock_timestamp()
+		WHERE rule_set_id IN (SELECT rule_set_id FROM queued)`,
+		input.ClusterID,
+	); err != nil {
+		return BindingExceptionCluster{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return BindingExceptionCluster{}, err
 	}

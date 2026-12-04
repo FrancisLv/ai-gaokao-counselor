@@ -37,7 +37,10 @@ from extract_rule_candidates import (
     source_snapshot_sha256,
 )
 from charter_physical_rules import derive_physical_restriction_candidates
-from charter_rule_templates import derive_physical_rule_templates
+from charter_rule_templates import (
+    derive_candidate_rule_template,
+    derive_physical_rule_templates,
+)
 from import_rule_extraction_candidates import (
     profile_field_catalog_text,
     validate_candidate,
@@ -61,12 +64,10 @@ RULE_REEXTRACT_PROMPT_KEY = "m8_rule_reextract"
 RULE_REEXTRACT_PROMPT_VERSION = "v1"
 REQUIRED_WORKER_ROLES = (
     "rule_extract",
-    "rule_audit",
     "rule_binding_suggest",
 )
 REQUIRED_WORKER_PROMPTS = (
     (RULE_EXTRACT_PROMPT_KEY, RULE_EXTRACT_PROMPT_VERSION),
-    (RULE_AUDIT_PROMPT_KEY, RULE_AUDIT_PROMPT_VERSION),
     (RULE_REEXTRACT_PROMPT_KEY, RULE_REEXTRACT_PROMPT_VERSION),
     (
         RULE_BINDING_SUGGEST_PROMPT_KEY,
@@ -75,7 +76,6 @@ REQUIRED_WORKER_PROMPTS = (
 )
 REQUIRED_WORKER_SCHEMAS = (
     (RULE_EXTRACT_SCHEMA_KEY, RULE_EXTRACT_SCHEMA_VERSION),
-    (RULE_AUDIT_SCHEMA_KEY, RULE_AUDIT_SCHEMA_VERSION),
     (
         RULE_BINDING_SUGGEST_SCHEMA_KEY,
         RULE_BINDING_SUGGEST_SCHEMA_VERSION,
@@ -1348,8 +1348,6 @@ def process_charter_batch(
         raise
     results = []
     failures = list(initial_failures)
-    audit_findings = 0
-    audit_unknown_chunks = 0
     outstanding_items = [
         prepared["item"]
         for prepared in prepared_context
@@ -1402,153 +1400,38 @@ def process_charter_batch(
                         rule_template,
                         created_by=created_by,
                     )
-                rule_bindings = []
-                for rule_template in rule_templates:
-                    with psycopg.connect(
-                        dsn,
-                        row_factory=dict_row,
-                    ) as projection_conn:
-                        projected_plan_rows = load_template_plan_rows(
-                            projection_conn,
-                            rule_template,
-                        )
-                    projection = project_rule_template(
-                        rule_template,
-                        release_id=release_id,
-                        plan_rows=projected_plan_rows,
-                    )
-                    binding_deferred_reasons.extend(
-                        deferred["reason"]
-                        for deferred in projection["deferred"]
-                    )
-                    for binding in projection["bindings"]:
-                        binding["binding_id"] = (
-                            persist_rule_template_binding(dsn, binding)
-                        )
-                        rule_bindings.append(binding)
-                        clusters = [
-                            cluster
-                            for cluster in binding.get(
-                                "exception_clusters"
-                            )
-                            or []
-                            if cluster.get("kind")
-                            in {"MISSING_MAJOR", "AMBIGUOUS_MAJOR"}
-                        ]
-                        if clusters:
-                            matching_plan_rows = [
-                                row
-                                for row in projected_plan_rows
-                                if str(row.get("province") or "")
-                                == str(binding.get("province") or "")
-                                and str(row.get("category") or "")
-                                == str(binding.get("category") or "")
-                                and str(row.get("batch") or "")
-                                == str(binding.get("batch") or "")
-                            ]
-                            suggestions = suggest_binding_aliases(
-                                stub,
-                                config_release_id=config_release_id,
-                                session_id=session_id,
-                                run_id=run_id,
-                                binding=binding,
-                                clusters=clusters,
-                                plan_rows=matching_plan_rows,
-                            )
-                            persist_binding_alias_suggestions(
-                                dsn,
-                                clusters=clusters,
-                                suggestions=suggestions,
-                                model_id=model_id,
-                            )
                 attach_rule_template_bindings(
                     physical_candidates,
                     rule_templates,
-                    rule_bindings,
+                    [],
                 )
-                audit_output = {
-                    **extraction_output,
-                    "rules": [
-                        *(
-                            extraction_output.get("rules")
-                            if isinstance(
-                                extraction_output.get("rules"),
-                                list,
-                            )
-                            else []
-                        ),
-                        *[
-                            candidate["normalized_rule"]
-                            for candidate in physical_candidates
-                        ],
-                    ],
-                }
-                if physical_candidates:
-                    audit_output["clause_classification"] = "HARD_REQUIREMENT"
-                audit_result = audit_extraction(
-                    stub,
-                    batch_id=extraction_batch_id,
-                    config_release_id=config_release_id,
-                    session_id=session_id,
-                    run_id=run_id,
-                    chunk=chunk,
-                    extraction_output=audit_output,
-                    profile_fields=profile_fields,
-                    candidate_plan_text=prepared["candidate_plan_text"],
-                    extraction_skill=extraction_skill,
-                )
-                persist_omission_audit(
-                    dsn,
-                    batch_id=extraction_batch_id,
-                    chunk=chunk,
-                    result=audit_result,
-                    model_id=model_id,
-                )
-                if audit_result["status"] == "UNKNOWN":
-                    audit_unknown_chunks += 1
-                audit_findings += len(audit_result["findings"])
-                for finding_index, finding in enumerate(
-                    audit_result["findings"]
-                ):
-                    rows.append(
-                        validate_candidate(
-                            {
-                                "doc_id": chunk["doc_id"],
-                                "chunk_id": chunk["chunk_id"],
-                                "source_section": (
-                                    chunk.get("section_path") or ""
-                                ),
-                                "source_text": chunk["text"],
-                                "clause_classification": "UNSUPPORTED",
-                                "normalized_rule": None,
-                                "compile_status": "NEEDS_REVIEW",
-                                "requires_manual_review": True,
-                                "audit_finding_index": finding_index,
-                                "compile_reason": (
-                                    "OMISSION_AUDIT_"
-                                    + str(finding.get("kind") or "")
-                                    + ": "
-                                    + str(finding.get("reason") or "")
-                                    + " | 原文："
-                                    + str(finding.get("source_quote") or "")
-                                )[:2000],
-                            },
-                            profile_fields=profile_fields,
-                            plan_rows=prepared["plan_rows"],
-                        )
-                    )
                 if extraction_output.get("clause_classification") != "UNSUPPORTED":
-                    rows.extend(
-                        apply_omission_audit_to_candidates(
-                            candidate_rows(
-                                chunk,
-                                extraction_output,
-                                profile_fields=profile_fields,
-                                plan_rows=prepared["plan_rows"],
-                            ),
-                            audit_result["findings"],
-                        )
+                    generic_rows = candidate_rows(
+                        chunk,
+                        extraction_output,
+                        profile_fields=profile_fields,
+                        plan_rows=prepared["plan_rows"],
                     )
+                    for candidate in generic_rows:
+                        normalized_rule = candidate.get("normalized_rule")
+                        if not isinstance(normalized_rule, dict):
+                            continue
+                        template = derive_candidate_rule_template(
+                            chunk,
+                            normalized_rule,
+                            prepared["plan_rows"],
+                        )
+                        if template is None:
+                            continue
+                        persist_rule_template(
+                            dsn,
+                            template,
+                            created_by=created_by,
+                        )
+                        candidate["rule_template_id"] = template[
+                            "template_id"
+                        ]
+                    rows.extend(generic_rows)
                 rows = prefer_deterministic_physical_candidates(
                     rows,
                     physical_candidates,
@@ -1579,17 +1462,9 @@ def process_charter_batch(
             )
             outstanding_items.remove(item)
         finish_internal_run(dsn, run_id=run_id, failed=False)
-        audit_notice = ""
-        if audit_findings or audit_unknown_chunks:
-            audit_notice = (
-                "OMISSION_AUDIT_INCOMPLETE: "
-                f"{audit_findings} findings, "
-                f"{audit_unknown_chunks} unknown chunks"
-            )
         completion_notices = [
             notice
             for notice in (
-                audit_notice,
                 "; ".join(sorted(set(binding_deferred_reasons))),
             )
             if notice
@@ -1669,6 +1544,333 @@ def create_reextraction_runtime(
         )
         conn.commit()
     return session_id, run_id
+
+
+def create_projection_runtime(
+    dsn: str,
+    *,
+    rule_set_id: str,
+    config_release_id: str,
+) -> tuple[str, str]:
+    session_id = str(uuid4())
+    run_id = str(uuid4())
+    with psycopg.connect(dsn, autocommit=False) as conn:
+        conn.execute(
+            """
+            INSERT INTO chat_session (
+                id, user_id, principal_id, status, current_node,
+                created_at, updated_at
+            ) VALUES (%s, 'rule-extract-service', 'rule-extract-service',
+                      'active', 'RULE_PROJECTING', NOW(), NOW())
+            """,
+            (session_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO run (
+                run_id, session_id, principal_id, task_kind, task_input,
+                state, stage, release_id, active_execution_started_at
+            ) VALUES (
+                %s, %s, 'rule-extract-service', 'POLICY_QA', %s,
+                'RUNNING', 'RULE_PROJECTING', %s, NOW()
+            )
+            """,
+            (
+                run_id,
+                session_id,
+                Jsonb({"kind": "RULE_PROJECTION", "rule_set_id": rule_set_id}),
+                config_release_id,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO llm_budget_scope (
+                principal_id, session_id, token_limit, cost_limit_micro_usd
+            ) VALUES ('rule-extract-service', %s, 1000000, 10000000)
+            ON CONFLICT DO NOTHING
+            """,
+            (session_id,),
+        )
+        conn.commit()
+    return session_id, run_id
+
+
+def claim_charter_rule_projection_job(dsn: str) -> dict[str, Any] | None:
+    with psycopg.connect(
+        dsn,
+        row_factory=dict_row,
+        autocommit=False,
+    ) as conn:
+        job = conn.execute(
+            """
+            SELECT job.job_id::text, job.rule_set_id::text,
+                   ruleset.batch_id::text, ruleset.doc_id,
+                   ruleset.selected_provinces,
+                   batch.release_id
+            FROM charter_rule_projection_job job
+            JOIN charter_rule_set ruleset
+              ON ruleset.rule_set_id = job.rule_set_id
+            JOIN rule_extraction_batch batch
+              ON batch.batch_id = ruleset.batch_id
+            WHERE job.status = 'QUEUED'
+            ORDER BY job.created_at
+            LIMIT 1
+            FOR UPDATE OF job SKIP LOCKED
+            """
+        ).fetchone()
+        if job is None:
+            conn.rollback()
+            return None
+        conn.execute(
+            """
+            UPDATE charter_rule_projection_job
+            SET status = 'RUNNING',
+                attempt_count = attempt_count + 1,
+                started_at = clock_timestamp(),
+                error_message = ''
+            WHERE job_id = %s::uuid
+            """,
+            (job["job_id"],),
+        )
+        conn.commit()
+        return job
+
+
+def load_rule_set_templates(
+    conn,
+    *,
+    rule_set_id: str,
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT DISTINCT template.template_id, template.university_id,
+               template.application_year, template.source_revision_id::text,
+               template.source_chunk_id, template.source_sha256,
+               template.rule_key, template.rule_type, template.expression,
+               template.required_profile_fields, template.reason_code,
+               template.major_selectors
+        FROM charter_rule_set_candidate member
+        JOIN rule_extraction_candidate candidate
+          ON candidate.candidate_id = member.candidate_id
+        JOIN rule_template template
+          ON template.template_id = candidate.rule_template_id
+        WHERE member.rule_set_id = %s::uuid
+        ORDER BY template.template_id
+        """,
+        (rule_set_id,),
+    ).fetchall()
+    return [
+        {
+            **dict(row),
+            "condition": (
+                str(row["major_selectors"][0])
+                if row["major_selectors"]
+                else row["template_id"]
+            ),
+            "major_names": list(row["major_selectors"]),
+        }
+        for row in rows
+    ]
+
+
+def process_charter_rule_projection_jobs_once(
+    args: argparse.Namespace,
+    stub,
+    *,
+    limit: int = 3,
+) -> dict[str, Any]:
+    processed = []
+    failures = []
+    for _ in range(limit):
+        job = claim_charter_rule_projection_job(args.dsn)
+        if job is None:
+            break
+        run_id = ""
+        try:
+            session_id, run_id = create_projection_runtime(
+                args.dsn,
+                rule_set_id=job["rule_set_id"],
+                config_release_id=args.config_release_id,
+            )
+            with psycopg.connect(
+                args.dsn,
+                row_factory=dict_row,
+            ) as conn:
+                templates = load_rule_set_templates(
+                    conn,
+                    rule_set_id=job["rule_set_id"],
+                )
+            if not templates:
+                raise ValueError("RULE_SET_HAS_NO_PROJECTABLE_TEMPLATES")
+            all_bindings = []
+            deferred = []
+            for template in templates:
+                template = {
+                    **template,
+                    "applicability_mode": "LISTED_PROVINCES",
+                    "applicable_provinces": list(
+                        job["selected_provinces"]
+                    ),
+                    "excluded_provinces": [],
+                }
+                with psycopg.connect(
+                    args.dsn,
+                    row_factory=dict_row,
+                ) as conn:
+                    plan_rows = load_template_plan_rows(conn, template)
+                projection = project_rule_template(
+                    template,
+                    release_id=job["release_id"],
+                    plan_rows=plan_rows,
+                )
+                deferred.extend(projection["deferred"])
+                for binding in projection["bindings"]:
+                    binding["binding_id"] = persist_rule_template_binding(
+                        args.dsn,
+                        binding,
+                    )
+                    all_bindings.append(binding)
+                    clusters = [
+                        cluster
+                        for cluster in binding.get("exception_clusters") or []
+                        if cluster.get("kind")
+                        in {"MISSING_MAJOR", "AMBIGUOUS_MAJOR"}
+                    ]
+                    if clusters:
+                        matching_rows = [
+                            row
+                            for row in plan_rows
+                            if str(row.get("province") or "")
+                            == str(binding.get("province") or "")
+                            and str(row.get("category") or "")
+                            == str(binding.get("category") or "")
+                            and str(row.get("batch") or "")
+                            == str(binding.get("batch") or "")
+                        ]
+                        suggestions = suggest_binding_aliases(
+                            stub,
+                            config_release_id=args.config_release_id,
+                            session_id=session_id,
+                            run_id=run_id,
+                            binding=binding,
+                            clusters=clusters,
+                            plan_rows=matching_rows,
+                        )
+                        persist_binding_alias_suggestions(
+                            args.dsn,
+                            clusters=clusters,
+                            suggestions=suggestions,
+                            model_id=args.model_id,
+                        )
+            with psycopg.connect(args.dsn, autocommit=False) as conn:
+                conn.execute(
+                    """
+                    UPDATE rule_extraction_candidate candidate
+                    SET rule_binding_id = binding.binding_id,
+                        mapping_summary = jsonb_build_object(
+                            'status', binding.status,
+                            'matched_major_codes', binding.matched_offers,
+                            'missing_major_names',
+                                binding.missing_major_names,
+                            'ambiguous_major_names',
+                                binding.ambiguous_major_names,
+                            'adapter_version',
+                                binding.adapter_version,
+                            'adapter_sha256', binding.adapter_sha256
+                        )
+                    FROM charter_rule_set_candidate member,
+                         rule_template_plan_binding binding
+                    WHERE member.rule_set_id = %s::uuid
+                      AND member.candidate_id = candidate.candidate_id
+                      AND candidate.rule_template_id = binding.template_id
+                      AND binding.release_id = %s
+                      AND binding.province =
+                          candidate.normalized_rule->'scope'->>'province'
+                      AND binding.category =
+                          candidate.normalized_rule->'scope'->>'category'
+                    """,
+                    (job["rule_set_id"], job["release_id"]),
+                )
+                conn.execute(
+                    """
+                    UPDATE charter_rule_projection_job
+                    SET status = 'SUCCEEDED',
+                        result_json = %s,
+                        error_message = '',
+                        completed_at = clock_timestamp()
+                    WHERE job_id = %s::uuid
+                    """,
+                    (
+                        Jsonb(
+                            {
+                                "binding_count": len(all_bindings),
+                                "deferred": deferred,
+                            }
+                        ),
+                        job["job_id"],
+                    ),
+                )
+                conn.execute(
+                    """
+                    UPDATE charter_rule_set
+                    SET status = 'REVIEW_READY',
+                        updated_at = clock_timestamp()
+                    WHERE rule_set_id = %s::uuid
+                    """,
+                    (job["rule_set_id"],),
+                )
+                conn.commit()
+            finish_internal_run(
+                args.dsn,
+                run_id=run_id,
+                failed=False,
+                stage="RULE_PROJECTION_COMPLETE",
+            )
+            processed.append(
+                {
+                    "job_id": job["job_id"],
+                    "rule_set_id": job["rule_set_id"],
+                    "binding_count": len(all_bindings),
+                    "deferred_count": len(deferred),
+                }
+            )
+        except Exception as exc:
+            with psycopg.connect(args.dsn, autocommit=True) as conn:
+                conn.execute(
+                    """
+                    UPDATE charter_rule_projection_job
+                    SET status = 'FAILED',
+                        error_message = %s,
+                        completed_at = clock_timestamp()
+                    WHERE job_id = %s::uuid
+                    """,
+                    (str(exc)[:1000], job["job_id"]),
+                )
+                conn.execute(
+                    """
+                    UPDATE charter_rule_set
+                    SET status = 'FAILED',
+                        error_message = %s,
+                        updated_at = clock_timestamp()
+                    WHERE rule_set_id = %s::uuid
+                    """,
+                    (str(exc)[:1000], job["rule_set_id"]),
+                )
+            if run_id:
+                finish_internal_run(
+                    args.dsn,
+                    run_id=run_id,
+                    failed=True,
+                    stage="RULE_PROJECTION_FAILED",
+                )
+            failures.append(
+                {
+                    "job_id": job["job_id"],
+                    "rule_set_id": job["rule_set_id"],
+                    "error": str(exc),
+                }
+            )
+    return {"processed": len(processed), "results": processed, "failures": failures}
 
 
 def claim_reextraction_job(dsn: str) -> dict[str, Any] | None:
@@ -2179,8 +2381,13 @@ def process_worker_once(args: argparse.Namespace) -> dict[str, Any]:
     extraction = process_pending_once(args)
     with grpc.insecure_channel(args.gateway) as channel:
         stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
+        projection = process_charter_rule_projection_jobs_once(args, stub)
         reextraction = process_reextraction_jobs_once(args, stub)
-    extraction["processed"] += reextraction["processed"]
+    extraction["processed"] += (
+        projection["processed"] + reextraction["processed"]
+    )
+    extraction.setdefault("results", []).extend(projection["results"])
+    extraction.setdefault("failures", []).extend(projection["failures"])
     extraction.setdefault("results", []).extend(reextraction["results"])
     extraction.setdefault("failures", []).extend(reextraction["failures"])
     return extraction

@@ -363,10 +363,10 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             "规则抽取 Skill v1",
         )
 
-    def test_worker_rejects_config_release_without_audit_role(self) -> None:
+    def test_worker_rejects_config_release_without_binding_suggestion_role(self) -> None:
         with self.assertRaisesRegex(
             ValueError,
-            "CONFIG_RELEASE_MISSING_ROLES:rule_audit",
+            "CONFIG_RELEASE_MISSING_ROLES:rule_binding_suggest",
         ):
             MODULE.validate_worker_roles({"rule_extract"})
 

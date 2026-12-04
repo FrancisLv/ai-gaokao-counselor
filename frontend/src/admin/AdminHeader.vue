@@ -32,7 +32,7 @@ async function logout(): Promise<void> {
 
 <template>
   <header class="admin-header">
-    <a href="/admin/rules.html" class="admin-brand-block">
+    <a href="/admin/charter-rule-review.html" class="admin-brand-block">
       <span class="admin-brand-mark">愿</span>
       <span>
         <strong class="admin-brand">内部管理后台</strong>
@@ -51,19 +51,11 @@ async function logout(): Promise<void> {
       </a>
       <a
         class="admin-nav-link"
-        :class="{ active: active === 'rules' }"
-        href="/admin/rules.html"
-        :aria-current="active === 'rules' ? 'page' : undefined"
-      >
-        规则审核
-      </a>
-      <a
-        class="admin-nav-link"
         :class="{ active: active === 'ruleExtraction' }"
         href="/admin/charter-rule-review.html"
         :aria-current="active === 'ruleExtraction' ? 'page' : undefined"
       >
-        新版抽取审核
+        规则审核
       </a>
     </nav>
 

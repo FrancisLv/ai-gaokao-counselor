@@ -80,6 +80,13 @@ type ruleBindingSampleReviewHTTPRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+type charterRuleSetApprovalHTTPRequest struct {
+	BatchID           string   `json:"batch_id"`
+	DocID             string   `json:"doc_id"`
+	SelectedProvinces []string `json:"selected_provinces"`
+	IdempotencyKey    string   `json:"idempotency_key"`
+}
+
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 	route := server.Route("/")
 	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
@@ -320,6 +327,80 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			return adminStatusError(err)
 		}
 		return ctx.Result(http.StatusOK, review)
+	})
+	route.GET("/v1/admin/charter-rule-sets/available-provinces", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		provinces, err := service.charterRuleSets.ListAvailableCharterRuleProvinces(
+			ctx,
+			principal,
+			ctx.Query().Get("batch_id"),
+			ctx.Query().Get("doc_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{
+			"provinces": provinces,
+		})
+	})
+	route.GET("/v1/admin/charter-rule-sets/latest", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		ruleSet, err := service.charterRuleSets.GetLatestCharterRuleSet(
+			ctx,
+			principal,
+			ctx.Query().Get("batch_id"),
+			ctx.Query().Get("doc_id"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{
+			"rule_set": ruleSet,
+		})
+	})
+	route.POST("/v1/admin/charter-rule-sets:approve", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		var payload charterRuleSetApprovalHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		ruleSet, err := service.charterRuleSets.ApproveCharterRuleSet(
+			ctx,
+			principal,
+			CharterRuleSetApprovalInput{
+				BatchID:           payload.BatchID,
+				DocID:             payload.DocID,
+				SelectedProvinces: payload.SelectedProvinces,
+			},
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, ruleSet)
 	})
 	route.GET("/v1/admin/rule-province-projections", func(ctx khttp.Context) error {
 		principal, err := service.requireCharterReviewer(ctx)

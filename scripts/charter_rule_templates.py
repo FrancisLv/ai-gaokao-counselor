@@ -157,6 +157,106 @@ def derive_physical_rule_templates(chunk: dict[str, Any]) -> list[dict[str, Any]
     return templates
 
 
+def derive_candidate_rule_template(
+    chunk: dict[str, Any],
+    normalized_rule: dict[str, Any],
+    plan_rows: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    scope = normalized_rule.get("scope")
+    if not isinstance(scope, dict):
+        return None
+    major_code = str(scope.get("major_code") or "").strip()
+    major_codes = {
+        str(value).strip()
+        for value in scope.get("major_codes") or []
+        if str(value).strip()
+    }
+    if major_code:
+        major_codes.add(major_code)
+    major_group = str(scope.get("major_group") or "").strip()
+    selected_rows = []
+    if major_codes:
+        selected_rows = [
+            row
+            for row in plan_rows
+            if str(row.get("major_code") or "").strip() in major_codes
+        ]
+        if len(
+            {
+                str(row.get("major_code") or "").strip()
+                for row in selected_rows
+            }
+        ) != len(major_codes):
+            return None
+    elif major_group:
+        normalized_group = physical._normalized_name(major_group)
+        selected_rows = [
+            row
+            for row in plan_rows
+            if physical._normalized_name(
+                str(row.get("major_group") or "")
+            )
+            == normalized_group
+        ]
+        if not selected_rows:
+            return None
+    major_names = sorted(
+        {
+            physical._normalized_name(str(row.get("major_name") or ""))
+            for row in selected_rows
+            if physical._normalized_name(str(row.get("major_name") or ""))
+        }
+    )
+    rule_key = str(normalized_rule.get("rule_key") or "").strip()
+    rule_type = str(normalized_rule.get("rule_type") or "").strip()
+    expression = normalized_rule.get("expression")
+    required_profile_fields = normalized_rule.get("required_profile_fields")
+    reason_code = str(normalized_rule.get("reason_code") or "").strip()
+    if (
+        not rule_key
+        or not rule_type
+        or not isinstance(expression, dict)
+        or not isinstance(required_profile_fields, list)
+        or not reason_code
+    ):
+        return None
+    applicability_mode = "ALL_PLAN_PROVINCES"
+    applicable_provinces: list[str] = []
+    excluded_provinces: list[str] = []
+    template_id = _template_id(
+        university_id=int(chunk["university_id"]),
+        application_year=int(chunk["application_year"]),
+        condition=rule_key,
+        source_sha256=str(chunk["text_sha256"]),
+        rule_key=rule_key,
+        expression=expression,
+        major_names=major_names,
+        applicability_mode=applicability_mode,
+        applicable_provinces=applicable_provinces,
+        excluded_provinces=excluded_provinces,
+    )
+    return {
+        "template_id": template_id,
+        "condition": rule_key,
+        "university_id": int(chunk["university_id"]),
+        "application_year": int(chunk["application_year"]),
+        "source_revision_id": str(
+            chunk.get("source_revision_id") or ""
+        ),
+        "source_chunk_id": str(chunk["chunk_id"]),
+        "source_sha256": str(chunk["text_sha256"]),
+        "rule_key": rule_key,
+        "rule_type": rule_type,
+        "expression": expression,
+        "required_profile_fields": required_profile_fields,
+        "reason_code": reason_code,
+        "major_names": major_names,
+        "applicability_mode": applicability_mode,
+        "applicable_provinces": applicable_provinces,
+        "excluded_provinces": excluded_provinces,
+    }
+
+
 def _match_selector(
     name: str,
     plan_rows: list[dict[str, Any]],
@@ -313,22 +413,27 @@ def bind_rule_template(
         )
         for name in template["major_names"]
     ]
-    selected_names = set(source_names)
-    matched_rows: list[dict[str, Any]] = []
-    missing_names: list[str] = []
-    ambiguous_names: list[str] = []
-    for name in source_names:
-        matches, ambiguous = _match_selector(
-            name,
-            scoped_rows,
-            selected_names,
-        )
-        if matches:
-            matched_rows.extend(matches)
-        elif ambiguous:
-            ambiguous_names.append(name)
-        else:
-            missing_names.append(name)
+    if not source_names:
+        matched_rows = list(scoped_rows)
+        missing_names: list[str] = []
+        ambiguous_names: list[str] = []
+    else:
+        selected_names = set(source_names)
+        matched_rows = []
+        missing_names = []
+        ambiguous_names = []
+        for name in source_names:
+            matches, ambiguous = _match_selector(
+                name,
+                scoped_rows,
+                selected_names,
+            )
+            if matches:
+                matched_rows.extend(matches)
+            elif ambiguous:
+                ambiguous_names.append(name)
+            else:
+                missing_names.append(name)
     matched_codes = sorted(
         {
             str(row.get("major_code") or "")
@@ -377,7 +482,7 @@ def bind_rule_template(
         "category": canonical_category,
         "batch": canonical_batch,
         "status": status,
-        "source_major_count": len(selected_names),
+        "source_major_count": len(source_names),
         "matched_major_codes": matched_codes,
         "matched_offers": [
             {

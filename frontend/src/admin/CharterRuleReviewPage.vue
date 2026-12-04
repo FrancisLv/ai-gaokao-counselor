@@ -2,10 +2,12 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import {
+  approveCharterRuleSet,
   GatewayError,
-  completeAdminCharterRuleExtractionReview,
   getAdminCharterRuleReview,
   getAdminSession,
+  getLatestCharterRuleSet,
+  listAvailableCharterRuleProvinces,
   listAdminBatches,
   publishAdminRuleExtractionSkill,
   retryAdminRuleReextractionJob,
@@ -13,6 +15,7 @@ import {
 } from "../api/gateway";
 import type {
   AdminExtractionBatch,
+  AdminCharterRuleSet,
   AdminSession,
   CharterRuleReview,
   CharterRuleReviewCandidate,
@@ -34,6 +37,9 @@ const session = ref<AdminSession>({ roles: [] });
 const batches = ref<AdminExtractionBatch[]>([]);
 const selectedBatch = ref<AdminExtractionBatch | null>(null);
 const review = ref<CharterRuleReview | null>(null);
+const latestRuleSet = ref<AdminCharterRuleSet | null>(null);
+const availableProvinces = ref<string[]>([]);
+const selectedProvinces = ref<string[]>([]);
 const selectedDocumentID = ref("");
 const selectedCandidateID = ref("");
 const selectedClauseID = ref("");
@@ -107,6 +113,22 @@ const feedbackTitle = computed(() =>
     ? "反馈这条规则抽取错误"
     : "反馈这里漏掉了规则",
 );
+const ruleSetInProgress = computed(
+  () =>
+    latestRuleSet.value !== null &&
+    ["PROJECTING", "REVIEW_READY", "PUBLISHED"].includes(
+      latestRuleSet.value.status,
+    ),
+);
+const canApproveCharter = computed(
+  () =>
+    Boolean(review.value) &&
+    canReview.value &&
+    !busy.value &&
+    !blockingJobs.value.length &&
+    selectedProvinces.value.length > 0 &&
+    !ruleSetInProgress.value,
+);
 
 onMounted(loadInitial);
 onUnmounted(stopPolling);
@@ -165,7 +187,47 @@ async function loadReview(): Promise<void> {
     selectedDocumentID.value,
   );
   selectedDocumentID.value = review.value.selected_document.doc_id;
+  await loadRuleSetContext();
   syncPolling();
+}
+
+async function loadRuleSetContext(): Promise<void> {
+  if (!selectedBatch.value || !selectedDocumentID.value) return;
+  const [provinces, ruleSet] = await Promise.all([
+    listAvailableCharterRuleProvinces(
+      selectedBatch.value.batchId,
+      selectedDocumentID.value,
+    ),
+    getLatestCharterRuleSet(
+      selectedBatch.value.batchId,
+      selectedDocumentID.value,
+    ),
+  ]);
+  availableProvinces.value = provinces;
+  latestRuleSet.value = ruleSet;
+  selectedProvinces.value = ruleSet?.selected_provinces ?? [];
+}
+
+function toggleProvince(province: string): void {
+  if (ruleSetInProgress.value) return;
+  selectedProvinces.value = selectedProvinces.value.includes(province)
+    ? selectedProvinces.value.filter((item) => item !== province)
+    : [...selectedProvinces.value, province].sort();
+}
+
+async function approveCharter(): Promise<void> {
+  if (!selectedBatch.value || !selectedDocumentID.value) return;
+  await run(async () => {
+    const ruleSet = await approveCharterRuleSet({
+      batchId: selectedBatch.value!.batchId,
+      docId: selectedDocumentID.value,
+      selectedProvinces: selectedProvinces.value,
+      idempotencyKey: newKey("approve-charter-rules"),
+    });
+    latestRuleSet.value = ruleSet;
+    notice.value = "整份章程已批准，正在生成所选省份的规则投影。";
+    await loadReview();
+  });
 }
 
 async function selectDocument(event: Event): Promise<void> {
@@ -302,18 +364,6 @@ async function submitFeedback(): Promise<void> {
   });
 }
 
-async function completeReview(): Promise<void> {
-  if (!review.value) return;
-  await run(async () => {
-    review.value = await completeAdminCharterRuleExtractionReview({
-      batchId: review.value!.batch.batch_id,
-      docId: review.value!.selected_document.doc_id,
-      idempotencyKey: newKey("complete-rule-review"),
-    });
-    notice.value = "本份章程已标记为抽取审核完成。";
-  });
-}
-
 async function retryJob(jobID: string): Promise<void> {
   await run(async () => {
     review.value = await retryAdminRuleReextractionJob({
@@ -425,7 +475,6 @@ function jobStatusLabel(status: string): string {
         <p>左侧查看完整章程，右侧核对规则；误抽和漏抽会触发后台重新抽取。</p>
       </div>
       <div class="admin-page-actions">
-        <a class="button-link secondary" href="/admin/rules.html">返回旧版审核</a>
         <button type="button" class="secondary" :disabled="busy" @click="skillOpen = true">
           抽取经验与 Skill
           <span v-if="review?.latest_draft_skill" class="action-count">有草稿</span>
@@ -491,6 +540,58 @@ function jobStatusLabel(status: string): string {
         </strong>
         <small>{{ review.selected_document.university_name }}</small>
       </div>
+    </section>
+
+    <section v-if="review" class="admin-panel charter-rule-set-panel">
+      <header class="charter-panel-header">
+        <div>
+          <span class="panel-kicker">章程级审核</span>
+          <h2>选择适用省份并批准整份章程</h2>
+          <p>
+            省份范围会应用到本批次全部有效规则；原文明确限制省份时只能进一步缩小。
+          </p>
+        </div>
+        <span
+          v-if="latestRuleSet"
+          class="admin-chip"
+        >
+          第 {{ latestRuleSet.revision }} 版 · {{ latestRuleSet.status }}
+        </span>
+      </header>
+      <div class="charter-province-options">
+        <label
+          v-for="province in availableProvinces"
+          :key="province"
+          class="charter-province-option"
+        >
+          <input
+            type="checkbox"
+            :checked="selectedProvinces.includes(province)"
+            :disabled="ruleSetInProgress"
+            @change="toggleProvince(province)"
+          />
+          <span>{{ province }}</span>
+        </label>
+        <p v-if="!availableProvinces.length">
+          当前学校没有可选择的当年招生计划省份。
+        </p>
+      </div>
+      <div class="charter-rule-set-actions">
+        <span>
+          已选 {{ selectedProvinces.length }} 个省份 ·
+          {{ latestRuleSet?.rule_count ?? 0 }} 条已批准规则
+        </span>
+        <button type="button" :disabled="!canApproveCharter" @click="approveCharter">
+          {{
+            latestRuleSet
+              ? "重新批准并更新省份范围"
+              : "批准整份章程"
+          }}
+        </button>
+      </div>
+      <p v-if="latestRuleSet?.error_message" class="admin-alert error">
+        {{ latestRuleSet.error_message }}
+      </p>
     </section>
 
     <section v-if="review" class="charter-review-columns">
@@ -585,15 +686,10 @@ function jobStatusLabel(status: string): string {
           </div>
           <button
             type="button"
-            :disabled="
-              busy ||
-              !canReview ||
-              blockingJobs.length > 0 ||
-              review.document_review_status === 'COMPLETED'
-            "
-            @click="completeReview"
+            :disabled="!canApproveCharter"
+            @click="approveCharter"
           >
-            标记抽取审核完成
+            批准整份章程
           </button>
         </header>
         <div class="charter-rule-list">

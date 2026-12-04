@@ -147,6 +147,12 @@ describe("charter rule review page", () => {
                 : [],
           });
         }
+        if (url.startsWith("/v1/admin/charter-rule-sets/available-provinces?")) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/latest?")) {
+          return jsonResponse({ rule_set: null });
+        }
         if (url === "/v1/admin/charter-rule-reviews/batch-1") {
           return jsonResponse(reviewPayload());
         }
@@ -217,6 +223,12 @@ describe("charter rule review page", () => {
           return jsonResponse({
             batches: batches.filter((batch) => batch.status === status),
           });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/available-provinces") {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
         }
         if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
           return jsonResponse(reviewPayload());

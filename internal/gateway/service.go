@@ -63,6 +63,7 @@ type Service struct {
 	admin               AdminStore
 	charters            CharterImportStore
 	ruleBindingSampling RuleBindingSamplingStore
+	charterRuleSets     CharterRuleSetStore
 	authOptions         AuthOptions
 	employeeAuthOptions EmployeeAuthOptions
 }
@@ -84,6 +85,10 @@ func (s *Service) SetCharterImports(store CharterImportStore) {
 
 func (s *Service) SetRuleBindingSampling(store RuleBindingSamplingStore) {
 	s.ruleBindingSampling = store
+}
+
+func (s *Service) SetCharterRuleSets(store CharterRuleSetStore) {
+	s.charterRuleSets = store
 }
 
 func (s *Service) SetEmployeeIdentity(

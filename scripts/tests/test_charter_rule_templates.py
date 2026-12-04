@@ -35,6 +35,58 @@ def plan_row(
 
 
 class CharterRuleTemplateTests(unittest.TestCase):
+    def test_candidate_rule_template_uses_semantic_major_names(self) -> None:
+        template = MODULE.derive_candidate_rule_template(
+            {
+                "university_id": 2578,
+                "application_year": 2025,
+                "source_revision_id": "00000000-0000-0000-0000-000000000001",
+                "chunk_id": "chunk-1",
+                "text_sha256": "a" * 64,
+            },
+            {
+                "rule_key": "color-weak",
+                "rule_type": "PHYSICAL_RESTRICTION",
+                "scope": {"major_codes": ["16", "18"]},
+                "required_profile_fields": ["physical_exam.color_vision"],
+                "expression": {
+                    "op": "EQ",
+                    "field": "physical_exam.color_vision",
+                    "value": "COLOR_WEAK",
+                },
+                "reason_code": "COLOR_WEAK_RESTRICTED_MAJOR",
+            },
+            [
+                plan_row("湖南", "物理类", "01", "16", "农学"),
+                plan_row("湖南", "物理类", "01", "18", "园艺"),
+                plan_row("湖南", "物理类", "01", "20", "计算机科学与技术"),
+            ],
+        )
+
+        self.assertIsNotNone(template)
+        self.assertEqual(template["major_names"], ["农学", "园艺"])
+
+    def test_empty_major_selector_binds_all_scoped_majors(self) -> None:
+        binding = MODULE.bind_rule_template(
+            {
+                "template_id": "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+                "condition": "all-majors",
+                "application_year": 2025,
+                "major_names": [],
+            },
+            plan_rows=[
+                plan_row("湖南", "物理类", "01", "16", "农学"),
+                plan_row("湖南", "物理类", "01", "20", "计算机科学与技术"),
+            ],
+            release_id="release-hunan",
+            province="湖南",
+            category="物理类",
+            batch="本科批",
+        )
+
+        self.assertEqual(binding["status"], "COMPLETE")
+        self.assertEqual(binding["matched_major_codes"], ["16", "20"])
+
     def test_template_identity_changes_with_province_applicability(self) -> None:
         base = {
             "university_id": 2578,

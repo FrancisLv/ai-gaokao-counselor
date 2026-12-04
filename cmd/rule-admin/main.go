@@ -471,6 +471,9 @@ func runResetCharterRules(flags *flag.FlagSet, dsn *string) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	statements := []string{
+		"DELETE FROM charter_rule_projection_job",
+		"DELETE FROM charter_rule_set_candidate",
+		"DELETE FROM charter_rule_set",
 		"DELETE FROM rule_audit_resolution",
 		"DELETE FROM rule_binding_alias_suggestion",
 		"DELETE FROM rule_binding_exception_resolution",
@@ -787,6 +790,9 @@ func runResetCharterMaterials(flags *flag.FlagSet, dsn *string) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	statements := []string{
+		"DELETE FROM charter_rule_projection_job",
+		"DELETE FROM charter_rule_set_candidate",
+		"DELETE FROM charter_rule_set",
 		"DELETE FROM rule_audit_resolution",
 		"DELETE FROM rule_binding_alias_suggestion",
 		"DELETE FROM rule_binding_exception_resolution",

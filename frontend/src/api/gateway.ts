@@ -1,5 +1,6 @@
 import type {
   AdminBindingExceptionCluster,
+  AdminCharterRuleSet,
   AdminExtractionBatch,
   AdminExtractionCandidate,
   AdminRuleBindingSample,
@@ -746,6 +747,59 @@ export async function getAdminCharterRuleReview(
     { headers: headers(false, true) },
   );
   return parseResponse<CharterRuleReview>(response);
+}
+
+export async function listAvailableCharterRuleProvinces(
+  batchId: string,
+  docId: string,
+): Promise<string[]> {
+  const query = new URLSearchParams({
+    batch_id: batchId,
+    doc_id: docId,
+  });
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/available-provinces?${query}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{ provinces?: string[] }>(response);
+  return payload.provinces ?? [];
+}
+
+export async function getLatestCharterRuleSet(
+  batchId: string,
+  docId: string,
+): Promise<AdminCharterRuleSet | null> {
+  const query = new URLSearchParams({
+    batch_id: batchId,
+    doc_id: docId,
+  });
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/latest?${query}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    rule_set?: AdminCharterRuleSet | null;
+  }>(response);
+  return payload.rule_set ?? null;
+}
+
+export async function approveCharterRuleSet(input: {
+  batchId: string;
+  docId: string;
+  selectedProvinces: string[];
+  idempotencyKey: string;
+}): Promise<AdminCharterRuleSet> {
+  const response = await fetch("/v1/admin/charter-rule-sets:approve", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify({
+      batch_id: input.batchId,
+      doc_id: input.docId,
+      selected_provinces: input.selectedProvinces,
+      idempotency_key: input.idempotencyKey,
+    }),
+  });
+  return parseResponse<AdminCharterRuleSet>(response);
 }
 
 export async function listAdminRuleProvinceProjections(

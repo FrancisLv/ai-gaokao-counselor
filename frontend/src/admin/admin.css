@@ -558,6 +558,34 @@ button:disabled {
   overflow: auto;
 }
 
+.charter-rule-set-panel {
+  display: grid;
+  gap: 16px;
+}
+
+.charter-province-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.charter-province-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border: 1px solid #d6e0ec;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.charter-rule-set-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
 .rule-sampling-header {
   display: flex;
   align-items: flex-start;

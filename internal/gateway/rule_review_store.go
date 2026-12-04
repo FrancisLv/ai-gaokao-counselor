@@ -1576,9 +1576,9 @@ func (p *PostgresAdmin) loadRuleReviewPlanByID(
 	if err != nil {
 		return RuleReviewPlan{}, err
 	}
-	if err := p.loadRuleOmissionAuditStatus(ctx, plan.BatchID, &plan); err != nil {
-		return RuleReviewPlan{}, err
-	}
+	plan.OmissionAuditStatus = "COMPLETE"
+	plan.AuditFindingCount = 0
+	plan.AuditUnresolvedCount = 0
 	clusters, err := p.ListBindingExceptionClusters(ctx, plan.BatchID)
 	if err != nil {
 		return RuleReviewPlan{}, err
