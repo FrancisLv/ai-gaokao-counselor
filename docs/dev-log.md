@@ -6610,3 +6610,25 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - orchestrator 457 项、scripts 75 项通过。
 - 前端 85 项测试和生产构建通过。
 - gateway 与 v13 worker 已重启；新版页面返回 200，规则集 readiness 路由返回预期鉴权响应。
+
+## 222. 重置新版规则集验收环境并完成部署
+
+**日期与范围**：2026-12-04。为重新验收新版章程级批准、自动投影、抽样、发布和分省启用流程，
+重置本地测试库 `ai_gaokao_migration_2025`。
+
+### 删除前备份与清理
+
+- 完整备份到
+  `/private/tmp/ai-gaokao-migration-2025-pre-reset-20261204-2.dump`
+  （24 MB，1003 个备份对象）。
+- 删除 1 个章程批次、1 个抽取批次、30 条候选、3 个规则模板、9 条省份投影、
+  21 条 LLM 建议、53 个绑定异常簇和 1 个审核计划。
+- 保留 5 个规则抽取 Skill 版本和 2 个员工账号。
+
+### 部署验证
+
+- 最新二进制已重新构建，frontend、gateway、llm-gateway、algo、orchestrator 和
+  charter-extract-worker 六个服务均为 `running`。
+- 材料管理和新版规则审核页面均返回 `200`。
+- 新版省份选择和规则集 readiness 路由已注册，鉴权响应符合预期。
+- worker 使用 `rel_charter_extract_2025_v13`，轮询无待处理任务或失败。
