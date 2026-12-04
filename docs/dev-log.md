@@ -6632,3 +6632,21 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - 材料管理和新版规则审核页面均返回 `200`。
 - 新版省份选择和规则集 readiness 路由已注册，鉴权响应符合预期。
 - worker 使用 `rel_charter_extract_2025_v13`，轮询无待处理任务或失败。
+
+## 223. 修复规则集 readiness 的 ADMIN_STORE_UNAVAILABLE
+
+**日期与范围**：2026-12-04。章程整份批准成功后，新版页面加载省份 readiness 时显示
+`ADMIN_STORE_UNAVAILABLE`。
+
+### 根本原因
+
+- readiness SQL 同时连接了包含 `province` 列的临时省份集合和
+  `rule_template_plan_binding`，但 SELECT 未指定表别名。
+- PostgreSQL 返回列引用歧义错误，gateway 将其统一映射为
+  `ADMIN_STORE_UNAVAILABLE`。
+
+### 修改与验证
+
+- readiness 查询改为 `SELECT selected.province`。
+- 使用当前规则集真实数据复现后，修复查询可正常返回湖南投影和抽样状态。
+- Gateway 单元测试通过，服务已重新构建并重启。

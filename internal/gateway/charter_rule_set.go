@@ -501,7 +501,7 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 	ruleSet CharterRuleSet,
 ) (CharterRuleSetReadiness, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT province,
+		SELECT selected.province,
 		       COUNT(binding.binding_id)::int,
 		       COUNT(*) FILTER (
 		           WHERE binding.quality_status = 'CLEAN'
