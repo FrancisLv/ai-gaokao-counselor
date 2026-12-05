@@ -33,6 +33,8 @@ export default defineConfig({
           __dirname,
           "admin/charter-rule-review.html",
         ),
+        ruleSetView: resolve(__dirname, "admin/rule-set-view.html"),
+        enrollmentPlans: resolve(__dirname, "admin/enrollment-plans.html"),
         materials: resolve(__dirname, "admin/materials.html"),
         adminLogin: resolve(__dirname, "admin/login.html"),
         adminAccount: resolve(__dirname, "admin/account.html"),

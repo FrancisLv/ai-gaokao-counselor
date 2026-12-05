@@ -488,9 +488,13 @@ func evaluateGroup(
 	switch {
 	case unknown > 0:
 		out.GroupStatus = GroupUnknown
+	// 湖南按院校专业组投档后才分配组内专业。只要组内存在一个明确 FAIL，
+	// 就无法证明考生不会被调剂到该专业，因此整个组不得进入正式推荐。
+	case fail > 0:
+		out.GroupStatus = GroupFail
 	case len(out.Majors) > 0 && pass == len(out.Majors):
 		out.GroupStatus = GroupPass
-	case pass > 0 && fail > 0:
+	case pass > 0:
 		out.GroupStatus = GroupPassPartial
 	default:
 		out.GroupStatus = GroupFail

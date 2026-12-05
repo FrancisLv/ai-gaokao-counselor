@@ -56,6 +56,22 @@ type CharterRuleSetStore interface {
 		string,
 		string,
 	) (CharterRuleSetReadiness, error)
+	ListCharterRuleSetViews(
+		context.Context,
+		string,
+		CharterRuleSetViewFilter,
+	) (CharterRuleSetViewList, error)
+	GetCharterRuleSetProvinceView(
+		context.Context,
+		string,
+		string,
+		string,
+	) (CharterRuleSetProvinceDetail, error)
+	ConfirmCharterRuleSetView(
+		context.Context,
+		string,
+		CharterRuleSetViewConfirmationInput,
+	) (CharterRuleSetViewConfirmation, error)
 }
 
 type CharterRuleSet struct {
@@ -82,6 +98,7 @@ type CharterRuleSetProvinceReadiness struct {
 	Province           string   `json:"province"`
 	ApplicationYear    int      `json:"application_year"`
 	ProjectionCount    int      `json:"projection_count"`
+	NotApplicableCount int      `json:"not_applicable_count"`
 	CleanCount         int      `json:"clean_count"`
 	HighRiskCount      int      `json:"high_risk_count"`
 	ExceptionCount     int      `json:"exception_count"`
@@ -105,7 +122,14 @@ type CharterRuleSetReadiness struct {
 	PublishReady    bool                              `json:"publish_ready"`
 	BlockingReasons []string                          `json:"blocking_reasons"`
 	Provinces       []CharterRuleSetProvinceReadiness `json:"provinces"`
+	ViewConfirmed   bool                              `json:"view_confirmed"`
+	ViewConfirmedBy string                            `json:"view_confirmed_by"`
+	ViewConfirmedAt *time.Time                        `json:"view_confirmed_at"`
 }
+
+var ErrCharterRuleSetViewConfirmationRequired = errors.New(
+	"RULE_SET_VIEW_CONFIRMATION_REQUIRED",
+)
 
 type charterRuleCandidate struct {
 	CandidateID    string
@@ -502,7 +526,12 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 ) (CharterRuleSetReadiness, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT selected.province,
-		       COUNT(binding.binding_id)::int,
+		       COUNT(binding.binding_id) FILTER (
+		           WHERE binding.quality_status <> 'NOT_APPLICABLE'
+		       )::int,
+		       COUNT(binding.binding_id) FILTER (
+		           WHERE binding.quality_status = 'NOT_APPLICABLE'
+		       )::int,
 		       COUNT(*) FILTER (
 		           WHERE binding.quality_status = 'CLEAN'
 		       )::int,
@@ -572,6 +601,7 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		if err := rows.Scan(
 			&item.Province,
 			&item.ProjectionCount,
+			&item.NotApplicableCount,
 			&item.CleanCount,
 			&item.HighRiskCount,
 			&item.ExceptionCount,
@@ -588,56 +618,7 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 			return CharterRuleSetReadiness{}, err
 		}
 		item.ApplicationYear = 0
-		item.BlockingReasons = []string{}
-		if item.ProjectionCount == 0 {
-			item.BlockingReasons = append(
-				item.BlockingReasons,
-				"NO_PROJECTION",
-			)
-		}
-		if item.ExceptionCount > 0 {
-			item.BlockingReasons = append(
-				item.BlockingReasons,
-				"PROJECTION_EXCEPTION",
-			)
-		}
-		if item.PendingCount > 0 {
-			item.BlockingReasons = append(
-				item.BlockingReasons,
-				"PROJECTION_PENDING",
-			)
-		}
-		if item.StaleCount > 0 {
-			item.BlockingReasons = append(
-				item.BlockingReasons,
-				"PROJECTION_STALE",
-			)
-		}
-		if item.SampleFailedCount > 0 {
-			item.BlockingReasons = append(
-				item.BlockingReasons,
-				"SAMPLE_FAILED",
-			)
-		}
-		if item.CleanCount != item.ProjectionCount {
-			item.BlockingReasons = append(
-				item.BlockingReasons,
-				"HIGH_RISK_REVIEW_REQUIRED",
-			)
-		}
-		if item.SamplePassedCount != item.ProjectionCount {
-			item.BlockingReasons = append(
-				item.BlockingReasons,
-				"SAMPLE_NOT_PASSED",
-			)
-		}
-		item.ReadyForPublish = item.ProjectionCount > 0 &&
-			item.ExceptionCount == 0 &&
-			item.PendingCount == 0 &&
-			item.StaleCount == 0
-		item.ReadyForActivation = item.ReadyForPublish &&
-			item.CleanCount == item.ProjectionCount &&
-			item.SamplePassedCount == item.ProjectionCount
+		applyCharterProvinceReadiness(&item)
 		if !item.ReadyForPublish {
 			publishReady = false
 		}
@@ -657,7 +638,52 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 			"PROVINCE_PROJECTION_NOT_READY",
 		)
 	}
+	confirmation, err := p.latestCharterRuleSetViewConfirmation(ctx, ruleSet)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if confirmation != nil {
+		readiness.ViewConfirmed = true
+		readiness.ViewConfirmedBy = confirmation.ReviewedBy
+		readiness.ViewConfirmedAt = &confirmation.ConfirmedAt
+	}
 	return readiness, nil
+}
+
+func applyCharterProvinceReadiness(item *CharterRuleSetProvinceReadiness) {
+	item.BlockingReasons = []string{}
+	if item.ProjectionCount == 0 && item.NotApplicableCount == 0 {
+		item.BlockingReasons = append(item.BlockingReasons, "NO_PROJECTION")
+	}
+	if item.ExceptionCount > 0 {
+		item.BlockingReasons = append(item.BlockingReasons, "PROJECTION_EXCEPTION")
+	}
+	if item.PendingCount > 0 {
+		item.BlockingReasons = append(item.BlockingReasons, "PROJECTION_PENDING")
+	}
+	if item.StaleCount > 0 {
+		item.BlockingReasons = append(item.BlockingReasons, "PROJECTION_STALE")
+	}
+	if item.SampleFailedCount > 0 {
+		item.BlockingReasons = append(item.BlockingReasons, "SAMPLE_FAILED")
+	}
+	if item.CleanCount != item.ProjectionCount {
+		item.BlockingReasons = append(
+			item.BlockingReasons,
+			"HIGH_RISK_REVIEW_REQUIRED",
+		)
+	}
+	if item.SamplePassedCount != item.ProjectionCount {
+		item.BlockingReasons = append(item.BlockingReasons, "SAMPLE_NOT_PASSED")
+	}
+	item.ReadyForPublish = item.ProjectionCount+item.NotApplicableCount > 0 &&
+		item.ExceptionCount == 0 &&
+		item.PendingCount == 0 &&
+		item.StaleCount == 0
+	item.ReadyForActivation = item.ProjectionCount > 0 &&
+		item.ReadyForPublish &&
+		item.CleanCount == item.ProjectionCount &&
+		item.SamplePassedCount == item.ProjectionCount
 }
 
 type charterExecutableBinding struct {
@@ -678,6 +704,18 @@ type charterExecutableBinding struct {
 	MatchedOffers    []byte
 }
 
+const charterRuleCoverageUpsertSQL = `
+	INSERT INTO rule_coverage (
+		release_id, rule_type, scope, status,
+		covered_data_sources, notes
+	) VALUES (
+		$1, $2, $3::jsonb, 'FULL', $4::jsonb, $5
+	)
+	ON CONFLICT (release_id, rule_type, scope_key) DO UPDATE SET
+		status = 'FULL',
+		covered_data_sources = EXCLUDED.covered_data_sources,
+		notes = EXCLUDED.notes`
+
 func (p *PostgresAdmin) PublishCharterRuleSet(
 	ctx context.Context,
 	accountID string,
@@ -697,8 +735,8 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 	if err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
-	if !readiness.PublishReady {
-		return CharterRuleSetReadiness{}, ErrAdminConflict
+	if err := validateCharterRuleSetPublication(readiness); err != nil {
+		return CharterRuleSetReadiness{}, err
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT template.template_id, template.university_id,
@@ -710,11 +748,7 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		       template.reason_code,
 		       binding.province, binding.category, binding.batch,
 		       binding.matched_offers
-		FROM charter_rule_set_candidate member
-		JOIN rule_extraction_candidate candidate
-		  ON candidate.candidate_id = member.candidate_id
-		JOIN rule_template template
-		  ON template.template_id = candidate.rule_template_id
+		FROM rule_template template
 		JOIN rule_extraction_batch batch
 		  ON batch.batch_id = $1::uuid
 		JOIN rule_template_plan_binding binding
@@ -722,7 +756,14 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		 AND binding.release_id = batch.release_id
 		 AND binding.province = ANY($2::text[])
 		 AND binding.quality_status IN ('CLEAN', 'HIGH_RISK')
-		WHERE member.rule_set_id = $3::uuid
+		WHERE EXISTS (
+		    SELECT 1
+		    FROM charter_rule_set_candidate member
+		    JOIN rule_extraction_candidate candidate
+		      ON candidate.candidate_id = member.candidate_id
+		    WHERE member.rule_set_id = $3::uuid
+		      AND candidate.rule_template_id = template.template_id
+		)
 		ORDER BY template.template_id, binding.province,
 		         binding.category, binding.batch`,
 		ruleSet.BatchID,
@@ -762,6 +803,7 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		return CharterRuleSetReadiness{}, err
 	}
 	rows.Close()
+	bindings = dedupeCharterExecutableBindings(bindings)
 	if len(bindings) == 0 {
 		return CharterRuleSetReadiness{}, ErrAdminConflict
 	}
@@ -788,17 +830,9 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		"application_year": bindingApplicationYear(bindings),
 	})
 	for ruleType := range ruleTypes {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO rule_coverage (
-				release_id, rule_type, scope, status,
-				covered_data_sources, notes
-			) VALUES (
-				$1, $2, $3::jsonb, 'FULL', $4::jsonb, $5
-			)
-			ON CONFLICT (release_id, rule_type, scope) DO UPDATE SET
-				status = 'FULL',
-				covered_data_sources = EXCLUDED.covered_data_sources,
-				notes = EXCLUDED.notes`,
+		if _, err := tx.Exec(
+			ctx,
+			charterRuleCoverageUpsertSQL,
 			releaseID,
 			ruleType,
 			string(coverageScope),
@@ -862,9 +896,6 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 			string(evidence),
 			accountID,
 		); err != nil {
-			if strings.Contains(err.Error(), "duplicate key") {
-				continue
-			}
 			return CharterRuleSetReadiness{}, err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -914,6 +945,18 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 	}
 	ruleSet.Status = "PUBLISHED"
 	return p.charterRuleSetReadiness(ctx, ruleSet)
+}
+
+func validateCharterRuleSetPublication(
+	readiness CharterRuleSetReadiness,
+) error {
+	if !readiness.PublishReady {
+		return ErrAdminConflict
+	}
+	if !readiness.ViewConfirmed {
+		return ErrCharterRuleSetViewConfirmationRequired
+	}
+	return nil
 }
 
 func bindingUniversityID(bindings []charterExecutableBinding) int64 {
@@ -976,6 +1019,27 @@ func executableRuleID(
 		binding.Batch,
 	}, "\x00")
 	return "charter_rule_" + ruleReviewHash(raw)[:24]
+}
+
+func dedupeCharterExecutableBindings(
+	bindings []charterExecutableBinding,
+) []charterExecutableBinding {
+	seen := map[string]bool{}
+	result := make([]charterExecutableBinding, 0, len(bindings))
+	for _, binding := range bindings {
+		key := strings.Join([]string{
+			binding.TemplateID,
+			binding.Province,
+			binding.Category,
+			binding.Batch,
+		}, "\x00")
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		result = append(result, binding)
+	}
+	return result
 }
 
 func (p *PostgresAdmin) ActivateCharterRuleSetProvince(

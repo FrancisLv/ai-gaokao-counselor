@@ -91,7 +91,7 @@ class ProvinceAdapterTests(unittest.TestCase):
             adapter.adapter_sha256,
         )
 
-    def test_same_missing_major_shares_exception_cluster_across_schools(
+    def test_missing_major_is_audited_without_an_exception_cluster(
         self,
     ) -> None:
         adapter = province_adapter.load_province_adapter("湖南", 2025)
@@ -129,11 +129,42 @@ class ProvinceAdapterTests(unittest.TestCase):
             )
         ]
 
-        first = bindings[0]["exception_clusters"][0]
-        second = bindings[1]["exception_clusters"][0]
-        self.assertEqual(first["cluster_id"], second["cluster_id"])
-        self.assertEqual(first["kind"], "MISSING_MAJOR")
-        self.assertEqual(first["source_major_name"], "园林")
+        for binding in bindings:
+            self.assertEqual(binding["status"], "NO_MATCH")
+            self.assertEqual(binding["missing_major_names"], ["园林"])
+            self.assertEqual(binding["exception_clusters"], [])
+
+    def test_unsupported_batch_is_ignored_without_an_exception_cluster(
+        self,
+    ) -> None:
+        adapter = province_adapter.load_province_adapter("湖南", 2025)
+        binding = bind_rule_template(
+            {
+                "template_id": "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+                "condition": "color_weak",
+                "application_year": 2025,
+                "major_names": ["农学"],
+            },
+            plan_rows=[
+                {
+                    "province": "湖南",
+                    "category": "物理类",
+                    "batch": "本科批（特殊类型）",
+                    "major_group": "01",
+                    "major_code": "16",
+                    "major_name": "农学",
+                    "major_note": "",
+                }
+            ],
+            release_id="release-hunan",
+            province="湖南",
+            category="物理类",
+            batch="本科批（特殊类型）",
+            province_adapter=adapter,
+        )
+
+        self.assertEqual(binding["status"], "NO_MATCH")
+        self.assertEqual(binding["exception_clusters"], [])
 
     def test_resolved_major_alias_propagates_to_binding(self) -> None:
         adapter = province_adapter.load_province_adapter(

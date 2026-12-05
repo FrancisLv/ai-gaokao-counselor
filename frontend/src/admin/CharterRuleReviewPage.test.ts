@@ -93,6 +93,20 @@ function reviewPayload() {
         reviewed_at: "",
         created_at: "2026-12-03T10:01:00Z",
       },
+      {
+        candidate_id: "candidate-rejected",
+        source_section: "第二章 录取规则 > 第十七条",
+        source_text: "报考英语专业的考生，外语语种要求为英语。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json:
+          '{"rule_key":"rejected-language","rule_type":"OTHER_HARD","expression":{"op":"NEQ","field":"foreign_language","value":"英语"}}',
+        compile_status: "VALID",
+        compile_reason: "",
+        review_status: "REJECTED",
+        reviewed_by: "reviewer",
+        reviewed_at: "2026-12-03T10:02:00Z",
+        created_at: "2026-12-03T10:02:00Z",
+      },
     ],
     feedbacks: [],
     jobs: [],
@@ -174,6 +188,8 @@ describe("charter rule review page", () => {
       "报考英语专业的考生",
     );
     expect(wrapper.findAll(".charter-rule-card")).toHaveLength(1);
+    expect(wrapper.text()).toContain("当前有效规则");
+    expect(wrapper.text()).toContain("1 条");
     expect(wrapper.findAll(".charter-clause .rule-marker")).toHaveLength(1);
     expect(
       wrapper
@@ -246,6 +262,112 @@ describe("charter rule review page", () => {
       .map((option) => option.attributes("value"));
     expect(batchValues).toEqual(["", "batch-1", "batch-2"]);
     expect(batchValues).not.toContain("batch-extracting");
+    wrapper.unmount();
+  });
+
+  it("shows non-applicable counts without the binding exception panel", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({
+            roles: [
+              "RULE_REVIEWER",
+              "RULE_PUBLISHER",
+              "DATA_GOVERNANCE",
+            ],
+          });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          const status = url.searchParams.get("status");
+          return jsonResponse({
+            batches:
+              status === "REVIEW_READY"
+                ? [batchPayload({ batchId: "batch-1", status })]
+                : [],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({
+            rule_set: {
+              rule_set_id: "rule-set-1",
+              batch_id: "batch-1",
+              doc_id: "charter:00000000-0000-0000-0000-000000000001",
+              revision: 1,
+              status: "REVIEW_READY",
+              selected_provinces: ["湖南"],
+              rule_count: 5,
+              rules_sha256: "a".repeat(64),
+              approved_by: "reviewer",
+              approved_at: "2026-12-04T10:00:00Z",
+              error_message: "",
+            },
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/rule-set-1/readiness"
+        ) {
+          return jsonResponse({
+            rule_set_id: "rule-set-1",
+            status: "REVIEW_READY",
+            publish_ready: false,
+            blocking_reasons: ["PROVINCE_PROJECTION_NOT_READY"],
+            view_confirmed: false,
+            view_confirmed_by: "",
+            view_confirmed_at: null,
+            provinces: [
+              {
+                province: "湖南",
+                application_year: 2025,
+                projection_count: 1,
+                not_applicable_count: 4,
+                clean_count: 1,
+                high_risk_count: 0,
+                exception_count: 0,
+                pending_count: 0,
+                stale_count: 0,
+                sample_passed_count: 0,
+                sample_pending_count: 1,
+                sample_failed_count: 0,
+                activation_status: "PENDING",
+                adapter_version: "hunan-2025-v1",
+                adapter_sha256: "b".repeat(64),
+                plan_snapshot_sha256: "c".repeat(64),
+                ready_for_publish: true,
+                ready_for_activation: false,
+                blocking_reasons: ["SAMPLE_NOT_PASSED"],
+              },
+            ],
+          });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(reviewPayload());
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("本省不招生");
+    expect(wrapper.text()).not.toContain("省份绑定异常处置");
+    expect(
+      wrapper
+        .get('a[href="/admin/rule-set-view.html?rule_set_id=rule-set-1"]')
+        .text(),
+    ).toBe("查看规则集内容");
+    const publish = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "请先查看并确认");
+    expect(publish?.attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
 });

@@ -92,6 +92,13 @@ type charterRuleSetActionHTTPRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+type charterRuleSetViewConfirmationHTTPRequest struct {
+	Revision          int      `json:"revision"`
+	RulesSHA256       string   `json:"rules_sha256"`
+	SelectedProvinces []string `json:"selected_provinces"`
+	IdempotencyKey    string   `json:"idempotency_key"`
+}
+
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 	route := server.Route("/")
 	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
@@ -124,6 +131,45 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		return ctx.Result(http.StatusOK, map[string]any{
 			"universities": items,
 		})
+	})
+	route.GET("/v1/admin/enrollment-plans", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		filter := EnrollmentPlanQueryFilter{
+			Province:       ctx.Query().Get("province"),
+			UniversityName: ctx.Query().Get("university_name"),
+			Category:       ctx.Query().Get("category"),
+			MajorNames:     parseEnrollmentPlanMajorNames(ctx.Query().Get("major_names")),
+			Page:           1,
+			PageSize:       defaultEnrollmentPlanPageSize,
+		}
+		if raw := strings.TrimSpace(ctx.Query().Get("application_year")); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.ApplicationYear); err != nil {
+				return status.Error(codes.InvalidArgument, "INVALID_APPLICATION_YEAR")
+			}
+		}
+		if raw := strings.TrimSpace(ctx.Query().Get("page")); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.Page); err != nil || filter.Page <= 0 {
+				return status.Error(codes.InvalidArgument, "INVALID_PAGE")
+			}
+		}
+		if raw := strings.TrimSpace(ctx.Query().Get("page_size")); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.PageSize); err != nil ||
+				filter.PageSize <= 0 {
+				return status.Error(codes.InvalidArgument, "INVALID_PAGE_SIZE")
+			}
+		}
+		result, err := service.admin.QueryEnrollmentPlans(
+			ctx,
+			principal,
+			filter,
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, result)
 	})
 	route.POST("/v1/admin/charter-imports:infer-metadata", func(ctx khttp.Context) error {
 		if _, err := service.requireCharterReviewer(ctx); err != nil {
@@ -373,6 +419,96 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		}
 		return ctx.Result(http.StatusOK, map[string]any{
 			"rule_set": ruleSet,
+		})
+	})
+	route.GET("/v1/admin/charter-rule-set-views", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		filter := CharterRuleSetViewFilter{}
+		if raw := strings.TrimSpace(ctx.Query().Get("application_year")); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.ApplicationYear); err != nil {
+				return status.Error(codes.InvalidArgument, "INVALID_APPLICATION_YEAR")
+			}
+		}
+		if raw := strings.TrimSpace(ctx.Query().Get("university_id")); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.UniversityID); err != nil {
+				return status.Error(codes.InvalidArgument, "INVALID_UNIVERSITY_ID")
+			}
+		}
+		filter.Province = ctx.Query().Get("province")
+		filter.UniversityQuery = ctx.Query().Get("university_query")
+		filter.IncludeHistory = strings.EqualFold(
+			ctx.Query().Get("include_history"),
+			"true",
+		)
+		result, err := service.charterRuleSets.ListCharterRuleSetViews(
+			ctx,
+			principal,
+			filter,
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, result)
+	})
+	route.GET("/v1/admin/charter-rule-set-views/{rule_set_id}/provinces/{province}", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		result, err := service.charterRuleSets.GetCharterRuleSetProvinceView(
+			ctx,
+			principal,
+			ctx.Vars().Get("rule_set_id"),
+			ctx.Vars().Get("province"),
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, result)
+	})
+	route.POST("/v1/admin/charter-rule-sets/{rule_set_id}:confirm-view", func(ctx khttp.Context) error {
+		principal, err := service.requireRuleReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		var payload charterRuleSetViewConfirmationHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		confirmation, err := service.charterRuleSets.ConfirmCharterRuleSetView(
+			ctx,
+			principal,
+			CharterRuleSetViewConfirmationInput{
+				RuleSetID:         ctx.Vars().Get("rule_set_id"),
+				Revision:          payload.Revision,
+				RulesSHA256:       payload.RulesSHA256,
+				SelectedProvinces: payload.SelectedProvinces,
+				IdempotencyKey:    payload.IdempotencyKey,
+			},
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{
+			"confirmation": confirmation,
 		})
 	})
 	route.POST("/v1/admin/charter-rule-sets:approve", func(ctx khttp.Context) error {

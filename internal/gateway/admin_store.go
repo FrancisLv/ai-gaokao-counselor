@@ -182,6 +182,7 @@ type AdminStore interface {
 	PublishRuleReview(context.Context, string, string) (RuleReviewPlan, error)
 	ListRules(context.Context, string, int, int) ([]AdminRule, error)
 	TransitionRule(context.Context, string, string, int, string, string, string) error
+	QueryEnrollmentPlans(context.Context, string, EnrollmentPlanQueryFilter) (EnrollmentPlanQueryResult, error)
 }
 
 type PostgresAdmin struct {

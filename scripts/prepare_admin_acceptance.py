@@ -56,6 +56,8 @@ MIGRATIONS = (
     "83_rule_binding_alias_suggestions.sql",
     "84_charter_rule_sets.sql",
     "85_allow_all_major_rule_templates.sql",
+    "86_rule_binding_not_applicable.sql",
+    "87_charter_rule_set_view_confirmation.sql",
 )
 
 

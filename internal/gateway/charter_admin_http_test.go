@@ -115,6 +115,35 @@ func (f *fakeCharterRuleSetStore) SuspendCharterRuleSetProvince(
 	return f.GetCharterRuleSetReadiness(context.Background(), "", "")
 }
 
+func (f *fakeCharterRuleSetStore) ListCharterRuleSetViews(
+	context.Context,
+	string,
+	CharterRuleSetViewFilter,
+) (CharterRuleSetViewList, error) {
+	return CharterRuleSetViewList{
+		Items: []CharterRuleSetProvinceView{},
+	}, nil
+}
+
+func (f *fakeCharterRuleSetStore) GetCharterRuleSetProvinceView(
+	context.Context,
+	string,
+	string,
+	string,
+) (CharterRuleSetProvinceDetail, error) {
+	return CharterRuleSetProvinceDetail{
+		Rules: []CharterRuleSetRuleView{},
+	}, nil
+}
+
+func (f *fakeCharterRuleSetStore) ConfirmCharterRuleSetView(
+	context.Context,
+	string,
+	CharterRuleSetViewConfirmationInput,
+) (CharterRuleSetViewConfirmation, error) {
+	return CharterRuleSetViewConfirmation{}, nil
+}
+
 func (f *fakeRuleBindingSamplingStore) ListRuleProvinceProjectionSummaries(
 	context.Context,
 	string,

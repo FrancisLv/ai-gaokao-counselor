@@ -37,7 +37,10 @@ REPORT_PRODUCER_VERSION = "report-renderer-v1"
 REPORT_NARRATIVE_NOTE_CLAIM_ID = "claim:report-narrative-note"
 REQUIRED_NOTICE_TEXTS = {
     "DISCLAIMER": "本方案仅供志愿参考，不构成录取保证。",
-    "RISK_NOTICE": "录取概率为历史估计，存在滑档风险；请结合当年招生计划谨慎决策。",
+    "RISK_NOTICE": (
+        "录取概率为历史估计，存在滑档风险；"
+        "含硬性资格不合格专业的院校专业组已整组排除，不进入本方案。"
+    ),
     "NO_ADMISSION_GUARANTEE": "不保证录取。",
 }
 

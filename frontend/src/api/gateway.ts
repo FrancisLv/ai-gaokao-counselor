@@ -2,6 +2,9 @@ import type {
   AdminBindingExceptionCluster,
   AdminCharterRuleSet,
   AdminCharterRuleSetReadiness,
+  AdminCharterRuleSetProvinceDetail,
+  AdminCharterRuleSetViewConfirmation,
+  AdminCharterRuleSetViewList,
   AdminExtractionBatch,
   AdminExtractionCandidate,
   AdminRuleBindingSample,
@@ -18,6 +21,7 @@ import type {
   CharterUniversity,
   ConversationReply,
   CreatePlanReply,
+  EnrollmentPlanQueryResult,
   PolicyQueryForm,
   ProfileFieldView,
   RegionAnswer,
@@ -813,6 +817,72 @@ export async function getCharterRuleSetReadiness(
   return parseResponse<AdminCharterRuleSetReadiness>(response);
 }
 
+export async function listAdminCharterRuleSetViews(input: {
+  applicationYear?: number;
+  province?: string;
+  universityId?: number;
+  universityQuery?: string;
+  includeHistory?: boolean;
+}): Promise<AdminCharterRuleSetViewList> {
+  const query = new URLSearchParams();
+  if (input.applicationYear) {
+    query.set("application_year", String(input.applicationYear));
+  }
+  if (input.province) query.set("province", input.province);
+  if (input.universityId) {
+    query.set("university_id", String(input.universityId));
+  }
+  if (input.universityQuery) {
+    query.set("university_query", input.universityQuery);
+  }
+  if (input.includeHistory) query.set("include_history", "true");
+  const response = await fetch(
+    `/v1/admin/charter-rule-set-views?${query}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<AdminCharterRuleSetViewList>(response);
+}
+
+export async function getAdminCharterRuleSetProvinceView(
+  ruleSetId: string,
+  province: string,
+): Promise<AdminCharterRuleSetProvinceDetail> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-set-views/${encodeURIComponent(ruleSetId)}/provinces/${encodeURIComponent(province)}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<AdminCharterRuleSetProvinceDetail>(response);
+}
+
+export async function confirmAdminCharterRuleSetView(input: {
+  ruleSetId: string;
+  revision: number;
+  rulesSha256: string;
+  selectedProvinces: string[];
+  idempotencyKey: string;
+}): Promise<AdminCharterRuleSetViewConfirmation> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/${encodeURIComponent(input.ruleSetId)}:confirm-view`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        revision: input.revision,
+        rules_sha256: input.rulesSha256,
+        selected_provinces: input.selectedProvinces,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  const payload = await parseResponse<{
+    confirmation?: AdminCharterRuleSetViewConfirmation;
+  }>(response);
+  if (!payload.confirmation) {
+    throw new Error("RULE_SET_VIEW_CONFIRMATION_EMPTY");
+  }
+  return payload.confirmation;
+}
+
 export async function publishCharterRuleSet(input: {
   ruleSetId: string;
   idempotencyKey: string;
@@ -1042,6 +1112,33 @@ export async function listAdminRules(
     rules?: AdminRuleVersion[];
   }>(response);
   return payload.rules ?? [];
+}
+
+export async function queryAdminEnrollmentPlans(input: {
+  applicationYear?: number;
+  province?: string;
+  universityName?: string;
+  category?: string;
+  majorNames?: string;
+  page?: number;
+  pageSize?: number;
+}): Promise<EnrollmentPlanQueryResult> {
+  const query = new URLSearchParams();
+  if (input.applicationYear) {
+    query.set("application_year", String(input.applicationYear));
+  }
+  if (input.province) query.set("province", input.province);
+  if (input.universityName) {
+    query.set("university_name", input.universityName);
+  }
+  if (input.category) query.set("category", input.category);
+  if (input.majorNames) query.set("major_names", input.majorNames);
+  query.set("page", String(input.page ?? 1));
+  query.set("page_size", String(input.pageSize ?? 20));
+  const response = await fetch(`/v1/admin/enrollment-plans?${query}`, {
+    headers: headers(false, true),
+  });
+  return parseResponse<EnrollmentPlanQueryResult>(response);
 }
 
 export async function transitionAdminRule(input: {

@@ -9,6 +9,7 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
@@ -54,7 +55,12 @@ from rule_binding_suggestions import (
     persist_binding_alias_suggestions,
     suggest_binding_aliases,
 )
-from rule_projection import project_rule_template
+from rule_projection import (
+    apply_confirmed_no_plan_matches,
+    project_rule_template,
+    projection_quality,
+    projection_sha256_for_binding,
+)
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
@@ -1220,7 +1226,12 @@ def load_binding_alias_resolutions(
         (release_id, province, int(application_year)),
     ).fetchall()
     aliases: dict[str, str] = {}
-    for source, target in rows:
+    for row in rows:
+        if isinstance(row, Mapping):
+            source = row.get("source_major_name")
+            target = row.get("target_major_name")
+        else:
+            source, target = row
         source = str(source or "")
         target = str(target or "")
         if not source or not target:
@@ -1232,6 +1243,58 @@ def load_binding_alias_resolutions(
             )
         aliases[source] = target
     return aliases
+
+
+def load_confirmed_no_plan_matches(
+    conn,
+    *,
+    release_id: str,
+    province: str,
+    application_year: int,
+    category: str,
+    batch: str,
+) -> set[tuple[str, str]]:
+    rows = conn.execute(
+        """
+            SELECT cluster.kind, cluster.source_major_name
+            FROM rule_binding_exception_cluster cluster
+            JOIN rule_binding_exception_resolution resolution
+              ON resolution.cluster_id = cluster.cluster_id
+            WHERE cluster.release_id = %s
+              AND cluster.province = %s
+              AND cluster.application_year = %s
+              AND cluster.category = %s
+              AND cluster.batch = %s
+              AND cluster.status = 'RESOLVED'
+              AND resolution.resolution_kind = 'NO_PLAN_MATCH_CONFIRMED'
+            """,
+            (
+                release_id,
+                province,
+                int(application_year),
+                category,
+                batch,
+            ),
+        ).fetchall()
+    return {
+        (str(row["kind"]), str(row["source_major_name"]))
+        for row in rows
+    }
+
+
+def projection_adapter_loader(dsn: str, release_id: str):
+    def load(province: str, application_year: int):
+        adapter = load_province_adapter(province, application_year)
+        with psycopg.connect(dsn, row_factory=dict_row) as conn:
+            aliases = load_binding_alias_resolutions(
+                conn,
+                release_id=release_id,
+                province=province,
+                application_year=application_year,
+            )
+        return adapter.with_major_aliases(aliases)
+
+    return load
 
 
 def process_charter_batch(
@@ -1722,9 +1785,57 @@ def process_charter_rule_projection_jobs_once(
                     template,
                     release_id=job["release_id"],
                     plan_rows=plan_rows,
+                    adapter_loader=projection_adapter_loader(
+                        args.dsn,
+                        job["release_id"],
+                    ),
                 )
                 deferred.extend(projection["deferred"])
                 for binding in projection["bindings"]:
+                    with psycopg.connect(
+                        args.dsn,
+                        row_factory=dict_row,
+                    ) as conn:
+                        confirmed_no_match = load_confirmed_no_plan_matches(
+                            conn,
+                            release_id=job["release_id"],
+                            province=str(binding["province"]),
+                            application_year=int(
+                                binding["application_year"]
+                            ),
+                            category=str(binding["category"]),
+                            batch=str(binding["batch"]),
+                        )
+                    if confirmed_no_match:
+                        apply_confirmed_no_plan_matches(
+                            binding,
+                            confirmed_no_match,
+                        )
+                        has_remaining_issues = bool(
+                            binding["missing_major_names"]
+                            or binding["ambiguous_major_names"]
+                            or binding["exception_clusters"]
+                        )
+                        if binding.get("matched_offers"):
+                            binding["status"] = (
+                                "PARTIAL"
+                                if has_remaining_issues
+                                else "COMPLETE"
+                            )
+                        else:
+                            binding["status"] = "NO_MATCH"
+                        quality_status, sample_status = projection_quality(
+                            binding=binding,
+                            rule_type=str(template["rule_type"]),
+                        )
+                        binding["quality_status"] = quality_status
+                        binding["sample_status"] = sample_status
+                        binding["projection_sha256"] = (
+                            projection_sha256_for_binding(
+                                binding["dependency_sha256"],
+                                binding,
+                            )
+                        )
                     binding["binding_id"] = persist_rule_template_binding(
                         args.dsn,
                         binding,

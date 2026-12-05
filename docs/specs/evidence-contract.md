@@ -269,7 +269,7 @@ Claim 的 subject 必须由业务键生成，predicate 必须映射到 field pat
 - 不存在 `CONTRADICTED` claim；
 - 所有证据可解析且属于同一 `release_id`；
 - 资格整体为 `COMPLETE`；候选组只能是 `PASS`，或没有 `UNKNOWN` 且保留受限专业说明的
-  `PASS_PARTIAL`。任何组 `UNKNOWN / FAIL`、专业 `MISSING_REQUIRED_FACT`、覆盖缺失、
+  `PASS_PARTIAL`（其中不得包含 `FAIL` 专业）。任何组 `UNKNOWN / FAIL`、专业 `MISSING_REQUIRED_FACT`、覆盖缺失、
   `rule_type` 为空/空白或非 `FULL`、受限专业代码为空/空白、规则冲突均阻断；
 - 结果引用的确认 Profile、release、result version、算法配置版本/hash 和 verifier
   版本及 `applicable_as_of` 一致；`DERIVED` 证据的配置 hash 也必须与 gate context

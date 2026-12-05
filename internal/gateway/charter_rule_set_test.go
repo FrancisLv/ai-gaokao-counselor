@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -38,5 +39,93 @@ func TestExecutableRuleScopeUsesDeduplicatedSortedCodes(t *testing.T) {
 		decoded.MajorCodes[0] != "16" ||
 		decoded.MajorCodes[1] != "18" {
 		t.Fatalf("scope = %s", scope)
+	}
+}
+
+func TestNotApplicableProjectionDoesNotBlockPublish(t *testing.T) {
+	item := CharterRuleSetProvinceReadiness{
+		Province:           "湖南",
+		ProjectionCount:    1,
+		NotApplicableCount: 11,
+		CleanCount:         1,
+		SamplePassedCount:  1,
+	}
+
+	applyCharterProvinceReadiness(&item)
+
+	if !item.ReadyForPublish || !item.ReadyForActivation {
+		t.Fatalf("readiness = %#v", item)
+	}
+	for _, reason := range item.BlockingReasons {
+		if reason == "NO_PROJECTION" ||
+			reason == "PROJECTION_EXCEPTION" ||
+			reason == "HIGH_RISK_REVIEW_REQUIRED" {
+			t.Fatalf("unexpected blocking reason %q in %#v", reason, item)
+		}
+	}
+}
+
+func TestAllNotApplicableProjectionCanPublishButNotActivate(t *testing.T) {
+	item := CharterRuleSetProvinceReadiness{
+		Province:           "湖南",
+		NotApplicableCount: 12,
+	}
+
+	applyCharterProvinceReadiness(&item)
+
+	if !item.ReadyForPublish {
+		t.Fatalf("publish readiness = %#v", item)
+	}
+	if item.ReadyForActivation {
+		t.Fatalf("activation should require executable bindings: %#v", item)
+	}
+}
+
+func TestDedupeCharterExecutableBindings(t *testing.T) {
+	bindings := []charterExecutableBinding{
+		{
+			TemplateID: "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Province:   "湖南",
+			Category:   "物理类",
+			Batch:      "本科批",
+		},
+		{
+			TemplateID: "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Province:   "湖南",
+			Category:   "物理类",
+			Batch:      "本科批",
+		},
+		{
+			TemplateID: "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Province:   "湖南",
+			Category:   "历史类",
+			Batch:      "本科批",
+		},
+	}
+
+	got := dedupeCharterExecutableBindings(bindings)
+
+	if len(got) != 2 {
+		t.Fatalf("bindings = %#v", got)
+	}
+	if got[0].Category != "物理类" || got[1].Category != "历史类" {
+		t.Fatalf("binding order = %#v", got)
+	}
+}
+
+func TestPublishRequiresASeparateViewConfirmation(t *testing.T) {
+	readiness := CharterRuleSetReadiness{
+		PublishReady:  true,
+		ViewConfirmed: false,
+	}
+	if err := validateCharterRuleSetPublication(readiness); !errors.Is(
+		err,
+		ErrCharterRuleSetViewConfirmationRequired,
+	) {
+		t.Fatalf("error = %v", err)
+	}
+	readiness.ViewConfirmed = true
+	if err := validateCharterRuleSetPublication(readiness); err != nil {
+		t.Fatal(err)
 	}
 }

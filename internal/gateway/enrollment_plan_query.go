@@ -1,0 +1,264 @@
+package gateway
+
+import (
+	"context"
+	"sort"
+	"strings"
+)
+
+const defaultEnrollmentPlanPageSize = 20
+
+type EnrollmentPlanQueryFilter struct {
+	ApplicationYear int
+	Province        string
+	UniversityName  string
+	Category        string
+	MajorNames      []string
+	Page            int
+	PageSize        int
+}
+
+type EnrollmentPlanQueryOptions struct {
+	ApplicationYears []int    `json:"application_years"`
+	Categories       []string `json:"categories"`
+}
+
+type EnrollmentPlanQueryItem struct {
+	ID              int64    `json:"id"`
+	ApplicationYear int      `json:"application_year"`
+	Province        string   `json:"province"`
+	UniversityID    int64    `json:"university_id"`
+	UniversityName  string   `json:"university_name"`
+	UniversityCode  string   `json:"university_code"`
+	Category        string   `json:"category"`
+	Batch           string   `json:"batch"`
+	MajorGroup      string   `json:"major_group"`
+	MajorCode       string   `json:"major_code"`
+	MajorName       string   `json:"major_name"`
+	PlanCount       int      `json:"plan_count"`
+	SubjectReq      string   `json:"subject_req"`
+	Duration        string   `json:"duration"`
+	Tuition         *float64 `json:"tuition"`
+	MajorNote       string   `json:"major_note"`
+}
+
+type EnrollmentPlanQueryResult struct {
+	Items    []EnrollmentPlanQueryItem  `json:"items"`
+	Total    int                        `json:"total"`
+	Page     int                        `json:"page"`
+	PageSize int                        `json:"page_size"`
+	Options  EnrollmentPlanQueryOptions `json:"options"`
+}
+
+func (p *PostgresAdmin) QueryEnrollmentPlans(
+	ctx context.Context,
+	accountID string,
+	filter EnrollmentPlanQueryFilter,
+) (EnrollmentPlanQueryResult, error) {
+	if err := p.RequireAdmin(ctx, accountID); err != nil {
+		return EnrollmentPlanQueryResult{}, err
+	}
+	filter.Province = strings.TrimSpace(filter.Province)
+	filter.UniversityName = strings.TrimSpace(filter.UniversityName)
+	filter.Category = strings.TrimSpace(filter.Category)
+	filter.MajorNames = normalizedEnrollmentPlanMajorNames(filter.MajorNames)
+	if filter.Page <= 0 {
+		filter.Page = 1
+	}
+	if filter.PageSize <= 0 {
+		filter.PageSize = defaultEnrollmentPlanPageSize
+	}
+	if filter.PageSize > 100 {
+		filter.PageSize = 100
+	}
+	options, err := p.enrollmentPlanQueryOptions(ctx)
+	if err != nil {
+		return EnrollmentPlanQueryResult{}, err
+	}
+	var total int
+	if err := p.pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM enrollment_plan plan
+		LEFT JOIN university ON university.id = plan.university_id
+		WHERE ($1 = 0 OR plan.year = $1)
+		  AND ($2 = '' OR btrim(plan.province) = btrim($2))
+		  AND (
+		      $3 = ''
+		      OR btrim(
+		          COALESCE(
+		              NULLIF(plan.university_name, ''),
+		              university.name,
+		              ''
+		          )
+		      ) = btrim($3)
+		  )
+		  AND ($4 = '' OR btrim(plan.category) = btrim($4))
+		  AND (
+		      cardinality($5::text[]) = 0
+		      OR btrim(plan.major_name) = ANY($5::text[])
+		  )`,
+		filter.ApplicationYear,
+		filter.Province,
+		filter.UniversityName,
+		filter.Category,
+		filter.MajorNames,
+	).Scan(&total); err != nil {
+		return EnrollmentPlanQueryResult{}, err
+	}
+	offset := (filter.Page - 1) * filter.PageSize
+	rows, err := p.pool.Query(ctx, `
+		SELECT plan.id, plan.year, plan.province, plan.university_id,
+		       COALESCE(
+		           NULLIF(plan.university_name, ''),
+		           university.name,
+		           ''
+		       ),
+		       COALESCE(plan.university_code, ''),
+		       plan.category, plan.batch,
+		       COALESCE(plan.major_group, ''),
+		       COALESCE(plan.major_code, ''),
+		       COALESCE(plan.major_name, ''),
+		       plan.plan_count,
+		       COALESCE(plan.subject_req, ''),
+		       COALESCE(plan.duration, major.duration, ''),
+		       COALESCE(plan.tuition, major.tuition),
+		       COALESCE(major.major_note, '')
+		FROM enrollment_plan plan
+		LEFT JOIN university ON university.id = plan.university_id
+		LEFT JOIN major ON major.id = plan.major_id
+		WHERE ($1 = 0 OR plan.year = $1)
+		  AND ($2 = '' OR btrim(plan.province) = btrim($2))
+		  AND (
+		      $3 = ''
+		      OR btrim(
+		          COALESCE(
+		              NULLIF(plan.university_name, ''),
+		              university.name,
+		              ''
+		          )
+		      ) = btrim($3)
+		  )
+		  AND ($4 = '' OR btrim(plan.category) = btrim($4))
+		  AND (
+		      cardinality($5::text[]) = 0
+		      OR btrim(plan.major_name) = ANY($5::text[])
+		  )
+		ORDER BY plan.year DESC, plan.province, plan.university_name,
+		         plan.category, plan.batch, plan.major_group,
+		         plan.major_code, plan.id
+		LIMIT $6 OFFSET $7`,
+		filter.ApplicationYear,
+		filter.Province,
+		filter.UniversityName,
+		filter.Category,
+		filter.MajorNames,
+		filter.PageSize,
+		offset,
+	)
+	if err != nil {
+		return EnrollmentPlanQueryResult{}, err
+	}
+	defer rows.Close()
+	result := EnrollmentPlanQueryResult{
+		Items:    []EnrollmentPlanQueryItem{},
+		Total:    total,
+		Page:     filter.Page,
+		PageSize: filter.PageSize,
+		Options:  options,
+	}
+	for rows.Next() {
+		var item EnrollmentPlanQueryItem
+		if err := rows.Scan(
+			&item.ID,
+			&item.ApplicationYear,
+			&item.Province,
+			&item.UniversityID,
+			&item.UniversityName,
+			&item.UniversityCode,
+			&item.Category,
+			&item.Batch,
+			&item.MajorGroup,
+			&item.MajorCode,
+			&item.MajorName,
+			&item.PlanCount,
+			&item.SubjectReq,
+			&item.Duration,
+			&item.Tuition,
+			&item.MajorNote,
+		); err != nil {
+			return EnrollmentPlanQueryResult{}, err
+		}
+		result.Items = append(result.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return EnrollmentPlanQueryResult{}, err
+	}
+	return result, nil
+}
+
+func (p *PostgresAdmin) enrollmentPlanQueryOptions(
+	ctx context.Context,
+) (EnrollmentPlanQueryOptions, error) {
+	options := EnrollmentPlanQueryOptions{
+		ApplicationYears: []int{},
+		Categories:       []string{},
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT DISTINCT year
+		FROM enrollment_plan
+		ORDER BY year DESC`)
+	if err != nil {
+		return EnrollmentPlanQueryOptions{}, err
+	}
+	for rows.Next() {
+		var year int
+		if err := rows.Scan(&year); err != nil {
+			rows.Close()
+			return EnrollmentPlanQueryOptions{}, err
+		}
+		options.ApplicationYears = append(options.ApplicationYears, year)
+	}
+	rows.Close()
+	rows, err = p.pool.Query(ctx, `
+		SELECT DISTINCT category
+		FROM enrollment_plan
+		WHERE btrim(category) <> ''
+		ORDER BY category`)
+	if err != nil {
+		return EnrollmentPlanQueryOptions{}, err
+	}
+	for rows.Next() {
+		var category string
+		if err := rows.Scan(&category); err != nil {
+			rows.Close()
+			return EnrollmentPlanQueryOptions{}, err
+		}
+		options.Categories = append(options.Categories, category)
+	}
+	rows.Close()
+	return options, rows.Err()
+}
+
+func normalizedEnrollmentPlanMajorNames(values []string) []string {
+	seen := map[string]bool{}
+	result := []string{}
+	for _, value := range values {
+		normalized := strings.TrimSpace(value)
+		if normalized == "" || seen[normalized] {
+			continue
+		}
+		seen[normalized] = true
+		result = append(result, normalized)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func parseEnrollmentPlanMajorNames(value string) []string {
+	return normalizedEnrollmentPlanMajorNames(strings.FieldsFunc(
+		value,
+		func(char rune) bool {
+			return char == '、' || char == '，' || char == ','
+		},
+	))
+}

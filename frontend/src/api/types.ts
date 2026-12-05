@@ -478,6 +478,7 @@ export interface AdminRuleProvinceProjection {
   province: string;
   application_year: number;
   projection_count: number;
+  not_applicable_count: number;
   clean_count: number;
   high_risk_count: number;
   exception_count: number;
@@ -527,6 +528,7 @@ export interface AdminCharterRuleSetProvinceReadiness {
   province: string;
   application_year: number;
   projection_count: number;
+  not_applicable_count: number;
   clean_count: number;
   high_risk_count: number;
   exception_count: number;
@@ -550,6 +552,148 @@ export interface AdminCharterRuleSetReadiness {
   publish_ready: boolean;
   blocking_reasons: string[];
   provinces: AdminCharterRuleSetProvinceReadiness[];
+  view_confirmed: boolean;
+  view_confirmed_by: string;
+  view_confirmed_at: string | null;
+}
+
+export interface AdminCharterRuleSetViewUniversityOption {
+  university_id: number;
+  university_name: string;
+}
+
+export interface AdminCharterRuleSetViewOptions {
+  application_years: number[];
+  provinces: string[];
+  universities: AdminCharterRuleSetViewUniversityOption[];
+}
+
+export interface AdminCharterRuleSetProvinceView {
+  rule_set_id: string;
+  batch_id: string;
+  doc_id: string;
+  revision: number;
+  status: string;
+  rule_count: number;
+  rules_sha256: string;
+  approved_by: string;
+  approved_at: string;
+  university_id: number;
+  university_name: string;
+  school_id: string;
+  application_year: number;
+  province: string;
+  selected_provinces: string[];
+  view_confirmed: boolean;
+  view_confirmed_by: string;
+  view_confirmed_at: string | null;
+  readiness: AdminCharterRuleSetProvinceReadiness;
+}
+
+export interface AdminCharterRuleSetViewList {
+  items: AdminCharterRuleSetProvinceView[];
+  options: AdminCharterRuleSetViewOptions;
+}
+
+export interface AdminCharterRuleSetViewOffer {
+  major_group: string;
+  major_code: string;
+  major_name: string;
+  rule_selected: boolean;
+  match_kind: "DIRECT" | "CONTAINED" | string;
+}
+
+export interface AdminCharterRuleSetViewMajorGroup {
+  major_group: string;
+  majors: AdminCharterRuleSetViewOffer[];
+}
+
+export interface AdminCharterRuleSetRuleView {
+  rule_id: string;
+  rule_key: string;
+  rule_type: string;
+  category: string;
+  batch: string;
+  quality_status: string;
+  source_section: string;
+  source_text: string;
+  major_selectors: string[];
+  major_codes: string[];
+  matched_offers: AdminCharterRuleSetViewOffer[];
+  major_groups: AdminCharterRuleSetViewMajorGroup[];
+  direct_offer_count: number;
+  contained_offer_count: number;
+  missing_major_names: string[];
+  ambiguous_major_names: string[];
+  scope_json: string;
+  required_profile_fields_json: string;
+  expression_json: string;
+  reason_code: string;
+  source_chunk_id: string;
+  source_sha256: string;
+  evidence_id: string;
+  review_status: string;
+}
+
+export interface AdminCharterRuleSetNonExecutableView {
+  template_id: string;
+  rule_key: string;
+  rule_type: string;
+  category: string;
+  batch: string;
+  quality_status: string;
+  reason: string;
+  missing_major_names: string[];
+  ambiguous_major_names: string[];
+}
+
+export interface AdminCharterRuleSetProvinceDetail {
+  view: AdminCharterRuleSetProvinceView;
+  rules: AdminCharterRuleSetRuleView[];
+  not_applicable: AdminCharterRuleSetNonExecutableView[];
+  blocked: AdminCharterRuleSetNonExecutableView[];
+}
+
+export interface AdminCharterRuleSetViewConfirmation {
+  confirmation_id: string;
+  rule_set_id: string;
+  revision: number;
+  rules_sha256: string;
+  selected_provinces: string[];
+  reviewed_by: string;
+  confirmed_at: string;
+}
+
+export interface EnrollmentPlanQueryOptions {
+  application_years: number[];
+  categories: string[];
+}
+
+export interface EnrollmentPlanQueryItem {
+  id: number;
+  application_year: number;
+  province: string;
+  university_id: number;
+  university_name: string;
+  university_code: string;
+  category: string;
+  batch: string;
+  major_group: string;
+  major_code: string;
+  major_name: string;
+  plan_count: number;
+  subject_req: string;
+  duration: string;
+  tuition: number | null;
+  major_note: string;
+}
+
+export interface EnrollmentPlanQueryResult {
+  items: EnrollmentPlanQueryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  options: EnrollmentPlanQueryOptions;
 }
 
 export interface AdminExtractionCandidate {

@@ -144,8 +144,16 @@ const canPublishRuleSet = computed(
   () =>
     canPublish.value &&
     latestRuleSet.value?.status === "REVIEW_READY" &&
-    ruleSetReadiness.value?.publish_ready === true,
+    ruleSetReadiness.value?.publish_ready === true &&
+    ruleSetReadiness.value?.view_confirmed === true,
 );
+const ruleSetViewURL = computed(() => {
+  if (!latestRuleSet.value || !selectedBatch.value) return "";
+  const query = new URLSearchParams({
+    rule_set_id: latestRuleSet.value.rule_set_id,
+  });
+  return `/admin/rule-set-view.html?${query}`;
+});
 
 onMounted(loadInitial);
 onUnmounted(stopPolling);
@@ -302,9 +310,12 @@ async function selectDocument(event: Event): Promise<void> {
 }
 
 function syncPolling(): void {
-  if (activeJobs.value.length && !pollTimer) {
+  const shouldPoll =
+    activeJobs.value.length > 0 ||
+    latestRuleSet.value?.status === "PROJECTING";
+  if (shouldPoll && !pollTimer) {
     pollTimer = setInterval(pollReview, 2000);
-  } else if (!activeJobs.value.length) {
+  } else if (!shouldPoll) {
     stopPolling();
   }
 }
@@ -322,6 +333,7 @@ async function pollReview(): Promise<void> {
       selectedBatch.value.batchId,
       selectedDocumentID.value,
     );
+    await loadRuleSetContext();
     syncPolling();
   } catch {
     stopPolling();
@@ -645,8 +657,8 @@ function jobStatusLabel(status: string): string {
             <strong>{{ selectedProvinces.length }} 个</strong>
           </span>
           <span>
-            <small>已批准规则</small>
-            <strong>{{ latestRuleSet?.rule_count ?? 0 }} 条</strong>
+            <small>当前有效规则</small>
+            <strong>{{ candidates.length }} 条</strong>
           </span>
         </div>
         <button type="button" :disabled="!canApproveCharter" @click="approveCharter">
@@ -687,8 +699,15 @@ function jobStatusLabel(status: string): string {
             :disabled="busy || !canPublishRuleSet"
             @click="publishRuleSet"
           >
-            发布规则集
+            {{
+              ruleSetReadiness.view_confirmed
+                ? "发布规则集"
+                : "请先查看并确认"
+            }}
           </button>
+          <a class="secondary button-link" :href="ruleSetViewURL">
+            查看规则集内容
+          </a>
         </header>
         <article
           v-for="province in ruleSetReadiness.provinces"
@@ -704,6 +723,7 @@ function jobStatusLabel(status: string): string {
             </div>
             <div class="charter-province-metrics">
               <span><small>完整匹配</small><strong>{{ province.clean_count }}</strong></span>
+              <span><small>本省不招生</small><strong>{{ province.not_applicable_count }}</strong></span>
               <span><small>高风险</small><strong>{{ province.high_risk_count }}</strong></span>
               <span><small>映射异常</small><strong>{{ province.exception_count }}</strong></span>
               <span><small>抽样通过</small><strong>{{ province.sample_passed_count }}</strong></span>

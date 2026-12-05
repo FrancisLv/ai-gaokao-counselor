@@ -52,7 +52,7 @@ func TestIntegration_EvaluateEligibility_GroupAggregation(t *testing.T) {
 		"SUBJECT_REQUIREMENT",
 	)
 
-	t.Run("PASS_PARTIAL preserves restricted majors", func(t *testing.T) {
+	t.Run("any failed major makes the group fail", func(t *testing.T) {
 		request := eligibilityCoverageRequest(releaseID)
 		request.CandidateGroups[0].Majors = []*algov1.EligibilityCandidateMajor{
 			{
@@ -84,8 +84,8 @@ func TestIntegration_EvaluateEligibility_GroupAggregation(t *testing.T) {
 			t.Fatalf("status = %v, want COMPLETE", got)
 		}
 		group := first.GetGroups()[0]
-		if got := group.GetStatus(); got != algov1.GroupEligibilityStatus_GROUP_ELIGIBILITY_STATUS_PASS_PARTIAL {
-			t.Fatalf("group status = %v, want PASS_PARTIAL", got)
+		if got := group.GetStatus(); got != algov1.GroupEligibilityStatus_GROUP_ELIGIBILITY_STATUS_FAIL {
+			t.Fatalf("group status = %v, want FAIL", got)
 		}
 		want := []struct {
 			code   string

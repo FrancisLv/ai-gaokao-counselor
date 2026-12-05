@@ -148,6 +148,127 @@ class RuleProjectionTests(unittest.TestCase):
         self.assertNotEqual(first, changed_plan)
         self.assertNotEqual(first, changed_adapter)
 
+    def test_confirmed_no_plan_match_becomes_not_applicable(self) -> None:
+        quality, sample = rule_projection.projection_quality(
+            binding={
+                "status": "NO_MATCH",
+                "missing_major_names": [],
+                "ambiguous_major_names": [],
+                "exception_clusters": [],
+            },
+            rule_type="PHYSICAL_RESTRICTION",
+        )
+
+        self.assertEqual(quality, rule_projection.QUALITY_NOT_APPLICABLE)
+        self.assertEqual(sample, rule_projection.SAMPLE_NOT_REQUIRED)
+
+    def test_missing_major_does_not_block_matched_majors(self) -> None:
+        quality, sample = rule_projection.projection_quality(
+            binding={
+                "status": "PARTIAL",
+                "matched_offers": [{"major_code": "16", "major_name": "农学"}],
+                "missing_major_names": ["园林"],
+                "ambiguous_major_names": [],
+                "exception_clusters": [],
+            },
+            rule_type="PHYSICAL_RESTRICTION",
+        )
+
+        self.assertEqual(quality, rule_projection.QUALITY_HIGH_RISK)
+        self.assertEqual(sample, rule_projection.SAMPLE_NOT_REQUIRED)
+
+    def test_conservative_broad_major_mapping_is_not_an_exception(self) -> None:
+        quality, sample = rule_projection.projection_quality(
+            binding={
+                "status": "COMPLETE",
+                "matched_offers": [
+                    {"major_code": "37", "major_name": "环境科学与工程类"}
+                ],
+                "missing_major_names": [],
+                "ambiguous_major_names": ["生态学", "环境工程"],
+                "exception_clusters": [],
+            },
+            rule_type="PHYSICAL_RESTRICTION",
+        )
+
+        self.assertEqual(quality, rule_projection.QUALITY_HIGH_RISK)
+        self.assertEqual(sample, rule_projection.SAMPLE_NOT_REQUIRED)
+
+    def test_only_ignored_missing_majors_are_not_applicable(self) -> None:
+        quality, sample = rule_projection.projection_quality(
+            binding={
+                "status": "NO_MATCH",
+                "matched_offers": [],
+                "missing_major_names": ["农学", "园林"],
+                "ambiguous_major_names": [],
+                "exception_clusters": [],
+            },
+            rule_type="SUBJECT_REQUIREMENT",
+        )
+
+        self.assertEqual(quality, rule_projection.QUALITY_NOT_APPLICABLE)
+        self.assertEqual(sample, rule_projection.SAMPLE_NOT_REQUIRED)
+
+    def test_confirmed_unknown_scope_clears_derived_missing_majors(self) -> None:
+        binding = {
+            "status": "NO_MATCH",
+            "missing_major_names": ["农学", "园林"],
+            "ambiguous_major_names": [],
+            "exception_clusters": [
+                {
+                    "kind": "UNKNOWN_BATCH",
+                    "source_major_name": "本科批（特殊类型）",
+                }
+            ],
+        }
+
+        rule_projection.apply_confirmed_no_plan_matches(
+            binding,
+            {("UNKNOWN_BATCH", "本科批（特殊类型）")},
+        )
+
+        self.assertEqual(binding["missing_major_names"], [])
+        self.assertEqual(binding["exception_clusters"], [])
+        self.assertEqual(
+            rule_projection.projection_quality(
+                binding=binding,
+                rule_type="PHYSICAL_RESTRICTION",
+            ),
+            (
+                rule_projection.QUALITY_NOT_APPLICABLE,
+                rule_projection.SAMPLE_NOT_REQUIRED,
+            ),
+        )
+
+    def test_confirmed_no_plan_match_preserves_other_exception_kinds(self) -> None:
+        binding = {
+            "status": "PARTIAL",
+            "missing_major_names": ["农学"],
+            "ambiguous_major_names": ["生态学"],
+            "exception_clusters": [
+                {
+                    "kind": "MISSING_MAJOR",
+                    "source_major_name": "农学",
+                },
+                {
+                    "kind": "AMBIGUOUS_MAJOR",
+                    "source_major_name": "生态学",
+                },
+            ],
+        }
+
+        rule_projection.apply_confirmed_no_plan_matches(
+            binding,
+            {("MISSING_MAJOR", "农学")},
+        )
+
+        self.assertEqual(binding["missing_major_names"], [])
+        self.assertEqual(binding["ambiguous_major_names"], ["生态学"])
+        self.assertEqual(
+            binding["exception_clusters"],
+            [{"kind": "AMBIGUOUS_MAJOR", "source_major_name": "生态学"}],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

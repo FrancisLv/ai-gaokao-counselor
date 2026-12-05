@@ -176,7 +176,8 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
             <span>{{ activationStatusLabel(projection.activation_status) }}</span>
             <small>
               完整 {{ projection.clean_count }} · 高风险 {{ projection.high_risk_count }} ·
-              异常 {{ projection.exception_count }}
+              异常 {{ projection.exception_count }} · 本省不招生
+              {{ projection.not_applicable_count }}
             </small>
           </button>
           <p v-if="!projections.length" class="admin-empty-state compact">
@@ -192,7 +193,8 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
                 <p>
                   共 {{ selectedProvince.projection_count }} 条 ·
                   待抽样 {{ selectedProvince.sample_pending_count }} ·
-                  抽样失败 {{ selectedProvince.sample_failed_count }}
+                  抽样失败 {{ selectedProvince.sample_failed_count }} ·
+                  本省不招生 {{ selectedProvince.not_applicable_count }}
                 </p>
               </div>
               <label>
@@ -216,6 +218,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
             </header>
             <div class="rule-sampling-metrics">
               <span>完整 {{ selectedProvince.clean_count }}</span>
+              <span>本省不招生 {{ selectedProvince.not_applicable_count }}</span>
               <span>高风险 {{ selectedProvince.high_risk_count }}</span>
               <span>异常 {{ selectedProvince.exception_count }}</span>
               <span>待处理 {{ selectedProvince.pending_count }}</span>

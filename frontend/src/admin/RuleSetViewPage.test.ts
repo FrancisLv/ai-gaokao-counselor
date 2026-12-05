@@ -1,0 +1,261 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import RuleSetViewPage from "./RuleSetViewPage.vue";
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const readiness = {
+  province: "湖南",
+  application_year: 2025,
+  projection_count: 2,
+  not_applicable_count: 1,
+  clean_count: 1,
+  high_risk_count: 1,
+  exception_count: 0,
+  pending_count: 0,
+  stale_count: 0,
+  sample_passed_count: 0,
+  sample_pending_count: 1,
+  sample_failed_count: 0,
+  activation_status: "PENDING",
+  adapter_version: "hunan-2025-v1",
+  adapter_sha256: "b".repeat(64),
+  plan_snapshot_sha256: "c".repeat(64),
+  ready_for_publish: true,
+  ready_for_activation: false,
+  blocking_reasons: ["SAMPLE_NOT_PASSED"],
+};
+
+const view = {
+  rule_set_id: "rule-set-1",
+  batch_id: "batch-1",
+  doc_id: "charter:00000000-0000-0000-0000-000000000001",
+  revision: 1,
+  status: "REVIEW_READY",
+  rule_count: 2,
+  rules_sha256: "a".repeat(64),
+  approved_by: "reviewer",
+  approved_at: "2026-12-04T10:00:00Z",
+  university_id: 2578,
+  university_name: "中国农业大学",
+  school_id: "10019",
+  application_year: 2025,
+  province: "湖南",
+  selected_provinces: ["湖南"],
+  view_confirmed: false,
+  view_confirmed_by: "",
+  view_confirmed_at: null,
+  readiness,
+};
+
+describe("rule set view page", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("shows province execution rules and records publish-view confirmation", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        requests.push(`${init?.method ?? "GET"} ${url}`);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({
+            roles: ["RULE_REVIEWER", "RULE_PUBLISHER"],
+          });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-set-views?")) {
+          return jsonResponse({
+            items: [view],
+            options: {
+              application_years: [2025],
+              provinces: ["湖南"],
+              universities: [
+                { university_id: 2578, university_name: "中国农业大学" },
+              ],
+            },
+          });
+        }
+        if (
+          url ===
+          "/v1/admin/charter-rule-set-views/rule-set-1/provinces/%E6%B9%96%E5%8D%97"
+        ) {
+          return jsonResponse({
+            view,
+            rules: [
+              {
+                rule_id: "charter_rule_1",
+                rule_key: "color_weak_restricted_majors",
+                rule_type: "PHYSICAL_RESTRICTION",
+                category: "物理类",
+                batch: "本科批",
+                quality_status: "HIGH_RISK",
+                source_section: "第五章 录取规则 > 第二十四条",
+                source_text:
+                  "轻度色觉异常(俗称色弱)不能录取的专业：农学、园林等专业。",
+                major_selectors: ["农学", "园林"],
+                major_codes: ["16", "27"],
+                matched_offers: [
+                  {
+                    major_group: "（103）",
+                    major_code: "16",
+                    major_name: "农学",
+                    rule_selected: true,
+                    match_kind: "DIRECT",
+                  },
+                  {
+                    major_group: "（103）",
+                    major_code: "27",
+                    major_name: "理科试验班类",
+                    rule_selected: true,
+                    match_kind: "CONTAINED",
+                  },
+                ],
+                major_groups: [
+                  {
+                    major_group: "（103）",
+                    majors: [
+                      {
+                        major_group: "（103）",
+                        major_code: "16",
+                        major_name: "农学",
+                        rule_selected: true,
+                        match_kind: "DIRECT",
+                      },
+                      {
+                        major_group: "（103）",
+                        major_code: "27",
+                        major_name: "理科试验班类",
+                        rule_selected: true,
+                        match_kind: "CONTAINED",
+                      },
+                      {
+                        major_group: "（103）",
+                        major_code: "17",
+                        major_name: "动物科学",
+                        rule_selected: false,
+                        match_kind: "CONTAINED",
+                      },
+                    ],
+                  },
+                ],
+                direct_offer_count: 1,
+                contained_offer_count: 1,
+                missing_major_names: ["园林"],
+                ambiguous_major_names: [],
+                scope_json:
+                  '{"province":"湖南","application_year":2025,"category":"物理类","batch":"本科批","university_id":2578,"major_codes":["16"]}',
+                required_profile_fields_json:
+                  '["physical_exam.color_vision"]',
+                expression_json:
+                  '{"op":"EQ","field":"physical_exam.color_vision","value":"COLOR_WEAK"}',
+                reason_code: "COLOR_WEAK_RESTRICTED_MAJOR",
+                source_chunk_id: "chunk-1",
+                source_sha256: "c".repeat(64),
+                evidence_id: "evidence_1",
+                review_status: "PREVIEW",
+              },
+            ],
+            not_applicable: [
+              {
+                template_id: "rule_template_not_applicable",
+                rule_key: "hidden-not-applicable-rule",
+                rule_type: "PHYSICAL_RESTRICTION",
+                category: "历史类",
+                batch: "本科批",
+                quality_status: "NOT_APPLICABLE",
+                reason: "本省计划不招生",
+                missing_major_names: ["工商管理"],
+                ambiguous_major_names: [],
+              },
+            ],
+            blocked: [],
+          });
+        }
+        if (
+          url === "/v1/admin/charter-rule-sets/rule-set-1:confirm-view" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse({
+            confirmation: {
+              confirmation_id: "confirmation-1",
+              rule_set_id: "rule-set-1",
+              revision: 1,
+              rules_sha256: "a".repeat(64),
+              selected_provinces: ["湖南"],
+              reviewed_by: "reviewer",
+              confirmed_at: "2026-12-04T11:00:00Z",
+            },
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(RuleSetViewPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("中国农业大学");
+    expect(wrapper.text()).toContain("本省不招生 1");
+    const universitySearch = wrapper.get('input[aria-label="搜索学校"]');
+    await universitySearch.trigger("focus");
+    const universityOption = wrapper
+      .findAll(".university-suggestions button")
+      .find((button) => button.text() === "中国农业大学");
+    expect(universityOption).toBeTruthy();
+    await universityOption!.trigger("click");
+    await flushPromises();
+    expect(
+      requests.some((request) => request.includes("university_id=2578")),
+    ).toBe(true);
+    await wrapper.get(".rule-set-view-card").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("色觉 = 色弱");
+    expect(wrapper.text()).toContain("（103）组 16 农学");
+    expect(wrapper.text()).toContain(
+      "轻度色觉异常(俗称色弱)不能录取的专业",
+    );
+    expect(wrapper.text()).toContain(
+      "以下专业在本省当前科类、批次招生计划中没有投放",
+    );
+    expect(wrapper.text()).toContain("园林");
+    expect(wrapper.text()).toContain("精确同名计划 1 条");
+    expect(wrapper.text()).toContain("大类包含后保守纳入 1 条");
+    expect(wrapper.text()).toContain("查看对应专业组及组内全部专业");
+    expect(wrapper.get(".rule-set-view-summary").text()).not.toContain(
+      "rule-set-1",
+    );
+    expect(wrapper.get(".rule-set-view-summary").text()).not.toContain(
+      "a".repeat(64),
+    );
+    expect(wrapper.get(".rule-set-rule-card > small").text()).not.toContain(
+      "charter_rule_1",
+    );
+    expect(wrapper.text()).not.toContain("未招生专业：工商管理");
+    expect(wrapper.get(".rule-set-technical-identity").text()).toContain(
+      "rule-set-1",
+    );
+    expect(
+      wrapper.get(".rule-set-rule-card .technical-details").text(),
+    ).toContain("charter_rule_1");
+    const confirm = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "我已查看并确认");
+    expect(confirm).toBeTruthy();
+    await confirm!.trigger("click");
+    await flushPromises();
+
+    expect(requests).toContain(
+      "POST /v1/admin/charter-rule-sets/rule-set-1:confirm-view",
+    );
+    expect(wrapper.text()).toContain("完成发布前查看确认");
+    wrapper.unmount();
+  });
+});

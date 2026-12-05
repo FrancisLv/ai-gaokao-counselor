@@ -47,6 +47,7 @@ type RuleProvinceProjectionSummary struct {
 	Province           string `json:"province"`
 	ApplicationYear    int    `json:"application_year"`
 	ProjectionCount    int    `json:"projection_count"`
+	NotApplicableCount int    `json:"not_applicable_count"`
 	CleanCount         int    `json:"clean_count"`
 	HighRiskCount      int    `json:"high_risk_count"`
 	ExceptionCount     int    `json:"exception_count"`
@@ -114,7 +115,12 @@ func (p *PostgresAdmin) ListRuleProvinceProjectionSummaries(
 	rows, err := p.pool.Query(ctx, `
 		SELECT binding.release_id, binding.province,
 		       binding.application_year,
-		       COUNT(*)::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.quality_status <> 'NOT_APPLICABLE'
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE binding.quality_status = 'NOT_APPLICABLE'
+		       )::int,
 		       COUNT(*) FILTER (WHERE binding.quality_status = 'CLEAN')::int,
 		       COUNT(*) FILTER (WHERE binding.quality_status = 'HIGH_RISK')::int,
 		       COUNT(*) FILTER (WHERE binding.quality_status = 'EXCEPTION')::int,
@@ -145,6 +151,7 @@ func (p *PostgresAdmin) ListRuleProvinceProjectionSummaries(
 			&item.Province,
 			&item.ApplicationYear,
 			&item.ProjectionCount,
+			&item.NotApplicableCount,
 			&item.CleanCount,
 			&item.HighRiskCount,
 			&item.ExceptionCount,

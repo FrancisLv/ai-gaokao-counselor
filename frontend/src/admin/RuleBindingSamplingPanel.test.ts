@@ -30,6 +30,7 @@ describe("rule binding sampling panel", () => {
                 province: "湖南",
                 application_year: 2025,
                 projection_count: 12,
+                not_applicable_count: 0,
                 clean_count: 10,
                 high_risk_count: 1,
                 exception_count: 1,

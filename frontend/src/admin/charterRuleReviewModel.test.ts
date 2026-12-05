@@ -164,6 +164,69 @@ describe("charter rule review model", () => {
     ]);
   });
 
+  it("hides a rule after the reviewer marks it as wrongly extracted", () => {
+    const visible = visibleRuleCandidates([
+      {
+        candidate_id: "wrong-rule",
+        source_section: "第二章 > 第二十四条",
+        source_text: "建议考生慎重报考。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json:
+          '{"rule_key":"advisory","rule_type":"OTHER_HARD","expression":{"op":"EQ","field":"gender","value":"MALE"}}',
+        compile_status: "VALID",
+        compile_reason: "",
+        review_status: "REJECTED",
+        reviewed_by: "reviewer",
+        reviewed_at: "2026-12-04T10:00:00Z",
+        created_at: "2026-12-03T10:00:00Z",
+      },
+    ]);
+
+    expect(visible).toEqual([]);
+  });
+
+  it("shows only the replacement after a wrongly extracted rule is re-extracted", () => {
+    const base = {
+      source_section: "第二章 > 第二十四条",
+      source_text: "色弱考生不得报考农学。",
+      clause_classification: "HARD_REQUIREMENT",
+      normalized_rule_json: JSON.stringify({
+        rule_key: "color-weak",
+        rule_type: "PHYSICAL_RESTRICTION",
+        scope: { province: "湖南", application_year: 2025, category: "物理类" },
+        expression: {
+          op: "EQ",
+          field: "physical_exam.color_vision",
+          value: "COLOR_WEAK",
+        },
+      }),
+      compile_status: "VALID",
+      compile_reason: "",
+      reviewed_by: "reviewer",
+      reviewed_at: "2026-12-04T10:00:00Z",
+    };
+    const visible = visibleRuleCandidates([
+      {
+        ...base,
+        candidate_id: "rejected-original",
+        review_status: "REJECTED",
+        created_at: "2026-12-03T10:00:00Z",
+      },
+      {
+        ...base,
+        candidate_id: "replacement",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "2026-12-04T10:01:00Z",
+      },
+    ]);
+
+    expect(visible.map((candidate) => candidate.candidate_id)).toEqual([
+      "replacement",
+    ]);
+  });
+
   it("keeps the complete single-rule clause including heading and trailing scope", () => {
     const excerpt = selectRuleClauseExcerpt(
       "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。",

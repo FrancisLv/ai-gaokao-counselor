@@ -6,7 +6,13 @@ import type { AdminSession } from "../api/types";
 
 const props = defineProps<{
   session: AdminSession;
-  active: "materials" | "rules" | "ruleExtraction" | "account";
+  active:
+    | "materials"
+    | "plans"
+    | "rules"
+    | "ruleExtraction"
+    | "ruleSets"
+    | "account";
 }>();
 
 const displayName = computed(
@@ -51,11 +57,27 @@ async function logout(): Promise<void> {
       </a>
       <a
         class="admin-nav-link"
+        :class="{ active: active === 'plans' }"
+        href="/admin/enrollment-plans.html"
+        :aria-current="active === 'plans' ? 'page' : undefined"
+      >
+        招生计划
+      </a>
+      <a
+        class="admin-nav-link"
         :class="{ active: active === 'ruleExtraction' }"
         href="/admin/charter-rule-review.html"
         :aria-current="active === 'ruleExtraction' ? 'page' : undefined"
       >
         规则审核
+      </a>
+      <a
+        class="admin-nav-link"
+        :class="{ active: active === 'ruleSets' }"
+        href="/admin/rule-set-view.html"
+        :aria-current="active === 'ruleSets' ? 'page' : undefined"
+      >
+        规则集查看
       </a>
     </nav>
 

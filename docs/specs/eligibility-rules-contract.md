@@ -197,12 +197,12 @@ CandidateMajor
 ```text
 group_status:
   PASS             # 所有声明参与展示的专业均为 PASS
-  PASS_PARTIAL     # 至少 1 个 PASS，且存在 FAIL/NOT_APPLICABLE，但无 UNKNOWN
+  PASS_PARTIAL     # 至少 1 个 PASS，其余仅为 NOT_APPLICABLE，且无 FAIL/UNKNOWN
   FAIL             # 没有任何 PASS
   UNKNOWN          # 任一相关专业 UNKNOWN
 ```
 
-正式报告可以展示 `PASS_PARTIAL`，但必须列出受限专业；不得声称全组专业均可报。`UNKNOWN` 候选不得进入 `V1_FORMAL` 最终方案。
+组内任一专业 `FAIL` 时整组必须为 `FAIL`，不得进入优化或正式报告。`PASS_PARTIAL` 不得包含 `FAIL`，只保留无失败专业的兼容状态。`UNKNOWN` 候选不得进入 `V1_FORMAL` 最终方案。
 
 ```text
 MajorEligibility
@@ -329,7 +329,7 @@ DRAFT -> REVIEWED -> PUBLISHED -> REVOKED
 | ER-03 | 规则需要单科成绩，用户 UNKNOWN | 专业 UNKNOWN，不进入正式方案 |
 | ER-04 | 规则表达式含未授权字段 | `RULE_EXPRESSION_INVALID` |
 | ER-05 | 规则覆盖声明 PARTIAL | 未被覆盖的候选 UNKNOWN |
-| ER-06 | 组内 2 个专业 PASS，1 个受限 | `PASS_PARTIAL`，报告列出受限专业 |
+| ER-06 | 组内 2 个专业 PASS，1 个 FAIL | 整组 `FAIL`，不进入推荐 |
 | ER-07 | 组内存在 UNKNOWN | 组 UNKNOWN |
 | ER-08 | 同一 rule_key 两个生效版本 | `RULE_CONFLICT` |
 | ER-09 | 历史专业组不在当年计划 | `CANDIDATE_NOT_IN_PLAN`，不能作为 PASS |

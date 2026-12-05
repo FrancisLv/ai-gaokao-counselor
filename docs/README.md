@@ -18,5 +18,6 @@
 12. [2025 招生章程首批 staging 迁移报告](charter-pilot-migration-report.md)：100 份真实章程导入与解析结果。
 13. [2025 招生章程全量 staging 迁移报告](charter-full-migration-report.md)：2811 个逻辑身份、计划映射、质量门禁和剩余缺口。
 14. [2025 招生章程规则抽取试点报告](charter-extraction-pilot-report.md)：v5 契约、20 份真实文档、候选质量和聚合审核结果。
+15. [上线、开源与 AI Agent 求职路线图](production-and-agent-career-roadmap.md)：基于当前源码与评测产物，区分历史演示和正式服务，列出上线、可复现交付、Agent 能力与面试证据的实施路径及验收条件。
 
 [根 README](../README.md) 提供最短构建入口；[招生章程目录](charters/) 保存本地语料。本轮仅只读解析验证，未重新生成数据库中的向量。

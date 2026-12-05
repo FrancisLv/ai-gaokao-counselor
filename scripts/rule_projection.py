@@ -16,6 +16,7 @@ APPLICABILITY_EXCLUDED = "EXCLUDED_PROVINCES"
 QUALITY_CLEAN = "CLEAN"
 QUALITY_EXCEPTION = "EXCEPTION"
 QUALITY_HIGH_RISK = "HIGH_RISK"
+QUALITY_NOT_APPLICABLE = "NOT_APPLICABLE"
 
 SAMPLE_PENDING = "PENDING"
 SAMPLE_NOT_REQUIRED = "NOT_REQUIRED"
@@ -176,16 +177,85 @@ def projection_quality(
     binding: dict[str, Any],
     rule_type: str,
 ) -> tuple[str, str]:
-    if (
-        binding.get("status") != "COMPLETE"
-        or binding.get("missing_major_names")
-        or binding.get("ambiguous_major_names")
-        or binding.get("exception_clusters")
-    ):
+    if binding.get("exception_clusters"):
         return QUALITY_EXCEPTION, SAMPLE_NOT_REQUIRED
+    if not binding.get("matched_offers"):
+        return QUALITY_NOT_APPLICABLE, SAMPLE_NOT_REQUIRED
     if rule_type != "SUBJECT_REQUIREMENT":
         return QUALITY_HIGH_RISK, SAMPLE_NOT_REQUIRED
     return QUALITY_CLEAN, SAMPLE_PENDING
+
+
+def apply_confirmed_no_plan_matches(
+    binding: dict[str, Any],
+    confirmed_clusters: set[tuple[str, str]],
+) -> None:
+    if not confirmed_clusters:
+        return
+    clusters = list(binding.get("exception_clusters") or [])
+    confirmed_invalid_scope = any(
+        (
+            cluster.get("kind"),
+            cluster.get("source_major_name"),
+        )
+        in confirmed_clusters
+        and cluster.get("kind") in {"UNKNOWN_CATEGORY", "UNKNOWN_BATCH"}
+        for cluster in clusters
+    )
+    if confirmed_invalid_scope:
+        binding["missing_major_names"] = []
+        binding["ambiguous_major_names"] = []
+    else:
+        confirmed_missing = {
+            name
+            for kind, name in confirmed_clusters
+            if kind == "MISSING_MAJOR"
+        }
+        confirmed_ambiguous = {
+            name
+            for kind, name in confirmed_clusters
+            if kind == "AMBIGUOUS_MAJOR"
+        }
+        binding["missing_major_names"] = [
+            name
+            for name in binding.get("missing_major_names") or []
+            if name not in confirmed_missing
+        ]
+        binding["ambiguous_major_names"] = [
+            name
+            for name in binding.get("ambiguous_major_names") or []
+            if name not in confirmed_ambiguous
+        ]
+    binding["exception_clusters"] = [
+        cluster
+        for cluster in clusters
+        if (
+            cluster.get("kind"),
+            cluster.get("source_major_name"),
+        )
+        not in confirmed_clusters
+    ]
+
+
+def projection_sha256_for_binding(
+    dependency_sha256: str,
+    binding: dict[str, Any],
+) -> str:
+    return _sha256_json(
+        {
+            "dependency_sha256": dependency_sha256,
+            "binding": {
+                key: value
+                for key, value in binding.items()
+                if key not in {
+                    "dependency_sha256",
+                    "projection_sha256",
+                    "quality_status",
+                    "sample_status",
+                }
+            },
+        }
+    )
 
 
 def project_rule_template(
@@ -250,20 +320,9 @@ def project_rule_template(
             binding=binding,
             rule_type=str(template.get("rule_type") or ""),
         )
-        projection_sha256 = _sha256_json(
-            {
-                "dependency_sha256": dependency_sha256,
-                "binding": {
-                    key: value
-                    for key, value in binding.items()
-                    if key not in {
-                        "dependency_sha256",
-                        "projection_sha256",
-                        "quality_status",
-                        "sample_status",
-                    }
-                },
-            }
+        projection_sha256 = projection_sha256_for_binding(
+            dependency_sha256,
+            binding,
         )
         bindings.append(
             {

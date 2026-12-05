@@ -167,10 +167,10 @@ class CharterRuleTemplateTests(unittest.TestCase):
             category="物理类",
             batch="本科批",
         )
-        self.assertEqual(hunan["status"], "PARTIAL")
+        self.assertEqual(hunan["status"], "COMPLETE")
         self.assertEqual(
             set(hunan["matched_major_codes"]),
-            {"16", "18", "21", "30"},
+            {"16", "18", "21", "30", "37"},
         )
         self.assertEqual(
             set(hunan["missing_major_names"]),
@@ -178,6 +178,7 @@ class CharterRuleTemplateTests(unittest.TestCase):
         )
         self.assertIn("生态学", hunan["ambiguous_major_names"])
         self.assertIn("环境工程", hunan["ambiguous_major_names"])
+        self.assertEqual(hunan["exception_clusters"], [])
 
         jiangsu_rows = [
             plan_row("江苏", "物理类", "08", "01", "农学"),
@@ -208,12 +209,14 @@ class CharterRuleTemplateTests(unittest.TestCase):
             batch="本科批",
         )
         self.assertEqual(jiangsu["template_id"], hunan["template_id"])
+        self.assertEqual(jiangsu["status"], "COMPLETE")
         self.assertEqual(
             set(jiangsu["matched_major_codes"]),
             {"01", "02", "03", "04"},
         )
         self.assertIn("园林", jiangsu["missing_major_names"])
         self.assertIn("生物工程", jiangsu["missing_major_names"])
+        self.assertEqual(jiangsu["exception_clusters"], [])
 
 
 if __name__ == "__main__":

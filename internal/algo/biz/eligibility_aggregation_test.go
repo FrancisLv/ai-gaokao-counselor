@@ -76,7 +76,7 @@ func TestEvaluateEligibility_IncompleteScopeIsBlocked(t *testing.T) {
 	}
 }
 
-func TestEvaluateEligibility_AggregatesMajorStatesIntoPassPartial(t *testing.T) {
+func TestEvaluateEligibility_AnyFailedMajorMakesGroupFail(t *testing.T) {
 	req := eligibilityFixtureRequest()
 	req.CandidateGroups[0].Majors = []CandidateMajor{
 		{
@@ -108,8 +108,8 @@ func TestEvaluateEligibility_AggregatesMajorStatesIntoPassPartial(t *testing.T) 
 		t.Fatalf("status = %q, want COMPLETE", result.Status)
 	}
 	group := result.Groups[0]
-	if group.GroupStatus != GroupPassPartial {
-		t.Fatalf("group status = %q, want PASS_PARTIAL", group.GroupStatus)
+	if group.GroupStatus != GroupFail {
+		t.Fatalf("group status = %q, want FAIL", group.GroupStatus)
 	}
 	want := []struct {
 		code   string

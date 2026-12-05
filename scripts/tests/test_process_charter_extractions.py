@@ -16,6 +16,43 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterExtractionWorkerTests(unittest.TestCase):
+    def test_projection_adapter_reuses_resolved_major_aliases(self) -> None:
+        class AliasConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, *_):
+                return self
+
+            def fetchall(self):
+                return [
+                    {
+                        "source_major_name": "农学",
+                        "target_major_name": "农学(师范)",
+                    }
+                ]
+
+        base_adapter = MODULE.load_province_adapter("湖南", 2025)
+        with (
+            patch.object(
+                MODULE,
+                "load_province_adapter",
+                return_value=base_adapter,
+            ),
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=AliasConnection(),
+            ),
+        ):
+            loader = MODULE.projection_adapter_loader("postgresql://test", "release-1")
+            adapter = loader("湖南", 2025)
+
+        self.assertEqual(adapter.normalize_major_name("农学"), "农学(师范)")
+
     def test_projection_persistence_placeholder_counts_match(self) -> None:
         class RecordingConnection:
             def __init__(self):

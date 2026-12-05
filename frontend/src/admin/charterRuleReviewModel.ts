@@ -56,6 +56,7 @@ export function bindingQualityLabel(status: string): string {
       HIGH_RISK: "需人工复核",
       EXCEPTION: "存在映射异常",
       PENDING: "待处理",
+      NOT_APPLICABLE: "本省计划不招生",
       STALE: "已失效",
     }[status] ?? "状态未知"
   );
@@ -184,6 +185,7 @@ export function visibleRuleCandidates(
       (candidate) =>
         candidate.normalized_rule_json.trim() !== "" &&
         candidate.review_status !== "EXCLUDED" &&
+        candidate.review_status !== "REJECTED" &&
         !unresolvedLimitedProfessionalScope(candidate),
     )
     .slice()

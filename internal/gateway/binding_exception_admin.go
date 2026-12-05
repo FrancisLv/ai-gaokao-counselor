@@ -78,11 +78,15 @@ func (p *PostgresAdmin) ListBindingExceptionClusters(
 		  ON member.cluster_id = cluster.cluster_id
 		JOIN rule_template_plan_binding binding
 		  ON binding.binding_id = member.binding_id
-		JOIN rule_extraction_candidate candidate
-		  ON candidate.rule_binding_id = binding.binding_id
-		 AND candidate.batch_id = $1::uuid
 		LEFT JOIN rule_binding_exception_resolution resolution
 		  ON resolution.cluster_id = cluster.cluster_id
+		WHERE EXISTS (
+		    SELECT 1
+		    FROM rule_extraction_candidate candidate
+		    WHERE candidate.batch_id = $1::uuid
+		      AND candidate.rule_template_id = binding.template_id
+		)
+		  AND cluster.kind <> 'MISSING_MAJOR'
 		GROUP BY cluster.cluster_id, resolution.resolution_kind,
 		         resolution.target_major_name, resolution.resolution_reason,
 		         resolution.reviewed_by, resolution.created_at
@@ -220,8 +224,10 @@ func (p *PostgresAdmin) ResolveBindingExceptionCluster(
 		WITH affected AS (
 		    SELECT DISTINCT ruleset_member.rule_set_id
 		    FROM rule_binding_exception_member member
+		    JOIN rule_template_plan_binding binding
+		      ON binding.binding_id = member.binding_id
 		    JOIN rule_extraction_candidate candidate
-		      ON candidate.rule_binding_id = member.binding_id
+		      ON candidate.rule_template_id = binding.template_id
 		    JOIN charter_rule_set_candidate ruleset_member
 		      ON ruleset_member.candidate_id = candidate.candidate_id
 		    WHERE member.cluster_id = $1

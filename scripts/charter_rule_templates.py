@@ -263,27 +263,19 @@ def _match_selector(
     selected_names: set[str],
 ) -> tuple[list[dict[str, Any]], bool]:
     normalized = physical._normalized_name(name)
-    direct = [
-        row
-        for row in plan_rows
-        if normalized in physical._plan_aliases(row)
-    ]
-    if direct:
-        return direct, False
-    child_matches = []
+    matched_indexes = set()
     partial_mapping = False
-    for row in plan_rows:
+    for index, row in enumerate(plan_rows):
+        if normalized in physical._plan_aliases(row):
+            matched_indexes.add(index)
         children = physical._contained_majors(row)
         if not children:
             continue
         if normalized in children:
-            if all(child in selected_names for child in children):
-                child_matches.append(row)
-            else:
+            matched_indexes.add(index)
+            if not all(child in selected_names for child in children):
                 partial_mapping = True
-    if child_matches and not partial_mapping:
-        return child_matches, False
-    return [], partial_mapping
+    return [plan_rows[index] for index in sorted(matched_indexes)], partial_mapping
 
 
 def _binding_exception_cluster(
@@ -342,12 +334,6 @@ def bind_rule_template(
         else batch
     )
     if canonical_category is None or canonical_batch is None:
-        unknown_kind = (
-            "UNKNOWN_CATEGORY"
-            if canonical_category is None
-            else "UNKNOWN_BATCH"
-        )
-        unknown_name = category if canonical_category is None else batch
         return {
             "template_id": template["template_id"],
             "condition": template["condition"],
@@ -371,22 +357,7 @@ def bind_rule_template(
             "adapter_sha256": (
                 province_adapter.adapter_sha256 if province_adapter else ""
             ),
-            "exception_clusters": [
-                _binding_exception_cluster(
-                    release_id=release_id,
-                    province=province,
-                    application_year=int(template["application_year"]),
-                    category=canonical_category or category,
-                    batch=canonical_batch or batch,
-                    kind=unknown_kind,
-                    source_major_name=unknown_name,
-                    adapter_version=(
-                        province_adapter.adapter_version
-                        if province_adapter
-                        else ""
-                    ),
-                )
-            ],
+            "exception_clusters": [],
         }
     scoped_rows = [
         row
@@ -430,9 +401,9 @@ def bind_rule_template(
             )
             if matches:
                 matched_rows.extend(matches)
-            elif ambiguous:
+            if ambiguous:
                 ambiguous_names.append(name)
-            else:
+            if not matches:
                 missing_names.append(name)
     matched_codes = sorted(
         {
@@ -442,37 +413,14 @@ def bind_rule_template(
         },
         key=lambda value: (0, int(value)) if value.isdigit() else (1, value),
     )
-    status = "COMPLETE"
-    if missing_names or ambiguous_names:
-        status = "PARTIAL" if matched_codes else "NO_MATCH"
+    if not matched_codes:
+        status = "NO_MATCH"
+    else:
+        status = "COMPLETE"
     adapter_version = (
         province_adapter.adapter_version if province_adapter else ""
     )
-    exception_clusters = [
-        _binding_exception_cluster(
-            release_id=release_id,
-            province=province,
-            application_year=int(template["application_year"]),
-            category=canonical_category,
-            batch=canonical_batch,
-            kind="MISSING_MAJOR",
-            source_major_name=name,
-            adapter_version=adapter_version,
-        )
-        for name in missing_names
-    ] + [
-        _binding_exception_cluster(
-            release_id=release_id,
-            province=province,
-            application_year=int(template["application_year"]),
-            category=canonical_category,
-            batch=canonical_batch,
-            kind="AMBIGUOUS_MAJOR",
-            source_major_name=name,
-            adapter_version=adapter_version,
-        )
-        for name in ambiguous_names
-    ]
+    exception_clusters: list[dict[str, Any]] = []
     return {
         "template_id": template["template_id"],
         "condition": template["condition"],
@@ -508,7 +456,7 @@ def bind_rule_template(
         "missing_major_names": missing_names,
         "ambiguous_major_names": ambiguous_names,
         "ambiguous_reason": (
-            "专业名只对应混合大类中的部分方向，不能整类映射"
+            "专业由混合大类包含，已保守地将相关计划行整行纳入规则"
             if ambiguous_names
             else ""
         ),

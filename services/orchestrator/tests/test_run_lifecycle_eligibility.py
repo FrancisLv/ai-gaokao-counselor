@@ -380,7 +380,7 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
 
     async def test_failed_diagnostic_groups_are_excluded_from_formal_qualification(self):
         eligible = _candidate("U001")
-        failed = _candidate("U002")
+        failed = _candidate("U002", major_codes=("M01", "M02"))
         reply = algo_pb2.EvaluateEligibilityReply(
             status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
             groups=[
@@ -400,6 +400,10 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
                     [
                         algo_pb2.MajorEligibility(
                             major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_PASS,
+                        ),
+                        algo_pb2.MajorEligibility(
+                            major_code="M02",
                             status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_FAIL,
                             failure_rule_keys=["SUBJECT_REQUIREMENT"],
                         )
@@ -437,6 +441,15 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
         )
         self.assertIn("U001|01=PASS", qualification["body"])
         self.assertNotIn("U002|01", qualification["body"])
+        risk = next(
+            section
+            for section in completed.formal_result.report["sections"]
+            if section["section_key"] == "risk"
+        )
+        self.assertIn(
+            "含硬性资格不合格专业的院校专业组已整组排除",
+            risk["body"],
+        )
 
     async def test_missing_eligibility_fact_backfills_before_optimization(self):
         from app.run_lifecycle import (
@@ -624,7 +637,7 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
             "PASS",
         )
 
-    async def test_pass_partial_group_remains_eligible_with_restricted_majors(self):
+    async def test_pass_partial_with_failed_major_is_rejected(self):
         source = _candidate("U001", major_codes=("M01", "M02"))
         reply = algo_pb2.EvaluateEligibilityReply(
             status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_COMPLETE,
@@ -657,19 +670,10 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
 
         _, _, _, completed = await self._run_preview(algo, "pass-partial")
 
-        self.assertEqual(completed.state, "SUCCEEDED", completed.terminal_reason)
-        self.assertEqual(len(algo.calls[3][1].candidates), 1)
-        self.assertEqual(completed.result.result_kind, "V1_FORMAL")
-        qualification = next(
-            section
-            for section in completed.formal_result.report["sections"]
-            if section["section_key"] == "qualification"
-        )
-        self.assertIn("U001|01=PASS_PARTIAL", qualification["body"])
-        self.assertEqual(
-            completed.formal_result.verification_report["status"],
-            "PASS",
-        )
+        self.assertEqual(completed.state, "FAILED")
+        self.assertEqual(completed.terminal_reason, "VALIDATION_FAILED")
+        self.assertIsNone(completed.result)
+        self.assertNotIn("OptimizeWishlist", [name for name, _ in algo.calls])
 
     async def test_blocked_eligibility_release_is_terminal_and_never_optimized(self):
         source = _candidate("U001")

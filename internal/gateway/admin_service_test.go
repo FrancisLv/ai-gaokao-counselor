@@ -179,6 +179,17 @@ func (f *fakeAdminStore) ListBindingExceptionClusters(context.Context, string) (
 	}}, nil
 }
 
+func (f *fakeAdminStore) QueryEnrollmentPlans(
+	context.Context,
+	string,
+	EnrollmentPlanQueryFilter,
+) (EnrollmentPlanQueryResult, error) {
+	return EnrollmentPlanQueryResult{
+		Items: []EnrollmentPlanQueryItem{},
+		Page:  1,
+	}, nil
+}
+
 func (f *fakeAdminStore) ResolveBindingExceptionCluster(_ context.Context, _ string, input BindingExceptionResolutionInput) (BindingExceptionCluster, error) {
 	f.bindingResolution = input
 	return BindingExceptionCluster{

@@ -325,10 +325,14 @@ L 是硬上限而不是填充目标。可靠候选或资格合格的候选不足
 专业级结果为 `PASS / FAIL / UNKNOWN / NOT_APPLICABLE / MISSING_REQUIRED_FACT`：
 明确限报优先为 FAIL；当前计划外专业为 NOT_APPLICABLE；规则所需画像事实缺失为
 MISSING_REQUIRED_FACT；其他无法裁决情况为 UNKNOWN。组级只汇总为
-`PASS / PASS_PARTIAL / FAIL / UNKNOWN`：全部专业 PASS 才是 PASS；至少一个专业
-PASS 且其余仅为 FAIL/NOT_APPLICABLE 时为 PASS_PARTIAL；没有专业 PASS 时为 FAIL；
-任一专业 UNKNOWN 或 MISSING_REQUIRED_FACT 时整组 UNKNOWN，不能被其他 PASS 掩盖。
-PASS_PARTIAL 必须保留受限专业明细，不得宣称整组可报。
+`PASS / PASS_PARTIAL / FAIL / UNKNOWN`：全部专业 PASS 才是 PASS；任一专业 UNKNOWN
+或 MISSING_REQUIRED_FACT 时整组 UNKNOWN，不能被其他 PASS 掩盖；任一专业明确 FAIL
+时整组 FAIL，即使组内还有其他 PASS 专业也不得保留；只有 PASS 且其余仅为
+NOT_APPLICABLE、没有 FAIL 的兼容结果可为 PASS_PARTIAL。
+
+湖南按院校专业组投档并在组内分配专业。系统没有掌握考生是否服从调剂，也没有学校的完整
+分配规则，因此不能证明含 FAIL 专业的组不会把考生分配到受限专业。组级 FAIL 不进入优化、
+正式报告或志愿草稿，风险说明不能替代该硬门禁。
 
 候选身份也属于资格输入完整性的一部分。空专业组、组主键重复、专业代码为空或同一
 组内专业代码重复时，`EvaluateEligibility` 返回 BLOCKED，并使用
@@ -339,13 +343,14 @@ PASS_PARTIAL 必须保留受限专业明细，不得宣称整组可报。
 
 RunLifecycle 在确认画像后，以 run 绑定的 `release_id`、CONFIRMED revision 的不可变
 事实快照和 `EstimateProb` 返回的当前候选组调用 `EvaluateEligibility`。只有
-`PASS` 或 `PASS_PARTIAL` 候选组可以进入 `OptimizeWishlist`；UNKNOWN、
+`PASS` 或无 FAIL 的 `PASS_PARTIAL` 候选组可以进入 `OptimizeWishlist`；UNKNOWN、
 MISSING_REQUIRED_FACT、FAIL、BLOCKED 和未被资格结果覆盖的候选均不得进入正式资格
 集合。候选池级评估可以为 PARTIAL：被剔除组的 UNKNOWN 只说明该组不能进入正式报告，
 不会把一个已经通过资格的子集重新变成未知。正式门禁的资格摘要只汇总保留下来的
 PASS / PASS_PARTIAL 组；这些组没有 UNKNOWN、没有规则冲突且适用声明为 FULL 时才可
 生成正式报告。若没有任何可保留组则 fail closed 返回候选不足，不得放行未知候选。
-PASS_PARTIAL 可以进入优化，但必须在结果中保留受限专业。资格结果不修改候选身份、
+PASS_PARTIAL 不得包含 FAIL 专业；含 FAIL 的组已经汇总为组级 FAIL 并剔除。
+资格结果不修改候选身份、
 概率或优化顺序。
 EvaluateEligibility 返回后，RunLifecycle 立即把资格摘要、release manifest 配置身份、
 Verifier 版本和 run 不可变创建日期写入不可变 `run_formal_gate_artifact`。该日期取

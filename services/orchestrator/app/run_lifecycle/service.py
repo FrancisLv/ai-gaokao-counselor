@@ -6140,8 +6140,6 @@ class RunLifecycle:
                         not in {
                             pass_status,
                             algo_pb2.MajorEligibilityStatus
-                            .MAJOR_ELIGIBILITY_STATUS_FAIL,
-                            algo_pb2.MajorEligibilityStatus
                             .MAJOR_ELIGIBILITY_STATUS_NOT_APPLICABLE,
                         }
                         for status in major_statuses
@@ -6154,7 +6152,17 @@ class RunLifecycle:
                 eligible_keys.append(key)
                 restricted_keys.append(key)
             elif group.status == group_fail:
-                if pass_status in major_statuses or group_has_unknown:
+                if group_has_unknown or any(
+                    status
+                    not in {
+                        pass_status,
+                        algo_pb2.MajorEligibilityStatus
+                        .MAJOR_ELIGIBILITY_STATUS_FAIL,
+                        algo_pb2.MajorEligibilityStatus
+                        .MAJOR_ELIGIBILITY_STATUS_NOT_APPLICABLE,
+                    }
+                    for status in major_statuses
+                ):
                     raise RunLifecycleError(
                         "VALIDATION_FAILED",
                         "FAIL 组状态不合法",
