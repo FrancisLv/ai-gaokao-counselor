@@ -211,6 +211,68 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("blocks whole-charter approval when hard rules still need review", async () => {
+    const payload = reviewPayload();
+    payload.batch.candidate_count = 2;
+    payload.documents[0].candidate_count = 2;
+    payload.selected_document.candidate_count = 2;
+    payload.candidates.push({
+      candidate_id: "candidate-needs-review",
+      source_section: "第六章 附则 > 第二十四条",
+      source_text: "色盲不能录取环境设计专业。",
+      clause_classification: "HARD_REQUIREMENT",
+      normalized_rule_json:
+        '{"scope":{"province":"上海","application_year":2025,"category":"物理类","batch":"本科批","university_id":1}}',
+      compile_status: "NEEDS_REVIEW",
+      compile_reason: "scope.province is unsupported",
+      review_status: "PENDING",
+      reviewed_by: "",
+      reviewed_at: "",
+      created_at: "2026-12-06T20:50:00Z",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    await wrapper.get(".charter-province-option input").trigger("change");
+
+    expect(wrapper.text()).toContain("暂不能批准整份章程");
+    expect(wrapper.text()).toContain("硬规则需要人工处理");
+    expect(wrapper.text()).toContain("上海");
+    const approve = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "批准整份章程");
+    expect(approve?.attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  });
+
   it("only lists review-ready and reviewing batches", async () => {
     const requestedStatuses: string[] = [];
     const batches = [

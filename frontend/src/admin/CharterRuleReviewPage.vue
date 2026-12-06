@@ -78,6 +78,52 @@ const canPublish = computed(() =>
 const candidates = computed(() =>
   visibleRuleCandidates(review.value?.candidates ?? []),
 );
+const activeHardRuleCandidates = computed(() =>
+  (review.value?.candidates ?? []).filter(
+    (candidate) =>
+      candidate.clause_classification === "HARD_REQUIREMENT" &&
+      !["REJECTED", "EXCLUDED"].includes(candidate.review_status),
+  ),
+);
+const charterApprovalBlockers = computed(() => {
+  if (!review.value) return [];
+  const blockers: string[] = [];
+  const hardRules = activeHardRuleCandidates.value;
+  if (!hardRules.length) {
+    blockers.push("当前章程没有可批准的有效硬规则。");
+  }
+  const unresolved = hardRules.filter(
+    (candidate) =>
+      !["PENDING", "VALID"].includes(candidate.compile_status),
+  );
+  if (unresolved.length) {
+    blockers.push(
+      `仍有 ${unresolved.length} 条硬规则需要人工处理，请先重新抽取或在规则卡片中标记“这条不应当抽取”。`,
+    );
+  }
+  const available = new Set(availableProvinces.value);
+  const unsupportedProvinces = [
+    ...new Set(
+      hardRules.flatMap((candidate) => {
+        try {
+          const rule = JSON.parse(candidate.normalized_rule_json) as {
+            scope?: { province?: unknown };
+          };
+          const province = String(rule.scope?.province ?? "").trim();
+          return province ? [province] : [];
+        } catch {
+          return [];
+        }
+      }),
+    ),
+  ].filter((province) => available.size > 0 && !available.has(province));
+  if (unsupportedProvinces.length) {
+    blockers.push(
+      `规则范围包含当前不支持的省份：${unsupportedProvinces.join("、")}。请到材料管理中使用“更正”重新上传同一章程，再重新抽取。`,
+    );
+  }
+  return blockers;
+});
 const clauses = computed<CharterClause[]>(() =>
   review.value
     ? mapCandidatesToClauses(
@@ -137,6 +183,7 @@ const canApproveCharter = computed(
     canReview.value &&
     !busy.value &&
     !blockingJobs.value.length &&
+    charterApprovalBlockers.value.length === 0 &&
     selectedProvinces.value.length > 0 &&
     !ruleSetInProgress.value,
 );
@@ -668,6 +715,20 @@ function jobStatusLabel(status: string): string {
               : "批准整份章程"
           }}
         </button>
+      </div>
+      <div
+        v-if="charterApprovalBlockers.length"
+        class="admin-alert warning"
+      >
+        <strong>暂不能批准整份章程</strong>
+        <ul>
+          <li
+            v-for="blocker in charterApprovalBlockers"
+            :key="blocker"
+          >
+            {{ blocker }}
+          </li>
+        </ul>
       </div>
       <p v-if="latestRuleSet?.error_message" class="admin-alert error">
         {{ latestRuleSet.error_message }}

@@ -116,6 +116,40 @@ func TestCharterMetadataNationalScopeMapsToHunan(t *testing.T) {
 	}
 }
 
+func TestCharterMetadataDoesNotTreatExcludedProvinceAsScope(t *testing.T) {
+	candidate := inferCharterMetadataCandidate(
+		"中南林业科技大学2025年普通本科招生章程.txt",
+		CharterParseResult{
+			Text: `
+中南林业科技大学2025年普通本科招生章程
+第十一条 学校2025年面向除上海、港澳台地区外的全国30个省份招生。
+招生科类为物理类、历史类。
+录取批次为本科批。
+`,
+		},
+	)
+	if len(candidate.Provinces) != 1 || candidate.Provinces[0] != "湖南" {
+		t.Fatalf("provinces = %#v", candidate.Provinces)
+	}
+}
+
+func TestCharterMetadataDoesNotAddHunanWhenExplicitlyExcluded(t *testing.T) {
+	candidate := inferCharterMetadataCandidate(
+		"测试大学2025年普通本科招生章程.txt",
+		CharterParseResult{
+			Text: `
+测试大学2025年普通本科招生章程
+学校2025年面向除湖南外的全国省份招生。
+招生科类为物理类、历史类。
+录取批次为本科批。
+`,
+		},
+	)
+	if len(candidate.Provinces) != 0 {
+		t.Fatalf("provinces = %#v", candidate.Provinces)
+	}
+}
+
 func TestCharterMetadataDoesNotTreatSchoolAddressAsProvinceScope(t *testing.T) {
 	candidate := inferCharterMetadataCandidate(
 		"测试大学2025年招生章程.txt",

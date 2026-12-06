@@ -338,8 +338,10 @@ func charterMetadataProvinces(text string) []string {
 	seen := map[string]bool{}
 	result := []string{}
 	nationalScope := false
+	hunanExcluded := false
 	for _, match := range matches {
 		scope := match[1]
+		excluded := charterExcludedProvinces(scope)
 		type provinceOccurrence struct {
 			name  string
 			index int
@@ -347,7 +349,7 @@ func charterMetadataProvinces(text string) []string {
 		occurrences := []provinceOccurrence{}
 		for _, province := range charterProvinceNames {
 			index := strings.Index(scope, province)
-			if index >= 0 && !seen[province] {
+			if index >= 0 && !seen[province] && !excluded[province] {
 				occurrences = append(occurrences, provinceOccurrence{
 					name:  province,
 					index: index,
@@ -365,17 +367,51 @@ func charterMetadataProvinces(text string) []string {
 			strings.Contains(scope, "各省") ||
 			strings.Contains(scope, "31个省") {
 			nationalScope = true
+			hunanExcluded = hunanExcluded || excluded["湖南"]
 		}
 	}
-	if len(result) == 0 && nationalScope {
+	if nationalScope {
+		if hunanExcluded {
+			return []string{}
+		}
 		// 本系统只服务湖南省；全国招生范围在业务适用域上归一为湖南。
-		result = append(result, "湖南")
+		return []string{"湖南"}
 	}
 	if len(result) == 0 {
 		// 材料覆盖本身按湖南业务边界导入；文件若声明了其他省份则保留声明。
 		result = append(result, "湖南")
 	}
 	return result
+}
+
+func charterExcludedProvinces(scope string) map[string]bool {
+	excluded := map[string]bool{}
+	for _, marker := range []string{"不含", "不包括", "排除", "除"} {
+		cursor := 0
+		for {
+			index := strings.Index(scope[cursor:], marker)
+			if index < 0 {
+				break
+			}
+			start := cursor + index + len(marker)
+			tail := scope[start:]
+			if marker == "除" {
+				if end := strings.Index(tail, "外"); end >= 0 {
+					tail = tail[:end]
+				}
+			}
+			if end := strings.IndexAny(tail, "，,。；;\n"); end >= 0 {
+				tail = tail[:end]
+			}
+			for _, province := range charterProvinceNames {
+				if strings.Contains(tail, province) {
+					excluded[province] = true
+				}
+			}
+			cursor = start
+		}
+	}
+	return excluded
 }
 
 func charterMetadataCategories(title string, text string) []string {
