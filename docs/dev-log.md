@@ -11,6 +11,7 @@
 - 采集 Prompt／Schema 升级为 v2，补充 `IntakeIssueView`，并记录 ADR-0061 与术语“画像采集问题”。
 - Francis 批准 A–E 定标方案后，新增签字语义集 `profile-intake-hunan-2025-v0.1.0`：20 个场景、26 个业务轮次，字段断言为 `CONTAINS`，固定专业 fixture，并设 30 次 provider attempt／10 元人民币验收预算；初始记录模板为 `NOT_RUN`。
 - 已用专用验收库和真实 DeepSeek 执行全量及定向修复复测。第一次 30 次授权完成首轮 14/20 与定向修复；第二次将累计 attempt 上限提高至 100 后，最终 v4 同版本 20/20 全量通过。累计 50 次 provider attempt、128,844 `USD_MICRO`（约 0.99 元）、未知费用 0。该结论覆盖自然语言画像采集与确认，不代表六校完整资格报告或真实招生材料验收。证据见 `data/golden/profile-intake-hunan-2025-v0.1.0/acceptance-summary-20261206.md`。
+- 网页验收发现普通 `NEEDS_CLARIFICATION` 与真正 `FORM_REQUIRED` 的表单入口视觉权重相近，容易被误认为默认流程。现仅 `FORM_REQUIRED` 自动展开表单；普通追问把具体问题写入助手消息并聚焦底部聊天框，画像确认阶段才提供次级“改用结构化表单填写”入口。
 - 离线验证：Python 501 项中 270 通过、231 项因无测试 DSN 跳过；scripts 83 项、前端 98 项通过；`make check test`、`make build`、前端生产构建和离线 Playwright 13 项通过（4 项真实 gateway 场景跳过）。新增的自然语言生命周期 6 项另在专用隔离库 `ai_gaokao_history_intake_test_20261205` 通过；随后在独立验收库执行了真实 DeepSeek v2 全量与 v3/v4 定向复测，结果和限制见上方验收条目。
 
 ## 湖南 2025 历史小闭环：实现与分层验证

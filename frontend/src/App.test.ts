@@ -98,11 +98,15 @@ describe("服务端自然语言采集", () => {
         ? jsonResponse({ runId: "run-1", sessionId: "session-1", status: "accepted" })
         : baseFetch(input, init));
     vi.stubGlobal("fetch", fetchMock);
-    const wrapper = mount(App);
+    const wrapper = mount(App, { attachTo: document.body });
     await flushPromises();
     expect(wrapper.text()).toContain("计算机具体指哪个完整专业？");
+    expect(wrapper.text()).toContain("请直接在下方输入框回答");
     expect(wrapper.text()).not.toContain("确认画像并继续");
+    expect(wrapper.text()).not.toContain("使用结构化表单修改");
+    expect(wrapper.find(".intake-form").exists()).toBe(false);
     const textarea = wrapper.get('textarea[aria-label="输入消息"]');
+    expect(document.activeElement).toBe(textarea.element);
     await textarea.setValue("计算机科学与技术");
     await textarea.trigger("keydown", { key: "Enter" });
     await flushPromises();
@@ -164,6 +168,21 @@ describe("服务端自然语言采集", () => {
     expect(
       fetchMock.mock.calls.some(([url]) => String(url).endsWith(":resume")),
     ).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("自然语言确认页把表单作为次级入口", async () => {
+    history.replaceState({}, "", "/?run=run-1");
+    const run = waitingRunView();
+    Object.assign(run.currentInterrupt, { intakeParse: { status: "PARSED" } });
+    vi.stubGlobal("fetch", routeFetch({ run }));
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("请确认我理解的画像");
+    expect(wrapper.text()).toContain("改用结构化表单填写");
+    expect(wrapper.find('textarea[aria-label="输入消息"]').exists()).toBe(true);
+    expect(wrapper.find(".intake-form").exists()).toBe(false);
     wrapper.unmount();
   });
 });

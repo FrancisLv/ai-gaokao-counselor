@@ -62,6 +62,9 @@ for (const mode of ["clarify", "fallback"] as const) {
     await expect(page.getByText("请补充或澄清画像")).toBeVisible();
     await expect(page.getByRole("button", { name: "确认画像并继续" })).toHaveCount(0);
     if (mode === "clarify") {
+      await expect(
+        page.getByRole("button", { name: "改用结构化表单填写" }),
+      ).toHaveCount(0);
       const composer = page.getByRole("textbox", { name: "输入消息" });
       await composer.fill("改为 590 分");
       await composer.press("Enter");

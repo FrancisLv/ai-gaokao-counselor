@@ -730,7 +730,26 @@ export function useConversation() {
         if (nextRun.currentInterrupt.kind === "INTAKE_ASK") {
           stage.value = "intake";
           intakeFormVisible.value = nextRun.currentInterrupt.intakeParse?.status === "FORM_REQUIRED";
-          addMessage("assistant", "画像还需要补充或澄清，请回答下面的问题，或使用结构化表单。");
+          const parseView = nextRun.currentInterrupt.intakeParse;
+          if (parseView?.status === "FORM_REQUIRED") {
+            addMessage(
+              "assistant",
+              "自然语言解析未完成，请在下方结构化表单中核对并填写。",
+            );
+          } else {
+            const questions = parseView?.questions ?? [];
+            const unsupported = parseView?.unsupportedRequirements ?? [];
+            const detail = questions.length
+              ? `我还需要确认：${questions.join("；")}`
+              : "画像还需要补充或澄清。";
+            const unsupportedDetail = unsupported.length
+              ? ` 以下要求尚未执行：${unsupported.join("、")}。`
+              : "";
+            addMessage(
+              "assistant",
+              `${detail}${unsupportedDetail} 请直接在下方输入框回答。`,
+            );
+          }
           return;
         }
         stage.value = "confirm";

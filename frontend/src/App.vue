@@ -10,6 +10,7 @@ import { useConversation } from "./composables/useConversation";
 
 const chat = useConversation();
 const threadScroll = ref<HTMLDivElement | null>(null);
+const composerInput = ref<HTMLTextAreaElement | null>(null);
 let stickToBottom = true;
 const cityOptions = ["长沙", "武汉", "广州", "不限城市"];
 const majorOptions = [
@@ -41,6 +42,23 @@ const showComposer = computed(
 );
 const reportSections = computed(
   () => chat.reportRun?.formalResult?.report.sections ?? [],
+);
+
+watch(
+  () => chat.currentInterrupt?.interruptId,
+  async (next, previous) => {
+    if (
+      !next ||
+      next === previous ||
+      chat.stage !== "intake" ||
+      chat.intakeFormVisible
+    ) {
+      return;
+    }
+    await nextTick();
+    composerInput.value?.focus();
+  },
+  { flush: "post" },
 );
 const candidateSections = computed(() =>
   reportSections.value
@@ -621,7 +639,14 @@ function showConfirmationField(
                 :needs-acknowledgement="Boolean(chat.currentInterrupt.intakeParse && chat.currentInterrupt.intakeParse.status !== 'PARSED')"
                 @submit="chat.submitIntakeForm"
               />
-              <button v-else-if="chat.canAnswerIntake" class="secondary-button" type="button" @click="chat.intakeFormVisible = true">使用结构化表单修改</button>
+              <button
+                v-else-if="chat.canAnswerIntake && chat.stage === 'confirm'"
+                class="text-button"
+                type="button"
+                @click="chat.intakeFormVisible = true"
+              >
+                改用结构化表单填写
+              </button>
               <button
                 v-if="chat.currentInterrupt.kind === 'PROFILE_CONFIRM' && !chat.intakeFormVisible"
                 class="primary-button"
@@ -766,6 +791,7 @@ function showConfirmationField(
       </form>
       <form v-else-if="showComposer" class="composer" @submit.prevent="submitPrompt">
         <textarea
+          ref="composerInput"
           v-model="chat.prompt"
           aria-label="输入消息"
           :placeholder="hasReport ? '继续询问报告，或输入「不要武汉」「只看计算机」「更稳一点」…' : '继续回答问题，或补充你的偏好…'"

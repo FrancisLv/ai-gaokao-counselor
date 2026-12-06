@@ -288,6 +288,8 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 
 `PROFILE_INTAKE_ENABLED=false` 与 `VITE_PROFILE_INTAKE_ENABLED=false` 默认关闭，前者还需 `LLM_GATEWAY_ADDR`。前端开关只控制是否发起新的自然语言采集 run；关闭时旧结构化入口和手工编辑保持原行为。已恢复且带 `IntakeParseView` 的采集 run 不依赖当前前端开关而继续显示补问／降级。
 
+普通 `NEEDS_CLARIFICATION` 以对话追问为默认交互，具体问题直接显示在助手消息中并聚焦底部输入框；结构化表单只在 `FORM_REQUIRED` 时自动展开。已确认画像的手工修改保留为次级“改用结构化表单填写”入口，不能与默认对话追问混用。
+
 表单以 interrupt ID 隔离，轮询不覆盖未提交编辑；失败重试复用幂等 key。SSE 每帧推进游标并去重，仅唤醒权威 `GetRun` 快照读取；断流期间继续轮询。旧 run、较低版本及卸载后的迟到快照不会覆盖当前页面。刷新恢复后仍需用户明确确认，SSE 不自动应用画像或确认。
 
 报告后 `SubmitConversationMessage` 的修订基线来自调用者有权读取的父 `V1_FORMAL` 结果及其 `CONFIRMED` revision；客户端 profile 仅保留兼容，不得替换父事实。修订沿用父历史 release，重新确认，旧结果不可变；失败不能静默放宽限制或删除旧报告。
