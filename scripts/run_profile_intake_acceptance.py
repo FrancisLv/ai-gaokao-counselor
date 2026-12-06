@@ -32,8 +32,6 @@ PRINCIPAL_ID = "profile-intake-acceptance-20261206"
 TERMINAL_STATES = {"SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED"}
 EXPECTED_RELEASE_ID = "rel_profile_intake_acceptance_v4_20261206"
 EXPECTED_DATASET_VERSION = "profile-intake-hunan-2025-v0.1.0"
-MAX_PROVIDER_ATTEMPTS = 30
-MAX_COST_MICRO_USD = 1_290_000
 PER_TURN_COST_LIMIT_MICRO_USD = 45_000
 PER_TURN_TOKEN_LIMIT = 50_000
 
@@ -77,6 +75,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--release-id", default=EXPECTED_RELEASE_ID)
     parser.add_argument("--run-label", default="acceptance-20261206")
+    parser.add_argument("--provider-attempt-limit", type=int)
     parser.add_argument("--case-id", action="append", default=[])
     parser.add_argument("--execute-real", action="store_true")
     parser.add_argument("--preflight-only", action="store_true")
@@ -400,11 +399,11 @@ async def run_case(
     view = None
     for index, turn in enumerate(turns):
         before = await acceptance_budget(conn)
-        if before["provider_attempts"] >= MAX_PROVIDER_ATTEMPTS:
+        if before["provider_attempts"] >= budget["provider_attempt_limit"]:
             record["status"] = "NOT_RUN_BUDGET_STOP"
             record["stop_reason"] = "PROVIDER_ATTEMPT_LIMIT"
             break
-        if before["cost_micro_usd"] >= MAX_COST_MICRO_USD:
+        if before["cost_micro_usd"] >= budget["cost_limit_micro_usd"]:
             record["status"] = "NOT_RUN_BUDGET_STOP"
             record["stop_reason"] = "COST_LIMIT"
             break
@@ -473,12 +472,11 @@ async def main_async(args: argparse.Namespace) -> int:
         raise SystemExit("拒绝执行：必须显式传入 --execute-real")
     if args.output.exists():
         raise SystemExit(f"输出文件已存在，不覆盖历史验收记录: {args.output}")
-    budget = dataset["budget"]
-    if (
-        budget["provider_attempt_limit"] != MAX_PROVIDER_ATTEMPTS
-        or budget["cost_limit_micro_usd"] != MAX_COST_MICRO_USD
-    ):
-        raise SystemExit("数据集预算与执行器硬上限不一致")
+    budget = dict(dataset["budget"])
+    if args.provider_attempt_limit is not None:
+        if args.provider_attempt_limit <= 0:
+            raise SystemExit("provider attempt limit 必须为正数")
+        budget["provider_attempt_limit"] = args.provider_attempt_limit
 
     conn = await psycopg.AsyncConnection.connect(
         args.dsn,

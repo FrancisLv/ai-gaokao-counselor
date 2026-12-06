@@ -298,7 +298,7 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 
 授权后的每次评测另存记录：绑定 dataset hash、release、Prompt/Schema、模型及 logical call IDs；对比字段错误、澄清轮数、明确确认后的完成率，记录 fallback、provider attempts、账本 `USD_MICRO` 成本与延迟。超时未知费用保留未知，不能填 0；替身结果与真实结果分开。截至 2026-12-06 已产生真实运行证据，但因最终版本尚未全量复跑，仍不能形成可签字的质量基线。
 
-2026-12-06 真实 DeepSeek 验收已用满当前授权的 30 次 provider attempt、76,609 `USD_MICRO`（约 0.59 元），未知费用为 0。首轮全量 14/20 通过；补充显式省份／科类／分数确定性兜底和 v4 问题解决 Schema 后，20 个用例均有通过证据。由于最终 v4 尚未在同一版本全量复跑，当前状态保持 `CONDITIONAL_PASS_NOT_FULL_RERUN`，不能据此宣布正式质量门禁通过。
+2026-12-06 两次授权的真实 DeepSeek 验收累计使用 50 次 provider attempt、128,844 `USD_MICRO`（约 0.99 元），未知费用为 0。第一次 30 次授权完成首轮全量与失败定位；第二次将累计 attempt 上限提高至 100 后，最终 v4 Prompt/Schema 在同一隔离 release 上完成 20/20 全量通过。该结论只覆盖自然语言画像采集与确认，不代表完整资格报告、真实招生材料或公网发布验收。
 
 ## 11. 历史 release 与展示契约
 

@@ -40,7 +40,7 @@
 
 已实现精确历史 release 锁定、manifest／候选集合门禁、历史范围展示、服务端类型化采集和前端补问／确认／表单降级。画像采集问题使用稳定身份跨轮保留，模型只能提交带本轮原文依据的解决提议；专业身份按当前画像 scope 校验。修订基线取父结果的服务端确认画像；SSE 游标恢复与轮询并行。合成隔离库已验证锁定不回退、父画像防篡改、回答幂等、worker 在解析后中断恢复及租约 fencing。离线浏览器已验证补问重试、表单不被轮询覆盖、刷新仍需确认、历史报告／打印范围；不能算真实模型验收。完整合成库回归 491 项通过、1 项真实 algo 测试跳过，浏览器 13 项通过、4 项真实 gateway 场景跳过；分层结果及复现命令见 [实施记录](dev-log.md#湖南-2025-历史小闭环实现与分层验证)。
 
-[Profile 契约 §10–11](specs/profile-contract.md#10-历史小闭环自然语言采集增量)和 [20 条语义评测集](../data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json)已补齐，语义预期已由 Francis 签字，预算固定为 30 次 provider attempt／10 元人民币。真实 DeepSeek 已用满 30/30 次、约 0.59 元，首轮 14/20 通过；修复显式字段兜底和问题解决 Schema 后，20 个用例均有通过证据，但最终 v4 尚未单独全量复跑，状态为 `CONDITIONAL_PASS_NOT_FULL_RERUN`。真实材料审核、隔离统一 release、全省一分一段分母及内容完整性证明、结构化真实生成仍是阻塞条件；历史 `FULL_PROVINCE` manifest 声明不能代替完整性证明。
+[Profile 契约 §10–11](specs/profile-contract.md#10-历史小闭环自然语言采集增量)和 [20 条语义评测集](../data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json)已补齐，语义预期已由 Francis 签字。第一次 30 次授权完成首轮全量与修复定位；第二次将累计 attempt 上限提高至 100 后，最终 v4 同版本 20/20 全量通过，累计 50 次 provider attempt、约 0.99 元、未知费用 0。该结果不替代真实材料审核、隔离统一正式 release、全省一分一段分母及内容完整性证明和完整资格报告验收；历史 `FULL_PROVINCE` manifest 声明不能代替完整性证明。
 
 ## 1. FR × 现状矩阵
 

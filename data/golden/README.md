@@ -33,10 +33,10 @@ profile-intake-hunan-2025-v0.1.0/
 预期当成模型质量基线。定标理由和逐条审阅见
 `profile-intake-hunan-2025-v0.1.0-review.md`。
 
-真实模型验收已使用满 30/30 次 provider attempt，累计费用约 0.59 元。首轮全量 14/20
-通过；修复后 20 个用例均有通过证据，但最终 v4 尚未单独全量复跑，因此保持
-`CONDITIONAL_PASS_NOT_FULL_RERUN`。详见该版本目录下
-`acceptance-summary-20261206.md` 与三份原始运行记录。
+第二次授权将 provider attempt 上限提高至 100 后，最终 v4 Prompt/Schema 已完成同版本
+20/20 全量通过；累计 50 次 provider attempt、约 0.99 元、未知费用 0。该结论只覆盖
+自然语言画像采集与确认，不代表完整资格报告或真实招生数据验收。详见该版本目录下
+`acceptance-summary-20261206.md` 与四份原始运行记录。
 
 联合版本的 `dataset_sha256` 由 `qa.jsonl` 与 `cases.jsonl` 的 SHA256 按固定顺序
 规范化计算；任一文件被修改都必须生成新版本和新 manifest，不能覆盖当前目录。
