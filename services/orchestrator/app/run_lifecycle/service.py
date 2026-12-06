@@ -43,6 +43,14 @@ from app.run_lifecycle.conversation_intent import (
     ConversationIntentRequest,
 )
 from app.run_lifecycle.events import append_event
+from app.run_lifecycle.intake import (
+    IntakeParser, IntakeRequest, default_fields, form_required, parse_intake, validate_text,
+)
+from app.run_lifecycle.historical_demo import (
+    load_historical_demo,
+    select_historical_release,
+    select_parent_demo_release,
+)
 from app.run_lifecycle.formal import (
     FormalPublication,
     FormalResultView,
@@ -78,6 +86,8 @@ from app.run_lifecycle.models import (
     CancelRunCommand,
     DeclineFieldsAnswer,
     InterruptView,
+    NaturalLanguageInput,
+    NaturalLanguageAnswer,
     PolicyQaInput,
     RegionAnswer,
     RejectOrEditProfileAnswer,
@@ -234,6 +244,8 @@ class RunLifecycle:
         consent_policy_version: str = CONSENT_POLICY_VERSION,
         report_narrative_writer: ReportNarrativeWriter | None = None,
         conversation_intent_classifier: ConversationIntentClassifier | None = None,
+        historical_demo_release_id: str | None = None,
+        intake_parser: IntakeParser | None = None,
     ) -> None:
         if not dsn:
             raise ValueError("RunLifecycle 需要 PostgreSQL DSN")
@@ -251,6 +263,8 @@ class RunLifecycle:
         self._formal_publish_guard = formal_publish_guard
         self._report_narrative_writer = report_narrative_writer
         self._conversation_intent_classifier = conversation_intent_classifier
+        self._intake_parser = intake_parser
+        self._historical_demo_release_id = (historical_demo_release_id or "").strip() or None
         if not consent_policy_version.strip():
             raise ValueError("consent_policy_version 不能为空")
         self._consent_policy_version = consent_policy_version
@@ -292,9 +306,13 @@ class RunLifecycle:
                 "RETRIEVAL_SCOPE_INVALID",
                 "POLICY_QA requires PolicyQaInput",
             )
+        if isinstance(command.input, NaturalLanguageInput):
+            validate_text(command.input.text)
+            if command.task_kind != "GENERATE_PLAN":
+                raise RunLifecycleError("PROFILE_UNSUPPORTED_INPUT")
         if command.task_kind in {"GENERATE_PLAN", "REVISE_PLAN", "EXPLAIN_RESULT"} and not isinstance(
             command.input,
-            StructuredProfileInput,
+            (StructuredProfileInput, NaturalLanguageInput),
         ):
             raise RunLifecycleError(
                 "PROFILE_UNSUPPORTED_INPUT",
@@ -349,14 +367,32 @@ class RunLifecycle:
                         await self._process_profile_run(receipt.run_id)
                     return receipt
 
-                release = await self._select_active_release(
-                    conn,
-                    policy_input=(
-                        command.input
-                        if isinstance(command.input, PolicyQaInput)
-                        else None
-                    ),
-                )
+                release = None
+                if command.parent_result_version is not None:
+                    release = await select_parent_demo_release(
+                        conn,
+                        principal_id=command.principal_id,
+                        session_id=command.session_id,
+                        parent_result_version=command.parent_result_version,
+                    )
+                if release is None:
+                    release = await self._select_active_release(
+                        conn,
+                        policy_input=(
+                            command.input
+                            if isinstance(command.input, PolicyQaInput)
+                            else None
+                        ),
+                    )
+                if self._historical_demo_release_id or command.parent_result_version:
+                    demo = await load_historical_demo(conn, release)
+                    if demo is not None:
+                        for key, expected in (
+                            ("province", "湖南"), ("application_year", 2025),
+                            ("category", "物理类"), ("batch", "本科批"),
+                        ):
+                            if getattr(command.input, key, None) not in (None, "", expected):
+                                raise RunLifecycleError("HISTORICAL_DEMO_SCOPE_MISMATCH")
                 session_id = await self._resolve_session(conn, command)
                 if command.parent_result_version is not None:
                     await self._validate_parent_result(
@@ -1729,6 +1765,12 @@ class RunLifecycle:
                 status="safety_support",
                 assistant_message=safety_message,
             )
+        # 客户端画像仅作旧协议兼容占位；修订和解释始终从父结果的确认版本取基线。
+        profile = await self._parent_result_profile(
+            principal_id=principal_id,
+            session_id=session_id,
+            parent_result_version=parent_result_version,
+        )
         active_region = await self._active_region_clarification(
             principal_id=principal_id,
             session_id=session_id,
@@ -2472,6 +2514,40 @@ class RunLifecycle:
     @staticmethod
     def _requests_more_rush(text: str) -> bool:
         return _MORE_RUSH_PATTERN.search(text) is not None
+
+    async def _parent_result_profile(
+        self, *, principal_id: str, session_id: UUID, parent_result_version: UUID,
+    ) -> StructuredProfileInput:
+        conn = await self._connect()
+        try:
+            row = await (await conn.execute(
+                """
+                SELECT pr.fields
+                FROM run r
+                JOIN chat_session cs ON cs.id = r.session_id
+                JOIN run_result rr ON rr.run_id = r.run_id
+                    AND rr.result_version = r.result_version
+                JOIN profile_revision pr ON pr.profile_version = rr.confirmed_profile_version
+                    AND pr.run_id = r.run_id AND pr.session_id = r.session_id
+                WHERE rr.result_version = %s AND r.session_id = %s
+                    AND cs.principal_id = %s AND r.principal_id = %s
+                    AND r.state = 'SUCCEEDED' AND rr.result_kind = 'V1_FORMAL'
+                    AND pr.lifecycle = 'CONFIRMED'
+                """,
+                (parent_result_version, session_id, principal_id, principal_id),
+            )).fetchone()
+        finally:
+            await conn.close()
+        if row is None:
+            raise RunLifecycleError("PARENT_RESULT_NOT_FOUND")
+        fields = row["fields"]
+        base = self._profile_from_fields(fields)
+        # 敏感资格保持本地受控事实；不发送给意图分类器，后续仍执行 consent 门禁。
+        return replace(base, conditional_fields={
+            key: dict(value) for key, value in fields.items()
+            if key not in {"province", "application_year", "category", "batch", "score", "subjects", "rank"}
+            and not key.startswith("preferences.")
+        })
 
     async def _parent_result_context(
         self,
@@ -3431,6 +3507,11 @@ class RunLifecycle:
                         verification_report_sha256=report_sha256,
                         stripped_claim_ids=(),
                     )
+                demo = await load_historical_demo(conn, run["release_id"])
+                if demo is not None:
+                    # 由服务端绑定版本生成，客户端／模型不能替换历史范围标记。
+                    result_summary["historical_demo"] = demo.payload()
+                    published_report["historical_demo"] = demo.payload()
                 next_version = run["state_version"] + 1
                 inserted_result = await (
                     await conn.execute(
@@ -4151,11 +4232,18 @@ class RunLifecycle:
                     ):
                         raise RunLifecycleError("RELEASE_REVOKED")
 
+                    if isinstance(command.answer, NaturalLanguageAnswer) and (
+                        interrupt["kind"] not in {"INTAKE_ASK", "PROFILE_CONFIRM"}
+                        or interrupt["payload"].get("region_clarification")
+                    ):
+                        raise RunLifecycleError("NATURAL_LANGUAGE_ANSWER_NOT_ALLOWED")
+                    if isinstance(command.answer, ConfirmProfileAnswer) and interrupt["kind"] != "PROFILE_CONFIRM":
+                        raise RunLifecycleError("RUN_STATE_CONFLICT")
                     interrupt_version = interrupt["payload"].get("profile_version")
                     if interrupt["kind"] == "PROFILE_CONFIRM":
                         if not isinstance(
                             command.answer,
-                            (ConfirmProfileAnswer, RejectOrEditProfileAnswer),
+                            (ConfirmProfileAnswer, RejectOrEditProfileAnswer, NaturalLanguageAnswer),
                         ):
                             raise RunLifecycleError("RUN_STATE_CONFLICT")
                         if (
@@ -4252,9 +4340,10 @@ class RunLifecycle:
                                 role="USER",
                                 kind="TEXT",
                                 content=(
-                                    "确认画像"
-                                    if interrupt["kind"] == "PROFILE_CONFIRM"
-                                    else "补充资格核验信息"
+                                    command.answer.text
+                                    if isinstance(command.answer, NaturalLanguageAnswer)
+                                    else "确认画像" if isinstance(command.answer, ConfirmProfileAnswer)
+                                    else "修改或补充画像信息"
                                 ),
                             ),
                             ChatMessageInput(
@@ -4266,8 +4355,8 @@ class RunLifecycle:
                                 kind="TEXT",
                                 content=(
                                     "已确认画像，正在核验招生计划与资格规则。"
-                                    if interrupt["kind"] == "PROFILE_CONFIRM"
-                                    else "已收到补充信息，请确认更新后的画像。"
+                                    if isinstance(command.answer, ConfirmProfileAnswer)
+                                    else "已受理补充信息，处理完成后仍需确认画像。"
                                 ),
                             ),
                         ),
@@ -6476,6 +6565,25 @@ class RunLifecycle:
                 payload_version=2,
             )
 
+    async def _parse_intake_text(self, conn, run, *, text, fields, call_suffix):
+        from app.run_lifecycle.backfill import MAX_ELIGIBILITY_BACKFILL_ROUNDS
+
+        rounds = await (await conn.execute(
+            "SELECT COUNT(*) AS count FROM run_interrupt WHERE run_id = %s AND kind = 'INTAKE_ASK'",
+            (run["run_id"],),
+        )).fetchone()
+        if int(rounds["count"]) >= MAX_ELIGIBILITY_BACKFILL_ROUNDS:
+            return form_required("INTAKE_ASK_LIMIT")
+        pending = run["task_input"].get("_intake") or {}
+        return await parse_intake(conn, self._intake_parser, IntakeRequest(
+            principal_id=run["principal_id"], session_id=str(run["session_id"]),
+            run_id=str(run["run_id"]), release_id=run["release_id"],
+            logical_call_id=f"profile-intake:{run['run_id']}:{call_suffix}",
+            text=text, fields=fields,
+            pending_questions=tuple(pending.get("questions") or ())
+            + tuple(pending.get("unsupported_requirements") or ()),
+        ))
+
     async def _process_profile_run(self, run_id: UUID) -> None:
         await self._ensure_profile_runtime()
         conn = await self._connect(autocommit=True)
@@ -6543,9 +6651,17 @@ class RunLifecycle:
 
             if row["working_profile_version"] is None:
                 input_data = dict(row["task_input"])
-                input_data["subjects"] = tuple(input_data.get("subjects") or ())
-                profile_input = StructuredProfileInput(**input_data)
-                fields = build_profile_fields(profile_input)
+                if input_data.get("input_kind") == "NATURAL_LANGUAGE":
+                    fields = default_fields()
+                    outcome = await self._parse_intake_text(
+                        conn, row, text=input_data["text"], fields=fields, call_suffix="initial",
+                    )
+                    fields.update(outcome.patch)
+                    input_data["_intake"] = outcome.view
+                else:
+                    input_data["subjects"] = tuple(input_data.get("subjects") or ())
+                    profile_input = StructuredProfileInput(**input_data)
+                    fields = build_profile_fields(profile_input)
                 async with conn.transaction():
                     revision = await self._profile.CreateDraft(
                         conn,
@@ -6559,6 +6675,7 @@ class RunLifecycle:
                         """
                         UPDATE run
                         SET working_profile_version = %s,
+                            task_input = %s,
                             state_version = %s,
                             updated_at = NOW()
                         WHERE run_id = %s
@@ -6570,6 +6687,7 @@ class RunLifecycle:
                         """,
                         (
                             revision["profile_version"],
+                            Jsonb(input_data),
                             next_version,
                             run_id,
                             row["state_version"],
@@ -6603,6 +6721,7 @@ class RunLifecycle:
                         ),
                     )
                 row["state_version"] = next_version
+                row["task_input"] = input_data
                 row["working_profile_version"] = revision["profile_version"]
                 validation = await self._profile.Validate(
                     conn,
@@ -6673,6 +6792,16 @@ class RunLifecycle:
                     ),
                     "findings": list(validation.findings),
                 }
+            intake_view = row["task_input"].get("_intake")
+            if intake_view:
+                prompt["intake_parse"] = intake_view
+                if intake_view["status"] != "PARSED":
+                    kind = "INTAKE_ASK"
+                    prompt["kind"] = kind
+                    prompt["question_key"] = "profile.intake.clarify"
+            demo = await load_historical_demo(conn, row["release_id"])
+            if demo is not None:
+                prompt["historical_demo"] = demo.payload()
             config = {"configurable": {"thread_id": str(run_id)}}
             snapshot = await self._profile_graph.aget_state(config)
             pending_interrupt = self._pending_interrupt(snapshot)
@@ -7140,6 +7269,18 @@ class RunLifecycle:
                 raise RunLifecycleError("INTERNAL_ERROR", "官方 saver 未消费 interrupt")
 
         answer = interrupt["answer_payload"]
+        if answer.get("type") == "NATURAL_LANGUAGE":
+            base = await (await conn.execute(
+                "SELECT fields FROM profile_revision WHERE profile_version = %s",
+                (run["working_profile_version"],),
+            )).fetchone()
+            if base is None:
+                raise RunLifecycleError("PROFILE_VERSION_CONFLICT")
+            outcome = await self._parse_intake_text(
+                conn, run, text=answer["text"], fields=base["fields"],
+                call_suffix=str(interrupt["interrupt_id"]),
+            )
+            answer = {"type": "ANSWER_FIELDS", "fields": outcome.patch, "_intake": outcome.view}
         if answer.get("type") != "CONFIRM_PROFILE":
             await self._apply_profile_answer_and_create_revision(
                 conn,
@@ -7288,6 +7429,9 @@ class RunLifecycle:
     @staticmethod
     def _resume_answer_payload(command: ResumeRunCommand) -> dict[str, Any]:
         answer = command.answer
+        if isinstance(answer, NaturalLanguageAnswer):
+            validate_text(answer.text)
+            return {"type": "NATURAL_LANGUAGE", "schema_version": 1, "text": answer.text}
         if isinstance(answer, ConfirmProfileAnswer):
             return {
                 "type": "CONFIRM_PROFILE",
@@ -7428,6 +7572,14 @@ class RunLifecycle:
             else:
                 raise RunLifecycleError("RUN_STATE_CONFLICT")
             patch = self._normalize_user_profile_patch(patch)
+            task_input = dict(run["task_input"])
+            if "_intake" in answer:
+                task_input["_intake"] = answer["_intake"]
+                for field in patch.values():
+                    field["source"] = "USER_TEXT"
+            elif {"province", "application_year", "category", "batch", "score", "subjects"} <= set(patch):
+                # 显式完整表单取代本轮语义采集；部分修改不得遗忘尚未解答的约束。
+                task_input.pop("_intake", None)
 
             new_revision = await self._profile.ApplyPatch(
                 conn,
@@ -7443,6 +7595,7 @@ class RunLifecycle:
                 """
                 UPDATE run
                 SET working_profile_version = %s,
+                    task_input = %s,
                     confirmed_profile_version = NULL,
                     stage = 'INTAKE',
                     state_version = %s,
@@ -7456,6 +7609,7 @@ class RunLifecycle:
                 """,
                 (
                     new_revision["profile_version"],
+                    Jsonb(task_input),
                     next_version,
                     current["run_id"],
                     current["state_version"],
@@ -7495,6 +7649,7 @@ class RunLifecycle:
         run["confirmed_profile_version"] = None
         run["state_version"] = next_version
         run["stage"] = "INTAKE"
+        run["task_input"] = task_input
 
     @staticmethod
     def _normalize_user_profile_patch(
@@ -7906,6 +8061,8 @@ class RunLifecycle:
         *,
         policy_input: PolicyQaInput | None = None,
     ) -> str:
+        if self._historical_demo_release_id:
+            return await select_historical_release(conn, self._historical_demo_release_id)
         if policy_input is None:
             row = await (
                 await conn.execute(

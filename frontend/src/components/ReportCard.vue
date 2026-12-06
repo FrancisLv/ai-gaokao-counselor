@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { RunView } from "../api/types";
+import HistoricalScope from "./HistoricalScope.vue";
 
 type CandidateHistory = {
   year: number;
@@ -53,12 +54,14 @@ function historyCompletenessLabel(candidate: CandidatePreview): string {
   <div class="result-card">
     <div class="result-hero">
       <small>
-        正式推荐报告 ·
+        {{ reportRun.formalResult?.report.historicalDemo ? "历史参考报告（内部演示）" : "正式推荐报告" }} ·
         {{ reportRun.formalResult?.resultVersion }}
       </small>
       <h2>你的冲稳保方案已生成</h2>
       <p>报告已完成数据与规则校验。</p>
     </div>
+
+    <HistoricalScope :demo="reportRun.formalResult?.report.historicalDemo" />
 
     <div class="tier-summary">
       <span

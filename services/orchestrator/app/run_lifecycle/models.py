@@ -220,6 +220,18 @@ class StructuredProfileInput:
 
 
 @dataclass(frozen=True, slots=True)
+class NaturalLanguageInput:
+    text: str
+    schema_version: int = 1
+    input_kind: str = "NATURAL_LANGUAGE"
+
+
+@dataclass(frozen=True, slots=True)
+class NaturalLanguageAnswer:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class PolicyQaInput:
     query_text: str
     province: str
@@ -245,7 +257,7 @@ class SubmitRunCommand:
     principal_id: str
     session_id: UUID | None
     task_kind: TaskKind
-    input: StructuredProfileInput | PolicyQaInput
+    input: StructuredProfileInput | PolicyQaInput | NaturalLanguageInput
     idempotency_key: str
     parent_result_version: UUID | None = None
     messages: tuple[ChatMessageInput, ...] = ()
@@ -287,6 +299,7 @@ ResumeAnswer = (
     | RejectOrEditProfileAnswer
     | DeclineFieldsAnswer
     | RegionAnswer
+    | NaturalLanguageAnswer
 )
 
 

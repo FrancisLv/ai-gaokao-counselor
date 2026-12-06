@@ -2,6 +2,27 @@ package llmgw
 
 import "testing"
 
+func TestProfileIntakeRejectsSensitiveTextAndPromptVariables(t *testing.T) {
+	for _, text := range []string{"我色弱，580 分", "体检结果：异常", "身份证 11010519491231002X", "sk-intake-test-key-only"} {
+		t.Run(text, func(t *testing.T) {
+			req := governedRequest{Role: "profile", DataClassification: dataClassPrincipalData,
+				Messages: []ProviderMessage{{Role: "user", Content: text}}}
+			if rejectUnsafeInput(req) == nil {
+				t.Fatal("敏感采集文本未拦截")
+			}
+			req.Messages = nil
+			req.PromptVariables = map[string]string{"pending_questions": text}
+			if rejectUnsafeInput(req) == nil {
+				t.Fatal("补问上下文中的敏感信息未拦截")
+			}
+		})
+	}
+	if err := rejectUnsafeInput(governedRequest{Role: "profile", DataClassification: dataClassPrincipalData,
+		Messages: []ProviderMessage{{Role: "user", Content: "湖南物理类 580 分，物化生，喜欢计算机"}}}); err != nil {
+		t.Fatalf("普通采集文本被误拦截: %v", err)
+	}
+}
+
 func TestRuleExtractAllowsPublicPolicyFactsButRejectsIdentifiers(t *testing.T) {
 	sourceText := "色觉异常考生不得报考临床医学。招生咨询电话：" +
 		"010-12345678，邮箱：admissions@example.edu.cn。"

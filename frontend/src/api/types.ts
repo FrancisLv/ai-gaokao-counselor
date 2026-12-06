@@ -43,7 +43,36 @@ export interface ProfileFieldView {
   stringList?: { values: string[] };
 }
 
+export interface HistoricalDemoView {
+  schemaVersion: number;
+  releaseId: string;
+  province: string;
+  applicationYear: number;
+  category: string;
+  batch: string;
+  historyYears: number[];
+  rankPopulationScope: string;
+  retrievalAsOf: string;
+  sourceReleaseIds: string[];
+  schools: Array<{
+    universityId: string;
+    name: string;
+    majorGroups: string[];
+  }>;
+  notice: string;
+}
+
+export interface IntakeParseView {
+  status: "PARSED" | "NEEDS_CLARIFICATION" | "FORM_REQUIRED";
+  reason?: string;
+  questions?: string[];
+  unsupportedRequirements?: string[];
+  evidence?: Record<string, string>;
+}
+
 export interface InterruptView {
+  intakeParse?: IntakeParseView;
+  historicalDemo?: HistoricalDemoView;
   interruptId: string;
   kind: "INTAKE_ASK" | "PROFILE_CONFIRM" | "BACKFILL_ASK";
   state: string;
@@ -273,6 +302,7 @@ export interface HistoricalAdmissionReference {
 }
 
 export interface FormalReport {
+  historicalDemo?: HistoricalDemoView;
   reportVersion: string;
   generationMode: string;
   sections: FormalReportSection[];

@@ -250,6 +250,27 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 	if err := validateCSRF(ctx); err != nil {
 		return nil, err
 	}
+	if req.GetNaturalLanguageInput() != nil {
+		if req.GetUserText() != "" {
+			return nil, status.Error(codes.InvalidArgument, "RUN_INPUT_CONFLICT")
+		}
+		if strings.TrimSpace(req.GetIdempotencyKey()) == "" {
+			return nil, status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+		}
+		reply, err := s.client.SubmitRun(outgoingPrincipal(ctx, principal), &orchestratorv1.SubmitRunRequest{
+			Trace:     &commonv1.Trace{SessionId: req.GetSessionId()},
+			SessionId: req.GetSessionId(), TaskKind: orchestratorv1.TaskKind_GENERATE_PLAN,
+			NaturalLanguageInput: req.GetNaturalLanguageInput(), IdempotencyKey: req.GetIdempotencyKey(),
+			Messages: req.GetMessages(), UserMessage: req.GetNaturalLanguageInput().GetText(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &gatewayv1.CreatePlanReply{SessionId: reply.GetSessionId(), Status: receiptStatus(reply), RunId: reply.GetRunId()}, nil
+	}
+	if req.GetSessionId() != "" || req.GetIdempotencyKey() != "" || len(req.GetMessages()) != 0 {
+		return nil, status.Error(codes.InvalidArgument, "NATURAL_LANGUAGE_INPUT_REQUIRED")
+	}
 	var payload createPlanPayload
 	if err := json.Unmarshal([]byte(strings.TrimSpace(req.GetUserText())), &payload); err != nil {
 		return nil, status.Error(codes.InvalidArgument, "PROFILE_INPUT_JSON_REQUIRED")
@@ -302,6 +323,20 @@ func (s *Service) CreatePlan(ctx context.Context, req *gatewayv1.CreatePlanReque
 		Status:    receiptStatus(reply),
 		RunId:     reply.GetRunId(),
 	}, nil
+}
+
+func (s *Service) ResumeRun(ctx context.Context, req *orchestratorv1.ResumeRunRequest) (*orchestratorv1.RunReceiptReply, error) {
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCSRF(ctx); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.GetIdempotencyKey()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "IDEMPOTENCY_KEY_REQUIRED")
+	}
+	return s.client.ResumeRun(outgoingPrincipal(ctx, principal), req)
 }
 
 func chatMessages(messages []chatMessagePayload) []*orchestratorv1.ChatMessageInput {

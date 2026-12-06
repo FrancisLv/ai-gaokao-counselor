@@ -130,6 +130,11 @@ service Gateway {
     };
   }
 
+  // 类型化恢复，薄转发；answer 的业务合法性由 orchestrator 决定。
+  rpc ResumeRun(orchestrator.v1.ResumeRunRequest) returns (orchestrator.v1.RunReceiptReply) {
+    option (google.api.http) = { post: "/v1/runs/{run_id}:resume" body: "*" };
+  }
+
   // 查询 run 的当前状态、中断和已完成预览。
   rpc GetRun(GetRunRequest) returns (orchestrator.v1.RunViewReply) {
     option (google.api.http) = {
@@ -822,7 +827,11 @@ message TransitionRuleVersionRequest {
 }
 
 message CreatePlanRequest {
-  string user_text = 1; // 用户自然语言描述
+  string user_text = 1; // 兼容旧 JSON 结构化入口，与新类型化输入互斥。
+  orchestrator.v1.NaturalLanguageInput natural_language_input = 2;
+  string session_id = 3;
+  string idempotency_key = 4;
+  repeated orchestrator.v1.ChatMessageInput messages = 5;
 }
 
 message CreatePlanReply {

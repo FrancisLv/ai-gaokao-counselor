@@ -14,6 +14,42 @@ import (
 	"github.com/choucisan/ai-gaokao-counselor/internal/llmgw"
 )
 
+func TestProfileIntakeSensitiveInputNeverReachesProvider(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	provider := &fakeProvider{}
+	client := fixture.chatClient(t, provider)
+	for i, text := range []string{"我色弱，580 分", "体检结果：异常", "身份证 11010519491231002X", "sk-intake-test-key-only"} {
+		for _, inContext := range []bool{false, true} {
+			req := fixture.chatRequest(fmt.Sprintf("intake-sensitive-%d-%t", i, inContext))
+			req.DataClassification = "PRINCIPAL_DATA"
+			req.DataClass = llmgwv1.DataClassification_PRINCIPAL_DATA
+			req.PromptTemplateKey = "historical_profile_intake"
+			req.ResponseSchemaKey = "historical_profile_intake_v1"
+			if inContext {
+				req.PromptVariables = map[string]string{"pending_questions": text}
+			} else {
+				req.Messages[0].Content = text
+			}
+			_, err := client.Chat(trustedChatContext(fixture.principal), req)
+			assertStableError(t, err, codes.FailedPrecondition, llmgw.ReasonSensitiveDataNotAllowed)
+			if strings.Contains(err.Error(), text) {
+				t.Fatal("错误包含敏感输入原文")
+			}
+		}
+	}
+	if len(provider.callsSnapshot()) != 0 {
+		t.Fatal("敏感画像采集调用了 provider")
+	}
+	var count int
+	if err := fixture.pool.QueryRow(context.Background(), `
+		SELECT count(*) FROM llm_logical_call WHERE run_id = $1`, fixture.runID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("敏感画像采集创建了模型逻辑调用")
+	}
+}
+
 func TestChatRequiresDataClassAllowedByRoute(t *testing.T) {
 	fixture := newLLMTestFixture(t)
 	provider := &fakeProvider{response: llmgw.ProviderResponse{

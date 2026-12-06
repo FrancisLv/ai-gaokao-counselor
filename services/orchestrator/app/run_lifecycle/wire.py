@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from google.protobuf.json_format import ParseDict
+
 from api.orchestrator.v1 import orchestrator_pb2
 
 
@@ -92,6 +94,12 @@ def populate_interrupt(
     target.affected_group_count = int(
         payload.get("affected_group_count") or 0
     )
+    historical_demo = payload.get("historical_demo")
+    if isinstance(historical_demo, dict):
+        ParseDict(historical_demo, target.historical_demo)
+    intake_parse = payload.get("intake_parse")
+    if isinstance(intake_parse, dict):
+        ParseDict(intake_parse, target.intake_parse)
     region = payload.get("region_clarification")
     if isinstance(region, dict):
         populate_region_clarification(target.region_clarification, region)

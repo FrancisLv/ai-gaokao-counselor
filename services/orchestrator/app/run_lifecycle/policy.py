@@ -7,6 +7,8 @@ from datetime import date
 import psycopg
 from psycopg.rows import dict_row
 
+from app.run_lifecycle.historical_demo import parse_historical_demo
+from app.run_lifecycle.models import RunLifecycleError
 from rag.policy_retrieval import (
     PolicyRetrievalError,
     PolicyRetrievalQuery,
@@ -40,8 +42,20 @@ class PostgresPolicyRetriever:
         self,
         query: PolicyRetrievalQuery,
     ) -> PolicyRetrievalResult:
-        conn = psycopg.connect(self._dsn, row_factory=dict_row)
+        conn = psycopg.connect(self._dsn, row_factory=dict_row, autocommit=True)
         try:
+            # manifest 不可变；独立只读事务先读历史时点，不更改任务或审核时钟。
+            with conn.transaction():
+                conn.execute("SET TRANSACTION READ ONLY")
+                row = conn.execute(
+                    "SELECT manifest FROM release WHERE release_id = %s",
+                    (query.release_id,),
+                ).fetchone()
+            try:
+                demo = parse_historical_demo(query.release_id, row["manifest"]) if row else None
+            except RunLifecycleError as exc:
+                raise PolicyRetrievalError(exc.reason) from exc
+            as_of = demo.retrieval_as_of if demo is not None else self._as_of
             if (
                 query.mode in {"hybrid", "vector"}
                 and self._embedder is None
@@ -62,8 +76,8 @@ class PostgresPolicyRetriever:
                     return RetrievePolicy(
                         conn,
                         today=(
-                            (lambda: self._as_of)
-                            if self._as_of is not None
+                            (lambda: as_of)
+                            if as_of is not None
                             else None
                         ),
                     ).retrieve(query)
@@ -71,8 +85,8 @@ class PostgresPolicyRetriever:
                 conn,
                 embedder=self._embedder,
                 today=(
-                    (lambda: self._as_of)
-                    if self._as_of is not None
+                    (lambda: as_of)
+                    if as_of is not None
                     else None
                 ),
             ).retrieve(query)

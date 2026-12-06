@@ -1,5 +1,97 @@
 import { expect, test } from "@playwright/test";
 
+const historicalDemo = {
+  schemaVersion: 1, releaseId: "release-history-test", province: "湖南",
+  applicationYear: 2025, category: "物理类", batch: "本科批",
+  historyYears: [2022, 2023, 2024], rankPopulationScope: "FULL_PROVINCE",
+  retrievalAsOf: "2025-06-30", sourceReleaseIds: ["synthetic-source"],
+  schools: [{ universityId: "1", name: "测试院校", majorGroups: ["（101）"] }],
+  notice: "2025 历史参考、限定院校范围；仅供内部演示，不代表全省完整推荐，不得用于当前年度报考决策，不保证录取。",
+};
+
+for (const mode of ["clarify", "fallback"] as const) {
+  test(`历史采集 ${mode}：断流、重试与刷新后仍需确认`, async ({ page }, testInfo) => {
+    let phase = 0;
+    const resumes: Record<string, unknown>[] = [];
+    let eventRequests = 0;
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const snapshot = () => {
+      const base = waitingRunView();
+      return { ...base, stateVersion: phase ? 5 : 3, currentInterrupt: {
+        ...base.currentInterrupt,
+        interruptId: phase ? "intake-confirm" : "intake-ask",
+        profileVersion: phase ? "profile-edited" : "profile-original",
+        kind: phase ? "PROFILE_CONFIRM" : "INTAKE_ASK",
+        historicalDemo,
+        intakeParse: {
+          status: phase ? "PARSED" : mode === "fallback" ? "FORM_REQUIRED" : "NEEDS_CLARIFICATION",
+          reason: mode === "fallback" ? "INTAKE_MODEL_UNAVAILABLE" : "",
+          questions: phase ? [] : [mode === "fallback" ? "解析未完成，请使用表单。" : "请确认高考分数。"],
+          evidence: phase ? { score: "590" } : {},
+        },
+        fields: { ...base.currentInterrupt.fields, score: { state: "PROVIDED", source: "USER_TEXT", intValue: phase ? 590 : 580 } },
+      } };
+    };
+    await page.route("**/v1/**", async route => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      const respond = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+      if (path === "/v1/account") return respond({ account: { accountId: "test", username: "test", nickname: "离线测试" } });
+      if (path === "/v1/sessions") return respond({ sessions: [] });
+      if (path === "/v1/sessions/session-conversation") return respond({
+        summary: { sessionId: "session-conversation", latestRunId: "run-conversation", latestState: "WAITING_HITL", runCount: 1 },
+        messages: [], profileFields: snapshot().currentInterrupt.fields,
+        runs: [{ runId: "run-conversation", taskKind: "GENERATE_PLAN", state: "WAITING_HITL", stage: phase ? "PROFILE_CONFIRM" : "INTAKE_ASK" }],
+      });
+      if (path.endsWith("/events")) {
+        eventRequests += 1;
+        // 模拟断连，不连接真实 gateway 或模型。
+        return route.abort("connectionfailed");
+      }
+      if (path === "/v1/runs/run-conversation") return respond(snapshot());
+      if (path === "/v1/runs/run-conversation:resume") {
+        resumes.push(req.postDataJSON());
+        if (mode === "clarify" && resumes.length === 1) return respond({ message: "测试暂时不可用" }, 503);
+        phase = 1;
+        return respond({ runId: "run-conversation", sessionId: "session-conversation", status: "accepted" });
+      }
+      throw new Error(`未预期的离线请求：${req.method()} ${path}`);
+    });
+    await page.goto("/?run=run-conversation");
+    await expect(page.getByText("请补充或澄清画像")).toBeVisible();
+    await expect(page.getByRole("button", { name: "确认画像并继续" })).toHaveCount(0);
+    if (mode === "clarify") {
+      const composer = page.getByRole("textbox", { name: "输入消息" });
+      await composer.fill("改为 590 分");
+      await composer.press("Enter");
+      await expect(page.getByText("测试暂时不可用")).toBeVisible();
+      await composer.press("Enter");
+      await expect.poll(() => resumes.length).toBe(2);
+      expect(resumes[1].idempotencyKey).toBe(resumes[0].idempotencyKey);
+      expect(resumes[1].naturalLanguageAnswer).toEqual({ text: "改为 590 分" });
+    } else {
+      await page.getByLabel("高考分数", { exact: true }).fill("590");
+      // 超过轮询周期，确认编辑内容没有被同一 interrupt 的快照覆盖。
+      await page.waitForTimeout(800);
+      await expect(page.getByLabel("高考分数", { exact: true })).toHaveValue("590");
+      await page.getByRole("checkbox").check();
+      await page.getByRole("button", { name: "提交表单并重新核对" }).click();
+      await expect.poll(() => resumes.length).toBe(1);
+      expect(resumes[0].answerFields).toMatchObject({ fields: { score: { intValue: 590 } } });
+    }
+    await expect(page.getByRole("button", { name: "确认画像并继续" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "确认画像并继续" })).toBeVisible();
+    await expect(page.locator(".profile-confirm-card")).toContainText("590");
+    await expect(page.locator(".profile-confirm-card")).toContainText("2025 历史参考");
+    await expect.poll(() => eventRequests).toBeGreaterThan(0);
+    await page.locator(".profile-confirm-card").evaluate(element => element.scrollIntoView({ block: "start" }));
+    await page.screenshot({ path: testInfo.outputPath("historical-intake-confirmation.png"), fullPage: true });
+    expect(errors).toEqual([]);
+  });
+}
+
 type DraftSavePayload = {
   groups?: Array<{
     university_code: string;
@@ -146,9 +238,10 @@ test("collects a profile, confirms it and opens the formal report", async ({
   );
 });
 
-test("renders the standalone report and navigates to a school detail", async ({
+for (const historical of [false, true]) {
+ test(`renders the standalone ${historical ? "historical" : "ordinary"} report and navigates to a school detail`, async ({
   page,
-}) => {
+}, testInfo) => {
   let savedDraftPayload: DraftSavePayload | null = null;
   await page.addInitScript(() => {
     const state = window as typeof window & { __printCalls: number };
@@ -161,7 +254,17 @@ test("renders the standalone report and navigates to a school detail", async ({
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify(formalRunView()),
+      body: JSON.stringify({
+        ...formalRunView(),
+        formalResult: { ...formalRunView().formalResult,
+          report: { ...formalRunView().formalResult.report,
+            ...(historical ? { historicalDemo: {
+              ...historicalDemo,
+              schools: [{ universityId: "1", name: "中南大学", majorGroups: ["03"] }],
+            } } : {}),
+          },
+        },
+      }),
     });
   });
   await page.route(
@@ -211,8 +314,13 @@ test("renders the standalone report and navigates to a school detail", async ({
 
   await page.goto("/reports/run-formal");
   await expect(
-    page.getByRole("heading", { name: "你的冲稳保志愿报告" }),
+    page.getByRole("heading", { name: historical ? "你的历史参考志愿报告" : "你的冲稳保志愿报告" }),
   ).toBeVisible();
+  if (historical) {
+    await expect(page.getByRole("region", { name: "历史参考范围" })).toContainText("2025 历史参考、限定院校范围");
+    await expect(page.getByRole("region", { name: "历史参考范围" })).toContainText("2022、2023、2024");
+    await page.screenshot({ path: testInfo.outputPath("historical-report.png"), fullPage: true });
+  }
   await expect(
     page.getByRole("heading", { name: "中南大学 03专业组" }),
   ).toBeVisible();
@@ -257,7 +365,8 @@ test("renders the standalone report and navigates to a school detail", async ({
   await expect(reportTopbar).not.toContainText("result-formal");
   await expect(page.locator(".report-summary")).not.toContainText("历史百分位");
   await expect(page.locator(".report-lede")).not.toContainText("0.1200");
-  await expect(page.getByText("引用覆盖率").first()).toBeVisible();
+  const verification = page.locator(".report-summary > div").filter({ hasText: "报告核验" });
+  await expect(verification).toContainText("已通过");
   await expect(
     page.getByText("专业：计算机科学（080901）。招生计划数：18 人。"),
   ).toBeVisible();
@@ -416,6 +525,11 @@ test("renders the standalone report and navigates to a school detail", async ({
   await expect(
     page.locator(".print-selected-wishlist .print-major-list"),
   ).not.toContainText(/\d+\s*年历史/);
+  if (historical) {
+    await expect(page.getByRole("region", { name: "历史参考范围" })).toBeVisible();
+    await expect(page.locator(".print-footer")).toContainText("2025 历史参考、限定院校范围");
+    await page.screenshot({ path: testInfo.outputPath("historical-print.png"), fullPage: true });
+  }
   const pdf = await page.pdf({ format: "A4", printBackground: true });
   expect(pdf.subarray(0, 4).toString()).toBe("%PDF");
   await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
@@ -434,10 +548,27 @@ test("renders the standalone report and navigates to a school detail", async ({
   ).toBeVisible();
 });
 
+}
+
 test("moves a professional group out, saves a subset, and can add it back", async ({
   page,
 }) => {
   let savedDraftPayload: DraftSavePayload | null = null;
+  let previewPayload: DraftSavePayload | null = null;
+  await page.route("**/v1/results/result-formal/wishlist-draft:preview-risk", async route => {
+    previewPayload = route.request().postDataJSON();
+    const groupCount = previewPayload?.groups?.length ?? 0;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        requiresConfirmation: true,
+        warningCodes: ["SAFE_GUARD_SHORTFALL"],
+        risk: { groupCount, rushCount: groupCount, stableCount: 0, safeTierCount: 0,
+          safeGuardCount: 0, safeGuardTarget: 9, safeGuardOk: false, slipRate: 0.1 },
+      }),
+    });
+  });
   await page.route("**/v1/runs/run-groups", async (route) => {
     await route.fulfill({
       status: 200,
@@ -540,7 +671,17 @@ test("moves a professional group out, saves a subset, and can add it back", asyn
   await expect(page.locator(".wishlist-group-excluded")).toContainText(
     "已移出志愿表",
   );
-  await page.getByRole("button", { name: "保存草稿" }).click();
+  await page.getByRole("button", { name: "检查并保存" }).click();
+  const riskDialog = page.getByRole("dialog", { name: "保存前请确认草稿风险" });
+  await expect(riskDialog).toBeVisible();
+  expect(previewPayload?.groups).toHaveLength(1);
+  expect(previewPayload?.groups?.[0].university_code).toBe("1002");
+  expect(savedDraftPayload).toBeNull();
+  await riskDialog.getByRole("button", { name: "返回调整" }).click();
+  await expect(riskDialog).toHaveCount(0);
+  expect(savedDraftPayload).toBeNull();
+  await page.getByRole("button", { name: "检查并保存" }).click();
+  await riskDialog.getByRole("button", { name: "确认风险并保存" }).click();
   await expect
     .poll(() => savedDraftPayload?.groups?.length ?? 0)
     .toBe(1);

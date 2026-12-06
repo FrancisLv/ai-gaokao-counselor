@@ -212,6 +212,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dsn", required=True)
     parser.add_argument("--release-id", default="rel_legacy_v1")
+    parser.add_argument("--include-profile-intake", action="store_true",
+                        help="为隔离 STAGING release 注册自然语言画像契约；需要 orchestrator 的 PYTHONPATH")
     return parser.parse_args()
 
 
@@ -711,6 +713,14 @@ def main() -> None:
         ).fetchone()
         if release is None:
             raise SystemExit("release 不存在")
+        if args.include_profile_intake:
+            if release[0] != "STAGING":
+                raise SystemExit("自然语言契约只能加入尚未发布的隔离 STAGING release")
+            from app.run_lifecycle import intake
+            ensure_prompt(conn, args.release_id, intake.PROMPT_KEY, intake.PROMPT_VERSION,
+                          intake.INTAKE_SYSTEM, intake.INTAKE_USER)
+            ensure_schema(conn, args.release_id, intake.SCHEMA_KEY, intake.SCHEMA_VERSION,
+                          intake.response_schema())
         conn.execute(
             "SELECT ensure_region_preset_catalog(%s)",
             (args.release_id,),

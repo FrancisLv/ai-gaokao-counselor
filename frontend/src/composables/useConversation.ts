@@ -5,12 +5,16 @@ import {
   GatewayError,
   confirmProfile,
   createPlan,
+  createNaturalLanguagePlan,
+  resumeIntake,
+  type IntakeAnswer,
   getSession,
   getRun,
   grantSensitiveConsent,
   listSessions,
   sendConversationMessage,
   submitRegionAnswer,
+  subscribeRunEvents,
 } from "../api/gateway";
 import type {
   ChatMessageView,
@@ -36,6 +40,7 @@ type Stage =
   | "region"
   | "running"
   | "confirm"
+  | "intake"
   | "backfill"
   | "done"
   | "failed";
@@ -175,7 +180,9 @@ export function useConversation() {
   const category = ref<Category | "">("");
   const score = ref<number | null>(null);
   const subjects = ref<string[]>([]);
-  const cityPreferences = ref<string[]>(["长沙"]);
+  const serverIntakeEnabled = import.meta.env.VITE_PROFILE_INTAKE_ENABLED === "true";
+  const intakeFormVisible = ref(false);
+  const cityPreferences = ref<string[]>(serverIntakeEnabled ? [] : ["长沙"]);
   const majorPreferences = ref<string[]>([]);
   const riskPreference = ref("均衡");
   const requiredProvinces = ref<string[]>([]);
@@ -233,11 +240,19 @@ export function useConversation() {
   }));
 
   let pollTimer: number | null = null;
+  let stream: { runId: string; controller: AbortController } | null = null;
+  let disposed = false;
   let submitKey = newKey("submit");
   let confirmKey = newKey("confirm");
   let regionKey = newKey("region");
   let backfillKey = newKey("backfill");
   let lastInterruptId = "";
+  let intakeAttempt: { payload: string; key: string } | null = null;
+  const canAnswerIntake = computed(() =>
+    run.value?.state === "WAITING_HITL" &&
+    ["INTAKE_ASK", "PROFILE_CONFIRM"].includes(currentInterrupt.value?.kind ?? "") &&
+    !currentInterrupt.value?.regionClarification,
+  );
 
   function newKey(prefix: string): string {
     return `${prefix}-${crypto.randomUUID()}`;
@@ -320,7 +335,7 @@ export function useConversation() {
     const restoredScore = integer("score");
     if (restoredScore !== null) score.value = restoredScore;
     const restoredSubjects = list("subjects");
-    if (restoredSubjects.length) subjects.value = restoredSubjects;
+    if (hasList("subjects")) subjects.value = restoredSubjects;
     const restoredRisk = text("preferences.risk_appetite");
     riskPreference.value =
       restoredRisk === "conservative"
@@ -329,7 +344,7 @@ export function useConversation() {
           ? "偏冲刺"
           : "均衡";
     const restoredInterests = list("preferences.major_interests");
-    if (restoredInterests.length) majorPreferences.value = restoredInterests;
+    if (hasList("preferences.major_interests")) majorPreferences.value = restoredInterests;
     const restoredCities = list("preferences.preferred_cities");
     if (hasList("preferences.preferred_cities")) {
       cityPreferences.value = restoredCities;
@@ -359,10 +374,12 @@ export function useConversation() {
   function startConversation(initialText = ""): void {
     if (stage.value !== "welcome") return;
     history.replaceState({}, "", location.pathname);
-    stage.value = "category";
+    stage.value = serverIntakeEnabled ? "intake" : "category";
     addMessage(
       "assistant",
-      "你好，我会一步步了解你的分数、选科和偏好，再生成一份可查看的志愿报告。先确认：你是物理类还是历史类？",
+      serverIntakeEnabled
+        ? "请描述分数、科类、选科和偏好。服务端会整理画像并补问，所有信息都需要你确认。请勿输入体检、证件或密钥。"
+        : "你好，我会一步步了解你的分数、选科和偏好，再生成一份可查看的志愿报告。先确认：你是物理类还是历史类？",
     );
     if (initialText.trim()) {
       prompt.value = initialText.trim();
@@ -375,6 +392,10 @@ export function useConversation() {
     if (!text || busy.value) return;
     prompt.value = "";
     addMessage("user", text);
+    if (canAnswerIntake.value) {
+      await submitIntakeAnswer({ naturalLanguageAnswer: { text } });
+      return;
+    }
     if (reportRun.value?.formalResult && sessionId.value) {
       await continueConversation(text);
       return;
@@ -384,6 +405,10 @@ export function useConversation() {
         "assistant",
         "听起来你现在可能处在很危险的状态。请先确保自己安全，立即联系身边可信赖的人，并联系当地急救或心理援助。在中国大陆可拨打 120 或 110。你可以告诉我现在是否安全、身边是否有人；志愿填报问题可以稍后再处理。",
       );
+      return;
+    }
+    if (serverIntakeEnabled) {
+      await startIntake(text);
       return;
     }
     if (OUT_OF_SCOPE_PATTERN.test(text)) {
@@ -430,6 +455,71 @@ export function useConversation() {
       addMessage("assistant", "已记录：接受物理学及相关专业，仍按软兴趣参与排序。");
     }
     advanceCollection();
+  }
+
+  function intakeKey(payload: string): string {
+    if (intakeAttempt?.payload !== payload) {
+      intakeAttempt = { payload, key: newKey("intake") };
+    }
+    return intakeAttempt.key;
+  }
+
+  async function startIntake(text: string): Promise<void> {
+    if (receipt.value) {
+      error.value = "当前任务尚未结束，请刷新任务状态或等待服务端补问。";
+      return;
+    }
+    busy.value = true;
+    error.value = "";
+    stage.value = "running";
+    try {
+      receipt.value = await createNaturalLanguagePlan(text, intakeKey(text));
+      sessionId.value = receipt.value.sessionId;
+      rememberRun(receipt.value);
+      schedulePoll(receipt.value.runId, 0);
+      await loadHistory();
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      prompt.value = text;
+      stage.value = "intake";
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  async function submitIntakeAnswer(answer: IntakeAnswer): Promise<void> {
+    const active = run.value;
+    const interrupt = currentInterrupt.value;
+    if (!active || !interrupt?.profileVersion || !canAnswerIntake.value || busy.value) return;
+    busy.value = true;
+    error.value = "";
+    const previousStage = stage.value;
+    try {
+      await resumeIntake({
+        runId: active.runId,
+        interruptId: interrupt.interruptId,
+        profileVersion: interrupt.profileVersion,
+        expectedStateVersion: Number(active.stateVersion),
+        idempotencyKey: intakeKey(JSON.stringify([interrupt.interruptId, answer])),
+      }, answer);
+      intakeFormVisible.value = false;
+      stage.value = "running";
+      addMessage("assistant", "补充信息已受理，处理后仍需再次确认画像。");
+      schedulePoll(active.runId, 0);
+    } catch (cause) {
+      stage.value = previousStage;
+      error.value = errorMessage(cause);
+      if ("naturalLanguageAnswer" in answer) prompt.value = answer.naturalLanguageAnswer.text;
+      if (cause instanceof GatewayError && cause.status === 409) await refreshRun(active.runId);
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  async function submitIntakeForm(fields: Record<string, ProfileFieldView>): Promise<void> {
+    await submitIntakeAnswer(currentInterrupt.value?.kind === "PROFILE_CONFIRM"
+      ? { rejectOrEditProfile: { patch: fields } }
+      : { answerFields: { fields } });
   }
 
   async function continueConversation(text: string): Promise<void> {
@@ -579,7 +669,7 @@ export function useConversation() {
         })),
       );
       sessionId.value = receipt.value.sessionId;
-      rememberRun(receipt.value, profile);
+      rememberRun(receipt.value);
       schedulePoll(receipt.value.runId, 0);
       await loadHistory();
     } catch (cause) {
@@ -593,7 +683,12 @@ export function useConversation() {
     if (!runId) return;
     try {
       const nextRun = await getRun(runId);
+      if (disposed || receipt.value?.runId !== runId) return;
+      if (run.value?.runId === runId && Number(nextRun.stateVersion) < Number(run.value.stateVersion)) return;
       run.value = nextRun;
+      if (["QUEUED", "RUNNING", "WAITING_HITL"].includes(nextRun.state)) {
+        ensureEventStream(nextRun);
+      }
       if (nextRun.sessionId) {
         sessionId.value = nextRun.sessionId;
       }
@@ -605,6 +700,10 @@ export function useConversation() {
         nextRun.currentInterrupt.interruptId !== lastInterruptId
       ) {
         lastInterruptId = nextRun.currentInterrupt.interruptId;
+        confirmKey = newKey("confirm");
+        intakeAttempt = null;
+        intakeFormVisible.value = false;
+        restoreProfile(nextRun.currentInterrupt.fields ?? {});
         if (nextRun.currentInterrupt.regionClarification) {
           beginRegionClarification(
             nextRun.currentInterrupt.regionClarification,
@@ -625,6 +724,12 @@ export function useConversation() {
               ? `有 ${count} 个候选院校专业组存在明确的资格要求，需要你补充以下信息。相关信息只用于本次资格核验。`
               : "有候选院校专业组存在明确的资格要求，需要你补充以下信息。相关信息只用于本次资格核验。",
           );
+          return;
+        }
+        if (nextRun.currentInterrupt.kind === "INTAKE_ASK") {
+          stage.value = "intake";
+          intakeFormVisible.value = nextRun.currentInterrupt.intakeParse?.status === "FORM_REQUIRED";
+          addMessage("assistant", "画像还需要补充或澄清，请回答下面的问题，或使用结构化表单。");
           return;
         }
         stage.value = "confirm";
@@ -654,6 +759,7 @@ export function useConversation() {
         await syncSession();
       }
     } catch (cause) {
+      if (disposed || receipt.value?.runId !== runId) return;
       clearPoll();
       failWith(cause);
     }
@@ -687,7 +793,8 @@ export function useConversation() {
     if (
       busy.value ||
       !run.value ||
-      !currentInterrupt.value?.profileVersion
+      !currentInterrupt.value?.profileVersion ||
+      currentInterrupt.value.kind !== "PROFILE_CONFIRM"
     ) {
       return;
     }
@@ -865,7 +972,9 @@ export function useConversation() {
     category.value = "";
     score.value = null;
     subjects.value = [];
-    cityPreferences.value = ["长沙"];
+    cityPreferences.value = serverIntakeEnabled ? [] : ["长沙"];
+    intakeFormVisible.value = false;
+    intakeAttempt = null;
     majorPreferences.value = [];
     riskPreference.value = "均衡";
     requiredCities.value = [];
@@ -1072,6 +1181,9 @@ export function useConversation() {
     busy.value = true;
     error.value = "";
     sessionId.value = entry.sessionId;
+    lastInterruptId = "";
+    intakeFormVisible.value = false;
+    intakeAttempt = null;
     const url = new URL(location.href);
     url.searchParams.set("session", entry.sessionId);
     if (entry.latestRunId) url.searchParams.set("run", entry.latestRunId);
@@ -1115,6 +1227,7 @@ export function useConversation() {
         await refreshRun(latestRun.runId);
         if (
           stage.value === "running" ||
+          stage.value === "intake" ||
           stage.value === "confirm" ||
           stage.value === "backfill"
         ) {
@@ -1148,31 +1261,51 @@ export function useConversation() {
     busy.value = false;
   }
 
+  function ensureEventStream(current: RunView): void {
+    if (stream?.runId === current.runId) return;
+    if (!serverIntakeEnabled && !current.currentInterrupt?.intakeParse) return;
+    stream?.controller.abort();
+    const controller = new AbortController();
+    stream = { runId: current.runId, controller };
+    void subscribeRunEvents({
+      runId: current.runId, afterEventSeq: 0, signal: controller.signal,
+      onEvent(event) {
+        // 事件仅唤醒权威快照读取；重复或落后的事件不能应用画像或确认。
+        if (controller.signal.aborted || receipt.value?.runId !== event.runId) return;
+        if (Number(event.stateVersion) > Number(run.value?.stateVersion ?? 0)) {
+          schedulePoll(event.runId, 0);
+        }
+      },
+      // 断流不宣告任务失败；既有快照轮询继续恢复，流内部按游标重连。
+    });
+  }
+
   function schedulePoll(runId: string, delay = 650): void {
-    clearPoll();
+    if (disposed || receipt.value?.runId !== runId) return;
+    clearPoll(false);
     pollTimer = window.setTimeout(async () => {
       await refreshRun(runId);
       if (
-        stage.value === "running" ||
-        stage.value === "confirm" ||
-        stage.value === "backfill"
+        !disposed && receipt.value?.runId === runId &&
+        ["running", "intake", "confirm", "backfill", "region"].includes(stage.value)
       ) {
         schedulePoll(runId);
       }
     }, delay);
   }
 
-  function clearPoll(): void {
+  function clearPoll(stopStream = true): void {
     if (pollTimer !== null) {
       window.clearTimeout(pollTimer);
       pollTimer = null;
     }
+    if (stopStream) {
+      stream?.controller.abort();
+      stream = null;
+    }
   }
 
-  function rememberRun(
-    current: CreatePlanReply,
-    profile: StructuredProfileForm,
-  ): void {
+  function rememberRun(current: CreatePlanReply): void {
     sessionStorage.setItem(ACTIVE_RUN_KEY, current.runId);
     const url = new URL(location.href);
     url.searchParams.set("session", current.sessionId);
@@ -1239,7 +1372,10 @@ export function useConversation() {
   onMounted(() => {
     void restore();
   });
-  onScopeDispose(clearPoll);
+  onScopeDispose(() => {
+    disposed = true;
+    clearPoll();
+  });
 
   return reactive({
     stage,
@@ -1276,6 +1412,9 @@ export function useConversation() {
     error,
     historyEntries,
     currentInterrupt,
+    canAnswerIntake,
+    intakeFormVisible,
+    submitIntakeForm,
     profileReady,
     profileFields,
     allSubjects: ALL_SUBJECTS,

@@ -23,6 +23,7 @@ import {
   pdfExportLabel,
   pdfFilename,
   reportVerificationLabel,
+  renderHistoricalScope,
   schoolDisplayTitle,
 } from "./model";
 import {
@@ -225,7 +226,8 @@ function paintReport(): void {
       </nav>
       <article class="report-article">
         <span class="report-kicker">PERSONAL PLAN · 湖南 2025 本科批</span>
-        <h1>你的冲稳保志愿报告</h1>
+        <h1>${formal.report.historicalDemo ? "你的历史参考志愿报告" : "你的冲稳保志愿报告"}</h1>
+        ${renderHistoricalScope(formal.report.historicalDemo)}
         <p class="report-lede">${escapeHtml(planBody)}</p>
         <div class="report-summary">
           <div><small>预估位次</small><strong>${escapeHtml(rank)}</strong></div>
@@ -346,7 +348,7 @@ function paintReport(): void {
       <p>请关闭打印面板，在报告页保存当前志愿草稿，并确认正式结果仍为有效状态后重试。</p>
     </div>
     <div class="print-footer">
-      知愿 · PDF 志愿报告 · 历史数据估算，不构成录取保证
+      知愿 · PDF 志愿报告 · ${formal.report.historicalDemo ? "2025 历史参考、限定院校范围 · " : ""}历史数据估算，不构成录取保证
     </div>
   `;
   bindDraftActions();

@@ -159,6 +159,11 @@ message PolicyQaInput {
   string mode = 8;
 }
 
+// 仅由 worker 解析；不得承载敏感资格事实，不能代替用户确认。
+message NaturalLanguageInput {
+  string text = 1;
+}
+
 message SubmitRunRequest {
   common.v1.Trace trace = 1;
   string session_id = 2;
@@ -169,6 +174,7 @@ message SubmitRunRequest {
   repeated ChatMessageInput messages = 7;
   string parent_result_version = 8;
   string user_message = 9;
+  NaturalLanguageInput natural_language_input = 10;
 }
 
 message ChatMessageInput {
@@ -269,6 +275,7 @@ message ResumeRunRequest {
     RejectOrEditProfileAnswer reject_or_edit_profile = 9;
     DeclineFieldsAnswer decline_fields = 10;
     RegionAnswer region_answer = 11;
+    NaturalLanguageInput natural_language_answer = 12;
   }
 }
 
@@ -291,6 +298,39 @@ message InterruptView {
   repeated ProfileFinding findings = 10;
   RegionClarificationView region_clarification = 11;
   int32 affected_group_count = 12;
+  HistoricalDemoView historical_demo = 13;
+  IntakeParseView intake_parse = 14;
+}
+
+// 解析状态不是画像完整性判断；确认始终需要显式命令。
+message IntakeParseView {
+  string status = 1; // PARSED / NEEDS_CLARIFICATION / FORM_REQUIRED
+  string reason = 2;
+  repeated string questions = 3;
+  repeated string unsupported_requirements = 4;
+  map<string, string> evidence = 5;
+}
+
+// 由服务端绑定的不可变 release manifest 生成，不接受客户端覆盖。
+message HistoricalDemoSchool {
+  int64 university_id = 1;
+  string name = 2;
+  repeated string major_groups = 3;
+}
+
+message HistoricalDemoView {
+  int32 schema_version = 1;
+  string release_id = 2;
+  string province = 3;
+  int32 application_year = 4;
+  string category = 5;
+  string batch = 6;
+  repeated int32 history_years = 7;
+  string rank_population_scope = 8;
+  string retrieval_as_of = 9;
+  repeated string source_release_ids = 10;
+  repeated HistoricalDemoSchool schools = 11;
+  string notice = 12;
 }
 
 message RegionPreset {
@@ -502,6 +542,7 @@ message FormalReport {
   repeated string claim_ids = 4;
   repeated string unverified_facts = 5;
   string degradation_reason = 6;
+  HistoricalDemoView historical_demo = 7;
 }
 
 message RunViewReply {

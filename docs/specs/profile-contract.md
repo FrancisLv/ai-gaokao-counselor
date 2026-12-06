@@ -260,3 +260,53 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 | PC-12 | 学费预算存在 | 返回值保留该字段，但标记 `PROFILE_OPTIONAL_IGNORED` |
 | PC-13 | “我想学物理学” | `major_interests=["物理学"]`，不推断 `category` 或相关专业 |
 | PC-14 | “我只想看物理学” | `required_major_names=["物理学"]`，只匹配当前计划中名称精确命中的专业 |
+
+## 10. 历史小闭环自然语言采集增量
+
+### 10.1 兼容入口与状态
+
+- `SubmitRunRequest.natural_language_input`（新增字段 10）与 `profile_input` 互斥；gateway `CreatePlanRequest.natural_language_input`（字段 2）与旧 `user_text` 结构化 JSON 路径互斥。旧编号和调用语义不变，不把新业务对象塞回 `user_text`。
+- `NaturalLanguageInput.text` 必须非空且不超过 2000 字符。受理阶段只绑定 principal/session/release，写入版本化 JSONB 输入并返回 run；gateway 和受理事务内不调用模型。
+- `ResumeRunRequest.answer.natural_language_answer`（字段 12）通过 `POST /v1/runs/{run_id}:resume` 薄转发。仅允许回答 `INTAKE_ASK` 或修正 `PROFILE_CONFIRM`，不能表示确认、不能回答 `BACKFILL_ASK`。
+- 回答必须携带 interrupt、`expected_state_version`、`profile_version` 和幂等 key。先持久受理，再由 worker 解析；重复提交复用原回执，模型返回后中断恢复复用同一 logical call ID。revision 与 interrupt 的应用在同一受 fencing 保护的事务内完成。
+- `IntakeParseView` 记录 `PARSED / NEEDS_CLARIFICATION / FORM_REQUIRED`、reason、questions、unsupported requirements 和逐字段 evidence；它不是画像完整性或资格判定。只有 `ProfileRuntime` 验证通过且无未解决采集问题才进入确认。
+
+### 10.2 提取边界
+
+独立模块 `app/run_lifecycle/intake.py` 只接受六个基础字段与风险、专业、地域偏好白名单。所有 patch 字段必须有本轮逐字 evidence；分数和年份须与原文整数一致，不能裁剪非法分数。字段变更写 `USER_TEXT`，默认湖南／2025／本科批／balanced 写 `SYSTEM_DEFAULT` 并展示。
+
+- “喜欢”只提议软偏好，“只看／仅限”才提议硬限定；明确撤销列表约束使用空列表。
+- 专业名必须逐字出现在依据中且与冻结计划完整名称精确匹配；泛称、不匹配或范围外专业转澄清，不擅自扩为相关专业。
+- 大区需澄清具体省份。学费和保证类要求必须明确未执行，不能假装已过滤。
+- 不向模型发送位次、概率、候选、条件资格、同意记录；不接受模型输出这些字段。敏感文本由 llmgw 确定性拦截，转安全表单；敏感资格仍只走 consent + `BACKFILL_ASK`。
+- 模型关闭、超时、预算拒绝或非法输出为 `FORM_REQUIRED`，不以浏览器正则伪装成功。补问达到既有上限后停止模型采集并转表单。
+- 待澄清问题传入下一轮模型上下文；完整表单可显式取代本轮采集，部分表单修改不能清除 `_intake` 门禁。多轮语义是否正确保留／撤销问题仍需待签字评测验证，Prompt 不是质量证明。
+
+### 10.3 前端与可信修订
+
+`PROFILE_INTAKE_ENABLED=false` 与 `VITE_PROFILE_INTAKE_ENABLED=false` 默认关闭，前者还需 `LLM_GATEWAY_ADDR`。开启前端灰度后首次原文交服务端；关闭时保留旧结构化入口和手工编辑。已恢复的采集 run 不依赖当前前端开关而继续显示补问／降级。
+
+表单以 interrupt ID 隔离，轮询不覆盖未提交编辑；失败重试复用幂等 key。SSE 每帧推进游标并去重，仅唤醒权威 `GetRun` 快照读取；断流期间继续轮询。旧 run、较低版本及卸载后的迟到快照不会覆盖当前页面。刷新恢复后仍需用户明确确认，SSE 不自动应用画像或确认。
+
+报告后 `SubmitConversationMessage` 的修订基线来自调用者有权读取的父 `V1_FORMAL` 结果及其 `CONFIRMED` revision；客户端 profile 仅保留兼容，不得替换父事实。修订沿用父历史 release，重新确认，旧结果不可变；失败不能静默放宽限制或删除旧报告。
+
+### 10.4 语义评测与证据等级
+
+[data/golden/profile-intake-hunan-2025-v0.1.0-draft.json](../../data/golden/profile-intake-hunan-2025-v0.1.0-draft.json) 含 20 个场景、逐轮业务预期及结果记录模板。`PENDING_SIGNOFF` 表示 Francis 尚未定标，不是实测成功；`NOT_RUN` 的费用／延迟／错误数保留 null。
+
+授权后的每次评测另存记录：绑定 dataset hash、release、Prompt/Schema、模型及 logical call IDs；对比字段错误、澄清轮数、明确确认后的完成率，记录 fallback、provider attempts、账本 `USD_MICRO` 成本与延迟。超时未知费用保留未知，不能填 0；替身结果与真实结果分开。当前仅验证数据集结构和失败路径，未生成真实质量基线。
+
+## 11. 历史 release 与展示契约
+
+`HISTORICAL_DEMO_RELEASE_ID` 留空保留旧行为；设置后锁定确切已发布且未撤销的版本，拒绝损坏 manifest、范围不符或候选清单与物理计划不符，不回退“最新已发布”。
+
+manifest 的 `kind=HISTORICAL_DEMO`，`historical_demo` 必含：
+
+- `schema_version=1`，湖南／2025／物理类／本科批；
+- `history_years=[2022,2023,2024]`，`rank_population_scope=FULL_PROVINCE`；
+- 2025 年内的 `retrieval_as_of`、非空去重 `source_release_ids`；
+- 非空院校清单：正整数 `university_id`、完整 `name`、去重 `major_groups`。
+
+历史检索时点取 manifest，不覆盖审核时间或系统时钟。`HistoricalDemoView` 随确认卡和正式报告传输，入口、报告和打印页提示“2025 历史参考、限定院校范围”，展示冻结版本、来源版本、院校／组和历史窗口。该标记不改变既有结果类型或发布门禁。
+
+当前门禁验证的是范围、发布状态和物理候选集合；`FULL_PROVINCE` 声明本身不证明分母完整。真实 release 准备仍必须核对全省一分一段源数据与复制结果的行数／分母／内容摘要、排除 2025 结果泄漏，并完成六校材料、规则及覆盖审核。合成测试库不构成上述证明；在证明完成前不能宣布真实数据闭环可用。

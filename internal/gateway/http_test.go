@@ -82,6 +82,37 @@ func newGatewayHTTPServer(t *testing.T, client runClient) *httptest.Server {
 	})
 }
 
+func TestNaturalLanguageCreateAndResumeThroughHTTP(t *testing.T) {
+	client := &fakeRunClient{}
+	ts := newGatewayHTTPServer(t, client)
+	for _, test := range []struct{ path, body string }{
+		{"/v1/plans", `{"naturalLanguageInput":{"text":"湖南物理类 580 分，物化生"},"idempotencyKey":"intake-http"}`},
+		{"/v1/runs/run-intake:resume", `{"interruptId":"interrupt-1","expectedStateVersion":"3","profileVersion":"profile-1","idempotencyKey":"answer-http","naturalLanguageAnswer":{"text":"改为 590 分"}}`},
+	} {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+test.path, strings.NewReader(test.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		authenticateRequest(req, "principal-intake")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+		}
+	}
+	if client.submitReq.GetNaturalLanguageInput().GetText() != "湖南物理类 580 分，物化生" || client.submitReq.GetProfileInput() != nil {
+		t.Fatalf("类型化创建未正确转发: %v", client.submitReq)
+	}
+	if client.resumeReq.GetNaturalLanguageAnswer().GetText() != "改为 590 分" || client.resumeReq.GetRunId() != "run-intake" {
+		t.Fatalf("类型化恢复未正确转发: %v", client.resumeReq)
+	}
+}
+
 func TestCreatePlanReturnsRunIDThroughHTTP(t *testing.T) {
 	client := &fakeRunClient{}
 	ts := newGatewayHTTPServer(t, client)

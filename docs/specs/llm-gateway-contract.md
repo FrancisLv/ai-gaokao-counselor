@@ -535,3 +535,24 @@ message 不得拼接供应商原始正文。
 | LG-19 | 合法结构化 object | 返回 canonical `structured_output` 与全部治理身份 |
 | LG-20 | 输出不符合 schema | `SCHEMA_VALIDATION_FAILED`，无成功结果但结算真实 usage |
 | LG-21 | prompt/schema version 变化 | request hash 与逻辑调用身份变化，不复用旧语义 |
+
+## 13. 历史画像采集调用增量
+
+`app/run_lifecycle/intake.py::GrpcIntakeParser` 复用 `profile` role，不新增自由工具或自主图控制。调用在持久 run 受理后的 worker 内进行，绑定可信 principal、session、run、release：
+
+| 项 | 值／行为 |
+| --- | --- |
+| Prompt | `historical_profile_intake` / `v1` |
+| Schema | `historical_profile_intake_v1` / `v1` |
+| 数据分类 | typed 与 legacy 均为 `PRINCIPAL_DATA`，不得降为公开数据 |
+| 用户消息 | 仅本轮原文，不能携带 system message |
+| 模板变量 | `profile`：非敏感字段白名单；`pending_questions`：未解决问题及未支持要求 |
+| logical call ID | 初始 `profile-intake:{run_id}:initial`；恢复 `profile-intake:{run_id}:{interrupt_id}` |
+| 输出 | 仅 patch、逐字 evidence、questions、unsupported_requirements |
+| 失败 | orchestrator 转 `FORM_REQUIRED`，不自动确认，不回显供应商原文 |
+
+`seed_llm_release.py --include-profile-intake` 从同一模块注册 Prompt/Schema，只允许为尚未发布的 `STAGING` release 添加采集契约，需配置 orchestrator 的 `PYTHONPATH`。注册过程不是发布或人工规则签字；不能向既有已发布 release 补写模板。实际执行该命令属于隔离数据准备，需先明确目标库，不能为跑测试修改业务 release。
+
+已有输入及渲染后敏感检查仍生效：体检事实、证件和密钥不得发往 provider，模板上下文同样检查；不扩大公开章程角色的例外。报告模型仍遵守 ADR-0013 的原有最小数据边界。预算不足、未注册契约、超时、非法结构化输出分别保留治理失败与费用状态；前端降级不能把超时等同零费用。
+
+本次离线 adapter 测试核对绑定身份、Schema、最小上下文和错误脱敏；合成 PostgreSQL + bufconn 测试验证画像输入和待澄清上下文中的敏感内容在模型逻辑调用持久化前拒绝、provider 零调用。它们不证明真实语义质量或真实供应商费用，真实验收仍需授权和已审核 release。

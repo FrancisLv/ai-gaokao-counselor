@@ -342,6 +342,51 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             ["物理学"],
         )
 
+    async def test_revision_ignores_client_replacement_of_confirmed_parent_profile(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(self.dsn, worker_owner="trusted-parent-worker")
+        baseline = replace(self.profile(), interests=("物理学",))
+        parent = await lifecycle.SubmitRun(SubmitRunCommand(
+            principal_id="trusted-parent", session_id=None,
+            task_kind="GENERATE_PLAN", input=baseline,
+            idempotency_key="trusted-parent-submit",
+        ))
+        parent_result = await self.publish_minimal_formal(parent.run_id, parent.session_id)
+        spoofed = replace(baseline, province="湖北", score=750,
+                          category="历史类", interests=("临床医学",))
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="trusted-parent", session_id=parent.session_id,
+            profile=spoofed, parent_result_version=parent_result,
+            message_text="只看湖南的学校", idempotency_key="trusted-parent-revision",
+        )
+        self.assertEqual(submission.task_kind, "REVISE_PLAN")
+        await lifecycle.run_due_work_once()
+        revised = await lifecycle.GetRun(
+            principal_id="trusted-parent", run_id=submission.run_id,
+        )
+        self.assertEqual(revised.current_interrupt.kind, "PROFILE_CONFIRM")
+        fields = revised.current_interrupt.payload["fields"]
+        self.assertEqual(fields["province"]["value"], "湖南")
+        self.assertEqual(fields["score"]["value"], 612)
+        self.assertEqual(fields["category"]["value"], "物理类")
+        self.assertEqual(fields["preferences.major_interests"]["value"], ["物理学"])
+        self.assertEqual(fields["preferences.required_provinces"]["value"], ["湖南"])
+        self.assertIsNone(revised.confirmed_profile_version)
+        old = await lifecycle.GetRun(principal_id="trusted-parent", run_id=parent.run_id)
+        self.assertEqual(old.result.result_version, parent_result)
+        conn = await self._connect()
+        try:
+            row = await (await conn.execute(
+                "SELECT fields FROM profile_revision WHERE profile_version = %s",
+                (old.confirmed_profile_version,),
+            )).fetchone()
+            self.assertEqual(row["fields"]["score"]["value"], 612)
+            self.assertEqual(row["fields"]["preferences.required_provinces"]["value"], [])
+        finally:
+            await conn.close()
+
     async def test_accepting_physics_related_majors_expands_only_the_interest_scope(
         self,
     ):
@@ -1102,10 +1147,17 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         )
 
     async def publish_minimal_formal(self, run_id, session_id):
+        from app.run_lifecycle import StructuredProfileInput
+        from app.run_lifecycle.profile import build_profile_fields
+
         profile_version = uuid4()
         result_version = uuid4()
         conn = await self._connect()
         try:
+            parent = await (await conn.execute(
+                "SELECT task_input FROM run WHERE run_id = %s", (run_id,),
+            )).fetchone()
+            parent_fields = build_profile_fields(StructuredProfileInput(**parent["task_input"]))
             await conn.execute(
                 """
                 INSERT INTO profile_revision (
@@ -1118,40 +1170,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                     profile_version,
                     session_id,
                     run_id,
-                    Jsonb(
-                        {
-                            "province": {
-                                "state": "PROVIDED",
-                                "source": "USER_FORM",
-                                "value": "湖南",
-                            },
-                            "application_year": {
-                                "state": "PROVIDED",
-                                "source": "USER_FORM",
-                                "value": 2025,
-                            },
-                            "category": {
-                                "state": "PROVIDED",
-                                "source": "USER_FORM",
-                                "value": "物理类",
-                            },
-                            "batch": {
-                                "state": "DEFAULT",
-                                "source": "SYSTEM_DEFAULT",
-                                "value": "本科批",
-                            },
-                            "score": {
-                                "state": "PROVIDED",
-                                "source": "USER_FORM",
-                                "value": 612,
-                            },
-                            "subjects": {
-                                "state": "PROVIDED",
-                                "source": "USER_FORM",
-                                "value": ["物理", "化学", "生物"],
-                            },
-                        }
-                    ),
+                    Jsonb(parent_fields),
                 ),
             )
             await conn.execute(

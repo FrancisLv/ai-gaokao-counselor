@@ -2,6 +2,99 @@
 
 项目开发过程中遇到的决策、踩坑与解决方案。
 
+## 湖南 2025 历史小闭环：实现与分层验证
+
+本节记录下方只读盘点之后的实施进展。计划仍为 `Executing`：代码接线、离线与合成隔离库验证已完成，第一阶段“已审核真实数据的结构化生成”及最后的真实模型／浏览器验收尚未完成。未修改缓存计划文件、正式库或既有 release，未代签、未调用真实模型、未提交 Git。
+
+### 实施范围与现状
+
+- 六校候选核验范围已确认：中国农业大学、湘潭大学、湖南科技大学、长沙理工大学、湖南农业大学、中南林业科技大学；确认范围不等于签署 `FULL`。本轮冻结契约为湖南／2025／物理类／本科批，预测历史为 2022–2024。
+- 历史 release：新增独立 `historical_demo.py`，配置 `HISTORICAL_DEMO_RELEASE_ID` 后精确锁定已发布且未撤销的版本，校验 manifest、范围与物理候选集合，不回退 latest；父报告修订继续绑定原冻结版本。检索历史时点来自 manifest，不修改系统时钟、来源有效期或审核时间。
+- 服务端采集：proto 仅追加类型化初始输入和恢复回答，gateway 鉴权后薄转发；先持久受理，再由 worker 调用独立 `intake.py`。模型仅提议白名单 patch、逐字依据和歧义项，确定性代码负责字段校验、补问、不可变 revision 与明确确认。初始和补问调用使用稳定 logical call ID；模型关闭、超时、预算拒绝或非法输出显式转表单。
+- 可信修订与隐私：修订基线来自有权访问的父结果及服务端已确认画像，不信任客户端替换父事实。敏感自由文本经 llmgw 输入治理拒绝外发；条件资格继续走 consent + `BACKFILL_ASK`，不扩大 ADR-0013 的报告模型数据范围。
+- 前端：接通首次输入、服务端补问、手工表单、重新确认与恢复；表单按 interrupt 隔离，轮询不覆盖编辑，重试复用幂等 key。SSE 逐帧保存游标并去重，断流由快照轮询兜底，刷新不自动确认。前后端灰度默认关闭，旧结构化入口仍可用。
+- 展示：入口、确认卡、报告和打印页明确“2025 历史参考、限定院校范围”，展示冻结院校／专业组与历史窗口，不更改结果类型或发布门禁。
+- 文档与评测：[Profile 契约 §10–11](specs/profile-contract.md#10-历史小闭环自然语言采集增量)、[LLM 契约 §13](specs/llm-gateway-contract.md#13-历史画像采集调用增量)、gap-analysis 和路线图已同步。[20 条语义评测草稿](../data/golden/profile-intake-hunan-2025-v0.1.0-draft.json)为 `PENDING_SIGNOFF`，记录模板为 `NOT_RUN`，实际错误数、费用与延迟均为 null；成本单位对齐治理账本的 `USD_MICRO`，尚无真实语义质量基线。
+
+### 故障与测试修正
+
+- 模拟模型解析返回后、revision 写入前 worker 中断：恢复复用 logical call ID，回答只应用一次，旧 revision 不变且仍需确认；该替身测试不单独证明真实供应商只计费一次。
+- 模拟旧 worker 租约过期并迟到返回：replacement worker 完成后，旧 worker 被 fencing 拒绝，不产生重复 revision。
+- 在真实 Chat 治理链路使用 fake provider，对画像原文与 `pending_questions` 的敏感样本验证稳定拒绝、无原文回显、provider 零调用且无 logical call 持久化。adapter 单测同时验证身份绑定、Schema、非敏感最小上下文和失败脱敏。
+- 两项旧 Playwright 断言与当前页面漂移：将“引用覆盖率”核对改为“报告核验”，保存操作对齐“检查并保存”及既有风险预览，新增“返回调整不保存／确认风险后保存”断言；没有为了测试修改业务流程。
+- 采集截图曾因聊天滚动容器位置裁切卡片顶部，改为截图前滚动到确认卡；已读取确认卡和历史打印截图，历史范围与标题可见。
+
+### 验证结果
+
+以下为本次实施期间的实际执行，离线、合成数据库与真实业务验收分开记录：
+
+| 层面 | 命令／范围 | 结果 |
+| --- | --- | --- |
+| Go | `make build && make check test` | 通过，包含三个 Go 服务及 charter-import 工具构建、sqlc 一致性、Go build/vet、wireinject 与单测 |
+| proto | 追加契约后执行 `make api PY=…`，再执行相关构建 | 通过；收尾阶段没有再次修改 proto 或手改生成物 |
+| Python 离线 | `make py-check py-test PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3` | orchestrator 共 492 项：262 通过、230 跳过；scripts 83 项通过 |
+| Python 定向隔离库 | 历史锁定、采集、会话、画像四套件 | 58 项通过；其中包含离线测试，不全部计为 SQL 集成 |
+| Python 完整隔离库 | 显式测试 DSN、禁用真实 algo 地址，完整 `test_*.py` discovery | 共 492 项：491 通过、1 跳过；跳过项需要真实 algo 服务 |
+| LLM 治理集成 | `TestProfileIntakeSensitiveInputNeverReachesProvider` 与 `TestChatRejectsDirectIdentifiersAndRawSensitiveFactsBeforePersistence` | 两个顶层测试通过，使用合成 PostgreSQL + bufconn + fake provider；未运行全部 Go integration |
+| 前端 | `npm --prefix frontend run build` 与 `npm --prefix frontend run test` | build 通过，17 个测试文件、97 项测试通过 |
+| 浏览器 | `E2E_REAL_GATEWAY=0 VITE_PROFILE_INTAKE_ENABLED=false PLAYWRIGHT_BASE_URL=http://127.0.0.1:15173 npm --prefix frontend run e2e -- --timeout=30000` | 13 通过、4 个真实 gateway 场景跳过；历史报告、打印标记与 PDF 输出检查通过 |
+| 补充检查 | `git diff --check`；IDE diagnostics | diff 检查通过；语言服务器未就绪，不把 IDE diagnostics 算作通过 |
+
+完整 PostgreSQL 回归仅指向专用合成库 `ai_gaokao_history_intake_test_20261205`。已核对夹具的测试库门禁与 schema 重建行为，串行执行；没有连接源业务库、启动真实 algo 或下载模型。复现命令：
+
+```sh
+env -u ORCHESTRATOR_ALGO_ADDR \
+  ORCHESTRATOR_TEST_DSN=postgresql:///ai_gaokao_history_intake_test_20261205 \
+  HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  PYTHONPATH=services/orchestrator:services/orchestrator/pb \
+  /Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3 \
+  -m unittest discover -s services/orchestrator/tests -p 'test_*.py' -q
+```
+
+浏览器证据为 mock 数据，位于本地 `frontend/test-results/`：历史采集 clarify／fallback 场景的 `historical-intake-confirmation.png`，以及历史独立报告场景的 `historical-report.png`、`historical-print.png`。这些是测试产物，不是六校真实推荐结果，也不算真实模型或真实规则验收。
+
+### 剩余验收前置
+
+1. 六校材料、规则、覆盖的人工审核与签字；当前代码不能替代审核。
+2. 在明确的隔离真实演示库准备统一不可变 release，保留来源和完整全省一分一段分母；核对源数据与复制结果的行数、分母、内容摘要、逐专业历史匹配及 2025 录取结果不进入预测窗口。`FULL_PROVINCE` manifest 声明本身不构成完整性证明。
+3. 先用结构化入口通过真实生成和拒绝路径，再由 Francis 定标语义草稿并明确真实模型调用授权与预算。
+4. 经授权完成真实生成、排序解释、限制修订、重新确认、保存、刷新恢复与故障验收，保留实际调用／降级记录和浏览器截图。
+
+上述条件未齐备前，不宣布真实小闭环完成，不把内部演示等同于 `V1_DEMO`／`V1_FORMAL` 发布达标。下方库盘点为此前时点事实，后续实施未重查源库。
+
+## 湖南 2025 历史小闭环：只读数据盘点
+
+> 以下保留初次盘点时点记录；当时“待确认范围／尚未改代码或测试”的状态已由上方实施记录更新，不代表当前进度。
+
+本轮执行已批准的历史小闭环计划，尚未通过第一阶段“结构化真实生成”验收。源库连接均设置 `default_transaction_read_only=on`，并确认 `transaction_read_only=on`；没有修改源库、创建演示库、代签审核或调用付费模型。
+
+### 当前库事实与阻塞
+
+- 主库 `ai_gaokao_counselor` 有 2022–2025 招生计划和一分一段数据，但 `rule_version`、`rule_coverage` 均为 0，不能直接作为真实资格闭环的数据源。
+- `ai_gaokao_migration_2025` 当前只有 1 份 `REVIEW_READY` 章程修订、1 个已发布规则集、5 条 `PUBLISHED` 规则和 2 条 `FULL` 覆盖声明；唯一学校为中国农业大学（`university_id=2578`、`school_id=557`）。历史全量迁移／20 份抽取试点报告是历史执行记录，不能替代当前库覆盖；本轮未查明数据变化原因。
+- 规则绑定 `rel_charter_import_7644d58806338fa58b3d`，状态为 `PUBLISHED`、未撤销，范围含湖南 2025 本科批物理类／历史类。manifest 为 `CHARTER_IMPORT`，含 1 文档、13 chunks；该 release 下没有 `release_component`，也没有招生计划、专业录取历史和一分一段数据。
+- 上述三类结构化数据全部绑定另一个已发布、未撤销版本 `rel_charter_import_f1c5a3c8b98c977da9eb`。因此既不能直接锁定规则版本就宣称可运行，也不能跨 release 临时拼读来绕过一致性要求。需要在明确的隔离环境准备统一、可追溯的新 release，保留原规则审核与证据来源。
+- 中国农业大学在湖南 2025 本科批有物理类 3 组／35 行专业计划、历史类 2 组／9 行专业计划；这些是原始计划计数，不是满足资格、选科或配比的候选数。该校不能单独支持“只看湖南学校”后成功生成新版的演示。
+- 2 条 `FULL` 分别为 `SUBJECT_REQUIREMENT`、`PHYSICAL_RESTRICTION`，作用域限定该校与 2025 年；不能外推到其他院校。规则涉及外语、色觉和单色识别字段，需沿现有候选驱动补问与 consent 流程处理，不得把敏感资格文本发给云端模型。
+- 已发布规则的 `valid_from` 是实际审核发布时间，章程的 `effective_from` 为 2025-01-01。历史检索时点与运行／审核时间须分别记录；不能倒改审核时间或系统时钟。
+
+### 待用户确认的候选范围
+
+建议先核验物理类：中国农业大学、湘潭大学、湖南科技大学、长沙理工大学、湖南农业大学、中南林业科技大学。这 6 校均查到湖南本科批 2025 计划及 2022、2023、2024 各年的专业录取记录；尚未证明逐专业历史匹配、来源完整性、所有规则覆盖或目标配比可满足。
+
+| 院校 | 2025 物理类计划组数 | 2025 物理类专业计划行数 |
+| --- | ---: | ---: |
+| 中国农业大学 | 3 | 35 |
+| 湘潭大学 | 10 | 172 |
+| 湖南科技大学 | 15 | 166 |
+| 长沙理工大学 | 11 | 149 |
+| 湖南农业大学 | 16 | 180 |
+| 中南林业科技大学 | 14 | 184 |
+
+湖南工商大学暂不列入建议首批：本次精确校名／湖南／本科批查询未查到 2023 年专业录取记录，历史类也未查到 2022 年记录；未据此推断其他身份或来源一定不存在。
+
+下一步需要用户确认候选范围（不是签署 `FULL`）并完成材料／规则审核，或提供另一份已审核数据 release。未经确认不构造真实演示数据。保留全省完整一分一段分母，预测历史仅使用 2022–2024；代码离线验证与真实模型／浏览器验收分开记录。当前尚未改业务代码或执行本轮测试。
+
 ## 上线与 Agent 求职路线图分析补记
 
 - 本次基于 `HEAD=566c1c7` 加当前工作区进行分析，新增 [上线、开源与 AI Agent 求职路线图](production-and-agent-career-roadmap.md)，不改业务代码、历史迁移或既有发布门禁。

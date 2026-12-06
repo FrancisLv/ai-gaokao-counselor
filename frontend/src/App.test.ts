@@ -2,6 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.vue";
+import { subscribeRunEvents } from "./api/gateway";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -13,9 +14,140 @@ function jsonResponse(body: unknown, status = 200): Response {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   localStorage.clear();
   sessionStorage.clear();
   history.replaceState({}, "", "/");
+});
+
+describe("服务端自然语言采集", () => {
+  it("SSE 断流后从已消费游标重连并忽略重复事件", async () => {
+    vi.useFakeTimers();
+    const abort = new AbortController();
+    const encoder = new TextEncoder();
+    const frame = (seq: number) => encoder.encode(`data: ${JSON.stringify({
+      runId: "run-1", eventSeq: seq, stateVersion: seq, type: "INTERRUPT", stage: "INTAKE",
+    })}\n\n`);
+    let pulls = 0;
+    const broken = new ReadableStream({
+      pull(controller) {
+        if (pulls++ === 0) controller.enqueue(frame(1));
+        else controller.error(new Error("测试断流"));
+      },
+    }, { highWaterMark: 0 });
+    const replay = new ReadableStream({
+      start(controller) {
+        controller.enqueue(frame(1));
+        controller.enqueue(frame(2));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(broken))
+      .mockResolvedValueOnce(new Response(replay));
+    vi.stubGlobal("fetch", fetchMock);
+    const events: number[] = [];
+    const task = subscribeRunEvents({
+      runId: "run-1", afterEventSeq: 0, signal: abort.signal,
+      onEvent(event) {
+        events.push(Number(event.eventSeq));
+        if (Number(event.eventSeq) === 2) abort.abort();
+      },
+    });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(500);
+    await task;
+    expect(events).toEqual([1, 2]);
+    expect(fetchMock.mock.calls[1][0]).toBe("/v1/runs/run-1/events?after_event_seq=1");
+  });
+
+  it("发送类型化原文，不在浏览器扩写专业", async () => {
+    vi.stubEnv("VITE_PROFILE_INTAKE_ENABLED", "true");
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) =>
+      String(input) === "/v1/plans"
+        ? jsonResponse({ runId: "run-1", sessionId: "session-1", status: "accepted" })
+        : jsonResponse({ sessions: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App);
+    await flushPromises();
+    const textarea = wrapper.get('textarea[aria-label="输入消息"]');
+    await textarea.setValue("湖南物理类 580 分，物化生，喜欢计算机");
+    await textarea.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    const call = fetchMock.mock.calls.find(([url]) => url === "/v1/plans")!;
+    expect(JSON.parse(call[1]!.body as string)).toEqual({
+      natural_language_input: { text: "湖南物理类 580 分，物化生，喜欢计算机" },
+      idempotency_key: expect.any(String),
+    });
+    expect(wrapper.get(".chat-inspector").text()).not.toContain("计算机科学与技术");
+    wrapper.unmount();
+  });
+
+  it("恢复补问并通过同一中断发送自然语言，不显示确认按钮", async () => {
+    history.replaceState({}, "", "/?run=run-1");
+    vi.useFakeTimers();
+    const run = waitingRunView();
+    run.currentInterrupt.kind = "INTAKE_ASK";
+    const baseFetch = routeFetch({ run: { ...run, currentInterrupt: {
+      ...run.currentInterrupt,
+      intakeParse: { status: "NEEDS_CLARIFICATION", questions: ["计算机具体指哪个完整专业？"] },
+    } } });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith(":resume")
+        ? jsonResponse({ runId: "run-1", sessionId: "session-1", status: "accepted" })
+        : baseFetch(input, init));
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.text()).toContain("计算机具体指哪个完整专业？");
+    expect(wrapper.text()).not.toContain("确认画像并继续");
+    const textarea = wrapper.get('textarea[aria-label="输入消息"]');
+    await textarea.setValue("计算机科学与技术");
+    await textarea.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith(":resume"))!;
+    expect(JSON.parse(call[1]!.body as string)).toMatchObject({
+      runId: "run-1", interruptId: run.currentInterrupt.interruptId,
+      profileVersion: run.currentInterrupt.profileVersion,
+      naturalLanguageAnswer: { text: "计算机科学与技术" },
+    });
+    expect(wrapper.text()).toContain("仍需再次确认画像");
+    wrapper.unmount();
+  });
+
+  it("模型失败显示表单并要求显式放弃未执行要求，刷新不丢编辑", async () => {
+    history.replaceState({}, "", "/?run=run-1");
+    vi.useFakeTimers();
+    const run = waitingRunView();
+    run.currentInterrupt.kind = "INTAKE_ASK";
+    const baseFetch = routeFetch({ run: { ...run, currentInterrupt: {
+      ...run.currentInterrupt,
+      intakeParse: { status: "FORM_REQUIRED", reason: "INTAKE_MODEL_DISABLED", questions: ["请使用表单"], unsupportedRequirements: ["学费上限"] },
+    } } });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith(":resume")
+        ? jsonResponse({ runId: "run-1", sessionId: "session-1", status: "accepted" })
+        : baseFetch(input, init));
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.text()).toContain("自然语言解析未完成");
+    expect(wrapper.text()).toContain("学费上限");
+    expect(wrapper.find('textarea[aria-label="输入消息"]').exists()).toBe(false);
+    await wrapper.get('.intake-form input[aria-label="高考分数"]').setValue("590");
+    await vi.advanceTimersByTimeAsync(650);
+    expect((wrapper.get('.intake-form input[aria-label="高考分数"]').element as HTMLInputElement).value).toBe("590");
+    await wrapper.get(".intake-form").trigger("submit");
+    expect(wrapper.text()).toContain("请先核对未执行的要求");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith(":resume"))).toBe(false);
+    await wrapper.get('.intake-form input[type="checkbox"]').setValue(true);
+    await wrapper.get(".intake-form").trigger("submit");
+    await flushPromises();
+    const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith(":resume"))!;
+    expect(JSON.parse(call[1]!.body as string).answerFields.fields.score.intValue).toBe(590);
+    wrapper.unmount();
+  });
 });
 
 describe("conversation-first plan flow", () => {

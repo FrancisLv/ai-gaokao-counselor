@@ -2220,7 +2220,32 @@ button {
 
 }
 
+.historical-scope {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid #b58b3b;
+  border-radius: 8px;
+  background: #fff9ec;
+  color: #624d26;
+  overflow-wrap: anywhere;
+}
+
+.historical-scope p {
+  margin: 6px 0;
+  font-size: 13px;
+}
+
 @media print {
+  .historical-scope {
+    display: block !important;
+    break-inside: avoid;
+    font-size: 9pt;
+  }
+
+  .historical-scope p {
+    font-size: 8pt;
+  }
+
   @page {
     size: A4 portrait;
     margin: 12mm 10mm 16mm;

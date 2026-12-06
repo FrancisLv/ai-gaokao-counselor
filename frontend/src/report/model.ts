@@ -2,8 +2,28 @@ import type {
   FormalReportSection,
   FormalResult,
   HistoricalAdmissionReference,
+  HistoricalDemoView,
   RunView,
 } from "../api/types";
+
+export function historicalScopeLines(demo: HistoricalDemoView): string[] {
+  return [
+    demo.notice,
+    `${demo.province} · ${demo.applicationYear} · ${demo.category} · ${demo.batch}；历史窗口：${demo.historyYears.join("、")}；章程检索时点：${demo.retrievalAsOf}`,
+    ...demo.schools.map(
+      (school) => `${school.name}：${school.majorGroups.join("、")}`,
+    ),
+    `冻结版本：${demo.releaseId}；来源版本：${demo.sourceReleaseIds.join("、")}`,
+  ];
+}
+
+export function renderHistoricalScope(demo?: HistoricalDemoView): string {
+  if (!demo) return "";
+  return `<section class="historical-scope" aria-label="历史参考范围">
+    <strong>2025 历史参考、限定院校范围</strong>
+    ${historicalScopeLines(demo).map((line) => `<p>${escapeHtml(line)}</p>`).join("")}
+  </section>`;
+}
 
 export function reportVerificationLabel(status: string): string {
   return status === "PASS" ? "已通过" : "请查看说明";

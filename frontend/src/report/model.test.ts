@@ -8,8 +8,33 @@ import {
   pdfFilename,
   rankPercentile,
   reportVerificationLabel,
+  renderHistoricalScope,
 } from "./model";
 import type { CandidateSection } from "./model";
+
+describe("历史范围展示", () => {
+  it("普通报告不添加历史清单", () => {
+    expect(renderHistoricalScope()).toBe("");
+  });
+
+  it("报告与 PDF 使用同一冻结范围，并转义来源文本", () => {
+    const html = renderHistoricalScope({
+      schemaVersion: 1, releaseId: "rel-demo", province: "湖南",
+      applicationYear: 2025, category: "物理类", batch: "本科批",
+      historyYears: [2022, 2023, 2024], rankPopulationScope: "FULL_PROVINCE",
+      retrievalAsOf: "2025-06-30", sourceReleaseIds: ["source"],
+      schools: [{ universityId: "1", name: "<script>测试</script>", majorGroups: ["（101）"] }],
+      notice: "内部演示，不保证录取。",
+    });
+    expect(html).toContain("2025 历史参考、限定院校范围");
+    expect(html).toContain("2022、2023、2024");
+    expect(html).toContain("2025-06-30");
+    expect(html).toContain("冻结版本：rel-demo");
+    expect(html).toContain("来源版本：source");
+    expect(html).toContain("&lt;script&gt;测试&lt;/script&gt;：（101）");
+    expect(html).not.toContain("<script>");
+  });
+});
 
 describe("candidateIntroduction", () => {
   it("keeps the current-year majors and plan without repeating history facts", () => {

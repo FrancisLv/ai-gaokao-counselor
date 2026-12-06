@@ -22,6 +22,8 @@ from app.run_lifecycle import (
     ChatMessageInput,
     ConfirmProfileAnswer,
     DeclineFieldsAnswer,
+    NaturalLanguageInput,
+    NaturalLanguageAnswer,
     PolicyQaInput,
     RegionAnswer,
     RunEvent,
@@ -217,6 +219,12 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             session_id = UUID(request.session_id) if request.session_id else None
         except ValueError:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_SESSION_ID")
+        if sum(request.HasField(key) for key in (
+            "profile_input", "policy_input", "natural_language_input"
+        )) > 1:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "RUN_INPUT_CONFLICT")
+        if request.HasField("natural_language_input") and request.task_kind != orchestrator_pb2.GENERATE_PLAN:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "PROFILE_UNSUPPORTED_INPUT")
         if request.task_kind == orchestrator_pb2.POLICY_QA:
             policy = request.policy_input
             if not policy.query_text.strip():
@@ -253,7 +261,11 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                     principal_id=principal_id,
                     session_id=session_id,
                     task_kind=task_kind,
-                    input=self._structured_profile(request.profile_input),
+                    input=(
+                        NaturalLanguageInput(text=request.natural_language_input.text)
+                        if request.HasField("natural_language_input")
+                        else self._structured_profile(request.profile_input)
+                    ),
                     idempotency_key=request.idempotency_key,
                     parent_result_version=(
                         UUID(request.parent_result_version)
@@ -319,6 +331,8 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             answer = DeclineFieldsAnswer(
                 field_keys=tuple(request.decline_fields.field_keys),
             )
+        elif answer_kind == "natural_language_answer":
+            answer = NaturalLanguageAnswer(text=request.natural_language_answer.text)
         elif answer_kind == "region_answer":
             answer = RegionAnswer(
                 clarification_id=request.region_answer.clarification_id,
@@ -775,6 +789,10 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             "RUN_FORBIDDEN": grpc.StatusCode.PERMISSION_DENIED,
             "EVENT_CURSOR_EXPIRED": grpc.StatusCode.OUT_OF_RANGE,
             "RELEASE_UNAVAILABLE": grpc.StatusCode.FAILED_PRECONDITION,
+            "NATURAL_LANGUAGE_INPUT_INVALID": grpc.StatusCode.INVALID_ARGUMENT,
+            "NATURAL_LANGUAGE_ANSWER_NOT_ALLOWED": grpc.StatusCode.FAILED_PRECONDITION,
+            "HISTORICAL_DEMO_MANIFEST_INVALID": grpc.StatusCode.FAILED_PRECONDITION,
+            "HISTORICAL_DEMO_SCOPE_MISMATCH": grpc.StatusCode.FAILED_PRECONDITION,
             "RELEASE_REVOKED": grpc.StatusCode.FAILED_PRECONDITION,
             "IDEMPOTENCY_CONFLICT": grpc.StatusCode.ABORTED,
             "RUN_STATE_CONFLICT": grpc.StatusCode.ABORTED,

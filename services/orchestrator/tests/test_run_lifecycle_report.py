@@ -1176,6 +1176,7 @@ class FormalReportWireCompatibilityTests(unittest.TestCase):
                 "claim_ids": 4,
                 "unverified_facts": 5,
                 "degradation_reason": 6,
+                "historical_demo": 7,
             },
         )
         section_fields = {

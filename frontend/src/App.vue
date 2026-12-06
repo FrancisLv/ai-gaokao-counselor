@@ -3,6 +3,8 @@ import { computed, nextTick, ref, watch } from "vue";
 
 import type { FormalReportSection, ProfileFieldView } from "./api/types";
 import ReportCard from "./components/ReportCard.vue";
+import HistoricalScope from "./components/HistoricalScope.vue";
+import ProfileIntakeForm from "./components/ProfileIntakeForm.vue";
 import WorkspaceSidebar from "./components/WorkspaceSidebar.vue";
 import { useConversation } from "./composables/useConversation";
 
@@ -29,10 +31,11 @@ const isWelcome = computed(() => chat.stage === "welcome");
 const hasReport = computed(() => Boolean(chat.reportRun?.formalResult));
 const showComposer = computed(
   () =>
-    !["welcome", "preferences", "region", "running", "confirm"].includes(
+    !["welcome", "preferences", "region", "running"].includes(
       chat.stage,
     ) &&
     chat.stage !== "backfill" &&
+    !chat.intakeFormVisible &&
     (chat.stage !== "failed" || hasReport.value),
 );
 const reportSections = computed(
@@ -321,6 +324,7 @@ function showConfirmationField(
         <div class="welcome-logo">愿</div>
         <h1>把复杂的志愿填报，聊明白。</h1>
         <p>我会先了解你的分数、选科和偏好，再逐步核验数据并生成推荐报告。</p>
+        <p class="historical-scope">2025 历史参考。历史演示仅面向限定院校范围，具体清单以服务端确认卡为准；请使用虚构画像，不用于当前年度报考。</p>
         <div class="welcome-prompts">
           <button
             type="button"
@@ -570,15 +574,30 @@ function showConfirmationField(
           </div>
 
           <div
-            v-if="chat.stage === 'confirm' && chat.currentInterrupt"
+            v-if="['confirm', 'intake'].includes(chat.stage) && chat.currentInterrupt && chat.canAnswerIntake"
             class="chat-message assistant"
           >
             <div class="avatar">愿</div>
             <div class="profile-confirm-card">
               <div class="card-heading">
-                <h3>请确认我理解的画像</h3>
-                <span class="session-badge">待确认</span>
+                <h3>{{ chat.stage === 'intake' ? '请补充或澄清画像' : '请确认我理解的画像' }}</h3>
+                <span class="session-badge">{{ chat.stage === 'intake' ? '待补充' : '待确认' }}</span>
               </div>
+              <HistoricalScope :demo="chat.currentInterrupt.historicalDemo" />
+              <p v-if="chat.currentInterrupt.intakeParse?.status === 'FORM_REQUIRED'" role="status">
+                自然语言解析未完成，请使用结构化表单。系统没有自动确认或猜测画像。
+              </p>
+              <ul v-if="chat.currentInterrupt.intakeParse?.questions?.length">
+                <li v-for="question in chat.currentInterrupt.intakeParse.questions" :key="question">{{ question }}</li>
+              </ul>
+              <p v-if="chat.currentInterrupt.intakeParse?.unsupportedRequirements?.length">
+                以下要求尚未执行：{{ chat.currentInterrupt.intakeParse.unsupportedRequirements.join('、') }}
+              </p>
+              <ul v-if="chat.currentInterrupt.findings?.length">
+                <li v-for="(finding, index) in chat.currentInterrupt.findings" :key="index">
+                  {{ finding.fieldKeys.map(fieldLabel).join('、') }}：{{ finding.code }}
+                </li>
+              </ul>
               <div class="profile-grid">
                 <div
                   v-for="([key, field]) in confirmationFields"
@@ -590,7 +609,21 @@ function showConfirmationField(
                   <span>{{ fieldStateLabel(field.state) }}</span>
                 </div>
               </div>
+              <details v-if="chat.currentInterrupt.intakeParse?.evidence && Object.keys(chat.currentInterrupt.intakeParse.evidence).length">
+                <summary>本轮解析依据（变更仍需确认）</summary>
+                <p v-for="(quote, key) in chat.currentInterrupt.intakeParse.evidence" :key="key">{{ fieldLabel(String(key)) }}：{{ quote }}</p>
+              </details>
+              <ProfileIntakeForm
+                v-if="chat.intakeFormVisible"
+                :key="chat.currentInterrupt.interruptId"
+                :fields="chat.currentInterrupt.fields ?? {}"
+                :busy="chat.busy"
+                :needs-acknowledgement="Boolean(chat.currentInterrupt.intakeParse && chat.currentInterrupt.intakeParse.status !== 'PARSED')"
+                @submit="chat.submitIntakeForm"
+              />
+              <button v-else class="secondary-button" type="button" @click="chat.intakeFormVisible = true">使用结构化表单修改</button>
               <button
+                v-if="chat.currentInterrupt.kind === 'PROFILE_CONFIRM' && !chat.intakeFormVisible"
                 class="primary-button"
                 :disabled="chat.busy"
                 type="button"

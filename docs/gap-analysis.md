@@ -24,11 +24,23 @@
 四服务一句话快照：
 
 - **svc-algo（Go）**：既有四 RPC 全部实现（`RankConvert / EstimateProb / CheckConstraints / OptimizeWishlist`）；`EvaluateEligibility` 已具备 release-bound 规则、生命周期、覆盖声明、受限 AST、条件字段 typed facts，以及专业五态与组级硬门禁。组内任一 FAIL 使整组不可推荐；薄 service + biz usecase 分层，仍是当前最成体系的已实现能力。
-- **svc-orchestrator（Python/LangGraph）**：🟡 RunLifecycle 已提供持久 run/interrupt/租约与受控算法预览，`RetrievePolicy` 与在线检索节点已接线；自然语言画像、完整 POLICY_QA 子图、Strategy/Critic/report 等业务节点仍待实现，未调用 llmgw。
-- **svc-gateway（Go）**：⛔ 三个入口方法（`CreatePlan / ConfirmProfile / BackfillProfile`）全部 `return errors.New("TODO")`。
+- **svc-orchestrator（Python/LangGraph）**：RunLifecycle 已提供持久 run/interrupt/租约、画像补问与确认、算法执行和事实验证；`RetrievePolicy`、受控报告叙事及报告后意图分类已接线，后两者通过 llmgw 调用。首次服务端自然语言画像已由独立 `intake.py` 和 worker 接线（默认灰度关闭），具备类型化补问、显式降级和重新确认；完整 POLICY_QA 答案和 Critic 仍未实现，真实语义质量待授权评测。旧 `graph/nodes` 草图不能作为生产能力依据。
+- **svc-gateway（Go）**：`CreatePlan / ConfirmProfile / BackfillProfile` 已转发 RunLifecycle，并有身份校验、CSRF 和事件接口。`CreatePlan` 已追加与旧 `user_text` 结构化 JSON 互斥的类型化自然语言输入；`ResumeRun` 薄转发补问／修正，principal 取鉴权上下文，不在 gateway 调模型。
 - **svc-llm-gateway（Go）**：🟢 治理 seam 与 DeepSeek provider 已具备可信 principal、session/run/release 校验、封闭角色与消息协议白名单、release-bound route/模型白名单/价格、注册 prompt/schema、结构化输出、六类数据分类、原子预算、主备 attempt、未知费用对账、缓存及类型化 `Chat/StreamChat`；报告叙事和模糊意图分类已接 orchestrator，失败时确定性降级。真实调用仍需注入 DeepSeek key；账单对账 adapter 和真实付费模型质量评测需继续补。
 
 ---
+
+### 当前执行：湖南 2025 历史小闭环
+
+优先完成限定院校范围的“输入 → 补问 → 确认 → 推荐 → 解释 → 修订”，不扩展通用政策答案、Critic、平台功能或公网部署，也不把内部闭环等同于 PRD 的 `V1_DEMO`／`V1_FORMAL` 发布达标。
+
+只读盘点仍未找到可直接验收的统一 release：主库规则及覆盖为空；`ai_gaokao_migration_2025` 仅中国农业大学有 5 条已发布规则、2 条限定该校的 `FULL` 声明。规则绑定 `rel_charter_import_7644d58806338fa58b3d`，招生计划／历史／一分一段绑定 `rel_charter_import_f1c5a3c8b98c977da9eb`，两者不能互相替代。当前 staging 的章程数量也不再等于下文历史迁移报告中的数量。
+
+[只读盘点](dev-log.md#湖南-2025-历史小闭环只读数据盘点)保留盘点时点事实，本轮后续未重查源库。六校候选范围已确认：中国农业大学、湘潭大学、湖南科技大学、长沙理工大学、湖南农业大学、中南林业科技大学；这不是 `FULL` 覆盖签字。
+
+已实现精确历史 release 锁定、manifest／候选集合门禁、历史范围展示、服务端类型化采集和前端补问／确认／表单降级。修订基线取父结果的服务端确认画像；SSE 游标恢复与轮询并行。合成隔离库已验证锁定不回退、父画像防篡改、回答幂等、worker 在解析后中断恢复及租约 fencing。离线浏览器已验证补问重试、表单不被轮询覆盖、刷新仍需确认、历史报告／打印范围；不能算真实模型验收。完整合成库回归 491 项通过、1 项真实 algo 测试跳过，浏览器 13 项通过、4 项真实 gateway 场景跳过；分层结果及复现命令见 [实施记录](dev-log.md#湖南-2025-历史小闭环实现与分层验证)。
+
+[Profile 契约 §10–11](specs/profile-contract.md#10-历史小闭环自然语言采集增量)和 [20 条语义评测草稿](../data/golden/profile-intake-hunan-2025-v0.1.0-draft.json)已补，关键预期仍为 `PENDING_SIGNOFF`，没有真实字段错误率或费用／耗时基线。真实材料审核、隔离统一 release、全省一分一段分母及内容完整性证明、结构化真实生成和模型授权仍是阻塞条件；历史 `FULL_PROVINCE` manifest 声明不能代替完整性证明。
 
 ## 1. FR × 现状矩阵
 
@@ -38,7 +50,7 @@
 
 | FR | 现状 | 证据（文件:行） | 剩余工作 | 关联 | 里程碑 |
 | --- | --- | --- | --- | --- | --- |
-| FR-01 对话式画像采集（P0） | 🟡 | `graph/state.py:83` 确定性闸门 `check_completeness` 已实现；`graph/nodes/intake.py:12` 节点为 TODO 桩（无 LLM 解析、无 interrupt 追问） | 接 llmgw `role=profile` 解析 user_text→profile；缺项生成追问并 `interrupt()`；字段口径改 `category`（非 track）、主输入仅分数；TypedDict 换运行时校验（Pydantic） | P1-02, P1-14, §9.2 | M2/M3 |
+| FR-01 对话式画像采集（P0） | 已接线，真实验收待完成 | `intake.py`、追加 proto、gateway 和 `useConversation.ts`：先受理再解析、白名单／证据校验、不可变 revision、补问／确认、显式表单降级；服务端／前端独立灰度默认关闭，旧结构化路径保留 | 用户定标语义集；已审核统一历史 release 与授权真实模型下的多轮质量和费用验证 | P1-02, P1-14, §9.2 | 历史小闭环实施中 |
 | FR-02 画像确认 HITL（P0） | ✅ 前后端已接 | `migrations/09_profile_run_lifecycle.sql`、`app/run_lifecycle` 实现不可变画像 revision、确认卡 interrupt 与 ResumeRun；gateway `/v1/plans/{session_id}/profile:confirm` 和前端画像卡已真实联调 | 后续仅补更多条件必需字段的确认交互 | P1-03, P1-13, §9.1 | M2 已接 |
 | FR-03 条件必需按需补问（P0） | 🟡 有冲突 | `graph/nodes/check_conditional.py:15` 现实现为「问所有条件字段」，`:13` TODO 注明应由候选硬要求驱动 | 改为候选驱动（候选无体检限制则不问体检）；接 backfill interrupt；UNKNOWN 不放行 | P1-02 | M2 |
 
@@ -86,7 +98,7 @@
 > 聚合计划为 14 条 `EXCEPTION`、12 条信息/样本、`AUTO=0`。尚无人工决定、覆盖签字或规则发布。
 > 详见 `docs/charter-extraction-pilot-report.md`。
 | FR-04 多轮修正与协商探索（P1） | 🟡 报告后筛选修订已接 | 报告后消息由 orchestrator 路由：解释创建绑定父结果的 `EXPLAIN_RESULT`，省份/城市/专业/学校层次/院校排除/风险变化创建 `REVISE_PLAN`；省份与城市分别使用独立硬约束。专业“想学 / 喜欢”只写受控名称软兴趣，“只看 / 仅限”才写 `required_major_names` 精确硬限定，相关专业扩围必须用户明确接受。明确“增加冲档”由 deterministic 规则直接写入偏冲刺与 `MORE_RUSH`，即使风险偏好已是偏冲刺也执行目标档门禁；含义模糊时才进入受限 LLM，意图调用只携带当前风险偏好和冲稳保数量。若修订后目标档没有实际增加则以 `TARGET_ALLOCATION_UNSATISFIED` 保留旧报告。无关问题与范围外问题分别返回 `off_topic / out_of_scope`，安全危机输入优先 `safety_support`，三者均不创建 run。同一 session 记录 `parent_result_version`，重新确认画像并完整重算，旧结果不可变。大区表达使用 release 绑定的七区目录和结构化 `SELECT_PROVINCES` 澄清；未确认时不创建修订 run，确认后只固化具体省份，显式取消才可绕过该限制 | 任意自然语言约束抽取、Critic 协商与软偏好增量复用仍待增强；当前不支持的约束必须明确澄清 | P1-13 | M6 进行中 |
-| FR-05 SSE 流式输出（P0） | ✅ RunLifecycle 侧 | `WatchRun` 提供持久 `event_seq`、typed progress/interrupt/result/error、游标补发和断线重订；gateway 已接 RunLifecycle 命令 | HTTP SSE 具体响应适配与前端重连仍属后续接线 | P1-08 | M2 已接 |
+| FR-05 SSE 流式输出（P0） | ✅ RunLifecycle 侧 | `WatchRun` 提供持久 `event_seq`、typed progress/interrupt/result/error、游标补发和断线重订；gateway 已接 RunLifecycle 命令 | HTTP SSE 已适配；自然语言采集接入逐帧游标去重、断流重连与快照轮询兜底，真实全栈故障验收待补 | P1-08 | M2 已接 |
 | FR-06 任务状态机与超时（P0） | ✅ RunLifecycle 侧 | `app/run_lifecycle` 实现 QUEUED / RUNNING / WAITING_HITL / 终态、interrupt、租约 epoch、执行/HITL 时限与取消竞态；gateway 旧入口转同一命令 | 生产容量与外部队列扩展不在 M2 最小底座 | P1-01(生命周期), P1-10, P2-01, §9.1 | M2 已接 |
 | FR-07 幂等与断点续跑（P0） | ✅ RunLifecycle 侧 | 官方 `langgraph-checkpoint-postgres` 承载画像→算法预览业务图与内部执行闸门；receipt/interrupt 原子恢复，租约 fencing 防旧 worker 写入 | 更大吞吐调度后续演进 | P1-09, P1-10, §6.3 | M2 已接 |
 

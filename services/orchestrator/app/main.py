@@ -19,6 +19,7 @@ async def _serve() -> None:
     from app.run_lifecycle.conversation_intent import (
         GrpcConversationIntentClassifier,
     )
+    from app.run_lifecycle.intake import GrpcIntakeParser
     from app.run_lifecycle.llm_report import GrpcReportNarrativeWriter
     from app.run_lifecycle.policy import PostgresPolicyRetriever
     from app.run_lifecycle.worker import RunLifecycleWorker
@@ -52,6 +53,13 @@ async def _serve() -> None:
         RunLifecycle(
             dsn,
             auto_profile=False,
+            historical_demo_release_id=os.getenv("HISTORICAL_DEMO_RELEASE_ID"),
+            intake_parser=(
+                GrpcIntakeParser(llm_gateway_channel)
+                if llm_gateway_channel is not None
+                and os.getenv("PROFILE_INTAKE_ENABLED", "false").lower() == "true"
+                else None
+            ),
             algo_client=algo_client,
             policy_retriever=PostgresPolicyRetriever(
                 dsn,

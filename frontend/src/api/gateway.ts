@@ -1360,6 +1360,44 @@ export async function createPlan(
   return parseResponse<CreatePlanReply>(response);
 }
 
+export async function createNaturalLanguagePlan(
+  text: string,
+  idempotencyKey: string,
+): Promise<CreatePlanReply> {
+  const response = await fetch("/v1/plans", {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({
+      natural_language_input: { text },
+      idempotency_key: idempotencyKey,
+    }),
+  });
+  return parseResponse<CreatePlanReply>(response);
+}
+
+export type IntakeAnswer =
+  | { naturalLanguageAnswer: { text: string } }
+  | { answerFields: { fields: Record<string, ProfileFieldView> } }
+  | { rejectOrEditProfile: { patch: Record<string, ProfileFieldView> } };
+
+export async function resumeIntake(
+  command: {
+    runId: string;
+    interruptId: string;
+    expectedStateVersion: number;
+    profileVersion: string;
+    idempotencyKey: string;
+  },
+  answer: IntakeAnswer,
+): Promise<CreatePlanReply> {
+  const response = await fetch(`/v1/runs/${encodeURIComponent(command.runId)}:resume`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ ...command, ...answer }),
+  });
+  return parseResponse<CreatePlanReply>(response);
+}
+
 export async function listSessions(): Promise<SessionSummary[]> {
   const response = await fetch("/v1/sessions?limit=20", {
     headers: headers(false),
@@ -1706,7 +1744,11 @@ export async function subscribeRunEvents(
         throw await toGatewayError(response);
       }
       options.onConnectionChange?.(true);
-      cursor = await consumeEventStream(response, cursor, options.onEvent);
+      cursor = await consumeEventStream(response, cursor, (event) => {
+        // 每帧推进游标，随后断流也不会从本次连接起点重复回放。
+        cursor = Math.max(cursor, Number(event.eventSeq));
+        options.onEvent(event);
+      });
       options.onConnectionChange?.(false);
       if (options.signal.aborted) return;
       await delay(250, options.signal);
@@ -1749,8 +1791,8 @@ async function consumeEventStream(
       const frame = buffer.slice(0, boundary);
       buffer = buffer.slice(boundary + 2);
       const parsed = parseEventFrame(frame);
-      if (parsed) {
-        cursor = Math.max(cursor, Number(parsed.eventSeq));
+      if (parsed && Number(parsed.eventSeq) > cursor) {
+        cursor = Number(parsed.eventSeq);
         onEvent(parsed);
       }
       boundary = buffer.indexOf("\n\n");
