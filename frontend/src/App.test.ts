@@ -105,6 +105,7 @@ describe("服务端自然语言采集", () => {
     expect(wrapper.text()).not.toContain("确认画像并继续");
     expect(wrapper.text()).not.toContain("使用结构化表单修改");
     expect(wrapper.find(".intake-form").exists()).toBe(false);
+    expect(wrapper.find(".profile-grid").exists()).toBe(false);
     const textarea = wrapper.get('textarea[aria-label="输入消息"]');
     expect(document.activeElement).toBe(textarea.element);
     await textarea.setValue("计算机科学与技术");
@@ -181,6 +182,7 @@ describe("服务端自然语言采集", () => {
 
     expect(wrapper.text()).toContain("请确认我理解的画像");
     expect(wrapper.text()).toContain("改用结构化表单填写");
+    expect(wrapper.find(".profile-grid").exists()).toBe(true);
     expect(wrapper.find('textarea[aria-label="输入消息"]').exists()).toBe(true);
     expect(wrapper.find(".intake-form").exists()).toBe(false);
     wrapper.unmount();

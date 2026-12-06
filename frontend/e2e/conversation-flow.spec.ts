@@ -61,6 +61,7 @@ for (const mode of ["clarify", "fallback"] as const) {
     await page.goto("/?run=run-conversation");
     await expect(page.getByText("请补充或澄清画像")).toBeVisible();
     await expect(page.getByRole("button", { name: "确认画像并继续" })).toHaveCount(0);
+    await expect(page.locator(".profile-grid")).toHaveCount(0);
     if (mode === "clarify") {
       await expect(
         page.getByRole("button", { name: "改用结构化表单填写" }),

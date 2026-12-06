@@ -616,7 +616,7 @@ function showConfirmationField(
                   {{ finding.fieldKeys.map(fieldLabel).join('、') }}：{{ finding.code }}
                 </li>
               </ul>
-              <div class="profile-grid">
+              <div v-if="chat.stage === 'confirm'" class="profile-grid">
                 <div
                   v-for="([key, field]) in confirmationFields"
                   :key="key"
@@ -627,7 +627,7 @@ function showConfirmationField(
                   <span>{{ fieldStateLabel(field.state) }}</span>
                 </div>
               </div>
-              <details v-if="chat.currentInterrupt.intakeParse?.evidence && Object.keys(chat.currentInterrupt.intakeParse.evidence).length">
+              <details v-if="chat.stage === 'confirm' && chat.currentInterrupt.intakeParse?.evidence && Object.keys(chat.currentInterrupt.intakeParse.evidence).length">
                 <summary>本轮解析依据（变更仍需确认）</summary>
                 <p v-for="(quote, key) in chat.currentInterrupt.intakeParse.evidence" :key="key">{{ fieldLabel(String(key)) }}：{{ quote }}</p>
               </details>
