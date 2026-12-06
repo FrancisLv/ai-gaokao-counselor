@@ -35,6 +35,10 @@ describe("charter materials admin", () => {
                 created_by: "reviewer",
                 created_at: "2026-11-26T14:47:47Z",
                 file_count: 1,
+                university_names: ["中南林业科技大学"],
+                document_titles: [
+                  "中南林业科技大学2025年普通本科招生章程",
+                ],
               },
             ],
           });
@@ -47,9 +51,20 @@ describe("charter materials admin", () => {
 
     expect(wrapper.find("#upload-charter").exists()).toBe(true);
     expect(wrapper.find(".material-batch-card").text()).toContain("已被替代");
+    expect(wrapper.find(".material-batch-card").text()).toContain(
+      "中南林业科技大学2025年普通本科招生章程",
+    );
+    expect(wrapper.find(".material-batch-card").text()).toContain(
+      "charter_import_aaaaaaaaaaaaaaaa",
+    );
     expect(wrapper.find(".material-batch-card").text()).not.toContain(
       "待补充来源",
     );
+    const search = wrapper.get('input[aria-label="搜索导入批次"]');
+    await search.setValue("中南林业科技大学");
+    expect(wrapper.findAll(".material-batch-card")).toHaveLength(1);
+    await search.setValue("不存在的大学");
+    expect(wrapper.findAll(".material-batch-card")).toHaveLength(0);
     wrapper.unmount();
   });
 

@@ -54,6 +54,8 @@ const filteredImports = computed(() => {
     [
       item.import_id,
       item.source_channel,
+      ...(item.university_names ?? []),
+      ...(item.document_titles ?? []),
       stateLabel(item.status),
       item.status,
     ]
@@ -74,6 +76,31 @@ const attentionCount = computed(
 const readyForReviewCount = computed(
   () => imports.value.filter((item) => item.status === "REVIEW_READY").length,
 );
+
+function importDisplayTitle(item: CharterImportSummary): string {
+  const titles = item.document_titles ?? [];
+  const universities = item.university_names ?? [];
+  if (titles.length === 1) return titles[0];
+  if (universities.length === 1) {
+    return `${universities[0]} · ${item.file_count} 份章程`;
+  }
+  if (universities.length > 1) {
+    const preview = universities.slice(0, 2).join("、");
+    const suffix = universities.length > 2 ? " 等" : "";
+    return `${preview}${suffix} · ${item.file_count} 份章程`;
+  }
+  if (titles.length > 1) return `${titles[0]} 等 ${titles.length} 份章程`;
+  return item.import_id;
+}
+
+function importDisplayMeta(item: CharterImportSummary): string {
+  const titles = item.document_titles ?? [];
+  const channel =
+    item.source_channel === "BULK_IMPORT" ? "批量导入" : "单文件导入";
+  const titleContext =
+    titles.length > 1 ? ` · ${titles.slice(0, 2).join("、")}` : "";
+  return `${channel} · ${item.file_count} 个文件${titleContext} · 批次 ${item.import_id}`;
+}
 const selectedAttentionCount = computed(
   () =>
     selected.value?.items.filter((item) =>
@@ -547,7 +574,7 @@ function nextStepMessage(status: string): string {
           v-model="batchQuery"
           class="admin-search-input"
           type="search"
-          placeholder="搜索批次 ID、来源或状态"
+          placeholder="搜索大学、章程名称、批次 ID 或状态"
           aria-label="搜索导入批次"
         />
         <button
@@ -564,11 +591,8 @@ function nextStepMessage(status: string): string {
           >
             {{ stateLabel(item.status) }}
           </span>
-          <strong>{{ item.import_id }}</strong>
-          <small>
-            {{ item.source_channel === "BULK_IMPORT" ? "批量导入" : "单文件导入" }}
-            · {{ item.file_count }} 个文件
-          </small>
+          <strong>{{ importDisplayTitle(item) }}</strong>
+          <small>{{ importDisplayMeta(item) }}</small>
         </button>
         <div v-if="!imports.length" class="admin-empty-state compact">
           <span class="admin-empty-icon">档</span>
@@ -583,7 +607,7 @@ function nextStepMessage(status: string): string {
           class="admin-empty-state compact"
         >
           <strong>没有匹配的批次</strong>
-          <p>换一个批次 ID、来源或状态关键词试试。</p>
+          <p>换一个大学、章程名称、批次 ID 或状态关键词试试。</p>
         </div>
       </aside>
 

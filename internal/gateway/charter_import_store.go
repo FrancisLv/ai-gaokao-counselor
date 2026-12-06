@@ -28,13 +28,15 @@ type CharterImportBatch struct {
 }
 
 type CharterImportBatchSummary struct {
-	ImportID      string    `json:"import_id"`
-	SourceChannel string    `json:"source_channel"`
-	ManifestSHA   string    `json:"manifest_sha256"`
-	Status        string    `json:"status"`
-	CreatedBy     string    `json:"created_by"`
-	CreatedAt     time.Time `json:"created_at"`
-	FileCount     int       `json:"file_count"`
+	ImportID        string    `json:"import_id"`
+	SourceChannel   string    `json:"source_channel"`
+	ManifestSHA     string    `json:"manifest_sha256"`
+	Status          string    `json:"status"`
+	CreatedBy       string    `json:"created_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	FileCount       int       `json:"file_count"`
+	UniversityNames []string  `json:"university_names"`
+	DocumentTitles  []string  `json:"document_titles"`
 }
 
 type CharterImportItem struct {
@@ -758,6 +760,16 @@ func (p *PostgresCharterImports) ListCharterImports(
 		       batch.status, batch.created_by, batch.created_at,
 		       COUNT(item.item_index)::int,
 		       COALESCE(
+		           array_agg(DISTINCT university.name)
+		               FILTER (WHERE item.item_index IS NOT NULL),
+		           ARRAY[]::text[]
+		       ),
+		       COALESCE(
+		           array_agg(DISTINCT revision.title)
+		               FILTER (WHERE item.item_index IS NOT NULL),
+		           ARRAY[]::text[]
+		       ),
+		       COALESCE(
 		           array_agg(item.status ORDER BY item.item_index)
 		               FILTER (WHERE item.item_index IS NOT NULL),
 		           ARRAY[]::text[]
@@ -765,6 +777,10 @@ func (p *PostgresCharterImports) ListCharterImports(
 		FROM charter_import_batch batch
 		LEFT JOIN charter_import_item item
 		  ON item.import_id = batch.import_id
+		LEFT JOIN charter_revision revision
+		  ON revision.revision_id = item.revision_id
+		LEFT JOIN university
+		  ON university.id = revision.university_id
 		GROUP BY batch.import_id
 		ORDER BY batch.created_at DESC, batch.import_id
 		LIMIT $1`,
@@ -786,6 +802,8 @@ func (p *PostgresCharterImports) ListCharterImports(
 			&item.CreatedBy,
 			&item.CreatedAt,
 			&item.FileCount,
+			&item.UniversityNames,
+			&item.DocumentTitles,
 			&itemStatuses,
 		); err != nil {
 			return nil, err

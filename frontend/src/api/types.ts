@@ -1053,6 +1053,8 @@ export interface CharterImportSummary {
   created_by: string;
   created_at: string;
   file_count: number;
+  university_names?: string[];
+  document_titles?: string[];
 }
 
 export interface AdminRuleVersion {
