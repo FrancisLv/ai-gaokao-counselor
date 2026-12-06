@@ -65,7 +65,11 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                         "field": "single_subject_scores.英语",
                         "value": 99,
                     },
-                    "scope": {"province": "湖南", "application_year": 2025},
+                    "scope": {
+                        "province": "湖南",
+                        "application_year": 2025,
+                        "major_codes": ["999"],
+                    },
                 },
             },
             {
@@ -94,7 +98,11 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                             "values": ["英语", "日语"],
                         },
                     },
-                    "scope": {"province": "湖南", "application_year": 2025},
+                    "scope": {
+                        "province": "湖南",
+                        "application_year": 2025,
+                        "major_codes": ["9", "24"],
+                    },
                 },
             },
             {
@@ -111,7 +119,11 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                             "values": ["英语", "俄语"],
                         },
                     },
-                    "scope": {"province": "湖南", "application_year": 2025},
+                    "scope": {
+                        "province": "湖南",
+                        "application_year": 2025,
+                        "major_codes": ["10", "25"],
+                    },
                 },
             },
         ]
@@ -137,6 +149,22 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         self.assertEqual(
             set(rows[3]["normalized_rule"]["scope"]["major_codes"]),
             {"9", "24"},
+        )
+        self.assertIn(
+            "外语成绩不低于100分",
+            rows[0]["normalized_rule"]["evidence_text"],
+        )
+        self.assertIn(
+            "英语、翻译专业限招英语",
+            rows[1]["normalized_rule"]["evidence_text"],
+        )
+        self.assertIn(
+            "日语专业限招英语、日语",
+            rows[2]["normalized_rule"]["evidence_text"],
+        )
+        self.assertIn(
+            "俄语限招英语、俄语",
+            rows[3]["normalized_rule"]["evidence_text"],
         )
 
     def test_projection_adapter_reuses_resolved_major_aliases(self) -> None:

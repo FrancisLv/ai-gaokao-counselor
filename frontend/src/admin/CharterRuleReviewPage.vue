@@ -238,9 +238,18 @@ async function loadInitial(): Promise<void> {
     const batchGroups = await Promise.all(
       reviewableBatchStatuses.map((status) => listAdminBatches(status)),
     );
-    batches.value = batchGroups
+    const sortedBatches = batchGroups
       .flat()
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const seenSources = new Set<string>();
+    batches.value = sortedBatches.filter((batch) => {
+      const key = batch.sourceSnapshotSha256
+        ? `${batch.releaseId}:${batch.sourceSnapshotSha256}`
+        : `${batch.releaseId}:${batch.batchId}`;
+      if (seenSources.has(key)) return false;
+      seenSources.add(key);
+      return true;
+    });
     if (batches.value[0]) await selectBatch(batches.value[0]);
   });
 }
@@ -538,6 +547,16 @@ function ruleSummary(candidate: CharterRuleReviewCandidate): string {
 }
 
 function candidateEvidenceText(candidate: CharterRuleReviewCandidate): string {
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      evidence_text?: unknown;
+    };
+    if (typeof rule.evidence_text === "string" && rule.evidence_text.trim()) {
+      return rule.evidence_text.trim();
+    }
+  } catch {
+    // Fall through to clause matching for legacy candidates.
+  }
   for (const clause of clauses.value) {
     if (!clause.candidateIDs.includes(candidate.candidate_id)) continue;
     const excerpt = selectRuleClauseExcerpt(

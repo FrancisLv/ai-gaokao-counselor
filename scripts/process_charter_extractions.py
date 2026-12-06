@@ -399,22 +399,22 @@ def apply_explicit_major_scope(
     if not plan_rows:
         return candidates
     languages = ("英语", "日语", "俄语", "德语", "法语", "西班牙语")
+    score_sentence = next(
+        (
+            sentence
+            for sentence in re.split(r"[；。]", source_text)
+            if "外语成绩不低于" in sentence
+            and "中外合作办学" in sentence
+        ),
+        "",
+    )
     score_rows = [
         row
         for row in plan_rows
         if "中外合作办学" in str(row.get("major_note") or "")
-        and str(row.get("major_name") or "")
-        in next(
-            (
-                sentence
-                for sentence in re.split(r"[；。]", source_text)
-                if "外语成绩不低于" in sentence
-                and "中外合作办学" in sentence
-            ),
-            "",
-        )
+        and str(row.get("major_name") or "") in score_sentence
     ]
-    language_groups: list[tuple[set[str], set[str]]] = []
+    language_groups: list[tuple[set[str], set[str], str]] = []
     for sentence in re.split(r"[；。]", source_text):
         if "限招" not in sentence or "语种考生" not in sentence:
             continue
@@ -429,7 +429,7 @@ def apply_explicit_major_scope(
         }
         allowed = {language for language in languages if language in match.group(2)}
         if names and allowed:
-            language_groups.append((names, allowed))
+            language_groups.append((names, allowed, sentence.strip()))
 
     for candidate in candidates:
         rule = candidate.get("normalized_rule")
@@ -438,18 +438,19 @@ def apply_explicit_major_scope(
         scope = rule.get("scope")
         if not isinstance(scope, dict):
             continue
-        if scope.get("major_code") or scope.get("major_codes") or scope.get("major_group"):
-            continue
         fields = rule.get("required_profile_fields")
         if not isinstance(fields, list):
             continue
         selected: list[dict[str, Any]] = []
+        evidence_text = ""
         if "single_subject_scores.英语" in fields:
             selected = score_rows
+            evidence_text = score_sentence
         elif fields == ["foreign_language"]:
             allowed = _rule_allowed_languages(rule.get("expression"))
-            for names, group_allowed in language_groups:
+            for names, group_allowed, sentence in language_groups:
                 if allowed == group_allowed:
+                    evidence_text = sentence
                     selected.extend(
                         row
                         for row in plan_rows
@@ -465,6 +466,8 @@ def apply_explicit_major_scope(
         )
         if codes:
             scope["major_codes"] = codes
+            scope.pop("major_code", None)
+            scope.pop("major_group", None)
         elif selected == [] and (
             "single_subject_scores.英语" in fields
             or (fields == ["foreign_language"] and _rule_allowed_languages(
@@ -476,6 +479,10 @@ def apply_explicit_major_scope(
                 "EXPLICIT_RULE_MAJOR_PLAN_NOT_FOUND: "
                 "原文专业名称无法映射到当前湖南招生计划"
             )
+        if not evidence_text:
+            evidence_text = _rule_support_sentence(source_text, rule)
+        if evidence_text:
+            rule["evidence_text"] = evidence_text.strip()
     return candidates
 
 
@@ -492,6 +499,50 @@ def _rule_allowed_languages(expression: Any) -> set[str]:
             if isinstance(values, list):
                 return {value for value in values if isinstance(value, str)}
     return set()
+
+
+def _rule_support_sentence(source_text: str, rule: dict[str, Any]) -> str:
+    field = ""
+    expression = rule.get("expression")
+    if isinstance(expression, dict):
+        field = str(expression.get("field") or "")
+        if expression.get("op") == "NOT" and isinstance(expression.get("child"), dict):
+            field = str(expression["child"].get("field") or field)
+    if field.startswith("single_subject_scores."):
+        for sentence in re.split(r"[；。]", source_text):
+            if ("成绩" in sentence or "分" in sentence) and "英语" in sentence:
+                return sentence
+    if field == "foreign_language":
+        for sentence in re.split(r"[；。]", source_text):
+            if "语种" in sentence and "限招" in sentence:
+                return sentence
+    expression_values = _expression_string_values(expression)
+    for sentence in re.split(r"[；。]", source_text):
+        if any(value in sentence for value in expression_values):
+            return sentence
+    return ""
+
+
+def _expression_string_values(expression: Any) -> set[str]:
+    result: set[str] = set()
+    if isinstance(expression, str):
+        return result
+    if isinstance(expression, list):
+        for item in expression:
+            result.update(_expression_string_values(item))
+        return result
+    if not isinstance(expression, dict):
+        return result
+    value = expression.get("value")
+    if isinstance(value, str):
+        result.add(value)
+    values = expression.get("values")
+    if isinstance(values, list):
+        result.update(item for item in values if isinstance(item, str))
+    child = expression.get("child")
+    if child is not None:
+        result.update(_expression_string_values(child))
+    return result
 
 
 def load_template_plan_rows(
@@ -2582,23 +2633,48 @@ def process_reextraction_jobs_once(
 
 
 def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
-    if args.reprocess_import_id:
-        pending = load_import_items(args.dsn, args.reprocess_import_id)
-    else:
-        with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
-            pending = load_pending(conn, args.limit)
-    if not pending:
-        return {"processed": 0, "results": [], "failures": []}
-    with grpc.insecure_channel(args.gateway) as channel:
-        stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
-        return process_charter_batch(
-            args.dsn,
-            pending,
-            stub=stub,
-            config_release_id=args.config_release_id,
-            created_by=args.created_by,
-            model_id=args.model_id,
-        )
+    lock_name = "charter-extraction-pending-v1"
+    with psycopg.connect(
+        args.dsn,
+        row_factory=dict_row,
+        autocommit=True,
+    ) as conn:
+        locked = conn.execute(
+            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS locked",
+            (lock_name,),
+        ).fetchone()["locked"]
+        if not locked:
+            return {
+                "processed": 0,
+                "results": [],
+                "failures": [],
+                "skipped": "EXTRACTION_ALREADY_RUNNING",
+            }
+        try:
+            if args.reprocess_import_id:
+                pending = load_import_items(
+                    args.dsn,
+                    args.reprocess_import_id,
+                )
+            else:
+                pending = load_pending(conn, args.limit)
+            if not pending:
+                return {"processed": 0, "results": [], "failures": []}
+            with grpc.insecure_channel(args.gateway) as channel:
+                stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
+                return process_charter_batch(
+                    args.dsn,
+                    pending,
+                    stub=stub,
+                    config_release_id=args.config_release_id,
+                    created_by=args.created_by,
+                    model_id=args.model_id,
+                )
+        finally:
+            conn.execute(
+                "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
+                (lock_name,),
+            )
 
 
 def process_worker_once(args: argparse.Namespace) -> dict[str, Any]:

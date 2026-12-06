@@ -322,7 +322,7 @@ describe("charter rule review page", () => {
       .get(".charter-review-picker select")
       .findAll("option")
       .map((option) => option.attributes("value"));
-    expect(batchValues).toEqual(["", "batch-1", "batch-2"]);
+    expect(batchValues).toEqual(["", "batch-1"]);
     expect(batchValues).not.toContain("batch-extracting");
     wrapper.unmount();
   });
