@@ -9,6 +9,7 @@
 - 历史政策检索连接曾因 `autocommit=True` 只保护 manifest 查询。现把 manifest 与实际 keyword／vector／hybrid 检索放入同一只读事务。
 - 前端灰度关闭时会显示确认页输入框并可发送自然语言。现开关只控制是否发起新采集 run；已带 `IntakeParseView` 的恢复 run 继续可回答，旧结构化确认页保持原行为。欢迎页不再静态宣称历史模式，历史标记只来自服务端 typed view。
 - 采集 Prompt／Schema 升级为 v2，补充 `IntakeIssueView`，并记录 ADR-0061 与术语“画像采集问题”。
+- Francis 批准 A–E 定标方案后，新增签字语义集 `profile-intake-hunan-2025-v0.1.0`：20 个场景、26 个业务轮次，字段断言为 `CONTAINS`，固定专业 fixture，并设 30 次 provider attempt／10 元人民币验收预算。真实执行仍为 `NOT_RUN`。
 - 离线验证：Python 499 项中 268 通过、231 项因无测试 DSN 跳过；scripts 83 项、前端 98 项通过；`make check test`、`make build`、前端生产构建和离线 Playwright 13 项通过（4 项真实 gateway 场景跳过）。新增的自然语言生命周期 6 项另在专用隔离库 `ai_gaokao_history_intake_test_20261205` 通过；真实模型与真实 release 未在本轮重跑。
 
 ## 湖南 2025 历史小闭环：实现与分层验证
@@ -23,7 +24,7 @@
 - 可信修订与隐私：修订基线来自有权访问的父结果及服务端已确认画像，不信任客户端替换父事实。敏感自由文本经 llmgw 输入治理拒绝外发；条件资格继续走 consent + `BACKFILL_ASK`，不扩大 ADR-0013 的报告模型数据范围。
 - 前端：接通首次输入、服务端补问、手工表单、重新确认与恢复；表单按 interrupt 隔离，轮询不覆盖编辑，重试复用幂等 key。SSE 逐帧保存游标并去重，断流由快照轮询兜底，刷新不自动确认。前后端灰度默认关闭，旧结构化入口仍可用。
 - 展示：入口、确认卡、报告和打印页明确“2025 历史参考、限定院校范围”，展示冻结院校／专业组与历史窗口，不更改结果类型或发布门禁。
-- 文档与评测：[Profile 契约 §10–11](specs/profile-contract.md#10-历史小闭环自然语言采集增量)、[LLM 契约 §13](specs/llm-gateway-contract.md#13-历史画像采集调用增量)、gap-analysis 和路线图已同步。[20 条语义评测草稿](../data/golden/profile-intake-hunan-2025-v0.1.0-draft.json)为 `PENDING_SIGNOFF`，记录模板为 `NOT_RUN`，实际错误数、费用与延迟均为 null；成本单位对齐治理账本的 `USD_MICRO`，尚无真实语义质量基线。
+- 文档与评测：[Profile 契约 §10–11](specs/profile-contract.md#10-历史小闭环自然语言采集增量)、[LLM 契约 §13](specs/llm-gateway-contract.md#13-历史画像采集调用增量)、gap-analysis 和路线图已同步。当时形成的 [20 条语义评测草稿](../data/golden/profile-intake-hunan-2025-v0.1.0-draft.json)为 `PENDING_SIGNOFF`；Francis 已于 2026-12-06 批准审阅稿并形成签字版本 [profile-intake-hunan-2025-v0.1.0](../data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json)。真实执行仍为 `NOT_RUN`，错误数、费用与延迟均为 null，尚无真实语义质量基线。
 
 ### 故障与测试修正
 

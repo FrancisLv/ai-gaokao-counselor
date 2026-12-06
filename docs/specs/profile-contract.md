@@ -293,7 +293,7 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 
 ### 10.4 语义评测与证据等级
 
-[data/golden/profile-intake-hunan-2025-v0.1.0-draft.json](../../data/golden/profile-intake-hunan-2025-v0.1.0-draft.json) 含 20 个场景、逐轮业务预期及结果记录模板。`PENDING_SIGNOFF` 表示 Francis 尚未定标，不是实测成功；`NOT_RUN` 的费用／延迟／错误数保留 null。
+[profile-intake-hunan-2025-v0.1.0](../../data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json) 含 20 个场景、26 个业务轮次及逐轮业务预期，Francis 已于 2026-12-06 签字。字段断言采用 `CONTAINS`，并固定 30 次 provider attempt／10 元人民币上限；`NOT_RUN` 的费用／延迟／错误数保留 null。签字只确认业务预期，不代表真实模型质量已经通过。
 
 授权后的每次评测另存记录：绑定 dataset hash、release、Prompt/Schema、模型及 logical call IDs；对比字段错误、澄清轮数、明确确认后的完成率，记录 fallback、provider attempts、账本 `USD_MICRO` 成本与延迟。超时未知费用保留未知，不能填 0；替身结果与真实结果分开。当前仅验证数据集结构和失败路径，未生成真实质量基线。
 

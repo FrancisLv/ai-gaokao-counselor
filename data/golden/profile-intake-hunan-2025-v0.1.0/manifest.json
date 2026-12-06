@@ -1,0 +1,20 @@
+{
+  "dataset_version": "profile-intake-hunan-2025-v0.1.0",
+  "dataset_file": "cases.json",
+  "dataset_sha256": "caf95bbc0e123dba30b7fe3f6d7d3ebc2fe3b14ef530ce8f9f0db42fc05d3c46",
+  "review_file": "../profile-intake-hunan-2025-v0.1.0-review.md",
+  "review_sha256": "903aa8a1343eabcb502ac24da55c6bcee457ca865617210d91fd86d2657203ee",
+  "case_count": 20,
+  "turn_count": 26,
+  "owner": "Francis",
+  "owner_status": "SIGNED_OFF",
+  "approved_at": "2026-12-06",
+  "immutable": true,
+  "field_assertion_mode": "CONTAINS",
+  "budget": {
+    "provider_attempt_limit": 30,
+    "cost_limit_cny": 10,
+    "cny_per_usd": 7.7,
+    "cost_limit_micro_usd": 1290000
+  }
+}

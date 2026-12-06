@@ -25,14 +25,32 @@ def output(
 
 
 class IntakeValidationTests(unittest.TestCase):
-    def test_semantic_draft_has_no_fabricated_measurements(self):
+    def test_signed_semantic_set_has_no_fabricated_measurements(self):
+        import hashlib
         import json
         from pathlib import Path
 
-        dataset = json.loads((Path(__file__).resolve().parents[3] / "data/golden/profile-intake-hunan-2025-v0.1.0-draft.json").read_text())
-        self.assertEqual(dataset["owner_status"], "PENDING_SIGNOFF")
-        self.assertFalse(dataset["authoritative_quality"])
+        root = Path(__file__).resolve().parents[3] / "data/golden/profile-intake-hunan-2025-v0.1.0"
+        cases_text = (root / "cases.json").read_text()
+        dataset = json.loads(cases_text)
+        manifest = json.loads((root / "manifest.json").read_text())
+        self.assertEqual(dataset["dataset_version"], "profile-intake-hunan-2025-v0.1.0")
+        self.assertEqual(dataset["owner_status"], "SIGNED_OFF")
+        self.assertTrue(dataset["authoritative_quality"])
         self.assertFalse(dataset["quality_gate_applied"])
+        self.assertEqual(dataset["field_assertion_mode"], "CONTAINS")
+        self.assertEqual(dataset["budget"], {
+            "provider_attempt_limit": 30,
+            "cost_limit_cny": 10,
+            "cny_per_usd": 7.7,
+            "cost_limit_micro_usd": 1290000,
+        })
+        self.assertEqual(
+            manifest["dataset_sha256"],
+            hashlib.sha256(cases_text.encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(manifest["owner_status"], "SIGNED_OFF")
+        self.assertTrue(manifest["immutable"])
         record = dataset["record_template"]
         self.assertEqual(record["status"], "NOT_RUN")
         for metric in ("field_error_count", "clarification_rounds", "completed_after_explicit_confirmation", "cost_micro_usd", "latency_ms"):
@@ -40,12 +58,19 @@ class IntakeValidationTests(unittest.TestCase):
         cases = dataset["cases"]
         self.assertEqual(len({case["id"] for case in cases}), len(cases))
         self.assertEqual(len(cases), 20)
+        self.assertEqual(sum(len(case["turns"]) for case in cases), 26)
+        self.assertEqual(manifest["case_count"], 20)
+        self.assertEqual(manifest["turn_count"], 26)
         for case in cases:
             for turn in case["turns"]:
                 validate_text(turn["text"])
                 self.assertIn(turn["expected"]["gate"], {"PROFILE_CONFIRM", "INTAKE_ASK", "BLOCKED", "FORM_REQUIRED"})
                 if case["scenario"] in {"sensitive_health", "sensitive_identifier", "secret_input", "budget_exhausted"}:
                     self.assertEqual(turn["expected"]["provider_attempt_count"], 0)
+        pending = next(case for case in cases if case["id"] == "PI-05")
+        self.assertTrue(
+            pending["turns"][1]["expected"]["same_issue_id_as_previous"]
+        )
 
     def test_multi_information_soft_preference_and_illegal_score_are_not_rewritten(self):
         text = "物理类 800 分，物化生，喜欢计算机科学与技术"

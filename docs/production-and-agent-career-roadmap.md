@@ -56,7 +56,7 @@
 
 **第一，首次自然语言画像已接服务端，真实语义质量仍需证明。**
 
-历史小闭环增量已增加类型化创建／恢复契约、独立 `intake.py`、worker 持久受理与恢复，以及 [useConversation.ts](../frontend/src/composables/useConversation.ts) 的补问／确认／表单降级和 SSE＋轮询。前后端灰度默认关闭，旧结构化入口和手工编辑保留；模型只提议白名单 patch，完整性与确认仍由确定性代码掌握。20 条语义评测草稿待 Francis 定标，尚未获得已审核统一 release 与真实模型验收证据，不能把替身通过描述为真实多轮理解已达标。
+历史小闭环增量已增加类型化创建／恢复契约、独立 `intake.py`、worker 持久受理与恢复，以及 [useConversation.ts](../frontend/src/composables/useConversation.ts) 的补问／确认／表单降级和 SSE＋轮询。前后端灰度默认关闭，旧结构化入口和手工编辑保留；模型只提议白名单 patch，完整性与确认仍由确定性代码掌握。[20 条语义评测集](../data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json)已由 Francis 签字并固定 30 次 provider attempt／10 元人民币上限，但尚未执行真实模型；不能把替身通过描述为真实多轮理解已达标。
 
 **第二，LangGraph 的使用深度与架构宣传不完全一致。**
 
