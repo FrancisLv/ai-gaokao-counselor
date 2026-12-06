@@ -37,7 +37,10 @@ from extract_rule_candidates import (
     persist_candidates,
     source_snapshot_sha256,
 )
-from charter_physical_rules import derive_physical_restriction_candidates
+from charter_physical_rules import (
+    _normalized_name as normalized_major_name,
+    derive_physical_restriction_candidates,
+)
 from charter_rule_templates import (
     derive_candidate_rule_template,
     derive_physical_rule_templates,
@@ -384,6 +387,111 @@ def load_candidate_plan(
         ),
     ]
     return rows, "\n".join(lines)
+
+
+def apply_explicit_major_scope(
+    candidates: list[dict[str, Any]],
+    *,
+    source_text: str,
+    plan_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """给明确专业名称的语种/分数规则补上当前计划专业代码。"""
+    if not plan_rows:
+        return candidates
+    languages = ("英语", "日语", "俄语", "德语", "法语", "西班牙语")
+    score_rows = [
+        row
+        for row in plan_rows
+        if "中外合作办学" in str(row.get("major_note") or "")
+        and str(row.get("major_name") or "")
+        in next(
+            (
+                sentence
+                for sentence in re.split(r"[；。]", source_text)
+                if "外语成绩不低于" in sentence
+                and "中外合作办学" in sentence
+            ),
+            "",
+        )
+    ]
+    language_groups: list[tuple[set[str], set[str]]] = []
+    for sentence in re.split(r"[；。]", source_text):
+        if "限招" not in sentence or "语种考生" not in sentence:
+            continue
+        match = re.search(r"(.+?)(?:专业)?限招(.+?)语种考生", sentence)
+        if not match:
+            continue
+        names_text = re.sub(r"^\s*第[一二三四五六七八九十百]+条\s*", "", match.group(1))
+        names = {
+            str(row.get("major_name") or "")
+            for row in plan_rows
+            if str(row.get("major_name") or "") in names_text
+        }
+        allowed = {language for language in languages if language in match.group(2)}
+        if names and allowed:
+            language_groups.append((names, allowed))
+
+    for candidate in candidates:
+        rule = candidate.get("normalized_rule")
+        if not isinstance(rule, dict):
+            continue
+        scope = rule.get("scope")
+        if not isinstance(scope, dict):
+            continue
+        if scope.get("major_code") or scope.get("major_codes") or scope.get("major_group"):
+            continue
+        fields = rule.get("required_profile_fields")
+        if not isinstance(fields, list):
+            continue
+        selected: list[dict[str, Any]] = []
+        if "single_subject_scores.英语" in fields:
+            selected = score_rows
+        elif fields == ["foreign_language"]:
+            allowed = _rule_allowed_languages(rule.get("expression"))
+            for names, group_allowed in language_groups:
+                if allowed == group_allowed:
+                    selected.extend(
+                        row
+                        for row in plan_rows
+                        if str(row.get("major_name") or "") in names
+                    )
+        codes = sorted(
+            {
+                str(row.get("major_code") or "").strip()
+                for row in selected
+                if str(row.get("major_code") or "").strip()
+            },
+            key=lambda code: (len(code), code),
+        )
+        if codes:
+            scope["major_codes"] = codes
+        elif selected == [] and (
+            "single_subject_scores.英语" in fields
+            or (fields == ["foreign_language"] and _rule_allowed_languages(
+                rule.get("expression")
+            ))
+        ):
+            candidate["compile_status"] = "NEEDS_REVIEW"
+            candidate["compile_reason"] = (
+                "EXPLICIT_RULE_MAJOR_PLAN_NOT_FOUND: "
+                "原文专业名称无法映射到当前湖南招生计划"
+            )
+    return candidates
+
+
+def _rule_allowed_languages(expression: Any) -> set[str]:
+    if not isinstance(expression, dict):
+        return set()
+    if expression.get("field") == "foreign_language":
+        if expression.get("op") == "NEQ" and isinstance(expression.get("value"), str):
+            return {expression["value"]}
+    child = expression.get("child")
+    if expression.get("op") == "NOT" and isinstance(child, dict):
+        if child.get("field") == "foreign_language" and child.get("op") == "IN":
+            values = child.get("values")
+            if isinstance(values, list):
+                return {value for value in values if isinstance(value, str)}
+    return set()
 
 
 def load_template_plan_rows(
@@ -1473,6 +1581,11 @@ def process_charter_batch(
                         chunk,
                         extraction_output,
                         profile_fields=profile_fields,
+                        plan_rows=prepared["plan_rows"],
+                    )
+                    generic_rows = apply_explicit_major_scope(
+                        generic_rows,
+                        source_text=chunk["text"],
                         plan_rows=prepared["plan_rows"],
                     )
                     for candidate in generic_rows:

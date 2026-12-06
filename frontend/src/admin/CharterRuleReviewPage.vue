@@ -97,8 +97,15 @@ const charterApprovalBlockers = computed(() => {
       !["PENDING", "VALID"].includes(candidate.compile_status),
   );
   if (unresolved.length) {
+    const sections = [
+      ...new Set(
+        unresolved
+          .map((candidate) => candidate.source_section.trim())
+          .filter(Boolean),
+      ),
+    ];
     blockers.push(
-      `仍有 ${unresolved.length} 条硬规则需要人工处理，请先重新抽取或在规则卡片中标记“这条不应当抽取”。`,
+      `仍有 ${unresolved.length} 条硬规则需要人工处理${sections.length ? `（${sections.join("、")}）` : ""}，请先重新抽取或在规则卡片中标记“这条不应当抽取”。`,
     );
   }
   const available = new Set(availableProvinces.value);

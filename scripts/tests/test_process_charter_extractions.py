@@ -16,6 +16,129 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterExtractionWorkerTests(unittest.TestCase):
+    def test_explicit_language_and_score_rules_bind_plan_major_codes(self) -> None:
+        source = (
+            "第十五条 会计学、金融学、电子信息工程、林学四个中外合作办学专业，"
+            "只录取填报该类志愿的考生，要求外语成绩不低于100分。"
+            "第十六条 英语、翻译专业限招英语语种考生；日语专业限招英语、日语语种考生；"
+            "俄语限招英语、俄语语种考生；其它专业不限外语语种。"
+        )
+        plan_rows = [
+            {"category": "历史类", "major_group": "（105）", "major_code": "8",
+             "major_name": "翻译", "major_note": "（外语要求:英语）"},
+            {"category": "历史类", "major_group": "（105）", "major_code": "9",
+             "major_name": "俄语", "major_note": "（外语要求:英语,俄语）"},
+            {"category": "历史类", "major_group": "（105）", "major_code": "10",
+             "major_name": "日语", "major_note": "（外语要求:英语,日语）"},
+            {"category": "历史类", "major_group": "（105）", "major_code": "11",
+             "major_name": "英语", "major_note": "（外语要求:英语）"},
+            {"category": "历史类", "major_group": "（204）", "major_code": "86",
+             "major_name": "金融学", "major_note": "中外合作办学"},
+            {"category": "历史类", "major_group": "（204）", "major_code": "87",
+             "major_name": "会计学", "major_note": "中外合作办学"},
+            {"category": "物理类", "major_group": "（109）", "major_code": "23",
+             "major_name": "翻译", "major_note": "（外语要求:英语）"},
+            {"category": "物理类", "major_group": "（109）", "major_code": "24",
+             "major_name": "俄语", "major_note": "（外语要求:英语,俄语）"},
+            {"category": "物理类", "major_group": "（109）", "major_code": "25",
+             "major_name": "日语", "major_note": "（外语要求:英语,日语）"},
+            {"category": "物理类", "major_group": "（109）", "major_code": "26",
+             "major_name": "英语", "major_note": "（外语要求:英语）"},
+            {"category": "物理类", "major_group": "（208）", "major_code": "88",
+             "major_name": "金融学", "major_note": "中外合作办学"},
+            {"category": "物理类", "major_group": "（208）", "major_code": "89",
+             "major_name": "会计学", "major_note": "中外合作办学"},
+            {"category": "物理类", "major_group": "（210）", "major_code": "90",
+             "major_name": "林学", "major_note": "中外合作办学"},
+            {"category": "物理类", "major_group": "（210）", "major_code": "91",
+             "major_name": "电子信息工程", "major_note": "中外合作办学"},
+        ]
+        candidates = [
+            {
+                "source_text": source,
+                "compile_status": "PENDING",
+                "normalized_rule": {
+                    "rule_key": "sino_foreign_coop_foreign_lang_min_100",
+                    "required_profile_fields": ["single_subject_scores.英语"],
+                    "expression": {
+                        "op": "LTE",
+                        "field": "single_subject_scores.英语",
+                        "value": 99,
+                    },
+                    "scope": {"province": "湖南", "application_year": 2025},
+                },
+            },
+            {
+                "source_text": source,
+                "compile_status": "PENDING",
+                "normalized_rule": {
+                    "rule_key": "english_translation_foreign_lang_restriction",
+                    "required_profile_fields": ["foreign_language"],
+                    "expression": {
+                        "op": "NEQ", "field": "foreign_language", "value": "英语",
+                    },
+                    "scope": {"province": "湖南", "application_year": 2025},
+                },
+            },
+            {
+                "source_text": source,
+                "compile_status": "PENDING",
+                "normalized_rule": {
+                    "rule_key": "japanese_foreign_lang_restriction",
+                    "required_profile_fields": ["foreign_language"],
+                    "expression": {
+                        "op": "NOT",
+                        "child": {
+                            "op": "IN",
+                            "field": "foreign_language",
+                            "values": ["英语", "日语"],
+                        },
+                    },
+                    "scope": {"province": "湖南", "application_year": 2025},
+                },
+            },
+            {
+                "source_text": source,
+                "compile_status": "PENDING",
+                "normalized_rule": {
+                    "rule_key": "russian_foreign_lang_restriction",
+                    "required_profile_fields": ["foreign_language"],
+                    "expression": {
+                        "op": "NOT",
+                        "child": {
+                            "op": "IN",
+                            "field": "foreign_language",
+                            "values": ["英语", "俄语"],
+                        },
+                    },
+                    "scope": {"province": "湖南", "application_year": 2025},
+                },
+            },
+        ]
+
+        rows = MODULE.apply_explicit_major_scope(
+            candidates,
+            source_text=source,
+            plan_rows=plan_rows,
+        )
+
+        self.assertEqual(
+            set(rows[0]["normalized_rule"]["scope"]["major_codes"]),
+            {"86", "87", "88", "89", "90", "91"},
+        )
+        self.assertEqual(
+            set(rows[1]["normalized_rule"]["scope"]["major_codes"]),
+            {"8", "11", "23", "26"},
+        )
+        self.assertEqual(
+            set(rows[2]["normalized_rule"]["scope"]["major_codes"]),
+            {"10", "25"},
+        )
+        self.assertEqual(
+            set(rows[3]["normalized_rule"]["scope"]["major_codes"]),
+            {"9", "24"},
+        )
+
     def test_projection_adapter_reuses_resolved_major_aliases(self) -> None:
         class AliasConnection:
             def __enter__(self):
