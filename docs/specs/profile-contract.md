@@ -276,6 +276,7 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 
 独立模块 `app/run_lifecycle/intake.py` 只接受六个基础字段与风险、专业、地域偏好白名单。所有 patch 字段必须有本轮逐字 evidence；分数和年份须与原文整数一致，不能裁剪非法分数。字段变更写 `USER_TEXT`，默认湖南／2025／本科批／balanced 写 `SYSTEM_DEFAULT` 并展示。
 
+- 文本明确出现“物理类／历史类”“N 分”或“省份 + 科类”时，即使模型漏抽，服务端也必须从原文补齐 `category / score / province` 并保留逐字依据；这不能覆盖模型已提交的冲突值，冲突仍由 `ProfileRuntime` 阻断。
 - “喜欢”只提议软偏好，“只看／仅限”才提议硬限定；明确撤销列表约束使用空列表。
 - 专业名必须逐字出现在依据中且与冻结计划完整名称精确匹配；匹配同时绑定当前画像的省份、报考年、科类和批次。泛称、不匹配或范围外专业转澄清，不擅自扩为相关专业。
 - 大区需澄清具体省份。学费和保证类要求必须明确未执行，不能假装已过滤。
@@ -295,7 +296,9 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 
 [profile-intake-hunan-2025-v0.1.0](../../data/golden/profile-intake-hunan-2025-v0.1.0/manifest.json) 含 20 个场景、26 个业务轮次及逐轮业务预期，Francis 已于 2026-12-06 签字。字段断言采用 `CONTAINS`，并固定 30 次 provider attempt／10 元人民币上限；`NOT_RUN` 的费用／延迟／错误数保留 null。签字只确认业务预期，不代表真实模型质量已经通过。
 
-授权后的每次评测另存记录：绑定 dataset hash、release、Prompt/Schema、模型及 logical call IDs；对比字段错误、澄清轮数、明确确认后的完成率，记录 fallback、provider attempts、账本 `USD_MICRO` 成本与延迟。超时未知费用保留未知，不能填 0；替身结果与真实结果分开。当前仅验证数据集结构和失败路径，未生成真实质量基线。
+授权后的每次评测另存记录：绑定 dataset hash、release、Prompt/Schema、模型及 logical call IDs；对比字段错误、澄清轮数、明确确认后的完成率，记录 fallback、provider attempts、账本 `USD_MICRO` 成本与延迟。超时未知费用保留未知，不能填 0；替身结果与真实结果分开。截至 2026-12-06 已产生真实运行证据，但因最终版本尚未全量复跑，仍不能形成可签字的质量基线。
+
+2026-12-06 真实 DeepSeek 验收已用满当前授权的 30 次 provider attempt、76,609 `USD_MICRO`（约 0.59 元），未知费用为 0。首轮全量 14/20 通过；补充显式省份／科类／分数确定性兜底和 v4 问题解决 Schema 后，20 个用例均有通过证据。由于最终 v4 尚未在同一版本全量复跑，当前状态保持 `CONDITIONAL_PASS_NOT_FULL_RERUN`，不能据此宣布正式质量门禁通过。
 
 ## 11. 历史 release 与展示契约
 

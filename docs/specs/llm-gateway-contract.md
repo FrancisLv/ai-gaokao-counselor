@@ -542,8 +542,8 @@ message 不得拼接供应商原始正文。
 
 | 项 | 值／行为 |
 | --- | --- |
-| Prompt | `historical_profile_intake` / `v2` |
-| Schema | `historical_profile_intake_v2` / `v2` |
+| Prompt | `historical_profile_intake` / `v4` |
+| Schema | `historical_profile_intake_v4` / `v4` |
 | 数据分类 | typed 与 legacy 均为 `PRINCIPAL_DATA`，不得降为公开数据 |
 | 用户消息 | 仅本轮原文，不能携带 system message |
 | 模板变量 | `profile`：非敏感字段白名单；`pending_issues`：带稳定 `issue_id`、类型和文本的未解决问题 |

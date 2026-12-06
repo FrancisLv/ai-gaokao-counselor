@@ -1,5 +1,6 @@
 {
   "dataset_version": "profile-intake-hunan-2025-v0.1.0",
+  "dataset_kind": "PROFILE_INTAKE",
   "dataset_file": "cases.json",
   "dataset_sha256": "caf95bbc0e123dba30b7fe3f6d7d3ebc2fe3b14ef530ce8f9f0db42fc05d3c46",
   "review_file": "../profile-intake-hunan-2025-v0.1.0-review.md",

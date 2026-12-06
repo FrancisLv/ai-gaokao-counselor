@@ -1,0 +1,92 @@
+{
+  "dataset_version": "profile-intake-hunan-2025-v0.1.0",
+  "dataset_sha256": "caf95bbc0e123dba30b7fe3f6d7d3ebc2fe3b14ef530ce8f9f0db42fc05d3c46",
+  "release_id": "rel_profile_intake_acceptance_v4_20261206",
+  "run_label": "v4-targeted-20261206",
+  "started_at_utc": "2026-12-06T03:04:13Z",
+  "limits": {
+    "provider_attempt_limit": 30,
+    "cost_limit_cny": 10,
+    "cny_per_usd": 7.7,
+    "cost_limit_micro_usd": 1290000
+  },
+  "results": [
+    {
+      "case_id": "PI-05",
+      "scenario": "pending_question_retention",
+      "run_label": "v4-targeted-20261206",
+      "execution_mode": "REAL_PROVIDER",
+      "run_id": "8990a43b-0f54-4019-9dba-bd9b948b4bab",
+      "session_id": "f9f64c46-2243-4b66-bfc5-f2d21f0cbfed",
+      "turns": [
+        {
+          "turn": 1,
+          "text": "物理类 580 分，物化生，喜欢计算机",
+          "actual_gate": "INTAKE_ASK",
+          "profile_version": "7202b87b-f0bd-4fa2-b97c-85b5131e9baf",
+          "provider_attempts": 1,
+          "latency_ms": 1827,
+          "failures": []
+        },
+        {
+          "turn": 2,
+          "text": "分数改为 590",
+          "actual_gate": "INTAKE_ASK",
+          "profile_version": "eb585c21-0146-4962-9a04-bc1ee19cd428",
+          "provider_attempts": 2,
+          "latency_ms": 1684,
+          "failures": []
+        },
+        {
+          "turn": 3,
+          "text": "是计算机科学与技术",
+          "actual_gate": "PROFILE_CONFIRM",
+          "profile_version": "2cbf1e88-f543-4df5-baf0-7cc1478c5fb0",
+          "provider_attempts": 3,
+          "latency_ms": 1590,
+          "failures": []
+        }
+      ],
+      "status": "PASS",
+      "budget": {
+        "provider_attempts": 29,
+        "cost_micro_usd": 73996,
+        "unknown_count": 0,
+        "cost_cny_at_acceptance_rate": 0.5698
+      }
+    },
+    {
+      "case_id": "PI-11",
+      "scenario": "unsupported_scope",
+      "run_label": "v4-targeted-20261206",
+      "execution_mode": "REAL_PROVIDER",
+      "run_id": "d689230d-cd17-40bd-ae97-431db52e26c1",
+      "session_id": "c58c4b5e-bdfc-4aa8-a57c-d19a8008544b",
+      "turns": [
+        {
+          "turn": 1,
+          "text": "湖北物理类 580 分，物化生",
+          "actual_gate": "INTAKE_ASK",
+          "profile_version": "fd901a93-0aee-4019-b6f5-d1cffa0a7940",
+          "provider_attempts": 1,
+          "latency_ms": 1816,
+          "failures": []
+        }
+      ],
+      "status": "PASS",
+      "budget": {
+        "provider_attempts": 30,
+        "cost_micro_usd": 76609,
+        "unknown_count": 0,
+        "cost_cny_at_acceptance_rate": 0.5899
+      }
+    }
+  ],
+  "summary": {
+    "total": 2,
+    "pass": 2,
+    "fail": 0,
+    "error": 0,
+    "not_run": 0
+  }
+}

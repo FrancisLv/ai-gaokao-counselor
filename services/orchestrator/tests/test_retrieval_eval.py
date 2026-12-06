@@ -261,6 +261,9 @@ class RetrievalDatasetTests(unittest.TestCase):
                 or not (dataset_dir / "manifest.json").exists()
             ):
                 continue
+            manifest = json.loads((dataset_dir / "manifest.json").read_text())
+            if manifest.get("dataset_kind") == "PROFILE_INTAKE":
+                continue
             if (dataset_dir / "cases.jsonl").exists():
                 from eval.eval_dataset import load_eval_dataset
 

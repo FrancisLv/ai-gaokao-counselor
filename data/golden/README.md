@@ -29,9 +29,14 @@ profile-intake-hunan-2025-v0.1.0/
 
 该版本包含 20 个场景、26 个业务轮次，`field_assertion_mode=CONTAINS`，并由 Francis 于
 2026-12-06 签字。预算上限固定为 30 次 provider attempt 与 10 元人民币；manifest
-记录 `cases.json` 内容哈希，不能原地修改。真实模型尚未执行，`quality_gate_applied=false`，
-不能把签字业务预期当成模型质量基线。定标理由和逐条审阅见
+记录 `cases.json` 内容哈希，不能原地修改。`quality_gate_applied=false`，不能把签字业务
+预期当成模型质量基线。定标理由和逐条审阅见
 `profile-intake-hunan-2025-v0.1.0-review.md`。
+
+真实模型验收已使用满 30/30 次 provider attempt，累计费用约 0.59 元。首轮全量 14/20
+通过；修复后 20 个用例均有通过证据，但最终 v4 尚未单独全量复跑，因此保持
+`CONDITIONAL_PASS_NOT_FULL_RERUN`。详见该版本目录下
+`acceptance-summary-20261206.md` 与三份原始运行记录。
 
 联合版本的 `dataset_sha256` 由 `qa.jsonl` 与 `cases.jsonl` 的 SHA256 按固定顺序
 规范化计算；任一文件被修改都必须生成新版本和新 manifest，不能覆盖当前目录。

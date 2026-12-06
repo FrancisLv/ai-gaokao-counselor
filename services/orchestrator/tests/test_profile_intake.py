@@ -19,9 +19,11 @@ def output(
     unsupported=None,
     resolved_issues=None,
 ):
+    resolved = resolved_issues or []
     return {"patch": patch or {}, "evidence": evidence or {},
             "questions": questions or [], "unsupported_requirements": unsupported or [],
-            "resolved_issues": resolved_issues or []}
+            "resolved_issue_ids": [item["issue_id"] for item in resolved],
+            "resolution_evidence": [item["evidence"] for item in resolved]}
 
 
 class IntakeValidationTests(unittest.TestCase):
@@ -84,6 +86,48 @@ class IntakeValidationTests(unittest.TestCase):
         self.assertEqual(result.patch["score"]["source"], "USER_TEXT")
         self.assertNotIn("preferences.required_major_names", result.patch)
         self.assertEqual(result.view["status"], "PARSED")
+
+    def test_explicit_category_and_score_fill_model_omissions(self):
+        text = "湖北物理类 580 分，物化生，保证录取"
+        result = validate_response(
+            output(
+                {"subjects": ["物理", "化学", "生物"]},
+                {"subjects": "物化生"},
+                unsupported=["保证录取"],
+            ),
+            text,
+        )
+        self.assertEqual(result.patch["category"]["value"], "物理类")
+        self.assertEqual(result.patch["province"]["value"], "湖北")
+        self.assertEqual(result.patch["score"]["value"], 580)
+        self.assertEqual(
+            result.view["evidence"],
+            {
+                "subjects": "物化生",
+                "category": "物理类",
+                "province": "湖北",
+                "score": "580 分",
+            },
+        )
+
+    def test_explicit_fill_does_not_override_model_conflicts(self):
+        result = validate_response(
+            output(
+                {
+                    "category": "历史类",
+                    "score": 590,
+                    "subjects": ["物理", "化学", "生物"],
+                },
+                {
+                    "category": "历史类",
+                    "score": "590 分",
+                    "subjects": "物化生",
+                },
+            ),
+            "历史类和物理类有冲突，物化生，按 590 分处理",
+        )
+        self.assertEqual(result.patch["category"]["value"], "历史类")
+        self.assertEqual(result.patch["score"]["value"], 590)
 
     def test_ambiguity_and_unsupported_requirements_block_confirmation(self):
         result = validate_response(output(questions=["计算机具体指哪个完整专业？"],
