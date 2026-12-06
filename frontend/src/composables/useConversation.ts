@@ -54,6 +54,14 @@ type ChatMessage = {
 };
 
 const ALL_SUBJECTS = ["物理", "历史", "化学", "生物", "政治", "地理"];
+const PROFILE_FIELD_LABELS: Record<string, string> = {
+  province: "省份",
+  application_year: "报考年份",
+  category: "科类",
+  batch: "批次",
+  score: "高考分数",
+  subjects: "选科组合",
+};
 const PHYSICS_RELATED_MAJORS = [
   "物理学",
   "物理学类",
@@ -257,6 +265,29 @@ export function useConversation() {
 
   function newKey(prefix: string): string {
     return `${prefix}-${crypto.randomUUID()}`;
+  }
+
+  function profileFindingText(
+    finding: NonNullable<InterruptView["findings"]>[number],
+  ): string {
+    const fields = [
+      ...new Set(
+        finding.fieldKeys.map((key) => PROFILE_FIELD_LABELS[key] ?? key),
+      ),
+    ].join("、");
+    if (finding.code === "PROFILE_REQUIRED_MISSING") {
+      return `还需要提供${fields}。`;
+    }
+    if (finding.code === "PROFILE_INVALID_VALUE") {
+      return `${fields}填写不合法或存在冲突，请核对后重新回答。`;
+    }
+    if (finding.code === "PROFILE_UNSUPPORTED_SCOPE") {
+      return "当前仅支持湖南 2025 本科批物理类或历史类，请调整省份、年份、科类或批次。";
+    }
+    if (finding.code === "PROFILE_UNSUPPORTED_INPUT") {
+      return "当前需要高考分数，不能只提供位次；请补充分数。";
+    }
+    return `请核对${fields}后重新回答。`;
   }
 
   function addMessage(
@@ -739,15 +770,20 @@ export function useConversation() {
           } else {
             const questions = parseView?.questions ?? [];
             const unsupported = parseView?.unsupportedRequirements ?? [];
-            const detail = questions.length
-              ? `我还需要确认：${questions.join("；")}`
+            const findings = (nextRun.currentInterrupt.findings ?? []).map(
+              profileFindingText,
+            );
+            const details = [
+              ...questions,
+              ...findings,
+              ...unsupported.map((item) => `以下要求尚未执行：${item}。`),
+            ];
+            const detail = details.length
+              ? `我还需要确认：${details.join(" ")}`
               : "画像还需要补充或澄清。";
-            const unsupportedDetail = unsupported.length
-              ? ` 以下要求尚未执行：${unsupported.join("、")}。`
-              : "";
             addMessage(
               "assistant",
-              `${detail}${unsupportedDetail} 请直接在下方输入框回答。`,
+              `${detail} 请直接在下方输入框回答。`,
             );
           }
           return;

@@ -59,10 +59,10 @@ for (const mode of ["clarify", "fallback"] as const) {
       throw new Error(`未预期的离线请求：${req.method()} ${path}`);
     });
     await page.goto("/?run=run-conversation");
-    await expect(page.getByText("请补充或澄清画像")).toBeVisible();
     await expect(page.getByRole("button", { name: "确认画像并继续" })).toHaveCount(0);
     await expect(page.locator(".profile-grid")).toHaveCount(0);
     if (mode === "clarify") {
+      await expect(page.getByText("请确认高考分数。")).toBeVisible();
       await expect(
         page.getByRole("button", { name: "改用结构化表单填写" }),
       ).toHaveCount(0);
@@ -75,6 +75,7 @@ for (const mode of ["clarify", "fallback"] as const) {
       expect(resumes[1].idempotencyKey).toBe(resumes[0].idempotencyKey);
       expect(resumes[1].naturalLanguageAnswer).toEqual({ text: "改为 590 分" });
     } else {
+      await expect(page.getByText("请填写结构化画像")).toBeVisible();
       await page.getByLabel("高考分数", { exact: true }).fill("590");
       // 超过轮询周期，确认编辑内容没有被同一 interrupt 的快照覆盖。
       await page.waitForTimeout(800);

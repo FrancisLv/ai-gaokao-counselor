@@ -592,22 +592,43 @@ function showConfirmationField(
           </div>
 
           <div
-            v-if="['confirm', 'intake'].includes(chat.stage) && chat.currentInterrupt"
+            v-if="chat.stage === 'intake' && chat.currentInterrupt && chat.intakeFormVisible"
             class="chat-message assistant"
           >
             <div class="avatar">愿</div>
             <div class="profile-confirm-card">
               <div class="card-heading">
-                <h3>{{ chat.stage === 'intake' ? '请补充或澄清画像' : '请确认我理解的画像' }}</h3>
-                <span class="session-badge">{{ chat.stage === 'intake' ? '待补充' : '待确认' }}</span>
+                <h3>请填写结构化画像</h3>
+                <span class="session-badge">表单兜底</span>
               </div>
               <HistoricalScope :demo="chat.currentInterrupt.historicalDemo" />
-              <p v-if="chat.currentInterrupt.intakeParse?.status === 'FORM_REQUIRED'" role="status">
-                自然语言解析未完成，请使用结构化表单。系统没有自动确认或猜测画像。
+              <p role="status">
+                自然语言解析未完成。请在下方表单中核对并填写，系统不会自动猜测或确认画像。
               </p>
-              <ul v-if="chat.currentInterrupt.intakeParse?.questions?.length">
-                <li v-for="question in chat.currentInterrupt.intakeParse.questions" :key="question">{{ question }}</li>
-              </ul>
+              <p v-if="chat.currentInterrupt.intakeParse?.unsupportedRequirements?.length">
+                以下要求尚未执行：{{ chat.currentInterrupt.intakeParse.unsupportedRequirements.join('、') }}
+              </p>
+              <ProfileIntakeForm
+                :key="chat.currentInterrupt.interruptId"
+                :fields="chat.currentInterrupt.fields ?? {}"
+                :busy="chat.busy"
+                :needs-acknowledgement="true"
+                @submit="chat.submitIntakeForm"
+              />
+            </div>
+          </div>
+
+          <div
+            v-if="chat.stage === 'confirm' && chat.currentInterrupt"
+            class="chat-message assistant"
+          >
+            <div class="avatar">愿</div>
+            <div class="profile-confirm-card">
+              <div class="card-heading">
+                <h3>请确认我理解的画像</h3>
+                <span class="session-badge">待确认</span>
+              </div>
+              <HistoricalScope :demo="chat.currentInterrupt.historicalDemo" />
               <p v-if="chat.currentInterrupt.intakeParse?.unsupportedRequirements?.length">
                 以下要求尚未执行：{{ chat.currentInterrupt.intakeParse.unsupportedRequirements.join('、') }}
               </p>
@@ -616,7 +637,7 @@ function showConfirmationField(
                   {{ finding.fieldKeys.map(fieldLabel).join('、') }}：{{ finding.code }}
                 </li>
               </ul>
-              <div v-if="chat.stage === 'confirm'" class="profile-grid">
+              <div class="profile-grid">
                 <div
                   v-for="([key, field]) in confirmationFields"
                   :key="key"
@@ -627,7 +648,7 @@ function showConfirmationField(
                   <span>{{ fieldStateLabel(field.state) }}</span>
                 </div>
               </div>
-              <details v-if="chat.stage === 'confirm' && chat.currentInterrupt.intakeParse?.evidence && Object.keys(chat.currentInterrupt.intakeParse.evidence).length">
+              <details v-if="chat.currentInterrupt.intakeParse?.evidence && Object.keys(chat.currentInterrupt.intakeParse.evidence).length">
                 <summary>本轮解析依据（变更仍需确认）</summary>
                 <p v-for="(quote, key) in chat.currentInterrupt.intakeParse.evidence" :key="key">{{ fieldLabel(String(key)) }}：{{ quote }}</p>
               </details>
@@ -640,7 +661,7 @@ function showConfirmationField(
                 @submit="chat.submitIntakeForm"
               />
               <button
-                v-else-if="chat.canAnswerIntake && chat.stage === 'confirm'"
+                v-else-if="chat.canAnswerIntake"
                 class="text-button"
                 type="button"
                 @click="chat.intakeFormVisible = true"
