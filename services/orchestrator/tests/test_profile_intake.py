@@ -8,12 +8,20 @@ from app.run_lifecycle.intake import (
     IntakeRequest, IntakeUnavailable, default_fields, parse_intake,
     safe_profile, validate_response, validate_text,
 )
+from app.run_lifecycle.intake_state import issues_from_view, make_intake_issue
 from app.run_lifecycle.models import RunLifecycleError
 
 
-def output(patch=None, evidence=None, questions=None, unsupported=None):
+def output(
+    patch=None,
+    evidence=None,
+    questions=None,
+    unsupported=None,
+    resolved_issues=None,
+):
     return {"patch": patch or {}, "evidence": evidence or {},
-            "questions": questions or [], "unsupported_requirements": unsupported or []}
+            "questions": questions or [], "unsupported_requirements": unsupported or [],
+            "resolved_issues": resolved_issues or []}
 
 
 class IntakeValidationTests(unittest.TestCase):
@@ -58,6 +66,81 @@ class IntakeValidationTests(unittest.TestCase):
                                    "喜欢计算机，学费不超过一万元")
         self.assertEqual(result.view["status"], "NEEDS_CLARIFICATION")
         self.assertEqual(result.patch, {})
+        self.assertEqual(len(result.view["issues"]), 2)
+
+    def test_unresolved_issues_survive_a_later_unrelated_turn(self):
+        question = make_intake_issue("QUESTION", "计算机具体指哪个完整专业？")
+        unsupported = make_intake_issue(
+            "UNSUPPORTED_REQUIREMENT",
+            "学费不超过一万元",
+        )
+        result = validate_response(
+            output({"score": 590}, {"score": "590"}),
+            "改为 590 分",
+            (question, unsupported),
+        )
+        self.assertEqual(result.view["status"], "NEEDS_CLARIFICATION")
+        self.assertEqual(result.view["questions"], [question.text])
+        self.assertEqual(
+            result.view["unsupported_requirements"],
+            [unsupported.text],
+        )
+        self.assertEqual(
+            {item["issue_id"] for item in result.view["issues"]},
+            {question.issue_id, unsupported.issue_id},
+        )
+
+    def test_issue_resolution_requires_known_id_and_verbatim_evidence(self):
+        issue = make_intake_issue("QUESTION", "计算机具体指哪个完整专业？")
+        resolved = validate_response(
+            output(
+                {"major_interests": ["计算机科学与技术"]},
+                {"major_interests": "计算机科学与技术"},
+                resolved_issues=[{
+                    "issue_id": issue.issue_id,
+                    "evidence": "计算机科学与技术",
+                }],
+            ),
+            "选计算机科学与技术",
+            (issue,),
+        )
+        self.assertEqual(resolved.view["status"], "PARSED")
+        self.assertEqual(resolved.view["issues"], [])
+        with self.assertRaises(IntakeUnavailable):
+            validate_response(
+                output(resolved_issues=[{
+                    "issue_id": "intake-00000000000000000000",
+                    "evidence": "随便",
+                }]),
+                "随便",
+                (issue,),
+            )
+
+    def test_legacy_issue_snapshot_is_reconstructed_with_stable_ids(self):
+        view = {
+            "questions": ["请确认分数"],
+            "unsupported_requirements": ["学费上限"],
+        }
+        first = issues_from_view(view)
+        second = issues_from_view(view)
+        self.assertEqual(first, second)
+        self.assertEqual(
+            [(issue.kind, issue.text) for issue in first],
+            [
+                ("QUESTION", "请确认分数"),
+                ("UNSUPPORTED_REQUIREMENT", "学费上限"),
+            ],
+        )
+
+    def test_legacy_form_required_prompt_is_not_reclassified_as_an_issue(self):
+        self.assertEqual(
+            issues_from_view({
+                "status": "FORM_REQUIRED",
+                "questions": ["自然语言解析未完成，请使用结构化表单。"],
+                "unsupported_requirements": [],
+            }),
+            (),
+        )
 
     def test_forbidden_facts_and_invented_evidence_are_rejected(self):
         for patch, evidence in [
@@ -95,8 +178,11 @@ class IntakeValidationTests(unittest.TestCase):
 
 
 class IntakeAdapterTests(unittest.IsolatedAsyncioTestCase):
-    def request(self, text="580 分"):
-        return IntakeRequest("p", "s", "r", "rel", "call", text, default_fields())
+    def request(self, text="580 分", pending_issues=()):
+        return IntakeRequest(
+            "p", "s", "r", "rel", "call", text, default_fields(),
+            pending_issues,
+        )
 
     async def test_disabled_timeout_and_bad_output_explicitly_require_form(self):
         for parser, reason in [
@@ -109,6 +195,17 @@ class IntakeAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.patch, {})
                 self.assertEqual(result.view["status"], "FORM_REQUIRED")
                 self.assertEqual(result.view["reason"], reason)
+
+    async def test_form_fallback_preserves_existing_unresolved_issues(self):
+        issue = make_intake_issue("UNSUPPORTED_REQUIREMENT", "学费不超过一万元")
+        result = await parse_intake(
+            None,
+            None,
+            self.request("改为 590 分", (issue,)),
+        )
+        self.assertEqual(result.view["status"], "FORM_REQUIRED")
+        self.assertEqual(result.view["unsupported_requirements"], [issue.text])
+        self.assertEqual(result.view["issues"][0]["issue_id"], issue.issue_id)
 
     async def test_gateway_rejection_does_not_echo_sensitive_provider_details(self):
         import grpc
@@ -140,7 +237,7 @@ class IntakeAdapterTests(unittest.IsolatedAsyncioTestCase):
             parser = GrpcIntakeParser(None)
         request = IntakeRequest("p", "s", "r", "rel", "profile-intake:r:initial", "580 分",
                                 {**default_fields(), "physical_exam.color_vision": {"value": "NORMAL"}},
-                                ("请确认分数",))
+                                (make_intake_issue("QUESTION", "请确认分数"),))
         result = await parser.parse(request)
         self.assertEqual(result["patch"]["score"], 580)
         sent = stub.Chat.call_args.args[0]
@@ -150,7 +247,10 @@ class IntakeAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent.data_class, llmgw_pb2.PRINCIPAL_DATA)
         self.assertEqual(json.loads(sent.json_schema), response_schema())
         self.assertNotIn("physical_exam", sent.prompt_variables["profile"])
-        self.assertEqual(json.loads(sent.prompt_variables["pending_questions"]), ["请确认分数"])
+        self.assertEqual(
+            json.loads(sent.prompt_variables["pending_issues"])[0]["text"],
+            "请确认分数",
+        )
         self.assertEqual(stub.Chat.call_args.kwargs["metadata"], (("x-principal-id", "p"),))
 
     async def test_unmatched_major_preserves_other_fields_but_blocks_confirmation(self):
@@ -162,9 +262,53 @@ class IntakeAdapterTests(unittest.IsolatedAsyncioTestCase):
             {"score": 580, "required_major_names": ["虚构专业"]},
             {"score": "580", "required_major_names": "只看虚构专业"},
         )))
-        result = await parse_intake(conn, parser, self.request("580 分，只看虚构专业"))
+        request = self.request("580 分，只看虚构专业")
+        request.fields["category"] = {
+            "state": "PROVIDED",
+            "source": "USER_TEXT",
+            "value": "物理类",
+        }
+        result = await parse_intake(conn, parser, request)
         self.assertEqual(result.patch["score"]["value"], 580)
         self.assertNotIn("preferences.required_major_names", result.patch)
         self.assertEqual(result.view["status"], "NEEDS_CLARIFICATION")
         self.assertIn("虚构专业", result.view["questions"][0])
-        self.assertEqual(conn.execute.call_args.args[1], ("rel", ["虚构专业"]))
+        self.assertEqual(
+            conn.execute.call_args.args[1],
+            ("rel", 2025, "湖南", "物理类", "本科批", ["虚构专业"]),
+        )
+
+
+class IntakeWireTests(unittest.TestCase):
+    def test_typed_issue_identity_is_exposed_on_interrupt(self):
+        from api.orchestrator.v1 import orchestrator_pb2
+        from app.run_lifecycle.wire import populate_interrupt
+
+        issue = make_intake_issue("UNSUPPORTED_REQUIREMENT", "学费不超过一万元")
+        target = orchestrator_pb2.InterruptView()
+        populate_interrupt(
+            target,
+            interrupt_id="interrupt",
+            kind="INTAKE_ASK",
+            state="OPEN",
+            question_key="profile.intake.clarify",
+            payload_version=1,
+            payload={
+                "intake_parse": {
+                    "status": "NEEDS_CLARIFICATION",
+                    "questions": [],
+                    "unsupported_requirements": [issue.text],
+                    "evidence": {},
+                    "issues": [{
+                        "issue_id": issue.issue_id,
+                        "kind": issue.kind,
+                        "text": issue.text,
+                    }],
+                },
+            },
+        )
+        self.assertEqual(target.intake_parse.issues[0].issue_id, issue.issue_id)
+        self.assertEqual(
+            target.intake_parse.issues[0].kind,
+            "UNSUPPORTED_REQUIREMENT",
+        )

@@ -46,6 +46,7 @@ from app.run_lifecycle.events import append_event
 from app.run_lifecycle.intake import (
     IntakeParser, IntakeRequest, default_fields, form_required, parse_intake, validate_text,
 )
+from app.run_lifecycle.intake_state import issues_from_view
 from app.run_lifecycle.historical_demo import (
     load_historical_demo,
     select_historical_release,
@@ -6580,8 +6581,7 @@ class RunLifecycle:
             run_id=str(run["run_id"]), release_id=run["release_id"],
             logical_call_id=f"profile-intake:{run['run_id']}:{call_suffix}",
             text=text, fields=fields,
-            pending_questions=tuple(pending.get("questions") or ())
-            + tuple(pending.get("unsupported_requirements") or ()),
+            pending_issues=issues_from_view(pending),
         ))
 
     async def _process_profile_run(self, run_id: UUID) -> None:

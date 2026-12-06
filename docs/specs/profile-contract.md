@@ -270,13 +270,14 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 - `ResumeRunRequest.answer.natural_language_answer`（字段 12）通过 `POST /v1/runs/{run_id}:resume` 薄转发。仅允许回答 `INTAKE_ASK` 或修正 `PROFILE_CONFIRM`，不能表示确认、不能回答 `BACKFILL_ASK`。
 - 回答必须携带 interrupt、`expected_state_version`、`profile_version` 和幂等 key。先持久受理，再由 worker 解析；重复提交复用原回执，模型返回后中断恢复复用同一 logical call ID。revision 与 interrupt 的应用在同一受 fencing 保护的事务内完成。
 - `IntakeParseView` 记录 `PARSED / NEEDS_CLARIFICATION / FORM_REQUIRED`、reason、questions、unsupported requirements 和逐字段 evidence；它不是画像完整性或资格判定。只有 `ProfileRuntime` 验证通过且无未解决采集问题才进入确认。
+- 未解决采集项具有稳定 `issue_id`、类型（`QUESTION / UNSUPPORTED_REQUIREMENT`）和规范化文本。模型只可对已有 `issue_id` 提交带本轮逐字依据的解决提议；服务端把未解决项与新提议合并，模型漏掉旧问题不会关闭门禁。完整表单经用户显式确认可取代整轮采集。
 
 ### 10.2 提取边界
 
 独立模块 `app/run_lifecycle/intake.py` 只接受六个基础字段与风险、专业、地域偏好白名单。所有 patch 字段必须有本轮逐字 evidence；分数和年份须与原文整数一致，不能裁剪非法分数。字段变更写 `USER_TEXT`，默认湖南／2025／本科批／balanced 写 `SYSTEM_DEFAULT` 并展示。
 
 - “喜欢”只提议软偏好，“只看／仅限”才提议硬限定；明确撤销列表约束使用空列表。
-- 专业名必须逐字出现在依据中且与冻结计划完整名称精确匹配；泛称、不匹配或范围外专业转澄清，不擅自扩为相关专业。
+- 专业名必须逐字出现在依据中且与冻结计划完整名称精确匹配；匹配同时绑定当前画像的省份、报考年、科类和批次。泛称、不匹配或范围外专业转澄清，不擅自扩为相关专业。
 - 大区需澄清具体省份。学费和保证类要求必须明确未执行，不能假装已过滤。
 - 不向模型发送位次、概率、候选、条件资格、同意记录；不接受模型输出这些字段。敏感文本由 llmgw 确定性拦截，转安全表单；敏感资格仍只走 consent + `BACKFILL_ASK`。
 - 模型关闭、超时、预算拒绝或非法输出为 `FORM_REQUIRED`，不以浏览器正则伪装成功。补问达到既有上限后停止模型采集并转表单。
@@ -284,7 +285,7 @@ ToAlgoInput(confirmed_profile_version) -> EstimateProbInput
 
 ### 10.3 前端与可信修订
 
-`PROFILE_INTAKE_ENABLED=false` 与 `VITE_PROFILE_INTAKE_ENABLED=false` 默认关闭，前者还需 `LLM_GATEWAY_ADDR`。开启前端灰度后首次原文交服务端；关闭时保留旧结构化入口和手工编辑。已恢复的采集 run 不依赖当前前端开关而继续显示补问／降级。
+`PROFILE_INTAKE_ENABLED=false` 与 `VITE_PROFILE_INTAKE_ENABLED=false` 默认关闭，前者还需 `LLM_GATEWAY_ADDR`。前端开关只控制是否发起新的自然语言采集 run；关闭时旧结构化入口和手工编辑保持原行为。已恢复且带 `IntakeParseView` 的采集 run 不依赖当前前端开关而继续显示补问／降级。
 
 表单以 interrupt ID 隔离，轮询不覆盖未提交编辑；失败重试复用幂等 key。SSE 每帧推进游标并去重，仅唤醒权威 `GetRun` 快照读取；断流期间继续轮询。旧 run、较低版本及卸载后的迟到快照不会覆盖当前页面。刷新恢复后仍需用户明确确认，SSE 不自动应用画像或确认。
 
@@ -307,6 +308,6 @@ manifest 的 `kind=HISTORICAL_DEMO`，`historical_demo` 必含：
 - 2025 年内的 `retrieval_as_of`、非空去重 `source_release_ids`；
 - 非空院校清单：正整数 `university_id`、完整 `name`、去重 `major_groups`。
 
-历史检索时点取 manifest，不覆盖审核时间或系统时钟。`HistoricalDemoView` 随确认卡和正式报告传输，入口、报告和打印页提示“2025 历史参考、限定院校范围”，展示冻结版本、来源版本、院校／组和历史窗口。该标记不改变既有结果类型或发布门禁。
+历史检索时点取 manifest，不覆盖审核时间或系统时钟。`HistoricalDemoView` 随确认卡和正式报告传输，确认卡、报告和打印页提示“2025 历史参考、限定院校范围”，展示冻结版本、来源版本、院校／组和历史窗口。前端不得静态假设历史模式；`HISTORICAL_DEMO_RELEASE_ID` 留空时确认卡和报告不显示历史标记。该标记不改变既有结果类型或发布门禁。
 
 当前门禁验证的是范围、发布状态和物理候选集合；`FULL_PROVINCE` 声明本身不证明分母完整。真实 release 准备仍必须核对全省一分一段源数据与复制结果的行数／分母／内容摘要、排除 2025 结果泄漏，并完成六校材料、规则及覆盖审核。合成测试库不构成上述证明；在证明完成前不能宣布真实数据闭环可用。

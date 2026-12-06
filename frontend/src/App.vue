@@ -35,6 +35,7 @@ const showComposer = computed(
       chat.stage,
     ) &&
     chat.stage !== "backfill" &&
+    (chat.stage !== "confirm" || chat.canAnswerIntake) &&
     !chat.intakeFormVisible &&
     (chat.stage !== "failed" || hasReport.value),
 );
@@ -324,7 +325,6 @@ function showConfirmationField(
         <div class="welcome-logo">愿</div>
         <h1>把复杂的志愿填报，聊明白。</h1>
         <p>我会先了解你的分数、选科和偏好，再逐步核验数据并生成推荐报告。</p>
-        <p class="historical-scope">2025 历史参考。历史演示仅面向限定院校范围，具体清单以服务端确认卡为准；请使用虚构画像，不用于当前年度报考。</p>
         <div class="welcome-prompts">
           <button
             type="button"
@@ -574,7 +574,7 @@ function showConfirmationField(
           </div>
 
           <div
-            v-if="['confirm', 'intake'].includes(chat.stage) && chat.currentInterrupt && chat.canAnswerIntake"
+            v-if="['confirm', 'intake'].includes(chat.stage) && chat.currentInterrupt"
             class="chat-message assistant"
           >
             <div class="avatar">愿</div>
@@ -614,14 +614,14 @@ function showConfirmationField(
                 <p v-for="(quote, key) in chat.currentInterrupt.intakeParse.evidence" :key="key">{{ fieldLabel(String(key)) }}：{{ quote }}</p>
               </details>
               <ProfileIntakeForm
-                v-if="chat.intakeFormVisible"
+                v-if="chat.intakeFormVisible && chat.canAnswerIntake"
                 :key="chat.currentInterrupt.interruptId"
                 :fields="chat.currentInterrupt.fields ?? {}"
                 :busy="chat.busy"
                 :needs-acknowledgement="Boolean(chat.currentInterrupt.intakeParse && chat.currentInterrupt.intakeParse.status !== 'PARSED')"
                 @submit="chat.submitIntakeForm"
               />
-              <button v-else class="secondary-button" type="button" @click="chat.intakeFormVisible = true">使用结构化表单修改</button>
+              <button v-else-if="chat.canAnswerIntake" class="secondary-button" type="button" @click="chat.intakeFormVisible = true">使用结构化表单修改</button>
               <button
                 v-if="chat.currentInterrupt.kind === 'PROFILE_CONFIRM' && !chat.intakeFormVisible"
                 class="primary-button"

@@ -542,13 +542,13 @@ message 不得拼接供应商原始正文。
 
 | 项 | 值／行为 |
 | --- | --- |
-| Prompt | `historical_profile_intake` / `v1` |
-| Schema | `historical_profile_intake_v1` / `v1` |
+| Prompt | `historical_profile_intake` / `v2` |
+| Schema | `historical_profile_intake_v2` / `v2` |
 | 数据分类 | typed 与 legacy 均为 `PRINCIPAL_DATA`，不得降为公开数据 |
 | 用户消息 | 仅本轮原文，不能携带 system message |
-| 模板变量 | `profile`：非敏感字段白名单；`pending_questions`：未解决问题及未支持要求 |
+| 模板变量 | `profile`：非敏感字段白名单；`pending_issues`：带稳定 `issue_id`、类型和文本的未解决问题 |
 | logical call ID | 初始 `profile-intake:{run_id}:initial`；恢复 `profile-intake:{run_id}:{interrupt_id}` |
-| 输出 | 仅 patch、逐字 evidence、questions、unsupported_requirements |
+| 输出 | 仅 patch、逐字 evidence、questions、unsupported_requirements，以及对已有 `issue_id` 的逐字解决依据 |
 | 失败 | orchestrator 转 `FORM_REQUIRED`，不自动确认，不回显供应商原文 |
 
 `seed_llm_release.py --include-profile-intake` 从同一模块注册 Prompt/Schema，只允许为尚未发布的 `STAGING` release 添加采集契约，需配置 orchestrator 的 `PYTHONPATH`。注册过程不是发布或人工规则签字；不能向既有已发布 release 补写模板。实际执行该命令属于隔离数据准备，需先明确目标库，不能为跑测试修改业务 release。

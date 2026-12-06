@@ -309,6 +309,13 @@ message IntakeParseView {
   repeated string questions = 3;
   repeated string unsupported_requirements = 4;
   map<string, string> evidence = 5;
+  repeated IntakeIssueView issues = 6;
+}
+
+message IntakeIssueView {
+  string issue_id = 1;
+  string kind = 2; // QUESTION / UNSUPPORTED_REQUIREMENT
+  string text = 3;
 }
 
 // 由服务端绑定的不可变 release manifest 生成，不接受客户端覆盖。

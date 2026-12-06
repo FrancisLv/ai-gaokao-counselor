@@ -68,6 +68,11 @@ export interface IntakeParseView {
   questions?: string[];
   unsupportedRequirements?: string[];
   evidence?: Record<string, string>;
+  issues?: Array<{
+    issueId: string;
+    kind: "QUESTION" | "UNSUPPORTED_REQUIREMENT";
+    text: string;
+  }>;
 }
 
 export interface InterruptView {

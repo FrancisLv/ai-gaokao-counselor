@@ -251,7 +251,8 @@ export function useConversation() {
   const canAnswerIntake = computed(() =>
     run.value?.state === "WAITING_HITL" &&
     ["INTAKE_ASK", "PROFILE_CONFIRM"].includes(currentInterrupt.value?.kind ?? "") &&
-    !currentInterrupt.value?.regionClarification,
+    !currentInterrupt.value?.regionClarification &&
+    (serverIntakeEnabled || Boolean(currentInterrupt.value?.intakeParse)),
   );
 
   function newKey(prefix: string): string {

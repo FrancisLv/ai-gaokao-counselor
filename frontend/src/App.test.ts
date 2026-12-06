@@ -148,6 +148,24 @@ describe("服务端自然语言采集", () => {
     expect(JSON.parse(call[1]!.body as string).answerFields.fields.score.intValue).toBe(590);
     wrapper.unmount();
   });
+
+  it("前端灰度关闭时旧画像确认页不开放自然语言输入", async () => {
+    vi.stubEnv("VITE_PROFILE_INTAKE_ENABLED", "false");
+    history.replaceState({}, "", "/?run=run-1");
+    const run = waitingRunView();
+    const baseFetch = routeFetch({ run });
+    const fetchMock = vi.fn(baseFetch);
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("请确认我理解的画像");
+    expect(wrapper.find('textarea[aria-label="输入消息"]').exists()).toBe(false);
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).endsWith(":resume")),
+    ).toBe(false);
+    wrapper.unmount();
+  });
 });
 
 describe("conversation-first plan flow", () => {

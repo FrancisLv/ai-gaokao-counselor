@@ -19,11 +19,60 @@ class Parser:
     async def parse(self, request):
         self.calls.append(request)
         if request.text == "湖南物理类 580 分，物化生":
-            return output({"category": "物理类", "score": 580, "subjects": ["物理", "化学", "生物"]},
-                          {"category": "物理类", "score": "580", "subjects": "物化生"})
+            return output(
+                {
+                    "category": "物理类",
+                    "score": 580,
+                    "subjects": ["物理", "化学", "生物"],
+                },
+                {
+                    "category": "物理类",
+                    "score": "580",
+                    "subjects": "物化生",
+                },
+                resolved_issues=[
+                    {
+                        "issue_id": issue.issue_id,
+                        "evidence": "湖南物理类 580 分，物化生",
+                    }
+                    for issue in request.pending_issues
+                ],
+            )
         if request.text == "改为 590 分":
             return output({"score": 590}, {"score": "590"})
         return output(questions=["请补充分数、科类和选科。"])
+
+
+class ForgetfulIssueParser:
+    async def parse(self, request):
+        if request.text == "湖南物理类 580 分，物化生，喜欢物理":
+            return output(
+                {
+                    "province": "湖南",
+                    "category": "物理类",
+                    "score": 580,
+                    "subjects": ["物理", "化学", "生物"],
+                },
+                {
+                    "province": "湖南",
+                    "category": "物理类",
+                    "score": "580",
+                    "subjects": "物化生",
+                },
+                questions=["物理学具体指哪个完整专业？"],
+            )
+        if request.text == "改为 590 分":
+            # 故意漏掉旧问题，服务端仍必须保留。
+            return output({"score": 590}, {"score": "590"})
+        if request.text == "不再关心这个专业了":
+            issue = request.pending_issues[0]
+            return output(
+                resolved_issues=[{
+                    "issue_id": issue.issue_id,
+                    "evidence": "不再关心",
+                }],
+            )
+        return output(questions=["请继续补充画像。"])
 
 
 class NaturalLanguageLifecycleTests(RunLifecyclePostgresTest):
@@ -223,3 +272,48 @@ class NaturalLanguageLifecycleTests(RunLifecyclePostgresTest):
         after = await self.view(lifecycle, receipt.run_id)
         self.assertEqual(after.current_interrupt.kind, "PROFILE_CONFIRM")
         self.assertNotIn("intake_parse", after.current_interrupt.payload)
+
+    async def test_model_omission_keeps_issue_until_explicit_resolution(self):
+        await self.seed_release()
+        lifecycle = RunLifecycle(self.dsn, intake_parser=ForgetfulIssueParser())
+        self.addAsyncCleanup(lifecycle.close)
+        receipt = await lifecycle.SubmitRun(
+            self.command("湖南物理类 580 分，物化生，喜欢物理")
+        )
+        await lifecycle.run_due_work_once()
+        first = await self.view(lifecycle, receipt.run_id)
+        self.assertEqual(first.current_interrupt.kind, "INTAKE_ASK")
+        self.assertEqual(
+            first.current_interrupt.payload["intake_parse"]["questions"],
+            ["物理学具体指哪个完整专业？"],
+        )
+
+        await lifecycle.ResumeRun(self.answer(
+            first,
+            NaturalLanguageAnswer("改为 590 分"),
+            key="unrelated-turn",
+        ))
+        await lifecycle.run_due_work_once()
+        await lifecycle.run_due_work_once()
+        second = await self.view(lifecycle, receipt.run_id)
+        self.assertEqual(second.current_interrupt.kind, "INTAKE_ASK")
+        parse_view = second.current_interrupt.payload["intake_parse"]
+        self.assertEqual(
+            parse_view["questions"],
+            ["物理学具体指哪个完整专业？"],
+        )
+        self.assertEqual(parse_view["issues"][0]["kind"], "QUESTION")
+
+        await lifecycle.ResumeRun(self.answer(
+            second,
+            NaturalLanguageAnswer("不再关心这个专业了"),
+            key="resolve-major",
+        ))
+        await lifecycle.run_due_work_once()
+        await lifecycle.run_due_work_once()
+        resolved = await self.view(lifecycle, receipt.run_id)
+        self.assertEqual(resolved.current_interrupt.kind, "PROFILE_CONFIRM")
+        self.assertEqual(
+            resolved.current_interrupt.payload["intake_parse"]["issues"],
+            [],
+        )

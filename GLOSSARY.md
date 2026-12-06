@@ -140,6 +140,8 @@
 | run / interrupt | run = 一次任务执行（每次生成 / 修订新建）；interrupt = run 内一次人工中断。恢复与幂等以 run/interrupt 为单位 | **避免以 session 为恢复单位** |
 | 考生画像 | 特定规划上下文中经用户确认的报考事实与偏好；按 `profile_version` 保存为不可变版本 | **避免把分数、选科、兴趣等规划数据存入账号资料** |
 | profile_version | 不可变画像 revision 的服务端标识；确认操作绑定具体 version | **避免原地修改已确认画像** |
+| 自然语言画像采集 | 用户在首次画像阶段描述报考事实与偏好，由服务端受限解析、补问并交由用户确认的过程 | 不是模型直接写确认态画像，也不是浏览器正则推断 |
+| 画像采集问题（intake issue） | 自然语言画像采集中尚未澄清或尚未获得产品支持的要求，具有稳定身份并跨轮保留 | 不是画像字段，不能因模型本轮未重复而消失 |
 | state_version | run 对外可见状态的乐观并发版本，每次合法状态变化递增 | 不等于 LangGraph checkpoint 编号 |
 | result_version | run 通过全部门禁后发布的不可变结果版本 | — |
 | event_seq | run 内持久业务事件的单调递增序号，用于补发和去重 | SSE 心跳不占序号 |
@@ -257,3 +259,5 @@
 | [0057](docs/adr/0057-ignore-majors-absent-from-current-plan.md) | 当前计划中不存在的专业不进入绑定异常门禁 |
 | [0058](docs/adr/0058-group-hard-filter-and-conservative-major-mapping.md) | 组内任一硬性失败即整组不推荐，大类包含关系保守映射 |
 | [0059](docs/adr/0059-rule-set-readonly-view-and-publish-confirmation.md) | 规则集提供省份执行视图和具名发布前确认 |
+| [0060](docs/adr/0060-admin-enrollment-plan-query-reads-table-directly.md) | 招生计划查询页直接读取当前计划表，不冒充用户推荐 |
+| [0061](docs/adr/0061-deterministic-intake-issue-state.md) | 画像采集问题由服务端确定性保留，模型只能提出带依据的解决提议 |

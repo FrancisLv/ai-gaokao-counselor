@@ -291,11 +291,13 @@ class HistoricalRetrievalTests(unittest.TestCase):
         conn = MagicMock()
         conn.execute.return_value.fetchone.return_value = {"manifest": demo_manifest()}
         query = SimpleNamespace(release_id="demo", mode="keyword")
-        with patch("app.run_lifecycle.policy.psycopg.connect", return_value=conn), patch(
+        with patch("app.run_lifecycle.policy.psycopg.connect", return_value=conn) as connect, patch(
             "app.run_lifecycle.policy.RetrievePolicy"
         ) as retrieve:
             PostgresPolicyRetriever("unused", as_of=date(2026, 1, 1))._retrieve_sync(query)
         self.assertEqual(retrieve.call_args.kwargs["today"](), date(2025, 6, 30))
+        self.assertNotIn("autocommit", connect.call_args.kwargs)
+        conn.execute.assert_any_call("SET TRANSACTION READ ONLY")
         conn.close.assert_called_once()
 
     def test_ordinary_release_keeps_configured_time(self):
