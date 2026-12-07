@@ -126,6 +126,14 @@
 > 迁移仍是明确交接项，不能冒充完成。技术契约与交接见
 > [规则抽取评测契约](specs/charter-rule-extraction-evaluation.md) 和
 > [运营交接](charter-rule-extraction-rollout-handoff.md)。
+> 2026-12-07 review 修复进一步闭合：ADR 重抽决策改为唯一的 `0065`；解析结构标注章节、
+> 条款和上下文角色，来源单元按真实条款建立规则组；worker 不再自行枚举单元/盘点硬提示；
+> rollout policy 的 Prompt/Schema/unitization/hard-cue 版本进入抽取请求；`MAJOR_GROUP`
+> 按组上下文编译，`ALL_MAJORS_EXPLICIT` 扣除例外 offer；source-unit 路径接入确定性体检
+> 规则；跨批上下文连续传递；golden `v0.2.0-draft` 显式保存证据单元标记与偏移，并按规则
+> 类型/文档格式/高风险拆分指标。`NO_RULE_EXPLAINED` 改由审核员具名接口产生，页面区分
+> 机器判定的 `NOT_RELEVANT`。迁移 97 持久化不可变评测/真实影子证明，activation 只读取
+> 数据库证明并核对报告、数据集和版本身份。真实模型评测与真实影子人工 PASS 仍未完成。
 | FR-04 多轮修正与协商探索（P1） | 🟡 报告后筛选修订已接 | 报告后消息由 orchestrator 路由：解释创建绑定父结果的 `EXPLAIN_RESULT`，省份/城市/专业/学校层次/院校排除/风险变化创建 `REVISE_PLAN`；省份与城市分别使用独立硬约束。专业“想学 / 喜欢”只写受控名称软兴趣，“只看 / 仅限”才写 `required_major_names` 精确硬限定，相关专业扩围必须用户明确接受。明确“增加冲档”由 deterministic 规则直接写入偏冲刺与 `MORE_RUSH`，即使风险偏好已是偏冲刺也执行目标档门禁；含义模糊时才进入受限 LLM，意图调用只携带当前风险偏好和冲稳保数量。若修订后目标档没有实际增加则以 `TARGET_ALLOCATION_UNSATISFIED` 保留旧报告。无关问题与范围外问题分别返回 `off_topic / out_of_scope`，安全危机输入优先 `safety_support`，三者均不创建 run。同一 session 记录 `parent_result_version`，重新确认画像并完整重算，旧结果不可变。大区表达使用 release 绑定的七区目录和结构化 `SELECT_PROVINCES` 澄清；未确认时不创建修订 run，确认后只固化具体省份，显式取消才可绕过该限制 | 任意自然语言约束抽取、Critic 协商与软偏好增量复用仍待增强；当前不支持的约束必须明确澄清 | P1-13 | M6 进行中 |
 | FR-05 SSE 流式输出（P0） | ✅ RunLifecycle 侧 | `WatchRun` 提供持久 `event_seq`、typed progress/interrupt/result/error、游标补发和断线重订；gateway 已接 RunLifecycle 命令 | HTTP SSE 已适配；自然语言采集接入逐帧游标去重、断流重连与快照轮询兜底，真实全栈故障验收待补 | P1-08 | M2 已接 |
 | FR-06 任务状态机与超时（P0） | ✅ RunLifecycle 侧 | `app/run_lifecycle` 实现 QUEUED / RUNNING / WAITING_HITL / 终态、interrupt、租约 epoch、执行/HITL 时限与取消竞态；gateway 旧入口转同一命令 | 生产容量与外部队列扩展不在 M2 最小底座 | P1-01(生命周期), P1-10, P2-01, §9.1 | M2 已接 |
@@ -347,10 +355,11 @@
 - `migrations/75_rule_scope_verification.sql` / `internal/gateway/rule_scope_verification.go` — 四层范围预审、证据快照、人工签署和发布门禁
 - `internal/gateway/rule_scope_verification_store.go` — 核验组、成员、不可变 signoff 与候选批准门禁
 - `migrations/50_wishlist_deletion.sql` / `services/orchestrator/app/run_lifecycle/service.py` — “我的志愿表”列表、状态、历史、恢复、删除与长期保留
-- `data/golden/charter-rule-extraction-hunan-2025-v0.1.0-draft/` — 18 case 规则抽取不可变草稿、双 hash、覆盖标签和阈值
+- `data/golden/charter-rule-extraction-hunan-2025-v0.2.0-draft/` — 18 case 规则抽取不可变草稿、双 hash、覆盖标签、显式证据 span 和阈值
 - `scripts/charter_rule_extraction_eval.py` / `scripts/run_charter_rule_extraction_eval.py` — 规则抽取指标、高风险绝对门禁与离线 baseline
 - `data/golden/charter-rule-extraction-shadow-xiangtan-2025-v0.1.0/` / `scripts/charter_rule_extraction_shadow.py` — 湘潭大学真实章程快照、隔离新旧差异和失败单元
 - `migrations/96_charter_rule_extraction_rollout_policy.sql` / `scripts/charter_rule_extraction_rollout.py` — 新批次版本化切换、激活门禁与 LEGACY 新版本回退
+- `migrations/97_charter_rule_extraction_attestations.sql` — 不可变 golden 评测与真实影子人工证明，供 activation 按哈希读取
 - `docs/specs/charter-rule-extraction-evaluation.md` / `docs/charter-rule-extraction-rollout-handoff.md` — 评测契约与真实签字/影子/2811 重抽运营交接
 - `frontend/src/auth` / `frontend/src/account` / `frontend/src/wishlists` — 登录注册、账户自助与志愿表页面
 - `frontend/e2e/real-gateway.spec.ts` — 真实链路生成、低分终态、报告解释、筛选修订与刷新恢复

@@ -1,0 +1,727 @@
+{
+  "authoritative_quality": false,
+  "case_results": [
+    {
+      "case_id": "rule-001-hard-advisory",
+      "closed_unit_count": 3,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "OTHER_HARD": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "OTHER_HARD": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 3,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-002-long-catalog",
+      "closed_unit_count": 26,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {},
+      "evidence_matches": 0,
+      "expected_by_type": {},
+      "expected_hard_count": 0,
+      "failures": [],
+      "high_risk_expected_count": 0,
+      "high_risk_matched_count": 0,
+      "injected_recovery": false,
+      "matched_by_type": {},
+      "matched_count": 0,
+      "predicted_by_type": {},
+      "predicted_count": 0,
+      "recovered": false,
+      "rule_types": [],
+      "scope_by_type": {},
+      "scope_matches": 0,
+      "unit_count": 26,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-003-cross-unit",
+      "closed_unit_count": 4,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "OTHER_HARD": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "OTHER_HARD": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 4,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-004-duplicate-overview",
+      "closed_unit_count": 3,
+      "criticality": "NORMAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "OTHER_HARD": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "OTHER_HARD": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 3,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-005-code-collision",
+      "closed_unit_count": 1,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "OTHER_HARD": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "OTHER_HARD": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 1,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-006-business-english",
+      "closed_unit_count": 1,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "OTHER_HARD": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "OTHER_HARD": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 1,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-007-unscoped-all",
+      "closed_unit_count": 1,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "OTHER_HARD": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "OTHER_HARD": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 1,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-008-same-condition-different-scope",
+      "closed_unit_count": 3,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 2
+      },
+      "evidence_matches": 2,
+      "expected_by_type": {
+        "OTHER_HARD": 2
+      },
+      "expected_hard_count": 2,
+      "failures": [],
+      "high_risk_expected_count": 2,
+      "high_risk_matched_count": 2,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 2
+      },
+      "matched_count": 2,
+      "predicted_by_type": {
+        "OTHER_HARD": 2
+      },
+      "predicted_count": 2,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 2
+      },
+      "scope_matches": 2,
+      "unit_count": 3,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-009-article-24",
+      "closed_unit_count": 1,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "PHYSICAL_RESTRICTION": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "PHYSICAL_RESTRICTION": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "PHYSICAL_RESTRICTION": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "PHYSICAL_RESTRICTION": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "PHYSICAL_RESTRICTION"
+      ],
+      "scope_by_type": {
+        "PHYSICAL_RESTRICTION": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 1,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-010-cau-numbered-physical",
+      "closed_unit_count": 3,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "PHYSICAL_RESTRICTION": 2
+      },
+      "evidence_matches": 2,
+      "expected_by_type": {
+        "PHYSICAL_RESTRICTION": 2
+      },
+      "expected_hard_count": 2,
+      "failures": [],
+      "high_risk_expected_count": 2,
+      "high_risk_matched_count": 2,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "PHYSICAL_RESTRICTION": 2
+      },
+      "matched_count": 2,
+      "predicted_by_type": {
+        "PHYSICAL_RESTRICTION": 2
+      },
+      "predicted_count": 2,
+      "recovered": false,
+      "rule_types": [
+        "PHYSICAL_RESTRICTION"
+      ],
+      "scope_by_type": {
+        "PHYSICAL_RESTRICTION": 2
+      },
+      "scope_matches": 2,
+      "unit_count": 3,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-011-language-and-score",
+      "closed_unit_count": 3,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1,
+        "SUBJECT_REQUIREMENT": 1
+      },
+      "evidence_matches": 2,
+      "expected_by_type": {
+        "OTHER_HARD": 1,
+        "SUBJECT_REQUIREMENT": 1
+      },
+      "expected_hard_count": 2,
+      "failures": [],
+      "high_risk_expected_count": 2,
+      "high_risk_matched_count": 2,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1,
+        "SUBJECT_REQUIREMENT": 1
+      },
+      "matched_count": 2,
+      "predicted_by_type": {
+        "OTHER_HARD": 1,
+        "SUBJECT_REQUIREMENT": 1
+      },
+      "predicted_count": 2,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD",
+        "SUBJECT_REQUIREMENT"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1,
+        "SUBJECT_REQUIREMENT": 1
+      },
+      "scope_matches": 2,
+      "unit_count": 3,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-012-gender-graduate-advisory",
+      "closed_unit_count": 3,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {},
+      "evidence_matches": 0,
+      "expected_by_type": {},
+      "expected_hard_count": 0,
+      "failures": [],
+      "high_risk_expected_count": 0,
+      "high_risk_matched_count": 0,
+      "injected_recovery": false,
+      "matched_by_type": {},
+      "matched_count": 0,
+      "predicted_by_type": {},
+      "predicted_count": 0,
+      "recovered": false,
+      "rule_types": [],
+      "scope_by_type": {},
+      "scope_matches": 0,
+      "unit_count": 3,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-013-special-plan",
+      "closed_unit_count": 1,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "OTHER_HARD": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "OTHER_HARD": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 1,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-014-schema-recovery",
+      "closed_unit_count": 3,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {},
+      "evidence_matches": 0,
+      "expected_by_type": {},
+      "expected_hard_count": 0,
+      "failures": [],
+      "high_risk_expected_count": 0,
+      "high_risk_matched_count": 0,
+      "injected_recovery": true,
+      "matched_by_type": {},
+      "matched_count": 0,
+      "predicted_by_type": {},
+      "predicted_count": 0,
+      "recovered": true,
+      "rule_types": [],
+      "scope_by_type": {},
+      "scope_matches": 0,
+      "unit_count": 3,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "rule-015-missing-unit-recovery",
+      "closed_unit_count": 4,
+      "criticality": "CRITICAL",
+      "document_format": "TXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {},
+      "evidence_matches": 0,
+      "expected_by_type": {},
+      "expected_hard_count": 0,
+      "failures": [],
+      "high_risk_expected_count": 0,
+      "high_risk_matched_count": 0,
+      "injected_recovery": true,
+      "matched_by_type": {},
+      "matched_count": 0,
+      "predicted_by_type": {},
+      "predicted_count": 0,
+      "recovered": true,
+      "rule_types": [],
+      "scope_by_type": {},
+      "scope_matches": 0,
+      "unit_count": 4,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "format-016-html",
+      "closed_unit_count": 1,
+      "criticality": "NORMAL",
+      "document_format": "HTML",
+      "duplicate_count": 0,
+      "evidence_by_type": {
+        "OTHER_HARD": 1
+      },
+      "evidence_matches": 1,
+      "expected_by_type": {
+        "OTHER_HARD": 1
+      },
+      "expected_hard_count": 1,
+      "failures": [],
+      "high_risk_expected_count": 1,
+      "high_risk_matched_count": 1,
+      "injected_recovery": false,
+      "matched_by_type": {
+        "OTHER_HARD": 1
+      },
+      "matched_count": 1,
+      "predicted_by_type": {
+        "OTHER_HARD": 1
+      },
+      "predicted_count": 1,
+      "recovered": false,
+      "rule_types": [
+        "OTHER_HARD"
+      ],
+      "scope_by_type": {
+        "OTHER_HARD": 1
+      },
+      "scope_matches": 1,
+      "unit_count": 1,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "format-017-pdf-text",
+      "closed_unit_count": 1,
+      "criticality": "NORMAL",
+      "document_format": "PDF_TEXT",
+      "duplicate_count": 0,
+      "evidence_by_type": {},
+      "evidence_matches": 0,
+      "expected_by_type": {},
+      "expected_hard_count": 0,
+      "failures": [],
+      "high_risk_expected_count": 0,
+      "high_risk_matched_count": 0,
+      "injected_recovery": false,
+      "matched_by_type": {},
+      "matched_count": 0,
+      "predicted_by_type": {},
+      "predicted_count": 0,
+      "recovered": false,
+      "rule_types": [],
+      "scope_by_type": {},
+      "scope_matches": 0,
+      "unit_count": 1,
+      "unsafe_scope_expansion_count": 0
+    },
+    {
+      "case_id": "format-018-table",
+      "closed_unit_count": 1,
+      "criticality": "NORMAL",
+      "document_format": "TABLE",
+      "duplicate_count": 0,
+      "evidence_by_type": {},
+      "evidence_matches": 0,
+      "expected_by_type": {},
+      "expected_hard_count": 0,
+      "failures": [],
+      "high_risk_expected_count": 0,
+      "high_risk_matched_count": 0,
+      "injected_recovery": false,
+      "matched_by_type": {},
+      "matched_count": 0,
+      "predicted_by_type": {},
+      "predicted_count": 0,
+      "recovered": false,
+      "rule_types": [],
+      "scope_by_type": {},
+      "scope_matches": 0,
+      "unit_count": 1,
+      "unsafe_scope_expansion_count": 0
+    }
+  ],
+  "cases_sha256": "2e1a75b998c063f7b2ae148c73d207b5997f0dbea5589cd536b77bf4490eed4c",
+  "critical_failed_case_ids": [],
+  "dataset_identity": {
+    "case_count": 18,
+    "cases_sha256": "2e1a75b998c063f7b2ae148c73d207b5997f0dbea5589cd536b77bf4490eed4c",
+    "dataset_version": "charter-rule-extraction-hunan-2025-v0.2.0-draft",
+    "document_count": 18,
+    "extraction_versions": [
+      "source-unit-v1"
+    ],
+    "hard_cue_inventory_version": "hard-cues-v1",
+    "prompt_version": "v1",
+    "release_id": "fixture:charter-rule-extraction-v0.1.0",
+    "required_coverage_tags": [
+      "hard_advisory_same_block",
+      "long_catalog_25",
+      "condition_scope_exception_cross_unit",
+      "duplicate_overview",
+      "code_collision",
+      "business_english",
+      "unscoped_all_majors",
+      "same_condition_different_scope",
+      "article_24",
+      "cau_multi_physical",
+      "language",
+      "subject_score",
+      "gender",
+      "graduate_status",
+      "special_plan",
+      "html_format_anomaly",
+      "pdf_text_format_anomaly",
+      "table_format_anomaly",
+      "schema_recovery",
+      "missing_unit_recovery"
+    ],
+    "schema_version": "v1",
+    "thresholds": {
+      "duplicate_rate_max": 0.0,
+      "evidence_span_accuracy_min": 1.0,
+      "hard_precision_min": 0.95,
+      "hard_recall_min": 1.0,
+      "high_risk_rule_recall_min": 1.0,
+      "schema_recovery_rate_min": 1.0,
+      "scope_accuracy_min": 1.0,
+      "unit_closure_rate_min": 1.0,
+      "unlocatable_evidence_count_max": 0,
+      "unresolved_unit_count_max": 0,
+      "unsafe_scope_expansion_count_max": 0
+    },
+    "unitization_version": "source-units-v1"
+  },
+  "dataset_sha256": "72af984d09dbffa22179c7b659f2a0703c727c7b9315e03ea56bda0f9f53818d",
+  "dataset_version": "charter-rule-extraction-hunan-2025-v0.2.0-draft",
+  "extraction_version": "source-unit-v1",
+  "failed_case_ids": [],
+  "gate_status": "BLOCKED_PENDING_SIGNOFF",
+  "git_sha": "b556dbfb553321f20b8b3ea4626af911ed2cabc6",
+  "metrics": {
+    "duplicate_rate": 0.0,
+    "evidence_span_accuracy": 1.0,
+    "hard_precision": 1.0,
+    "hard_recall": 1.0,
+    "high_risk_recall": 1.0,
+    "schema_recovery_rate": 1.0,
+    "scope_accuracy": 1.0,
+    "unit_closure_rate": 1.0,
+    "unlocatable_evidence_count": 0,
+    "unresolved_unit_count": 0,
+    "unsafe_scope_expansion_count": 0
+  },
+  "metrics_by_document_format": {
+    "HTML": {
+      "evidence_span_accuracy": 1.0,
+      "hard_precision": 1.0,
+      "hard_recall": 1.0,
+      "scope_accuracy": 1.0
+    },
+    "PDF_TEXT": {
+      "evidence_span_accuracy": 1.0,
+      "hard_precision": 1.0,
+      "hard_recall": 1.0,
+      "scope_accuracy": 1.0
+    },
+    "TABLE": {
+      "evidence_span_accuracy": 1.0,
+      "hard_precision": 1.0,
+      "hard_recall": 1.0,
+      "scope_accuracy": 1.0
+    },
+    "TXT": {
+      "evidence_span_accuracy": 1.0,
+      "hard_precision": 1.0,
+      "hard_recall": 1.0,
+      "scope_accuracy": 1.0
+    }
+  },
+  "metrics_by_rule_type": {
+    "OTHER_HARD": {
+      "evidence_span_accuracy": 1.0,
+      "hard_precision": 1.0,
+      "hard_recall": 1.0,
+      "scope_accuracy": 1.0
+    },
+    "PHYSICAL_RESTRICTION": {
+      "evidence_span_accuracy": 1.0,
+      "hard_precision": 1.0,
+      "hard_recall": 1.0,
+      "scope_accuracy": 1.0
+    },
+    "SUBJECT_REQUIREMENT": {
+      "evidence_span_accuracy": 1.0,
+      "hard_precision": 1.0,
+      "hard_recall": 1.0,
+      "scope_accuracy": 1.0
+    }
+  },
+  "mode": "FIXTURE",
+  "model_route": "scripted-source-unit-v1",
+  "notice": "fixture 结果只验证代码、指标和失败定位；不能替代真实模型或人工签字质量结论。",
+  "owner_status": "PENDING_SIGNOFF",
+  "release_id": "fixture:charter-rule-extraction-v0.1.0",
+  "threshold_failures": []
+}

@@ -78,6 +78,13 @@ type charterRuleScopeConfirmationHTTPRequest struct {
 	IdempotencyKey     string `json:"idempotency_key"`
 }
 
+type charterRuleSourceUnitDispositionHTTPRequest struct {
+	DocID          string `json:"doc_id"`
+	Disposition    string `json:"disposition"`
+	Rationale      string `json:"rationale"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 type ruleBindingSampleGenerateHTTPRequest struct {
 	ReleaseID       string `json:"release_id"`
 	Province        string `json:"province"`
@@ -855,6 +862,50 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 					PlanSnapshotSHA256: payload.PlanSnapshotSHA256,
 					Rationale:          payload.Rationale,
 					IdempotencyKey:     payload.IdempotencyKey,
+				},
+			)
+			if err != nil {
+				return adminStatusError(err)
+			}
+			return ctx.Result(http.StatusOK, review)
+		},
+	)
+	route.POST(
+		"/v1/admin/charter-rule-reviews/{batch_id}/source-units/{unit_id}:dispose",
+		func(ctx khttp.Context) error {
+			principal, err := service.requireRuleReviewer(ctx)
+			if err != nil {
+				return err
+			}
+			if err := validateCSRF(ctx); err != nil {
+				return err
+			}
+			var payload charterRuleSourceUnitDispositionHTTPRequest
+			if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"INVALID_REQUEST_BODY",
+				)
+			}
+			if strings.TrimSpace(payload.DocID) == "" ||
+				strings.TrimSpace(payload.Disposition) == "" ||
+				strings.TrimSpace(payload.Rationale) == "" ||
+				strings.TrimSpace(payload.IdempotencyKey) == "" {
+				return status.Error(
+					codes.InvalidArgument,
+					"SOURCE_UNIT_DISPOSITION_FIELDS_REQUIRED",
+				)
+			}
+			review, err := service.admin.SetCharterRuleSourceUnitDisposition(
+				ctx,
+				principal,
+				CharterRuleSourceUnitDispositionInput{
+					BatchID:        ctx.Vars().Get("batch_id"),
+					DocID:          payload.DocID,
+					UnitID:         ctx.Vars().Get("unit_id"),
+					Disposition:    payload.Disposition,
+					Rationale:      payload.Rationale,
+					IdempotencyKey: payload.IdempotencyKey,
 				},
 			)
 			if err != nil {

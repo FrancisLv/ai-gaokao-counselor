@@ -183,7 +183,12 @@ def derive_candidate_rule_template(
     semantic_identity_sha256: str = "",
     canonical_expression: dict[str, Any] | None = None,
     canonical_major_scope: dict[str, Any] | None = None,
+    compiled_offers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
+    source_unit_id = str(chunk.get("source_unit_id") or "")
+    source_chunk_id = str(
+        chunk.get("chunk_id") or source_unit_id
+    )
     scope = normalized_rule.get("scope")
     if not isinstance(scope, dict):
         return None
@@ -267,7 +272,21 @@ def derive_candidate_rule_template(
     )
     scope_basis = str(normalized_rule.get("scope_basis") or "").strip()
     model_major_names = normalized_rule.get("major_names")
-    if isinstance(model_major_names, list):
+    compiled_major_names = sorted(
+        {
+            physical._normalized_name(
+                str(offer.get("major_name") or "")
+            )
+            for offer in compiled_offers or ()
+            if physical._normalized_name(
+                str(offer.get("major_name") or "")
+            )
+        }
+    )
+    if (
+        isinstance(model_major_names, list)
+        and model_major_names
+    ):
         major_names = list(
             dict.fromkeys(
                 physical._normalized_name(str(name))
@@ -275,6 +294,8 @@ def derive_candidate_rule_template(
                 if physical._normalized_name(str(name))
             )
         )
+    elif scope_basis == "MAJOR_GROUP" and compiled_major_names:
+        major_names = compiled_major_names
     else:
         major_names = plan_major_names
     if (
@@ -320,7 +341,8 @@ def derive_candidate_rule_template(
         "source_revision_id": str(
             chunk.get("source_revision_id") or ""
         ),
-        "source_chunk_id": str(chunk["chunk_id"]),
+        "source_chunk_id": source_chunk_id,
+        "source_unit_id": source_unit_id,
         "source_sha256": str(chunk["text_sha256"]),
         "rule_key": rule_key,
         "rule_type": rule_type,

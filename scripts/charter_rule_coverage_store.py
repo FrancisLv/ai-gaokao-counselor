@@ -948,7 +948,7 @@ def persist_source_unit_reextraction(
 def _exception_candidate(unit, revision_id: str, outcome) -> dict[str, Any]:
     return {
         "doc_id": f"charter:{revision_id}",
-        "chunk_id": f"charter:{revision_id}:{unit.unit_id}",
+        "source_unit_id": unit.unit_id,
         "source_section": unit.source_section,
         "source_text": unit.text,
         "source_sha256": unit.text_sha256,

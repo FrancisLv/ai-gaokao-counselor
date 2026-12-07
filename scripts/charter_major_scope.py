@@ -1,13 +1,12 @@
 """Deterministic compilation of model-proposed major scope into plan offers."""
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import charter_physical_rules as physical
+from canonical_json import sha256_json
 from province_adapter import ProvinceAdapter
 
 
@@ -27,19 +26,8 @@ NEEDS_REVIEW = "NEEDS_REVIEW"
 INVALID = "INVALID"
 
 
-def _sha256_json(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
-
-
 def plan_snapshot_sha256(rows: Sequence[Mapping[str, Any]]) -> str:
-    return _sha256_json(
+    return sha256_json(
         sorted(
             (
                 {
@@ -183,6 +171,95 @@ def _explicit_all_majors_evidence(
     return False
 
 
+def _normalized_group_id(value: str) -> str:
+    normalized = physical._normalized_name(value)
+    normalized = re.sub(r"^第?", "", normalized)
+    normalized = re.sub(r"专业组$", "", normalized)
+    return normalized.strip("()（）").lower()
+
+
+def _evidence_group_ids(
+    evidence: Sequence[Mapping[str, Any]],
+) -> set[str]:
+    result: set[str] = set()
+    for item in evidence:
+        if str(item.get("role") or "") != "MAJOR_SCOPE":
+            continue
+        quote = str(item.get("quote") or "")
+        for match in re.finditer(
+            r"第?\s*[（(]?\s*([0-9A-Za-z]{1,16})\s*[）)]?\s*专业组",
+            quote,
+        ):
+            result.add(_normalized_group_id(match.group(1)))
+    return result
+
+
+def _exception_excluded_offers(
+    *,
+    evidence: Sequence[Mapping[str, Any]],
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    quotes = [
+        physical._normalized_name(str(item.get("quote") or ""))
+        for item in evidence
+        if str(item.get("role") or "") == "EXCEPTION"
+        and str(item.get("quote") or "").strip()
+    ]
+    if not quotes:
+        return [], []
+    static_markers = (
+        "中外合作办学",
+        "中外合作",
+        "专项计划",
+        "定向就业",
+        "特殊类型",
+        "预科",
+    )
+    excluded: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    for row in rows:
+        name = physical._normalized_name(str(row.get("major_name") or ""))
+        note = physical._normalized_name(str(row.get("major_note") or ""))
+        searchable = name + note
+        aliases = set(physical._plan_aliases(dict(row)))
+        aliases.update(physical._contained_majors(dict(row)))
+        aliases.add(name)
+        for quote in quotes:
+            matched = sorted(
+                marker
+                for marker in static_markers
+                if marker in quote and marker in searchable
+            )
+            matched.extend(
+                sorted(
+                    alias
+                    for alias in aliases
+                    if alias and alias in quote and alias in searchable
+                )
+            )
+            if not matched:
+                continue
+            excluded.append(_offer(row))
+            reasons.extend(matched)
+            break
+    unique = {
+        (
+            offer["province"],
+            offer["application_year"],
+            offer["category"],
+            offer["batch"],
+            offer["major_group"],
+            offer["major_code"],
+            offer["major_name"],
+        ): offer
+        for offer in excluded
+    }
+    return (
+        [unique[key] for key in sorted(unique)],
+        sorted(set(reasons)),
+    )
+
+
 def compile_major_scope(
     *,
     scope_basis: str,
@@ -228,6 +305,86 @@ def compile_major_scope(
         )
         for row in scoped_rows
     }
+    if basis == "MAJOR_GROUP":
+        wanted_groups = _evidence_group_ids(evidence)
+        wanted_groups.update(
+            _normalized_group_id(str(context.get("major_group") or ""))
+            for context in contexts
+            if str(context.get("major_group") or "").strip()
+        )
+        wanted_groups.update(
+            _normalized_group_id(name) for name in names
+        )
+        wanted_groups.discard("")
+        group_rows = tuple(
+            row
+            for row in scoped_rows
+            if not wanted_groups
+            or _normalized_group_id(
+                str(row.get("major_group") or "")
+            )
+            in wanted_groups
+        )
+        selected_group_contexts = {
+            (
+                province_adapter.normalize_category(
+                    str(row.get("category") or "")
+                ),
+                province_adapter.normalize_batch(
+                    str(row.get("batch") or "")
+                ),
+                _normalized_group_id(
+                    str(row.get("major_group") or "")
+                ),
+            )
+            for row in group_rows
+        }
+        if len(selected_group_contexts) == 1 and group_rows:
+            selected_group_context = next(iter(selected_group_contexts))
+            offers = tuple(_offers(group_rows))
+            diagnostics = [
+                {
+                    "code": "MAJOR_GROUP_CONTEXT_COMPILED",
+                    "group_id": selected_group_context[2],
+                    "candidate_offers": list(offers),
+                    "adapter_version": province_adapter.adapter_version,
+                    "adapter_sha256": province_adapter.adapter_sha256,
+                    "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
+                }
+            ]
+            return {
+                "scope_basis": basis,
+                "source_major_names": list(names),
+                "status": COMPILED,
+                "offers": list(offers),
+                "matches": [
+                    {
+                        "source_major_name": names[0]
+                        if names
+                        else diagnostics[0]["group_id"],
+                        "match_kind": "GROUP_CONTEXT",
+                        "offers": list(offers),
+                    }
+                ],
+                "missing_major_names": [],
+                "ambiguous_major_names": [],
+                "diagnostics": diagnostics,
+                "adapter_version": province_adapter.adapter_version,
+                "adapter_sha256": province_adapter.adapter_sha256,
+                "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
+                "dependency_sha256": sha256_json(
+                    {
+                        "scope_basis": basis,
+                        "group_contexts": list(selected_group_context),
+                        "evidence": list(evidence),
+                        "offers": list(offers),
+                        "adapter_sha256": province_adapter.adapter_sha256,
+                        "plan_snapshot_sha256": plan_snapshot_sha256(
+                            plan_rows
+                        ),
+                    }
+                ),
+            }
     if basis == "MAJOR_GROUP" and len(group_contexts) > 1:
         diagnostics = [
             {
@@ -250,7 +407,7 @@ def compile_major_scope(
             "adapter_version": province_adapter.adapter_version,
             "adapter_sha256": province_adapter.adapter_sha256,
             "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
-            "dependency_sha256": _sha256_json(
+            "dependency_sha256": sha256_json(
                 {
                     "scope_basis": basis,
                     "major_names": list(names),
@@ -263,7 +420,36 @@ def compile_major_scope(
         }
     if basis == "ALL_MAJORS_EXPLICIT":
         explicit = _explicit_all_majors_evidence(evidence)
-        offers = tuple(_offers(scoped_rows))
+        excluded_offers, exception_reasons = _exception_excluded_offers(
+            evidence=evidence,
+            rows=scoped_rows,
+        )
+        excluded_keys = {
+            (
+                offer["province"],
+                offer["application_year"],
+                offer["category"],
+                offer["batch"],
+                offer["major_group"],
+                offer["major_code"],
+                offer["major_name"],
+            )
+            for offer in excluded_offers
+        }
+        offers = tuple(
+            offer
+            for offer in _offers(scoped_rows)
+            if (
+                offer["province"],
+                offer["application_year"],
+                offer["category"],
+                offer["batch"],
+                offer["major_group"],
+                offer["major_code"],
+                offer["major_name"],
+            )
+            not in excluded_keys
+        )
         status = (
             ALL_MAJORS
             if explicit and offers
@@ -274,11 +460,15 @@ def compile_major_scope(
         diagnostics = [
             {
                 "code": (
-                    "ALL_MAJORS_CONFIRMED"
+                    "ALL_MAJORS_EXCEPTIONS_APPLIED"
+                    if explicit and excluded_offers
+                    else "ALL_MAJORS_CONFIRMED"
                     if explicit
                     else "ALL_MAJORS_EVIDENCE_REQUIRED"
                 ),
                 "candidate_offers": list(offers),
+                "excluded_offers": excluded_offers,
+                "exception_reasons": exception_reasons,
                 "adapter_version": province_adapter.adapter_version,
                 "adapter_sha256": province_adapter.adapter_sha256,
                 "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
@@ -296,7 +486,7 @@ def compile_major_scope(
             "adapter_version": province_adapter.adapter_version,
             "adapter_sha256": province_adapter.adapter_sha256,
             "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
-            "dependency_sha256": _sha256_json(
+                "dependency_sha256": sha256_json(
                 {
                     "scope_basis": basis,
                     "evidence": list(evidence),
@@ -339,7 +529,7 @@ def compile_major_scope(
             "adapter_version": province_adapter.adapter_version,
             "adapter_sha256": province_adapter.adapter_sha256,
             "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
-            "dependency_sha256": _sha256_json(
+            "dependency_sha256": sha256_json(
                 {
                     "scope_basis": basis,
                     "major_names": list(names),
@@ -409,7 +599,7 @@ def compile_major_scope(
         }
         for name in names
     ]
-    dependency = _sha256_json(
+    dependency = sha256_json(
         {
             "scope_basis": basis,
             "major_names": list(names),

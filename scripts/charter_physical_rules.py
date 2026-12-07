@@ -45,6 +45,7 @@ def _line_major_names(
             continue
         patterns = (
             r"(?:不能录取的专业|不予录取的专业)[：:](.+?)(?:等专业[。；;]?|$)",
+            r"不能录取(?!的专业)([^。；;]+?)(?:专业[。；;]?|$)",
             r"还包括(.+?)(?:等专业[。；;]?|$)",
             r"不能录取到(.+?)(?:等专业[。；;]?|$)",
         )
@@ -191,7 +192,8 @@ def _candidates_for_condition(
             validate_candidate(
                 {
                     "doc_id": chunk["doc_id"],
-                    "chunk_id": chunk["chunk_id"],
+                    "chunk_id": chunk.get("chunk_id"),
+                    "source_unit_id": chunk.get("source_unit_id"),
                     "source_section": chunk.get("section_path") or "",
                     "source_text": chunk["text"],
                     "clause_classification": "HARD_REQUIREMENT",
@@ -254,28 +256,30 @@ def derive_physical_restriction_candidates(
             province_adapter=province_adapter,
         )
     )
-    candidates.extend(
-        _candidates_for_condition(
-            chunk=chunk,
-            plan_rows=plan_rows,
-            condition="color_blind",
-            field_key="physical_exam.color_vision",
-            field_value="COLOR_BLIND",
-            names=blind_names,
-            reason_code="COLOR_BLIND_RESTRICTED_MAJOR",
-            province_adapter=province_adapter,
+    if blind_extra:
+        candidates.extend(
+            _candidates_for_condition(
+                chunk=chunk,
+                plan_rows=plan_rows,
+                condition="color_blind",
+                field_key="physical_exam.color_vision",
+                field_value="COLOR_BLIND",
+                names=blind_names,
+                reason_code="COLOR_BLIND_RESTRICTED_MAJOR",
+                province_adapter=province_adapter,
+            )
         )
-    )
-    candidates.extend(
-        _candidates_for_condition(
-            chunk=chunk,
-            plan_rows=plan_rows,
-            condition="color_discrimination",
-            field_key="physical_exam.color_discrimination",
-            field_value="IMPAIRED",
-            names=discrimination_names,
-            reason_code="COLOR_DISCRIMINATION_RESTRICTED_MAJOR",
-            province_adapter=province_adapter,
+    if discrimination_extra:
+        candidates.extend(
+            _candidates_for_condition(
+                chunk=chunk,
+                plan_rows=plan_rows,
+                condition="color_discrimination",
+                field_key="physical_exam.color_discrimination",
+                field_value="IMPAIRED",
+                names=discrimination_names,
+                reason_code="COLOR_DISCRIMINATION_RESTRICTED_MAJOR",
+                province_adapter=province_adapter,
+            )
         )
-    )
     return candidates

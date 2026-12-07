@@ -240,6 +240,63 @@ class CharterMajorScopeTests(unittest.TestCase):
             "AMBIGUOUS_GROUP_CONTEXT",
         )
 
+    def test_major_group_uses_category_batch_and_group_context(self) -> None:
+        rows = (
+            plan_row(
+                category="物理类",
+                group="（01）",
+                code="16",
+                name="农学",
+            ),
+            plan_row(
+                category="物理类",
+                group="（01）",
+                code="18",
+                name="园艺",
+            ),
+            plan_row(
+                category="历史类",
+                group="（01）",
+                code="16",
+                name="法学",
+            ),
+        )
+
+        result = compile_major_scope(
+            scope_basis="MAJOR_GROUP",
+            major_names=(),
+            evidence=(
+                {
+                    "role": "MAJOR_SCOPE",
+                    "quote": "第01专业组限招英语语种考生",
+                },
+            ),
+            allowed_contexts=(
+                {
+                    "province": "湖南",
+                    "application_year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                    "major_group": "（01）",
+                },
+            ),
+            plan_rows=rows,
+            province_adapter=load_province_adapter("湖南", 2025),
+        )
+
+        self.assertEqual(result["status"], "COMPILED")
+        self.assertEqual(
+            [
+                (
+                    offer["category"],
+                    offer["major_group"],
+                    offer["major_code"],
+                )
+                for offer in result["offers"]
+            ],
+            [("物理类", "（01）", "16"), ("物理类", "（01）", "18")],
+        )
+
     def test_explicit_all_majors_evidence_enables_full_scope(self) -> None:
         rows = (
             plan_row(group="（01）", code="11", name="英语"),
@@ -274,6 +331,59 @@ class CharterMajorScopeTests(unittest.TestCase):
                 for offer in result["offers"]
             ],
             [("（01）", "11"), ("（02）", "12")],
+        )
+
+    def test_explicit_all_majors_scope_subtracts_exception_evidence(
+        self,
+    ) -> None:
+        rows = (
+            plan_row(group="（01）", code="16", name="农学"),
+            plan_row(
+                group="（02）",
+                code="20",
+                name="计算机科学与技术",
+            ),
+            plan_row(
+                group="（03）",
+                code="21",
+                name="计算机科学与技术（中外合作办学）",
+                note="（中外合作办学）",
+            ),
+        )
+
+        result = compile_major_scope(
+            scope_basis="ALL_MAJORS_EXPLICIT",
+            major_names=(),
+            evidence=(
+                {
+                    "role": "MAJOR_SCOPE",
+                    "quote": "学校当年招生的所有专业均适用本要求",
+                },
+                {
+                    "role": "EXCEPTION",
+                    "quote": "中外合作办学专业除外",
+                },
+            ),
+            allowed_contexts=(
+                {
+                    "province": "湖南",
+                    "application_year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            ),
+            plan_rows=rows,
+            province_adapter=load_province_adapter("湖南", 2025),
+        )
+
+        self.assertEqual(result["status"], "ALL_MAJORS")
+        self.assertEqual(
+            [offer["major_code"] for offer in result["offers"]],
+            ["16", "20"],
+        )
+        self.assertEqual(
+            result["diagnostics"][0]["code"],
+            "ALL_MAJORS_EXCEPTIONS_APPLIED",
         )
 
     def test_partial_scope_keeps_only_majors_present_in_current_plan(self) -> None:

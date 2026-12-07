@@ -45,8 +45,8 @@ from charter_rule_extraction import (
     RuleModelTimeout,
     apply_explicit_major_scope,
     charter_chunks,
-    combined_source_units_snapshot_sha256,
     extraction_chunks as build_extraction_chunks,
+    parsed_charter_snapshot_sha256,
     prefer_deterministic_physical_candidates,
     resolve_extraction_version,
     sha256_text,
@@ -61,7 +61,6 @@ from charter_rule_source_units import (
     RuleSourceUnit,
     RuleSourceUnitSet,
     build_outcome_coverage_plan,
-    enumerate_rule_source_units,
     inventory_hard_cues,
 )
 from extract_rule_candidates import (
@@ -1296,7 +1295,7 @@ class GatewayRuleModelAdapter:
 
     def extract(self, request: RuleModelRequest) -> dict[str, Any]:
         chunk = {
-            "chunk_id": request.chunk_id,
+            "chunk_id": request.legacy_chunk_id,
             "issuer": request.school_name,
             "application_year": request.application_year,
             "section_path": request.section_path,
@@ -1361,6 +1360,10 @@ def process_charter_batch(
     rollout_policy_version: str = "",
     rollout_role: str = "CONTROL",
     shadow_of_batch_id: str = "",
+    prompt_version: str = "",
+    schema_version: str = "",
+    unitization_version: str = "",
+    hard_cue_inventory_version: str = "",
 ) -> dict[str, Any]:
     selected_extraction = resolve_extraction_version(extraction_version)
     prepared_items = []
@@ -1377,27 +1380,11 @@ def process_charter_batch(
                 }
             )
             continue
-        source_units = enumerate_rule_source_units(
-            revision_id=item["revision_id"],
-            text=item["text_content"] or "",
-            structure=(
-                item.get("parse_structure")
-                if isinstance(item.get("parse_structure"), dict)
-                else None
-            ),
-            structure_sha256=str(
-                item.get("parse_structure_sha256") or ""
-            ),
-        )
         prepared_items.append(
             {
                 "item": item,
                 "chunks": chunks,
                 "chunk_rows": extraction_chunks(item, chunks),
-                "source_units": source_units,
-                "hard_cue_inventory": inventory_hard_cues(
-                    source_units.units
-                ),
             }
         )
     if not prepared_items:
@@ -1413,11 +1400,8 @@ def process_charter_batch(
         for row in prepared["chunk_rows"]
     ]
     snapshot = (
-        combined_source_units_snapshot_sha256(
-            [
-                prepared["source_units"]
-                for prepared in prepared_items
-            ]
+        parsed_charter_snapshot_sha256(
+            [prepared["item"] for prepared in prepared_items]
         )
         if selected_extraction.extraction_version
         == SOURCE_UNIT_EXTRACTION_VERSION
@@ -1492,7 +1476,8 @@ def process_charter_batch(
                 else RULE_EXTRACT_PROMPT_KEY
             ),
             prompt_version=(
-                SOURCE_UNIT_PROMPT_VERSION
+                prompt_version
+                or SOURCE_UNIT_PROMPT_VERSION
                 if selected_extraction.extraction_version
                 == SOURCE_UNIT_EXTRACTION_VERSION
                 else RULE_EXTRACT_PROMPT_VERSION
@@ -1504,7 +1489,8 @@ def process_charter_batch(
                 else RULE_EXTRACT_SCHEMA_KEY
             ),
             schema_version=(
-                SOURCE_UNIT_SCHEMA_VERSION
+                schema_version
+                or SOURCE_UNIT_SCHEMA_VERSION
                 if selected_extraction.extraction_version
                 == SOURCE_UNIT_EXTRACTION_VERSION
                 else RULE_EXTRACT_SCHEMA_VERSION
@@ -1569,6 +1555,26 @@ def process_charter_batch(
                         version=selected_extraction.extraction_version,
                         extraction_skill=extraction_skill,
                         profile_fields=profile_fields,
+                        prompt_version=(
+                            prompt_version
+                            or SOURCE_UNIT_PROMPT_VERSION
+                        ),
+                        schema_version=(
+                            schema_version
+                            or SOURCE_UNIT_SCHEMA_VERSION
+                        ),
+                        unitization_version=(
+                            unitization_version or "source-units-v1"
+                        ),
+                        hard_cue_inventory_version=(
+                            hard_cue_inventory_version or "hard-cues-v1"
+                        ),
+                        source_snapshot_sha256=(
+                            snapshot
+                            if selected_extraction.extraction_version
+                            == SOURCE_UNIT_EXTRACTION_VERSION
+                            else ""
+                        ),
                     ),
                     rule_model=GatewayRuleModelAdapter(
                         stub,
@@ -1577,8 +1583,6 @@ def process_charter_batch(
                         session_id=session_id,
                         run_id=run_id,
                     ),
-                    source_units=prepared["source_units"],
-                    hard_cue_inventory=prepared["hard_cue_inventory"],
                 )
             )
             for rule_template in extraction_result.rule_templates:
@@ -2614,7 +2618,13 @@ def process_source_unit_reextraction(
     known_set = {unit.unit_id for unit in unit_set.units}
     if requested_set - known_set:
         raise ValueError("REEXTRACTION_JOB_UNIT_SET_MISMATCH")
-    cue_inventory = inventory_hard_cues(unit_set.units)
+    hard_cue_inventory_version = str(
+        job.get("hard_cue_inventory_version") or "hard-cues-v1"
+    )
+    cue_inventory = inventory_hard_cues(
+        unit_set.units,
+        version=hard_cue_inventory_version,
+    )
     snapshot_plan = build_outcome_coverage_plan(
         unit_set,
         cue_inventory,
@@ -2691,6 +2701,13 @@ def process_source_unit_reextraction(
                 prompt_version=str(job["prompt_version"]),
                 schema_key=str(job["schema_key"]),
                 schema_version=str(job["schema_version"]),
+                unitization_version=str(
+                    job.get("unitization_version") or "source-units-v1"
+                ),
+                hard_cue_inventory_version=hard_cue_inventory_version,
+                source_snapshot_sha256=str(
+                    job["source_snapshot_sha256"]
+                ),
                 feedback_context=feedback_context,
             ),
             rule_model=GatewayRuleModelAdapter(
@@ -2988,6 +3005,26 @@ def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
                         selection.rollout_role
                         if selection is not None
                         else "CONTROL"
+                    ),
+                    prompt_version=(
+                        selection.prompt_version
+                        if selection is not None
+                        else ""
+                    ),
+                    schema_version=(
+                        selection.schema_version
+                        if selection is not None
+                        else ""
+                    ),
+                    unitization_version=(
+                        selection.unitization_version
+                        if selection is not None
+                        else ""
+                    ),
+                    hard_cue_inventory_version=(
+                        selection.hard_cue_inventory_version
+                        if selection is not None
+                        else ""
                     ),
                 )
         finally:

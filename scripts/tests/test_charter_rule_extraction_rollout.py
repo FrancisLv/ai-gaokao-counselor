@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -21,6 +23,17 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterRuleExtractionRolloutTests(unittest.TestCase):
+    @staticmethod
+    def _sha256_json(value):
+        return hashlib.sha256(
+            json.dumps(
+                value,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+
     def test_modes_select_versions_without_mutating_historical_batches(
         self,
     ) -> None:
@@ -46,6 +59,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         self,
     ) -> None:
         evidence = {
+            "evidence_source": "PERSISTED_ATTESTATION",
             "dataset_owner_status": "SIGNED_OFF",
             "high_risk_recall": 1.0,
             "unsafe_scope_expansion_count": 0,
@@ -134,6 +148,123 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         self.assertEqual(
             selection.shadow_extraction_version,
             "source-unit-v1",
+        )
+
+    def test_worker_selection_uses_every_version_recorded_by_policy(
+        self,
+    ) -> None:
+        selection = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-versioned",
+                "mode": "SOURCE_UNIT",
+                "extraction_version": "source-unit-v1",
+                "prompt_version": "units-prompt-v7",
+                "schema_version": "units-schema-v9",
+                "unitization_version": "source-units-v11",
+                "hard_cue_inventory_version": "hard-cues-v13",
+            },
+            requested_policy_version="rollout-versioned",
+        )
+
+        self.assertEqual(selection.extraction_version, "source-unit-v1")
+        self.assertEqual(selection.prompt_version, "units-prompt-v7")
+        self.assertEqual(selection.schema_version, "units-schema-v9")
+        self.assertEqual(selection.unitization_version, "source-units-v11")
+        self.assertEqual(
+            selection.hard_cue_inventory_version,
+            "hard-cues-v13",
+        )
+
+    def test_activation_rejects_caller_supplied_pass_without_attestation(
+        self,
+    ) -> None:
+        decision = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence={
+                "dataset_owner_status": "SIGNED_OFF",
+                "high_risk_recall": 1.0,
+                "unsafe_scope_expansion_count": 0,
+                "unlocatable_evidence_count": 0,
+                "unresolved_unit_count": 0,
+                "critical_failed_case_ids": [],
+                "shadow_review_status": "PASS",
+                "shadow_batch_id": "shadow-batch",
+                "rollback_drill_status": "PASS",
+            },
+        )
+
+        self.assertEqual(decision["status"], "BLOCKED")
+        self.assertIn(
+            "ACTIVATION_EVIDENCE_NOT_PERSISTED",
+            decision["blockers"],
+        )
+
+    def test_persisted_eval_and_real_shadow_attestations_are_hashed(
+        self,
+    ) -> None:
+        report = {
+            "dataset_version": "golden-v2",
+            "dataset_sha256": "a" * 64,
+            "owner_status": "SIGNED_OFF",
+            "gate_status": "PASS",
+            "metrics": {
+                "high_risk_recall": 1.0,
+                "unsafe_scope_expansion_count": 0,
+                "unlocatable_evidence_count": 0,
+                "unresolved_unit_count": 0,
+            },
+            "critical_failed_case_ids": [],
+            "dataset_identity": {
+                "prompt_version": "v1",
+                "schema_version": "v1",
+                "unitization_version": "source-units-v1",
+                "hard_cue_inventory_version": "hard-cues-v1",
+            },
+        }
+        eval_sha = self._sha256_json(report)
+        eval_evidence = MODULE.verify_persisted_eval_attestation(
+            {
+                "eval_attestation_id": "eval-1",
+                "report_sha256": eval_sha,
+                "dataset_version": "golden-v2",
+                "dataset_sha256": "a" * 64,
+                "owner_status": "SIGNED_OFF",
+                "gate_status": "PASS",
+                "report": report,
+            },
+            {
+                "eval_attestation_id": "eval-1",
+                "report_sha256": eval_sha,
+            },
+        )
+        self.assertEqual(eval_evidence["dataset_owner_status"], "SIGNED_OFF")
+
+        shadow_report = {
+            "batch_kind": "SHADOW",
+            "model_mode": "GOVERNED_MODEL",
+            "diff_sha256": "b" * 64,
+            "critical_diff_dispositions": [],
+        }
+        shadow_sha = self._sha256_json(shadow_report)
+        shadow_evidence = MODULE.verify_persisted_shadow_attestation(
+            {
+                "shadow_review_id": "shadow-review-1",
+                "batch_id": "shadow-batch",
+                "report_sha256": shadow_sha,
+                "diff_sha256": "b" * 64,
+                "model_mode": "GOVERNED_MODEL",
+                "real_batch": True,
+                "review_status": "PASS",
+                "critical_diff_dispositions": [],
+                "report": shadow_report,
+            },
+            shadow_batch_id="shadow-batch",
+            shadow_review_sha256=shadow_sha,
+        )
+        self.assertEqual(shadow_evidence["shadow_review_status"], "PASS")
+        self.assertEqual(
+            shadow_evidence["evidence_source"],
+            "PERSISTED_ATTESTATION",
         )
 
 

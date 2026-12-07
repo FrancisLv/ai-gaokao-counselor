@@ -16,6 +16,7 @@ import {
   publishCharterRuleSet,
   publishAdminRuleExtractionSkill,
   retryAdminRuleReextractionJob,
+  setAdminCharterRuleSourceUnitDisposition,
   submitAdminRuleExtractionFeedback,
   suspendCharterRuleSetProvince,
 } from "../api/gateway";
@@ -278,9 +279,9 @@ function sourceUnitDispositionLabel(unit: CharterRuleReviewSourceUnit): string {
     {
       RULE: "已形成规则",
       ADVISORY: "已标记提醒",
-      NOT_RELEVANT: "无需规则",
+      NOT_RELEVANT: "机器判断为无关内容",
       UNSUPPORTED: "无法结构化",
-      NO_RULE_EXPLAINED: "已说明无需规则",
+      NO_RULE_EXPLAINED: "审核员已说明无需规则",
     }[unit.disposition] ?? "未处置"
   );
 }
@@ -314,6 +315,26 @@ async function run(action: () => Promise<void>): Promise<void> {
   } finally {
     busy.value = false;
   }
+}
+
+async function explainSourceUnitNoRule(
+  unit: CharterRuleReviewSourceUnit,
+): Promise<void> {
+  const rationale = window.prompt(
+    "请说明该规则来源单元为何无需形成规则；该说明会绑定当前审核人和批次。",
+  );
+  if (!rationale?.trim() || !review.value) return;
+  await run(async () => {
+    review.value = await setAdminCharterRuleSourceUnitDisposition({
+      batchId: review.value!.batch.batch_id,
+      docId: review.value!.selected_document.doc_id,
+      unitId: unit.unit_id,
+      disposition: "NO_RULE_EXPLAINED",
+      rationale: rationale.trim(),
+      idempotencyKey: newKey("source-unit-no-rule"),
+    });
+    selectedClauseID.value = unit.unit_id;
+  });
 }
 
 async function loadInitial(): Promise<void> {
@@ -1349,6 +1370,21 @@ function parseDiagnosticLocation(
                   >
                     {{ clause.sourceUnit.failure_code }}
                   </span>
+                  <button
+                    v-if="
+                      !['RULE', 'NO_RULE_EXPLAINED'].includes(
+                        clause.sourceUnit.disposition,
+                      )
+                    "
+                    type="button"
+                    class="secondary compact-button"
+                    :disabled="busy"
+                    @click.stop="
+                      explainSourceUnitNoRule(clause.sourceUnit)
+                    "
+                  >
+                    确认无需规则
+                  </button>
                   <span
                     v-for="blocker in clause.sourceUnit
                       ? blockersForUnit(clause.sourceUnit)

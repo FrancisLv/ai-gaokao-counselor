@@ -41,7 +41,7 @@ class ScriptedRuleModel:
 
     def extract(self, request):
         self.requests.append(request)
-        response = self.responses[request.chunk_id]
+        response = self.responses[request.legacy_chunk_id]
         if isinstance(response, Exception):
             raise response
         return response
@@ -111,7 +111,7 @@ class CharterRuleExtractionTests(unittest.TestCase):
 
         self.assertTrue(result.succeeded)
         self.assertIsNone(result.failure)
-        self.assertEqual(result.chunk_count, 1)
+        self.assertEqual(result.parsed_chunk_count, 1)
         self.assertEqual(len(result.candidates), 1)
         self.assertEqual(
             result.candidates[0]["normalized_rule"]["rule_key"],
@@ -349,7 +349,7 @@ class CharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(result.failure.code, "RULE_MODEL_FAILED")
         self.assertEqual(result.failure.message, "gateway unavailable")
         self.assertIs(result.failure.cause, failure)
-        self.assertEqual(result.chunk_count, 1)
+        self.assertEqual(result.parsed_chunk_count, 1)
 
     def test_deterministic_physical_rule_replaces_model_duplicate(
         self,

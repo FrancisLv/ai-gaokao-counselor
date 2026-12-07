@@ -39,6 +39,14 @@ var charterArticleNumberPattern = regexp.MustCompile(
 	`(?m)^[ \t]*第([一二三四五六七八九十百千零〇两0-9]+)条`,
 )
 
+var charterChapterHeadingPattern = regexp.MustCompile(
+	`^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+章[^\r\n]*)$`,
+)
+
+var charterArticleHeadingPattern = regexp.MustCompile(
+	`(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+条[^\r\n]*)$`,
+)
+
 type CharterParsedStructure struct {
 	SchemaVersion        string                      `json:"schema_version"`
 	Format               string                      `json:"format"`
@@ -146,6 +154,7 @@ func buildCharterStructure(
 			"",
 		))
 	}
+	annotateCharterStructureBlocks(blocks)
 	texts := make([]string, 0, len(blocks))
 	for _, block := range blocks {
 		texts = append(texts, block.Text)
@@ -215,7 +224,9 @@ func buildCharterStructure(
 			offset++
 		}
 		blocks[index].Ordinal = index
-		blocks[index].Role = "BODY"
+		if blocks[index].Role == "" {
+			blocks[index].Role = "BODY"
+		}
 		blocks[index].StartUTF8 = offset
 		blocks[index].EndUTF8 = offset + len([]byte(blocks[index].Text))
 		blocks[index].TextSHA256 = charterTextSHA256(blocks[index].Text)
@@ -254,6 +265,94 @@ func buildCharterStructure(
 		Furniture:            furniture,
 		Diagnostics:          diagnostics,
 		QualityStatus:        qualityStatus,
+	}
+}
+
+func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
+	sectionPath := []string{}
+	articleLabel := ""
+	hasArticles := false
+	for _, block := range blocks {
+		if block.Kind != CharterBlockHeading &&
+			charterArticleHeadingPattern.MatchString(
+				strings.TrimSpace(block.Text),
+			) {
+			hasArticles = true
+			break
+		}
+	}
+	for index := range blocks {
+		block := &blocks[index]
+		text := strings.TrimSpace(block.Text)
+		if text == "" {
+			continue
+		}
+		if block.Kind == CharterBlockHeading {
+			if match := charterChapterHeadingPattern.FindStringSubmatch(text); match != nil {
+				sectionPath = []string{match[1]}
+				articleLabel = ""
+				block.SectionPath = append([]string(nil), sectionPath...)
+				block.ArticleLabel = ""
+				block.Role = "CONTEXT"
+				continue
+			}
+			if match := charterArticleHeadingPattern.FindStringSubmatch(text); match != nil {
+				articleLabel = match[1]
+				block.SectionPath = append(
+					append([]string(nil), sectionPath...),
+					articleLabel,
+				)
+				block.ArticleLabel = articleLabel
+				block.Role = "CONTEXT"
+				continue
+			}
+			sectionPath = append(sectionPath, text)
+			articleLabel = ""
+			block.SectionPath = append([]string(nil), sectionPath...)
+			block.ArticleLabel = ""
+			block.Role = "CONTEXT"
+			continue
+		}
+		if match := charterChapterHeadingPattern.FindStringSubmatch(text); match != nil {
+			sectionPath = []string{match[1]}
+			articleLabel = ""
+			block.SectionPath = append([]string(nil), sectionPath...)
+			block.ArticleLabel = ""
+			block.Role = "CONTEXT"
+			continue
+		}
+		matches := charterArticleHeadingPattern.FindStringSubmatchIndex(text)
+		if len(matches) > 0 && matches[0] == 0 {
+			label := text[matches[2]:matches[3]]
+			remainder := strings.TrimSpace(text[matches[1]:])
+			articleLabel = label
+			block.SectionPath = append(
+				append([]string(nil), sectionPath...),
+				articleLabel,
+			)
+			block.ArticleLabel = articleLabel
+			if remainder == "" {
+				block.Role = "CONTEXT"
+			} else {
+				block.Role = "BODY"
+			}
+			continue
+		}
+		if articleLabel == "" && hasArticles {
+			block.SectionPath = append([]string(nil), sectionPath...)
+			block.ArticleLabel = ""
+			block.Role = "CONTEXT"
+			continue
+		}
+		block.SectionPath = append([]string(nil), sectionPath...)
+		if articleLabel != "" {
+			block.SectionPath = append(
+				block.SectionPath,
+				articleLabel,
+			)
+		}
+		block.ArticleLabel = articleLabel
+		block.Role = "BODY"
 	}
 }
 

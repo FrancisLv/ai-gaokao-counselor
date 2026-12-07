@@ -280,6 +280,129 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
         for unit in result.units:
             self.assertEqual(text[unit.start : unit.end], unit.text)
 
+    def test_structure_context_is_excluded_and_articles_have_distinct_groups(
+        self,
+    ) -> None:
+        text = (
+            "第二章 录取规则\n"
+            "本章规则适用于后续条款。\n"
+            "第十七条 外语语种\n"
+            "英语专业限招英语语种考生。\n"
+            "第十八条 体检要求\n"
+            "色弱考生不得报考农学专业。\n"
+        )
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            *,
+            role: str,
+            article: str,
+            section: list[str],
+        ) -> dict:
+            start = text.index(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": role,
+                "section_path": section,
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "HTML",
+            "parser": {"name": "charter-html", "version": "3"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(
+                    "pblk_chapter",
+                    0,
+                    "第二章 录取规则",
+                    role="CONTEXT",
+                    article="",
+                    section=["第二章 录取规则"],
+                ),
+                block(
+                    "pblk_intro",
+                    1,
+                    "本章规则适用于后续条款。",
+                    role="CONTEXT",
+                    article="",
+                    section=["第二章 录取规则"],
+                ),
+                block(
+                    "pblk_article_17",
+                    2,
+                    "第十七条 外语语种",
+                    role="CONTEXT",
+                    article="第十七条 外语语种",
+                    section=["第二章 录取规则", "第十七条 外语语种"],
+                ),
+                block(
+                    "pblk_body_17",
+                    3,
+                    "英语专业限招英语语种考生。",
+                    role="BODY",
+                    article="第十七条 外语语种",
+                    section=["第二章 录取规则", "第十七条 外语语种"],
+                ),
+                block(
+                    "pblk_article_18",
+                    4,
+                    "第十八条 体检要求",
+                    role="CONTEXT",
+                    article="第十八条 体检要求",
+                    section=["第二章 录取规则", "第十八条 体检要求"],
+                ),
+                block(
+                    "pblk_body_18",
+                    5,
+                    "色弱考生不得报考农学专业。",
+                    role="BODY",
+                    article="第十八条 体检要求",
+                    section=["第二章 录取规则", "第十八条 体检要求"],
+                ),
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-context",
+            text=text,
+            structure=structure,
+        )
+
+        self.assertEqual(
+            [unit.structure_block_id for unit in result.units],
+            ["pblk_body_17", "pblk_body_18"],
+        )
+        first, second = result.units
+        self.assertEqual(
+            first.source_section,
+            "第二章 录取规则 > 第十七条 外语语种",
+        )
+        self.assertEqual(
+            second.source_section,
+            "第二章 录取规则 > 第十八条 体检要求",
+        )
+        self.assertNotEqual(
+            first.clause_group_id,
+            second.clause_group_id,
+        )
+
     def test_hard_cue_inventory_is_versioned_and_does_not_classify_units(
         self,
     ) -> None:

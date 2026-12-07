@@ -33,6 +33,7 @@ type fakeAdminStore struct {
 	charterRuleReview CharterRuleReview
 	feedbackInput     RuleExtractionFeedbackInput
 	scopeConfirmation CharterRuleScopeConfirmationInput
+	sourceUnitDisposition CharterRuleSourceUnitDispositionInput
 }
 
 func (f *fakeAdminStore) Roles(context.Context, string) ([]string, error) {
@@ -128,6 +129,15 @@ func (f *fakeAdminStore) ConfirmCharterRuleAllMajors(
 	input CharterRuleScopeConfirmationInput,
 ) (CharterRuleReview, error) {
 	f.scopeConfirmation = input
+	return f.charterRuleReview, nil
+}
+
+func (f *fakeAdminStore) SetCharterRuleSourceUnitDisposition(
+	_ context.Context,
+	_ string,
+	input CharterRuleSourceUnitDispositionInput,
+) (CharterRuleReview, error) {
+	f.sourceUnitDisposition = input
 	return f.charterRuleReview, nil
 }
 

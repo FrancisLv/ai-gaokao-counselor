@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from canonical_json import sha256_json
 
 
 UNITIZATION_VERSION = "source-units-v1"
@@ -93,6 +94,8 @@ class HardCueInventory:
 
 def inventory_hard_cues(
     units: tuple[RuleSourceUnit, ...] | list[RuleSourceUnit],
+    *,
+    version: str = HARD_CUE_INVENTORY_VERSION,
 ) -> HardCueInventory:
     hits: list[HardCueHit] = []
     for unit in units:
@@ -106,7 +109,7 @@ def inventory_hard_cues(
                     )
                 )
     return HardCueInventory(
-        version=HARD_CUE_INVENTORY_VERSION,
+        version=version,
         hits=tuple(hits),
     )
 
@@ -140,7 +143,6 @@ def build_coverage_plan(
     inventory: HardCueInventory,
     candidates: Sequence[Mapping[str, Any]],
 ) -> CoveragePlan:
-    hard_cue_ids = {hit.unit_id for hit in inventory.hits}
     candidate_ids_by_unit: dict[str, list[str]] = {}
     classifications_by_unit: dict[str, list[str]] = {}
     units_by_exact_text: dict[str, list[RuleSourceUnit]] = {}
@@ -165,82 +167,34 @@ def build_coverage_plan(
                 str(candidate.get("clause_classification") or "")
             )
 
-    covered_units = []
-    for unit in unit_set.units:
-        candidate_ids = tuple(candidate_ids_by_unit.get(unit.unit_id, ()))
-        disposition = _single_disposition(
-            classifications_by_unit.get(unit.unit_id, ())
-        )
-        covered_units.append(
-            UnitCoverage(
-                unit=unit,
-                disposition=disposition,
-                candidate_ids=candidate_ids,
+    return _build_coverage_plan(
+        unit_set,
+        inventory,
+        {
+            unit.unit_id: _single_disposition(
+                classifications_by_unit.get(unit.unit_id, ())
             )
-        )
-    disposed = sum(1 for unit in covered_units if unit.disposition)
-    unresolved = len(covered_units) - disposed
-    unresolved_without_candidate = sum(
-        1
-        for unit in covered_units
-        if not unit.disposition and not unit.candidate_ids
-    )
-    summary = CoverageSummary(
-        total_units=len(covered_units),
-        hard_cue_units=sum(
-            1 for unit in unit_set.units if unit.unit_id in hard_cue_ids
-        ),
-        disposed_units=disposed,
-        unresolved_units=unresolved,
-        unresolved_zero_candidate_units=unresolved_without_candidate,
-    )
-    unit_snapshot_sha256 = _digest_json(
-        {
-            "revision_id": unit_set.revision_id,
-            "unitization_version": unit_set.unitization_version,
-            "parse_structure_sha256": unit_set.parse_structure_sha256,
-            "quality_policy_version": unit_set.quality_policy_version,
-            "quality_codes": list(unit_set.quality_codes),
-            "units": [
-                {
-                    "unit_id": unit.unit_id,
-                    "clause_group_id": unit.clause_group_id,
-                    "source_section": unit.source_section,
-                    "start": unit.start,
-                    "end": unit.end,
-                    "text_sha256": unit.text_sha256,
-                    "unit_type": unit.unit_type,
-                    "unit_role": unit.unit_role,
-                    "structure_block_id": unit.structure_block_id,
-                }
-                for unit in unit_set.units
-            ],
-        }
-    )
-    ledger_sha256 = _digest_json(
-        {
-            "unit_snapshot_sha256": unit_snapshot_sha256,
-            "hard_cue_inventory_version": inventory.version,
-            "summary": summary.__dict__,
-            "units": [
-                {
-                    "unit_id": item.unit.unit_id,
-                    "disposition": item.disposition,
-                    "candidate_ids": list(item.candidate_ids),
-                }
-                for item in covered_units
-            ],
-        }
-    )
-    return CoveragePlan(
-        units=tuple(covered_units),
-        summary=summary,
-        unit_snapshot_sha256=unit_snapshot_sha256,
-        ledger_sha256=ledger_sha256,
+            for unit in unit_set.units
+        },
+        candidate_ids_by_unit,
     )
 
 
 def build_outcome_coverage_plan(
+    unit_set: RuleSourceUnitSet,
+    inventory: HardCueInventory,
+    dispositions: Mapping[str, str],
+    candidate_ids_by_unit: Mapping[str, Sequence[str]],
+) -> CoveragePlan:
+    return _build_coverage_plan(
+        unit_set,
+        inventory,
+        dispositions,
+        candidate_ids_by_unit,
+    )
+
+
+def _build_coverage_plan(
     unit_set: RuleSourceUnitSet,
     inventory: HardCueInventory,
     dispositions: Mapping[str, str],
@@ -329,14 +283,7 @@ def _single_disposition(classifications: Sequence[str]) -> str:
 
 
 def _digest_json(value: Any) -> str:
-    return sha256_text(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        )
-    )
+    return sha256_json(value)
 
 
 def enumerate_rule_source_units(
@@ -345,6 +292,7 @@ def enumerate_rule_source_units(
     text: str,
     structure: Mapping[str, Any] | None = None,
     structure_sha256: str = "",
+    unitization_version: str = UNITIZATION_VERSION,
 ) -> RuleSourceUnitSet:
     if structure is not None:
         return _structure_rule_source_units(
@@ -352,12 +300,13 @@ def enumerate_rule_source_units(
             text=text,
             structure=structure,
             structure_sha256=structure_sha256,
+            unitization_version=unitization_version,
         )
     articles = list(_ARTICLE_RE.finditer(text))
     if not articles:
         return RuleSourceUnitSet(
             revision_id=revision_id,
-            unitization_version=UNITIZATION_VERSION,
+            unitization_version=unitization_version,
             units=tuple(_paragraph_units(revision_id, text)),
         )
 
@@ -469,7 +418,7 @@ def enumerate_rule_source_units(
             )
     return RuleSourceUnitSet(
         revision_id=revision_id,
-        unitization_version=UNITIZATION_VERSION,
+        unitization_version=unitization_version,
         units=tuple(units),
     )
 
@@ -480,6 +429,7 @@ def _structure_rule_source_units(
     text: str,
     structure: Mapping[str, Any],
     structure_sha256: str,
+    unitization_version: str,
 ) -> RuleSourceUnitSet:
     canonical_sha256 = str(
         structure.get("canonical_text_sha256") or ""
@@ -538,6 +488,7 @@ def _structure_rule_source_units(
         )
         if text[start:end] != value:
             raise ValueError("PARSED_STRUCTURE_BLOCK_SPAN_MISMATCH")
+        block_id = str(block.get("block_id") or "")
         article_label = str(block.get("article_label") or "").strip()
         section_path = [
             str(part).strip()
@@ -545,7 +496,7 @@ def _structure_rule_source_units(
             if str(part).strip()
         ]
         section = " > ".join(section_path) or "招生章程"
-        group_key = article_label or section
+        group_key = article_label or f"block:{block_id}"
         group_id = _stable_id("rsg", revision_id, group_key)
         table = block.get("table")
         table_id = (
@@ -560,7 +511,6 @@ def _structure_rule_source_units(
         }.get(kind, "PARAGRAPH")
         if unit_type == "TABLE_ROW" and table_id in lost_table_ids:
             unit_type = "PARAGRAPH"
-        block_id = str(block.get("block_id") or "")
         units.append(
             RuleSourceUnit(
                 unit_id=_stable_id(
@@ -584,7 +534,7 @@ def _structure_rule_source_units(
         )
     return RuleSourceUnitSet(
         revision_id=revision_id,
-        unitization_version=UNITIZATION_VERSION,
+        unitization_version=unitization_version,
         units=tuple(units),
         parse_structure_sha256=(
             structure_sha256 or _digest_json(structure)
