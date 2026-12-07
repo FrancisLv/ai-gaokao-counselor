@@ -42,6 +42,11 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             set(evidence_schema["properties"]["role"]["enum"]),
             {"CONDITION", "MAJOR_SCOPE", "EXCEPTION", "SUPPORT"},
         )
+        self.assertIn("MAJOR_SCOPE", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn(
+            "scope_basis 为 NAMED_MAJORS",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
 
 
 if __name__ == "__main__":
