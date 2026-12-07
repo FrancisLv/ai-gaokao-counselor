@@ -65,6 +65,7 @@ class RuleSourceUnit:
     text_sha256: str
     unit_type: str
     unit_role: str = "BODY"
+    structure_block_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,9 @@ class RuleSourceUnitSet:
     revision_id: str
     unitization_version: str
     units: tuple[RuleSourceUnit, ...]
+    parse_structure_sha256: str = ""
+    quality_policy_version: str = ""
+    quality_codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -194,6 +198,9 @@ def build_coverage_plan(
         {
             "revision_id": unit_set.revision_id,
             "unitization_version": unit_set.unitization_version,
+            "parse_structure_sha256": unit_set.parse_structure_sha256,
+            "quality_policy_version": unit_set.quality_policy_version,
+            "quality_codes": list(unit_set.quality_codes),
             "units": [
                 {
                     "unit_id": unit.unit_id,
@@ -204,6 +211,7 @@ def build_coverage_plan(
                     "text_sha256": unit.text_sha256,
                     "unit_type": unit.unit_type,
                     "unit_role": unit.unit_role,
+                    "structure_block_id": unit.structure_block_id,
                 }
                 for unit in unit_set.units
             ],
@@ -267,6 +275,9 @@ def build_outcome_coverage_plan(
         {
             "revision_id": unit_set.revision_id,
             "unitization_version": unit_set.unitization_version,
+            "parse_structure_sha256": unit_set.parse_structure_sha256,
+            "quality_policy_version": unit_set.quality_policy_version,
+            "quality_codes": list(unit_set.quality_codes),
             "units": [
                 {
                     "unit_id": unit.unit_id,
@@ -277,6 +288,7 @@ def build_outcome_coverage_plan(
                     "text_sha256": unit.text_sha256,
                     "unit_type": unit.unit_type,
                     "unit_role": unit.unit_role,
+                    "structure_block_id": unit.structure_block_id,
                 }
                 for unit in unit_set.units
             ],
@@ -331,7 +343,16 @@ def enumerate_rule_source_units(
     *,
     revision_id: str,
     text: str,
+    structure: Mapping[str, Any] | None = None,
+    structure_sha256: str = "",
 ) -> RuleSourceUnitSet:
+    if structure is not None:
+        return _structure_rule_source_units(
+            revision_id=revision_id,
+            text=text,
+            structure=structure,
+            structure_sha256=structure_sha256,
+        )
     articles = list(_ARTICLE_RE.finditer(text))
     if not articles:
         return RuleSourceUnitSet(
@@ -451,6 +472,143 @@ def enumerate_rule_source_units(
         unitization_version=UNITIZATION_VERSION,
         units=tuple(units),
     )
+
+
+def _structure_rule_source_units(
+    *,
+    revision_id: str,
+    text: str,
+    structure: Mapping[str, Any],
+    structure_sha256: str,
+) -> RuleSourceUnitSet:
+    canonical_sha256 = str(
+        structure.get("canonical_text_sha256") or ""
+    )
+    if canonical_sha256 and canonical_sha256 != sha256_text(text):
+        raise ValueError("PARSED_STRUCTURE_TEXT_MISMATCH")
+    diagnostics = structure.get("diagnostics")
+    diagnostic_rows = (
+        diagnostics if isinstance(diagnostics, list) else []
+    )
+    lost_table_ids = {
+        str(details.get("table_id") or "")
+        for diagnostic in diagnostic_rows
+        if isinstance(diagnostic, Mapping)
+        and diagnostic.get("code") == "TABLE_RELATION_LOST"
+        for details in (diagnostic.get("details"),)
+        if isinstance(details, Mapping)
+    }
+    quality_codes = tuple(
+        sorted(
+            {
+                str(diagnostic.get("code") or "")
+                for diagnostic in diagnostic_rows
+                if isinstance(diagnostic, Mapping)
+                and diagnostic.get("code")
+            }
+        )
+    )
+    blocks = structure.get("blocks")
+    block_rows = blocks if isinstance(blocks, list) else []
+    blocks = sorted(
+        (
+            block
+            for block in block_rows
+            if isinstance(block, Mapping)
+        ),
+        key=lambda block: int(block.get("ordinal") or 0),
+    )
+    units: list[RuleSourceUnit] = []
+    for block in blocks:
+        if str(block.get("role") or "BODY") != "BODY":
+            continue
+        kind = str(block.get("kind") or "")
+        if kind == "HEADING":
+            continue
+        value = str(block.get("text") or "")
+        if not value:
+            continue
+        start = _utf8_offset_to_character_offset(
+            text,
+            int(block.get("start_utf8") or 0),
+        )
+        end = _utf8_offset_to_character_offset(
+            text,
+            int(block.get("end_utf8") or 0),
+        )
+        if text[start:end] != value:
+            raise ValueError("PARSED_STRUCTURE_BLOCK_SPAN_MISMATCH")
+        article_label = str(block.get("article_label") or "").strip()
+        section_path = [
+            str(part).strip()
+            for part in block.get("section_path") or ()
+            if str(part).strip()
+        ]
+        section = " > ".join(section_path) or "招生章程"
+        group_key = article_label or section
+        group_id = _stable_id("rsg", revision_id, group_key)
+        table = block.get("table")
+        table_id = (
+            str(table.get("table_id") or "")
+            if isinstance(table, Mapping)
+            else ""
+        )
+        unit_type = {
+            "LIST_ITEM": "ITEM",
+            "TABLE_ROW": "TABLE_ROW",
+            "PARAGRAPH": "ARTICLE" if article_label else "PARAGRAPH",
+        }.get(kind, "PARAGRAPH")
+        if unit_type == "TABLE_ROW" and table_id in lost_table_ids:
+            unit_type = "PARAGRAPH"
+        block_id = str(block.get("block_id") or "")
+        units.append(
+            RuleSourceUnit(
+                unit_id=_stable_id(
+                    "rsu",
+                    revision_id,
+                    unit_type,
+                    str(start),
+                    str(end),
+                    sha256_text(value),
+                    block_id,
+                ),
+                clause_group_id=group_id,
+                source_section=section,
+                start=start,
+                end=end,
+                text=value,
+                text_sha256=sha256_text(value),
+                unit_type=unit_type,
+                structure_block_id=block_id,
+            )
+        )
+    return RuleSourceUnitSet(
+        revision_id=revision_id,
+        unitization_version=UNITIZATION_VERSION,
+        units=tuple(units),
+        parse_structure_sha256=(
+            structure_sha256 or _digest_json(structure)
+        ),
+        quality_policy_version=str(
+            structure.get("quality_policy_version") or ""
+        ),
+        quality_codes=quality_codes,
+    )
+
+
+def _utf8_offset_to_character_offset(
+    text: str,
+    byte_offset: int,
+) -> int:
+    if byte_offset < 0:
+        raise ValueError("PARSED_STRUCTURE_OFFSET_INVALID")
+    encoded = text.encode("utf-8")
+    if byte_offset > len(encoded):
+        raise ValueError("PARSED_STRUCTURE_OFFSET_INVALID")
+    try:
+        return len(encoded[:byte_offset].decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise ValueError("PARSED_STRUCTURE_OFFSET_INVALID") from exc
 
 
 def _table_rows(

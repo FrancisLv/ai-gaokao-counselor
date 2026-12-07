@@ -24,6 +24,7 @@ import type {
   AdminCharterRuleSetProvinceReadiness,
   AdminCharterRuleSetReadiness,
   AdminSession,
+  CharterParseDiagnostic,
   CharterRuleReview,
   CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
@@ -62,6 +63,9 @@ const selectedDocumentID = ref("");
 const selectedCandidateID = ref("");
 const selectedClauseID = ref("");
 const unitFilter = ref<RuleSourceUnitFilter>("all");
+const parseDiagnosticFilter = ref<"ALL" | "BLOCKER" | "WARNING" | "INFO">(
+  "ALL",
+);
 const skillOpen = ref(false);
 const samplingOpen = ref(false);
 const busy = ref(false);
@@ -87,6 +91,7 @@ const sourceUnitFilters: Array<{
   { value: "hard_cue", label: "硬提示" },
   { value: "zero_candidate", label: "零候选未处置" },
 ];
+const parseDiagnosticFilters = ["ALL", "BLOCKER", "WARNING", "INFO"] as const;
 
 const canReview = computed(() =>
   session.value.roles.includes("RULE_REVIEWER"),
@@ -113,6 +118,22 @@ const charterApprovalBlockers = computed(() => {
       ),
     ),
   ];
+  if (review.value.parse_quality.blocking_for_completion) {
+    const codes = [
+      ...new Set(
+        review.value.parse_quality.diagnostics
+          .filter(
+            (diagnostic) =>
+              diagnostic.severity === "BLOCKER" ||
+              diagnostic.code === "TABLE_RELATION_LOST",
+          )
+          .map((diagnostic) => diagnostic.code),
+      ),
+    ];
+    blockers.push(
+      `解析质量问题阻止完成审核${codes.length ? `（${codes.join("、")}）` : ""}，请先处理诊断或重新解析。`,
+    );
+  }
   if (review.value.review_validity === "STALE") {
     blockers.unshift("当前审核证据快照已失效，不能批准整份章程。");
   }
@@ -177,6 +198,14 @@ const sourceUnitCount = computed(
   () => review.value?.source_units.length ?? 0,
 );
 const coverage = computed(() => review.value?.coverage ?? null);
+const parseQuality = computed(() => review.value?.parse_quality ?? null);
+const filteredParseDiagnostics = computed(() => {
+  const diagnostics = review.value?.parse_quality.diagnostics ?? [];
+  if (parseDiagnosticFilter.value === "ALL") return diagnostics;
+  return diagnostics.filter(
+    (diagnostic) => diagnostic.severity === parseDiagnosticFilter.value,
+  );
+});
 const candidateByID = computed(
   () =>
     new Map(
@@ -792,6 +821,55 @@ function jobStatusLabel(status: string): string {
     }[status] ?? "状态未知"
   );
 }
+
+function parseQualityStatusLabel(status: string): string {
+  return (
+    {
+      PASS: "解析质量正常",
+      WARNING: "解析需处理",
+      BLOCKED: "解析已阻断",
+      LEGACY_UNAVAILABLE: "旧版解析无法核验",
+    }[status] ?? "解析质量未知"
+  );
+}
+
+function parseQualityTone(status: string): string {
+  return (
+    {
+      PASS: "success",
+      WARNING: "warning",
+      BLOCKED: "error",
+      LEGACY_UNAVAILABLE: "neutral",
+    }[status] ?? "neutral"
+  );
+}
+
+function parseDiagnosticSeverityLabel(severity: string): string {
+  return (
+    {
+      BLOCKER: "阻断",
+      WARNING: "警告",
+      INFO: "提示",
+    }[severity] ?? severity
+  );
+}
+
+function parseDiagnosticLocation(
+  diagnostic: CharterParseDiagnostic,
+): string {
+  const pages = [
+    ...new Set(
+      diagnostic.locators
+        .map((locator) => locator.page)
+        .filter((page): page is number => Boolean(page)),
+    ),
+  ];
+  if (pages.length) return pages.map((page) => `第 ${page} 页`).join("、");
+  if (diagnostic.start_utf8 >= 0 && diagnostic.end_utf8 >= 0) {
+    return `正文 UTF-8 ${diagnostic.start_utf8}-${diagnostic.end_utf8}`;
+  }
+  return "未提供位置";
+}
 </script>
 
 <template>
@@ -875,6 +953,107 @@ function jobStatusLabel(status: string): string {
           {{ reviewValidityLabel(review.review_validity) }}
         </span>
         <small>{{ review.selected_document.university_name }}</small>
+        <span
+          class="admin-chip charter-parse-quality-badge"
+          :data-tone="parseQualityTone(review.parse_quality.status)"
+        >
+          {{ parseQualityStatusLabel(review.parse_quality.status) }}
+        </span>
+      </div>
+    </section>
+
+    <section
+      v-if="review && parseQuality"
+      class="admin-panel charter-parse-quality-panel"
+    >
+      <header class="charter-panel-header">
+        <div>
+          <span class="panel-kicker">解析质量账本</span>
+          <h2>结构解析与诊断</h2>
+          <p>
+            诊断与位置来自服务端解析 artifact；无候选不代表没有规则。
+          </p>
+        </div>
+        <span
+          class="admin-chip charter-parse-quality-badge"
+          :data-tone="parseQualityTone(parseQuality.status)"
+        >
+          {{ parseQualityStatusLabel(parseQuality.status) }}
+        </span>
+      </header>
+      <div class="charter-coverage-metrics">
+        <span>阻断 <strong>{{ parseQuality.counts.blocker }}</strong></span>
+        <span>警告 <strong>{{ parseQuality.counts.warning }}</strong></span>
+        <span>提示 <strong>{{ parseQuality.counts.info }}</strong></span>
+        <span>产物 <strong>{{ parseQuality.artifact_id }}</strong></span>
+        <span>策略 <strong>{{ parseQuality.quality_policy_version || "未知" }}</strong></span>
+      </div>
+      <p
+        v-if="parseQuality.blocking_for_extraction"
+        class="admin-alert error"
+      >
+        解析质量问题阻止启动规则抽取，请先处理阻断诊断或重新解析。
+      </p>
+      <p
+        v-else-if="parseQuality.blocking_for_completion"
+        class="admin-alert warning"
+      >
+        解析质量问题阻止完成审核；服务端不会允许仅靠前端按钮绕过。
+      </p>
+      <p
+        v-if="parseQuality.status === 'LEGACY_UNAVAILABLE'"
+        class="admin-alert warning"
+      >
+        旧版解析产物没有结构质量账本；可以审计查看，但不能把“不知道”当作解析干净。
+      </p>
+      <div class="charter-unit-filters" aria-label="解析诊断筛选">
+        <button
+          v-for="severity in parseDiagnosticFilters"
+          :key="severity"
+          type="button"
+          class="secondary compact-button"
+          :class="{ active: parseDiagnosticFilter === severity }"
+          :data-parse-diagnostic-filter="severity.toLowerCase()"
+          @click="parseDiagnosticFilter = severity"
+        >
+          {{
+            severity === "ALL"
+              ? "全部诊断"
+              : parseDiagnosticSeverityLabel(severity)
+          }}
+        </button>
+      </div>
+      <div class="charter-parse-diagnostics">
+        <article
+          v-for="diagnostic in filteredParseDiagnostics"
+          :key="diagnostic.diagnostic_id"
+          :data-severity="diagnostic.severity.toLowerCase()"
+        >
+          <header>
+            <strong>{{ diagnostic.code }}</strong>
+            <span class="admin-chip">
+              {{ parseDiagnosticSeverityLabel(diagnostic.severity) }}
+            </span>
+            <span>{{ parseDiagnosticLocation(diagnostic) }}</span>
+          </header>
+          <blockquote v-if="diagnostic.quote">
+            {{ diagnostic.quote }}
+          </blockquote>
+          <details class="technical-details compact-details">
+            <summary>查看机器可读详情</summary>
+            <pre>{{ JSON.stringify(diagnostic.details, null, 2) }}</pre>
+          </details>
+        </article>
+        <p
+          v-if="!filteredParseDiagnostics.length"
+          class="admin-empty-state compact"
+        >
+          {{
+            parseQuality.status === "LEGACY_UNAVAILABLE"
+              ? "旧版解析产物没有可展示的结构诊断。"
+              : "当前筛选没有解析诊断。"
+          }}
+        </p>
       </div>
     </section>
 
@@ -1143,6 +1322,13 @@ function jobStatusLabel(status: string): string {
                     无候选
                   </span>
                   <span
+                    v-if="clause.sourceUnit.structure_block_id"
+                    class="admin-chip"
+                    :title="clause.sourceUnit.structure_block_id"
+                  >
+                    结构块
+                  </span>
+                  <span
                     v-if="clause.sourceUnit.failure_code"
                     class="admin-chip"
                     data-tone="error"
@@ -1354,8 +1540,10 @@ function jobStatusLabel(status: string): string {
             </details>
           </article>
           <div v-if="!candidates.length" class="admin-empty-state compact">
-            <strong>当前文档没有需要核对的规则候选</strong>
-            <p>可以在左侧条款提交漏抽反馈。</p>
+            <strong>无候选不等于无规则</strong>
+            <p>
+              请先核对解析质量和规则来源单元；确认遗漏后可在左侧条款提交漏抽反馈。
+            </p>
           </div>
         </div>
       </article>

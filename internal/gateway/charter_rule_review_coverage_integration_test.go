@@ -96,12 +96,105 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	structure := &CharterParsedStructure{
+		SchemaVersion:        ParsedStructureSchemaVersion,
+		Format:               "HTML",
+		Parser:               CharterParserIdentity{Name: "charter-html", Version: "2"},
+		QualityPolicyVersion: CharterParseQualityPolicyVersion,
+		CanonicalText:        text,
+		CanonicalTextSHA256:  testSHA256(text),
+		Blocks: []CharterStructureBlock{{
+			BlockID:    "pblk_" + strings.Repeat("a", 24),
+			Ordinal:    0,
+			Kind:       CharterBlockTableRow,
+			Role:       "BODY",
+			Text:       firstUnit,
+			StartUTF8:  0,
+			EndUTF8:    len([]byte(firstUnit)),
+			TextSHA256: testSHA256(firstUnit),
+		}},
+		Furniture: []CharterStructureFurniture{},
+		Diagnostics: []CharterParseDiagnostic{{
+			DiagnosticID:  "diag_" + strings.Repeat("b", 24),
+			Code:          CharterDiagnosticTableRelationLost,
+			Severity:      "WARNING",
+			PolicyVersion: CharterParseQualityPolicyVersion,
+			Details: map[string]any{
+				"reason":   "ROW_INCOMPLETE",
+				"table_id": "table_1",
+			},
+			Locators:  []CharterBlockLocator{{Page: 1, X: 72, Y: 700}},
+			Quote:     firstUnit,
+			StartUTF8: 0,
+			EndUTF8:   len([]byte(firstUnit)),
+		}},
+		QualityStatus: CharterParseQualityWarning,
+	}
+	structurePayload, structureSHA256, err := charterStructureArtifact(structure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_processing_artifact (
+			revision_id, artifact_kind, artifact_id,
+			content_sha256, payload, text_content
+		) VALUES (
+			$1::uuid, 'PARSED_STRUCTURE', 'parsed-structure-v1',
+			$2, $3::jsonb, $4
+		)`,
+		revisionID, structureSHA256, string(structurePayload), text,
+	); err != nil {
+		t.Fatal(err)
+	}
+	uncandidateRevisionID := uuid.NewString()
+	uncandidateText := "第一章 总则\n第一条 本页仅用于验证无候选文档仍然可见。"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_revision (
+			revision_id, charter_id, revision_number, university_id,
+			school_id, application_year, title, provinces, categories,
+			batches, acquired_at, acquired_method, effective_from,
+			file_uri, file_sha256, file_size, media_type,
+			provenance_status, status, created_by
+		) VALUES (
+			$1::uuid, $2::uuid, 2, $3, $4, 2025,
+			'无候选解析诊断章程', ARRAY['湖南'], ARRAY['物理类'],
+			ARRAY['本科批'], NOW(), 'TEST', CURRENT_DATE,
+			'test://review-uncandidate', $5, 1, 'text/plain',
+			'SOURCE_DECLARED', 'REVIEW_READY', 'test'
+		)`,
+		uncandidateRevisionID,
+		charterID,
+		universityID,
+		"t52-school-uncandidate-"+uuid.NewString()[:8],
+		testSHA256(uncandidateText),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_processing_artifact (
+			revision_id, artifact_kind, artifact_id,
+			content_sha256, payload, text_content
+		) VALUES (
+			$1::uuid, 'PARSED_TEXT', 'parsed-text-v1',
+			$2, '{}'::jsonb, $3
+		)`,
+		uncandidateRevisionID, testSHA256(uncandidateText), uncandidateText,
+	); err != nil {
+		t.Fatal(err)
+	}
 	releaseID := "rel-t52-review-" + uuid.NewString()[:8]
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO release (
 			release_id, status, manifest, manifest_sha256
 		) VALUES ($1, 'STAGING', '{}'::jsonb, $2)`,
 		releaseID, strings.Repeat("a", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO release_charter_revision (release_id, revision_id)
+		VALUES ($1, $2::uuid), ($1, $3::uuid)`,
+		releaseID, revisionID, uncandidateRevisionID,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -144,20 +237,22 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 			ordinal, source_section, start_offset, end_offset,
 			text_content, text_sha256, unit_type, unit_role,
 			hard_cue, hard_cue_kinds, unitization_version,
-			hard_cue_inventory_version
+			hard_cue_inventory_version, structure_block_id,
+			parse_structure_sha256, quality_policy_version
 		) VALUES
 			(
 				$1::uuid, $2, $3::uuid, $4, $5, 0,
 				'第一章 录取规则 > 第一条 外语要求', 0, $6,
 				$7, $8, 'ARTICLE', 'BODY', TRUE,
 				ARRAY['LIMITED_ENROLLMENT'], 'source-units-v1',
-				'hard-cues-v1'
+				'hard-cues-v1', $14, $15, $16
 			),
 			(
 				$1::uuid, $2, $3::uuid, $9, $5, 1,
 				'第一章 录取规则 > 第二条 学校地址', $10, $11,
 				$12, $13, 'ARTICLE', 'BODY', FALSE,
-				ARRAY[]::text[], 'source-units-v1', 'hard-cues-v1'
+				ARRAY[]::text[], 'source-units-v1', 'hard-cues-v1',
+				$17, $15, $16
 			)`,
 		batchID,
 		docID,
@@ -172,6 +267,10 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		secondEnd,
 		secondUnit,
 		testSHA256(secondUnit),
+		"pblk_"+strings.Repeat("a", 24),
+		structureSHA256,
+		CharterParseQualityPolicyVersion,
+		"pblk_"+strings.Repeat("c", 24),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +335,10 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 			revisionID,
 		)
 		_, _ = pool.Exec(context.Background(),
+			"DELETE FROM charter_revision WHERE revision_id = $1::uuid",
+			uncandidateRevisionID,
+		)
+		_, _ = pool.Exec(context.Background(),
 			"DELETE FROM charter_identity WHERE charter_id = $1::uuid",
 			charterID,
 		)
@@ -297,6 +400,77 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := admin.CompleteCharterRuleExtractionReview(
+		ctx,
+		reviewerID,
+		batchID,
+		docID,
+	); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("parse blocking completion error = %v", err)
+	}
+	review, err := admin.GetCharterRuleReview(ctx, reviewerID, batchID, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Documents) != 2 ||
+		review.SelectedDocument.DocID != docID ||
+		len(review.SourceUnits) != 2 ||
+		review.Coverage == nil {
+		t.Fatalf("review = %#v", review)
+	}
+	if review.ParseQuality.Status != CharterParseQualityWarning ||
+		review.ParseQuality.ArtifactID != "parsed-structure-v1" ||
+		review.ParseQuality.BlockingForCompletion != true ||
+		review.ParseQuality.Counts.Warning != 1 ||
+		len(review.ParseQuality.Diagnostics) != 1 ||
+		review.ParseQuality.Diagnostics[0].Code !=
+			CharterDiagnosticTableRelationLost {
+		t.Fatalf("parse quality = %#v", review.ParseQuality)
+	}
+	uncandidateFound := false
+	for _, document := range review.Documents {
+		if document.DocID == "charter:"+uncandidateRevisionID {
+			uncandidateFound = true
+			if document.ParseQualityStatus != "LEGACY_UNAVAILABLE" {
+				t.Fatalf("uncandidate document = %#v", document)
+			}
+		}
+	}
+	if !uncandidateFound {
+		t.Fatalf("documents = %#v", review.Documents)
+	}
+	if _, err := admin.CompleteCharterRuleExtractionReview(
+		ctx,
+		reviewerID,
+		batchID,
+		docID,
+	); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("completion error = %v", err)
+	}
+	if _, err := admin.ApproveCharterRuleSet(
+		ctx,
+		reviewerID,
+		CharterRuleSetApprovalInput{
+			BatchID:           batchID,
+			DocID:             docID,
+			SelectedProvinces: []string{"湖南"},
+		},
+	); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("approval error = %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_processing_artifact
+		SET payload = jsonb_set(
+			jsonb_set(payload, '{diagnostics}', '[]'::jsonb),
+			'{quality_status}',
+			'"PASS"'::jsonb
+		)
+		WHERE revision_id = $1::uuid
+		  AND artifact_kind = 'PARSED_STRUCTURE'`,
+		revisionID,
+	); err != nil {
+		t.Fatal(err)
+	}
 	completed, err := admin.CompleteCharterRuleExtractionReview(
 		ctx,
 		reviewerID,
@@ -311,18 +485,11 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		len(completed.Candidates[0].Evidence) != 1 {
 		t.Fatalf("completed review = %#v", completed)
 	}
-	review, err := admin.GetCharterRuleReview(ctx, reviewerID, batchID, docID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(review.Documents) != 1 ||
-		review.SelectedDocument.DocID != docID ||
-		len(review.SourceUnits) != 2 ||
-		review.Coverage == nil {
-		t.Fatalf("review = %#v", review)
-	}
 	if review.SourceUnits[0].Disposition != "RULE" ||
 		len(review.SourceUnits[0].CandidateIDs) != 1 ||
+		review.SourceUnits[0].StructureBlockID !=
+			"pblk_"+strings.Repeat("a", 24) ||
+		review.SourceUnits[0].ParseStructureSHA256 != structureSHA256 ||
 		review.SourceUnits[1].Disposition != "" ||
 		len(review.SourceUnits[1].CandidateIDs) != 0 {
 		t.Fatalf("source units = %#v", review.SourceUnits)

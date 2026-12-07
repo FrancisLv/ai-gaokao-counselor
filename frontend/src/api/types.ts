@@ -830,6 +830,49 @@ export interface CharterRuleReviewDocument {
   university_name: string;
   application_year: number;
   candidate_count: number;
+  parse_quality_status:
+    | "PASS"
+    | "WARNING"
+    | "BLOCKED"
+    | "LEGACY_UNAVAILABLE";
+  parse_quality_warning_count: number;
+  parse_quality_blocker_count: number;
+  artifact_version: string;
+}
+
+export interface CharterParseDiagnostic {
+  diagnostic_id: string;
+  code: string;
+  severity: "INFO" | "WARNING" | "BLOCKER";
+  policy_version: string;
+  details: Record<string, unknown>;
+  locators: Array<{
+    page?: number;
+    x?: number;
+    y?: number;
+    font_size?: number;
+  }>;
+  quote: string;
+  start_utf8: number;
+  end_utf8: number;
+}
+
+export interface CharterParseQuality {
+  artifact_id: string;
+  artifact_sha256: string;
+  schema_version: string;
+  parser_name: string;
+  parser_version: string;
+  quality_policy_version: string;
+  status: "PASS" | "WARNING" | "BLOCKED" | "LEGACY_UNAVAILABLE";
+  blocking_for_extraction: boolean;
+  blocking_for_completion: boolean;
+  counts: {
+    blocker: number;
+    warning: number;
+    info: number;
+  };
+  diagnostics: CharterParseDiagnostic[];
 }
 
 export interface RuleFeedbackReasonOption {
@@ -948,6 +991,9 @@ export interface CharterRuleReviewSourceUnit {
   failure_message?: string;
   attempt_count?: number;
   split_depth?: number;
+  structure_block_id?: string;
+  parse_structure_sha256?: string;
+  quality_policy_version?: string;
   candidate_ids: string[];
 }
 
@@ -983,6 +1029,7 @@ export interface CharterRuleReview {
   selected_document: CharterRuleReviewDocument;
   revision_id: string;
   full_text: string;
+  parse_quality: CharterParseQuality;
   candidates: CharterRuleReviewCandidate[];
   source_units: CharterRuleReviewSourceUnit[];
   coverage: CharterRuleReviewCoverage | null;
