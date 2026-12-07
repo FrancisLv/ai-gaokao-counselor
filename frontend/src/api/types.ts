@@ -940,6 +940,7 @@ export interface RuleExtractionExperience {
 
 export interface CharterRuleReviewCandidate {
   candidate_id: string;
+  doc_id?: string;
   source_section: string;
   source_text: string;
   clause_classification: string;
@@ -952,6 +953,26 @@ export interface CharterRuleReviewCandidate {
   reviewed_by: string;
   reviewed_at: string;
   created_at: string;
+  evidence?: CharterRuleReviewEvidence[];
+  evidence_set_sha256?: string;
+}
+
+export interface CharterRuleReviewEvidence {
+  evidence_id: string;
+  source_unit_id: string;
+  quote: string;
+  start: number;
+  end: number;
+  quote_sha256: string;
+  source_unit_sha256: string;
+  role: "CONDITION" | "MAJOR_SCOPE" | "EXCEPTION" | "SUPPORT";
+}
+
+export interface CharterRuleReviewBlocker {
+  code: string;
+  message: string;
+  candidate_id: string;
+  source_unit_id: string;
 }
 
 export interface CharterMajorScopeOffer {
@@ -1009,6 +1030,7 @@ export interface CharterRuleScopeConfirmation {
 }
 
 export interface CharterRuleReviewSourceUnit {
+  doc_id?: string;
   unit_id: string;
   clause_group_id: string;
   source_section: string;
@@ -1057,6 +1079,7 @@ export interface CharterRuleReview {
     release_id: string;
     status: string;
     candidate_count: number;
+    extraction_contract_version: string;
   };
   documents: CharterRuleReviewDocument[];
   selected_document: CharterRuleReviewDocument;
@@ -1074,8 +1097,9 @@ export interface CharterRuleReview {
   document_review_status: "IN_REVIEW" | "COMPLETED";
   review_completed_by: string;
   review_completed_at: string;
+  review_validity: "VALID" | "STALE" | "LEGACY";
+  review_blockers: CharterRuleReviewBlocker[];
   feedback_reason_options: RuleFeedbackReasonOption[];
-  review_blockers?: string[];
 }
 
 export interface AdminRuleReviewTask {

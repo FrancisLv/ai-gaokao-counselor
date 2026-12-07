@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -22,35 +21,33 @@ func majorScopeBlockersForDoc(
 	candidates []AdminCandidate,
 	docID string,
 	requireCompilation bool,
-) []string {
-	blockers := []string{}
-	seen := map[string]bool{}
+) []CharterRuleReviewBlocker {
+	blockers := []CharterRuleReviewBlocker{}
 	for _, candidate := range candidates {
 		if candidate.DocID != docID {
 			continue
 		}
 		if requireCompilation &&
 			strings.TrimSpace(candidate.ScopeCompilationJSON) == "" {
-			blocker := "MAJOR_SCOPE_COMPILATION_MISSING:" +
-				candidate.CandidateID
-			if !seen[blocker] {
-				seen[blocker] = true
-				blockers = append(blockers, blocker)
-			}
+			blockers = append(blockers, charterRuleReviewBlocker(
+				"MAJOR_SCOPE_COMPILATION_MISSING",
+				"规则缺少专业范围编译结果，不能完成审核。",
+				candidate.CandidateID,
+				"",
+			))
 			continue
 		}
-		for _, blocker := range candidateMajorScopeBlockers(candidate) {
-			if !seen[blocker] {
-				seen[blocker] = true
-				blockers = append(blockers, blocker)
-			}
-		}
+		blockers = append(
+			blockers,
+			candidateMajorScopeBlockers(candidate)...,
+		)
 	}
-	sort.Strings(blockers)
-	return blockers
+	return dedupeCharterReviewBlockers(blockers)
 }
 
-func candidateMajorScopeBlockers(candidate AdminCandidate) []string {
+func candidateMajorScopeBlockers(
+	candidate AdminCandidate,
+) []CharterRuleReviewBlocker {
 	if strings.TrimSpace(candidate.ScopeCompilationJSON) == "" {
 		return nil
 	}
@@ -64,9 +61,12 @@ func candidateMajorScopeBlockers(candidate AdminCandidate) []string {
 		[]byte(candidate.ScopeCompilationJSON),
 		&compilation,
 	) != nil {
-		return []string{
-			"MAJOR_SCOPE_INVALID:" + candidate.CandidateID,
-		}
+		return []CharterRuleReviewBlocker{charterRuleReviewBlocker(
+			"MAJOR_SCOPE_INVALID",
+			"专业范围编译结果不是有效 JSON，不能完成审核。",
+			candidate.CandidateID,
+			"",
+		)}
 	}
 	confirmed := false
 	if strings.TrimSpace(candidate.ScopeConfirmationJSON) != "" {
@@ -94,22 +94,33 @@ func candidateMajorScopeBlockers(candidate AdminCandidate) []string {
 			return nil
 		}
 		if compilation.ScopeBasis == "ALL_MAJORS_EXPLICIT" {
-			return []string{
-				"ALL_MAJORS_CONFIRMATION_REQUIRED:" +
-					candidate.CandidateID,
-			}
+			return []CharterRuleReviewBlocker{charterRuleReviewBlocker(
+				"ALL_MAJORS_CONFIRMATION_REQUIRED",
+				"原文声明全部专业适用，但缺少与当前依赖快照匹配的具名确认。",
+				candidate.CandidateID,
+				"",
+			)}
 		}
-		return []string{
-			"MAJOR_SCOPE_NEEDS_REVIEW:" + candidate.CandidateID,
-		}
+		return []CharterRuleReviewBlocker{charterRuleReviewBlocker(
+			"MAJOR_SCOPE_NEEDS_REVIEW",
+			"专业范围仍需人工核对。",
+			candidate.CandidateID,
+			"",
+		)}
 	case "AMBIGUOUS":
-		return []string{
-			"MAJOR_SCOPE_AMBIGUOUS:" + candidate.CandidateID,
-		}
+		return []CharterRuleReviewBlocker{charterRuleReviewBlocker(
+			"MAJOR_SCOPE_AMBIGUOUS",
+			"专业范围存在歧义，不能直接放行。",
+			candidate.CandidateID,
+			"",
+		)}
 	default:
-		return []string{
-			"MAJOR_SCOPE_INVALID:" + candidate.CandidateID,
-		}
+		return []CharterRuleReviewBlocker{charterRuleReviewBlocker(
+			"MAJOR_SCOPE_INVALID",
+			"专业范围编译状态不在允许的受控枚举中。",
+			candidate.CandidateID,
+			"",
+		)}
 	}
 }
 

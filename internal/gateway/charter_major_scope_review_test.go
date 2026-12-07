@@ -16,7 +16,8 @@ func TestCandidateMajorScopeBlockersRequireNamedAllMajorsConfirmation(
 	}
 	blockers := candidateMajorScopeBlockers(candidate)
 	if len(blockers) != 1 ||
-		blockers[0] != "ALL_MAJORS_CONFIRMATION_REQUIRED:candidate-1" {
+		blockers[0].Code != "ALL_MAJORS_CONFIRMATION_REQUIRED" ||
+		blockers[0].CandidateID != "candidate-1" {
 		t.Fatalf("blockers = %#v", blockers)
 	}
 
@@ -47,7 +48,8 @@ func TestAmbiguousMajorScopeCannotBeOverriddenAsAllMajors(t *testing.T) {
 	}
 	blockers := candidateMajorScopeBlockers(candidate)
 	if len(blockers) != 1 ||
-		blockers[0] != "MAJOR_SCOPE_AMBIGUOUS:candidate-2" {
+		blockers[0].Code != "MAJOR_SCOPE_AMBIGUOUS" ||
+		blockers[0].CandidateID != "candidate-2" {
 		t.Fatalf("blockers = %#v", blockers)
 	}
 }

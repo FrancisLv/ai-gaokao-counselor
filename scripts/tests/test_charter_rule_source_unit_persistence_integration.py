@@ -23,8 +23,6 @@ from charter_rule_extraction import (
     sha256_text,
     resolve_extraction_version,
 )
-
-
 class ScriptedUnitModel:
     def __init__(self, response):
         self.response = response
@@ -141,6 +139,11 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                                     "source_unit_id": first.unit_id,
                                     "quote": "英语专业限招英语语种考生。",
                                     "role": "SUPPORT",
+                                    },
+                                    {
+                                        "source_unit_id": first.unit_id,
+                                        "quote": "英语专业限招英语语种考生。",
+                                        "role": "MAJOR_SCOPE",
                                 }
                             ],
                         }
@@ -317,6 +320,17 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     """,
                     (batch_id,),
                 ).fetchall()
+                evidence = conn.execute(
+                    """
+                    SELECT source_unit_id, quote, start_offset, end_offset,
+                           quote_sha256, source_unit_sha256, evidence_role,
+                           ordinal
+                    FROM rule_evidence
+                    WHERE batch_id = %s::uuid
+                    ORDER BY ordinal
+                    """,
+                    (batch_id,),
+                ).fetchall()
                 source_unit_lineage = conn.execute(
                     """
                     SELECT structure_block_id,
@@ -369,6 +383,65 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(compilations[0]["source_major_names"], ["英语"])
             self.assertEqual(compilations[0]["compiled_offers"], [])
+            self.assertEqual(len(evidence), 2)
+            support_evidence = next(
+                row for row in evidence if row["evidence_role"] == "SUPPORT"
+            )
+            self.assertEqual(
+                support_evidence["source_unit_id"],
+                result.source_units.units[0].unit_id,
+            )
+            self.assertEqual(
+                support_evidence["quote"],
+                "英语专业限招英语语种考生。",
+            )
+            self.assertEqual(support_evidence["start_offset"], 9)
+            self.assertEqual(support_evidence["end_offset"], 22)
+            self.assertEqual(
+                support_evidence["quote_sha256"],
+                sha256_text("英语专业限招英语语种考生。"),
+            )
+            self.assertEqual(
+                support_evidence["source_unit_sha256"],
+                result.source_units.units[0].text_sha256,
+            )
+            self.assertEqual(support_evidence["ordinal"], 0)
+
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO rule_evidence (
+                        batch_id, candidate_id, evidence_id, source_unit_id,
+                        quote, start_offset, end_offset, quote_sha256,
+                        source_unit_sha256, evidence_role, ordinal
+                    )
+                    SELECT batch_id, candidate_id, evidence_id, source_unit_id,
+                           quote, start_offset, end_offset, quote_sha256,
+                           source_unit_sha256, evidence_role, ordinal
+                    FROM rule_evidence
+                    WHERE batch_id = %s::uuid
+                    ON CONFLICT (batch_id, candidate_id, ordinal) DO NOTHING
+                    """,
+                    (batch_id,),
+                )
+                duplicate_count = conn.execute(
+                    """
+                    SELECT count(*) AS count
+                    FROM rule_evidence
+                    WHERE batch_id = %s::uuid
+                    """,
+                    (batch_id,),
+                ).fetchone()["count"]
+                self.assertEqual(duplicate_count, 2)
+                with self.assertRaises(psycopg.errors.CheckViolation):
+                    conn.execute(
+                        """
+                        UPDATE rule_evidence
+                        SET quote = '篡改证据'
+                        WHERE batch_id = %s::uuid
+                        """,
+                        (batch_id,),
+                    )
             self.assertEqual(
                 source_unit_lineage,
                 [

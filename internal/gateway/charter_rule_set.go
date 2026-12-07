@@ -216,15 +216,19 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 	if err != nil {
 		return CharterRuleSet{}, ErrAdminConflict
 	}
-	batch, batchCandidates, err := p.GetBatch(ctx, input.BatchID)
+	review, err := p.GetCharterRuleReview(
+		ctx,
+		accountID,
+		input.BatchID,
+		input.DocID,
+	)
 	if err != nil {
 		return CharterRuleSet{}, err
 	}
-	if blockers := majorScopeBlockersForDoc(
-		batchCandidates,
-		input.DocID,
-		batch.PromptTemplateKey == "m8_rule_extract_units",
-	); len(blockers) > 0 {
+	if !charterEvidenceAllowsApproval(
+		review.Batch.ExtractionContractVersion,
+		review.ReviewValidity,
+	) || len(review.ReviewBlockers) > 0 {
 		return CharterRuleSet{}, ErrAdminConflict
 	}
 	parseQuality, err := p.loadCharterParseQuality(ctx, revisionID)

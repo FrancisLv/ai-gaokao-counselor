@@ -180,6 +180,11 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                                         "source_unit_id": unit.unit_id,
                                         "quote": unit.text,
                                         "role": "MAJOR_SCOPE",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "SUPPORT",
                                     }
                                 ],
                             }
@@ -200,7 +205,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                     {
                         "province": "湖南",
                         "year": 2025,
-                        "category": "物理类",
+                        "category": "历史类",
                         "batch": "本科批",
                         "major_group": "（01）",
                         "major_code": "11",
@@ -210,7 +215,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                     {
                         "province": "湖南",
                         "year": 2025,
-                        "category": "物理类",
+                        "category": "历史类",
                         "batch": "本科批",
                         "major_group": "（02）",
                         "major_code": "12",
@@ -220,7 +225,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                     {
                         "province": "湖南",
                         "year": 2025,
-                        "category": "物理类",
+                        "category": "历史类",
                         "batch": "本科批",
                         "major_group": "（03）",
                         "major_code": "13",
@@ -232,7 +237,11 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
 
         self.assertTrue(result.succeeded, result.failure)
-        self.assertEqual(len(result.candidates), 1)
+        self.assertEqual(
+            len(result.candidates),
+            1,
+            (result.unit_outcomes, result.failure),
+        )
         candidate = result.candidates[0]
         compilation = candidate["scope_compilation"]
         self.assertEqual(compilation["status"], "COMPILED")
@@ -247,7 +256,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 )
                 for offer in compilation["offers"]
             ],
-            [("物理类", "本科批", "（02）", "12", "商务英语")],
+            [("历史类", "本科批", "（02）", "12", "商务英语")],
         )
         self.assertNotIn(
             "major_codes",
@@ -293,6 +302,11 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                                         "source_unit_id": unit.unit_id,
                                         "quote": "不符合者不予录取。",
                                         "role": "SUPPORT",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "不符合者不予录取。",
+                                        "role": "MAJOR_SCOPE",
                                     }
                                 ],
                             }
@@ -367,6 +381,11 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                                         "source_unit_id": hard.unit_id,
                                         "quote": "英语专业限招英语语种考生。",
                                         "role": "SUPPORT",
+                                    },
+                                    {
+                                        "source_unit_id": hard.unit_id,
+                                        "quote": "英语专业限招英语语种考生。",
+                                        "role": "MAJOR_SCOPE",
                                     }
                                 ],
                             }
@@ -715,6 +734,259 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(
             [outcome.disposition for outcome in result.unit_outcomes],
             ["NOT_RELEVANT", "NOT_RELEVANT"],
+        )
+
+    def test_evidence_offsets_and_hashes_are_derived_in_code_points(
+        self,
+    ) -> None:
+        text = "第一条 体检要求\n😀色盲考生不得报考。\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "color-blind",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "UNKNOWN",
+                                "major_names": [],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision"
+                                ],
+                                "expression": {
+                                    "op": "EQ",
+                                    "field": "physical_exam.color_vision",
+                                    "value": "COLOR_BLIND",
+                                },
+                                "reason_code": "COLOR_BLIND_NOT_ELIGIBLE",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "😀色盲考生不得报考。",
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "明确限制色盲考生。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded)
+        unit = result.source_units.units[0]
+        evidence = result.candidates[0]["normalized_rule"]["evidence"][0]
+        self.assertEqual(evidence["source_unit_id"], unit.unit_id)
+        self.assertEqual(evidence["start_offset"], 9)
+        self.assertEqual(evidence["end_offset"], 19)
+        self.assertEqual(
+            unit.text[evidence["start_offset"] : evidence["end_offset"]],
+            evidence["quote"],
+        )
+        self.assertEqual(
+            evidence["quote_sha256"],
+            "cf5f51aa945f8043dca3656298ab479df39c28dc1a9b883e192c87fea1ae2fbb",
+        )
+        self.assertEqual(
+            evidence["source_unit_sha256"],
+            unit.text_sha256,
+        )
+        self.assertEqual(evidence["role"], "CONDITION")
+
+    def test_ambiguous_evidence_quote_fails_closed_without_guessing(
+        self,
+    ) -> None:
+        text = "第一条 重复表述\n不得报考。学校再次强调不得报考。\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "ambiguous",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "UNKNOWN",
+                                "major_names": [],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": "AMBIGUOUS_QUOTE",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "不得报考。",
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "证据位置不唯一。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(len(result.unit_outcomes), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].failure_code,
+            "EVIDENCE_QUOTE_AMBIGUOUS",
+        )
+        self.assertEqual(len(model.requests), 3)
+
+    def test_rule_can_reference_evidence_from_multiple_units(self) -> None:
+        text = (
+            "第一条 专业范围\n仅限商务英语专业。\n"
+            "第二条 外语要求\n外语语种要求为英语。\n"
+        )
+
+        def respond(request):
+            scope_unit, condition_unit = request.units
+            return {
+                "units": [
+                    {
+                        "unit_id": scope_unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "business-english-language",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["商务英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "BUSINESS_ENGLISH_LANGUAGE"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": (
+                                            condition_unit.unit_id
+                                        ),
+                                        "quote": "外语语种要求为英语。",
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": scope_unit.unit_id,
+                                        "quote": "仅限商务英语专业。",
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "专业范围与条件分属两个条款。",
+                    },
+                    {
+                        "unit_id": condition_unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "本单元已由跨单元规则引用。",
+                    },
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded)
+        evidence = result.candidates[0]["normalized_rule"]["evidence"]
+        self.assertEqual(
+            [item["source_unit_id"] for item in evidence],
+            [
+                result.source_units.units[1].unit_id,
+                result.source_units.units[0].unit_id,
+            ],
+        )
+        self.assertEqual(
+            [item["role"] for item in evidence],
+            ["CONDITION", "MAJOR_SCOPE"],
+        )
+
+    def test_named_major_scope_requires_major_scope_evidence(self) -> None:
+        text = "第一条 外语要求\n商务英语专业限招英语语种考生。\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "business-english",
+                                "rule_type": "OTHER_HARD",
+                                "scope": {},
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["商务英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "BUSINESS_ENGLISH_LANGUAGE"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "商务英语专业限招英语语种考生。"
+                                        ),
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "缺少专业范围证据。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(
+            result.unit_outcomes[0].failure_code,
+            "RULE_MODEL_OUTPUT_MALFORMED",
         )
 
     def test_recovered_rule_uses_deterministic_profile_field_validation(

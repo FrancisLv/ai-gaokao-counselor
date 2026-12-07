@@ -6,6 +6,205 @@ import (
 	"testing"
 )
 
+func TestCharterRuleReviewSerializesEvidenceAndValidity(t *testing.T) {
+	review := CharterRuleReview{
+		Batch: CharterRuleReviewBatch{
+			BatchID:                   "batch-1",
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		},
+		Candidates: []CharterRuleReviewCandidate{{
+			CandidateID: "candidate-1",
+			Evidence: []CharterRuleReviewEvidence{{
+				EvidenceID:       "ev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				SourceUnitID:     "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+				Quote:            "色盲考生不得报考。",
+				Start:            9,
+				End:              18,
+				QuoteSHA256:      strings.Repeat("c", 64),
+				SourceUnitSHA256: strings.Repeat("d", 64),
+				Role:             "CONDITION",
+			}},
+			EvidenceSetSHA256: strings.Repeat("e", 64),
+		}},
+		ReviewValidity: "STALE",
+		ReviewBlockers: []CharterRuleReviewBlocker{{
+			Code:         "EVIDENCE_QUOTE_AMBIGUOUS",
+			Message:      "证据原文在来源单元内出现多次，无法唯一定位。",
+			CandidateID:  "candidate-1",
+			SourceUnitID: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+		}},
+	}
+
+	payload, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(payload, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["review_validity"] != "STALE" {
+		t.Fatalf("review_validity = %#v", body["review_validity"])
+	}
+	candidate := body["candidates"].([]any)[0].(map[string]any)
+	evidence := candidate["evidence"].([]any)[0].(map[string]any)
+	if evidence["source_unit_id"] != "rsu_bbbbbbbbbbbbbbbbbbbbbbbb" ||
+		evidence["start"] != float64(9) ||
+		evidence["end"] != float64(18) {
+		t.Fatalf("evidence = %#v", evidence)
+	}
+	blockers := body["review_blockers"].([]any)
+	if blockers[0].(map[string]any)["code"] != "EVIDENCE_QUOTE_AMBIGUOUS" {
+		t.Fatalf("review_blockers = %#v", blockers)
+	}
+}
+
+func TestAssessCharterRuleEvidenceRejectsAmbiguousAndCrossUnitQuotes(
+	t *testing.T,
+) {
+	units := []CharterRuleReviewSourceUnit{
+		{
+			UnitID:     "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Start:      0,
+			End:        30,
+			Text:       "第一条 重复\n不得报考。再次不得报考。",
+			TextSHA256: sha256Hex("第一条 重复\n不得报考。再次不得报考。"),
+			UnitType:   "ARTICLE",
+		},
+		{
+			UnitID:     "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+			Start:      31,
+			End:        48,
+			Text:       "第二条 其他\n只招英语。",
+			TextSHA256: sha256Hex("第二条 其他\n只招英语。"),
+			UnitType:   "ARTICLE",
+		},
+	}
+	candidates := []CharterRuleReviewCandidate{{
+		CandidateID:          "candidate-1",
+		ClauseClassification: "HARD_REQUIREMENT",
+		ReviewStatus:         "PENDING",
+	}}
+	evidence := []persistedCharterRuleEvidence{
+		{
+			CandidateID:      "candidate-1",
+			EvidenceID:       "ev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			SourceUnitID:     units[0].UnitID,
+			Quote:            "不得报考。",
+			Start:            6,
+			End:              11,
+			QuoteSHA256:      sha256Hex("不得报考。"),
+			SourceUnitSHA256: units[0].TextSHA256,
+			Role:             "CONDITION",
+			Ordinal:          0,
+		},
+		{
+			CandidateID:      "candidate-1",
+			EvidenceID:       "ev_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			SourceUnitID:     units[1].UnitID,
+			Quote:            "只招英语。",
+			Start:            0,
+			End:              5,
+			QuoteSHA256:      sha256Hex("只招英语。"),
+			SourceUnitSHA256: units[1].TextSHA256,
+			Role:             "MAJOR_SCOPE",
+			Ordinal:          1,
+		},
+	}
+
+	assessment := assessCharterRuleEvidence(
+		units,
+		candidates,
+		evidence,
+	)
+
+	if !hasCharterReviewBlocker(assessment.Blockers, "EVIDENCE_QUOTE_AMBIGUOUS") {
+		t.Fatalf("blockers = %#v", assessment.Blockers)
+	}
+	if !hasCharterReviewBlocker(assessment.Blockers, "EVIDENCE_QUOTE_MISMATCH") {
+		t.Fatalf("blockers = %#v", assessment.Blockers)
+	}
+}
+
+func TestCharterEvidenceApprovalRequiresValidSourceUnitReview(t *testing.T) {
+	tests := []struct {
+		name     string
+		contract string
+		validity string
+		want     bool
+	}{
+		{
+			name:     "legacy remains traceable under old review",
+			contract: "LEGACY_CHUNK_V1",
+			validity: "LEGACY",
+			want:     true,
+		},
+		{
+			name:     "new valid evidence can be approved",
+			contract: "SOURCE_UNIT_COVERAGE_V1",
+			validity: "VALID",
+			want:     true,
+		},
+		{
+			name:     "new stale evidence is blocked",
+			contract: "SOURCE_UNIT_COVERAGE_V1",
+			validity: "STALE",
+			want:     false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := charterEvidenceAllowsApproval(
+				test.contract,
+				test.validity,
+			); got != test.want {
+				t.Fatalf("charterEvidenceAllowsApproval() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestNamedMajorScopeRequiresServerVerifiedScopeEvidence(t *testing.T) {
+	unit := CharterRuleReviewSourceUnit{
+		UnitID:     "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+		DocID:      "charter:doc",
+		Text:       "商务英语专业限招英语语种考生。",
+		TextSHA256: sha256Hex("商务英语专业限招英语语种考生。"),
+	}
+	assessment := assessCharterRuleEvidence(
+		[]CharterRuleReviewSourceUnit{unit},
+		[]CharterRuleReviewCandidate{{
+			CandidateID:          "candidate-1",
+			DocID:                unit.DocID,
+			ClauseClassification: "HARD_REQUIREMENT",
+			ReviewStatus:         "PENDING",
+			NormalizedRuleJSON: `{
+				"scope_basis":"NAMED_MAJORS",
+				"major_names":["商务英语"]
+			}`,
+		}},
+		[]persistedCharterRuleEvidence{{
+			CandidateID:      "candidate-1",
+			EvidenceID:       "ev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			SourceUnitID:     unit.UnitID,
+			Quote:            unit.Text,
+			Start:            0,
+			End:              15,
+			QuoteSHA256:      sha256Hex(unit.Text),
+			SourceUnitSHA256: unit.TextSHA256,
+			Role:             "CONDITION",
+			Ordinal:          0,
+		}},
+	)
+
+	if !hasCharterReviewBlocker(
+		assessment.Blockers,
+		"EVIDENCE_MAJOR_SCOPE_MISSING",
+	) {
+		t.Fatalf("blockers = %#v", assessment.Blockers)
+	}
+}
+
 func TestCharterRuleReviewSerializesSourceUnitCoverage(t *testing.T) {
 	review := CharterRuleReview{
 		SourceUnits: []CharterRuleReviewSourceUnit{{

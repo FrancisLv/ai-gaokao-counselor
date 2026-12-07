@@ -1,4 +1,5 @@
 import type {
+  CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
   CharterRuleReviewSourceUnit,
 } from "../api/types";
@@ -24,6 +25,7 @@ export type RuleSourceUnitFilter =
   | "all"
   | "unresolved"
   | "exceptions"
+  | "evidence_invalid"
   | "hard_cue"
   | "zero_candidate";
 
@@ -82,10 +84,18 @@ export function majorScopeBasisLabel(basis: string): string {
 export function filterRuleSourceUnits(
   units: CharterRuleReviewSourceUnit[],
   filter: RuleSourceUnitFilter,
+  blockers: CharterRuleReviewBlocker[] = [],
 ): CharterRuleReviewSourceUnit[] {
   return units.filter((unit) => {
     if (filter === "unresolved") return unit.disposition === "";
     if (filter === "exceptions") return unit.disposition === "UNSUPPORTED";
+    if (filter === "evidence_invalid") {
+      return blockers.some(
+        (blocker) =>
+          blocker.source_unit_id === unit.unit_id ||
+          unit.candidate_ids.includes(blocker.candidate_id),
+      );
+    }
     if (filter === "hard_cue") return unit.hard_cue;
     if (filter === "zero_candidate") {
       return unit.disposition === "" && unit.candidate_ids.length === 0;
