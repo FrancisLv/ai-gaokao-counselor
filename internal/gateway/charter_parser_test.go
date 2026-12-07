@@ -1,7 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -33,4 +37,499 @@ func TestDefaultCharterTextParserExtractsHTMLAndJSONText(t *testing.T) {
 	if jsonResult.Text != "体检要求以章程为准。" {
 		t.Fatalf("json text = %q", jsonResult.Text)
 	}
+}
+
+func TestDefaultCharterTextParserKeepsInlineHTMLInOneParagraph(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.html",
+		"text/html",
+		[]byte(`<html><body><main>
+			<p>第一条 <strong>英语</strong><span>不低于120分</span>。</p>
+		</main></body></html>`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	blocks := result.Structure.Blocks
+	if len(blocks) != 1 {
+		t.Fatalf("blocks = %#v", blocks)
+	}
+	block := blocks[0]
+	if block.Kind != CharterBlockParagraph ||
+		block.Text != "第一条 英语不低于120分。" {
+		t.Fatalf("block = %#v", block)
+	}
+	body := result.Structure.CanonicalText
+	if body[block.StartUTF8:block.EndUTF8] != block.Text {
+		t.Fatalf("span = %d:%d, body = %q", block.StartUTF8, block.EndUTF8, body)
+	}
+	sum := sha256.Sum256([]byte(block.Text))
+	if block.TextSHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("text hash = %q", block.TextSHA256)
+	}
+}
+
+func TestDefaultCharterTextParserPreservesHTMLListHierarchy(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.html",
+		"text/html",
+		[]byte(`<html><body><main><ol>
+			<li>第一项 <em>甲</em></li>
+			<li>第二项<ul><li>子项</li></ul></li>
+		</ol></main></body></html>`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	items := []CharterStructureBlock{}
+	for _, block := range result.Structure.Blocks {
+		if block.Kind == CharterBlockListItem {
+			items = append(items, block)
+		}
+	}
+	if len(items) != 3 {
+		t.Fatalf("list items = %#v", items)
+	}
+	if items[0].Text != "第一项 甲" ||
+		items[1].Text != "第二项" ||
+		items[2].Text != "子项" {
+		t.Fatalf("list item texts = %#v", items)
+	}
+	if items[0].List == nil || items[0].List.ItemIndex != 1 ||
+		items[0].List.Depth != 0 ||
+		items[1].List == nil || items[1].List.ItemIndex != 2 ||
+		items[1].List.Depth != 0 ||
+		items[2].List == nil || items[2].List.ItemIndex != 1 ||
+		items[2].List.Depth != 1 {
+		t.Fatalf("list metadata = %#v", items)
+	}
+	if items[0].List.ListID != items[1].List.ListID ||
+		items[0].List.ListID == items[2].List.ListID {
+		t.Fatalf("list ids = %#v", items)
+	}
+}
+
+func TestDefaultCharterTextParserPreservesHTMLTableRelations(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.html",
+		"text/html",
+		[]byte(`<html><body><main><table>
+			<thead><tr><th colspan="2">招生要求</th></tr></thead>
+			<tbody>
+				<tr><td rowspan="2">专业A</td><td>色盲限报</td></tr>
+				<tr><td>色弱限报</td></tr>
+			</tbody>
+		</table></main></body></html>`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	rows := []CharterStructureBlock{}
+	for _, block := range result.Structure.Blocks {
+		if block.Kind == CharterBlockTableRow {
+			rows = append(rows, block)
+		}
+	}
+	if len(rows) != 3 {
+		t.Fatalf("table rows = %#v", rows)
+	}
+	if rows[0].Text != "招生要求" || rows[0].Table == nil ||
+		!rows[0].Table.Header || len(rows[0].Table.Cells) != 1 ||
+		rows[0].Table.Cells[0].ColumnSpan != 2 {
+		t.Fatalf("header row = %#v", rows[0])
+	}
+	if rows[1].Text != "专业A | 色盲限报" ||
+		rows[1].Table == nil || len(rows[1].Table.Cells) != 2 ||
+		rows[1].Table.Cells[0].ColumnIndex != 0 ||
+		rows[1].Table.Cells[0].RowSpan != 2 ||
+		rows[1].Table.Cells[1].ColumnIndex != 1 {
+		t.Fatalf("first body row = %#v", rows[1])
+	}
+	if rows[2].Text != "色弱限报" ||
+		rows[2].Table == nil || len(rows[2].Table.Cells) != 1 ||
+		rows[2].Table.Cells[0].ColumnIndex != 1 {
+		t.Fatalf("second body row = %#v", rows[2])
+	}
+}
+
+func TestDefaultCharterTextParserDiagnosesIncompleteHTMLTable(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.html",
+		"text/html",
+		[]byte(`<html><body><main><table>
+			<tr><th>专业</th><th>要求</th></tr>
+			<tr><td>英语</td></tr>
+		</table></main></body></html>`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	if result.Structure.QualityStatus != CharterParseQualityWarning {
+		t.Fatalf("quality status = %q", result.Structure.QualityStatus)
+	}
+	var diagnostic *CharterParseDiagnostic
+	for index := range result.Structure.Diagnostics {
+		if result.Structure.Diagnostics[index].Code ==
+			CharterDiagnosticTableRelationLost {
+			diagnostic = &result.Structure.Diagnostics[index]
+			break
+		}
+	}
+	if diagnostic == nil {
+		t.Fatalf("diagnostics = %#v", result.Structure.Diagnostics)
+	}
+	if diagnostic.Severity != "WARNING" ||
+		diagnostic.Details["reason"] != "ROW_INCOMPLETE" ||
+		diagnostic.Details["expected_columns"] != 2 ||
+		diagnostic.Details["actual_columns"] != 1 {
+		t.Fatalf("diagnostic = %#v", diagnostic)
+	}
+}
+
+func TestDefaultCharterTextParserSeparatesHTMLFurniture(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.html",
+		"text/html",
+		[]byte(`<html><body>
+			<header>测试大学2025年招生章程</header>
+			<nav>首页 | 招生动态 | 联系我们</nav>
+			<main><p>第一条 学校坚持公平招生。</p></main>
+			<footer>版权所有 © 测试大学</footer>
+		</body></html>`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	if len(result.Structure.Blocks) != 1 ||
+		result.Structure.Blocks[0].Text != "第一条 学校坚持公平招生。" {
+		t.Fatalf("blocks = %#v", result.Structure.Blocks)
+	}
+	kinds := map[string]string{}
+	for _, furniture := range result.Structure.Furniture {
+		kinds[furniture.Text] = furniture.Kind
+	}
+	if kinds["测试大学2025年招生章程"] != "PAGE_HEADER" ||
+		kinds["首页 | 招生动态 | 联系我们"] != "NAVIGATION" ||
+		kinds["版权所有 © 测试大学"] != "PAGE_FOOTER" {
+		t.Fatalf("furniture = %#v", result.Structure.Furniture)
+	}
+}
+
+func TestDefaultCharterTextParserOrdersPDFPagesAndLinesVisually(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.pdf",
+		"application/pdf",
+		testCharterPDF(
+			[]string{
+				pdfTextAt(72, 700, "First body line"),
+				pdfTextAt(72, 670, "Second body line"),
+			},
+			[]string{
+				pdfTextAt(72, 670, "Fourth body line"),
+				pdfTextAt(72, 700, "Third body line"),
+			},
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	var texts []string
+	var pages []int
+	for _, block := range result.Structure.Blocks {
+		texts = append(texts, block.Text)
+		pages = append(pages, block.Locator.Page)
+	}
+	want := []string{
+		"First body line",
+		"Second body line",
+		"Third body line",
+		"Fourth body line",
+	}
+	if fmt.Sprint(texts) != fmt.Sprint(want) ||
+		fmt.Sprint(pages) != fmt.Sprint([]int{1, 1, 2, 2}) {
+		t.Fatalf("texts = %#v, pages = %#v", texts, pages)
+	}
+}
+
+func TestDefaultCharterTextParserSeparatesPDFFurnitureAndTOC(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.pdf",
+		"application/pdf",
+		testCharterPDF(
+			[]string{
+				pdfTextAt(72, 780, "Test University 2025 Charter"),
+				pdfTextAt(72, 730, "Contents"),
+				pdfTextAt(72, 700, "Article One ........ 1"),
+				pdfTextAt(72, 650, "First body paragraph"),
+				pdfTextAt(72, 40, "Test University Footer"),
+			},
+			[]string{
+				pdfTextAt(72, 780, "Test University 2025 Charter"),
+				pdfTextAt(72, 700, "Second body paragraph"),
+				pdfTextAt(72, 40, "Test University Footer"),
+			},
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	var texts []string
+	for _, block := range result.Structure.Blocks {
+		texts = append(texts, block.Text)
+	}
+	if fmt.Sprint(texts) != fmt.Sprint([]string{
+		"First body paragraph",
+		"Second body paragraph",
+	}) {
+		t.Fatalf("body blocks = %#v", texts)
+	}
+	kinds := map[string]string{}
+	for _, furniture := range result.Structure.Furniture {
+		kinds[furniture.Text] = furniture.Kind
+	}
+	if kinds["Test University 2025 Charter"] != "PAGE_HEADER" ||
+		kinds["Test University Footer"] != "PAGE_FOOTER" {
+		t.Fatalf("furniture = %#v", result.Structure.Furniture)
+	}
+	toc := false
+	for _, furniture := range result.Structure.Furniture {
+		if furniture.Kind == "TOC" {
+			toc = true
+		}
+	}
+	if !toc {
+		t.Fatalf("TOC furniture = %#v", result.Structure.Furniture)
+	}
+	codes := map[string]bool{}
+	for _, diagnostic := range result.Structure.Diagnostics {
+		codes[diagnostic.Code] = true
+	}
+	for _, code := range []string{
+		"PDF_PAGE_HEADER_REPEATED",
+		"PDF_PAGE_FOOTER_REPEATED",
+		"TOC_DETECTED",
+	} {
+		if !codes[code] {
+			t.Fatalf("missing diagnostic %s: %#v", code, result.Structure.Diagnostics)
+		}
+	}
+}
+
+func TestDefaultCharterTextParserBlocksPDFWithOnlyFurniture(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.pdf",
+		"application/pdf",
+		testCharterPDF(
+			[]string{
+				pdfTextAt(72, 780, "Test University 2025 Charter"),
+			},
+			[]string{
+				pdfTextAt(72, 780, "Test University 2025 Charter"),
+			},
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OCRPending {
+		t.Fatal("a PDF with a text layer must not be treated as OCR pending")
+	}
+	if result.Structure == nil ||
+		result.Structure.QualityStatus != CharterParseQualityBlocked {
+		t.Fatalf("structure = %#v", result.Structure)
+	}
+	found := false
+	for _, diagnostic := range result.Structure.Diagnostics {
+		if diagnostic.Code == CharterDiagnosticEmptyBody &&
+			diagnostic.Severity == "BLOCKER" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("diagnostics = %#v", result.Structure.Diagnostics)
+	}
+}
+
+func TestDefaultCharterTextParserProducesStructureForTXTAndJSON(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	for _, input := range []struct {
+		name      string
+		mediaType string
+		content   []byte
+	}{
+		{
+			name:      "charter.txt",
+			mediaType: "text/plain",
+			content:   []byte("第一条 学校坚持公平招生。\n第二条 学校依法办学。"),
+		},
+		{
+			name:      "charter.json",
+			mediaType: "application/json",
+			content:   []byte(`{"full_text":"第一条 学校坚持公平招生。"}`),
+		},
+	} {
+		result, err := parser.Parse(
+			context.Background(),
+			input.name,
+			input.mediaType,
+			input.content,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Structure == nil ||
+			result.Structure.SchemaVersion != ParsedStructureSchemaVersion ||
+			len(result.Structure.Blocks) == 0 ||
+			result.Structure.CanonicalText != result.Text {
+			t.Fatalf("%s structure = %#v", input.name, result.Structure)
+		}
+	}
+}
+
+func TestDefaultCharterTextParserDiagnosesBrokenArticleSequence(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte("第一条 学校依据教育部规定开展本科招生工作，坚持公平公正公开原则。\n"+
+			"第三条 学校成立招生委员会负责招生录取工作。"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	var sequence *CharterParseDiagnostic
+	for index := range result.Structure.Diagnostics {
+		if result.Structure.Diagnostics[index].Code ==
+			CharterDiagnosticArticleSequenceBroken {
+			sequence = &result.Structure.Diagnostics[index]
+			break
+		}
+	}
+	if sequence == nil || sequence.Severity != "WARNING" ||
+		sequence.Details["reason"] != "MISSING" ||
+		sequence.Details["previous_article"] != 1 ||
+		sequence.Details["current_article"] != 3 {
+		t.Fatalf("diagnostics = %#v", result.Structure.Diagnostics)
+	}
+}
+
+func TestDefaultCharterTextParserDiagnosesAbnormalBodyLength(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte("章程"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	found := false
+	for _, diagnostic := range result.Structure.Diagnostics {
+		if diagnostic.Code == CharterDiagnosticBodyLengthAbnormal &&
+			diagnostic.Details["bound"] == "TOO_SHORT" &&
+			diagnostic.Details["actual"] == 2 &&
+			diagnostic.Details["threshold"] == 20 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("diagnostics = %#v", result.Structure.Diagnostics)
+	}
+}
+
+func pdfTextAt(x, y int, text string) string {
+	return fmt.Sprintf(
+		"BT /F1 12 Tf %d %d Td (%s) Tj ET",
+		x,
+		y,
+		text,
+	)
+}
+
+func testCharterPDF(firstPage, secondPage []string) []byte {
+	objects := []string{
+		"",
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>",
+		pdfContentObject(strings.Join(firstPage, "\n")),
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>",
+		pdfContentObject(strings.Join(secondPage, "\n")),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " +
+			"/FirstChar 32 /LastChar 126 /Widths [" +
+			strings.Repeat("600 ", 95) + "] >>",
+	}
+	var output bytes.Buffer
+	output.WriteString("%PDF-1.4\n")
+	offsets := make([]int, len(objects))
+	for index := 1; index < len(objects); index++ {
+		offsets[index] = output.Len()
+		fmt.Fprintf(&output, "%d 0 obj\n%s\nendobj\n", index, objects[index])
+	}
+	xrefOffset := output.Len()
+	fmt.Fprintf(&output, "xref\n0 %d\n", len(objects))
+	output.WriteString("0000000000 65535 f \n")
+	for index := 1; index < len(objects); index++ {
+		fmt.Fprintf(&output, "%010d 00000 n \n", offsets[index])
+	}
+	fmt.Fprintf(
+		&output,
+		"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n",
+		len(objects),
+		xrefOffset,
+	)
+	return output.Bytes()
+}
+
+func pdfContentObject(content string) string {
+	return fmt.Sprintf(
+		"<< /Length %d >>\nstream\n%s\nendstream",
+		len(content),
+		content,
+	)
 }
