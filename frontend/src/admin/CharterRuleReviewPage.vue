@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   activateCharterRuleSetProvince,
   approveCharterRuleSet,
+  completeAdminCharterRuleExtractionReview,
   GatewayError,
   getCharterRuleSetReadiness,
   getAdminCharterRuleReview,
@@ -24,7 +25,9 @@ import type {
   AdminCharterRuleSetReadiness,
   AdminSession,
   CharterRuleReview,
+  CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
+  CharterRuleReviewEvidence,
   CharterRuleReviewFeedback,
   CharterRuleReviewSourceUnit,
 } from "../api/types";
@@ -44,6 +47,7 @@ import {
   type RuleSourceUnitFilter,
 } from "./charterRuleReviewModel";
 import { explainRule } from "./ruleExplanation";
+import { evidenceTextSegments } from "./ruleEvidence";
 
 const session = ref<AdminSession>({ roles: [] });
 const batches = ref<AdminExtractionBatch[]>([]);
@@ -79,6 +83,7 @@ const sourceUnitFilters: Array<{
   { value: "all", label: "全部单元" },
   { value: "unresolved", label: "仅看未处置" },
   { value: "exceptions", label: "人工异常" },
+  { value: "evidence_invalid", label: "证据无效" },
   { value: "hard_cue", label: "硬提示" },
   { value: "zero_candidate", label: "零候选未处置" },
 ];
@@ -101,7 +106,16 @@ const activeHardRuleCandidates = computed(() =>
 );
 const charterApprovalBlockers = computed(() => {
   if (!review.value) return [];
-  const blockers: string[] = [];
+  const blockers: string[] = [
+    ...new Set(
+      review.value.review_blockers.map(
+        (blocker) => `${blocker.code}：${blocker.message}`,
+      ),
+    ),
+  ];
+  if (review.value.review_validity === "STALE") {
+    blockers.unshift("当前审核证据快照已失效，不能批准整份章程。");
+  }
   const hardRules = activeHardRuleCandidates.value;
   if (!hardRules.length) {
     blockers.push("当前章程没有可批准的有效硬规则。");
@@ -151,6 +165,7 @@ const clauses = computed<CharterClause[]>(() =>
       ? filterRuleSourceUnits(
           review.value.source_units,
           unitFilter.value,
+          review.value.review_blockers,
         ).map(sourceUnitClause)
       : mapCandidatesToClauses(
         splitCharterClauses(review.value.full_text),
@@ -216,6 +231,20 @@ const canApproveCharter = computed(
     charterApprovalBlockers.value.length === 0 &&
     selectedProvinces.value.length > 0 &&
     !ruleSetInProgress.value,
+);
+const canCompleteReview = computed(
+  () =>
+    Boolean(review.value) &&
+    canReview.value &&
+    !busy.value &&
+    !blockingJobs.value.length &&
+    !review.value!.review_blockers.some(
+      (blocker) =>
+        ![
+          "EVIDENCE_REVIEW_NOT_ATTESTED",
+          "EVIDENCE_REVIEW_STALE",
+        ].includes(blocker.code),
+    ),
 );
 const canPublishRuleSet = computed(
   () =>
@@ -395,6 +424,18 @@ async function approveCharter(): Promise<void> {
     latestRuleSet.value = ruleSet;
     notice.value = "整份章程已批准，正在生成所选省份的规则投影。";
     await loadReview();
+  });
+}
+
+async function completeReview(): Promise<void> {
+  if (!selectedBatch.value || !selectedDocumentID.value) return;
+  await run(async () => {
+    review.value = await completeAdminCharterRuleExtractionReview({
+      batchId: selectedBatch.value!.batchId,
+      docId: selectedDocumentID.value,
+      idempotencyKey: newKey("complete-charter-rule-review"),
+    });
+    notice.value = "抽取审核证据快照已完成具名签署。";
   });
 }
 
@@ -623,6 +664,12 @@ function ruleSummary(candidate: CharterRuleReviewCandidate): string {
   );
 }
 
+function candidateEvidence(
+  candidate: CharterRuleReviewCandidate,
+): CharterRuleReviewEvidence[] {
+  return candidate.evidence ?? [];
+}
+
 function candidateEvidenceText(candidate: CharterRuleReviewCandidate): string {
   try {
     const rule = JSON.parse(candidate.normalized_rule_json) as {
@@ -646,6 +693,18 @@ function candidateEvidenceText(candidate: CharterRuleReviewCandidate): string {
 }
 
 function clauseEvidenceSegments(clause: CharterClause) {
+  if (review.value?.review_validity !== "LEGACY") {
+    const spans: Array<{ start: number; end: number }> = [];
+    for (const candidateID of clause.candidateIDs) {
+      const candidate = candidateByID.value.get(candidateID);
+      if (!candidate || candidate.review_status === "REJECTED") continue;
+      for (const evidence of candidateEvidence(candidate)) {
+        if (evidence.source_unit_id !== clause.clauseId) continue;
+        spans.push({ start: evidence.start, end: evidence.end });
+      }
+    }
+    return evidenceTextSegments(clause.text, spans);
+  }
   const highlighted = new Set<string>();
   for (const candidateID of clause.candidateIDs) {
     const candidate = candidateByID.value.get(candidateID);
@@ -662,6 +721,53 @@ function clauseEvidenceSegments(clause: CharterClause) {
     text: segment.text,
     highlighted: highlighted.has(segment.text.trim()),
   }));
+}
+
+function evidenceRoleLabel(role: CharterRuleReviewEvidence["role"]): string {
+  return (
+    {
+      CONDITION: "限制条件",
+      MAJOR_SCOPE: "专业范围",
+      EXCEPTION: "例外",
+      SUPPORT: "补充依据",
+    }[role] ?? role
+  );
+}
+
+function evidenceSourceSection(evidence: CharterRuleReviewEvidence): string {
+  return (
+    review.value?.source_units.find(
+      (unit) => unit.unit_id === evidence.source_unit_id,
+    )?.source_section ?? "来源单元"
+  );
+}
+
+function reviewValidityLabel(validity: string): string {
+  return (
+    {
+      VALID: "证据审核有效",
+      STALE: "证据审核已失效",
+      LEGACY: "历史批次只读追溯",
+    }[validity] ?? "证据状态未知"
+  );
+}
+
+function blockersForCandidate(
+  candidateID: string,
+): CharterRuleReviewBlocker[] {
+  return (review.value?.review_blockers ?? []).filter(
+    (blocker) => blocker.candidate_id === candidateID,
+  );
+}
+
+function blockersForUnit(
+  unit: CharterRuleReviewSourceUnit,
+): CharterRuleReviewBlocker[] {
+  return (review.value?.review_blockers ?? []).filter(
+    (blocker) =>
+      blocker.source_unit_id === unit.unit_id ||
+      unit.candidate_ids.includes(blocker.candidate_id),
+  );
 }
 
 function candidateStatusLabel(status: string): string {
@@ -762,6 +868,12 @@ function jobStatusLabel(status: string): string {
                 : "抽取审核进行中"
           }}
         </strong>
+        <span
+          class="admin-chip"
+          :data-tone="review.review_validity === 'VALID' ? 'success' : 'warning'"
+        >
+          {{ reviewValidityLabel(review.review_validity) }}
+        </span>
         <small>{{ review.selected_document.university_name }}</small>
       </div>
     </section>
@@ -1037,6 +1149,16 @@ function jobStatusLabel(status: string): string {
                   >
                     {{ clause.sourceUnit.failure_code }}
                   </span>
+                  <span
+                    v-for="blocker in clause.sourceUnit
+                      ? blockersForUnit(clause.sourceUnit)
+                      : []"
+                    :key="`${blocker.code}-${blocker.candidate_id}`"
+                    class="admin-chip"
+                    data-tone="error"
+                  >
+                    {{ blocker.code }}
+                  </span>
                 </div>
               </div>
               <div class="clause-markers">
@@ -1116,13 +1238,23 @@ function jobStatusLabel(status: string): string {
             <h2>{{ candidates.length }} 条待核对规则</h2>
             <p>点击规则可定位左侧条款；认为抽取错误时提交审核说明。</p>
           </div>
-          <button
-            type="button"
-            :disabled="!canApproveCharter"
-            @click="approveCharter"
-          >
-            批准整份章程
-          </button>
+          <div class="admin-page-actions">
+            <button
+              type="button"
+              class="secondary"
+              :disabled="!canCompleteReview"
+              @click="completeReview"
+            >
+              完成抽取审核
+            </button>
+            <button
+              type="button"
+              :disabled="!canApproveCharter"
+              @click="approveCharter"
+            >
+              批准整份章程
+            </button>
+          </div>
         </header>
         <div class="charter-rule-list">
           <article
@@ -1140,8 +1272,27 @@ function jobStatusLabel(status: string): string {
               <strong>规则原文证据</strong>
               <span class="admin-chip">{{ candidateStatusLabel(candidate.review_status) }}</span>
             </header>
+            <div
+              v-if="candidateEvidence(candidate).length"
+              class="charter-rule-evidence-list"
+            >
+              <blockquote
+                v-for="evidence in candidateEvidence(candidate)"
+                :key="evidence.evidence_id"
+                class="charter-rule-evidence"
+              >
+                <span class="admin-chip">
+                  {{ evidenceRoleLabel(evidence.role) }}
+                </span>
+                {{ evidence.quote }}
+                <small>{{ evidenceSourceSection(evidence) }}</small>
+              </blockquote>
+            </div>
             <blockquote
-              v-if="candidateEvidenceText(candidate)"
+              v-else-if="
+                review?.review_validity === 'LEGACY' &&
+                candidateEvidenceText(candidate)
+              "
               class="charter-rule-evidence"
             >
               {{ candidateEvidenceText(candidate) }}
@@ -1149,6 +1300,19 @@ function jobStatusLabel(status: string): string {
             <p v-else class="charter-rule-evidence-missing">
               未能自动定位到可靠原文证据，请根据条款位置人工核对。
             </p>
+            <div
+              v-if="blockersForCandidate(candidate.candidate_id).length"
+              class="charter-rule-blockers"
+            >
+              <span
+                v-for="blocker in blockersForCandidate(candidate.candidate_id)"
+                :key="blocker.code"
+                class="admin-chip"
+                data-tone="error"
+              >
+                {{ blocker.code }}：{{ blocker.message }}
+              </span>
+            </div>
             <p>{{ candidate.source_section || "未标注章节" }}</p>
             <details class="technical-details compact-details">
               <summary>查看规则解释</summary>

@@ -58,6 +58,9 @@ MIGRATIONS = (
     "85_allow_all_major_rule_templates.sql",
     "86_rule_binding_not_applicable.sql",
     "87_charter_rule_set_view_confirmation.sql",
+    "88_rule_source_unit_coverage.sql",
+    "89_rule_source_unit_extraction_outcomes.sql",
+    "91_rule_evidence_and_review_validity.sql",
 )
 
 

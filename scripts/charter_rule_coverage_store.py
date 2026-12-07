@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any
+from typing import Any, Callable
+from uuid import NAMESPACE_URL, uuid5
 
 import psycopg
 from psycopg.rows import dict_row
@@ -195,6 +196,7 @@ def persist_source_unit_extraction(
     *,
     batch_id: str,
     result: Any,
+    finalize: Callable[[Any], None] | None = None,
 ) -> None:
     if not result.unit_outcomes:
         raise ValueError("RULE_SOURCE_UNIT_OUTCOMES_EMPTY")
@@ -233,8 +235,8 @@ def persist_source_unit_extraction(
         if batch is None:
             raise ValueError("RULE_EXTRACTION_BATCH_NOT_FOUND")
         doc_id = f"charter:{result.source_units.revision_id}"
-        candidate_ids_by_unit: dict[str, list[str]] = {}
-        candidate_count = 0
+
+        # 先写完整单元集，再写候选与证据，保证跨单元证据的复合外键可解析。
         for ordinal, unit in enumerate(result.source_units.units):
             kinds = hard_cue_kinds_by_unit.get(unit.unit_id, [])
             conn.execute(
@@ -271,6 +273,10 @@ def persist_source_unit_extraction(
                     result.hard_cue_inventory.version,
                 ),
             )
+
+        candidate_ids_by_unit: dict[str, list[str]] = {}
+        candidate_count = 0
+        for unit in result.source_units.units:
             outcome = outcomes_by_unit[unit.unit_id]
             conn.execute(
                 """
@@ -323,14 +329,12 @@ def persist_source_unit_extraction(
                     candidate=candidate,
                 )
                 candidate_ids.append(candidate_id)
-                conn.execute(
-                    """
-                    INSERT INTO rule_source_unit_candidate (
-                        batch_id, unit_id, candidate_id
-                    ) VALUES (%s::uuid, %s, %s::uuid)
-                    ON CONFLICT DO NOTHING
-                    """,
-                    (batch_id, unit.unit_id, candidate_id),
+                _persist_rule_evidence(
+                    conn,
+                    batch_id=batch_id,
+                    candidate_id=candidate_id,
+                    candidate=candidate,
+                    primary_unit_id=unit.unit_id,
                 )
                 candidate_count += 1
             candidate_ids_by_unit[unit.unit_id] = candidate_ids
@@ -396,6 +400,8 @@ def persist_source_unit_extraction(
             """,
             (SOURCE_UNIT_CONTRACT_VERSION, batch_id),
         )
+        if finalize is not None:
+            finalize(conn)
         conn.commit()
 
 
@@ -419,6 +425,78 @@ def _exception_candidate(unit, revision_id: str, outcome) -> dict[str, Any]:
         "mapping_summary": {},
         "audit_finding_index": None,
     }
+
+
+def _persist_rule_evidence(
+    conn,
+    *,
+    batch_id: str,
+    candidate_id: str,
+    candidate: dict[str, Any],
+    primary_unit_id: str,
+) -> None:
+    normalized_rule = candidate.get("normalized_rule")
+    raw_evidence = (
+        normalized_rule.get("evidence")
+        if isinstance(normalized_rule, dict)
+        else None
+    )
+    evidence_items = raw_evidence if isinstance(raw_evidence, list) else []
+    linked_unit_ids = [primary_unit_id]
+    for evidence in evidence_items:
+        if not isinstance(evidence, dict):
+            continue
+        source_unit_id = str(evidence.get("source_unit_id") or "")
+        if not source_unit_id:
+            continue
+        if source_unit_id not in linked_unit_ids:
+            linked_unit_ids.append(source_unit_id)
+    for unit_id in linked_unit_ids:
+        conn.execute(
+            """
+            INSERT INTO rule_source_unit_candidate (
+                batch_id, unit_id, candidate_id
+            ) VALUES (%s::uuid, %s, %s::uuid)
+            ON CONFLICT DO NOTHING
+            """,
+            (batch_id, unit_id, candidate_id),
+        )
+    for ordinal, evidence in enumerate(evidence_items):
+        if not isinstance(evidence, dict):
+            continue
+        identity = (
+            f"{batch_id}:{candidate_id}:{ordinal}:"
+            f"{evidence.get('source_unit_id', '')}:"
+            f"{evidence.get('start_offset', '')}:"
+            f"{evidence.get('end_offset', '')}:"
+            f"{evidence.get('role', '')}"
+        )
+        evidence_id = f"ev_{uuid5(NAMESPACE_URL, identity).hex}"
+        conn.execute(
+            """
+            INSERT INTO rule_evidence (
+                batch_id, candidate_id, evidence_id, source_unit_id,
+                quote, start_offset, end_offset, quote_sha256,
+                source_unit_sha256, evidence_role, ordinal
+            ) VALUES (
+                %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s
+            )
+            ON CONFLICT (batch_id, candidate_id, ordinal) DO NOTHING
+            """,
+            (
+                batch_id,
+                candidate_id,
+                evidence_id,
+                evidence["source_unit_id"],
+                evidence["quote"],
+                evidence["start_offset"],
+                evidence["end_offset"],
+                evidence["quote_sha256"],
+                evidence["source_unit_sha256"],
+                evidence["role"],
+                ordinal,
+            ),
+        )
 
 
 def _insert_candidate(conn, *, batch_id: str, candidate: dict[str, Any]) -> str:

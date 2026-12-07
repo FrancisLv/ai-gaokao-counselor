@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -34,27 +35,69 @@ type CharterRuleReviewDocument struct {
 }
 
 type CharterRuleReviewBatch struct {
-	BatchID        string `json:"batch_id"`
-	ReleaseID      string `json:"release_id"`
-	Status         string `json:"status"`
-	CandidateCount int    `json:"candidate_count"`
+	BatchID                   string `json:"batch_id"`
+	ReleaseID                 string `json:"release_id"`
+	Status                    string `json:"status"`
+	CandidateCount            int    `json:"candidate_count"`
+	ExtractionContractVersion string `json:"extraction_contract_version"`
+}
+
+type CharterRuleReviewEvidence struct {
+	EvidenceID       string `json:"evidence_id"`
+	SourceUnitID     string `json:"source_unit_id"`
+	Quote            string `json:"quote"`
+	Start            int    `json:"start"`
+	End              int    `json:"end"`
+	QuoteSHA256      string `json:"quote_sha256"`
+	SourceUnitSHA256 string `json:"source_unit_sha256"`
+	Role             string `json:"role"`
 }
 
 type CharterRuleReviewCandidate struct {
-	CandidateID          string `json:"candidate_id"`
-	SourceSection        string `json:"source_section"`
-	SourceText           string `json:"source_text"`
-	ClauseClassification string `json:"clause_classification"`
-	NormalizedRuleJSON   string `json:"normalized_rule_json"`
-	CompileStatus        string `json:"compile_status"`
-	CompileReason        string `json:"compile_reason"`
-	ReviewStatus         string `json:"review_status"`
-	ReviewedBy           string `json:"reviewed_by"`
-	ReviewedAt           string `json:"reviewed_at"`
-	CreatedAt            string `json:"created_at"`
+	CandidateID          string                      `json:"candidate_id"`
+	DocID                string                      `json:"doc_id"`
+	SourceSection        string                      `json:"source_section"`
+	SourceText           string                      `json:"source_text"`
+	ClauseClassification string                      `json:"clause_classification"`
+	NormalizedRuleJSON   string                      `json:"normalized_rule_json"`
+	CompileStatus        string                      `json:"compile_status"`
+	CompileReason        string                      `json:"compile_reason"`
+	ReviewStatus         string                      `json:"review_status"`
+	ReviewedBy           string                      `json:"reviewed_by"`
+	ReviewedAt           string                      `json:"reviewed_at"`
+	CreatedAt            string                      `json:"created_at"`
+	Evidence             []CharterRuleReviewEvidence `json:"evidence"`
+	EvidenceSetSHA256    string                      `json:"evidence_set_sha256"`
+}
+
+type CharterRuleReviewBlocker struct {
+	Code         string `json:"code"`
+	Message      string `json:"message"`
+	CandidateID  string `json:"candidate_id"`
+	SourceUnitID string `json:"source_unit_id"`
+}
+
+type persistedCharterRuleEvidence struct {
+	CandidateID      string
+	EvidenceID       string
+	SourceUnitID     string
+	Quote            string
+	Start            int
+	End              int
+	QuoteSHA256      string
+	SourceUnitSHA256 string
+	Role             string
+	Ordinal          int
+}
+
+type charterRuleEvidenceAssessment struct {
+	EvidenceByCandidate map[string][]CharterRuleReviewEvidence
+	EvidenceSetSHA256   string
+	Blockers            []CharterRuleReviewBlocker
 }
 
 type CharterRuleReviewSourceUnit struct {
+	DocID          string   `json:"doc_id"`
 	UnitID         string   `json:"unit_id"`
 	ClauseGroupID  string   `json:"clause_group_id"`
 	SourceSection  string   `json:"source_section"`
@@ -168,6 +211,8 @@ type CharterRuleReview struct {
 	ReviewCompletedBy     string                        `json:"review_completed_by"`
 	ReviewCompletedAt     string                        `json:"review_completed_at"`
 	FeedbackReasonOptions []RuleFeedbackReasonOption    `json:"feedback_reason_options"`
+	ReviewValidity        string                        `json:"review_validity"`
+	ReviewBlockers        []CharterRuleReviewBlocker    `json:"review_blockers"`
 }
 
 type RuleExtractionFeedbackInput struct {
@@ -198,6 +243,598 @@ var ruleFeedbackReasonOptions = []RuleFeedbackReasonOption{
 	{ruleFeedbackMissingRule, "MISSING_SCOPE", "漏掉了专业适用范围", "规则存在，但专业或招生计划范围没有完整抽取。"},
 	{ruleFeedbackMissingRule, "MISSING_PROFILE_FIELD", "漏掉了需要的考生信息", "资格条件对应的受控考生字段没有进入规则表达。"},
 	{ruleFeedbackMissingRule, "OTHER", "其他漏抽原因", "请在下方的审核说明中写清楚原因。"},
+}
+
+func assessCharterRuleEvidence(
+	units []CharterRuleReviewSourceUnit,
+	candidates []CharterRuleReviewCandidate,
+	evidence []persistedCharterRuleEvidence,
+) charterRuleEvidenceAssessment {
+	unitByID := make(map[string]CharterRuleReviewSourceUnit, len(units))
+	for _, unit := range units {
+		unitByID[unit.UnitID] = unit
+	}
+	candidateByID := make(
+		map[string]CharterRuleReviewCandidate,
+		len(candidates),
+	)
+	for _, candidate := range candidates {
+		candidateByID[candidate.CandidateID] = candidate
+	}
+
+	sortedEvidence := append(
+		[]persistedCharterRuleEvidence(nil),
+		evidence...,
+	)
+	sort.Slice(sortedEvidence, func(i, j int) bool {
+		if sortedEvidence[i].CandidateID != sortedEvidence[j].CandidateID {
+			return sortedEvidence[i].CandidateID < sortedEvidence[j].CandidateID
+		}
+		if sortedEvidence[i].Ordinal != sortedEvidence[j].Ordinal {
+			return sortedEvidence[i].Ordinal < sortedEvidence[j].Ordinal
+		}
+		if sortedEvidence[i].SourceUnitID != sortedEvidence[j].SourceUnitID {
+			return sortedEvidence[i].SourceUnitID < sortedEvidence[j].SourceUnitID
+		}
+		return sortedEvidence[i].Start < sortedEvidence[j].Start
+	})
+
+	assessment := charterRuleEvidenceAssessment{
+		EvidenceByCandidate: map[string][]CharterRuleReviewEvidence{},
+		Blockers:            []CharterRuleReviewBlocker{},
+	}
+	globalCanonical := make([]canonicalCharterEvidence, 0, len(sortedEvidence))
+	for _, item := range sortedEvidence {
+		candidate, candidateOK := candidateByID[item.CandidateID]
+		unit, unitOK := unitByID[item.SourceUnitID]
+		if !candidateOK {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_CANDIDATE_UNKNOWN",
+					"证据关联的规则候选不存在或不属于当前审核文档。",
+					item.CandidateID,
+					item.SourceUnitID,
+				),
+			)
+			continue
+		}
+		if !unitOK || (unit.DocID != "" && candidate.DocID != "" &&
+			unit.DocID != candidate.DocID) {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_SOURCE_UNIT_MISMATCH",
+					"证据来源单元不存在，或与规则候选不属于同一份章程。",
+					item.CandidateID,
+					item.SourceUnitID,
+				),
+			)
+			continue
+		}
+		quote := item.Quote
+		if quote == "" || strings.Count(unit.Text, quote) > 1 {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_QUOTE_AMBIGUOUS",
+					"证据原文在来源单元内出现多次，无法唯一定位。",
+					item.CandidateID,
+					item.SourceUnitID,
+				),
+			)
+			continue
+		}
+		unitRunes := []rune(unit.Text)
+		start, end := item.Start, item.End
+		if start < 0 || end <= start || end > len(unitRunes) ||
+			string(unitRunes[start:end]) != quote {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_QUOTE_MISMATCH",
+					"证据偏移与来源单元中的精确原文不一致。",
+					item.CandidateID,
+					item.SourceUnitID,
+				),
+			)
+			continue
+		}
+		if item.QuoteSHA256 != sha256Hex(quote) ||
+			item.SourceUnitSHA256 != unit.TextSHA256 {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_HASH_MISMATCH",
+					"证据原文或来源单元哈希不一致。",
+					item.CandidateID,
+					item.SourceUnitID,
+				),
+			)
+			continue
+		}
+		if !validCharterEvidenceRole(item.Role) {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_ROLE_INVALID",
+					"证据角色不在允许的受控枚举中。",
+					item.CandidateID,
+					item.SourceUnitID,
+				),
+			)
+			continue
+		}
+		apiEvidence := CharterRuleReviewEvidence{
+			EvidenceID:       item.EvidenceID,
+			SourceUnitID:     item.SourceUnitID,
+			Quote:            item.Quote,
+			Start:            item.Start,
+			End:              item.End,
+			QuoteSHA256:      item.QuoteSHA256,
+			SourceUnitSHA256: item.SourceUnitSHA256,
+			Role:             item.Role,
+		}
+		assessment.EvidenceByCandidate[item.CandidateID] = append(
+			assessment.EvidenceByCandidate[item.CandidateID],
+			apiEvidence,
+		)
+		globalCanonical = append(
+			globalCanonical,
+			canonicalCharterEvidence{
+				CandidateID:      item.CandidateID,
+				SourceUnitID:     item.SourceUnitID,
+				Start:            item.Start,
+				End:              item.End,
+				QuoteSHA256:      item.QuoteSHA256,
+				EvidenceRole:     item.Role,
+				SourceUnitSHA256: item.SourceUnitSHA256,
+			},
+		)
+	}
+	for candidateID, items := range assessment.EvidenceByCandidate {
+		if len(items) == 0 {
+			continue
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].SourceUnitID != items[j].SourceUnitID {
+				return items[i].SourceUnitID < items[j].SourceUnitID
+			}
+			if items[i].Start != items[j].Start {
+				return items[i].Start < items[j].Start
+			}
+			return items[i].End < items[j].End
+		})
+		canonical := make([]canonicalCharterEvidence, 0, len(items))
+		for _, item := range items {
+			canonical = append(canonical, canonicalCharterEvidence{
+				CandidateID:      candidateID,
+				SourceUnitID:     item.SourceUnitID,
+				Start:            item.Start,
+				End:              item.End,
+				QuoteSHA256:      item.QuoteSHA256,
+				EvidenceRole:     item.Role,
+				SourceUnitSHA256: item.SourceUnitSHA256,
+			})
+		}
+		assessment.EvidenceByCandidate[candidateID] = items
+	}
+	assessment.EvidenceSetSHA256 = charterEvidenceHash(globalCanonical)
+
+	for _, candidate := range candidates {
+		if candidate.ClauseClassification != "HARD_REQUIREMENT" ||
+			candidate.ReviewStatus == "REJECTED" {
+			continue
+		}
+		items := assessment.EvidenceByCandidate[candidate.CandidateID]
+		if len(items) == 0 {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_MISSING",
+					"有效硬规则没有可定位的原文证据。",
+					candidate.CandidateID,
+					"",
+				),
+			)
+			continue
+		}
+		hasCondition := false
+		for _, item := range items {
+			if item.Role == "CONDITION" || item.Role == "SUPPORT" {
+				hasCondition = true
+				break
+			}
+		}
+		if !hasCondition {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_CONDITION_MISSING",
+					"有效硬规则缺少 CONDITION 或 SUPPORT 原文证据。",
+					candidate.CandidateID,
+					"",
+				),
+			)
+		}
+		if candidateNeedsMajorScopeEvidence(candidate.NormalizedRuleJSON) &&
+			!hasCharterEvidenceRole(items, "MAJOR_SCOPE") {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_MAJOR_SCOPE_MISSING",
+					"规则声明了专业范围，但缺少 MAJOR_SCOPE 原文证据。",
+					candidate.CandidateID,
+					"",
+				),
+			)
+		}
+	}
+	assessment.Blockers = dedupeCharterReviewBlockers(assessment.Blockers)
+	return assessment
+}
+
+type canonicalCharterEvidence struct {
+	CandidateID      string `json:"candidate_id"`
+	SourceUnitID     string `json:"source_unit_id"`
+	Start            int    `json:"start"`
+	End              int    `json:"end"`
+	QuoteSHA256      string `json:"quote_sha256"`
+	EvidenceRole     string `json:"role"`
+	SourceUnitSHA256 string `json:"source_unit_sha256"`
+}
+
+func charterEvidenceHash(items []canonicalCharterEvidence) string {
+	sorted := append([]canonicalCharterEvidence(nil), items...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].CandidateID != sorted[j].CandidateID {
+			return sorted[i].CandidateID < sorted[j].CandidateID
+		}
+		if sorted[i].SourceUnitID != sorted[j].SourceUnitID {
+			return sorted[i].SourceUnitID < sorted[j].SourceUnitID
+		}
+		if sorted[i].Start != sorted[j].Start {
+			return sorted[i].Start < sorted[j].Start
+		}
+		if sorted[i].End != sorted[j].End {
+			return sorted[i].End < sorted[j].End
+		}
+		if sorted[i].EvidenceRole != sorted[j].EvidenceRole {
+			return sorted[i].EvidenceRole < sorted[j].EvidenceRole
+		}
+		return sorted[i].QuoteSHA256 < sorted[j].QuoteSHA256
+	})
+	encoded, _ := json.Marshal(sorted)
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func charterRuleReviewBlocker(
+	code string,
+	message string,
+	candidateID string,
+	sourceUnitID string,
+) CharterRuleReviewBlocker {
+	return CharterRuleReviewBlocker{
+		Code:         code,
+		Message:      message,
+		CandidateID:  candidateID,
+		SourceUnitID: sourceUnitID,
+	}
+}
+
+func validCharterEvidenceRole(role string) bool {
+	switch role {
+	case "CONDITION", "MAJOR_SCOPE", "EXCEPTION", "SUPPORT":
+		return true
+	default:
+		return false
+	}
+}
+
+func candidateNeedsMajorScopeEvidence(normalizedRuleJSON string) bool {
+	var rule map[string]any
+	if err := json.Unmarshal([]byte(normalizedRuleJSON), &rule); err != nil {
+		return false
+	}
+	scopeBasis, _ := rule["scope_basis"].(string)
+	scopeBasis = strings.TrimSpace(scopeBasis)
+	majorNames, _ := rule["major_names"].([]any)
+	return (scopeBasis != "" && scopeBasis != "UNKNOWN") ||
+		len(majorNames) > 0
+}
+
+func hasCharterEvidenceRole(
+	items []CharterRuleReviewEvidence,
+	role string,
+) bool {
+	for _, item := range items {
+		if item.Role == role {
+			return true
+		}
+	}
+	return false
+}
+
+func dedupeCharterReviewBlockers(
+	blockers []CharterRuleReviewBlocker,
+) []CharterRuleReviewBlocker {
+	seen := map[string]bool{}
+	result := make([]CharterRuleReviewBlocker, 0, len(blockers))
+	for _, blocker := range blockers {
+		key := blocker.Code + "\x00" + blocker.CandidateID + "\x00" +
+			blocker.SourceUnitID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		result = append(result, blocker)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].CandidateID != result[j].CandidateID {
+			return result[i].CandidateID < result[j].CandidateID
+		}
+		if result[i].SourceUnitID != result[j].SourceUnitID {
+			return result[i].SourceUnitID < result[j].SourceUnitID
+		}
+		return result[i].Code < result[j].Code
+	})
+	return result
+}
+
+func hasCharterReviewBlocker(
+	blockers []CharterRuleReviewBlocker,
+	code string,
+) bool {
+	for _, blocker := range blockers {
+		if blocker.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+type canonicalReviewSnapshot struct {
+	RevisionID           string `json:"revision_id"`
+	SourceSnapshotSHA256 string `json:"source_snapshot_sha256"`
+	UnitSnapshotSHA256   string `json:"unit_snapshot_sha256"`
+	CoverageLedgerSHA256 string `json:"coverage_ledger_sha256"`
+	EvidenceSetSHA256    string `json:"evidence_set_sha256"`
+}
+
+func charterReviewSnapshotHash(
+	revisionID string,
+	sourceSnapshotSHA256 string,
+	unitSnapshotSHA256 string,
+	coverageLedgerSHA256 string,
+	evidenceSetSHA256 string,
+) string {
+	encoded, _ := json.Marshal(canonicalReviewSnapshot{
+		RevisionID:           revisionID,
+		SourceSnapshotSHA256: sourceSnapshotSHA256,
+		UnitSnapshotSHA256:   unitSnapshotSHA256,
+		CoverageLedgerSHA256: coverageLedgerSHA256,
+		EvidenceSetSHA256:    evidenceSetSHA256,
+	})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func (p *PostgresAdmin) loadCharterRuleReviewEvidence(
+	ctx context.Context,
+	batchID string,
+	docID string,
+) ([]persistedCharterRuleEvidence, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT evidence.candidate_id::text, evidence.evidence_id,
+		       evidence.source_unit_id, evidence.quote,
+		       evidence.start_offset, evidence.end_offset,
+		       evidence.quote_sha256, evidence.source_unit_sha256,
+		       evidence.evidence_role, evidence.ordinal
+		FROM rule_evidence evidence
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.batch_id = evidence.batch_id
+		 AND candidate.candidate_id = evidence.candidate_id
+		JOIN rule_source_unit unit
+		  ON unit.batch_id = evidence.batch_id
+		 AND unit.unit_id = evidence.source_unit_id
+		WHERE evidence.batch_id = $1::uuid
+		  AND (candidate.doc_id = $2 OR unit.doc_id = $2)
+		ORDER BY evidence.candidate_id, evidence.ordinal`,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []persistedCharterRuleEvidence{}
+	for rows.Next() {
+		var item persistedCharterRuleEvidence
+		if err := rows.Scan(
+			&item.CandidateID,
+			&item.EvidenceID,
+			&item.SourceUnitID,
+			&item.Quote,
+			&item.Start,
+			&item.End,
+			&item.QuoteSHA256,
+			&item.SourceUnitSHA256,
+			&item.Role,
+			&item.Ordinal,
+		); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func (p *PostgresAdmin) loadCharterReviewValidity(
+	ctx context.Context,
+	batch AdminBatch,
+	docID string,
+	revisionID string,
+	coverage *CharterRuleReviewCoverage,
+	assessment charterRuleEvidenceAssessment,
+) (string, []CharterRuleReviewBlocker, error) {
+	if batch.ExtractionContractVersion != "SOURCE_UNIT_COVERAGE_V1" {
+		return "LEGACY", []CharterRuleReviewBlocker{}, nil
+	}
+	blockers := append(
+		[]CharterRuleReviewBlocker(nil),
+		assessment.Blockers...,
+	)
+	if coverage == nil {
+		return "STALE", dedupeCharterReviewBlockers(append(
+			blockers,
+			charterRuleReviewBlocker(
+				"EVIDENCE_COVERAGE_MISSING",
+				"新抽取批次缺少来源单元覆盖快照，不能完成证据审核。",
+				"",
+				"",
+			),
+		)), nil
+	}
+	var currentRevisionID string
+	if err := p.pool.QueryRow(ctx, `
+		SELECT COALESCE(identity.current_revision_id::text, '')
+		FROM charter_revision revision
+		JOIN charter_identity identity
+		  ON identity.charter_id = revision.charter_id
+		WHERE revision.revision_id = $1::uuid`,
+		revisionID,
+	).Scan(&currentRevisionID); err != nil {
+		return "", nil, err
+	}
+	if currentRevisionID != revisionID {
+		blockers = append(blockers, charterRuleReviewBlocker(
+			"EVIDENCE_REVIEW_STALE",
+			"章程已有新的当前修订版，旧审核证据只能追溯。",
+			"",
+			"",
+		))
+	}
+	snapshotHash := charterReviewSnapshotHash(
+		revisionID,
+		coverage.SourceSnapshotSHA256,
+		coverage.UnitSnapshotSHA256,
+		coverage.LedgerSHA256,
+		assessment.EvidenceSetSHA256,
+	)
+	var attestedRevisionID, sourceSnapshot, unitSnapshot, ledger, evidenceHash string
+	err := p.pool.QueryRow(ctx, `
+		SELECT revision_id::text, source_snapshot_sha256,
+		       unit_snapshot_sha256, coverage_ledger_sha256,
+		       evidence_set_sha256
+		FROM rule_extraction_review_attestation
+		WHERE batch_id = $1::uuid AND doc_id = $2
+		ORDER BY attested_at DESC, attestation_id DESC
+		LIMIT 1`,
+		batch.BatchID,
+		docID,
+	).Scan(
+		&attestedRevisionID,
+		&sourceSnapshot,
+		&unitSnapshot,
+		&ledger,
+		&evidenceHash,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		blockers = append(blockers, charterRuleReviewBlocker(
+			"EVIDENCE_REVIEW_NOT_ATTESTED",
+			"抽取审核尚未形成当前证据快照的具名签署。",
+			"",
+			"",
+		))
+	} else if err != nil {
+		return "", nil, err
+	} else if attestedRevisionID != revisionID ||
+		sourceSnapshot != coverage.SourceSnapshotSHA256 ||
+		unitSnapshot != coverage.UnitSnapshotSHA256 ||
+		ledger != coverage.LedgerSHA256 ||
+		evidenceHash != assessment.EvidenceSetSHA256 ||
+		charterReviewSnapshotHash(
+			attestedRevisionID,
+			sourceSnapshot,
+			unitSnapshot,
+			ledger,
+			evidenceHash,
+		) != snapshotHash {
+		blockers = append(blockers, charterRuleReviewBlocker(
+			"EVIDENCE_REVIEW_STALE",
+			"来源、来源单元、覆盖账本或证据集已变化，审核快照失效。",
+			"",
+			"",
+		))
+	}
+	blockers = dedupeCharterReviewBlockers(blockers)
+	if len(blockers) > 0 {
+		return "STALE", blockers, nil
+	}
+	return "VALID", blockers, nil
+}
+
+func (p *PostgresAdmin) charterReviewRevisionIsCurrent(
+	ctx context.Context,
+	revisionID string,
+) bool {
+	var currentRevisionID string
+	if err := p.pool.QueryRow(ctx, `
+		SELECT COALESCE(identity.current_revision_id::text, '')
+		FROM charter_revision revision
+		JOIN charter_identity identity
+		  ON identity.charter_id = revision.charter_id
+		WHERE revision.revision_id = $1::uuid`,
+		revisionID,
+	).Scan(&currentRevisionID); err != nil {
+		return false
+	}
+	return currentRevisionID == revisionID
+}
+
+func reviewHasFinalEvidenceBlocker(
+	blockers []CharterRuleReviewBlocker,
+) bool {
+	for _, blocker := range blockers {
+		switch blocker.Code {
+		case "EVIDENCE_REVIEW_NOT_ATTESTED", "EVIDENCE_REVIEW_STALE":
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func charterEvidenceAllowsApproval(
+	contractVersion string,
+	reviewValidity string,
+) bool {
+	if contractVersion != "SOURCE_UNIT_COVERAGE_V1" {
+		return true
+	}
+	return reviewValidity == "VALID"
+}
+
+func charterReviewCandidateEvidenceHash(
+	candidates []CharterRuleReviewCandidate,
+) string {
+	items := []canonicalCharterEvidence{}
+	for _, candidate := range candidates {
+		for _, evidence := range candidate.Evidence {
+			items = append(items, canonicalCharterEvidence{
+				CandidateID:      candidate.CandidateID,
+				SourceUnitID:     evidence.SourceUnitID,
+				Start:            evidence.Start,
+				End:              evidence.End,
+				QuoteSHA256:      evidence.QuoteSHA256,
+				EvidenceRole:     evidence.Role,
+				SourceUnitSHA256: evidence.SourceUnitSHA256,
+			})
+		}
+	}
+	return charterEvidenceHash(items)
 }
 
 func (p *PostgresAdmin) GetCharterRuleReview(
@@ -245,6 +882,7 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 				selectedCandidates,
 				CharterRuleReviewCandidate{
 					CandidateID:          candidate.CandidateID,
+					DocID:                candidate.DocID,
 					SourceSection:        candidate.SourceSection,
 					SourceText:           candidate.SourceText,
 					ClauseClassification: candidate.ClauseClassification,
@@ -255,6 +893,7 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 					ReviewedBy:           candidate.ReviewedBy,
 					ReviewedAt:           reviewedAt,
 					CreatedAt:            candidate.CreatedAt.Format(time.RFC3339Nano),
+					Evidence:             []CharterRuleReviewEvidence{},
 				},
 			)
 		}
@@ -263,6 +902,52 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		ctx,
 		batchID,
 		selected.DocID,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	persistedEvidence, err := p.loadCharterRuleReviewEvidence(
+		ctx,
+		batchID,
+		selected.DocID,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	assessment := assessCharterRuleEvidence(
+		sourceUnits,
+		selectedCandidates,
+		persistedEvidence,
+	)
+	for index := range selectedCandidates {
+		items := assessment.EvidenceByCandidate[selectedCandidates[index].CandidateID]
+		if items == nil {
+			items = []CharterRuleReviewEvidence{}
+		}
+		selectedCandidates[index].Evidence = items
+		canonical := make([]canonicalCharterEvidence, 0, len(items))
+		for _, item := range items {
+			canonical = append(canonical, canonicalCharterEvidence{
+				CandidateID:      selectedCandidates[index].CandidateID,
+				SourceUnitID:     item.SourceUnitID,
+				Start:            item.Start,
+				End:              item.End,
+				QuoteSHA256:      item.QuoteSHA256,
+				EvidenceRole:     item.Role,
+				SourceUnitSHA256: item.SourceUnitSHA256,
+			})
+		}
+		selectedCandidates[index].EvidenceSetSHA256 = charterEvidenceHash(
+			canonical,
+		)
+	}
+	reviewValidity, reviewBlockers, err := p.loadCharterReviewValidity(
+		ctx,
+		batch,
+		selected.DocID,
+		revisionID,
+		coverage,
+		assessment,
 	)
 	if err != nil {
 		return CharterRuleReview{}, err
@@ -300,10 +985,11 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	}
 	return CharterRuleReview{
 		Batch: CharterRuleReviewBatch{
-			BatchID:        batch.BatchID,
-			ReleaseID:      batch.ReleaseID,
-			Status:         batch.Status,
-			CandidateCount: batch.CandidateCount,
+			BatchID:                   batch.BatchID,
+			ReleaseID:                 batch.ReleaseID,
+			Status:                    batch.Status,
+			CandidateCount:            batch.CandidateCount,
+			ExtractionContractVersion: batch.ExtractionContractVersion,
 		},
 		Documents:             documents,
 		SelectedDocument:      selected,
@@ -321,6 +1007,8 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		ReviewCompletedBy:     completedBy,
 		ReviewCompletedAt:     completedAt,
 		FeedbackReasonOptions: append([]RuleFeedbackReasonOption(nil), ruleFeedbackReasonOptions...),
+		ReviewValidity:        reviewValidity,
+		ReviewBlockers:        reviewBlockers,
 	}, nil
 }
 
@@ -523,6 +1211,10 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
 		return CharterRuleReview{}, err
 	}
+	review, err := p.GetCharterRuleReview(ctx, accountID, batchID, docID)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
 	var activeJobs int
 	if err := p.pool.QueryRow(ctx, `
 		SELECT COUNT(*)::int
@@ -540,7 +1232,60 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 	if activeJobs > 0 {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
-	if _, err := p.pool.Exec(ctx, `
+	var evidenceSetSHA256, reviewSnapshotSHA256 string
+	if review.Batch.ExtractionContractVersion == "SOURCE_UNIT_COVERAGE_V1" {
+		if review.Coverage == nil ||
+			!p.charterReviewRevisionIsCurrent(ctx, review.RevisionID) {
+			return CharterRuleReview{}, ErrAdminConflict
+		}
+		if reviewHasFinalEvidenceBlocker(review.ReviewBlockers) {
+			return CharterRuleReview{}, ErrAdminConflict
+		}
+		evidenceSetSHA256 = charterReviewCandidateEvidenceHash(
+			review.Candidates,
+		)
+		reviewSnapshotSHA256 = charterReviewSnapshotHash(
+			review.RevisionID,
+			review.Coverage.SourceSnapshotSHA256,
+			review.Coverage.UnitSnapshotSHA256,
+			review.Coverage.LedgerSHA256,
+			evidenceSetSHA256,
+		)
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if review.Batch.ExtractionContractVersion == "SOURCE_UNIT_COVERAGE_V1" {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_extraction_review_attestation (
+				attestation_id, batch_id, doc_id, revision_id,
+				source_snapshot_sha256, unit_snapshot_sha256,
+				coverage_ledger_sha256, evidence_set_sha256,
+				review_snapshot_sha256, attested_by
+			) VALUES (
+				$1::uuid, $2::uuid, $3, $4::uuid,
+				$5, $6, $7, $8, $9, $10
+			)
+			ON CONFLICT (batch_id, doc_id, review_snapshot_sha256)
+			DO NOTHING`,
+			uuid.NewString(),
+			batchID,
+			docID,
+			review.RevisionID,
+			review.Coverage.SourceSnapshotSHA256,
+			review.Coverage.UnitSnapshotSHA256,
+			review.Coverage.LedgerSHA256,
+			evidenceSetSHA256,
+			reviewSnapshotSHA256,
+			accountID,
+		); err != nil {
+			return CharterRuleReview{}, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO rule_extraction_document_review (
 			batch_id, doc_id, status, completed_by, completed_at
 		) VALUES (
@@ -555,6 +1300,9 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 		docID,
 		accountID,
 	); err != nil {
+		return CharterRuleReview{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return CharterRuleReview{}, err
 	}
 	return p.GetCharterRuleReview(ctx, accountID, batchID, docID)
@@ -753,7 +1501,7 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 	docID string,
 ) ([]CharterRuleReviewSourceUnit, *CharterRuleReviewCoverage, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT unit.unit_id, unit.clause_group_id,
+		SELECT unit.doc_id, unit.unit_id, unit.clause_group_id,
 		       unit.source_section, unit.start_offset, unit.end_offset,
 		       unit.text_content, unit.text_sha256,
 		       unit.unit_type, unit.unit_role,
@@ -787,6 +1535,7 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 	for rows.Next() {
 		var unit CharterRuleReviewSourceUnit
 		if err := rows.Scan(
+			&unit.DocID,
 			&unit.UnitID,
 			&unit.ClauseGroupID,
 			&unit.SourceSection,

@@ -1,8 +1,33 @@
 import { describe, expect, it } from "vitest";
 
-import { highlightRuleEvidence } from "./ruleEvidence";
+import {
+  evidenceTextSegments,
+  highlightRuleEvidence,
+} from "./ruleEvidence";
 
 describe("rule evidence highlighting", () => {
+  it("renders exact server spans with Unicode code point offsets", () => {
+    const segments = evidenceTextSegments("😀色盲考生不得报考。", [
+      { start: 0, end: 10 },
+    ]);
+
+    expect(segments).toEqual([
+      { text: "😀色盲考生不得报考。", highlighted: true },
+    ]);
+  });
+
+  it("highlights a repeated quote by its server span instead of token matching", () => {
+    const segments = evidenceTextSegments(
+      "不得报考。学校再次不得报考。",
+      [{ start: 9, end: 14 }],
+    );
+
+    expect(segments).toEqual([
+      { text: "不得报考。学校再次", highlighted: false },
+      { text: "不得报考。", highlighted: true },
+    ]);
+  });
+
   it("highlights the English threshold sentence without confusing article numbers", () => {
     const rule = {
       rule_key: "anhui_english_min_115",

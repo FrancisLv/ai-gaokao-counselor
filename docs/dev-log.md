@@ -7018,3 +7018,37 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
   `RULE_SOURCE_COVERAGE_TEST_DSN` 跳过）；`make py-check` 通过。
 - gateway 定向 Go 测试、前端 20 项定向 Vitest 与生产构建通过。
 - 尚未执行真实 PostgreSQL 迁移与落库验收；这是本次时间盒内保留的验证风险。
+
+## 234. 持久化规则级精确证据与审核失效门禁
+
+**日期与范围**：2026-12-07。对应 #55；迁移 90 预留给 #56 确定性专业范围编译器，本项使用
+迁移 91。未实施 #56 的专业作用对象编译。
+
+### 实现
+
+- `source-unit-v1` 规则证据只接收模型给出的 `source_unit_id + quote + role`；代码确定性生成
+  单元内 Unicode code point 左闭右开偏移、quote 哈希和来源单元哈希。同一 quote 在单元内出现
+  多次时以 `EVIDENCE_QUOTE_AMBIGUOUS` 失败关闭，不猜第一个位置。
+- 迁移 91 新增不可变 `rule_evidence`，以触发器校验候选/单元同批次同文档、候选单元映射、
+  精确字符切片和来源哈希；重复写入按候选与 ordinal 幂等。另新增不可变
+  `rule_extraction_review_attestation`，保存修订、来源快照、单元快照、覆盖账本、证据集和
+  审核快照哈希。
+- 逐单元持久化在同一事务内先写完整单元集，再写处置、候选、跨单元映射、证据、覆盖账本和
+  导入完成状态；证据失败不会留下半成品复核批次。
+- 审核读取新增 `candidates[].evidence[]`、候选证据集哈希、`review_validity` 和
+  `review_blockers[]`。完成抽取审核时服务端重算并签署当前快照；章程批准只接受新批次
+  `VALID` 审核，证据缺失、越界、歧义、哈希或跨单元不一致均阻断。
+- 审核页对新批次只按服务端 span 用 code point 到 UTF-16 的显式转换高亮；同一规则跨多个
+  来源单元时分别展示证据角色和精确 quote。token 推断只保留给 `LEGACY_CHUNK_V1`，并新增
+  “证据无效”筛选和服务端 blocker 文案。
+
+### 验证
+
+- 在 `/private/tmp` 临时 PostgreSQL 顺序应用全部迁移；章程规则 Python 定向测试 29 项通过，
+  含证据落库、跨单元映射、幂等和不可变触发器。
+- gateway 全量单元测试通过；`TestPostgresCharterRuleReviewReturnsPersistedCoverage` 验证
+  缺证据拒绝完成、精确证据签署后 `VALID`、追加证据后 `STALE`。
+- 前端定向 Vitest 31 项通过，覆盖 Unicode 精确 span、跨单元独立高亮和 legacy-only fallback；
+  生产构建通过。
+- 全量 gateway 集成套件仍有两项既有验收夹具断言失败：一项要求预先 provision 活跃员工，
+  另一项旧审核计划计数与新夹具不一致；本票定向证据/覆盖集成测试通过。

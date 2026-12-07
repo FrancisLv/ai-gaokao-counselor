@@ -216,6 +216,21 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 	if err != nil {
 		return CharterRuleSet{}, ErrAdminConflict
 	}
+	review, err := p.GetCharterRuleReview(
+		ctx,
+		accountID,
+		input.BatchID,
+		input.DocID,
+	)
+	if err != nil {
+		return CharterRuleSet{}, err
+	}
+	if !charterEvidenceAllowsApproval(
+		review.Batch.ExtractionContractVersion,
+		review.ReviewValidity,
+	) {
+		return CharterRuleSet{}, ErrAdminConflict
+	}
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {

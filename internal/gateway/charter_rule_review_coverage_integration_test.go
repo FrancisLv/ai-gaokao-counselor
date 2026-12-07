@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -264,6 +265,52 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := admin.CompleteCharterRuleExtractionReview(
+		ctx,
+		reviewerID,
+		batchID,
+		docID,
+	); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("complete without evidence err = %v, want conflict", err)
+	}
+	quote := "英语专业限招英语语种考生。"
+	quoteStart := utf8.RuneCountInString(firstUnit) -
+		utf8.RuneCountInString(quote)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_evidence (
+			batch_id, candidate_id, evidence_id, source_unit_id,
+			quote, start_offset, end_offset, quote_sha256,
+			source_unit_sha256, evidence_role, ordinal
+		) VALUES (
+			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9,
+			'CONDITION', 0
+		)`,
+		batchID,
+		candidateID,
+		"ev_"+strings.Repeat("1", 32),
+		unitOneID,
+		quote,
+		quoteStart,
+		quoteStart+utf8.RuneCountInString(quote),
+		testSHA256(quote),
+		testSHA256(firstUnit),
+	); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := admin.CompleteCharterRuleExtractionReview(
+		ctx,
+		reviewerID,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.ReviewValidity != "VALID" ||
+		len(completed.Candidates) != 1 ||
+		len(completed.Candidates[0].Evidence) != 1 {
+		t.Fatalf("completed review = %#v", completed)
+	}
 	review, err := admin.GetCharterRuleReview(ctx, reviewerID, batchID, docID)
 	if err != nil {
 		t.Fatal(err)
@@ -285,4 +332,42 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		review.Coverage.UnresolvedZeroCandidateUnits != 1 {
 		t.Fatalf("coverage = %#v", review.Coverage)
 	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_evidence (
+			batch_id, candidate_id, evidence_id, source_unit_id,
+			quote, start_offset, end_offset, quote_sha256,
+			source_unit_sha256, evidence_role, ordinal
+		) VALUES (
+			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9,
+			'MAJOR_SCOPE', 1
+		)`,
+		batchID,
+		candidateID,
+		"ev_"+strings.Repeat("2", 32),
+		unitOneID,
+		quote,
+		quoteStart,
+		quoteStart+utf8.RuneCountInString(quote),
+		testSHA256(quote),
+		testSHA256(firstUnit),
+	); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := admin.GetCharterRuleReview(ctx, reviewerID, batchID, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale.ReviewValidity != "STALE" ||
+		!reviewHasCode(stale.ReviewBlockers, "EVIDENCE_REVIEW_STALE") {
+		t.Fatalf("stale review = %#v", stale)
+	}
+}
+
+func reviewHasCode(blockers []CharterRuleReviewBlocker, code string) bool {
+	for _, blocker := range blockers {
+		if blocker.Code == code {
+			return true
+		}
+	}
+	return false
 }

@@ -161,6 +161,10 @@ class RuleUnitSetMismatch(RuleModelRecoverableError):
         self.code = code
 
 
+class RuleEvidenceAmbiguous(RuleModelRecoverableError):
+    code = "EVIDENCE_QUOTE_AMBIGUOUS"
+
+
 @dataclass(frozen=True)
 class RuleUnitOutcome:
     unit_id: str
@@ -1010,6 +1014,28 @@ class SourceUnitCharterRuleExtraction:
                     raise RuleModelOutputMalformed(
                         "RULE_MODEL_OUTPUT_MALFORMED: rule evidence is required"
                     )
+                if disposition == "RULE" and not any(
+                    item["role"] in {"CONDITION", "SUPPORT"}
+                    for item in evidence
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: rule requires "
+                        "CONDITION or SUPPORT evidence"
+                    )
+                scope_basis = str(rule.get("scope_basis") or "UNKNOWN")
+                major_names = rule.get("major_names") or []
+                if (
+                    disposition == "RULE"
+                    and (scope_basis != "UNKNOWN" or major_names)
+                    and not any(
+                        item["role"] == "MAJOR_SCOPE"
+                        for item in evidence
+                    )
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: named rule scope "
+                        "requires MAJOR_SCOPE evidence"
+                    )
                 rule["evidence"] = list(evidence)
                 rules.append(rule)
                 evidence_items.extend(evidence)
@@ -1064,11 +1090,18 @@ class SourceUnitCharterRuleExtraction:
                     "RULE_UNIT_UNKNOWN",
                     f"RULE_UNIT_UNKNOWN:{source_unit_id}",
                 )
-            if (
-                not isinstance(quote, str)
-                or not quote
-                or quote not in source_unit.text
-            ):
+            if not isinstance(quote, str) or not quote:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: evidence quote is not "
+                    f"inside source unit {source_unit_id}"
+                )
+            occurrences = source_unit.text.count(quote)
+            if occurrences > 1:
+                raise RuleEvidenceAmbiguous(
+                    "EVIDENCE_QUOTE_AMBIGUOUS:"
+                    f"{source_unit_id}:{quote}"
+                )
+            if occurrences == 0:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: evidence quote is not "
                     f"inside source unit {source_unit_id}"
@@ -1082,11 +1115,16 @@ class SourceUnitCharterRuleExtraction:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: invalid evidence role"
                 )
+            start_offset = source_unit.text.index(quote)
             evidence.append(
                 {
                     "source_unit_id": source_unit_id,
                     "quote": quote,
                     "role": role,
+                    "start_offset": start_offset,
+                    "end_offset": start_offset + len(quote),
+                    "quote_sha256": sha256_text(quote),
+                    "source_unit_sha256": source_unit.text_sha256,
                 }
             )
         return tuple(evidence)

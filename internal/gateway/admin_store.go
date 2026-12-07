@@ -24,26 +24,27 @@ var (
 )
 
 type AdminBatch struct {
-	BatchID               string
-	ReleaseID             string
-	Status                string
-	SourceSnapshotSHA256  string
-	PromptTemplateKey     string
-	PromptTemplateVersion string
-	ResponseSchemaKey     string
-	ResponseSchemaVersion string
-	ModelID               string
-	CreatedBy             string
-	CreatedAt             time.Time
-	CompletedAt           *time.Time
-	ErrorMessage          string
-	CandidateCount        int
-	PendingCount          int
-	ApprovedCount         int
-	RejectedCount         int
-	SchoolNames           []string
-	ApplicationYears      []int32
-	ReviewPlanStatus      string
+	BatchID                   string
+	ReleaseID                 string
+	Status                    string
+	ExtractionContractVersion string
+	SourceSnapshotSHA256      string
+	PromptTemplateKey         string
+	PromptTemplateVersion     string
+	ResponseSchemaKey         string
+	ResponseSchemaVersion     string
+	ModelID                   string
+	CreatedBy                 string
+	CreatedAt                 time.Time
+	CompletedAt               *time.Time
+	ErrorMessage              string
+	CandidateCount            int
+	PendingCount              int
+	ApprovedCount             int
+	RejectedCount             int
+	SchoolNames               []string
+	ApplicationYears          []int32
+	ReviewPlanStatus          string
 }
 
 type AdminCandidate struct {
@@ -326,6 +327,7 @@ func (p *PostgresAdmin) ListBatches(
 		     ORDER BY batch_id, created_at DESC, plan_id DESC
 		 )
 		 SELECT batch.batch_id::text, batch.release_id, batch.status,
+		        batch.extraction_contract_version,
 		        batch.source_snapshot_sha256,
 		        batch.prompt_template_key, batch.prompt_template_version,
 		        batch.response_schema_key, batch.response_schema_version,
@@ -363,6 +365,7 @@ func (p *PostgresAdmin) ListBatches(
 			&batch.BatchID,
 			&batch.ReleaseID,
 			&batch.Status,
+			&batch.ExtractionContractVersion,
 			&batch.SourceSnapshotSHA256,
 			&batch.PromptTemplateKey,
 			&batch.PromptTemplateVersion,
@@ -436,6 +439,7 @@ func (p *PostgresAdmin) GetBatch(
 		     ORDER BY batch_id, created_at DESC, plan_id DESC
 		 )
 		 SELECT batch.batch_id::text, batch.release_id, batch.status,
+		        batch.extraction_contract_version,
 		        batch.source_snapshot_sha256,
 		        batch.prompt_template_key, batch.prompt_template_version,
 		        batch.response_schema_key, batch.response_schema_version,
@@ -462,6 +466,7 @@ func (p *PostgresAdmin) GetBatch(
 		&batch.BatchID,
 		&batch.ReleaseID,
 		&batch.Status,
+		&batch.ExtractionContractVersion,
 		&batch.SourceSnapshotSHA256,
 		&batch.PromptTemplateKey,
 		&batch.PromptTemplateVersion,

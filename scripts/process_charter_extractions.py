@@ -1535,10 +1535,20 @@ def process_charter_batch(
                 )
             rows = list(extraction_result.candidates)
             if extraction_result.unit_outcomes:
+                def finalize_source_unit_extraction(conn) -> None:
+                    mark_extracted(
+                        conn,
+                        item=item,
+                        extraction_batch_id=extraction_batch_id,
+                        release_id=release_id,
+                        chunks=prepared["chunk_rows"],
+                    )
+
                 persist_source_unit_extraction(
                     dsn,
                     batch_id=extraction_batch_id,
                     result=extraction_result,
+                    finalize=finalize_source_unit_extraction,
                 )
             else:
                 persist_candidates(
@@ -1553,14 +1563,14 @@ def process_charter_batch(
                     unit_set=extraction_result.source_units,
                     cue_inventory=extraction_result.hard_cue_inventory,
                 )
-            with psycopg.connect(dsn, autocommit=False) as conn:
-                mark_extracted(
-                    conn,
-                    item=item,
-                    extraction_batch_id=extraction_batch_id,
-                    release_id=release_id,
-                    chunks=prepared["chunk_rows"],
-                )
+                with psycopg.connect(dsn, autocommit=False) as conn:
+                    mark_extracted(
+                        conn,
+                        item=item,
+                        extraction_batch_id=extraction_batch_id,
+                        release_id=release_id,
+                        chunks=prepared["chunk_rows"],
+                    )
             results.append(
                 {
                     "import_id": item["import_id"],

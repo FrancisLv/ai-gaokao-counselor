@@ -44,6 +44,7 @@ function reviewPayload() {
       release_id: "release-1",
       status: "REVIEW_READY",
       candidate_count: 1,
+      extraction_contract_version: "LEGACY_CHUNK_V1",
     },
     documents: [
       {
@@ -67,6 +68,7 @@ function reviewPayload() {
     candidates: [
       {
         candidate_id: "candidate-1",
+        doc_id: "charter:00000000-0000-0000-0000-000000000001",
         source_section: "第二章 录取规则 > 第十七条~第十八条",
         source_text:
           "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。\n第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
@@ -79,9 +81,12 @@ function reviewPayload() {
         reviewed_by: "",
         reviewed_at: "",
         created_at: "2026-12-03T10:00:00Z",
+        evidence: [],
+        evidence_set_sha256: "",
       },
       {
         candidate_id: "candidate-not-a-rule",
+        doc_id: "charter:00000000-0000-0000-0000-000000000001",
         source_section: "第一章 总则 > 第一条",
         source_text: "为规范招生工作，制定本章程。",
         clause_classification: "NOT_RELEVANT",
@@ -92,9 +97,12 @@ function reviewPayload() {
         reviewed_by: "",
         reviewed_at: "",
         created_at: "2026-12-03T10:01:00Z",
+        evidence: [],
+        evidence_set_sha256: "",
       },
       {
         candidate_id: "candidate-rejected",
+        doc_id: "charter:00000000-0000-0000-0000-000000000001",
         source_section: "第二章 录取规则 > 第十七条",
         source_text: "报考英语专业的考生，外语语种要求为英语。",
         clause_classification: "HARD_REQUIREMENT",
@@ -106,6 +114,8 @@ function reviewPayload() {
         reviewed_by: "reviewer",
         reviewed_at: "2026-12-03T10:02:00Z",
         created_at: "2026-12-03T10:02:00Z",
+        evidence: [],
+        evidence_set_sha256: "",
       },
     ],
     source_units: [],
@@ -128,6 +138,8 @@ function reviewPayload() {
     document_review_status: "IN_REVIEW",
     review_completed_by: "",
     review_completed_at: "",
+    review_validity: "LEGACY",
+    review_blockers: [],
     feedback_reason_options: [
       {
         kind: "MISSING_RULE",
@@ -220,6 +232,7 @@ describe("charter rule review page", () => {
     payload.selected_document.candidate_count = 2;
     payload.candidates.push({
       candidate_id: "candidate-needs-review",
+      doc_id: "charter:00000000-0000-0000-0000-000000000001",
       source_section: "第六章 附则 > 第二十四条",
       source_text: "色盲不能录取环境设计专业。",
       clause_classification: "HARD_REQUIREMENT",
@@ -231,6 +244,8 @@ describe("charter rule review page", () => {
       reviewed_by: "",
       reviewed_at: "",
       created_at: "2026-12-06T20:50:00Z",
+      evidence: [],
+      evidence_set_sha256: "",
     });
     vi.stubGlobal(
       "fetch",
@@ -275,8 +290,117 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("renders persisted evidence spans independently across source units", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.source_units = [
+      {
+        doc_id: payload.selected_document.doc_id,
+        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "第二章 > 第十七条 外语语种",
+        start: 0,
+        end: 10,
+        text: "外语语种要求为英语。",
+        text_sha256: "a".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["LIMITED_ENROLLMENT"],
+        disposition: "RULE",
+        candidate_ids: ["candidate-1"],
+      },
+      {
+        doc_id: payload.selected_document.doc_id,
+        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        clause_group_id: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+        source_section: "第二章 > 第十八条 定向就业生",
+        start: 11,
+        end: 20,
+        text: "应届高中毕业考生。",
+        text_sha256: "b".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["GRADUATE_STATUS"],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: ["candidate-1"],
+      },
+    ];
+    payload.candidates[0].evidence = [
+      {
+        evidence_id: "ev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        quote: "外语语种要求为英语。",
+        start: 0,
+        end: 10,
+        quote_sha256: "c".repeat(64),
+        source_unit_sha256: "a".repeat(64),
+        role: "CONDITION",
+      },
+      {
+        evidence_id: "ev_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        source_unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        quote: "应届高中毕业考生。",
+        start: 0,
+        end: 9,
+        quote_sha256: "d".repeat(64),
+        source_unit_sha256: "b".repeat(64),
+        role: "SUPPORT",
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(
+      wrapper.findAll(".charter-clause-text mark").map((mark) => mark.text()),
+    ).toEqual(["外语语种要求为英语。", "应届高中毕业考生。"]);
+    const cards = wrapper.findAll(
+      ".charter-rules-panel .charter-rule-evidence",
+    );
+    expect(cards).toHaveLength(2);
+    expect(cards[0].text()).toContain("限制条件");
+    expect(cards[0].text()).toContain("外语语种要求为英语。");
+    expect(cards[1].text()).toContain("补充依据");
+    expect(cards[1].text()).toContain("应届高中毕业考生。");
+    wrapper.unmount();
+  });
+
   it("shows coverage and filters unresolved zero-candidate units", async () => {
     const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "STALE";
     payload.source_units = [
       {
         unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
@@ -388,6 +512,7 @@ describe("charter rule review page", () => {
     );
     expect(wrapper.text()).toContain("零候选 1");
     expect(wrapper.findAll(".charter-clause.source-unit")).toHaveLength(3);
+    expect(wrapper.findAll(".charter-clause-text mark")).toHaveLength(0);
 
     await wrapper
       .get('[data-unit-filter="unresolved"]')

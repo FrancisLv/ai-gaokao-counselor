@@ -3,6 +3,11 @@ export interface RuleEvidenceSegment {
   highlighted: boolean;
 }
 
+export interface ServerRuleEvidenceSpan {
+  start: number;
+  end: number;
+}
+
 type UnknownRecord = Record<string, unknown>;
 
 const evidenceSentencePattern = /[^。；;！？!?\n]+[。；;！？!?]?/g;
@@ -64,6 +69,58 @@ const ruleTypeKeywords: Record<string, string[]> = {
 const actionPattern =
   /不得|不予|不能|限报|仅招|只招|须|应当|要求|不低于|不高于|达到|低于|高于/;
 const scopeConditionPattern = /报考|仅限|只限|限报|限定|面向|适用于|招收|招生/;
+
+export function evidenceTextSegments(
+  sourceText: string,
+  spans: ServerRuleEvidenceSpan[],
+): RuleEvidenceSegment[] {
+  const characters = Array.from(sourceText);
+  const ranges = spans
+    .filter(
+      (span) =>
+        Number.isInteger(span.start) &&
+        Number.isInteger(span.end) &&
+        span.start >= 0 &&
+        span.end > span.start &&
+        span.end <= characters.length,
+    )
+    .map((span) => ({ start: span.start, end: span.end }))
+    .sort((left, right) => left.start - right.start || left.end - right.end);
+  if (!ranges.length) {
+    return [{ text: sourceText, highlighted: false }];
+  }
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const range of ranges) {
+    const previous = merged.at(-1);
+    if (previous && range.start <= previous.end) {
+      previous.end = Math.max(previous.end, range.end);
+    } else {
+      merged.push({ ...range });
+    }
+  }
+  const segments: RuleEvidenceSegment[] = [];
+  let cursor = 0;
+  for (const range of merged) {
+    if (cursor < range.start) {
+      segments.push({
+        text: characters.slice(cursor, range.start).join(""),
+        highlighted: false,
+      });
+    }
+    segments.push({
+      text: characters.slice(range.start, range.end).join(""),
+      highlighted: true,
+    });
+    cursor = range.end;
+  }
+  if (cursor < characters.length) {
+    segments.push({
+      text: characters.slice(cursor).join(""),
+      highlighted: false,
+    });
+  }
+  return segments;
+}
 
 export function highlightRuleEvidence(
   sourceText: string,

@@ -77,6 +77,16 @@ describe("charter rule review model", () => {
         (unit) => unit.unit_id,
       ),
     ).toEqual(["zero-candidate"]);
+    expect(
+      filterRuleSourceUnits(units, "evidence_invalid", [
+        {
+          code: "EVIDENCE_QUOTE_MISMATCH",
+          message: "证据偏移不一致",
+          candidate_id: "candidate-1",
+          source_unit_id: "",
+        },
+      ]).map((unit) => unit.unit_id),
+    ).toEqual(["resolved"]);
   });
 
   it("splits complete charter into clause blocks", () => {
