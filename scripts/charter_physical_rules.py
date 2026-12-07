@@ -201,6 +201,7 @@ def _candidates_for_condition(
                 plan_rows=plan_rows,
             )
         )
+        rows[-1]["source_priority"] = 0
     return rows
 
 

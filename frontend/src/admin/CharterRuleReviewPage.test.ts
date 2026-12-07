@@ -399,6 +399,15 @@ describe("charter rule review page", () => {
         role: "SUPPORT",
       },
     ];
+    payload.candidates[0].semantic_rule_id =
+      "rsr_aaaaaaaaaaaaaaaaaaaaaaaa";
+    payload.candidates[0].merged_candidate_ids = [
+      "candidate-1",
+      "candidate-duplicate",
+    ];
+    payload.candidates[0].merged_candidate_count = 2;
+    payload.candidates[0].merged_evidence_count = 2;
+    payload.candidates[0].semantic_representative = true;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -442,6 +451,9 @@ describe("charter rule review page", () => {
     expect(cards[0].text()).toContain("外语语种要求为英语。");
     expect(cards[1].text()).toContain("补充依据");
     expect(cards[1].text()).toContain("应届高中毕业考生。");
+    expect(
+      wrapper.find(".charter-rules-panel").text(),
+    ).toContain("已合并 2 条候选");
     wrapper.unmount();
   });
 

@@ -19,6 +19,11 @@ if str(SCRIPT_DIR) not in sys.path:
 from charter_physical_rules import derive_physical_restriction_candidates
 import charter_physical_rules as physical
 from charter_major_scope import compile_major_scope
+from charter_rule_semantics import (
+    SOURCE_PRIORITY_LLM,
+    canonical_expression,
+    deduplicate_rule_semantics,
+)
 from charter_rule_source_units import (
     HardCueInventory,
     RuleSourceUnit,
@@ -201,6 +206,7 @@ class CharterRuleExtractionResult:
     source_unit_count: int = 0
     unit_outcomes: tuple[RuleUnitOutcome, ...] = ()
     rule_templates: tuple[dict[str, Any], ...] = ()
+    semantic_rules: tuple[dict[str, Any], ...] = ()
     failure: CharterRuleExtractionFailure | None = None
 
     @property
@@ -570,38 +576,49 @@ def prefer_deterministic_physical_candidates(
 ) -> list[dict[str, Any]]:
     deterministic_keys = set()
     for candidate in deterministic:
+        if (
+            candidate.get("compile_status") not in {"PENDING", "VALID"}
+            or candidate.get("requires_manual_review")
+        ):
+            continue
         rule = candidate.get("normalized_rule")
         if not isinstance(rule, dict):
             continue
-        expression = rule.get("expression")
-        if not isinstance(expression, dict):
-            continue
-        deterministic_keys.add(
-            (
-                str(rule.get("rule_type") or ""),
-                str(expression.get("field") or ""),
-                _json_value(expression.get("value")),
-            )
-        )
+        deterministic_keys.add(_legacy_rule_semantic_key(candidate))
     kept = []
     for candidate in rows:
-        rule = candidate.get("normalized_rule")
-        if not isinstance(rule, dict):
-            kept.append(candidate)
-            continue
-        expression = rule.get("expression")
-        if not isinstance(expression, dict):
-            kept.append(candidate)
-            continue
-        key = (
-            str(rule.get("rule_type") or ""),
-            str(expression.get("field") or ""),
-            _json_value(expression.get("value")),
-        )
-        if key not in deterministic_keys:
+        if _legacy_rule_semantic_key(candidate) not in deterministic_keys:
             kept.append(candidate)
     kept.extend(deterministic)
     return kept
+
+
+def _legacy_rule_semantic_key(candidate: dict[str, Any]) -> tuple[str, ...]:
+    rule = candidate.get("normalized_rule")
+    if not isinstance(rule, dict):
+        return ("invalid", str(candidate.get("candidate_id") or id(candidate)))
+    expression = canonical_expression(rule.get("expression"))
+    scope = rule.get("scope")
+    if not isinstance(scope, dict):
+        scope = {}
+    normalized_scope = {
+        key: value
+        for key, value in scope.items()
+        if key not in {"major_codes"}
+    }
+    normalized_scope["major_codes"] = sorted(
+        {
+            str(value)
+            for value in scope.get("major_codes") or []
+            if str(value)
+        }
+    )
+    return (
+        str(rule.get("rule_type") or ""),
+        _json_value(expression),
+        _json_value(normalized_scope),
+        str(candidate.get("chunk_id") or ""),
+    )
 
 
 def _json_value(value: Any) -> str:
@@ -749,10 +766,17 @@ class SourceUnitCharterRuleExtraction:
                 str(exc),
                 cause=exc,
             )
+        candidates, semantic_rules = deduplicate_rule_semantics(
+            candidates,
+            source_units.units,
+            university_id=request.charter.university_id,
+            application_year=request.charter.application_year,
+        )
         rule_templates = self._derive_rule_templates(
             request,
             source_units,
             candidates,
+            semantic_rules,
         )
         return CharterRuleExtractionResult(
             source_revision_id=request.charter.source_revision_id,
@@ -765,6 +789,7 @@ class SourceUnitCharterRuleExtraction:
             source_unit_count=len(source_units.units),
             unit_outcomes=tuple(outcomes),
             rule_templates=tuple(rule_templates),
+            semantic_rules=tuple(semantic_rules),
         )
 
     def _derive_rule_templates(
@@ -772,12 +797,47 @@ class SourceUnitCharterRuleExtraction:
         request: CharterRuleExtractionRequest,
         source_units: RuleSourceUnitSet,
         candidates: list[dict[str, Any]],
+        semantic_rules: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         units_by_id = {
             unit.unit_id: unit for unit in source_units.units
         }
         templates_by_id: dict[str, dict[str, Any]] = {}
+        candidate_by_ref = {
+            str(candidate.get("semantic_candidate_ref") or ""): candidate
+            for candidate in candidates
+        }
+        for semantic_rule in semantic_rules:
+            representative = candidate_by_ref.get(
+                str(
+                    semantic_rule.get(
+                        "representative_candidate_ref"
+                    )
+                    or ""
+                )
+            )
+            if representative is None:
+                continue
+            template = self._template_for_candidate(
+                request,
+                units_by_id,
+                representative,
+                semantic_rule=semantic_rule,
+            )
+            if template is None:
+                continue
+            template_id = str(template["template_id"])
+            templates_by_id.setdefault(template_id, template)
+            for member_ref in semantic_rule.get(
+                "merged_candidate_refs"
+            ) or []:
+                member = candidate_by_ref.get(str(member_ref))
+                if member is not None:
+                    member["rule_template_id"] = template_id
+            semantic_rule["representative_rule_template_id"] = template_id
         for candidate in candidates:
+            if candidate.get("semantic_rule_id"):
+                continue
             compilation = candidate.get("scope_compilation")
             confirmation_pending = (
                 isinstance(compilation, dict)
@@ -819,6 +879,57 @@ class SourceUnitCharterRuleExtraction:
             templates_by_id[template_id]
             for template_id in sorted(templates_by_id)
         ]
+
+    def _template_for_candidate(
+        self,
+        request: CharterRuleExtractionRequest,
+        units_by_id: dict[str, RuleSourceUnit],
+        candidate: dict[str, Any],
+        *,
+        semantic_rule: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        compilation = candidate.get("scope_compilation")
+        confirmation_pending = (
+            isinstance(compilation, dict)
+            and compilation.get("scope_basis") == "ALL_MAJORS_EXPLICIT"
+            and compilation.get("status") == "NEEDS_REVIEW"
+        )
+        if not confirmation_pending and (
+            candidate.get("compile_status") != "VALID"
+            or candidate.get("requires_manual_review")
+        ):
+            return None
+        unit_id = str(candidate.get("source_unit_id") or "")
+        unit = units_by_id.get(unit_id)
+        normalized_rule = candidate.get("normalized_rule")
+        if unit is None or not isinstance(normalized_rule, dict):
+            return None
+        return derive_candidate_rule_template(
+            {
+                "university_id": request.charter.university_id,
+                "application_year": request.charter.application_year,
+                "source_revision_id": request.charter.source_revision_id,
+                "chunk_id": f"{request.charter.document_id}:{unit_id}",
+                "text_sha256": unit.text_sha256,
+            },
+            normalized_rule,
+            [dict(row) for row in request.plan.rows],
+            semantic_rule_id=str(
+                (semantic_rule or {}).get("semantic_rule_id") or ""
+            ),
+            semantic_identity_sha256=str(
+                (semantic_rule or {}).get(
+                    "semantic_identity_sha256"
+                )
+                or ""
+            ),
+            canonical_expression=(
+                (semantic_rule or {}).get("canonical_expression")
+            ),
+            canonical_major_scope=(
+                (semantic_rule or {}).get("canonical_major_scope")
+            ),
+        )
 
     def _extract_units(
         self,
@@ -1307,6 +1418,7 @@ class SourceUnitCharterRuleExtraction:
             plan_rows=[dict(row) for row in request.plan.rows],
         )
         candidate["source_unit_id"] = unit.unit_id
+        candidate["source_priority"] = SOURCE_PRIORITY_LLM
         candidate["scope_compilation"] = self._compile_scope(
             request,
             normalized_rule,

@@ -955,6 +955,13 @@ export interface CharterRuleReviewCandidate {
   created_at: string;
   evidence?: CharterRuleReviewEvidence[];
   evidence_set_sha256?: string;
+  semantic_rule_id?: string;
+  semantic_identity_sha256?: string;
+  merged_candidate_ids?: string[];
+  merged_candidate_count?: number;
+  merged_evidence_count?: number;
+  source_priority?: number;
+  semantic_representative?: boolean;
 }
 
 export interface CharterRuleReviewEvidence {

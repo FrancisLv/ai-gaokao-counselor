@@ -59,6 +59,64 @@ func TestCharterRuleReviewSerializesEvidenceAndValidity(t *testing.T) {
 	}
 }
 
+func TestSemanticRepresentativeAggregatesMemberEvidence(t *testing.T) {
+	representative := CharterRuleReviewCandidate{
+		CandidateID:            "candidate-representative",
+		SemanticRuleID:         "rsr_aaaaaaaaaaaaaaaaaaaaaaaa",
+		SemanticRepresentative: true,
+		MergedCandidateIDs: []string{
+			"candidate-representative",
+			"candidate-member",
+		},
+	}
+	member := representative
+	member.CandidateID = "candidate-member"
+	member.SemanticRepresentative = false
+	filtered := semanticRepresentativeReviewCandidates(
+		[]CharterRuleReviewCandidate{member, representative},
+	)
+	if len(filtered) != 1 ||
+		filtered[0].CandidateID != representative.CandidateID {
+		t.Fatalf("representatives = %#v", filtered)
+	}
+	evidence := aggregateSemanticCandidateEvidence(
+		representative.MergedCandidateIDs,
+		map[string][]CharterRuleReviewEvidence{
+			"candidate-representative": {
+				{
+					EvidenceID:   "ev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					SourceUnitID: "rsu_second",
+					Start:        2,
+					End:          4,
+					Role:         "MAJOR_SCOPE",
+				},
+			},
+			"candidate-member": {
+				{
+					EvidenceID:   "ev_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+					SourceUnitID: "rsu_first",
+					Start:        0,
+					End:          3,
+					Role:         "CONDITION",
+				},
+				{
+					EvidenceID:   "ev_cccccccccccccccccccccccccccccccc",
+					SourceUnitID: "rsu_second",
+					Start:        2,
+					End:          4,
+					Role:         "MAJOR_SCOPE",
+				},
+			},
+		},
+		map[string]int{"rsu_first": 1, "rsu_second": 2},
+	)
+	if len(evidence) != 2 ||
+		evidence[0].SourceUnitID != "rsu_first" ||
+		evidence[1].SourceUnitID != "rsu_second" {
+		t.Fatalf("aggregated evidence = %#v", evidence)
+	}
+}
+
 func TestAssessCharterRuleEvidenceRejectsAmbiguousAndCrossUnitQuotes(
 	t *testing.T,
 ) {

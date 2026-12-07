@@ -548,7 +548,7 @@ describe("charter rule review model", () => {
     expect(visible.map((item) => item.candidate_id)).toEqual(["english"]);
   });
 
-  it("deduplicates the same extracted rule when only category and plan codes differ", () => {
+  it("keeps different compiled professional scopes even when the condition matches", () => {
     const source =
       "3.不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的导线、按键、信号灯、几何图形者不能录取的专业：农学、园林等专业。";
     const candidate = (
@@ -600,6 +600,9 @@ describe("charter rule review model", () => {
       ),
     ]);
 
-    expect(visible.map((item) => item.candidate_id)).toEqual(["physical"]);
+    expect(visible.map((item) => item.candidate_id)).toEqual([
+      "physical",
+      "history",
+    ]);
   });
 });

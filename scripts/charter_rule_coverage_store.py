@@ -287,6 +287,8 @@ def persist_source_unit_extraction(
             )
 
         candidate_ids_by_unit: dict[str, list[str]] = {}
+        candidate_ids_by_ref: dict[str, str] = {}
+        candidate_priority_by_ref: dict[str, int] = {}
         candidate_count = 0
         for unit in result.source_units.units:
             outcome = outcomes_by_unit[unit.unit_id]
@@ -340,6 +342,15 @@ def persist_source_unit_extraction(
                     batch_id=batch_id,
                     candidate=candidate,
                 )
+                candidate_ref = str(
+                    candidate.get("semantic_candidate_ref") or ""
+                )
+                if candidate_ref:
+                    candidate_ids_by_ref[candidate_ref] = candidate_id
+                    candidate_priority_by_ref[candidate_ref] = int(
+                        candidate.get("source_priority", 1)
+                    )
+                candidate["candidate_id"] = candidate_id
                 _insert_scope_compilation(
                     conn,
                     batch_id=batch_id,
@@ -356,6 +367,15 @@ def persist_source_unit_extraction(
                 )
                 candidate_count += 1
             candidate_ids_by_unit[unit.unit_id] = candidate_ids
+
+        _persist_semantic_groups(
+            conn,
+            batch_id=batch_id,
+            doc_id=doc_id,
+            groups=getattr(result, "semantic_rules", ()),
+            candidate_ids_by_ref=candidate_ids_by_ref,
+            candidate_priority_by_ref=candidate_priority_by_ref,
+        )
 
         plan = build_outcome_coverage_plan(
             result.source_units,
@@ -599,3 +619,91 @@ def _insert_scope_compilation(
             compilation.get("dependency_sha256") or "",
         ),
     )
+
+
+def _persist_semantic_groups(
+    conn,
+    *,
+    batch_id: str,
+    doc_id: str,
+    groups,
+    candidate_ids_by_ref: dict[str, str],
+    candidate_priority_by_ref: dict[str, int],
+) -> None:
+    for group in groups:
+        member_refs = [
+            str(ref)
+            for ref in group.get("merged_candidate_refs") or []
+            if ref in candidate_ids_by_ref
+        ]
+        member_ids = [
+            candidate_ids_by_ref[ref] for ref in member_refs
+        ]
+        representative_id = candidate_ids_by_ref.get(
+            str(group.get("representative_candidate_ref") or "")
+        )
+        template_id = str(
+            group.get("representative_rule_template_id") or ""
+        )
+        if (
+            not representative_id
+            or not template_id
+            or len(member_ids) != int(group["merged_candidate_count"])
+        ):
+            raise ValueError("RULE_SEMANTIC_GROUP_INCOMPLETE")
+        conn.execute(
+            """
+            INSERT INTO rule_extraction_semantic_rule (
+                batch_id, semantic_rule_id, doc_id,
+                semantic_identity_sha256, canonical_expression,
+                canonical_major_scope, evidence_group,
+                evidence_group_sha256, university_id, application_year,
+                rule_type, representative_candidate_id,
+                representative_rule_template_id, source_priority,
+                merged_candidate_count, merged_evidence_count
+            ) VALUES (
+                %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s::uuid, %s, %s, %s, %s
+            )
+            """,
+            (
+                batch_id,
+                group["semantic_rule_id"],
+                doc_id,
+                group["semantic_identity_sha256"],
+                Jsonb(group["canonical_expression"]),
+                Jsonb(group["canonical_major_scope"]),
+                group["evidence_group"],
+                group["evidence_group_sha256"],
+                int(group["university_id"]),
+                int(group["application_year"]),
+                group["rule_type"],
+                representative_id,
+                template_id,
+                int(group["source_priority"]),
+                int(group["merged_candidate_count"]),
+                int(group["merged_evidence_count"]),
+            ),
+        )
+        for ordinal, (member_ref, candidate_id) in enumerate(
+            zip(member_refs, member_ids)
+        ):
+            candidate_priority = candidate_priority_by_ref.get(
+                member_ref,
+                1,
+            )
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_semantic_member (
+                    batch_id, semantic_rule_id, candidate_id,
+                    source_priority, ordinal
+                ) VALUES (%s::uuid, %s, %s::uuid, %s, %s)
+                """,
+                (
+                    batch_id,
+                    group["semantic_rule_id"],
+                    candidate_id,
+                    candidate_priority,
+                    ordinal,
+                ),
+            )

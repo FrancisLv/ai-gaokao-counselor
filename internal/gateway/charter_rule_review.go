@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -78,22 +79,29 @@ type CharterRuleReviewEvidence struct {
 }
 
 type CharterRuleReviewCandidate struct {
-	CandidateID          string                      `json:"candidate_id"`
-	DocID                string                      `json:"doc_id"`
-	SourceSection        string                      `json:"source_section"`
-	SourceText           string                      `json:"source_text"`
-	ClauseClassification string                      `json:"clause_classification"`
-	NormalizedRuleJSON   string                      `json:"normalized_rule_json"`
-	ScopeCompilation     json.RawMessage             `json:"scope_compilation"`
-	ScopeConfirmation    json.RawMessage             `json:"scope_confirmation"`
-	CompileStatus        string                      `json:"compile_status"`
-	CompileReason        string                      `json:"compile_reason"`
-	ReviewStatus         string                      `json:"review_status"`
-	ReviewedBy           string                      `json:"reviewed_by"`
-	ReviewedAt           string                      `json:"reviewed_at"`
-	CreatedAt            string                      `json:"created_at"`
-	Evidence             []CharterRuleReviewEvidence `json:"evidence"`
-	EvidenceSetSHA256    string                      `json:"evidence_set_sha256"`
+	CandidateID            string                      `json:"candidate_id"`
+	DocID                  string                      `json:"doc_id"`
+	SourceSection          string                      `json:"source_section"`
+	SourceText             string                      `json:"source_text"`
+	ClauseClassification   string                      `json:"clause_classification"`
+	NormalizedRuleJSON     string                      `json:"normalized_rule_json"`
+	ScopeCompilation       json.RawMessage             `json:"scope_compilation"`
+	ScopeConfirmation      json.RawMessage             `json:"scope_confirmation"`
+	CompileStatus          string                      `json:"compile_status"`
+	CompileReason          string                      `json:"compile_reason"`
+	ReviewStatus           string                      `json:"review_status"`
+	ReviewedBy             string                      `json:"reviewed_by"`
+	ReviewedAt             string                      `json:"reviewed_at"`
+	CreatedAt              string                      `json:"created_at"`
+	Evidence               []CharterRuleReviewEvidence `json:"evidence"`
+	EvidenceSetSHA256      string                      `json:"evidence_set_sha256"`
+	SemanticRuleID         string                      `json:"semantic_rule_id"`
+	SemanticIdentitySHA256 string                      `json:"semantic_identity_sha256"`
+	MergedCandidateIDs     []string                    `json:"merged_candidate_ids"`
+	MergedCandidateCount   int                         `json:"merged_candidate_count"`
+	MergedEvidenceCount    int                         `json:"merged_evidence_count"`
+	SourcePriority         int                         `json:"source_priority"`
+	SemanticRepresentative bool                        `json:"semantic_representative"`
 }
 
 type CharterRuleReviewBlocker struct {
@@ -910,35 +918,51 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
-	selectedCandidates := []CharterRuleReviewCandidate{}
+	documentCandidates := []CharterRuleReviewCandidate{}
 	for _, candidate := range candidates {
 		if candidate.DocID == selected.DocID {
 			reviewedAt := ""
 			if candidate.ReviewedAt != nil {
 				reviewedAt = candidate.ReviewedAt.Format(time.RFC3339Nano)
 			}
-			selectedCandidates = append(
-				selectedCandidates,
+			documentCandidates = append(
+				documentCandidates,
 				CharterRuleReviewCandidate{
-					CandidateID:          candidate.CandidateID,
-					DocID:                candidate.DocID,
-					SourceSection:        candidate.SourceSection,
-					SourceText:           candidate.SourceText,
-					ClauseClassification: candidate.ClauseClassification,
-					NormalizedRuleJSON:   candidate.NormalizedRuleJSON,
-					ScopeCompilation:     rawJSON(candidate.ScopeCompilationJSON),
-					ScopeConfirmation:    rawJSON(candidate.ScopeConfirmationJSON),
-					CompileStatus:        candidate.CompileStatus,
-					CompileReason:        candidate.CompileReason,
-					ReviewStatus:         candidate.ReviewStatus,
-					ReviewedBy:           candidate.ReviewedBy,
-					ReviewedAt:           reviewedAt,
-					CreatedAt:            candidate.CreatedAt.Format(time.RFC3339Nano),
-					Evidence:             []CharterRuleReviewEvidence{},
+					CandidateID:            candidate.CandidateID,
+					DocID:                  candidate.DocID,
+					SourceSection:          candidate.SourceSection,
+					SourceText:             candidate.SourceText,
+					ClauseClassification:   candidate.ClauseClassification,
+					NormalizedRuleJSON:     candidate.NormalizedRuleJSON,
+					ScopeCompilation:       rawJSON(candidate.ScopeCompilationJSON),
+					ScopeConfirmation:      rawJSON(candidate.ScopeConfirmationJSON),
+					CompileStatus:          candidate.CompileStatus,
+					CompileReason:          candidate.CompileReason,
+					ReviewStatus:           candidate.ReviewStatus,
+					ReviewedBy:             candidate.ReviewedBy,
+					ReviewedAt:             reviewedAt,
+					CreatedAt:              candidate.CreatedAt.Format(time.RFC3339Nano),
+					Evidence:               []CharterRuleReviewEvidence{},
+					SemanticRuleID:         candidate.SemanticRuleID,
+					SemanticIdentitySHA256: candidate.SemanticIdentitySHA256,
+					MergedCandidateIDs: append(
+						[]string(nil),
+						candidate.SemanticMemberIDs...,
+					),
+					MergedCandidateCount: candidate.MergedCandidateCount,
+					MergedEvidenceCount:  candidate.MergedEvidenceCount,
+					SourcePriority:       candidate.SourcePriority,
+					SemanticRepresentative: candidate.SemanticRuleID == "" ||
+						candidate.SemanticRepresentativeID == "" ||
+						candidate.SemanticRepresentativeID ==
+							candidate.CandidateID,
 				},
 			)
 		}
 	}
+	selectedCandidates := semanticRepresentativeReviewCandidates(
+		documentCandidates,
+	)
 	sourceUnits, coverage, err := p.loadCharterRuleReviewSourceUnits(
 		ctx,
 		batchID,
@@ -957,14 +981,23 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	}
 	assessment := assessCharterRuleEvidence(
 		sourceUnits,
-		selectedCandidates,
+		documentCandidates,
 		persistedEvidence,
 	)
+	unitStarts := make(map[string]int, len(sourceUnits))
+	for _, unit := range sourceUnits {
+		unitStarts[unit.UnitID] = unit.Start
+	}
 	for index := range selectedCandidates {
-		items := assessment.EvidenceByCandidate[selectedCandidates[index].CandidateID]
-		if items == nil {
-			items = []CharterRuleReviewEvidence{}
+		memberIDs := selectedCandidates[index].MergedCandidateIDs
+		if len(memberIDs) == 0 {
+			memberIDs = []string{selectedCandidates[index].CandidateID}
 		}
+		items := aggregateSemanticCandidateEvidence(
+			memberIDs,
+			assessment.EvidenceByCandidate,
+			unitStarts,
+		)
 		selectedCandidates[index].Evidence = items
 		canonical := make([]canonicalCharterEvidence, 0, len(items))
 		for _, item := range items {
@@ -981,6 +1014,9 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		selectedCandidates[index].EvidenceSetSHA256 = charterEvidenceHash(
 			canonical,
 		)
+		if len(items) > 0 {
+			selectedCandidates[index].MergedEvidenceCount = len(items)
+		}
 	}
 	reviewValidity, reviewBlockers, err := p.loadCharterReviewValidity(
 		ctx,
@@ -1060,6 +1096,60 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		ReviewValidity:        reviewValidity,
 		ReviewBlockers:        reviewBlockers,
 	}, nil
+}
+
+func semanticRepresentativeReviewCandidates(
+	candidates []CharterRuleReviewCandidate,
+) []CharterRuleReviewCandidate {
+	result := make([]CharterRuleReviewCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if !candidate.SemanticRepresentative {
+			continue
+		}
+		result = append(result, candidate)
+	}
+	return result
+}
+
+func aggregateSemanticCandidateEvidence(
+	memberIDs []string,
+	evidenceByCandidate map[string][]CharterRuleReviewEvidence,
+	unitStarts map[string]int,
+) []CharterRuleReviewEvidence {
+	seen := map[string]bool{}
+	result := []CharterRuleReviewEvidence{}
+	for _, memberID := range memberIDs {
+		for _, evidence := range evidenceByCandidate[memberID] {
+			key := strings.Join([]string{
+				evidence.SourceUnitID,
+				fmt.Sprint(evidence.Start),
+				fmt.Sprint(evidence.End),
+				evidence.Role,
+				evidence.QuoteSHA256,
+				evidence.SourceUnitSHA256,
+			}, "\x00")
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			result = append(result, evidence)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		leftUnit := unitStarts[result[i].SourceUnitID]
+		rightUnit := unitStarts[result[j].SourceUnitID]
+		if leftUnit != rightUnit {
+			return leftUnit < rightUnit
+		}
+		if result[i].Start != result[j].Start {
+			return result[i].Start < result[j].Start
+		}
+		if result[i].End != result[j].End {
+			return result[i].End < result[j].End
+		}
+		return result[i].Role < result[j].Role
+	})
+	return result
 }
 
 func rawJSON(value string) json.RawMessage {

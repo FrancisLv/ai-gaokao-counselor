@@ -78,6 +78,13 @@ type AdminCandidate struct {
 	AuditDisposition         string
 	AuditDispositionReason   string
 	AuditResolvedCandidateID string
+	SemanticRuleID           string
+	SemanticIdentitySHA256   string
+	SemanticRepresentativeID string
+	SemanticMemberIDs        []string
+	MergedCandidateCount     int
+	MergedEvidenceCount      int
+	SourcePriority           int
 	ScopeContext             *AdminRuleScopeContext
 	ScopeVerification        *RuleScopeVerification
 }
@@ -520,7 +527,14 @@ func (p *PostgresAdmin) GetBatch(
 		        COALESCE(audit_finding.reason, ''),
 		        COALESCE(resolution.disposition, ''),
 		        COALESCE(resolution.resolution_reason, ''),
-		        COALESCE(resolution.resolved_candidate_id::text, '')
+		        COALESCE(resolution.resolved_candidate_id::text, ''),
+		        COALESCE(semantic.semantic_rule_id, ''),
+		        COALESCE(semantic.semantic_identity_sha256::text, ''),
+		        COALESCE(semantic.representative_candidate_id::text, ''),
+		        COALESCE(semantic_members.candidate_ids, ARRAY[]::text[]),
+		        COALESCE(semantic.merged_candidate_count, 0),
+		        COALESCE(semantic.merged_evidence_count, 0),
+		        COALESCE(semantic.source_priority, -1)
 		 FROM rule_extraction_candidate candidate
 		 LEFT JOIN LATERAL (
 		     SELECT to_jsonb(scope) AS compilation
@@ -553,6 +567,30 @@ func (p *PostgresAdmin) GetBatch(
 		   ON resolution.batch_id = candidate.batch_id
 		  AND resolution.chunk_id = candidate.chunk_id
 		  AND resolution.finding_index = candidate.audit_finding_index
+		 LEFT JOIN LATERAL (
+		     SELECT rule.semantic_rule_id,
+		            rule.semantic_identity_sha256,
+		            rule.representative_candidate_id,
+		            rule.merged_candidate_count,
+		            rule.merged_evidence_count,
+		            member.source_priority
+		     FROM rule_extraction_semantic_member member
+		     JOIN rule_extraction_semantic_rule rule
+		       ON rule.batch_id = member.batch_id
+		      AND rule.semantic_rule_id = member.semantic_rule_id
+		     WHERE member.batch_id = candidate.batch_id
+		       AND member.candidate_id = candidate.candidate_id
+		     LIMIT 1
+		 ) semantic ON TRUE
+		 LEFT JOIN LATERAL (
+		     SELECT array_agg(
+		                member.candidate_id::text
+		                ORDER BY member.ordinal
+		            ) AS candidate_ids
+		     FROM rule_extraction_semantic_member member
+		     WHERE member.batch_id = candidate.batch_id
+		       AND member.semantic_rule_id = semantic.semantic_rule_id
+		 ) semantic_members ON TRUE
 		 WHERE candidate.batch_id = $1::uuid
 		   AND NOT EXISTS (
 		       SELECT 1
@@ -600,6 +638,13 @@ func (p *PostgresAdmin) GetBatch(
 			&candidate.AuditDisposition,
 			&candidate.AuditDispositionReason,
 			&candidate.AuditResolvedCandidateID,
+			&candidate.SemanticRuleID,
+			&candidate.SemanticIdentitySHA256,
+			&candidate.SemanticRepresentativeID,
+			&candidate.SemanticMemberIDs,
+			&candidate.MergedCandidateCount,
+			&candidate.MergedEvidenceCount,
+			&candidate.SourcePriority,
 		); err != nil {
 			return AdminBatch{}, nil, err
 		}

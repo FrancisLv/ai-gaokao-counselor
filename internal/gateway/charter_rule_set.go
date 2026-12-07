@@ -132,11 +132,13 @@ var ErrCharterRuleSetViewConfirmationRequired = errors.New(
 )
 
 type charterRuleCandidate struct {
-	CandidateID    string
-	CompileStatus  string
-	RequiresManual bool
-	RuleTemplateID string
-	NormalizedRule string
+	CandidateID            string
+	CompileStatus          string
+	RequiresManual         bool
+	RuleTemplateID         string
+	NormalizedRule         string
+	SemanticRuleID         string
+	SemanticIdentitySHA256 string
 }
 
 func (p *PostgresAdmin) ListAvailableCharterRuleProvinces(
@@ -301,8 +303,16 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		       candidate.compile_status,
 		       candidate.requires_manual_review,
 		       COALESCE(candidate.rule_template_id, ''),
-		       COALESCE(candidate.normalized_rule::text, '')
+		       COALESCE(candidate.normalized_rule::text, ''),
+		       COALESCE(semantic.semantic_rule_id, ''),
+		       COALESCE(semantic.semantic_identity_sha256::text, '')
 		FROM rule_extraction_candidate candidate
+		LEFT JOIN rule_extraction_semantic_member semantic_member
+		  ON semantic_member.batch_id = candidate.batch_id
+		 AND semantic_member.candidate_id = candidate.candidate_id
+		LEFT JOIN rule_extraction_semantic_rule semantic
+		  ON semantic.batch_id = semantic_member.batch_id
+		 AND semantic.semantic_rule_id = semantic_member.semantic_rule_id
 		WHERE candidate.batch_id = $1::uuid
 		  AND candidate.doc_id = $2
 		  AND candidate.clause_classification = 'HARD_REQUIREMENT'
@@ -312,6 +322,11 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		      FROM rule_extraction_candidate_revision candidate_revision
 		      WHERE candidate_revision.supersedes_candidate_id =
 		            candidate.candidate_id
+		  )
+		  AND (
+		      semantic.representative_candidate_id IS NULL
+		      OR semantic.representative_candidate_id =
+		         candidate.candidate_id
 		  )
 		ORDER BY candidate.candidate_id
 		FOR UPDATE`,
@@ -330,6 +345,8 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 			&candidate.RequiresManual,
 			&candidate.RuleTemplateID,
 			&candidate.NormalizedRule,
+			&candidate.SemanticRuleID,
+			&candidate.SemanticIdentitySHA256,
 		); err != nil {
 			rows.Close()
 			return CharterRuleSet{}, err
@@ -1289,6 +1306,24 @@ func charterRuleSetHash(
 	candidates []charterRuleCandidate,
 	provinces []string,
 ) string {
+	identities := []string{}
+	for _, candidate := range candidates {
+		if candidate.SemanticIdentitySHA256 != "" {
+			identities = append(
+				identities,
+				candidate.SemanticIdentitySHA256,
+			)
+		}
+	}
+	if len(identities) > 0 {
+		sort.Strings(identities)
+		digest := sha256.Sum256([]byte(
+			"semantic-rules-v1\x00" +
+				strings.Join(normalizedRuleSetProvinces(provinces), "\x00") +
+				"\x00" + strings.Join(identities, "\x00"),
+		))
+		return hex.EncodeToString(digest[:])
+	}
 	parts := []string{strings.Join(provinces, "\x00")}
 	for _, candidate := range candidates {
 		parts = append(

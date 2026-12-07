@@ -112,17 +112,18 @@ type RuleAuditDisposition struct {
 }
 
 type ruleReviewCandidateFingerprint struct {
-	CandidateID          string `json:"candidate_id"`
-	SourceSHA256         string `json:"source_sha256"`
-	ClauseClassification string `json:"clause_classification"`
-	CompileStatus        string `json:"compile_status"`
-	CompileReason        string `json:"compile_reason"`
-	RequiresManualReview bool   `json:"requires_manual_review"`
-	RuleTemplateID       string `json:"rule_template_id"`
-	AuditFindingIndex    int    `json:"audit_finding_index"`
-	AuditFindingKind     string `json:"audit_finding_kind"`
-	AuditFindingQuote    string `json:"audit_finding_quote"`
-	PatternFamilyID      string `json:"pattern_family_id"`
+	CandidateID            string `json:"candidate_id,omitempty"`
+	SemanticIdentitySHA256 string `json:"semantic_identity_sha256,omitempty"`
+	SourceSHA256           string `json:"source_sha256"`
+	ClauseClassification   string `json:"clause_classification"`
+	CompileStatus          string `json:"compile_status"`
+	CompileReason          string `json:"compile_reason"`
+	RequiresManualReview   bool   `json:"requires_manual_review"`
+	RuleTemplateID         string `json:"rule_template_id"`
+	AuditFindingIndex      int    `json:"audit_finding_index"`
+	AuditFindingKind       string `json:"audit_finding_kind"`
+	AuditFindingQuote      string `json:"audit_finding_quote"`
+	PatternFamilyID        string `json:"pattern_family_id"`
 }
 
 type ruleReviewPlanFingerprint struct {
@@ -150,8 +151,10 @@ func buildRuleReviewPlan(input RuleReviewPlanInput) (RuleReviewPlan, error) {
 		return RuleReviewPlan{}, fmt.Errorf("INVALID_REVIEW_PLAN_INPUT")
 	}
 	candidates := append([]AdminCandidate(nil), input.Candidates...)
+	candidates = semanticRepresentativeCandidates(candidates)
 	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].CandidateID < candidates[j].CandidateID
+		return ruleReviewCandidateStableKey(candidates[i]) <
+			ruleReviewCandidateStableKey(candidates[j])
 	})
 	planSHA, err := ruleReviewPlanSHA(input, candidates)
 	if err != nil {
@@ -333,7 +336,7 @@ func ruleReviewPlanSHA(
 	candidates []AdminCandidate,
 ) (string, error) {
 	fingerprint := ruleReviewPlanFingerprint{
-		PlanVersion:          "rule-review-plan-v7",
+		PlanVersion:          "rule-review-plan-v8",
 		BatchID:              input.BatchID,
 		ReleaseID:            input.ReleaseID,
 		SourceSnapshotSHA256: input.SourceSnapshotSHA256,
@@ -348,17 +351,18 @@ func ruleReviewPlanSHA(
 		fingerprint.Candidates = append(
 			fingerprint.Candidates,
 			ruleReviewCandidateFingerprint{
-				CandidateID:          candidate.CandidateID,
-				SourceSHA256:         candidate.SourceSHA256,
-				ClauseClassification: candidate.ClauseClassification,
-				CompileStatus:        candidate.CompileStatus,
-				CompileReason:        candidate.CompileReason,
-				RequiresManualReview: candidate.RequiresManualReview,
-				RuleTemplateID:       candidate.RuleTemplateID,
-				AuditFindingIndex:    candidate.AuditFindingIndex,
-				AuditFindingKind:     candidate.AuditFindingKind,
-				AuditFindingQuote:    candidate.AuditFindingQuote,
-				PatternFamilyID:      patternFamilyID,
+				CandidateID:            candidateFingerprintID(candidate),
+				SemanticIdentitySHA256: candidate.SemanticIdentitySHA256,
+				SourceSHA256:           candidateFingerprintSourceSHA(candidate),
+				ClauseClassification:   candidate.ClauseClassification,
+				CompileStatus:          candidate.CompileStatus,
+				CompileReason:          candidate.CompileReason,
+				RequiresManualReview:   candidate.RequiresManualReview,
+				RuleTemplateID:         candidate.RuleTemplateID,
+				AuditFindingIndex:      candidate.AuditFindingIndex,
+				AuditFindingKind:       candidate.AuditFindingKind,
+				AuditFindingQuote:      candidate.AuditFindingQuote,
+				PatternFamilyID:        patternFamilyID,
 			},
 		)
 	}
@@ -368,6 +372,43 @@ func ruleReviewPlanSHA(
 	}
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func semanticRepresentativeCandidates(
+	candidates []AdminCandidate,
+) []AdminCandidate {
+	result := make([]AdminCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.SemanticRuleID != "" &&
+			candidate.SemanticRepresentativeID != "" &&
+			candidate.SemanticRepresentativeID != candidate.CandidateID {
+			continue
+		}
+		result = append(result, candidate)
+	}
+	return result
+}
+
+func ruleReviewCandidateStableKey(candidate AdminCandidate) string {
+	if candidate.SemanticIdentitySHA256 != "" {
+		return candidate.SemanticIdentitySHA256 + "\x00" +
+			candidate.SemanticRuleID
+	}
+	return candidate.CandidateID
+}
+
+func candidateFingerprintID(candidate AdminCandidate) string {
+	if candidate.SemanticIdentitySHA256 != "" {
+		return ""
+	}
+	return candidate.CandidateID
+}
+
+func candidateFingerprintSourceSHA(candidate AdminCandidate) string {
+	if candidate.SemanticIdentitySHA256 != "" {
+		return ""
+	}
+	return candidate.SourceSHA256
 }
 
 func parseRuleReviewRule(raw string) (ruleReviewRuleMeta, string, error) {

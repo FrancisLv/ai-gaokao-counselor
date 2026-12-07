@@ -54,6 +54,55 @@ func TestBuildRuleReviewPlanGroupsHardRulesAndSamplesInformationalClauses(t *tes
 	}
 }
 
+func TestBuildRuleReviewPlanUsesStableSemanticRepresentativeIdentity(t *testing.T) {
+	representative := ruleReviewCandidate(
+		"candidate-random-a",
+		"HARD_REQUIREMENT",
+		`{"rule_key":"english-only","rule_type":"OTHER_HARD","scope":{"province":"湖南","application_year":2025,"category":"历史类","batch":"本科批","university_id":1001,"major_code":"11"},"required_profile_fields":["foreign_language"],"expression":{"op":"NEQ","field":"foreign_language","value":"英语"},"reason_code":"ENGLISH_ONLY"}`,
+	)
+	representative.SemanticRuleID = "rsr_aaaaaaaaaaaaaaaaaaaaaaaa"
+	representative.SemanticIdentitySHA256 = strings.Repeat("d", 64)
+	representative.SemanticRepresentativeID = representative.CandidateID
+	representative.SemanticMemberIDs = []string{
+		representative.CandidateID,
+		"candidate-random-b",
+	}
+	representative.MergedCandidateCount = 2
+	representative.MergedEvidenceCount = 3
+	representative.SourcePriority = 1
+	nonRepresentative := representative
+	nonRepresentative.CandidateID = "candidate-random-b"
+	nonRepresentative.SemanticRepresentativeID = representative.CandidateID
+
+	input := RuleReviewPlanInput{
+		BatchID:              "batch-1",
+		ReleaseID:            "release-1",
+		SourceSnapshotSHA256: strings.Repeat("a", 64),
+		ReviewPolicyVersion:  "auto-review-disabled-v1",
+	}
+	input.Candidates = []AdminCandidate{representative, nonRepresentative}
+	first, err := buildRuleReviewPlan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Candidates = []AdminCandidate{nonRepresentative, representative}
+	second, err := buildRuleReviewPlan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if first.PlanSHA256 != second.PlanSHA256 {
+		t.Fatalf(
+			"semantic plan identity changed with member order: %s != %s",
+			first.PlanSHA256,
+			second.PlanSHA256,
+		)
+	}
+	if first.CandidateCount != 1 {
+		t.Fatalf("candidate count = %d, want 1", first.CandidateCount)
+	}
+}
+
 func TestBuildRuleReviewPlanGroupsSameRulePatternAcrossSchoolScopes(t *testing.T) {
 	first := ruleReviewCandidate(
 		"candidate-1",

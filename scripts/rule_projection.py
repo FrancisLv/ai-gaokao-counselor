@@ -119,6 +119,43 @@ def plan_snapshot_sha256(plan_rows: list[dict[str, Any]]) -> str:
 
 def template_snapshot_sha256(template: dict[str, Any]) -> str:
     mode, applicable, excluded = normalize_applicability(template)
+    if template.get("semantic_identity_sha256"):
+        return _sha256_json(
+            {
+                "version": "semantic-template-v1",
+                "semantic_rule_id": str(
+                    template.get("semantic_rule_id") or ""
+                ),
+                "semantic_identity_sha256": str(
+                    template["semantic_identity_sha256"]
+                ),
+                "university_id": int(
+                    template.get("university_id") or 0
+                ),
+                "application_year": int(
+                    template.get("application_year") or 0
+                ),
+                "rule_type": str(template.get("rule_type") or ""),
+                "canonical_expression": template.get(
+                    "canonical_expression"
+                )
+                or {},
+                "canonical_major_scope": template.get(
+                    "canonical_major_scope"
+                )
+                or {},
+                "major_selectors": sorted(
+                    {
+                        str(value)
+                        for value in template.get("major_names") or []
+                        if str(value)
+                    }
+                ),
+                "applicability_mode": mode,
+                "applicable_provinces": list(applicable),
+                "excluded_provinces": list(excluded),
+            }
+        )
     return _sha256_json(
         {
             "template_id": str(template.get("template_id") or ""),

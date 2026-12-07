@@ -148,6 +148,43 @@ class RuleProjectionTests(unittest.TestCase):
         self.assertNotEqual(first, changed_plan)
         self.assertNotEqual(first, changed_adapter)
 
+    def test_semantic_projection_input_ignores_duplicate_source_members(
+        self,
+    ) -> None:
+        semantic = {
+            "semantic_rule_id": "rsr_" + "a" * 24,
+            "semantic_identity_sha256": "b" * 64,
+            "canonical_expression": {
+                "op": "EQ",
+                "field": "subjects",
+                "value": "物理",
+            },
+            "canonical_major_scope": {
+                "scope_basis": "NAMED_MAJORS",
+                "compiled_scope_status": "COMPILED",
+                "compiled_offers": [],
+            },
+        }
+        first = template(
+            **semantic,
+            source_revision_id="revision-a",
+            source_chunk_id="chunk-a",
+            source_sha256="c" * 64,
+            rule_key="subject-physics-a",
+        )
+        second = template(
+            **semantic,
+            source_revision_id="revision-a",
+            source_chunk_id="chunk-b",
+            source_sha256="d" * 64,
+            rule_key="subject-physics-b",
+        )
+
+        self.assertEqual(
+            rule_projection.template_snapshot_sha256(first),
+            rule_projection.template_snapshot_sha256(second),
+        )
+
     def test_confirmed_no_plan_match_becomes_not_applicable(self) -> None:
         quality, sample = rule_projection.projection_quality(
             binding={

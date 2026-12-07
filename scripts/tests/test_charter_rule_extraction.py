@@ -362,7 +362,14 @@ class CharterRuleExtractionTests(unittest.TestCase):
         rule = {
             "rule_key": "model-color-weak",
             "rule_type": "PHYSICAL_RESTRICTION",
-            "scope": {},
+            "scope": {
+                "province": "湖南",
+                "application_year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "university_id": 1001,
+                "major_codes": ["16"],
+            },
             "required_profile_fields": [
                 "physical_exam.color_vision"
             ],
@@ -439,6 +446,82 @@ class CharterRuleExtractionTests(unittest.TestCase):
                 for template in result.rule_templates
                 if template["condition"] == "color_weak"
             ),
+        )
+
+    def test_deterministic_physical_rule_keeps_different_model_scope(
+        self,
+    ) -> None:
+        base_rule = {
+            "rule_type": "PHYSICAL_RESTRICTION",
+            "scope": {
+                "province": "湖南",
+                "application_year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "university_id": 1001,
+            },
+            "required_profile_fields": [
+                "physical_exam.color_vision"
+            ],
+            "expression": {
+                "op": "EQ",
+                "field": "physical_exam.color_vision",
+                "value": "COLOR_WEAK",
+            },
+            "reason_code": "COLOR_WEAK_RESTRICTED_MAJOR",
+        }
+        model_rule = MODULE.validate_candidate(
+            {
+                "doc_id": "charter:revision",
+                "chunk_id": "chunk-1",
+                "source_section": "第一章 > 第一条",
+                "source_text": "色弱考生不得报考园林。",
+                "clause_classification": "HARD_REQUIREMENT",
+                "normalized_rule": {
+                    **base_rule,
+                    "rule_key": "model-color-weak",
+                    "scope": {
+                        **base_rule["scope"],
+                        "major_codes": ["17"],
+                    },
+                },
+                "compile_status": "VALID",
+            }
+        )
+        deterministic_rule = MODULE.validate_candidate(
+            {
+                "doc_id": "charter:revision",
+                "chunk_id": "chunk-1",
+                "source_section": "第一章 > 第一条",
+                "source_text": "色弱考生不得报考园林。",
+                "clause_classification": "HARD_REQUIREMENT",
+                "normalized_rule": {
+                    **base_rule,
+                    "rule_key": "physical-color-weak",
+                    "scope": {
+                        **base_rule["scope"],
+                        "major_codes": ["16"],
+                    },
+                },
+                "compile_status": "VALID",
+            }
+        )
+        deterministic_rule["source_priority"] = 0
+
+        result = MODULE.prefer_deterministic_physical_candidates(
+            [model_rule],
+            [deterministic_rule],
+        )
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual(
+            {
+                tuple(
+                    candidate["normalized_rule"]["scope"]["major_codes"]
+                )
+                for candidate in result
+            },
+            {("16",), ("17",)},
         )
 
     def test_explicit_foreign_language_scope_uses_exact_plan_names(

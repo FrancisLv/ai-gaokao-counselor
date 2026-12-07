@@ -826,8 +826,15 @@ function reviewValidityLabel(validity: string): string {
 function blockersForCandidate(
   candidateID: string,
 ): CharterRuleReviewBlocker[] {
+  const candidate = review.value?.candidates.find(
+    (item) => item.candidate_id === candidateID,
+  );
+  const candidateIDs = new Set([
+    candidateID,
+    ...(candidate?.merged_candidate_ids ?? []),
+  ]);
   return (review.value?.review_blockers ?? []).filter(
-    (blocker) => blocker.candidate_id === candidateID,
+    (blocker) => candidateIDs.has(blocker.candidate_id),
   );
 }
 
@@ -1520,6 +1527,13 @@ function parseDiagnosticLocation(
             <header>
               <span class="rule-marker">R{{ candidateNumber(candidate.candidate_id) }}</span>
               <strong>规则原文证据</strong>
+              <span
+                v-if="(candidate.merged_candidate_count ?? 1) > 1"
+                class="admin-chip"
+              >
+                已合并 {{ candidate.merged_candidate_count }} 条候选 ·
+                {{ candidate.merged_evidence_count ?? candidateEvidence(candidate).length }} 条证据
+              </span>
               <span class="admin-chip">{{ candidateStatusLabel(candidate.review_status) }}</span>
             </header>
             <div

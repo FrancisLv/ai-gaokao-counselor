@@ -74,6 +74,238 @@ def source_unit_request(
 
 
 class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
+    def test_same_semantics_in_one_clause_group_merges_evidence(self) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 外语要求\n"
+            "（一）英语专业限招英语语种考生。\n"
+            "（二）英语专业仅招收英语语种考生。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "英语专业" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "章节标题不是规则。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": f"english-{unit.unit_id}",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "SUPPORT",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "明确英语语种限制。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 2)
+        self.assertEqual(len(result.semantic_rules), 1)
+        group = result.semantic_rules[0]
+        self.assertEqual(group["merged_candidate_count"], 2)
+        self.assertEqual(group["merged_evidence_count"], 4)
+        self.assertEqual(len(result.rule_templates), 1)
+        self.assertEqual(
+            {
+                candidate["semantic_rule_id"]
+                for candidate in result.candidates
+            },
+            {group["semantic_rule_id"]},
+        )
+        self.assertEqual(
+            sum(
+                bool(candidate["semantic_representative"])
+                for candidate in result.candidates
+            ),
+            1,
+        )
+        self.assertEqual(
+            group["representative_rule_template_id"],
+            result.rule_templates[0]["template_id"],
+        )
+
+    def test_same_condition_with_different_compiled_scope_stays_split(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 外语要求\n"
+            "（一）英语专业限招英语语种考生。\n"
+            "（二）商务英语专业限招英语语种考生。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "专业" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "章节标题不是规则。",
+                        }
+                    )
+                    continue
+                major_name = (
+                    "商务英语" if "商务英语" in unit.text else "英语"
+                )
+                rule_key = (
+                    "business-english-language"
+                    if major_name == "商务英语"
+                    else "english-language"
+                )
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": rule_key,
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": [major_name],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "SUPPORT",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "明确专业语种限制。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                plan_rows=(
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "历史类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "11",
+                        "major_name": "英语",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "历史类",
+                        "batch": "本科批",
+                        "major_group": "（02）",
+                        "major_code": "12",
+                        "major_name": "商务英语",
+                        "major_note": "",
+                    },
+                ),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 2)
+        self.assertEqual(
+            len(result.semantic_rules),
+            2,
+            [
+                {
+                    "compile_status": candidate["compile_status"],
+                    "compile_reason": candidate["compile_reason"],
+                    "scope_status": (
+                        candidate.get("scope_compilation") or {}
+                    ).get("status"),
+                }
+                for candidate in result.candidates
+            ],
+        )
+        self.assertEqual(len(result.rule_templates), 2)
+        self.assertEqual(
+            {
+                tuple(
+                    (
+                        offer["major_group"],
+                        offer["major_code"],
+                        offer["major_name"],
+                    )
+                    for offer in group["canonical_major_scope"][
+                        "compiled_offers"
+                    ]
+                )
+                for group in result.semantic_rules
+            },
+            {
+                (("（01）", "11", "英语"),),
+                (("（02）", "12", "商务英语"),),
+            },
+        )
+
     def test_model_supplied_major_codes_are_rejected(self) -> None:
         text = "第一条 外语要求\n商务英语专业限招英语语种考生。\n"
 

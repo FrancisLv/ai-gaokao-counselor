@@ -23,6 +23,8 @@ from charter_rule_extraction import (
     sha256_text,
     resolve_extraction_version,
 )
+from province_adapter import load_province_adapter
+from process_charter_extractions import persist_rule_template
 class ScriptedUnitModel:
     def __init__(self, response):
         self.response = response
@@ -176,7 +178,21 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     parse_structure=parse_structure,
                     parse_structure_sha256="e" * 64,
                 ),
-                plan=EnrollmentPlanSnapshot(rows=()),
+                plan=EnrollmentPlanSnapshot(
+                    rows=(
+                        {
+                            "province": "湖南",
+                            "year": 2025,
+                            "category": "历史类",
+                            "batch": "本科批",
+                            "major_group": "（01）",
+                            "major_code": "11",
+                            "major_name": "英语",
+                            "major_note": "",
+                        },
+                    ),
+                    province_adapter=load_province_adapter("湖南", 2025),
+                ),
                 policy=CharterRuleExtractionPolicy(
                     version="source-unit-v1"
                 ),
@@ -269,6 +285,12 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 )
                 conn.commit()
 
+            for rule_template in result.rule_templates:
+                persist_rule_template(
+                    dsn,
+                    dict(rule_template),
+                    created_by="test",
+                )
             persist_source_unit_extraction(
                 dsn,
                 batch_id=batch_id,
@@ -342,6 +364,31 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     """,
                     (batch_id,),
                 ).fetchall()
+                semantic_groups = conn.execute(
+                    """
+                    SELECT semantic_rule_id, semantic_identity_sha256,
+                           representative_candidate_id::text,
+                           representative_rule_template_id,
+                           merged_candidate_count, merged_evidence_count,
+                           source_priority,
+                           canonical_expression,
+                           canonical_major_scope
+                    FROM rule_extraction_semantic_rule
+                    WHERE batch_id = %s::uuid
+                    ORDER BY semantic_rule_id
+                    """,
+                    (batch_id,),
+                ).fetchall()
+                semantic_members = conn.execute(
+                    """
+                    SELECT semantic_rule_id, candidate_id::text,
+                           source_priority, ordinal
+                    FROM rule_extraction_semantic_member
+                    WHERE batch_id = %s::uuid
+                    ORDER BY semantic_rule_id, ordinal
+                    """,
+                    (batch_id,),
+                ).fetchall()
 
             self.assertEqual(len(dispositions), 2)
             self.assertEqual(
@@ -379,11 +426,45 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             self.assertEqual(compilations[0]["scope_basis"], "NAMED_MAJORS")
             self.assertEqual(
                 compilations[0]["compiled_scope_status"],
-                "NEEDS_REVIEW",
+                "COMPILED",
             )
             self.assertEqual(compilations[0]["source_major_names"], ["英语"])
-            self.assertEqual(compilations[0]["compiled_offers"], [])
+            self.assertEqual(
+                [
+                    (
+                        offer["major_group"],
+                        offer["major_code"],
+                        offer["major_name"],
+                    )
+                    for offer in compilations[0]["compiled_offers"]
+                ],
+                [("（01）", "11", "英语")],
+            )
             self.assertEqual(len(evidence), 2)
+            self.assertEqual(len(semantic_groups), 1)
+            self.assertEqual(
+                semantic_groups[0]["merged_candidate_count"],
+                1,
+            )
+            self.assertEqual(
+                semantic_groups[0]["merged_evidence_count"],
+                2,
+            )
+            self.assertEqual(
+                semantic_groups[0]["source_priority"],
+                1,
+            )
+            self.assertEqual(
+                semantic_groups[0]["canonical_major_scope"][
+                    "scope_basis"
+                ],
+                "NAMED_MAJORS",
+            )
+            self.assertEqual(len(semantic_members), 1)
+            self.assertEqual(
+                semantic_members[0]["candidate_id"],
+                semantic_groups[0]["representative_candidate_id"],
+            )
             support_evidence = next(
                 row for row in evidence if row["evidence_role"] == "SUPPORT"
             )
@@ -464,6 +545,14 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                         "DELETE FROM rule_extraction_batch WHERE batch_id = %s::uuid",
                         (batch_id,),
                     )
+                    for rule_template in result.rule_templates:
+                        conn.execute(
+                            """
+                            DELETE FROM rule_template
+                            WHERE template_id = %s
+                            """,
+                            (rule_template["template_id"],),
+                        )
                     conn.execute(
                         "DELETE FROM release WHERE release_id = %s",
                         (release_id,),

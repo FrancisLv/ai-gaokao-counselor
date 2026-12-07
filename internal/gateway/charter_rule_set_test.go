@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -12,6 +13,51 @@ func TestNormalizedRuleSetProvincesDeduplicatesAndSorts(t *testing.T) {
 	)
 	if len(got) != 2 || got[0] != "安徽" || got[1] != "湖南" {
 		t.Fatalf("provinces = %#v", got)
+	}
+}
+
+func TestCharterRuleSetHashUsesSemanticIdentityNotCandidateUUID(t *testing.T) {
+	first := charterRuleCandidate{
+		CandidateID:            "candidate-random-a",
+		SemanticRuleID:         "rsr_aaaaaaaaaaaaaaaaaaaaaaaa",
+		SemanticIdentitySHA256: strings.Repeat("a", 64),
+		NormalizedRule:         `{"rule_key":"first"}`,
+	}
+	second := charterRuleCandidate{
+		CandidateID:            "candidate-random-b",
+		SemanticRuleID:         "rsr_bbbbbbbbbbbbbbbbbbbbbbbb",
+		SemanticIdentitySHA256: strings.Repeat("b", 64),
+		NormalizedRule:         `{"rule_key":"second"}`,
+	}
+
+	firstHash := charterRuleSetHash(
+		[]charterRuleCandidate{first, second},
+		[]string{"湖南", "安徽"},
+	)
+	secondHash := charterRuleSetHash(
+		[]charterRuleCandidate{
+			{
+				CandidateID:            "candidate-random-c",
+				SemanticRuleID:         second.SemanticRuleID,
+				SemanticIdentitySHA256: second.SemanticIdentitySHA256,
+				NormalizedRule:         second.NormalizedRule,
+			},
+			{
+				CandidateID:            "candidate-random-d",
+				SemanticRuleID:         first.SemanticRuleID,
+				SemanticIdentitySHA256: first.SemanticIdentitySHA256,
+				NormalizedRule:         first.NormalizedRule,
+			},
+		},
+		[]string{"安徽", "湖南"},
+	)
+
+	if firstHash != secondHash {
+		t.Fatalf(
+			"semantic rules hash changed with UUID/order: %s != %s",
+			firstHash,
+			secondHash,
+		)
 	}
 }
 

@@ -274,6 +274,7 @@ export function visibleRuleCandidates(
         candidate.normalized_rule_json.trim() !== "" &&
         candidate.review_status !== "EXCLUDED" &&
         candidate.review_status !== "REJECTED" &&
+        candidate.semantic_representative !== false &&
         !unresolvedLimitedProfessionalScope(candidate),
     )
     .slice()
@@ -281,13 +282,7 @@ export function visibleRuleCandidates(
       const created = left.created_at.localeCompare(right.created_at);
       return created || left.candidate_id.localeCompare(right.candidate_id);
     });
-  const seen = new Set<string>();
-  return filtered.filter((candidate) => {
-    const key = extractionSemanticRuleKey(candidate);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  return filtered;
 }
 
 export function selectRuleClauseExcerpt(
@@ -475,37 +470,3 @@ function unresolvedLimitedProfessionalScope(
   );
 }
 
-function extractionSemanticRuleKey(
-  candidate: CharterRuleReviewCandidate,
-): string {
-  let rule: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(candidate.normalized_rule_json) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return candidate.candidate_id;
-    }
-    rule = parsed as Record<string, unknown>;
-  } catch {
-    return candidate.candidate_id;
-  }
-  const scope =
-    rule.scope && typeof rule.scope === "object" && !Array.isArray(rule.scope)
-      ? (rule.scope as Record<string, unknown>)
-      : {};
-  const explicitCategory =
-    /仅招物理类|仅招历史类|物理类考生|历史类考生|只招物理类|只招历史类/.test(
-      candidate.source_text,
-    )
-      ? String(scope.category ?? "")
-      : "";
-  return JSON.stringify({
-    rule_type: rule.rule_type ?? "",
-    expression: rule.expression ?? null,
-    required_profile_fields: rule.required_profile_fields ?? [],
-    university_id: scope.university_id ?? null,
-    application_year: scope.application_year ?? null,
-    source_section: candidate.source_section,
-    source_text: candidate.source_text,
-    explicit_category: explicitCategory,
-  });
-}

@@ -21,7 +21,24 @@ def _template_id(
     applicability_mode: str,
     applicable_provinces: list[str],
     excluded_provinces: list[str],
+    semantic_identity_sha256: str = "",
 ) -> str:
+    if semantic_identity_sha256:
+        identity = {
+            "version": "rule-template-semantic-v1",
+            "semantic_identity_sha256": semantic_identity_sha256,
+            "major_names": sorted(set(major_names)),
+            "applicability_mode": applicability_mode,
+            "applicable_provinces": sorted(set(applicable_provinces)),
+            "excluded_provinces": sorted(set(excluded_provinces)),
+        }
+        return "rule_template_" + hashlib.sha256(
+            json.dumps(
+                identity,
+                ensure_ascii=False,
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()[:24]
     raw = json.dumps(
         {
             "university_id": university_id,
@@ -161,6 +178,11 @@ def derive_candidate_rule_template(
     chunk: dict[str, Any],
     normalized_rule: dict[str, Any],
     plan_rows: list[dict[str, Any]],
+    *,
+    semantic_rule_id: str = "",
+    semantic_identity_sha256: str = "",
+    canonical_expression: dict[str, Any] | None = None,
+    canonical_major_scope: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     scope = normalized_rule.get("scope")
     if not isinstance(scope, dict):
@@ -288,8 +310,9 @@ def derive_candidate_rule_template(
         applicability_mode=applicability_mode,
         applicable_provinces=applicable_provinces,
         excluded_provinces=excluded_provinces,
+        semantic_identity_sha256=semantic_identity_sha256,
     )
-    return {
+    template = {
         "template_id": template_id,
         "condition": rule_key,
         "university_id": int(chunk["university_id"]),
@@ -310,6 +333,16 @@ def derive_candidate_rule_template(
         "applicable_provinces": applicable_provinces,
         "excluded_provinces": excluded_provinces,
     }
+    if semantic_identity_sha256:
+        template.update(
+            {
+                "semantic_rule_id": semantic_rule_id,
+                "semantic_identity_sha256": semantic_identity_sha256,
+                "canonical_expression": canonical_expression,
+                "canonical_major_scope": canonical_major_scope,
+            }
+        )
+    return template
 
 
 def _match_selector(
