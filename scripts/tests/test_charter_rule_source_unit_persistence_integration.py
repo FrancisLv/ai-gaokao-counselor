@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from uuid import uuid4
+
+import psycopg
+from psycopg.rows import dict_row
+
+
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from charter_rule_coverage_store import persist_source_unit_extraction
+from charter_rule_extraction import (
+    CharterRuleExtractionPolicy,
+    CharterRuleExtractionRequest,
+    EnrollmentPlanSnapshot,
+    ParsedCharter,
+    resolve_extraction_version,
+)
+
+
+class ScriptedUnitModel:
+    def __init__(self, response):
+        self.response = response
+
+    def extract_units(self, request):
+        first, second = request.units
+        response = self.response(first, second)
+        return {"units": response}
+
+
+class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
+    def test_outcomes_candidates_and_coverage_are_persisted_atomically(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        text = (
+            "第一章 录取规则\n"
+            "第一条 外语要求\n"
+            "英语专业限招英语语种考生。\n"
+            "第二条 特殊条件\n"
+            "考生婚姻状况须符合特殊要求。\n"
+        )
+        revision_id = str(uuid4())
+        batch_id = str(uuid4())
+        release_id = f"rel_t53_units_{uuid4().hex[:12]}"
+        university_id = 0
+        charter_id = ""
+
+        def response(first, second):
+            return [
+                {
+                    "unit_id": first.unit_id,
+                    "disposition": "RULE",
+                    "rules": [
+                        {
+                            "rule_key": "english-language-only",
+                            "rule_type": "OTHER_HARD",
+                            "scope": {},
+                            "required_profile_fields": ["foreign_language"],
+                            "expression": {
+                                "op": "NEQ",
+                                "field": "foreign_language",
+                                "value": "英语",
+                            },
+                            "reason_code": "FOREIGN_LANGUAGE_MISMATCH",
+                            "evidence": [
+                                {
+                                    "source_unit_id": first.unit_id,
+                                    "quote": "英语专业限招英语语种考生。",
+                                    "role": "SUPPORT",
+                                }
+                            ],
+                        }
+                    ],
+                    "review_note": "明确限招英语语种。",
+                },
+                {
+                    "unit_id": second.unit_id,
+                    "disposition": "UNSUPPORTED",
+                    "rules": [],
+                    "review_note": "画像字段目录无法表达婚姻状况。",
+                },
+            ]
+
+        result = resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            CharterRuleExtractionRequest(
+                charter=ParsedCharter(
+                    source_revision_id=revision_id,
+                    title="来源单元持久化测试章程",
+                    school_name="来源单元持久化测试大学",
+                    school_id=f"t53-{uuid4().hex[:8]}",
+                    university_id=1,
+                    application_year=2025,
+                    provinces=("湖南",),
+                    categories=("历史类",),
+                    batches=("本科批",),
+                    text=text,
+                ),
+                plan=EnrollmentPlanSnapshot(rows=()),
+                policy=CharterRuleExtractionPolicy(
+                    version="source-unit-v1"
+                ),
+                rule_model=ScriptedUnitModel(response),
+            )
+        )
+        self.assertTrue(result.succeeded)
+
+        try:
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                university_id = conn.execute(
+                    "SELECT nextval('university_id_seq') AS id"
+                ).fetchone()["id"]
+                conn.execute(
+                    """
+                    INSERT INTO university (id, school_id, name, province)
+                    VALUES (%s, %s, '来源单元持久化测试大学', '湖南')
+                    """,
+                    (university_id, f"t53-{uuid4().hex[:12]}"),
+                )
+                charter_id = conn.execute(
+                    """
+                    INSERT INTO charter_identity (
+                        university_id, application_year, document_type
+                    ) VALUES (%s, 2025, 'charter')
+                    RETURNING charter_id::text
+                    """,
+                    (university_id,),
+                ).fetchone()["charter_id"]
+                conn.execute(
+                    """
+                    INSERT INTO charter_revision (
+                        revision_id, charter_id, revision_number,
+                        university_id, school_id, application_year,
+                        title, provinces, categories, batches,
+                        acquired_at, acquired_method, effective_from,
+                        file_uri, file_sha256, file_size, media_type,
+                        provenance_status, status, created_by
+                    ) VALUES (
+                        %s::uuid, %s::uuid, 1, %s, %s, 2025,
+                        '来源单元持久化测试章程', ARRAY['湖南'],
+                        ARRAY['历史类'], ARRAY['本科批'],
+                        clock_timestamp(), 'TEST', CURRENT_DATE,
+                        'test://source-units', %s, 1, 'text/plain',
+                        'SOURCE_DECLARED', 'REVIEW_READY', 'test'
+                    )
+                    """,
+                    (
+                        revision_id,
+                        charter_id,
+                        university_id,
+                        f"school-{uuid4().hex[:8]}",
+                        "a" * 64,
+                    ),
+                )
+                conn.execute(
+                    """
+                    UPDATE charter_identity
+                    SET current_revision_id = %s::uuid
+                    WHERE charter_id = %s::uuid
+                    """,
+                    (revision_id, charter_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO release (
+                        release_id, status, manifest, manifest_sha256
+                    ) VALUES (%s, 'STAGING', '{}'::jsonb, %s)
+                    """,
+                    (release_id, "b" * 64),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO rule_extraction_batch (
+                        batch_id, release_id, source_snapshot_sha256,
+                        prompt_template_key, prompt_template_version,
+                        response_schema_key, response_schema_version,
+                        model_id, created_by
+                    ) VALUES (
+                        %s::uuid, %s, %s, 'm8_rule_extract_units', 'v1',
+                        'm8_rule_extract_units_v1', 'v1',
+                        'test-model', 'test'
+                    )
+                    """,
+                    (
+                        batch_id,
+                        release_id,
+                        result.source_snapshot_sha256,
+                    ),
+                )
+                conn.commit()
+
+            persist_source_unit_extraction(
+                dsn,
+                batch_id=batch_id,
+                result=result,
+            )
+
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                dispositions = conn.execute(
+                    """
+                    SELECT unit_id, disposition, failure_code,
+                           attempt_count, split_depth
+                    FROM rule_source_unit_disposition
+                    WHERE batch_id = %s::uuid
+                    ORDER BY unit_id
+                    """,
+                    (batch_id,),
+                ).fetchall()
+                coverage = conn.execute(
+                    """
+                    SELECT total_units, disposed_units, unresolved_units,
+                           rule_units, unsupported_units, candidate_count
+                    FROM rule_extraction_coverage
+                    WHERE batch_id = %s::uuid
+                    """,
+                    (batch_id,),
+                ).fetchone()
+                linked = conn.execute(
+                    """
+                    SELECT count(*) AS count
+                    FROM rule_source_unit_candidate
+                    WHERE batch_id = %s::uuid
+                    """,
+                    (batch_id,),
+                ).fetchone()["count"]
+                contract_version = conn.execute(
+                    """
+                    SELECT extraction_contract_version
+                    FROM rule_extraction_batch
+                    WHERE batch_id = %s::uuid
+                    """,
+                    (batch_id,),
+                ).fetchone()["extraction_contract_version"]
+
+            self.assertEqual(len(dispositions), 2)
+            self.assertEqual(
+                {row["disposition"] for row in dispositions},
+                {"RULE", "UNSUPPORTED"},
+            )
+            unsupported = next(
+                row
+                for row in dispositions
+                if row["disposition"] == "UNSUPPORTED"
+            )
+            self.assertEqual(
+                unsupported["failure_code"],
+                "RULE_MODEL_UNSUPPORTED",
+            )
+            self.assertEqual(unsupported["attempt_count"], 1)
+            self.assertEqual(unsupported["split_depth"], 0)
+            self.assertEqual(
+                coverage,
+                {
+                    "total_units": 2,
+                    "disposed_units": 2,
+                    "unresolved_units": 0,
+                    "rule_units": 1,
+                    "unsupported_units": 1,
+                    "candidate_count": 2,
+                },
+            )
+            self.assertEqual(linked, 2)
+            self.assertEqual(
+                contract_version,
+                "SOURCE_UNIT_COVERAGE_V1",
+            )
+        finally:
+            if university_id:
+                with psycopg.connect(dsn) as conn:
+                    conn.execute(
+                        "DELETE FROM rule_extraction_batch WHERE batch_id = %s::uuid",
+                        (batch_id,),
+                    )
+                    conn.execute(
+                        "DELETE FROM release WHERE release_id = %s",
+                        (release_id,),
+                    )
+                    if charter_id:
+                        conn.execute(
+                            """
+                            UPDATE charter_identity
+                            SET current_revision_id = NULL
+                            WHERE charter_id = %s::uuid
+                            """,
+                            (charter_id,),
+                        )
+                        conn.execute(
+                            "DELETE FROM charter_revision WHERE revision_id = %s::uuid",
+                            (revision_id,),
+                        )
+                        conn.execute(
+                            "DELETE FROM charter_identity WHERE charter_id = %s::uuid",
+                            (charter_id,),
+                        )
+                    conn.execute(
+                        "DELETE FROM university WHERE id = %s",
+                        (university_id,),
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()

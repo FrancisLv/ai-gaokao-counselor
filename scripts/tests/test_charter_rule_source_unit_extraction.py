@@ -1,0 +1,518 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "charter_rule_extraction.py"
+SPEC = importlib.util.spec_from_file_location(
+    "charter_rule_source_unit_extraction",
+    SCRIPT,
+)
+assert SPEC and SPEC.loader
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+
+class ScriptedUnitModel:
+    def __init__(self, respond):
+        self.respond = respond
+        self.requests = []
+
+    def extract_units(self, request):
+        self.requests.append(request)
+        return self.respond(request)
+
+
+def source_unit_request(
+    text: str,
+    model,
+    *,
+    max_units_per_request: int = 12,
+):
+    return MODULE.CharterRuleExtractionRequest(
+        charter=MODULE.ParsedCharter(
+            source_revision_id="revision-source-unit",
+            title="来源单元测试大学2025年招生章程",
+            school_name="来源单元测试大学",
+            school_id="source-unit-test",
+            university_id=1001,
+            application_year=2025,
+            provinces=("湖南",),
+            categories=("物理类", "历史类"),
+            batches=("本科批",),
+            text=text,
+        ),
+        plan=MODULE.EnrollmentPlanSnapshot(
+            rows=(
+                {
+                    "category": "历史类",
+                    "batch": "本科批",
+                    "major_group": "（01）",
+                    "major_code": "11",
+                    "major_name": "英语",
+                    "major_note": "",
+                },
+            )
+        ),
+        policy=MODULE.CharterRuleExtractionPolicy(
+            version="source-unit-v1",
+            extraction_skill="明确限报表述形成硬规则。",
+            max_units_per_request=max_units_per_request,
+        ),
+        rule_model=model,
+    )
+
+
+class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
+    def test_complete_batch_returns_exactly_one_disposition_per_requested_unit(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 外语要求\n"
+            "英语专业限招英语语种考生。\n"
+            "第二条 体检提醒\n"
+            "建议色弱考生慎重报考。\n"
+            "第三条 学校地址\n"
+            "学校地址为湖南省长沙市。\n"
+        )
+
+        def respond(request):
+            hard, advisory, irrelevant = request.units
+            return {
+                "units": [
+                    {
+                        "unit_id": hard.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "english-language-only",
+                                "rule_type": "OTHER_HARD",
+                                "scope": {},
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": "FOREIGN_LANGUAGE_MISMATCH",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": hard.unit_id,
+                                        "quote": "英语专业限招英语语种考生。",
+                                        "role": "SUPPORT",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "明确限招英语语种。",
+                    },
+                    {
+                        "unit_id": advisory.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "review_note": "仅为提醒，不形成硬规则。",
+                    },
+                    {
+                        "unit_id": irrelevant.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "学校地址与资格无关。",
+                    },
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        request = source_unit_request(text, model)
+
+        selected = MODULE.resolve_extraction_version("source-unit-v1")
+        result = selected.extractor.extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.extraction_version, "source-unit-v1")
+        self.assertEqual(result.source_unit_count, 3)
+        self.assertEqual(
+            [outcome.disposition for outcome in result.unit_outcomes],
+            ["RULE", "ADVISORY", "NOT_RELEVANT"],
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            [unit.unit_id for unit in model.requests[0].units],
+        )
+        self.assertEqual([len(outcome.rules) for outcome in result.unit_outcomes], [1, 0, 0])
+        self.assertEqual(len(result.candidates), 1)
+        self.assertEqual(
+            result.candidates[0]["source_unit_id"],
+            result.unit_outcomes[0].unit_id,
+        )
+
+    def test_missing_unit_triggers_ordered_binary_retry_and_recovers_all_units(
+        self,
+    ) -> None:
+        text = (
+            "第一条 第一单元\n学校地址在长沙。\n"
+            "第二条 第二单元\n学校地址在长沙。\n"
+            "第三条 第三单元\n学校地址在长沙。\n"
+        )
+
+        def response_for(units):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "与报考资格无关。",
+                    }
+                    for unit in units
+                ]
+            }
+
+        def respond(request):
+            if len(request.units) == 3:
+                return response_for(request.units[:-1])
+            return response_for(request.units)
+
+        model = ScriptedUnitModel(respond)
+        selected = MODULE.resolve_extraction_version("source-unit-v1")
+
+        result = selected.extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.source_unit_count, 3)
+        self.assertEqual(
+            [len(request.units) for request in model.requests],
+            [3, 2, 1],
+        )
+        self.assertEqual(
+            [outcome.disposition for outcome in result.unit_outcomes],
+            ["NOT_RELEVANT", "NOT_RELEVANT", "NOT_RELEVANT"],
+        )
+        self.assertEqual(
+            [request.units[0].unit_id for request in model.requests[1:]],
+            [
+                result.source_units.units[0].unit_id,
+                result.source_units.units[2].unit_id,
+            ],
+        )
+
+    def test_duplicate_or_unknown_unit_invalidates_the_whole_response(
+        self,
+    ) -> None:
+        text = (
+            "第一条 第一单元\n学校地址在长沙。\n"
+            "第二条 第二单元\n学校地址在长沙。\n"
+            "第三条 第三单元\n学校地址在长沙。\n"
+        )
+
+        def valid_response(units):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "与报考资格无关。",
+                    }
+                    for unit in units
+                ]
+            }
+
+        for mismatch in ("duplicate", "unknown"):
+            with self.subTest(mismatch=mismatch):
+                def respond(request):
+                    if len(request.units) < 3:
+                        return valid_response(request.units)
+                    response = valid_response(request.units)
+                    if mismatch == "duplicate":
+                        response["units"].append(
+                            dict(response["units"][0])
+                        )
+                    else:
+                        response["units"].append(
+                            {
+                                "unit_id": "rsu_ffffffffffffffffffffffff",
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "review_note": "请求外单元。",
+                            }
+                        )
+                    return response
+
+                model = ScriptedUnitModel(respond)
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v1"
+                ).extractor.extract(source_unit_request(text, model))
+
+                self.assertTrue(result.succeeded)
+                self.assertEqual(result.source_unit_count, 3)
+                self.assertEqual(len(result.unit_outcomes), 3)
+                self.assertEqual(
+                    [len(request.units) for request in model.requests],
+                    [3, 2, 1],
+                )
+
+    def test_unrecoverable_singleton_becomes_precise_stable_exception(
+        self,
+    ) -> None:
+        text = "第一条 外语要求\n英语专业限招英语语种考生。\n"
+
+        def respond(_request):
+            raise MODULE.RuleModelSchemaRejected("schema rejected")
+
+        model = ScriptedUnitModel(respond)
+        request = source_unit_request(text, model)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(
+            outcome.unit_id,
+            result.source_units.units[0].unit_id,
+        )
+        self.assertEqual(outcome.disposition, "UNSUPPORTED")
+        self.assertEqual(outcome.failure_code, "RULE_MODEL_SCHEMA_REJECTED")
+        self.assertEqual(outcome.attempt_count, 3)
+        self.assertEqual(outcome.split_depth, 0)
+        self.assertEqual(outcome.rules, ())
+        self.assertEqual(result.candidates, ())
+
+    def test_schema_timeout_and_truncation_recover_by_smaller_requests(
+        self,
+    ) -> None:
+        text = (
+            "第一条 第一单元\n学校地址在长沙。\n"
+            "第二条 第二单元\n学校地址在长沙。\n"
+            "第三条 第三单元\n学校地址在长沙。\n"
+        )
+        errors = (
+            MODULE.RuleModelSchemaRejected("schema rejected"),
+            MODULE.RuleModelTimeout("deadline exceeded"),
+            MODULE.RuleModelOutputTruncated("finish_reason=length"),
+        )
+
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                def respond(request):
+                    if len(request.units) == 3:
+                        raise error
+                    return {
+                        "units": [
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "review_note": "与报考资格无关。",
+                            }
+                            for unit in request.units
+                        ]
+                    }
+
+                model = ScriptedUnitModel(respond)
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v1"
+                ).extractor.extract(source_unit_request(text, model))
+
+                self.assertTrue(result.succeeded)
+                self.assertEqual(
+                    [len(request.units) for request in model.requests],
+                    [3, 2, 1],
+                )
+                self.assertEqual(
+                    [outcome.disposition for outcome in result.unit_outcomes],
+                    ["NOT_RELEVANT", "NOT_RELEVANT", "NOT_RELEVANT"],
+                )
+
+    def test_twenty_five_numbered_items_each_get_a_terminal_outcome(
+        self,
+    ) -> None:
+        items = "".join(
+            f"（{index}）第{index}项与报考资格无关。\n"
+            for index in range(1, 26)
+        )
+        text = f"第一条 长目录\n{items}"
+
+        def respond(request):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "与报考资格无关。",
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                max_units_per_request=12,
+            )
+        )
+
+        item_units = [
+            unit
+            for unit in result.source_units.units
+            if unit.unit_type == "ITEM"
+        ]
+        self.assertEqual(len(item_units), 25)
+        self.assertEqual(result.source_unit_count, len(result.unit_outcomes))
+        self.assertEqual(
+            {outcome.unit_id for outcome in result.unit_outcomes},
+            {unit.unit_id for unit in result.source_units.units},
+        )
+        self.assertEqual(
+            [len(request.units) for request in model.requests],
+            [12, 12, 2],
+        )
+
+    def test_evidence_quote_must_resolve_inside_its_own_unit(self) -> None:
+        text = (
+            "第一条 第一单元\n英语专业限招英语语种考生。\n"
+            "第二条 第二单元\n学校地址在长沙。\n"
+        )
+
+        def respond(request):
+            if len(request.units) == 2:
+                first, second = request.units
+                return {
+                    "units": [
+                        {
+                            "unit_id": first.unit_id,
+                            "disposition": "RULE",
+                            "rules": [
+                                {
+                                    "rule_key": "english-language-only",
+                                    "rule_type": "OTHER_HARD",
+                                    "scope": {},
+                                    "required_profile_fields": [
+                                        "foreign_language"
+                                    ],
+                                    "expression": {
+                                        "op": "NEQ",
+                                        "field": "foreign_language",
+                                        "value": "英语",
+                                    },
+                                    "reason_code": (
+                                        "FOREIGN_LANGUAGE_MISMATCH"
+                                    ),
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": first.unit_id,
+                                            "quote": second.text,
+                                            "role": "SUPPORT",
+                                        }
+                                    ],
+                                }
+                            ],
+                            "review_note": "证据测试。",
+                        },
+                        {
+                            "unit_id": second.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "与报考资格无关。",
+                        },
+                    ]
+                }
+            return {
+                "units": [
+                    {
+                        "unit_id": request.units[0].unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "与报考资格无关。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(
+            [len(request.units) for request in model.requests],
+            [2, 1, 1],
+        )
+        self.assertEqual(
+            [outcome.disposition for outcome in result.unit_outcomes],
+            ["NOT_RELEVANT", "NOT_RELEVANT"],
+        )
+
+    def test_recovered_rule_uses_deterministic_profile_field_validation(
+        self,
+    ) -> None:
+        text = "第一条 婚姻条件\n婚姻状况须符合特殊要求。\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "marital-status",
+                                "rule_type": "OTHER_HARD",
+                                "scope": {},
+                                "required_profile_fields": [
+                                    "marital_status"
+                                ],
+                                "expression": {
+                                    "op": "EQ",
+                                    "field": "marital_status",
+                                    "value": "SINGLE",
+                                },
+                                "reason_code": "MARITAL_STATUS_INVALID",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "SUPPORT",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "模型提出目录外字段。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.unit_outcomes[0].disposition, "RULE")
+        self.assertEqual(len(result.candidates), 1)
+        self.assertEqual(
+            result.candidates[0]["compile_status"],
+            "NEEDS_REVIEW",
+        )
+        self.assertIn(
+            "field",
+            result.candidates[0]["compile_reason"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

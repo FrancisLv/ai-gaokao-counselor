@@ -23,6 +23,7 @@ export interface RuleTextSegment {
 export type RuleSourceUnitFilter =
   | "all"
   | "unresolved"
+  | "exceptions"
   | "hard_cue"
   | "zero_candidate";
 
@@ -32,6 +33,7 @@ export function filterRuleSourceUnits(
 ): CharterRuleReviewSourceUnit[] {
   return units.filter((unit) => {
     if (filter === "unresolved") return unit.disposition === "";
+    if (filter === "exceptions") return unit.disposition === "UNSUPPORTED";
     if (filter === "hard_cue") return unit.hard_cue;
     if (filter === "zero_candidate") {
       return unit.disposition === "" && unit.candidate_ids.length === 0;

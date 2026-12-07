@@ -55,19 +55,23 @@ type CharterRuleReviewCandidate struct {
 }
 
 type CharterRuleReviewSourceUnit struct {
-	UnitID        string   `json:"unit_id"`
-	ClauseGroupID string   `json:"clause_group_id"`
-	SourceSection string   `json:"source_section"`
-	Start         int      `json:"start"`
-	End           int      `json:"end"`
-	Text          string   `json:"text"`
-	TextSHA256    string   `json:"text_sha256"`
-	UnitType      string   `json:"unit_type"`
-	UnitRole      string   `json:"unit_role"`
-	HardCue       bool     `json:"hard_cue"`
-	HardCueKinds  []string `json:"hard_cue_kinds"`
-	Disposition   string   `json:"disposition"`
-	CandidateIDs  []string `json:"candidate_ids"`
+	UnitID         string   `json:"unit_id"`
+	ClauseGroupID  string   `json:"clause_group_id"`
+	SourceSection  string   `json:"source_section"`
+	Start          int      `json:"start"`
+	End            int      `json:"end"`
+	Text           string   `json:"text"`
+	TextSHA256     string   `json:"text_sha256"`
+	UnitType       string   `json:"unit_type"`
+	UnitRole       string   `json:"unit_role"`
+	HardCue        bool     `json:"hard_cue"`
+	HardCueKinds   []string `json:"hard_cue_kinds"`
+	Disposition    string   `json:"disposition"`
+	FailureCode    string   `json:"failure_code"`
+	FailureMessage string   `json:"failure_message"`
+	AttemptCount   int      `json:"attempt_count"`
+	SplitDepth     int      `json:"split_depth"`
+	CandidateIDs   []string `json:"candidate_ids"`
 }
 
 type CharterRuleReviewCoverage struct {
@@ -755,6 +759,10 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 		       unit.unit_type, unit.unit_role,
 		       unit.hard_cue, unit.hard_cue_kinds,
 		       COALESCE(disposition.disposition, ''),
+		       COALESCE(disposition.failure_code, ''),
+		       COALESCE(disposition.failure_message, ''),
+		       COALESCE(disposition.attempt_count, 0),
+		       COALESCE(disposition.split_depth, 0),
 		       COALESCE(mapped.candidate_ids, ARRAY[]::text[])
 		FROM rule_source_unit unit
 		LEFT JOIN rule_source_unit_disposition disposition
@@ -791,6 +799,10 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 			&unit.HardCue,
 			&unit.HardCueKinds,
 			&unit.Disposition,
+			&unit.FailureCode,
+			&unit.FailureMessage,
+			&unit.AttemptCount,
+			&unit.SplitDepth,
 			&unit.CandidateIDs,
 		); err != nil {
 			rows.Close()

@@ -232,6 +232,79 @@ def build_coverage_plan(
     )
 
 
+def build_outcome_coverage_plan(
+    unit_set: RuleSourceUnitSet,
+    inventory: HardCueInventory,
+    dispositions: Mapping[str, str],
+    candidate_ids_by_unit: Mapping[str, Sequence[str]],
+) -> CoveragePlan:
+    hard_cue_ids = {hit.unit_id for hit in inventory.hits}
+    covered_units = tuple(
+        UnitCoverage(
+            unit=unit,
+            disposition=dispositions.get(unit.unit_id, ""),
+            candidate_ids=tuple(
+                candidate_ids_by_unit.get(unit.unit_id, ())
+            ),
+        )
+        for unit in unit_set.units
+    )
+    disposed = sum(1 for unit in covered_units if unit.disposition)
+    summary = CoverageSummary(
+        total_units=len(covered_units),
+        hard_cue_units=sum(
+            1 for unit in unit_set.units if unit.unit_id in hard_cue_ids
+        ),
+        disposed_units=disposed,
+        unresolved_units=len(covered_units) - disposed,
+        unresolved_zero_candidate_units=sum(
+            1
+            for unit in covered_units
+            if not unit.disposition and not unit.candidate_ids
+        ),
+    )
+    unit_snapshot_sha256 = _digest_json(
+        {
+            "revision_id": unit_set.revision_id,
+            "unitization_version": unit_set.unitization_version,
+            "units": [
+                {
+                    "unit_id": unit.unit_id,
+                    "clause_group_id": unit.clause_group_id,
+                    "source_section": unit.source_section,
+                    "start": unit.start,
+                    "end": unit.end,
+                    "text_sha256": unit.text_sha256,
+                    "unit_type": unit.unit_type,
+                    "unit_role": unit.unit_role,
+                }
+                for unit in unit_set.units
+            ],
+        }
+    )
+    ledger_sha256 = _digest_json(
+        {
+            "unit_snapshot_sha256": unit_snapshot_sha256,
+            "hard_cue_inventory_version": inventory.version,
+            "summary": summary.__dict__,
+            "units": [
+                {
+                    "unit_id": item.unit.unit_id,
+                    "disposition": item.disposition,
+                    "candidate_ids": list(item.candidate_ids),
+                }
+                for item in covered_units
+            ],
+        }
+    )
+    return CoveragePlan(
+        units=covered_units,
+        summary=summary,
+        unit_snapshot_sha256=unit_snapshot_sha256,
+        ledger_sha256=ledger_sha256,
+    )
+
+
 def _single_disposition(classifications: Sequence[str]) -> str:
     mapping = {
         "HARD_REQUIREMENT": "RULE",

@@ -2,19 +2,23 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from charter_rule_source_units import (
     HardCueInventory,
     RuleSourceUnitSet,
     build_coverage_plan,
+    build_outcome_coverage_plan,
 )
 
 
 SOURCE_UNIT_CONTRACT_VERSION = "SOURCE_UNIT_COVERAGE_V1"
 DERIVED_DISPOSITION_SOURCE = "LEGACY_CHUNK_CANDIDATE_EXACT_MATCH"
+MODEL_DISPOSITION_SOURCE = "MODEL_SOURCE_UNIT_V1"
 
 
 def persist_rule_source_coverage(
@@ -184,3 +188,275 @@ def persist_rule_source_coverage(
             (SOURCE_UNIT_CONTRACT_VERSION, batch_id),
         )
         conn.commit()
+
+
+def persist_source_unit_extraction(
+    dsn: str,
+    *,
+    batch_id: str,
+    result: Any,
+) -> None:
+    if not result.unit_outcomes:
+        raise ValueError("RULE_SOURCE_UNIT_OUTCOMES_EMPTY")
+    outcomes_by_unit = {
+        outcome.unit_id: outcome
+        for outcome in result.unit_outcomes
+    }
+    if len(outcomes_by_unit) != len(result.source_units.units):
+        raise ValueError("RULE_SOURCE_UNIT_OUTCOME_COUNT_MISMATCH")
+    hard_cue_kinds_by_unit: dict[str, list[str]] = {}
+    for hit in result.hard_cue_inventory.hits:
+        kinds = hard_cue_kinds_by_unit.setdefault(hit.unit_id, [])
+        if hit.cue_kind not in kinds:
+            kinds.append(hit.cue_kind)
+    candidates_by_unit: dict[str, list[dict[str, Any]]] = {}
+    for candidate in result.candidates:
+        unit_id = str(candidate.get("source_unit_id") or "")
+        if unit_id:
+            candidates_by_unit.setdefault(unit_id, []).append(
+                dict(candidate)
+            )
+
+    with psycopg.connect(
+        dsn,
+        row_factory=dict_row,
+        autocommit=False,
+    ) as conn:
+        batch = conn.execute(
+            """
+            SELECT source_snapshot_sha256
+            FROM rule_extraction_batch
+            WHERE batch_id = %s::uuid
+            """,
+            (batch_id,),
+        ).fetchone()
+        if batch is None:
+            raise ValueError("RULE_EXTRACTION_BATCH_NOT_FOUND")
+        doc_id = f"charter:{result.source_units.revision_id}"
+        candidate_ids_by_unit: dict[str, list[str]] = {}
+        candidate_count = 0
+        for ordinal, unit in enumerate(result.source_units.units):
+            kinds = hard_cue_kinds_by_unit.get(unit.unit_id, [])
+            conn.execute(
+                """
+                INSERT INTO rule_source_unit (
+                    batch_id, doc_id, revision_id, unit_id,
+                    clause_group_id, ordinal, source_section,
+                    start_offset, end_offset, text_content, text_sha256,
+                    unit_type, unit_role, hard_cue, hard_cue_kinds,
+                    unitization_version, hard_cue_inventory_version
+                ) VALUES (
+                    %s::uuid, %s, %s::uuid, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                ON CONFLICT (batch_id, unit_id) DO NOTHING
+                """,
+                (
+                    batch_id,
+                    doc_id,
+                    result.source_units.revision_id,
+                    unit.unit_id,
+                    unit.clause_group_id,
+                    ordinal,
+                    unit.source_section,
+                    unit.start,
+                    unit.end,
+                    unit.text,
+                    unit.text_sha256,
+                    unit.unit_type,
+                    unit.unit_role,
+                    bool(kinds),
+                    kinds,
+                    result.source_units.unitization_version,
+                    result.hard_cue_inventory.version,
+                ),
+            )
+            outcome = outcomes_by_unit[unit.unit_id]
+            conn.execute(
+                """
+                INSERT INTO rule_source_unit_disposition (
+                    batch_id, unit_id, disposition, disposition_source,
+                    rationale, decided_by, extraction_version,
+                    failure_code, failure_message, attempt_count, split_depth
+                ) VALUES (
+                    %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                ON CONFLICT (batch_id, unit_id) DO UPDATE SET
+                    disposition = EXCLUDED.disposition,
+                    disposition_source = EXCLUDED.disposition_source,
+                    rationale = EXCLUDED.rationale,
+                    decided_by = EXCLUDED.decided_by,
+                    extraction_version = EXCLUDED.extraction_version,
+                    failure_code = EXCLUDED.failure_code,
+                    failure_message = EXCLUDED.failure_message,
+                    attempt_count = EXCLUDED.attempt_count,
+                    split_depth = EXCLUDED.split_depth
+                """,
+                (
+                    batch_id,
+                    unit.unit_id,
+                    outcome.disposition,
+                    MODEL_DISPOSITION_SOURCE,
+                    outcome.review_note,
+                    "rule-extraction-worker",
+                    result.extraction_version,
+                    outcome.failure_code,
+                    outcome.failure_message,
+                    outcome.attempt_count,
+                    outcome.split_depth,
+                ),
+            )
+            unit_candidates = candidates_by_unit.get(unit.unit_id, [])
+            if not unit_candidates and outcome.disposition == "UNSUPPORTED":
+                unit_candidates = [
+                    _exception_candidate(
+                        unit=unit,
+                        revision_id=result.source_units.revision_id,
+                        outcome=outcome,
+                    )
+                ]
+            candidate_ids: list[str] = []
+            for candidate in unit_candidates:
+                candidate_id = _insert_candidate(
+                    conn,
+                    batch_id=batch_id,
+                    candidate=candidate,
+                )
+                candidate_ids.append(candidate_id)
+                conn.execute(
+                    """
+                    INSERT INTO rule_source_unit_candidate (
+                        batch_id, unit_id, candidate_id
+                    ) VALUES (%s::uuid, %s, %s::uuid)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    (batch_id, unit.unit_id, candidate_id),
+                )
+                candidate_count += 1
+            candidate_ids_by_unit[unit.unit_id] = candidate_ids
+
+        plan = build_outcome_coverage_plan(
+            result.source_units,
+            result.hard_cue_inventory,
+            {
+                outcome.unit_id: outcome.disposition
+                for outcome in result.unit_outcomes
+            },
+            candidate_ids_by_unit,
+        )
+        disposition_counts = Counter(
+            outcome.disposition for outcome in result.unit_outcomes
+        )
+        conn.execute(
+            """
+            INSERT INTO rule_extraction_coverage (
+                batch_id, doc_id, revision_id,
+                extraction_contract_version, unitization_version,
+                hard_cue_inventory_version, source_snapshot_sha256,
+                unit_snapshot_sha256, ledger_sha256,
+                total_units, hard_cue_units, disposed_units,
+                unresolved_units, unresolved_zero_candidate_units,
+                rule_units, advisory_units, not_relevant_units,
+                unsupported_units, no_rule_explained_units,
+                candidate_count
+            ) VALUES (
+                %s::uuid, %s, %s::uuid, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+            )
+            ON CONFLICT (batch_id, doc_id) DO NOTHING
+            """,
+            (
+                batch_id,
+                doc_id,
+                result.source_units.revision_id,
+                SOURCE_UNIT_CONTRACT_VERSION,
+                result.source_units.unitization_version,
+                result.hard_cue_inventory.version,
+                result.source_snapshot_sha256,
+                plan.unit_snapshot_sha256,
+                plan.ledger_sha256,
+                plan.summary.total_units,
+                plan.summary.hard_cue_units,
+                plan.summary.disposed_units,
+                plan.summary.unresolved_units,
+                plan.summary.unresolved_zero_candidate_units,
+                disposition_counts["RULE"],
+                disposition_counts["ADVISORY"],
+                disposition_counts["NOT_RELEVANT"],
+                disposition_counts["UNSUPPORTED"],
+                disposition_counts["NO_RULE_EXPLAINED"],
+                candidate_count,
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE rule_extraction_batch
+            SET extraction_contract_version = %s
+            WHERE batch_id = %s::uuid
+            """,
+            (SOURCE_UNIT_CONTRACT_VERSION, batch_id),
+        )
+        conn.commit()
+
+
+def _exception_candidate(unit, revision_id: str, outcome) -> dict[str, Any]:
+    return {
+        "doc_id": f"charter:{revision_id}",
+        "chunk_id": f"charter:{revision_id}:{unit.unit_id}",
+        "source_section": unit.source_section,
+        "source_text": unit.text,
+        "source_sha256": unit.text_sha256,
+        "clause_classification": "UNSUPPORTED",
+        "normalized_rule": None,
+        "compile_status": "NEEDS_REVIEW",
+        "compile_reason": (
+            f"{outcome.failure_code or 'RULE_MODEL_UNSUPPORTED'}: "
+            f"{outcome.failure_message or outcome.review_note}"
+        )[:2000],
+        "requires_manual_review": True,
+        "rule_template_id": None,
+        "rule_binding_id": None,
+        "mapping_summary": {},
+        "audit_finding_index": None,
+    }
+
+
+def _insert_candidate(conn, *, batch_id: str, candidate: dict[str, Any]) -> str:
+    return str(
+        conn.execute(
+            """
+            INSERT INTO rule_extraction_candidate (
+                batch_id, doc_id, chunk_id, source_section,
+                source_text, source_sha256, clause_classification,
+                normalized_rule, compile_status, compile_reason,
+                requires_manual_review, rule_template_id,
+                rule_binding_id, mapping_summary, audit_finding_index
+            ) VALUES (
+                %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s
+            )
+            RETURNING candidate_id::text
+            """,
+            (
+                batch_id,
+                candidate.get("doc_id"),
+                candidate.get("chunk_id"),
+                candidate.get("source_section") or "",
+                candidate["source_text"],
+                candidate["source_sha256"],
+                candidate["clause_classification"],
+                (
+                    Jsonb(candidate["normalized_rule"])
+                    if candidate.get("normalized_rule") is not None
+                    else None
+                ),
+                candidate["compile_status"],
+                candidate.get("compile_reason") or "",
+                bool(candidate.get("requires_manual_review")),
+                candidate.get("rule_template_id"),
+                candidate.get("rule_binding_id"),
+                Jsonb(candidate.get("mapping_summary") or {}),
+                candidate.get("audit_finding_index"),
+            ),
+        ).fetchone()["candidate_id"]
+    )
