@@ -375,6 +375,9 @@ def extract_source_units(
             ),
             "candidate_plan": request.candidate_plan_text,
             "units_json": units_json,
+            "feedback_context": str(
+                getattr(request, "feedback_context", "") or ""
+            ),
         },
     )
     response = stub.Chat(

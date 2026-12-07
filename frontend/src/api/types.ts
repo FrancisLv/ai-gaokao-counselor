@@ -896,6 +896,13 @@ export interface CharterRuleReviewFeedback {
   clause_end: number;
   clause_text: string;
   clause_sha256: string;
+  semantic_rule_id: string;
+  source_unit_ids: string[];
+  clause_group_id: string;
+  evidence_ids: string[];
+  target_contract_version:
+    | "LEGACY_CLAUSE_V1"
+    | "SOURCE_UNIT_FEEDBACK_V1";
   reviewed_by: string;
   created_at: string;
   reextraction_job_id: string;
@@ -906,8 +913,20 @@ export interface RuleReextractionJob {
   job_id: string;
   feedback_id: string;
   skill_version_id: string;
+  skill_content_sha256: string;
   status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED";
   attempt_count: number;
+  requested_unit_ids: string[];
+  source_snapshot_sha256: string;
+  unit_snapshot_sha256: string;
+  extraction_version: string;
+  prompt_key: string;
+  prompt_version: string;
+  schema_key: string;
+  schema_version: string;
+  reextraction_contract_version:
+    | "LEGACY_CLAUSE_V1"
+    | "SOURCE_UNIT_REEXTRACT_V1";
   result_candidate_ids: string[];
   error_message: string;
   created_at: string;

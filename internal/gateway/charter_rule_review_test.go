@@ -117,6 +117,57 @@ func TestSemanticRepresentativeAggregatesMemberEvidence(t *testing.T) {
 	}
 }
 
+func TestRuleFeedbackAndJobSerializeSourceUnitContract(t *testing.T) {
+	review := CharterRuleReview{
+		Feedbacks: []CharterRuleReviewFeedback{{
+			FeedbackID:            "feedback-1",
+			SemanticRuleID:        "rsr_aaaaaaaaaaaaaaaaaaaaaaaa",
+			SourceUnitIDs:         []string{"rsu_aaaaaaaaaaaaaaaaaaaaaaaa"},
+			ClauseGroupID:         "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+			EvidenceIDs:           []string{"ev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+			TargetContractVersion: "SOURCE_UNIT_FEEDBACK_V1",
+		}},
+		Jobs: []RuleReextractionJob{{
+			JobID:                       "job-1",
+			RequestedUnitIDs:            []string{"rsu_aaaaaaaaaaaaaaaaaaaaaaaa"},
+			SourceSnapshotSHA256:        strings.Repeat("a", 64),
+			UnitSnapshotSHA256:          strings.Repeat("b", 64),
+			SkillVersionID:              "rule_skill_000000000000000000000001",
+			SkillContentSHA256:          strings.Repeat("c", 64),
+			ExtractionVersion:           "source-unit-v1",
+			PromptKey:                   "m8_rule_reextract_units",
+			PromptVersion:               "v1",
+			SchemaKey:                   "m8_rule_extract_units_v1",
+			SchemaVersion:               "v1",
+			ReextractionContractVersion: "SOURCE_UNIT_REEXTRACT_V1",
+		}},
+	}
+
+	payload, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(payload, &body); err != nil {
+		t.Fatal(err)
+	}
+	feedback := body["feedbacks"].([]any)[0].(map[string]any)
+	if feedback["semantic_rule_id"] != "rsr_aaaaaaaaaaaaaaaaaaaaaaaa" ||
+		feedback["target_contract_version"] != "SOURCE_UNIT_FEEDBACK_V1" ||
+		len(feedback["source_unit_ids"].([]any)) != 1 ||
+		len(feedback["evidence_ids"].([]any)) != 1 {
+		t.Fatalf("feedback = %#v", feedback)
+	}
+	job := body["jobs"].([]any)[0].(map[string]any)
+	if job["prompt_key"] != "m8_rule_reextract_units" ||
+		job["extraction_version"] != "source-unit-v1" ||
+		job["reextraction_contract_version"] !=
+			"SOURCE_UNIT_REEXTRACT_V1" ||
+		len(job["requested_unit_ids"].([]any)) != 1 {
+		t.Fatalf("job = %#v", job)
+	}
+}
+
 func TestAssessCharterRuleEvidenceRejectsAmbiguousAndCrossUnitQuotes(
 	t *testing.T,
 ) {

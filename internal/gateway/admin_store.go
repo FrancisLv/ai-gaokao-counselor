@@ -580,6 +580,8 @@ func (p *PostgresAdmin) GetBatch(
 		      AND rule.semantic_rule_id = member.semantic_rule_id
 		     WHERE member.batch_id = candidate.batch_id
 		       AND member.candidate_id = candidate.candidate_id
+		       AND member.active
+		       AND rule.status = 'CURRENT'
 		     LIMIT 1
 		 ) semantic ON TRUE
 		 LEFT JOIN LATERAL (
@@ -590,6 +592,7 @@ func (p *PostgresAdmin) GetBatch(
 		     FROM rule_extraction_semantic_member member
 		     WHERE member.batch_id = candidate.batch_id
 		       AND member.semantic_rule_id = semantic.semantic_rule_id
+		       AND member.active
 		 ) semantic_members ON TRUE
 		 WHERE candidate.batch_id = $1::uuid
 		   AND NOT EXISTS (

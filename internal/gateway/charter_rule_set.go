@@ -310,9 +310,11 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		LEFT JOIN rule_extraction_semantic_member semantic_member
 		  ON semantic_member.batch_id = candidate.batch_id
 		 AND semantic_member.candidate_id = candidate.candidate_id
+		 AND semantic_member.active
 		LEFT JOIN rule_extraction_semantic_rule semantic
 		  ON semantic.batch_id = semantic_member.batch_id
 		 AND semantic.semantic_rule_id = semantic_member.semantic_rule_id
+		 AND semantic.status = 'CURRENT'
 		WHERE candidate.batch_id = $1::uuid
 		  AND candidate.doc_id = $2
 		  AND candidate.clause_classification = 'HARD_REQUIREMENT'

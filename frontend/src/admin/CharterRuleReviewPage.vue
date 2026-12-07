@@ -83,6 +83,7 @@ const feedbackCandidate = ref<CharterRuleReviewCandidate | null>(null);
 const feedbackClause = ref<CharterClause | null>(null);
 const feedbackReasonCode = ref("");
 const feedbackNote = ref("");
+const feedbackEvidenceIDs = ref<string[]>([]);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
 const reviewableBatchStatuses = ["REVIEW_READY", "REVIEWING"] as const;
@@ -633,6 +634,9 @@ function openWrongFeedback(candidate: CharterRuleReviewCandidate): void {
   feedbackClause.value = clause;
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
+  feedbackEvidenceIDs.value = candidate.evidence.map(
+    (evidence) => evidence.evidence_id,
+  );
 }
 
 function openMissingFeedback(clause: CharterClause): void {
@@ -641,6 +645,7 @@ function openMissingFeedback(clause: CharterClause): void {
   feedbackClause.value = clause;
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
+  feedbackEvidenceIDs.value = [];
 }
 
 function closeFeedback(): void {
@@ -650,6 +655,7 @@ function closeFeedback(): void {
   feedbackClause.value = null;
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
+  feedbackEvidenceIDs.value = [];
 }
 
 async function submitFeedback(): Promise<void> {
@@ -660,6 +666,10 @@ async function submitFeedback(): Promise<void> {
     !currentReview ||
     !clause ||
     (kind !== "WRONG_RULE" && kind !== "MISSING_RULE") ||
+    (kind === "WRONG_RULE" &&
+      currentReview.batch.extraction_contract_version ===
+        "SOURCE_UNIT_COVERAGE_V1" &&
+      feedbackEvidenceIDs.value.length === 0) ||
     !feedbackReasonCode.value ||
     !feedbackNote.value.trim()
   ) {
@@ -667,6 +677,14 @@ async function submitFeedback(): Promise<void> {
     return;
   }
   await run(async () => {
+    const sourceUnitContract =
+      currentReview.batch.extraction_contract_version ===
+      "SOURCE_UNIT_COVERAGE_V1";
+    const evidenceSourceUnitIDs = (feedbackCandidate.value?.evidence ?? [])
+      .filter((evidence) =>
+        feedbackEvidenceIDs.value.includes(evidence.evidence_id),
+      )
+      .map((evidence) => evidence.source_unit_id);
     review.value = await submitAdminRuleExtractionFeedback(
       currentReview.batch.batch_id,
       {
@@ -675,11 +693,30 @@ async function submitFeedback(): Promise<void> {
         feedback_kind: kind,
         reason_code: feedbackReasonCode.value,
         review_note: feedbackNote.value.trim(),
-        clause_id: clause.clauseId,
-        clause_section: clause.sectionPath,
-        clause_start: clause.start,
-        clause_end: clause.end,
-        clause_text: clause.text,
+        ...(sourceUnitContract
+          ? {
+              semantic_rule_id:
+                kind === "WRONG_RULE"
+                  ? feedbackCandidate.value?.semantic_rule_id
+                  : undefined,
+              source_unit_ids:
+                kind === "WRONG_RULE"
+                  ? evidenceSourceUnitIDs
+                  : [clause.clauseId],
+              evidence_ids:
+                kind === "WRONG_RULE"
+                  ? feedbackEvidenceIDs.value
+                  : undefined,
+              target_contract_version: "SOURCE_UNIT_FEEDBACK_V1",
+            }
+          : {
+              clause_id: clause.clauseId,
+              clause_section: clause.sectionPath,
+              clause_start: clause.start,
+              clause_end: clause.end,
+              clause_text: clause.text,
+              target_contract_version: "LEGACY_CLAUSE_V1",
+            }),
         idempotency_key: newKey("rule-feedback"),
       },
     );
@@ -1724,6 +1761,30 @@ function parseDiagnosticLocation(
           <button type="button" class="secondary compact-button" @click="closeFeedback">关闭</button>
         </header>
         <blockquote>{{ feedbackClause?.text }}</blockquote>
+        <fieldset
+          v-if="
+            feedbackKind === 'WRONG_RULE' &&
+            (feedbackCandidate?.evidence?.length ?? 0) > 0
+          "
+          class="feedback-reason-list"
+        >
+          <legend>绑定误抽证据</legend>
+          <label
+            v-for="evidence in feedbackCandidate?.evidence ?? []"
+            :key="evidence.evidence_id"
+            class="feedback-reason-option"
+          >
+            <input
+              v-model="feedbackEvidenceIDs"
+              type="checkbox"
+              :value="evidence.evidence_id"
+            />
+            <span>
+              <strong>{{ evidence.role }} · {{ evidence.source_unit_id }}</strong>
+              <small>{{ evidence.quote }}</small>
+            </span>
+          </label>
+        </fieldset>
         <fieldset class="feedback-reason-list">
           <legend>请选择审核原因</legend>
           <label v-for="option in reasonOptions" :key="option.code" class="feedback-reason-option">
