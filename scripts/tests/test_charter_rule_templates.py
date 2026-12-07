@@ -35,6 +35,101 @@ def plan_row(
 
 
 class CharterRuleTemplateTests(unittest.TestCase):
+    def test_candidate_rule_template_filters_plan_context_before_code_lookup(
+        self,
+    ) -> None:
+        template = MODULE.derive_candidate_rule_template(
+            {
+                "university_id": 2578,
+                "province": "湖南",
+                "application_year": 2025,
+                "source_revision_id": (
+                    "00000000-0000-0000-0000-000000000001"
+                ),
+                "chunk_id": "chunk-1",
+                "text_sha256": "a" * 64,
+            },
+            {
+                "rule_key": "same-code-cross-group",
+                "rule_type": "OTHER_HARD",
+                "scope": {
+                    "province": "湖南",
+                    "application_year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                    "major_group": "（02）",
+                    "major_code": "16",
+                },
+                "required_profile_fields": ["foreign_language"],
+                "expression": {
+                    "op": "NEQ",
+                    "field": "foreign_language",
+                    "value": "英语",
+                },
+                "reason_code": "FOREIGN_LANGUAGE_MISMATCH",
+            },
+            [
+                plan_row("湖南", "物理类", "（01）", "16", "农学"),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（02）",
+                    "16",
+                    "智慧农业",
+                ),
+            ],
+        )
+
+        self.assertIsNotNone(template)
+        self.assertEqual(template["major_names"], ["智慧农业"])
+
+    def test_candidate_rule_template_uses_model_major_names_without_codes(
+        self,
+    ) -> None:
+        template = MODULE.derive_candidate_rule_template(
+            {
+                "university_id": 2578,
+                "application_year": 2025,
+                "source_revision_id": (
+                    "00000000-0000-0000-0000-000000000001"
+                ),
+                "chunk_id": "chunk-1",
+                "text_sha256": "a" * 64,
+            },
+            {
+                "rule_key": "business-english-language",
+                "rule_type": "OTHER_HARD",
+                "scope": {
+                    "province": "湖南",
+                    "application_year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+                "scope_basis": "NAMED_MAJORS",
+                "major_names": ["商务英语"],
+                "required_profile_fields": ["foreign_language"],
+                "expression": {
+                    "op": "NEQ",
+                    "field": "foreign_language",
+                    "value": "英语",
+                },
+                "reason_code": "FOREIGN_LANGUAGE_MISMATCH",
+            },
+            [
+                plan_row("湖南", "物理类", "（01）", "11", "英语"),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（02）",
+                    "12",
+                    "商务英语",
+                ),
+            ],
+        )
+
+        self.assertIsNotNone(template)
+        self.assertEqual(template["major_names"], ["商务英语"])
+
     def test_candidate_rule_template_uses_semantic_major_names(self) -> None:
         template = MODULE.derive_candidate_rule_template(
             {

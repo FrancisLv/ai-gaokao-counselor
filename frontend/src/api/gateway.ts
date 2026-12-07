@@ -1067,6 +1067,34 @@ export async function completeAdminCharterRuleExtractionReview(input: {
   return parseResponse<CharterRuleReview>(response);
 }
 
+export async function confirmAdminCharterRuleAllMajors(input: {
+  batchId: string;
+  candidateId: string;
+  dependencySha256: string;
+  planSnapshotSha256: string;
+  rationale: string;
+  idempotencyKey: string;
+}): Promise<CharterRuleReview> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(
+      input.batchId,
+    )}/candidates/${encodeURIComponent(
+      input.candidateId,
+    )}:confirm-all-majors`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        dependency_sha256: input.dependencySha256,
+        plan_snapshot_sha256: input.planSnapshotSha256,
+        rationale: input.rationale,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<CharterRuleReview>(response);
+}
+
 export async function retryAdminRuleReextractionJob(input: {
   jobId: string;
   idempotencyKey: string;

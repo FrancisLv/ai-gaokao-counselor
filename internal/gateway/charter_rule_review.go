@@ -41,17 +41,19 @@ type CharterRuleReviewBatch struct {
 }
 
 type CharterRuleReviewCandidate struct {
-	CandidateID          string `json:"candidate_id"`
-	SourceSection        string `json:"source_section"`
-	SourceText           string `json:"source_text"`
-	ClauseClassification string `json:"clause_classification"`
-	NormalizedRuleJSON   string `json:"normalized_rule_json"`
-	CompileStatus        string `json:"compile_status"`
-	CompileReason        string `json:"compile_reason"`
-	ReviewStatus         string `json:"review_status"`
-	ReviewedBy           string `json:"reviewed_by"`
-	ReviewedAt           string `json:"reviewed_at"`
-	CreatedAt            string `json:"created_at"`
+	CandidateID          string          `json:"candidate_id"`
+	SourceSection        string          `json:"source_section"`
+	SourceText           string          `json:"source_text"`
+	ClauseClassification string          `json:"clause_classification"`
+	NormalizedRuleJSON   string          `json:"normalized_rule_json"`
+	ScopeCompilation     json.RawMessage `json:"scope_compilation"`
+	ScopeConfirmation    json.RawMessage `json:"scope_confirmation"`
+	CompileStatus        string          `json:"compile_status"`
+	CompileReason        string          `json:"compile_reason"`
+	ReviewStatus         string          `json:"review_status"`
+	ReviewedBy           string          `json:"reviewed_by"`
+	ReviewedAt           string          `json:"reviewed_at"`
+	CreatedAt            string          `json:"created_at"`
 }
 
 type CharterRuleReviewSourceUnit struct {
@@ -168,6 +170,7 @@ type CharterRuleReview struct {
 	ReviewCompletedBy     string                        `json:"review_completed_by"`
 	ReviewCompletedAt     string                        `json:"review_completed_at"`
 	FeedbackReasonOptions []RuleFeedbackReasonOption    `json:"feedback_reason_options"`
+	ReviewBlockers        []string                      `json:"review_blockers"`
 }
 
 type RuleExtractionFeedbackInput struct {
@@ -249,6 +252,8 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 					SourceText:           candidate.SourceText,
 					ClauseClassification: candidate.ClauseClassification,
 					NormalizedRuleJSON:   candidate.NormalizedRuleJSON,
+					ScopeCompilation:     rawJSON(candidate.ScopeCompilationJSON),
+					ScopeConfirmation:    rawJSON(candidate.ScopeConfirmationJSON),
 					CompileStatus:        candidate.CompileStatus,
 					CompileReason:        candidate.CompileReason,
 					ReviewStatus:         candidate.ReviewStatus,
@@ -321,7 +326,19 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		ReviewCompletedBy:     completedBy,
 		ReviewCompletedAt:     completedAt,
 		FeedbackReasonOptions: append([]RuleFeedbackReasonOption(nil), ruleFeedbackReasonOptions...),
+		ReviewBlockers: majorScopeBlockersForDoc(
+			candidates,
+			selected.DocID,
+			batch.PromptTemplateKey == "m8_rule_extract_units",
+		),
 	}, nil
+}
+
+func rawJSON(value string) json.RawMessage {
+	if strings.TrimSpace(value) == "" {
+		return json.RawMessage("null")
+	}
+	return json.RawMessage(value)
 }
 
 func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
@@ -522,6 +539,17 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 ) (CharterRuleReview, error) {
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
 		return CharterRuleReview{}, err
+	}
+	batch, candidates, err := p.GetBatch(ctx, batchID)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	if blockers := majorScopeBlockersForDoc(
+		candidates,
+		docID,
+		batch.PromptTemplateKey == "m8_rule_extract_units",
+	); len(blockers) > 0 {
+		return CharterRuleReview{}, ErrAdminConflict
 	}
 	var activeJobs int
 	if err := p.pool.QueryRow(ctx, `

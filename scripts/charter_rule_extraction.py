@@ -17,6 +17,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from charter_physical_rules import derive_physical_restriction_candidates
+import charter_physical_rules as physical
+from charter_major_scope import compile_major_scope
 from charter_rule_source_units import (
     HardCueInventory,
     RuleSourceUnit,
@@ -331,10 +333,16 @@ def source_snapshot_sha256(rows: list[dict[str, Any]]) -> str:
 def _candidate_plan_text(rows: tuple[Mapping[str, Any], ...]) -> str:
     return "\n".join(
         [
-            "科类|批次|专业组|专业代码|专业名称|专业备注",
+            "省份|报考年|科类|批次|专业组|专业代码|专业名称|专业备注",
             *(
                 "|".join(
                     (
+                        str(row.get("province") or ""),
+                        str(
+                            row.get("year")
+                            or row.get("application_year")
+                            or ""
+                        ),
                         str(row.get("category") or ""),
                         str(row.get("batch") or ""),
                         str(row.get("major_group") or ""),
@@ -347,6 +355,39 @@ def _candidate_plan_text(rows: tuple[Mapping[str, Any], ...]) -> str:
             ),
         ]
     )
+
+
+def _relevant_plan_rows(
+    units: tuple[RuleSourceUnit, ...],
+    rows: tuple[Mapping[str, Any], ...],
+) -> tuple[Mapping[str, Any], ...]:
+    text = physical._normalized_name(
+        "\n".join(unit.text for unit in units)
+    )
+    mentions: list[tuple[int, int, int]] = []
+    for row_index, row in enumerate(rows):
+        aliases = set(physical._plan_aliases(dict(row)))
+        aliases.update(physical._contained_majors(dict(row)))
+        for alias in aliases:
+            for match in re.finditer(
+                re.escape(alias)
+                + r"(?=(?:专业|类|等|、|，|,|；|;|）|\)|$))",
+                text,
+            ):
+                mentions.append(
+                    (match.start(), match.end(), row_index)
+                )
+    selected: set[int] = set()
+    for start, end, row_index in mentions:
+        if any(
+            other_start <= start
+            and other_end >= end
+            and other_end - other_start > end - start
+            for other_start, other_end, _ in mentions
+        ):
+            continue
+        selected.add(row_index)
+    return tuple(rows[index] for index in sorted(selected))
 
 
 def apply_explicit_major_scope(
@@ -696,6 +737,11 @@ class SourceUnitCharterRuleExtraction:
                 str(exc),
                 cause=exc,
             )
+        rule_templates = self._derive_rule_templates(
+            request,
+            source_units,
+            candidates,
+        )
         return CharterRuleExtractionResult(
             source_revision_id=request.charter.source_revision_id,
             extraction_version=request.policy.version,
@@ -706,7 +752,61 @@ class SourceUnitCharterRuleExtraction:
             candidates=tuple(candidates),
             source_unit_count=len(source_units.units),
             unit_outcomes=tuple(outcomes),
+            rule_templates=tuple(rule_templates),
         )
+
+    def _derive_rule_templates(
+        self,
+        request: CharterRuleExtractionRequest,
+        source_units: RuleSourceUnitSet,
+        candidates: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        units_by_id = {
+            unit.unit_id: unit for unit in source_units.units
+        }
+        templates_by_id: dict[str, dict[str, Any]] = {}
+        for candidate in candidates:
+            compilation = candidate.get("scope_compilation")
+            confirmation_pending = (
+                isinstance(compilation, dict)
+                and compilation.get("scope_basis")
+                == "ALL_MAJORS_EXPLICIT"
+                and compilation.get("status") == "NEEDS_REVIEW"
+            )
+            if not confirmation_pending and (
+                candidate.get("compile_status") != "VALID"
+                or candidate.get("requires_manual_review")
+            ):
+                continue
+            unit_id = str(candidate.get("source_unit_id") or "")
+            unit = units_by_id.get(unit_id)
+            normalized_rule = candidate.get("normalized_rule")
+            if unit is None or not isinstance(normalized_rule, dict):
+                continue
+            template = derive_candidate_rule_template(
+                {
+                    "university_id": request.charter.university_id,
+                    "application_year": request.charter.application_year,
+                    "source_revision_id": (
+                        request.charter.source_revision_id
+                    ),
+                    "chunk_id": f"{request.charter.document_id}:{unit_id}",
+                    "text_sha256": unit.text_sha256,
+                },
+                normalized_rule,
+                [dict(row) for row in request.plan.rows],
+            )
+            if template is None:
+                continue
+            templates_by_id.setdefault(
+                str(template["template_id"]),
+                template,
+            )
+            candidate["rule_template_id"] = template["template_id"]
+        return [
+            templates_by_id[template_id]
+            for template_id in sorted(templates_by_id)
+        ]
 
     def _extract_units(
         self,
@@ -882,7 +982,9 @@ class SourceUnitCharterRuleExtraction:
                 application_year=request.charter.application_year,
                 units=tuple(model_units),
                 profile_fields=request.policy.profile_fields,
-                candidate_plan_text=_candidate_plan_text(request.plan.rows),
+                candidate_plan_text=_candidate_plan_text(
+                    _relevant_plan_rows(units, request.plan.rows)
+                ),
                 extraction_skill=request.policy.extraction_skill,
                 prompt_key=SOURCE_UNIT_PROMPT_KEY,
                 prompt_version=SOURCE_UNIT_PROMPT_VERSION,
@@ -1002,6 +1104,35 @@ class SourceUnitCharterRuleExtraction:
                         "RULE_MODEL_OUTPUT_MALFORMED: rule must be an object"
                     )
                 rule = json.loads(json.dumps(raw_rule))
+                if "scope" in rule:
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: "
+                        "model must not provide scope or plan codes"
+                    )
+                scope_basis = str(rule.get("scope_basis") or "")
+                if scope_basis not in {
+                    "ALL_MAJORS_EXPLICIT",
+                    "NAMED_MAJORS",
+                    "MAJOR_GROUP",
+                    "SPECIAL_PLAN",
+                    "UNKNOWN",
+                }:
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: invalid scope_basis"
+                    )
+                major_names = rule.get("major_names")
+                if (
+                    not isinstance(major_names, list)
+                    or any(
+                        not isinstance(name, str)
+                        or not name.strip()
+                        for name in major_names
+                    )
+                    or len(set(major_names)) != len(major_names)
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: invalid major_names"
+                    )
                 evidence = self._validated_evidence(
                     rule.get("evidence"),
                     requested_by_id,
@@ -1130,7 +1261,93 @@ class SourceUnitCharterRuleExtraction:
             plan_rows=[dict(row) for row in request.plan.rows],
         )
         candidate["source_unit_id"] = unit.unit_id
+        candidate["scope_compilation"] = self._compile_scope(
+            request,
+            normalized_rule,
+        )
+        compile_status = str(
+            candidate["scope_compilation"].get("status") or ""
+        )
+        scope_valid = compile_status in {
+            "COMPILED",
+            "PARTIAL",
+            "ALL_MAJORS",
+            "NOT_APPLICABLE",
+        }
+        if (
+            scope_valid
+            and candidate["compile_status"] in {"PENDING", "VALID"}
+        ):
+            candidate["compile_status"] = "VALID"
+        elif not scope_valid:
+            candidate["compile_status"] = "NEEDS_REVIEW"
+            candidate["requires_manual_review"] = True
+            code = str(
+                (
+                    candidate["scope_compilation"].get("diagnostics")
+                    or [{}]
+                )[0].get("code")
+                or f"MAJOR_SCOPE_{compile_status}"
+            )
+            candidate["compile_reason"] = "; ".join(
+                value
+                for value in (
+                    str(candidate.get("compile_reason") or ""),
+                    code,
+                )
+                if value
+            )[:2000]
         return candidate
+
+    def _compile_scope(
+        self,
+        request: CharterRuleExtractionRequest,
+        rule: dict[str, Any],
+    ) -> dict[str, Any]:
+        adapter = request.plan.province_adapter
+        if adapter is None:
+            return {
+                "scope_basis": str(rule.get("scope_basis") or ""),
+                "source_major_names": list(rule.get("major_names") or []),
+                "status": "NEEDS_REVIEW",
+                "offers": [],
+                "matches": [],
+                "missing_major_names": [],
+                "ambiguous_major_names": [],
+                "diagnostics": [
+                    {"code": "PROVINCE_ADAPTER_MISSING"}
+                ],
+                "adapter_version": "",
+                "adapter_sha256": "",
+                "plan_snapshot_sha256": "",
+                "dependency_sha256": "",
+            }
+        contexts = [
+            {
+                "province": (
+                    request.charter.provinces[0]
+                    if len(request.charter.provinces) == 1
+                    else adapter.province
+                ),
+                "application_year": request.charter.application_year,
+                "category": category,
+                "batch": batch,
+            }
+            for category in (
+                request.charter.categories or ("",)
+            )
+            for batch in (
+                request.charter.batches or ("",)
+            )
+        ]
+        return compile_major_scope(
+            scope_basis=str(rule.get("scope_basis") or ""),
+            major_names=tuple(rule.get("major_names") or ()),
+            evidence=tuple(rule.get("evidence") or ()),
+            allowed_contexts=tuple(contexts),
+            plan_rows=request.plan.rows,
+            province_adapter=adapter,
+        )
 
     def _failed_result(
         self,

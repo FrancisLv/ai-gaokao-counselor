@@ -27,6 +27,58 @@ export type RuleSourceUnitFilter =
   | "hard_cue"
   | "zero_candidate";
 
+export type MajorScopeFilter =
+  | "all"
+  | "scope_exception"
+  | "all_majors_unconfirmed";
+
+export function filterCandidatesByMajorScope(
+  candidates: CharterRuleReviewCandidate[],
+  filter: MajorScopeFilter,
+): CharterRuleReviewCandidate[] {
+  if (filter === "all") return candidates;
+  return candidates.filter((candidate) => {
+    const compilation = candidate.scope_compilation;
+    if (!compilation) return false;
+    if (filter === "all_majors_unconfirmed") {
+      return (
+        compilation.scope_basis === "ALL_MAJORS_EXPLICIT" &&
+        compilation.compiled_scope_status === "NEEDS_REVIEW" &&
+        !candidate.scope_confirmation
+      );
+    }
+    return ["AMBIGUOUS", "NEEDS_REVIEW", "INVALID"].includes(
+      compilation.compiled_scope_status,
+    );
+  });
+}
+
+export function majorScopeStatusLabel(status: string): string {
+  return (
+    {
+      COMPILED: "专业范围已唯一编译",
+      PARTIAL: "部分专业在当前计划存在",
+      ALL_MAJORS: "已确认全部专业",
+      NOT_APPLICABLE: "当前计划无对应专业",
+      AMBIGUOUS: "专业身份冲突，禁止发布",
+      NEEDS_REVIEW: "专业范围需人工处理",
+      INVALID: "专业范围编译无效",
+    }[status] ?? "专业范围状态未知"
+  );
+}
+
+export function majorScopeBasisLabel(basis: string): string {
+  return (
+    {
+      ALL_MAJORS_EXPLICIT: "原文明确全部专业",
+      NAMED_MAJORS: "原文点名专业",
+      MAJOR_GROUP: "原文专业组",
+      SPECIAL_PLAN: "特殊计划",
+      UNKNOWN: "范围未知",
+    }[basis] ?? "范围依据未知"
+  );
+}
+
 export function filterRuleSourceUnits(
   units: CharterRuleReviewSourceUnit[],
   filter: RuleSourceUnitFilter,

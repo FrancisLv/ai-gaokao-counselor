@@ -32,6 +32,7 @@ type fakeAdminStore struct {
 	bindingResolution BindingExceptionResolutionInput
 	charterRuleReview CharterRuleReview
 	feedbackInput     RuleExtractionFeedbackInput
+	scopeConfirmation CharterRuleScopeConfirmationInput
 }
 
 func (f *fakeAdminStore) Roles(context.Context, string) ([]string, error) {
@@ -119,6 +120,15 @@ func (f *fakeAdminStore) CompleteCharterRuleExtractionReview(
 	string,
 ) (CharterRuleReview, error) {
 	return CharterRuleReview{}, nil
+}
+
+func (f *fakeAdminStore) ConfirmCharterRuleAllMajors(
+	_ context.Context,
+	_ string,
+	input CharterRuleScopeConfirmationInput,
+) (CharterRuleReview, error) {
+	f.scopeConfirmation = input
+	return f.charterRuleReview, nil
 }
 
 func (f *fakeAdminStore) RetryRuleReextractionJob(
@@ -552,6 +562,54 @@ func TestAdminHTTPReviewUsesAuthenticatedAccount(t *testing.T) {
 			admin.reviewedID,
 			admin.reviewDecision,
 		)
+	}
+}
+
+func TestAdminHTTPConfirmsAllMajorsWithNamedAuditInputs(t *testing.T) {
+	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
+	server := newGatewayKratosServer()
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{CookieSecure: false},
+		admin,
+	))
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	body := bytes.NewBufferString(`{
+		"dependency_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"plan_snapshot_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"rationale":"已核对本章程全部专业适用说明",
+		"idempotency_key":"confirm-all-majors-http-1"
+	}`)
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-rule-reviews/batch-1/candidates/candidate-1:confirm-all-majors",
+		body,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-http")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		var payload map[string]any
+		_ = json.NewDecoder(response.Body).Decode(&payload)
+		t.Fatalf("status = %d payload = %#v", response.StatusCode, payload)
+	}
+	if admin.scopeConfirmation.BatchID != "batch-1" ||
+		admin.scopeConfirmation.CandidateID != "candidate-1" ||
+		admin.scopeConfirmation.DependencySHA256 != strings.Repeat("a", 64) ||
+		admin.scopeConfirmation.PlanSnapshotSHA256 != strings.Repeat("b", 64) ||
+		admin.scopeConfirmation.Rationale != "已核对本章程全部专业适用说明" {
+		t.Fatalf("confirmation = %#v", admin.scopeConfirmation)
 	}
 }
 

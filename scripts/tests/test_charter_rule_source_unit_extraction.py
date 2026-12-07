@@ -5,6 +5,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from province_adapter import load_province_adapter
+
 
 SCRIPT = Path(__file__).resolve().parents[1] / "charter_rule_extraction.py"
 SPEC = importlib.util.spec_from_file_location(
@@ -32,6 +34,7 @@ def source_unit_request(
     model,
     *,
     max_units_per_request: int = 12,
+    plan_rows=None,
 ):
     return MODULE.CharterRuleExtractionRequest(
         charter=MODULE.ParsedCharter(
@@ -47,8 +50,10 @@ def source_unit_request(
             text=text,
         ),
         plan=MODULE.EnrollmentPlanSnapshot(
-            rows=(
+            rows=plan_rows or (
                 {
+                    "province": "湖南",
+                    "year": 2025,
                     "category": "历史类",
                     "batch": "本科批",
                     "major_group": "（01）",
@@ -56,7 +61,8 @@ def source_unit_request(
                     "major_name": "英语",
                     "major_note": "",
                 },
-            )
+            ),
+            province_adapter=load_province_adapter("湖南", 2025),
         ),
         policy=MODULE.CharterRuleExtractionPolicy(
             version="source-unit-v1",
@@ -68,6 +74,259 @@ def source_unit_request(
 
 
 class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
+    def test_model_supplied_major_codes_are_rejected(self) -> None:
+        text = "第一条 外语要求\n商务英语专业限招英语语种考生。\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "business-english-language",
+                                "rule_type": "OTHER_HARD",
+                                "scope": {
+                                    "major_group": "（02）",
+                                    "major_code": "12",
+                                },
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["商务英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "模型越权给出计划代码。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(result.unit_outcomes[0].disposition, "UNSUPPORTED")
+        self.assertEqual(
+            result.unit_outcomes[0].failure_code,
+            "RULE_MODEL_OUTPUT_MALFORMED",
+        )
+        self.assertEqual(
+            [len(request.units) for request in model.requests],
+            [1, 1, 1],
+        )
+
+    def test_model_plan_context_is_limited_to_relevant_offers(self) -> None:
+        text = "第一条 外语要求\n商务英语专业限招英语语种考生。\n"
+
+        def respond(request):
+            self.assertIn("商务英语", request.candidate_plan_text)
+            self.assertNotIn(
+                "计算机科学与技术",
+                request.candidate_plan_text,
+            )
+            self.assertFalse(
+                any(
+                    "|英语|" in f"|{line}|"
+                    for line in request.candidate_plan_text.splitlines()
+                ),
+                request.candidate_plan_text,
+            )
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "business-english-language",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["商务英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "明确商务英语。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                plan_rows=(
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "11",
+                        "major_name": "英语",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（02）",
+                        "major_code": "12",
+                        "major_name": "商务英语",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（03）",
+                        "major_code": "13",
+                        "major_name": "计算机科学与技术",
+                        "major_note": "",
+                    },
+                ),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        candidate = result.candidates[0]
+        compilation = candidate["scope_compilation"]
+        self.assertEqual(compilation["status"], "COMPILED")
+        self.assertEqual(
+            [
+                (
+                    offer["category"],
+                    offer["batch"],
+                    offer["major_group"],
+                    offer["major_code"],
+                    offer["major_name"],
+                )
+                for offer in compilation["offers"]
+            ],
+            [("物理类", "本科批", "（02）", "12", "商务英语")],
+        )
+        self.assertNotIn(
+            "major_codes",
+            candidate["normalized_rule"].get("scope", {}),
+        )
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertFalse(candidate["requires_manual_review"])
+        self.assertEqual(len(result.rule_templates), 1)
+        self.assertEqual(
+            result.rule_templates[0]["major_names"],
+            ["商务英语"],
+        )
+        self.assertEqual(
+            candidate["rule_template_id"],
+            result.rule_templates[0]["template_id"],
+        )
+
+    def test_empty_scope_without_all_major_evidence_needs_review(self) -> None:
+        text = "第一条 资格要求\n不符合者不予录取。\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "unscoped-hard-rule",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "required_profile_fields": ["gender"],
+                                "expression": {
+                                    "op": "EQ",
+                                    "field": "gender",
+                                    "value": "FEMALE",
+                                },
+                                "reason_code": "GENDER_RESTRICTION",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "不符合者不予录取。",
+                                        "role": "SUPPORT",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "模型省略了专业范围。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        candidate = result.candidates[0]
+        self.assertEqual(
+            candidate["scope_compilation"]["status"],
+            "NEEDS_REVIEW",
+        )
+        self.assertEqual(candidate["compile_status"], "NEEDS_REVIEW")
+        self.assertTrue(candidate["requires_manual_review"])
+        self.assertIn(
+            "ALL_MAJORS_EVIDENCE_REQUIRED",
+            candidate["compile_reason"],
+        )
+        self.assertEqual(len(result.rule_templates), 1)
+        self.assertEqual(result.rule_templates[0]["major_names"], [])
+        self.assertEqual(
+            candidate["rule_template_id"],
+            result.rule_templates[0]["template_id"],
+        )
+
     def test_complete_batch_returns_exactly_one_disposition_per_requested_unit(
         self,
     ) -> None:
@@ -92,7 +351,8 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                             {
                                 "rule_key": "english-language-only",
                                 "rule_type": "OTHER_HARD",
-                                "scope": {},
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语"],
                                 "required_profile_fields": [
                                     "foreign_language"
                                 ],
@@ -399,7 +659,8 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                                 {
                                     "rule_key": "english-language-only",
                                     "rule_type": "OTHER_HARD",
-                                    "scope": {},
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": ["英语"],
                                     "required_profile_fields": [
                                         "foreign_language"
                                     ],
@@ -472,7 +733,8 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                             {
                                 "rule_key": "marital-status",
                                 "rule_type": "OTHER_HARD",
-                                "scope": {},
+                                "scope_basis": "UNKNOWN",
+                                "major_names": [],
                                 "required_profile_fields": [
                                     "marital_status"
                                 ],

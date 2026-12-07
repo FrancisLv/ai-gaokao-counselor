@@ -901,12 +901,68 @@ export interface CharterRuleReviewCandidate {
   source_text: string;
   clause_classification: string;
   normalized_rule_json: string;
+  scope_compilation?: CharterMajorScopeCompilation | null;
+  scope_confirmation?: CharterRuleScopeConfirmation | null;
   compile_status: string;
   compile_reason: string;
   review_status: string;
   reviewed_by: string;
   reviewed_at: string;
   created_at: string;
+}
+
+export interface CharterMajorScopeOffer {
+  province: string;
+  application_year: number;
+  category: string;
+  batch: string;
+  major_group: string;
+  major_code: string;
+  major_name: string;
+}
+
+export interface CharterMajorScopeDiagnostic {
+  code: string;
+  source_major_name?: string;
+  candidate_offers?: CharterMajorScopeOffer[];
+  adapter_version?: string;
+  adapter_sha256?: string;
+  plan_snapshot_sha256?: string;
+}
+
+export interface CharterMajorScopeCompilation {
+  scope_basis: string;
+  source_major_names: string[];
+  compiled_scope_status:
+    | "COMPILED"
+    | "PARTIAL"
+    | "ALL_MAJORS"
+    | "NOT_APPLICABLE"
+    | "AMBIGUOUS"
+    | "NEEDS_REVIEW"
+    | "INVALID";
+  compiled_offers: CharterMajorScopeOffer[];
+  matches: Array<{
+    source_major_name: string;
+    match_kind: "DIRECT" | "ALIAS" | "CONTAINED" | string;
+    offers: CharterMajorScopeOffer[];
+  }>;
+  missing_major_names: string[];
+  ambiguous_major_names: string[];
+  diagnostics: CharterMajorScopeDiagnostic[];
+  adapter_version: string;
+  adapter_sha256: string;
+  plan_snapshot_sha256: string;
+  dependency_sha256: string;
+}
+
+export interface CharterRuleScopeConfirmation {
+  confirmation_id: string;
+  dependency_sha256: string;
+  plan_snapshot_sha256: string;
+  rationale: string;
+  confirmed_by: string;
+  confirmed_at: string;
 }
 
 export interface CharterRuleReviewSourceUnit {
@@ -972,6 +1028,7 @@ export interface CharterRuleReview {
   review_completed_by: string;
   review_completed_at: string;
   feedback_reason_options: RuleFeedbackReasonOption[];
+  review_blockers?: string[];
 }
 
 export interface AdminRuleReviewTask {

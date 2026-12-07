@@ -157,6 +157,8 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "quote 必须逐字出现在该单元 text 中，context_text 只能帮助解析指代，"
     "不得作为当前单元证据。不得补造原文没有的学校、专业、数值或条件。"
     "scope_basis 和 major_names 只记录原文专业范围语义；专业代码绑定由确定性代码完成。"
+    "规则不得输出 scope、major_group、major_code 或 major_codes；"
+    "甚至原文给出代码时，也只能记录原文专业名称和范围依据。"
     "required_profile_fields 必须与 expression 实际引用字段完全一致。"
     "expression 表示命中即拒绝的违规条件。只输出符合已注册 JSON Schema 的对象。"
 )
@@ -587,9 +589,15 @@ def rule_extract_units_schema() -> dict:
         json.dumps(legacy["properties"]["rules"]["items"])
     )
     rule_schema["required"] = [
-        *rule_schema["required"],
+        field
+        for field in rule_schema["required"]
+        if field != "scope"
+    ] + [
+        "scope_basis",
+        "major_names",
         "evidence",
     ]
+    rule_schema["properties"].pop("scope", None)
     rule_schema["properties"]["evidence"] = {
         "type": "array",
         "minItems": 1,

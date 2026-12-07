@@ -5,6 +5,8 @@ import {
   activationStatusLabel,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
+  filterCandidatesByMajorScope,
+  majorScopeStatusLabel,
   mapCandidatesToClauses,
   readinessBlockingLabel,
   ruleSetStatusLabel,
@@ -15,6 +17,47 @@ import {
 } from "./charterRuleReviewModel";
 
 describe("charter rule review model", () => {
+  it("filters ambiguous and unconfirmed all-major scopes", () => {
+    const candidates = [
+      {
+        candidate_id: "ambiguous",
+        scope_compilation: {
+          scope_basis: "MAJOR_GROUP",
+          compiled_scope_status: "AMBIGUOUS",
+        },
+      },
+      {
+        candidate_id: "all-majors",
+        scope_compilation: {
+          scope_basis: "ALL_MAJORS_EXPLICIT",
+          compiled_scope_status: "NEEDS_REVIEW",
+        },
+      },
+      {
+        candidate_id: "compiled",
+        scope_compilation: {
+          scope_basis: "NAMED_MAJORS",
+          compiled_scope_status: "COMPILED",
+        },
+      },
+    ] as Parameters<typeof filterCandidatesByMajorScope>[0];
+
+    expect(
+      filterCandidatesByMajorScope(candidates, "scope_exception").map(
+        (candidate) => candidate.candidate_id,
+      ),
+    ).toEqual(["ambiguous", "all-majors"]);
+    expect(
+      filterCandidatesByMajorScope(
+        candidates,
+        "all_majors_unconfirmed",
+      ).map((candidate) => candidate.candidate_id),
+    ).toEqual(["all-majors"]);
+    expect(majorScopeStatusLabel("AMBIGUOUS")).toBe(
+      "专业身份冲突，禁止发布",
+    );
+  });
+
   it("translates technical review states for reviewers", () => {
     expect(ruleSetStatusLabel("REVIEW_READY")).toBe("待抽样");
     expect(ruleSetStatusLabel("PUBLISHED")).toBe("已发布");

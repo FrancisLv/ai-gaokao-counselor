@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   activateCharterRuleSetProvince,
   approveCharterRuleSet,
+  confirmAdminCharterRuleAllMajors,
   GatewayError,
   getCharterRuleSetReadiness,
   getAdminCharterRuleReview,
@@ -40,7 +41,11 @@ import {
   visibleRuleCandidates,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
+  filterCandidatesByMajorScope,
+  majorScopeBasisLabel,
+  majorScopeStatusLabel,
   type CharterClause,
+  type MajorScopeFilter,
   type RuleSourceUnitFilter,
 } from "./charterRuleReviewModel";
 import { explainRule } from "./ruleExplanation";
@@ -58,6 +63,7 @@ const selectedDocumentID = ref("");
 const selectedCandidateID = ref("");
 const selectedClauseID = ref("");
 const unitFilter = ref<RuleSourceUnitFilter>("all");
+const majorScopeFilter = ref<MajorScopeFilter>("all");
 const skillOpen = ref(false);
 const samplingOpen = ref(false);
 const busy = ref(false);
@@ -82,6 +88,14 @@ const sourceUnitFilters: Array<{
   { value: "hard_cue", label: "硬提示" },
   { value: "zero_candidate", label: "零候选未处置" },
 ];
+const majorScopeFilters: Array<{
+  value: MajorScopeFilter;
+  label: string;
+}> = [
+  { value: "all", label: "全部范围" },
+  { value: "scope_exception", label: "范围异常" },
+  { value: "all_majors_unconfirmed", label: "全部专业待确认" },
+];
 
 const canReview = computed(() =>
   session.value.roles.includes("RULE_REVIEWER"),
@@ -90,7 +104,12 @@ const canPublish = computed(() =>
   session.value.roles.includes("RULE_PUBLISHER"),
 );
 const candidates = computed(() =>
-  visibleRuleCandidates(review.value?.candidates ?? []),
+  visibleRuleCandidates(
+    filterCandidatesByMajorScope(
+      review.value?.candidates ?? [],
+      majorScopeFilter.value,
+    ),
+  ),
 );
 const activeHardRuleCandidates = computed(() =>
   (review.value?.candidates ?? []).filter(
@@ -102,6 +121,11 @@ const activeHardRuleCandidates = computed(() =>
 const charterApprovalBlockers = computed(() => {
   if (!review.value) return [];
   const blockers: string[] = [];
+  if ((review.value.review_blockers ?? []).length) {
+    blockers.push(
+      `专业范围门禁尚未通过：${(review.value.review_blockers ?? []).join("、")}`,
+    );
+  }
   const hardRules = activeHardRuleCandidates.value;
   if (!hardRules.length) {
     blockers.push("当前章程没有可批准的有效硬规则。");
@@ -180,6 +204,7 @@ const activeJobs = computed(
       (job) => job.status === "QUEUED" || job.status === "RUNNING",
     ) ?? [],
 );
+const reviewBlockers = computed(() => review.value?.review_blockers ?? []);
 const blockingJobs = computed(
   () =>
     review.value?.jobs.filter((job) => job.status !== "SUCCEEDED") ?? [],
@@ -395,6 +420,28 @@ async function approveCharter(): Promise<void> {
     latestRuleSet.value = ruleSet;
     notice.value = "整份章程已批准，正在生成所选省份的规则投影。";
     await loadReview();
+  });
+}
+
+async function confirmAllMajors(
+  candidate: CharterRuleReviewCandidate,
+): Promise<void> {
+  const compilation = candidate.scope_compilation;
+  if (!selectedBatch.value || !compilation) return;
+  const rationale = window.prompt(
+    "请填写确认“全部招生专业”适用的具名审核依据：",
+  )?.trim();
+  if (!rationale) return;
+  await run(async () => {
+    review.value = await confirmAdminCharterRuleAllMajors({
+      batchId: selectedBatch.value!.batchId,
+      candidateId: candidate.candidate_id,
+      dependencySha256: compilation.dependency_sha256,
+      planSnapshotSha256: compilation.plan_snapshot_sha256,
+      rationale,
+      idempotencyKey: newKey("confirm-all-majors"),
+    });
+    notice.value = "已记录具名“全部专业”确认。";
   });
 }
 
@@ -1124,6 +1171,24 @@ function jobStatusLabel(status: string): string {
             批准整份章程
           </button>
         </header>
+        <div class="charter-unit-filters" aria-label="专业范围筛选">
+          <button
+            v-for="filter in majorScopeFilters"
+            :key="filter.value"
+            type="button"
+            class="secondary compact-button"
+            :class="{ active: majorScopeFilter === filter.value }"
+            @click="majorScopeFilter = filter.value"
+          >
+            {{ filter.label }}
+          </button>
+        </div>
+        <p
+          v-if="reviewBlockers.length"
+          class="charter-rule-evidence-missing"
+        >
+          服务端专业范围门禁：{{ reviewBlockers.join("、") }}
+        </p>
         <div class="charter-rule-list">
           <article
             v-for="candidate in candidates"
@@ -1150,6 +1215,93 @@ function jobStatusLabel(status: string): string {
               未能自动定位到可靠原文证据，请根据条款位置人工核对。
             </p>
             <p>{{ candidate.source_section || "未标注章节" }}</p>
+            <details
+              v-if="candidate.scope_compilation"
+              class="technical-details compact-details"
+              open
+            >
+              <summary>
+                专业范围 ·
+                {{
+                  majorScopeStatusLabel(
+                    candidate.scope_compilation.compiled_scope_status,
+                  )
+                }}
+              </summary>
+              <p>
+                范围依据：
+                {{
+                  majorScopeBasisLabel(
+                    candidate.scope_compilation.scope_basis,
+                  )
+                }}
+                · 适配器
+                {{ candidate.scope_compilation.adapter_version || "缺失" }}
+              </p>
+              <p>
+                原文专业名：
+                {{
+                  candidate.scope_compilation.source_major_names.join("、") ||
+                  "无"
+                }}
+              </p>
+              <p
+                v-for="diagnostic in candidate.scope_compilation.diagnostics"
+                :key="`${candidate.candidate_id}-${diagnostic.code}`"
+              >
+                {{ diagnostic.code }}
+                <template v-if="diagnostic.source_major_name">
+                  · {{ diagnostic.source_major_name }}
+                </template>
+                <template v-if="diagnostic.adapter_version">
+                  · 适配器 {{ diagnostic.adapter_version }}
+                </template>
+                <template v-if="diagnostic.plan_snapshot_sha256">
+                  · 计划快照 {{ diagnostic.plan_snapshot_sha256.slice(0, 12) }}
+                </template>
+              </p>
+              <p
+                v-for="offer in candidate.scope_compilation.diagnostics.flatMap(
+                  (diagnostic) => diagnostic.candidate_offers ?? [],
+                )"
+                :key="`candidate-${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
+              >
+                候选计划行：{{ offer.category }} / {{ offer.batch }} /
+                专业组 {{ offer.major_group }} / 代码 {{ offer.major_code }} /
+                {{ offer.major_name }}
+              </p>
+              <p
+                v-for="offer in candidate.scope_compilation.compiled_offers"
+                :key="`${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
+              >
+                {{ offer.category }} / {{ offer.batch }} /
+                专业组 {{ offer.major_group }} / 代码 {{ offer.major_code }} /
+                {{ offer.major_name }}
+              </p>
+              <p
+                v-if="
+                  candidate.scope_compilation.scope_basis ===
+                    'ALL_MAJORS_EXPLICIT' &&
+                  candidate.scope_compilation.compiled_scope_status ===
+                    'NEEDS_REVIEW' &&
+                  !candidate.scope_confirmation
+                "
+              >
+                模型未提供明确全部专业证据，必须由审核员具名确认。
+                <button
+                  type="button"
+                  class="secondary compact-button"
+                  :disabled="busy"
+                  @click.stop="confirmAllMajors(candidate)"
+                >
+                  确认全部专业
+                </button>
+              </p>
+              <p v-else-if="candidate.scope_confirmation">
+                已由 {{ candidate.scope_confirmation.confirmed_by }}
+                确认：{{ candidate.scope_confirmation.rationale }}
+              </p>
+            </details>
             <details class="technical-details compact-details">
               <summary>查看规则解释</summary>
               <p>{{ ruleSummary(candidate) }}</p>

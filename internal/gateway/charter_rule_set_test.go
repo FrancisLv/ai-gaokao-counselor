@@ -42,6 +42,57 @@ func TestExecutableRuleScopeUsesDeduplicatedSortedCodes(t *testing.T) {
 	}
 }
 
+func TestExecutableBindingsPreserveMajorGroup(t *testing.T) {
+	bindings, err := expandCharterExecutableBindings(
+		[]charterExecutableBinding{
+			{
+				TemplateID:      "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+				UniversityID:    2578,
+				ApplicationYear: 2025,
+				Province:        "湖南",
+				Category:        "物理类",
+				Batch:           "本科批",
+				MatchedOffers: []byte(
+					`[` +
+						`{"major_group":"（01）","major_code":"16","major_name":"农学"},` +
+						`{"major_group":"（02）","major_code":"16","major_name":"智慧农业"}` +
+						`]`,
+				),
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bindings) != 2 {
+		t.Fatalf("bindings = %#v", bindings)
+	}
+	if deduped := dedupeCharterExecutableBindings(bindings); len(deduped) != 2 {
+		t.Fatalf("deduped bindings = %#v", deduped)
+	}
+	for index, group := range []string{"（01）", "（02）"} {
+		if bindings[index].MajorGroup != group {
+			t.Fatalf("binding[%d] = %#v", index, bindings[index])
+		}
+		scope, err := executableRuleScope(bindings[index])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			MajorGroup string   `json:"major_group"`
+			MajorCodes []string `json:"major_codes"`
+		}
+		if err := json.Unmarshal(scope, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.MajorGroup != group ||
+			len(decoded.MajorCodes) != 1 ||
+			decoded.MajorCodes[0] != "16" {
+			t.Fatalf("scope = %s", scope)
+		}
+	}
+}
+
 func TestNotApplicableProjectionDoesNotBlockPublish(t *testing.T) {
 	item := CharterRuleSetProvinceReadiness{
 		Province:           "湖南",

@@ -73,6 +73,31 @@ function reviewPayload() {
         clause_classification: "HARD_REQUIREMENT",
         normalized_rule_json:
           '{"rule_key":"english","rule_type":"SUBJECT_REQUIREMENT","scope":{"province":"湖南","application_year":2025,"category":"历史类","batch":"本科批","university_id":1},"required_profile_fields":["foreign_language"],"expression":{"op":"NEQ","field":"foreign_language","value":"英语"},"reason_code":"ENGLISH_ONLY"}',
+        scope_compilation: {
+          scope_basis: "NAMED_MAJORS",
+          source_major_names: ["英语"],
+          compiled_scope_status: "COMPILED",
+          compiled_offers: [
+            {
+              province: "湖南",
+              application_year: 2025,
+              category: "历史类",
+              batch: "本科批",
+              major_group: "（01）",
+              major_code: "11",
+              major_name: "英语",
+            },
+          ],
+          matches: [],
+          missing_major_names: [],
+          ambiguous_major_names: [],
+          diagnostics: [],
+          adapter_version: "hunan-2025-v1",
+          adapter_sha256: "b".repeat(64),
+          plan_snapshot_sha256: "c".repeat(64),
+          dependency_sha256: "d".repeat(64),
+        },
+        scope_confirmation: null,
         compile_status: "VALID",
         compile_reason: "",
         review_status: "PENDING",
@@ -136,6 +161,7 @@ function reviewPayload() {
         description: "原文明确存在不得录取、限报或退档条件。",
       },
     ],
+    review_blockers: [],
   };
 }
 
@@ -183,6 +209,8 @@ describe("charter rule review page", () => {
     expect(wrapper.text()).toContain("R1");
     expect(wrapper.text()).toContain("外语语种要求为英语");
     expect(wrapper.text()).toContain("其他专业不限语种");
+    expect(wrapper.text()).toContain("专业范围已唯一编译");
+    expect(wrapper.text()).toContain("专业组 （01） / 代码 11 / 英语");
     expect(wrapper.get(".charter-rule-evidence").text()).toContain(
       "报考英语专业的考生，外语语种要求为英语。",
     );

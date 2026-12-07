@@ -56,6 +56,8 @@ type AdminCandidate struct {
 	SourceSHA256             string
 	ClauseClassification     string
 	NormalizedRuleJSON       string
+	ScopeCompilationJSON     string
+	ScopeConfirmationJSON    string
 	CompileStatus            string
 	CompileReason            string
 	RequiresManualReview     bool
@@ -169,6 +171,7 @@ type AdminStore interface {
 	SubmitRuleExtractionFeedback(context.Context, string, RuleExtractionFeedbackInput) (CharterRuleReview, error)
 	RetryRuleReextractionJob(context.Context, string, string) (CharterRuleReview, error)
 	CompleteCharterRuleExtractionReview(context.Context, string, string, string) (CharterRuleReview, error)
+	ConfirmCharterRuleAllMajors(context.Context, string, CharterRuleScopeConfirmationInput) (CharterRuleReview, error)
 	PublishRuleExtractionSkill(context.Context, string, string) (RuleExtractionSkill, error)
 	PromoteCandidate(context.Context, string, string) (string, int, error)
 	AttestCoverage(context.Context, string, string, string, map[string]any, string) error
@@ -494,6 +497,8 @@ func (p *PostgresAdmin) GetBatch(
 		        candidate.source_text, candidate.source_sha256,
 		        candidate.clause_classification,
 		        COALESCE(candidate.normalized_rule::text, ''),
+		        COALESCE(scope_compilation.compilation::text, ''),
+		        COALESCE(scope_confirmation.confirmation::text, ''),
 		        candidate.compile_status, candidate.compile_reason,
 		        candidate.requires_manual_review,
 		        COALESCE(candidate.rule_template_id, ''),
@@ -512,6 +517,20 @@ func (p *PostgresAdmin) GetBatch(
 		        COALESCE(resolution.resolution_reason, ''),
 		        COALESCE(resolution.resolved_candidate_id::text, '')
 		 FROM rule_extraction_candidate candidate
+		 LEFT JOIN LATERAL (
+		     SELECT to_jsonb(scope) AS compilation
+		     FROM rule_major_scope_compilation scope
+		     WHERE scope.batch_id = candidate.batch_id
+		       AND scope.candidate_id = candidate.candidate_id
+		     LIMIT 1
+		 ) scope_compilation ON TRUE
+		 LEFT JOIN LATERAL (
+		     SELECT to_jsonb(confirmation) AS confirmation
+		     FROM rule_scope_confirmation confirmation
+		     WHERE confirmation.batch_id = candidate.batch_id
+		       AND confirmation.candidate_id = candidate.candidate_id
+		     LIMIT 1
+		 ) scope_confirmation ON TRUE
 		 LEFT JOIN LATERAL (
 		     SELECT finding.value ->> 'kind' AS kind,
 		            finding.value ->> 'source_quote' AS source_quote,
@@ -555,6 +574,8 @@ func (p *PostgresAdmin) GetBatch(
 			&candidate.SourceSHA256,
 			&candidate.ClauseClassification,
 			&candidate.NormalizedRuleJSON,
+			&candidate.ScopeCompilationJSON,
+			&candidate.ScopeConfirmationJSON,
 			&candidate.CompileStatus,
 			&candidate.CompileReason,
 			&candidate.RequiresManualReview,

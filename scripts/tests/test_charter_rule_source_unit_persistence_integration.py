@@ -63,7 +63,8 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                         {
                             "rule_key": "english-language-only",
                             "rule_type": "OTHER_HARD",
-                            "scope": {},
+                            "scope_basis": "NAMED_MAJORS",
+                            "major_names": ["英语"],
                             "required_profile_fields": ["foreign_language"],
                             "expression": {
                                 "op": "NEQ",
@@ -241,6 +242,15 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     """,
                     (batch_id,),
                 ).fetchone()["extraction_contract_version"]
+                compilations = conn.execute(
+                    """
+                    SELECT scope_basis, compiled_scope_status,
+                           source_major_names, compiled_offers
+                    FROM rule_major_scope_compilation
+                    WHERE batch_id = %s::uuid
+                    """,
+                    (batch_id,),
+                ).fetchall()
 
             self.assertEqual(len(dispositions), 2)
             self.assertEqual(
@@ -274,6 +284,14 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 contract_version,
                 "SOURCE_UNIT_COVERAGE_V1",
             )
+            self.assertEqual(len(compilations), 1)
+            self.assertEqual(compilations[0]["scope_basis"], "NAMED_MAJORS")
+            self.assertEqual(
+                compilations[0]["compiled_scope_status"],
+                "NEEDS_REVIEW",
+            )
+            self.assertEqual(compilations[0]["source_major_names"], ["英语"])
+            self.assertEqual(compilations[0]["compiled_offers"], [])
         finally:
             if university_id:
                 with psycopg.connect(dsn) as conn:

@@ -216,6 +216,17 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 	if err != nil {
 		return CharterRuleSet{}, ErrAdminConflict
 	}
+	batch, batchCandidates, err := p.GetBatch(ctx, input.BatchID)
+	if err != nil {
+		return CharterRuleSet{}, err
+	}
+	if blockers := majorScopeBlockersForDoc(
+		batchCandidates,
+		input.DocID,
+		batch.PromptTemplateKey == "m8_rule_extract_units",
+	); len(blockers) > 0 {
+		return CharterRuleSet{}, ErrAdminConflict
+	}
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -701,6 +712,7 @@ type charterExecutableBinding struct {
 	Province         string
 	Category         string
 	Batch            string
+	MajorGroup       string
 	MatchedOffers    []byte
 }
 
@@ -803,6 +815,10 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		return CharterRuleSetReadiness{}, err
 	}
 	rows.Close()
+	bindings, err = expandCharterExecutableBindings(bindings)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
 	bindings = dedupeCharterExecutableBindings(bindings)
 	if len(bindings) == 0 {
 		return CharterRuleSetReadiness{}, ErrAdminConflict
@@ -985,6 +1001,7 @@ func executableRuleScope(
 	}
 	codes := []string{}
 	seen := map[string]bool{}
+	groups := map[string]bool{}
 	for _, offer := range offers {
 		code := strings.TrimSpace(offer.MajorCode)
 		if code == "" || seen[code] {
@@ -992,19 +1009,32 @@ func executableRuleScope(
 		}
 		seen[code] = true
 		codes = append(codes, code)
+		if group := strings.TrimSpace(offer.MajorGroup); group != "" {
+			groups[group] = true
+		}
 	}
 	sort.Strings(codes)
-	if len(codes) == 0 {
+	if len(codes) == 0 || len(groups) > 1 {
 		return nil, ErrAdminConflict
 	}
-	return json.Marshal(map[string]any{
+	scope := map[string]any{
 		"province":         binding.Province,
 		"application_year": binding.ApplicationYear,
 		"category":         binding.Category,
 		"batch":            binding.Batch,
 		"university_id":    binding.UniversityID,
 		"major_codes":      codes,
-	})
+	}
+	group := strings.TrimSpace(binding.MajorGroup)
+	if group == "" && len(groups) == 1 {
+		for value := range groups {
+			group = value
+		}
+	}
+	if group != "" {
+		scope["major_group"] = group
+	}
+	return json.Marshal(scope)
 }
 
 func executableRuleID(
@@ -1017,6 +1047,7 @@ func executableRuleID(
 		binding.Province,
 		binding.Category,
 		binding.Batch,
+		binding.MajorGroup,
 	}, "\x00")
 	return "charter_rule_" + ruleReviewHash(raw)[:24]
 }
@@ -1032,6 +1063,7 @@ func dedupeCharterExecutableBindings(
 			binding.Province,
 			binding.Category,
 			binding.Batch,
+			binding.MajorGroup,
 		}, "\x00")
 		if seen[key] {
 			continue
@@ -1040,6 +1072,50 @@ func dedupeCharterExecutableBindings(
 		result = append(result, binding)
 	}
 	return result
+}
+
+func expandCharterExecutableBindings(
+	bindings []charterExecutableBinding,
+) ([]charterExecutableBinding, error) {
+	expanded := []charterExecutableBinding{}
+	for _, binding := range bindings {
+		var offers []struct {
+			MajorGroup string `json:"major_group"`
+			MajorCode  string `json:"major_code"`
+			MajorName  string `json:"major_name"`
+		}
+		if err := json.Unmarshal(binding.MatchedOffers, &offers); err != nil {
+			return nil, err
+		}
+		byGroup := map[string][]map[string]string{}
+		for _, offer := range offers {
+			group := strings.TrimSpace(offer.MajorGroup)
+			if strings.TrimSpace(offer.MajorCode) == "" {
+				continue
+			}
+			byGroup[group] = append(byGroup[group], map[string]string{
+				"major_group": group,
+				"major_code":  strings.TrimSpace(offer.MajorCode),
+				"major_name":  strings.TrimSpace(offer.MajorName),
+			})
+		}
+		groups := make([]string, 0, len(byGroup))
+		for group := range byGroup {
+			groups = append(groups, group)
+		}
+		sort.Strings(groups)
+		for _, group := range groups {
+			matchedOffers, err := json.Marshal(byGroup[group])
+			if err != nil {
+				return nil, err
+			}
+			item := binding
+			item.MajorGroup = group
+			item.MatchedOffers = matchedOffers
+			expanded = append(expanded, item)
+		}
+	}
+	return expanded, nil
 }
 
 func (p *PostgresAdmin) ActivateCharterRuleSetProvince(

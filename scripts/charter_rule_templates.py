@@ -165,6 +165,42 @@ def derive_candidate_rule_template(
     scope = normalized_rule.get("scope")
     if not isinstance(scope, dict):
         return None
+    scoped_plan_rows = plan_rows
+    for key in ("category", "batch"):
+        wanted = str(scope.get(key) or "").strip()
+        if wanted:
+            scoped_plan_rows = [
+                row
+                for row in scoped_plan_rows
+                if str(row.get(key) or "").strip() == wanted
+            ]
+    wanted_province = str(scope.get("province") or "").strip()
+    if wanted_province:
+        scoped_plan_rows = [
+            row
+            for row in scoped_plan_rows
+            if str(row.get("province") or wanted_province)
+            == wanted_province
+        ]
+    wanted_year = int(scope.get("application_year") or 0)
+    if wanted_year:
+        scoped_plan_rows = [
+            row
+            for row in scoped_plan_rows
+            if int(row.get("year") or wanted_year) == wanted_year
+        ]
+    wanted_group = physical._normalized_name(
+        str(scope.get("major_group") or "")
+    )
+    if wanted_group:
+        scoped_plan_rows = [
+            row
+            for row in scoped_plan_rows
+            if physical._normalized_name(
+                str(row.get("major_group") or "")
+            )
+            == wanted_group
+        ]
     major_code = str(scope.get("major_code") or "").strip()
     major_codes = {
         str(value).strip()
@@ -178,7 +214,7 @@ def derive_candidate_rule_template(
     if major_codes:
         selected_rows = [
             row
-            for row in plan_rows
+            for row in scoped_plan_rows
             if str(row.get("major_code") or "").strip() in major_codes
         ]
         if len(
@@ -192,7 +228,7 @@ def derive_candidate_rule_template(
         normalized_group = physical._normalized_name(major_group)
         selected_rows = [
             row
-            for row in plan_rows
+            for row in scoped_plan_rows
             if physical._normalized_name(
                 str(row.get("major_group") or "")
             )
@@ -200,13 +236,31 @@ def derive_candidate_rule_template(
         ]
         if not selected_rows:
             return None
-    major_names = sorted(
+    plan_major_names = sorted(
         {
             physical._normalized_name(str(row.get("major_name") or ""))
             for row in selected_rows
             if physical._normalized_name(str(row.get("major_name") or ""))
         }
     )
+    scope_basis = str(normalized_rule.get("scope_basis") or "").strip()
+    model_major_names = normalized_rule.get("major_names")
+    if isinstance(model_major_names, list):
+        major_names = list(
+            dict.fromkeys(
+                physical._normalized_name(str(name))
+                for name in model_major_names
+                if physical._normalized_name(str(name))
+            )
+        )
+    else:
+        major_names = plan_major_names
+    if (
+        scope_basis
+        and scope_basis != "ALL_MAJORS_EXPLICIT"
+        and not major_names
+    ):
+        return None
     rule_key = str(normalized_rule.get("rule_key") or "").strip()
     rule_type = str(normalized_rule.get("rule_type") or "").strip()
     expression = normalized_rule.get("expression")
@@ -250,6 +304,7 @@ def derive_candidate_rule_template(
         "expression": expression,
         "required_profile_fields": required_profile_fields,
         "reason_code": reason_code,
+        "scope_basis": scope_basis,
         "major_names": major_names,
         "applicability_mode": applicability_mode,
         "applicable_provinces": applicable_provinces,

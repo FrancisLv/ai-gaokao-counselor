@@ -322,6 +322,12 @@ def persist_source_unit_extraction(
                     batch_id=batch_id,
                     candidate=candidate,
                 )
+                _insert_scope_compilation(
+                    conn,
+                    batch_id=batch_id,
+                    candidate_id=candidate_id,
+                    candidate=candidate,
+                )
                 candidate_ids.append(candidate_id)
                 conn.execute(
                     """
@@ -459,4 +465,47 @@ def _insert_candidate(conn, *, batch_id: str, candidate: dict[str, Any]) -> str:
                 candidate.get("audit_finding_index"),
             ),
         ).fetchone()["candidate_id"]
+    )
+
+
+def _insert_scope_compilation(
+    conn,
+    *,
+    batch_id: str,
+    candidate_id: str,
+    candidate: dict[str, Any],
+) -> None:
+    compilation = candidate.get("scope_compilation")
+    if not isinstance(compilation, dict):
+        return
+    conn.execute(
+        """
+        INSERT INTO rule_major_scope_compilation (
+            batch_id, candidate_id, scope_basis, source_major_names,
+            compiled_scope_status, compiled_offers, matches,
+            missing_major_names, ambiguous_major_names, diagnostics,
+            adapter_version, adapter_sha256, plan_snapshot_sha256,
+            dependency_sha256
+        ) VALUES (
+            %s::uuid, %s::uuid, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, %s, %s
+        )
+        ON CONFLICT (candidate_id) DO NOTHING
+        """,
+        (
+            batch_id,
+            candidate_id,
+            compilation.get("scope_basis") or "UNKNOWN",
+            compilation.get("source_major_names") or [],
+            compilation.get("status") or "INVALID",
+            Jsonb(compilation.get("offers") or []),
+            Jsonb(compilation.get("matches") or []),
+            compilation.get("missing_major_names") or [],
+            compilation.get("ambiguous_major_names") or [],
+            Jsonb(compilation.get("diagnostics") or []),
+            compilation.get("adapter_version") or "",
+            compilation.get("adapter_sha256") or "",
+            compilation.get("plan_snapshot_sha256") or "",
+            compilation.get("dependency_sha256") or "",
+        ),
     )
