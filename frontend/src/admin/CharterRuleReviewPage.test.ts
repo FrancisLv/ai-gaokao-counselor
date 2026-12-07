@@ -618,7 +618,7 @@ describe("charter rule review page", () => {
     const exceptionUnits = wrapper.findAll(".charter-clause.source-unit");
     expect(exceptionUnits).toHaveLength(1);
     expect(exceptionUnits[0].text()).toContain("第十九条 特殊条件");
-    expect(exceptionUnits[0].text()).toContain("RULE_MODEL_SCHEMA_REJECTED");
+    expect(exceptionUnits[0].text()).toContain("抽取未完成");
     expect(exceptionUnits[0].text()).toContain(
       "供应商输出不符合已注册 response schema",
     );

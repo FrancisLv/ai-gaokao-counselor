@@ -199,6 +199,26 @@ export function bindingQualityLabel(status: string): string {
 export function readinessBlockingLabel(reason: string): string {
   return (
     {
+      EXTRACTION_LEGACY_READ_ONLY: "历史抽取批次只能查看",
+      EXTRACTION_REVIEW_NOT_COMPLETED: "请先完成抽取审核",
+      EVIDENCE_REVIEW_NOT_ATTESTED: "请先完成当前证据快照的审核签署",
+      EVIDENCE_REVIEW_STALE: "审核证据已变化，需要重新审核",
+      COVERAGE_UNIT_SET_EMPTY: "没有可用于完整性核对的条款",
+      COVERAGE_LEDGER_MISSING: "缺少条款覆盖账本",
+      COVERAGE_UNRESOLVED_UNITS: "仍有条款尚未处置",
+      COVERAGE_HARD_CUE_UNRESOLVED: "仍有硬性要求条款尚未处置",
+      COVERAGE_UNSUPPORTED_UNITS: "仍有条款无法转成规则",
+      COVERAGE_NO_RULE_RATIONALE_MISSING: "无需规则的理由尚未填写",
+      COVERAGE_ACCOUNTING_MISMATCH: "覆盖统计与条款明细不一致",
+      RULE_SET_SOURCE_SNAPSHOT_MISMATCH: "规则集与原文快照不一致",
+      REEXTRACTION_JOB_INCOMPLETE: "仍有重新抽取任务未完成",
+      PARSE_QUALITY_BLOCKING: "章程解析存在阻断问题",
+      RULE_SET_PROVINCES_REQUIRED: "请选择适用省份",
+      RULE_SET_PROVINCE_UNAVAILABLE: "所选省份不在当前招生计划中",
+      MAJOR_SCOPE_COMPILATION_MISSING: "规则尚未完成专业范围绑定",
+      RULE_NOT_COMPILABLE: "规则尚未通过结构校验",
+      RULE_MANUAL_REVIEW_REQUIRED: "规则仍需人工处理",
+      NO_APPROVABLE_HARD_RULES: "当前章程没有可批准的硬规则",
       NO_PROJECTION: "尚未生成省份投影",
       PROJECTION_EXCEPTION: "存在专业映射异常",
       PROJECTION_PENDING: "省份投影尚未完成",
@@ -208,6 +228,100 @@ export function readinessBlockingLabel(reason: string): string {
       SAMPLE_NOT_PASSED: "抽样尚未全部通过",
       PROVINCE_PROJECTION_NOT_READY: "省份投影尚未全部就绪",
     }[reason] ?? "存在未完成的审核条件"
+  );
+}
+
+export interface GroupedReviewBlocker {
+  code: string;
+  label: string;
+  message: string;
+  count: number;
+  sourceUnitIDs: string[];
+}
+
+export function groupReviewBlockers(
+  blockers: CharterRuleReviewBlocker[],
+): GroupedReviewBlocker[] {
+  const groups = new Map<string, GroupedReviewBlocker>();
+  for (const blocker of blockers) {
+    const current = groups.get(blocker.code);
+    if (current) {
+      current.count += 1;
+      if (
+        blocker.source_unit_id &&
+        !current.sourceUnitIDs.includes(blocker.source_unit_id)
+      ) {
+        current.sourceUnitIDs.push(blocker.source_unit_id);
+      }
+      continue;
+    }
+    groups.set(blocker.code, {
+      code: blocker.code,
+      label: readinessBlockingLabel(blocker.code),
+      message: blocker.message,
+      count: 1,
+      sourceUnitIDs: blocker.source_unit_id ? [blocker.source_unit_id] : [],
+    });
+  }
+  return [...groups.values()];
+}
+
+export function humanizeReviewMessage(message: string): string {
+  let result = message;
+  for (const code of [
+    "EXTRACTION_LEGACY_READ_ONLY",
+    "EXTRACTION_REVIEW_NOT_COMPLETED",
+    "EVIDENCE_REVIEW_NOT_ATTESTED",
+    "EVIDENCE_REVIEW_STALE",
+    "COVERAGE_UNIT_SET_EMPTY",
+    "COVERAGE_LEDGER_MISSING",
+    "COVERAGE_UNRESOLVED_UNITS",
+    "COVERAGE_HARD_CUE_UNRESOLVED",
+    "COVERAGE_UNSUPPORTED_UNITS",
+    "COVERAGE_NO_RULE_RATIONALE_MISSING",
+    "COVERAGE_ACCOUNTING_MISMATCH",
+    "RULE_SET_SOURCE_SNAPSHOT_MISMATCH",
+    "REEXTRACTION_JOB_INCOMPLETE",
+    "PARSE_QUALITY_BLOCKING",
+    "RULE_SET_PROVINCES_REQUIRED",
+    "RULE_SET_PROVINCE_UNAVAILABLE",
+    "MAJOR_SCOPE_COMPILATION_MISSING",
+    "RULE_NOT_COMPILABLE",
+    "RULE_MANUAL_REVIEW_REQUIRED",
+    "NO_APPROVABLE_HARD_RULES",
+  ]) {
+    result = result.split(code).join(readinessBlockingLabel(code));
+  }
+  return result;
+}
+
+export function parseDiagnosticLabel(code: string): string {
+  return (
+    {
+      EMPTY_BODY: "章程正文为空",
+      BODY_LENGTH_ABNORMAL: "正文长度异常",
+      ARTICLE_NUMBER_SEQUENCE_BROKEN: "条款编号不连续",
+      DUPLICATE_DIRECTORY: "疑似重复目录",
+      TABLE_RELATION_LOST: "表格结构可能丢失",
+      PDF_HEADER_FOOTER_DETECTED: "检测到页眉页脚",
+      PDF_READING_ORDER_UNCERTAIN: "PDF 阅读顺序可能不确定",
+    }[code] ?? "其他解析问题"
+  );
+}
+
+export function scopeDiagnosticLabel(code: string): string {
+  return (
+    {
+      DETERMINISTIC_PHYSICAL_SCOPE_COMPILED: "确定性体检范围已匹配",
+      DETERMINISTIC_PHYSICAL_SCOPE_INCOMPLETE: "确定性体检范围未完整匹配",
+      ALL_MAJORS_EVIDENCE_REQUIRED: "全部专业适用需要明确依据",
+      ALL_MAJORS_EXCEPTIONS_APPLIED: "已扣除全专业规则的例外范围",
+      AMBIGUOUS_GROUP_CONTEXT: "专业组上下文不唯一",
+      MAJOR_GROUP_CONTEXT_COMPILED: "专业组范围已唯一匹配",
+      MAJOR_SCOPE_MATCHED: "专业范围已匹配",
+      MAJOR_SCOPE_UNKNOWN: "专业范围无法确定",
+      NO_PLAN_MATCH: "当前招生计划没有对应专业",
+    }[code] ?? "专业范围需要人工核对"
   );
 }
 

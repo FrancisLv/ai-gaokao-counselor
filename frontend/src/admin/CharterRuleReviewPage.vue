@@ -39,6 +39,10 @@ import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
 import {
   mapCandidatesToClauses,
   activationStatusLabel,
+  groupReviewBlockers,
+  humanizeReviewMessage,
+  parseDiagnosticLabel,
+  scopeDiagnosticLabel,
   readinessBlockingLabel,
   ruleSetStatusLabel,
   summarizeMajorScope,
@@ -126,17 +130,13 @@ const candidates = computed(() =>
 );
 const charterApprovalBlockers = computed(() => {
   if (!review.value?.readiness) return [];
-  return [
-    ...new Set(
-      review.value.readiness.blockers
-        .filter(
-          (blocker) =>
-            blocker.stage === "RULE_SET_APPROVAL" &&
-            blocker.severity === "BLOCKER",
-        )
-        .map((blocker) => `${blocker.code}：${blocker.message}`),
+  return groupReviewBlockers(
+    review.value.readiness.blockers.filter(
+      (blocker) =>
+        blocker.stage === "RULE_SET_APPROVAL" &&
+        blocker.severity === "BLOCKER",
     ),
-  ];
+  );
 });
 const clauses = computed<CharterClause[]>(() =>
   review.value
@@ -183,6 +183,9 @@ const activeJobs = computed(
     ) ?? [],
 );
 const reviewBlockers = computed(() => review.value?.review_blockers ?? []);
+const reviewBlockerGroups = computed(() =>
+  groupReviewBlockers(reviewBlockers.value),
+);
 const blockingJobs = computed(
   () =>
     review.value?.jobs.filter((job) => job.status !== "SUCCEEDED") ?? [],
@@ -311,7 +314,9 @@ async function run(action: () => Promise<void>): Promise<void> {
     if (cause instanceof GatewayError && cause.status === 401) {
       authRequired.value = true;
     } else {
-      error.value = cause instanceof Error ? cause.message : String(cause);
+      error.value = humanizeReviewMessage(
+        cause instanceof Error ? cause.message : String(cause),
+      );
     }
   } finally {
     busy.value = false;
@@ -799,6 +804,13 @@ function evidenceSourceSection(evidence: CharterRuleReviewEvidence): string {
   );
 }
 
+function sourceUnitSectionName(unitID: string): string {
+  return (
+    review.value?.source_units.find((unit) => unit.unit_id === unitID)
+      ?.source_section ?? "未定位条款"
+  );
+}
+
 function reviewValidityLabel(validity: string): string {
   return (
     {
@@ -1020,8 +1032,6 @@ function parseDiagnosticLocation(
         <span>阻断 <strong>{{ parseQuality.counts.blocker }}</strong></span>
         <span>警告 <strong>{{ parseQuality.counts.warning }}</strong></span>
         <span>提示 <strong>{{ parseQuality.counts.info }}</strong></span>
-        <span>产物 <strong>{{ parseQuality.artifact_id }}</strong></span>
-        <span>策略 <strong>{{ parseQuality.quality_policy_version || "未知" }}</strong></span>
       </div>
       <p
         v-if="parseQuality.blocking_for_extraction"
@@ -1065,7 +1075,7 @@ function parseDiagnosticLocation(
           :data-severity="diagnostic.severity.toLowerCase()"
         >
           <header>
-            <strong>{{ diagnostic.code }}</strong>
+            <strong>{{ parseDiagnosticLabel(diagnostic.code) }}</strong>
             <span class="admin-chip">
               {{ parseDiagnosticSeverityLabel(diagnostic.severity) }}
             </span>
@@ -1075,7 +1085,12 @@ function parseDiagnosticLocation(
             {{ diagnostic.quote }}
           </blockquote>
           <details class="technical-details compact-details">
-            <summary>查看机器可读详情</summary>
+            <summary>查看技术信息</summary>
+            <p>诊断代码：{{ diagnostic.code }}</p>
+            <p>解析产物：{{ parseQuality.artifact_id }}</p>
+            <p>
+              质量策略：{{ parseQuality.quality_policy_version || "未知" }}
+            </p>
             <pre>{{ JSON.stringify(diagnostic.details, null, 2) }}</pre>
           </details>
         </article>
@@ -1153,9 +1168,23 @@ function parseDiagnosticLocation(
         <ul>
           <li
             v-for="blocker in charterApprovalBlockers"
-            :key="blocker"
+            :key="blocker.code"
           >
-            {{ blocker }}
+            <strong>{{ blocker.label }}</strong>
+            <span v-if="blocker.count > 1">（{{ blocker.count }} 处）</span>
+            <p>{{ blocker.message }}</p>
+            <details
+              v-if="blocker.sourceUnitIDs.length"
+              class="technical-details compact-details"
+            >
+              <summary>查看涉及条款</summary>
+              <p
+                v-for="unitID in blocker.sourceUnitIDs"
+                :key="`${blocker.code}-${unitID}`"
+              >
+                {{ sourceUnitSectionName(unitID) }}
+              </p>
+            </details>
           </li>
         </ul>
       </div>
@@ -1367,8 +1396,9 @@ function parseDiagnosticLocation(
                     v-if="clause.sourceUnit.failure_code"
                     class="admin-chip"
                     data-tone="error"
+                    :title="clause.sourceUnit.failure_code"
                   >
-                    {{ clause.sourceUnit.failure_code }}
+                    抽取未完成
                   </span>
                   <button
                     v-if="
@@ -1392,8 +1422,9 @@ function parseDiagnosticLocation(
                     :key="`${blocker.code}-${blocker.candidate_id}`"
                     class="admin-chip"
                     data-tone="error"
+                    :title="blocker.code"
                   >
-                    {{ blocker.code }}
+                    {{ readinessBlockingLabel(blocker.code) }}
                   </span>
                 </div>
               </div>
@@ -1504,16 +1535,22 @@ function parseDiagnosticLocation(
             {{ filter.label }}
           </button>
         </div>
-        <p
-          v-if="reviewBlockers.length"
+        <div
+          v-if="reviewBlockerGroups.length"
           class="charter-rule-evidence-missing"
         >
-          服务端门禁：{{
-            reviewBlockers
-              .map((blocker) => `${blocker.code}：${blocker.message}`)
-              .join("、")
-          }}
-        </p>
+          <strong>还有 {{ reviewBlockerGroups.length }} 类问题需要处理：</strong>
+          <ul>
+            <li
+              v-for="blocker in reviewBlockerGroups"
+              :key="blocker.code"
+            >
+              {{ blocker.label }}
+              <span v-if="blocker.count > 1">（{{ blocker.count }} 处）</span>
+              <small>{{ blocker.message }}</small>
+            </li>
+          </ul>
+        </div>
         <div class="charter-rule-list">
           <article
             v-for="candidate in candidates"
@@ -1570,12 +1607,18 @@ function parseDiagnosticLocation(
               class="charter-rule-blockers"
             >
               <span
-                v-for="blocker in blockersForCandidate(candidate.candidate_id)"
+                v-for="blocker in groupReviewBlockers(
+                  blockersForCandidate(candidate.candidate_id),
+                )"
                 :key="blocker.code"
                 class="admin-chip"
                 data-tone="error"
+                :title="blocker.code"
               >
-                {{ blocker.code }}：{{ blocker.message }}
+                {{ blocker.label }}
+                <template v-if="blocker.count > 1">
+                  （{{ blocker.count }} 处）
+                </template>
               </span>
             </div>
             <p>{{ candidate.source_section || "未标注章节" }}</p>
@@ -1628,8 +1671,9 @@ function parseDiagnosticLocation(
               <p
                 v-for="diagnostic in candidate.scope_compilation.diagnostics"
                 :key="`${candidate.candidate_id}-${diagnostic.code}`"
+                :title="diagnostic.code"
               >
-                {{ diagnostic.code }}
+                {{ scopeDiagnosticLabel(diagnostic.code) }}
                 <template v-if="diagnostic.source_major_name">
                   · {{ diagnostic.source_major_name }}
                 </template>
@@ -1775,7 +1819,12 @@ function parseDiagnosticLocation(
               :value="evidence.evidence_id"
             />
             <span>
-              <strong>{{ evidence.role }} · {{ evidence.source_unit_id }}</strong>
+              <strong
+                :title="`${evidence.role} · ${evidence.source_unit_id}`"
+              >
+                {{ evidenceRoleLabel(evidence.role) }} ·
+                {{ evidenceSourceSection(evidence) }}
+              </strong>
               <small>{{ evidence.quote }}</small>
             </span>
           </label>

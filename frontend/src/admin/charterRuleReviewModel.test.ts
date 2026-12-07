@@ -9,9 +9,13 @@ import {
   clauseRuleTextSegments,
   filterRuleSourceUnits,
   filterCandidatesByMajorScope,
+  groupReviewBlockers,
+  humanizeReviewMessage,
   majorScopeStatusLabel,
   mapCandidatesToClauses,
+  parseDiagnosticLabel,
   readinessBlockingLabel,
+  scopeDiagnosticLabel,
   ruleSetStatusLabel,
   sampleStatusLabel,
   selectRuleClauseExcerpt,
@@ -21,6 +25,39 @@ import {
 } from "./charterRuleReviewModel";
 
 describe("charter rule review model", () => {
+  it("groups repeated blockers into one business-facing issue", () => {
+    const blockers = ["u1", "u2", "u3"].map((unitID) => ({
+      code: "COVERAGE_UNSUPPORTED_UNITS",
+      message: "来源单元仍处于无法结构化的人工异常状态。",
+      stage: "REVIEW_COMPLETION" as const,
+      severity: "BLOCKER" as const,
+      candidate_id: "",
+      source_unit_id: unitID,
+    }));
+
+    expect(groupReviewBlockers(blockers)).toEqual([
+      {
+        code: "COVERAGE_UNSUPPORTED_UNITS",
+        label: "仍有条款无法转成规则",
+        message: "来源单元仍处于无法结构化的人工异常状态。",
+        count: 3,
+        sourceUnitIDs: ["u1", "u2", "u3"],
+      },
+    ]);
+  });
+
+  it("uses reviewer language instead of raw error enums", () => {
+    expect(humanizeReviewMessage(
+      "EXTRACTION_REVIEW_NOT_COMPLETED、COVERAGE_UNSUPPORTED_UNITS",
+    )).toBe("请先完成抽取审核、仍有条款无法转成规则");
+    expect(parseDiagnosticLabel("TABLE_RELATION_LOST")).toBe(
+      "表格结构可能丢失",
+    );
+    expect(scopeDiagnosticLabel("AMBIGUOUS_GROUP_CONTEXT")).toBe(
+      "专业组上下文不唯一",
+    );
+  });
+
   it("summarizes a professional scope before showing every plan row", () => {
     const compilation = {
       scope_basis: "NAMED_MAJORS",
