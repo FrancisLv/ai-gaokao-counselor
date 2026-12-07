@@ -791,6 +791,23 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             mark_failed.call_args.kwargs["error"],
         )
 
+    def test_unknown_extraction_version_fails_before_polling_database(
+        self,
+    ) -> None:
+        args = MODULE.argparse.Namespace(
+            dsn="postgresql://test",
+            extraction_version="future-v9",
+        )
+        connect = Mock(side_effect=AssertionError("must not connect"))
+        with patch.object(MODULE.psycopg, "connect", connect):
+            with self.assertRaisesRegex(
+                ValueError,
+                "UNSUPPORTED_CHARTER_RULE_EXTRACTION_VERSION:future-v9",
+            ):
+                MODULE.process_pending_once(args)
+
+        connect.assert_not_called()
+
     def test_gateway_transport_failure_marks_outstanding_item_failed(self) -> None:
         class FakeConnection:
             def __enter__(self):
@@ -969,6 +986,46 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             candidate["compile_reason"],
         )
         self.assertEqual(candidate["source_text"], chunk["text"])
+
+    def test_gateway_model_adapter_maps_schema_rejection_to_seam_error(
+        self,
+    ) -> None:
+        class FakeRpcError(MODULE.grpc.RpcError):
+            def code(self):
+                return MODULE.grpc.StatusCode.FAILED_PRECONDITION
+
+            def details(self):
+                return "供应商输出不符合已注册 response schema"
+
+        adapter = MODULE.GatewayRuleModelAdapter(
+            object(),
+            batch_id="batch-id",
+            config_release_id="config-release",
+            session_id="session-id",
+            run_id="run-id",
+        )
+        request = MODULE.RuleModelRequest(
+            chunk_id="chunk-1",
+            school_name="测试大学",
+            application_year=2025,
+            section_path="第二章 > 第十条",
+            context_text="",
+            source_text="英语专业限招英语语种考生。",
+            source_sha256="a" * 64,
+            profile_fields={},
+            candidate_plan_text="",
+            extraction_skill="",
+        )
+        with patch.object(
+            MODULE,
+            "extract_clause",
+            side_effect=FakeRpcError(),
+        ):
+            with self.assertRaisesRegex(
+                MODULE.RuleModelSchemaRejected,
+                "response schema",
+            ):
+                adapter.extract(request)
 
 
 if __name__ == "__main__":

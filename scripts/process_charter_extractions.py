@@ -22,9 +22,23 @@ from psycopg.types.json import Jsonb
 
 from api.llmgw.v1 import llmgw_pb2_grpc
 from api.llmgw.v1 import llmgw_pb2
-from rag.etl import DocMeta, split_charter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from charter_rule_extraction import (
+    LEGACY_EXTRACTION_VERSION,
+    CharterRuleExtractionPolicy,
+    CharterRuleExtractionRequest,
+    EnrollmentPlanSnapshot,
+    ParsedCharter,
+    RuleModelRequest,
+    RuleModelSchemaRejected,
+    apply_explicit_major_scope,
+    charter_chunks,
+    extraction_chunks as build_extraction_chunks,
+    prefer_deterministic_physical_candidates,
+    resolve_extraction_version,
+    sha256_text,
+)
 from extract_rule_candidates import (
     PROMPT_KEY as RULE_EXTRACT_PROMPT_KEY,
     PROMPT_VERSION as RULE_EXTRACT_PROMPT_VERSION,
@@ -99,6 +113,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config-release-id", required=True)
     parser.add_argument("--created-by", required=True)
     parser.add_argument("--model-id", default="deepseek-v4-pro")
+    parser.add_argument(
+        "--extraction-version",
+        default=LEGACY_EXTRACTION_VERSION,
+        help="规则抽取实现版本；未知版本失败关闭",
+    )
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument(
         "--reprocess-import-id",
@@ -112,10 +131,6 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--poll-interval", type=float, default=5.0)
     return parser.parse_args()
-
-
-def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def validate_worker_roles(roles: set[str]) -> None:
@@ -207,38 +222,6 @@ def chunk_text(text: str, *, max_chars: int = 600) -> list[str]:
     ]
 
 
-def charter_chunks(
-    text: str,
-    *,
-    max_chars: int = 600,
-) -> list[dict[str, str]]:
-    """Split a charter into clause-aware chunks with provenance and prior context."""
-    previous_context = ""
-    result = []
-    for chunk in split_charter(
-        text,
-        DocMeta(),
-        max_chunk_len=max_chars,
-        min_chunk_len=min(300, max_chars),
-    ):
-        current_text = chunk.text.strip()
-        if not current_text:
-            continue
-        result.append(
-            {
-                "text": current_text,
-                "section_path": chunk.section_path.strip(),
-                "context_text": previous_context,
-            }
-        )
-        previous_context = (
-            f"{chunk.section_path.strip()}\n{current_text}".strip()
-            if chunk.section_path.strip()
-            else current_text
-        )[:max_chars]
-    return result
-
-
 def load_pending(conn, limit: int) -> list[dict[str, Any]]:
     limit_sql = "LIMIT %s" if limit > 0 else ""
     parameters: list[Any] = []
@@ -306,38 +289,21 @@ def extraction_chunks(
     item: dict[str, Any],
     chunks: list[dict[str, str]],
 ) -> list[dict[str, Any]]:
-    doc_id = f"charter:{item['revision_id']}"
-    rows = []
-    for index, chunk in enumerate(chunks):
-        text = chunk["text"]
-        rows.append(
-            {
-                "chunk_id": f"{doc_id}:c{index:04d}",
-                "doc_id": doc_id,
-                "source_revision_id": item["revision_id"],
-                "section_path": chunk.get("section_path") or "",
-                "text": text,
-                "context_text": chunk.get("context_text") or "",
-                "text_sha256": sha256_text(text),
-                "title": item["title"],
-                "issuer": item["school_name"],
-                "school_id": str(item["university_id"]),
-                "university_id": item["university_id"],
-                "province": (
-                    item["provinces"][0]
-                    if len(item["provinces"]) == 1
-                    else ""
-                ),
-                "batch": (
-                    item["batches"][0]
-                    if len(item["batches"]) == 1
-                    else ""
-                ),
-                "document_type": "charter",
-                "application_year": item["application_year"],
-            }
-        )
-    return rows
+    return build_extraction_chunks(
+        ParsedCharter(
+            source_revision_id=str(item["revision_id"]),
+            title=str(item.get("title") or ""),
+            school_name=str(item.get("school_name") or ""),
+            school_id=str(item.get("university_id") or ""),
+            university_id=int(item.get("university_id") or 0),
+            application_year=int(item.get("application_year") or 0),
+            provinces=tuple(item.get("provinces") or ()),
+            categories=tuple(item.get("categories") or ()),
+            batches=tuple(item.get("batches") or ()),
+            text=str(item.get("text_content") or ""),
+        ),
+        chunks,
+    )
 
 
 def load_candidate_plan(
@@ -387,162 +353,6 @@ def load_candidate_plan(
         ),
     ]
     return rows, "\n".join(lines)
-
-
-def apply_explicit_major_scope(
-    candidates: list[dict[str, Any]],
-    *,
-    source_text: str,
-    plan_rows: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """给明确专业名称的语种/分数规则补上当前计划专业代码。"""
-    if not plan_rows:
-        return candidates
-    languages = ("英语", "日语", "俄语", "德语", "法语", "西班牙语")
-    score_sentence = next(
-        (
-            sentence
-            for sentence in re.split(r"[；。]", source_text)
-            if "外语成绩不低于" in sentence
-            and "中外合作办学" in sentence
-        ),
-        "",
-    )
-    score_rows = [
-        row
-        for row in plan_rows
-        if "中外合作办学" in str(row.get("major_note") or "")
-        and str(row.get("major_name") or "") in score_sentence
-    ]
-    language_groups: list[tuple[set[str], set[str], str]] = []
-    for sentence in re.split(r"[；。]", source_text):
-        if "限招" not in sentence or "语种考生" not in sentence:
-            continue
-        match = re.search(r"(.+?)(?:专业)?限招(.+?)语种考生", sentence)
-        if not match:
-            continue
-        names_text = re.sub(r"^\s*第[一二三四五六七八九十百]+条\s*", "", match.group(1))
-        names = {
-            str(row.get("major_name") or "")
-            for row in plan_rows
-            if str(row.get("major_name") or "") in names_text
-        }
-        allowed = {language for language in languages if language in match.group(2)}
-        if names and allowed:
-            language_groups.append((names, allowed, sentence.strip()))
-
-    for candidate in candidates:
-        rule = candidate.get("normalized_rule")
-        if not isinstance(rule, dict):
-            continue
-        scope = rule.get("scope")
-        if not isinstance(scope, dict):
-            continue
-        fields = rule.get("required_profile_fields")
-        if not isinstance(fields, list):
-            continue
-        selected: list[dict[str, Any]] = []
-        evidence_text = ""
-        if "single_subject_scores.英语" in fields:
-            selected = score_rows
-            evidence_text = score_sentence
-        elif fields == ["foreign_language"]:
-            allowed = _rule_allowed_languages(rule.get("expression"))
-            for names, group_allowed, sentence in language_groups:
-                if allowed == group_allowed:
-                    evidence_text = sentence
-                    selected.extend(
-                        row
-                        for row in plan_rows
-                        if str(row.get("major_name") or "") in names
-                    )
-        codes = sorted(
-            {
-                str(row.get("major_code") or "").strip()
-                for row in selected
-                if str(row.get("major_code") or "").strip()
-            },
-            key=lambda code: (len(code), code),
-        )
-        if codes:
-            scope["major_codes"] = codes
-            scope.pop("major_code", None)
-            scope.pop("major_group", None)
-        elif selected == [] and (
-            "single_subject_scores.英语" in fields
-            or (fields == ["foreign_language"] and _rule_allowed_languages(
-                rule.get("expression")
-            ))
-        ):
-            candidate["compile_status"] = "NEEDS_REVIEW"
-            candidate["compile_reason"] = (
-                "EXPLICIT_RULE_MAJOR_PLAN_NOT_FOUND: "
-                "原文专业名称无法映射到当前湖南招生计划"
-            )
-        if not evidence_text:
-            evidence_text = _rule_support_sentence(source_text, rule)
-        if evidence_text:
-            rule["evidence_text"] = evidence_text.strip()
-    return candidates
-
-
-def _rule_allowed_languages(expression: Any) -> set[str]:
-    if not isinstance(expression, dict):
-        return set()
-    if expression.get("field") == "foreign_language":
-        if expression.get("op") == "NEQ" and isinstance(expression.get("value"), str):
-            return {expression["value"]}
-    child = expression.get("child")
-    if expression.get("op") == "NOT" and isinstance(child, dict):
-        if child.get("field") == "foreign_language" and child.get("op") == "IN":
-            values = child.get("values")
-            if isinstance(values, list):
-                return {value for value in values if isinstance(value, str)}
-    return set()
-
-
-def _rule_support_sentence(source_text: str, rule: dict[str, Any]) -> str:
-    field = ""
-    expression = rule.get("expression")
-    if isinstance(expression, dict):
-        field = str(expression.get("field") or "")
-        if expression.get("op") == "NOT" and isinstance(expression.get("child"), dict):
-            field = str(expression["child"].get("field") or field)
-    if field.startswith("single_subject_scores."):
-        for sentence in re.split(r"[；。]", source_text):
-            if ("成绩" in sentence or "分" in sentence) and "英语" in sentence:
-                return sentence
-    if field == "foreign_language":
-        for sentence in re.split(r"[；。]", source_text):
-            if "语种" in sentence and "限招" in sentence:
-                return sentence
-    expression_values = _expression_string_values(expression)
-    for sentence in re.split(r"[；。]", source_text):
-        if any(value in sentence for value in expression_values):
-            return sentence
-    return ""
-
-
-def _expression_string_values(expression: Any) -> set[str]:
-    result: set[str] = set()
-    if isinstance(expression, str):
-        return result
-    if isinstance(expression, list):
-        for item in expression:
-            result.update(_expression_string_values(item))
-        return result
-    if not isinstance(expression, dict):
-        return result
-    value = expression.get("value")
-    if isinstance(value, str):
-        result.add(value)
-    values = expression.get("values")
-    if isinstance(values, list):
-        result.update(item for item in values if isinstance(item, str))
-    child = expression.get("child")
-    if child is not None:
-        result.update(_expression_string_values(child))
-    return result
 
 
 def load_template_plan_rows(
@@ -1282,54 +1092,6 @@ def attach_rule_template_bindings(
         }
 
 
-def prefer_deterministic_physical_candidates(
-    rows: list[dict[str, Any]],
-    deterministic: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    deterministic_keys = set()
-    for candidate in deterministic:
-        rule = candidate.get("normalized_rule")
-        if not isinstance(rule, dict):
-            continue
-        expression = rule.get("expression")
-        if not isinstance(expression, dict):
-            continue
-        deterministic_keys.add(
-            (
-                str(rule.get("rule_type") or ""),
-                str(expression.get("field") or ""),
-                json.dumps(
-                    expression.get("value"),
-                    ensure_ascii=False,
-                    sort_keys=True,
-                ),
-            )
-        )
-    kept = []
-    for candidate in rows:
-        rule = candidate.get("normalized_rule")
-        if not isinstance(rule, dict):
-            kept.append(candidate)
-            continue
-        expression = rule.get("expression")
-        if not isinstance(expression, dict):
-            kept.append(candidate)
-            continue
-        key = (
-            str(rule.get("rule_type") or ""),
-            str(expression.get("field") or ""),
-            json.dumps(
-                expression.get("value"),
-                ensure_ascii=False,
-                sort_keys=True,
-            ),
-        )
-        if key not in deterministic_keys:
-            kept.append(candidate)
-    kept.extend(deterministic)
-    return kept
-
-
 def _province_adapter_for_prepared(
     prepared: dict[str, Any],
 ):
@@ -1456,6 +1218,51 @@ def projection_adapter_loader(dsn: str, release_id: str):
     return load
 
 
+class GatewayRuleModelAdapter:
+    def __init__(
+        self,
+        stub,
+        *,
+        batch_id: str,
+        config_release_id: str,
+        session_id: str,
+        run_id: str,
+    ) -> None:
+        self._stub = stub
+        self._batch_id = batch_id
+        self._config_release_id = config_release_id
+        self._session_id = session_id
+        self._run_id = run_id
+
+    def extract(self, request: RuleModelRequest) -> dict[str, Any]:
+        chunk = {
+            "chunk_id": request.chunk_id,
+            "issuer": request.school_name,
+            "application_year": request.application_year,
+            "section_path": request.section_path,
+            "context_text": request.context_text,
+            "text": request.source_text,
+            "text_sha256": request.source_sha256,
+            "document_type": "charter",
+        }
+        try:
+            return extract_clause(
+                self._stub,
+                batch_id=self._batch_id,
+                config_release_id=self._config_release_id,
+                session_id=self._session_id,
+                run_id=self._run_id,
+                chunk=chunk,
+                profile_fields=dict(request.profile_fields),
+                candidate_plan_text=request.candidate_plan_text,
+                extraction_skill=request.extraction_skill,
+            )
+        except grpc.RpcError as error:
+            if is_rule_extract_schema_rejection(error):
+                raise RuleModelSchemaRejected(str(error.details())) from error
+            raise
+
+
 def process_charter_batch(
     dsn: str,
     pending: list[dict[str, Any]],
@@ -1464,7 +1271,9 @@ def process_charter_batch(
     config_release_id: str,
     created_by: str,
     model_id: str,
+    extraction_version: str = LEGACY_EXTRACTION_VERSION,
 ) -> dict[str, Any]:
+    selected_extraction = resolve_extraction_version(extraction_version)
     prepared_items = []
     initial_failures = []
     for item in pending:
@@ -1545,6 +1354,9 @@ def process_charter_batch(
                         "plan_rows": plan_rows,
                         "candidate_plan_text": candidate_plan_text,
                         "province_adapter": province_adapter,
+                        "binding_deferred_reason": (
+                            binding_deferred_reason or ""
+                        ),
                     }
                 )
             conn.commit()
@@ -1577,92 +1389,60 @@ def process_charter_batch(
     try:
         for prepared in prepared_context:
             item = prepared["item"]
-            rows = []
-            for chunk in prepared["chunk_rows"]:
-                try:
-                    output = extract_clause(
+            extraction_result = selected_extraction.extractor.extract(
+                CharterRuleExtractionRequest(
+                    charter=ParsedCharter(
+                        source_revision_id=item["revision_id"],
+                        title=str(item.get("title") or ""),
+                        school_name=str(item.get("school_name") or ""),
+                        school_id=str(item.get("university_id") or ""),
+                        university_id=int(item.get("university_id") or 0),
+                        application_year=int(
+                            item.get("application_year") or 0
+                        ),
+                        provinces=tuple(item.get("provinces") or ()),
+                        categories=tuple(item.get("categories") or ()),
+                        batches=tuple(item.get("batches") or ()),
+                        text=str(item.get("text_content") or ""),
+                    ),
+                    plan=EnrollmentPlanSnapshot(
+                        rows=tuple(
+                            dict(row) for row in prepared["plan_rows"]
+                        ),
+                        binding_deferred_reason=str(
+                            prepared.get("binding_deferred_reason")
+                            or ""
+                        ),
+                        province_adapter=prepared["province_adapter"],
+                    ),
+                    policy=CharterRuleExtractionPolicy(
+                        version=selected_extraction.extraction_version,
+                        extraction_skill=extraction_skill,
+                        profile_fields=profile_fields,
+                    ),
+                    rule_model=GatewayRuleModelAdapter(
                         stub,
                         batch_id=extraction_batch_id,
                         config_release_id=config_release_id,
                         session_id=session_id,
                         run_id=run_id,
-                        chunk=chunk,
-                        profile_fields=profile_fields,
-                        candidate_plan_text=prepared["candidate_plan_text"],
-                        extraction_skill=extraction_skill,
-                    )
-                except grpc.RpcError as error:
-                    if not is_rule_extract_schema_rejection(error):
-                        raise
-                    extraction_output = {
-                        "clause_classification": "UNSUPPORTED",
-                        "rules": [],
-                        "review_note": str(error.details())[:1000],
-                    }
-                    rows.append(
-                        schema_rejection_candidate(
-                            chunk,
-                            error,
-                            profile_fields,
-                        )
-                    )
-                else:
-                    extraction_output = output
-                physical_candidates = (
-                    derive_physical_restriction_candidates(
-                        chunk=chunk,
-                        plan_rows=prepared["plan_rows"],
-                        province_adapter=prepared["province_adapter"],
-                    )
+                    ),
                 )
-                rule_templates = derive_physical_rule_templates(chunk)
-                for rule_template in rule_templates:
-                    persist_rule_template(
-                        dsn,
-                        rule_template,
-                        created_by=created_by,
-                    )
-                attach_rule_template_bindings(
-                    physical_candidates,
-                    rule_templates,
-                    [],
+            )
+            for rule_template in extraction_result.rule_templates:
+                persist_rule_template(
+                    dsn,
+                    dict(rule_template),
+                    created_by=created_by,
                 )
-                if extraction_output.get("clause_classification") != "UNSUPPORTED":
-                    generic_rows = candidate_rows(
-                        chunk,
-                        extraction_output,
-                        profile_fields=profile_fields,
-                        plan_rows=prepared["plan_rows"],
-                    )
-                    generic_rows = apply_explicit_major_scope(
-                        generic_rows,
-                        source_text=chunk["text"],
-                        plan_rows=prepared["plan_rows"],
-                    )
-                    for candidate in generic_rows:
-                        normalized_rule = candidate.get("normalized_rule")
-                        if not isinstance(normalized_rule, dict):
-                            continue
-                        template = derive_candidate_rule_template(
-                            chunk,
-                            normalized_rule,
-                            prepared["plan_rows"],
-                        )
-                        if template is None:
-                            continue
-                        persist_rule_template(
-                            dsn,
-                            template,
-                            created_by=created_by,
-                        )
-                        candidate["rule_template_id"] = template[
-                            "template_id"
-                        ]
-                    rows.extend(generic_rows)
-                rows = prefer_deterministic_physical_candidates(
-                    rows,
-                    physical_candidates,
+            if extraction_result.failure is not None:
+                if extraction_result.failure.cause is not None:
+                    raise extraction_result.failure.cause
+                raise RuntimeError(
+                    f"{extraction_result.failure.code}: "
+                    f"{extraction_result.failure.message}"
                 )
+            rows = list(extraction_result.candidates)
             persist_candidates(
                 dsn,
                 batch_id=extraction_batch_id,
@@ -1685,6 +1465,9 @@ def process_charter_batch(
                     "rule_extraction_batch_id": extraction_batch_id,
                     "chunk_count": len(prepared["chunks"]),
                     "candidate_count": len(rows),
+                    "extraction_version": (
+                        extraction_result.extraction_version
+                    ),
                 }
             )
             outstanding_items.remove(item)
@@ -2633,6 +2416,7 @@ def process_reextraction_jobs_once(
 
 
 def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
+    resolve_extraction_version(args.extraction_version)
     lock_name = "charter-extraction-pending-v1"
     with psycopg.connect(
         args.dsn,
@@ -2669,6 +2453,7 @@ def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
                     config_release_id=args.config_release_id,
                     created_by=args.created_by,
                     model_id=args.model_id,
+                    extraction_version=args.extraction_version,
                 )
         finally:
             conn.execute(

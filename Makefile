@@ -98,6 +98,7 @@ charter-extract-worker: ## 常驻轮询并处理已启动的章程抽取任务�
 		--gateway "$(if $(LLM_GATEWAY_ADDR),$(LLM_GATEWAY_ADDR),127.0.0.1:9001)" \
 		--config-release-id "$(CONFIG_RELEASE_ID)" \
 		--created-by "$(if $(ACTOR),$(ACTOR),charter-extraction-worker)" \
+		--extraction-version "$(if $(EXTRACTION_VERSION),$(EXTRACTION_VERSION),legacy-v1)" \
 		--watch \
 		--poll-interval "$(if $(POLL_INTERVAL),$(POLL_INTERVAL),5)"
 

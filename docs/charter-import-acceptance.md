@@ -106,12 +106,15 @@ $PY scripts/process_charter_extractions.py \
   --dsn "$ADMIN_ACCEPTANCE_DSN" \
   --gateway 127.0.0.1:9001 \
   --config-release-id rel_charter_extract_2025_v9 \
-  --created-by charter-import-acceptance
+  --created-by charter-import-acceptance \
+  --extraction-version legacy-v1
 ```
 
 worker 为一次章程导入批次创建一个共享 staging release 和一个
 `rule_extraction_batch`，把所有文档候选放入同一审核计划来源池；不会为每份章程各建一个
 审核计划。Prompt 会注入 release 绑定画像字段和湖南 2025 招生计划专业映射。
+`legacy-v1` 是当前默认实现；未知版本会失败关闭。`make charter-extract-worker` 可通过
+`EXTRACTION_VERSION` 显式选择版本。
 
 成功后：
 
