@@ -34,6 +34,7 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		"08_release_and_run_foundation.sql",
 		"60_charter_import.sql",
 		"61_enrollment_plan_renamed_university_backfill.sql",
+		"90_parsed_structure_artifact.sql",
 	} {
 		content, err := os.ReadFile(filepath.Join(
 			"..", "..", "migrations", migration,
@@ -113,6 +114,19 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 	if batch.Status != "PARSED" || len(batch.Items) != 1 ||
 		batch.Items[0].Status != "PARSED" {
 		t.Fatalf("batch = %#v", batch)
+	}
+	artifacts, err := store.GetCharterParsedArtifacts(
+		ctx,
+		batch.Items[0].RevisionID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artifacts.TextSHA256 == "" || artifacts.Structure == nil ||
+		artifacts.StructureSHA256 == "" ||
+		artifacts.Structure.SchemaVersion != ParsedStructureSchemaVersion ||
+		artifacts.Structure.CanonicalTextSHA256 != artifacts.TextSHA256 {
+		t.Fatalf("artifacts = %#v", artifacts)
 	}
 	repeated, err := store.ImportCharterBatch(ctx, "reviewer-1", request)
 	if err != nil {

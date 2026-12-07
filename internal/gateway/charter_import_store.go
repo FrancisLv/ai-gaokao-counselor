@@ -636,7 +636,7 @@ func (p *PostgresCharterImports) persistCharterRevision(
 			       content_sha256, payload, text_content
 			FROM charter_processing_artifact
 			WHERE revision_id = $2::uuid
-			  AND artifact_kind = 'PARSED_TEXT'
+			  AND artifact_kind IN ('PARSED_TEXT', 'PARSED_STRUCTURE')
 			ON CONFLICT DO NOTHING`,
 			revisionID,
 			*currentRevisionID,
@@ -920,7 +920,7 @@ func (p *PostgresCharterImports) ParseCharterImport(
 				importID,
 				item.revisionID,
 				"OCR_PENDING",
-				"",
+				result,
 				actor,
 			); err != nil {
 				return CharterImportBatch{}, err
@@ -932,7 +932,7 @@ func (p *PostgresCharterImports) ParseCharterImport(
 			importID,
 			item.revisionID,
 			"PARSED",
-			result.Text,
+			result,
 			actor,
 		); err != nil {
 			return CharterImportBatch{}, err
@@ -949,7 +949,7 @@ func (p *PostgresCharterImports) updateCharterParsedState(
 	importID string,
 	revisionID string,
 	status string,
-	text string,
+	result CharterParseResult,
 	actor string,
 ) error {
 	tx, err := p.pool.Begin(ctx)
@@ -992,7 +992,15 @@ func (p *PostgresCharterImports) updateCharterParsedState(
 		return err
 	}
 	if status == "PARSED" {
-		digest := sha256.Sum256([]byte(text))
+		if result.Structure == nil {
+			return fmt.Errorf("PARSED_STRUCTURE_REQUIRED")
+		}
+		if result.Text != result.Structure.CanonicalText ||
+			charterTextSHA256(result.Text) !=
+				result.Structure.CanonicalTextSHA256 {
+			return fmt.Errorf("PARSED_STRUCTURE_TEXT_MISMATCH")
+		}
+		digest := sha256.Sum256([]byte(result.Text))
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO charter_processing_artifact (
 				revision_id, artifact_kind, artifact_id,
@@ -1006,12 +1014,93 @@ func (p *PostgresCharterImports) updateCharterParsedState(
 				text_content = EXCLUDED.text_content`,
 			revisionID,
 			hex.EncodeToString(digest[:]),
-			text,
+			result.Text,
 		); err != nil {
 			return err
 		}
+		payload, structureSHA256, err := charterStructureArtifact(
+			result.Structure,
+		)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO charter_processing_artifact (
+				revision_id, artifact_kind, artifact_id,
+				content_sha256, payload, text_content
+			) VALUES (
+				$1::uuid, 'PARSED_STRUCTURE', 'parsed-structure-v1',
+				$2, $3::jsonb, $4
+			)
+			ON CONFLICT (revision_id, artifact_kind, artifact_id)
+			DO NOTHING`,
+			revisionID,
+			structureSHA256,
+			string(payload),
+			result.Text,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			var existingSHA256 string
+			if err := tx.QueryRow(ctx, `
+				SELECT content_sha256
+				FROM charter_processing_artifact
+				WHERE revision_id = $1::uuid
+				  AND artifact_kind = 'PARSED_STRUCTURE'
+				  AND artifact_id = 'parsed-structure-v1'`,
+				revisionID,
+			).Scan(&existingSHA256); err != nil {
+				return err
+			}
+			if existingSHA256 != structureSHA256 {
+				return fmt.Errorf("PARSED_STRUCTURE_CONFLICT")
+			}
+		}
 	}
 	return tx.Commit(ctx)
+}
+
+func (p *PostgresCharterImports) GetCharterParsedArtifacts(
+	ctx context.Context,
+	revisionID string,
+) (CharterParsedArtifacts, error) {
+	var artifacts CharterParsedArtifacts
+	var payload string
+	err := p.pool.QueryRow(ctx, `
+		SELECT text.text_content, text.content_sha256,
+		       COALESCE(structure.payload::text, ''),
+		       COALESCE(structure.content_sha256, '')
+		FROM charter_processing_artifact text
+		LEFT JOIN charter_processing_artifact structure
+		  ON structure.revision_id = text.revision_id
+		 AND structure.artifact_kind = 'PARSED_STRUCTURE'
+		 AND structure.artifact_id = 'parsed-structure-v1'
+		WHERE text.revision_id = $1::uuid
+		  AND text.artifact_kind = 'PARSED_TEXT'
+		  AND text.artifact_id = 'parsed-text-v1'`,
+		revisionID,
+	).Scan(
+		&artifacts.Text,
+		&artifacts.TextSHA256,
+		&payload,
+		&artifacts.StructureSHA256,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CharterParsedArtifacts{}, ErrAdminNotFound
+	}
+	if err != nil {
+		return CharterParsedArtifacts{}, err
+	}
+	if payload != "" {
+		var structure CharterParsedStructure
+		if err := json.Unmarshal([]byte(payload), &structure); err != nil {
+			return CharterParsedArtifacts{}, err
+		}
+		artifacts.Structure = &structure
+	}
+	return artifacts, nil
 }
 
 func (p *PostgresCharterImports) refreshCharterImportBatchStatus(

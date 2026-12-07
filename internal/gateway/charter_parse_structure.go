@@ -3,6 +3,7 @@ package gateway
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -47,6 +48,13 @@ type CharterParsedStructure struct {
 	Furniture            []CharterStructureFurniture `json:"furniture"`
 	Diagnostics          []CharterParseDiagnostic    `json:"diagnostics"`
 	QualityStatus        string                      `json:"quality_status"`
+}
+
+type CharterParsedArtifacts struct {
+	Text            string                  `json:"text"`
+	TextSHA256      string                  `json:"text_sha256"`
+	Structure       *CharterParsedStructure `json:"structure"`
+	StructureSHA256 string                  `json:"structure_sha256"`
 }
 
 type CharterParserIdentity struct {
@@ -293,6 +301,16 @@ func charterArticleNumber(value string) (int, bool) {
 func charterTextSHA256(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
+}
+
+func charterStructureArtifact(
+	structure *CharterParsedStructure,
+) ([]byte, string, error) {
+	payload, err := json.Marshal(structure)
+	if err != nil {
+		return nil, "", err
+	}
+	return payload, charterTextSHA256(string(payload)), nil
 }
 
 func normalizeCharterBlockText(value string) string {
