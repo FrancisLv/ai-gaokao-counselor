@@ -3,6 +3,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "process_charter_extractions.py"
@@ -1026,6 +1027,125 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                 "response schema",
             ):
                 adapter.extract(request)
+
+    def test_source_unit_extraction_uses_registered_contract_and_attempt_id(
+        self,
+    ) -> None:
+        class FakeStub:
+            def Chat(self, request, metadata):
+                self.request = request
+                self.metadata = metadata
+                return MODULE.llmgw_pb2.ChatResponse(
+                    structured_output={
+                        "units": [
+                            {
+                                "unit_id": "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "review_note": "与报考资格无关。",
+                            }
+                        ]
+                    }
+                )
+
+        request = MODULE.RuleModelBatchRequest(
+            request_id="request-digest",
+            attempt_index=2,
+            source_snapshot_sha256="a" * 64,
+            school_name="测试大学",
+            application_year=2025,
+            units=(
+                SimpleNamespace(
+                    unit_id="rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                    rule_group_id="rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+                    section_path="第一章 > 第一条",
+                    unit_type="ARTICLE",
+                    text="第一条 学校地址。",
+                    text_sha256="b" * 64,
+                    context_text="",
+                ),
+            ),
+            profile_fields={},
+            candidate_plan_text="",
+            extraction_skill="规则抽取 Skill v1",
+            prompt_key="m8_rule_extract_units",
+            prompt_version="v1",
+            schema_key="m8_rule_extract_units_v1",
+            schema_version="v1",
+        )
+        stub = FakeStub()
+
+        result = MODULE.extract_source_units(
+            stub,
+            batch_id="00000000-0000-0000-0000-000000000001",
+            config_release_id="config-release",
+            session_id="00000000-0000-0000-0000-000000000002",
+            run_id="00000000-0000-0000-0000-000000000003",
+            request=request,
+        )
+
+        self.assertEqual(result["units"][0]["disposition"], "NOT_RELEVANT")
+        self.assertEqual(
+            stub.request.prompt_template_key,
+            "m8_rule_extract_units",
+        )
+        self.assertEqual(
+            stub.request.response_schema_key,
+            "m8_rule_extract_units_v1",
+        )
+        self.assertIn(
+            "request-digest:2",
+            stub.request.logical_call_id,
+        )
+        self.assertIn(
+            '"unit_id":"rsu_aaaaaaaaaaaaaaaaaaaaaaaa"',
+            stub.request.prompt_variables["units_json"],
+        )
+
+    def test_source_unit_adapter_maps_timeout_and_truncation(self) -> None:
+        class FakeRpcError(MODULE.grpc.RpcError):
+            def code(self):
+                return MODULE.grpc.StatusCode.DEADLINE_EXCEEDED
+
+            def details(self):
+                return "deadline exceeded"
+
+        adapter = MODULE.GatewayRuleModelAdapter(
+            object(),
+            batch_id="batch-id",
+            config_release_id="config-release",
+            session_id="session-id",
+            run_id="run-id",
+        )
+        request = MODULE.RuleModelBatchRequest(
+            request_id="request-digest",
+            attempt_index=1,
+            source_snapshot_sha256="a" * 64,
+            school_name="测试大学",
+            application_year=2025,
+            units=(),
+            profile_fields={},
+            candidate_plan_text="",
+            extraction_skill="",
+            prompt_key="m8_rule_extract_units",
+            prompt_version="v1",
+            schema_key="m8_rule_extract_units_v1",
+            schema_version="v1",
+        )
+        with patch.object(
+            MODULE,
+            "extract_source_units",
+            side_effect=FakeRpcError(),
+        ):
+            with self.assertRaises(MODULE.RuleModelTimeout):
+                adapter.extract_units(request)
+        with patch.object(
+            MODULE,
+            "extract_source_units",
+            side_effect=ValueError("RULE_MODEL_OUTPUT_TRUNCATED"),
+        ):
+            with self.assertRaises(MODULE.RuleModelOutputTruncated):
+                adapter.extract_units(request)
 
 
 if __name__ == "__main__":

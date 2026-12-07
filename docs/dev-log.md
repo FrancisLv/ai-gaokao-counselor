@@ -7001,3 +7001,27 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - 在隔离 PostgreSQL 临时库顺序应用全部迁移，并验证来源单元、候选映射、处置与汇总真实落库。
 - gateway 读接口集成测试验证零候选未处置单元和覆盖汇总被返回；Go 结构序列化测试通过。
 - `make build && make check test` 通过；前端 102 项 Vitest 与生产构建通过。
+
+## 233. 接入逐规则来源单元抽取与递归恢复
+
+**日期与范围**：2026-12-07。对应 #53；不实现 #55 精确证据 span 和 #56 专业范围编译器。
+
+### 实现
+
+- 新增 `source-unit-v1` 抽取器、`m8_rule_extract_units@v1` Prompt 与
+  `m8_rule_extract_units_v1@v1` Schema；模型必须为请求中每个 `unit_id` 返回恰好一个
+  `RULE / ADVISORY / NOT_RELEVANT / UNSUPPORTED` 处置。`legacy-v1` 行为和默认选择保持不变。
+- 缺失、重复、未知、Schema 拒绝、超时、输出截断或证据引用不合法时整批作废，并按原始顺序
+  二分重试；单例重试耗尽后生成绑定具体 `unit_id` 的稳定 `UNSUPPORTED` 异常。
+- 恢复后的规则继续经过画像字段目录、typed AST、原文对齐和专业计划确定性校验；模型 quote
+  只能在引用单元正文内逐字定位。精确 span 仍由后续 #55 落地。
+- 迁移 89 为单元处置增加失败码、失败原因、尝试次数、拆分深度和抽取版本；来源单元、处置、
+  候选与覆盖汇总在同一事务写入，无法恢复的单元同时生成可审核异常候选。
+- 审核读取和页面展示失败码、原因、尝试次数与拆分深度，并新增“人工异常”筛选。
+
+### 验证
+
+- Python 定向抽取、worker adapter、Schema 和 legacy 等价性测试 47 项通过（真实库用例因未设置
+  `RULE_SOURCE_COVERAGE_TEST_DSN` 跳过）；`make py-check` 通过。
+- gateway 定向 Go 测试、前端 20 项定向 Vitest 与生产构建通过。
+- 尚未执行真实 PostgreSQL 迁移与落库验收；这是本次时间盒内保留的验证风险。

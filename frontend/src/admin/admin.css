@@ -3292,6 +3292,15 @@ pre {
   box-decoration-break: clone;
 }
 
+.charter-source-unit-failure {
+  padding: 8px 10px;
+  border: 1px solid #efcaca;
+  border-radius: 8px;
+  background: #fff5f5;
+  color: #8d3030 !important;
+  font-size: 12px;
+}
+
 .clause-markers,
 .charter-rule-actions,
 .charter-clause-actions {

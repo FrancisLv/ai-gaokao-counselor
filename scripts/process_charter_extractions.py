@@ -26,20 +26,37 @@ from api.llmgw.v1 import llmgw_pb2
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from charter_rule_extraction import (
     LEGACY_EXTRACTION_VERSION,
+    SOURCE_UNIT_EXTRACTION_VERSION,
+    SOURCE_UNIT_PROMPT_KEY,
+    SOURCE_UNIT_PROMPT_VERSION,
+    SOURCE_UNIT_SCHEMA_KEY,
+    SOURCE_UNIT_SCHEMA_VERSION,
     CharterRuleExtractionPolicy,
     CharterRuleExtractionRequest,
     EnrollmentPlanSnapshot,
     ParsedCharter,
+    RuleModelBatchRequest,
+    RuleModelOutputMalformed,
+    RuleModelOutputTruncated,
     RuleModelRequest,
     RuleModelSchemaRejected,
+    RuleModelTimeout,
     apply_explicit_major_scope,
     charter_chunks,
+    combined_source_units_snapshot_sha256,
     extraction_chunks as build_extraction_chunks,
     prefer_deterministic_physical_candidates,
     resolve_extraction_version,
     sha256_text,
 )
-from charter_rule_coverage_store import persist_rule_source_coverage
+from charter_rule_coverage_store import (
+    persist_rule_source_coverage,
+    persist_source_unit_extraction,
+)
+from charter_rule_source_units import (
+    enumerate_rule_source_units,
+    inventory_hard_cues,
+)
 from extract_rule_candidates import (
     PROMPT_KEY as RULE_EXTRACT_PROMPT_KEY,
     PROMPT_VERSION as RULE_EXTRACT_PROMPT_VERSION,
@@ -48,6 +65,7 @@ from extract_rule_candidates import (
     candidate_rows,
     create_batch,
     extract_clause,
+    extract_source_units,
     finish_internal_run,
     persist_candidates,
     source_snapshot_sha256,
@@ -92,6 +110,7 @@ REQUIRED_WORKER_ROLES = (
 )
 REQUIRED_WORKER_PROMPTS = (
     (RULE_EXTRACT_PROMPT_KEY, RULE_EXTRACT_PROMPT_VERSION),
+    (SOURCE_UNIT_PROMPT_KEY, SOURCE_UNIT_PROMPT_VERSION),
     (RULE_REEXTRACT_PROMPT_KEY, RULE_REEXTRACT_PROMPT_VERSION),
     (
         RULE_BINDING_SUGGEST_PROMPT_KEY,
@@ -100,6 +119,7 @@ REQUIRED_WORKER_PROMPTS = (
 )
 REQUIRED_WORKER_SCHEMAS = (
     (RULE_EXTRACT_SCHEMA_KEY, RULE_EXTRACT_SCHEMA_VERSION),
+    (SOURCE_UNIT_SCHEMA_KEY, SOURCE_UNIT_SCHEMA_VERSION),
     (
         RULE_BINDING_SUGGEST_SCHEMA_KEY,
         RULE_BINDING_SUGGEST_SCHEMA_VERSION,
@@ -1263,6 +1283,32 @@ class GatewayRuleModelAdapter:
                 raise RuleModelSchemaRejected(str(error.details())) from error
             raise
 
+    def extract_units(
+        self,
+        request: RuleModelBatchRequest,
+    ) -> dict[str, Any]:
+        try:
+            return extract_source_units(
+                self._stub,
+                batch_id=self._batch_id,
+                config_release_id=self._config_release_id,
+                session_id=self._session_id,
+                run_id=self._run_id,
+                request=request,
+            )
+        except grpc.RpcError as error:
+            if error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+                raise RuleModelTimeout(str(error.details())) from error
+            if is_rule_extract_schema_rejection(error):
+                raise RuleModelSchemaRejected(str(error.details())) from error
+            raise
+        except ValueError as error:
+            if "RULE_MODEL_OUTPUT_TRUNCATED" in str(error):
+                raise RuleModelOutputTruncated(str(error)) from error
+            if "structured output" in str(error):
+                raise RuleModelOutputMalformed(str(error)) from error
+            raise
+
 
 def process_charter_batch(
     dsn: str,
@@ -1289,11 +1335,19 @@ def process_charter_batch(
                 }
             )
             continue
+        source_units = enumerate_rule_source_units(
+            revision_id=item["revision_id"],
+            text=item["text_content"] or "",
+        )
         prepared_items.append(
             {
                 "item": item,
                 "chunks": chunks,
                 "chunk_rows": extraction_chunks(item, chunks),
+                "source_units": source_units,
+                "hard_cue_inventory": inventory_hard_cues(
+                    source_units.units
+                ),
             }
         )
     if not prepared_items:
@@ -1308,7 +1362,17 @@ def process_charter_batch(
         for prepared in prepared_items
         for row in prepared["chunk_rows"]
     ]
-    snapshot = source_snapshot_sha256(all_chunk_rows)
+    snapshot = (
+        combined_source_units_snapshot_sha256(
+            [
+                prepared["source_units"]
+                for prepared in prepared_items
+            ]
+        )
+        if selected_extraction.extraction_version
+        == SOURCE_UNIT_EXTRACTION_VERSION
+        else source_snapshot_sha256(all_chunk_rows)
+    )
     binding_deferred_reasons: list[str] = []
     try:
         with psycopg.connect(
@@ -1371,6 +1435,30 @@ def process_charter_batch(
             snapshot_sha256=snapshot,
             model_id=model_id,
             created_by=created_by,
+            prompt_key=(
+                SOURCE_UNIT_PROMPT_KEY
+                if selected_extraction.extraction_version
+                == SOURCE_UNIT_EXTRACTION_VERSION
+                else RULE_EXTRACT_PROMPT_KEY
+            ),
+            prompt_version=(
+                SOURCE_UNIT_PROMPT_VERSION
+                if selected_extraction.extraction_version
+                == SOURCE_UNIT_EXTRACTION_VERSION
+                else RULE_EXTRACT_PROMPT_VERSION
+            ),
+            schema_key=(
+                SOURCE_UNIT_SCHEMA_KEY
+                if selected_extraction.extraction_version
+                == SOURCE_UNIT_EXTRACTION_VERSION
+                else RULE_EXTRACT_SCHEMA_KEY
+            ),
+            schema_version=(
+                SOURCE_UNIT_SCHEMA_VERSION
+                if selected_extraction.extraction_version
+                == SOURCE_UNIT_EXTRACTION_VERSION
+                else RULE_EXTRACT_SCHEMA_VERSION
+            ),
         )
     except Exception as exc:
         failure = f"EXTRACTION_ABORTED: {exc}"
@@ -1428,6 +1516,8 @@ def process_charter_batch(
                         session_id=session_id,
                         run_id=run_id,
                     ),
+                    source_units=prepared["source_units"],
+                    hard_cue_inventory=prepared["hard_cue_inventory"],
                 )
             )
             for rule_template in extraction_result.rule_templates:
@@ -1444,18 +1534,25 @@ def process_charter_batch(
                     f"{extraction_result.failure.message}"
                 )
             rows = list(extraction_result.candidates)
-            persist_candidates(
-                dsn,
-                batch_id=extraction_batch_id,
-                rows=rows,
-                complete_batch=False,
-            )
-            persist_rule_source_coverage(
-                dsn,
-                batch_id=extraction_batch_id,
-                unit_set=extraction_result.source_units,
-                cue_inventory=extraction_result.hard_cue_inventory,
-            )
+            if extraction_result.unit_outcomes:
+                persist_source_unit_extraction(
+                    dsn,
+                    batch_id=extraction_batch_id,
+                    result=extraction_result,
+                )
+            else:
+                persist_candidates(
+                    dsn,
+                    batch_id=extraction_batch_id,
+                    rows=rows,
+                    complete_batch=False,
+                )
+                persist_rule_source_coverage(
+                    dsn,
+                    batch_id=extraction_batch_id,
+                    unit_set=extraction_result.source_units,
+                    cue_inventory=extraction_result.hard_cue_inventory,
+                )
             with psycopg.connect(dsn, autocommit=False) as conn:
                 mark_extracted(
                     conn,

@@ -152,6 +152,10 @@ def create_batch(
     snapshot_sha256: str,
     model_id: str,
     created_by: str,
+    prompt_key: str = PROMPT_KEY,
+    prompt_version: str = PROMPT_VERSION,
+    schema_key: str = SCHEMA_KEY,
+    schema_version: str = SCHEMA_VERSION,
 ) -> tuple[str, str, str]:
     session_id = str(uuid4())
     run_id = str(uuid4())
@@ -184,10 +188,10 @@ def create_batch(
                 (
                     target_release_id,
                     snapshot_sha256,
-                    PROMPT_KEY,
-                    PROMPT_VERSION,
-                    SCHEMA_KEY,
-                    SCHEMA_VERSION,
+                    prompt_key,
+                    prompt_version,
+                    schema_key,
+                    schema_version,
                     model_id,
                     created_by,
                 ),
@@ -298,6 +302,89 @@ def extract_clause(
     )
     if not response.HasField("structured_output"):
         raise ValueError("rule_extract returned no structured output")
+    return MessageToDict(
+        response.structured_output,
+        preserving_proto_field_name=True,
+    )
+
+
+def extract_source_units(
+    stub,
+    *,
+    batch_id: str,
+    config_release_id: str,
+    session_id: str,
+    run_id: str,
+    request,
+) -> dict[str, Any]:
+    units = [
+        {
+            "unit_id": unit.unit_id,
+            "rule_group_id": unit.rule_group_id,
+            "section_path": unit.section_path,
+            "unit_type": unit.unit_type,
+            "text": unit.text,
+            "text_sha256": unit.text_sha256,
+            "context_text": unit.context_text,
+        }
+        for unit in request.units
+    ]
+    try:
+        units_json = json.dumps(
+            units,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError("rule_extract_units request is not JSON serializable") from error
+    chat_request = llmgw_pb2.ChatRequest(
+        trace=common_pb2.Trace(
+            trace_id=f"rule-extract-units:{batch_id}",
+            session_id=session_id,
+            node="rule_extract",
+        ),
+        role="rule_extract",
+        messages=(
+            llmgw_pb2.Msg(
+                role="user",
+                content="逐来源单元抽取招生资格规则。",
+            ),
+        ),
+        temperature=0,
+        max_tokens=8192,
+        timeout_ms=0,
+        session_id=session_id,
+        run_id=run_id,
+        release_id=config_release_id,
+        logical_call_id=(
+            f"rule-extract-units:{batch_id}:"
+            f"{request.request_id}:{request.attempt_index}"
+        ),
+        prompt_template_key=request.prompt_key,
+        prompt_template_version=request.prompt_version,
+        response_schema_key=request.schema_key,
+        response_schema_version=request.schema_version,
+        data_classification="PUBLIC_DATA",
+        data_class=llmgw_pb2.PUBLIC_DATA,
+        prompt_variables={
+            "school_name": str(request.school_name),
+            "application_year": str(request.application_year),
+            "extraction_skill": str(request.extraction_skill or ""),
+            "profile_fields": profile_field_catalog_text(
+                dict(request.profile_fields)
+            ),
+            "candidate_plan": request.candidate_plan_text,
+            "units_json": units_json,
+        },
+    )
+    response = stub.Chat(
+        chat_request,
+        metadata=(("x-principal-id", PRINCIPAL),),
+    )
+    if response.finish_reason == "length":
+        raise ValueError("RULE_MODEL_OUTPUT_TRUNCATED")
+    if not response.HasField("structured_output"):
+        raise ValueError("rule_extract_units returned no structured output")
     return MessageToDict(
         response.structured_output,
         preserving_proto_field_name=True,

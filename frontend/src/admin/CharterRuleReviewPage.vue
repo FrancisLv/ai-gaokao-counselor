@@ -78,6 +78,7 @@ const sourceUnitFilters: Array<{
 }> = [
   { value: "all", label: "全部单元" },
   { value: "unresolved", label: "仅看未处置" },
+  { value: "exceptions", label: "人工异常" },
   { value: "hard_cue", label: "硬提示" },
   { value: "zero_candidate", label: "零候选未处置" },
 ];
@@ -949,6 +950,7 @@ function jobStatusLabel(status: string): string {
         <span>已处置 <strong>{{ coverage.disposed_units }}</strong></span>
         <span>未处置 <strong>{{ coverage.unresolved_units }}</strong></span>
         <span>零候选 <strong>{{ coverage.unresolved_zero_candidate_units }}</strong></span>
+        <span>人工异常 <strong>{{ coverage.unsupported_units }}</strong></span>
       </div>
       <div class="charter-unit-filters" aria-label="规则来源单元筛选">
         <button
@@ -1028,6 +1030,13 @@ function jobStatusLabel(status: string): string {
                   >
                     无候选
                   </span>
+                  <span
+                    v-if="clause.sourceUnit.failure_code"
+                    class="admin-chip"
+                    data-tone="error"
+                  >
+                    {{ clause.sourceUnit.failure_code }}
+                  </span>
                 </div>
               </div>
               <div class="clause-markers">
@@ -1057,6 +1066,18 @@ function jobStatusLabel(status: string): string {
                 <mark v-if="segment.highlighted">{{ segment.text }}</mark>
                 <template v-else>{{ segment.text }}</template>
               </template>
+            </p>
+            <p
+              v-if="clause.sourceUnit?.failure_code"
+              class="charter-source-unit-failure"
+            >
+              {{ clause.sourceUnit.failure_message }}
+              <span v-if="clause.sourceUnit.attempt_count">
+                · 第 {{ clause.sourceUnit.attempt_count }} 次尝试
+              </span>
+              <span v-if="clause.sourceUnit.split_depth !== undefined">
+                · 拆分深度 {{ clause.sourceUnit.split_depth }}
+              </span>
             </p>
             <div class="charter-clause-actions">
               <button type="button" class="secondary compact-button" @click.stop="openMissingFeedback(clause)">

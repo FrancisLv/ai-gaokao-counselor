@@ -19,6 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from charter_physical_rules import derive_physical_restriction_candidates
 from charter_rule_source_units import (
     HardCueInventory,
+    RuleSourceUnit,
     RuleSourceUnitSet,
     enumerate_rule_source_units,
     inventory_hard_cues,
@@ -31,6 +32,12 @@ from extract_rule_candidates import candidate_rows
 from import_rule_extraction_candidates import validate_candidate
 
 LEGACY_EXTRACTION_VERSION = "legacy-v1"
+SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
+SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
+SOURCE_UNIT_PROMPT_VERSION = "v1"
+SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v1"
+SOURCE_UNIT_SCHEMA_VERSION = "v1"
+MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 
 
 def sha256_text(text: str) -> str:
@@ -67,6 +74,10 @@ class CharterRuleExtractionPolicy:
     version: str
     extraction_skill: str = ""
     profile_fields: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    max_units_per_request: int = 12
+    max_singleton_attempts: int = 2
+    max_split_depth: int = 8
+    max_model_attempts: int = 64
 
 
 @dataclass(frozen=True)
@@ -88,8 +99,79 @@ class RuleModelAdapter(Protocol):
         ...
 
 
-class RuleModelSchemaRejected(Exception):
-    pass
+@dataclass(frozen=True)
+class RuleModelUnitInput:
+    unit_id: str
+    rule_group_id: str
+    section_path: str
+    unit_type: str
+    text: str
+    text_sha256: str
+    context_text: str
+
+
+@dataclass(frozen=True)
+class RuleModelBatchRequest:
+    request_id: str
+    attempt_index: int
+    source_snapshot_sha256: str
+    school_name: str
+    application_year: int
+    units: tuple[RuleModelUnitInput, ...]
+    profile_fields: Mapping[str, Mapping[str, Any]]
+    candidate_plan_text: str
+    extraction_skill: str
+    prompt_key: str
+    prompt_version: str
+    schema_key: str
+    schema_version: str
+
+
+class SourceUnitRuleModelAdapter(Protocol):
+    def extract_units(
+        self,
+        request: RuleModelBatchRequest,
+    ) -> Mapping[str, Any]:
+        ...
+
+
+class RuleModelRecoverableError(Exception):
+    code = "RULE_MODEL_RECOVERABLE_ERROR"
+
+
+class RuleModelSchemaRejected(RuleModelRecoverableError):
+    code = "RULE_MODEL_SCHEMA_REJECTED"
+
+
+class RuleModelTimeout(RuleModelRecoverableError):
+    code = "RULE_MODEL_TIMEOUT"
+
+
+class RuleModelOutputTruncated(RuleModelRecoverableError):
+    code = "RULE_MODEL_OUTPUT_TRUNCATED"
+
+
+class RuleModelOutputMalformed(RuleModelRecoverableError):
+    code = "RULE_MODEL_OUTPUT_MALFORMED"
+
+
+class RuleUnitSetMismatch(RuleModelRecoverableError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class RuleUnitOutcome:
+    unit_id: str
+    disposition: str
+    rules: tuple[dict[str, Any], ...]
+    evidence: tuple[dict[str, Any], ...]
+    review_note: str
+    failure_code: str = ""
+    failure_message: str = ""
+    attempt_count: int = 0
+    split_depth: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,6 +190,8 @@ class CharterRuleExtractionResult:
     hard_cue_inventory: HardCueInventory
     chunk_count: int
     candidates: tuple[dict[str, Any], ...]
+    source_unit_count: int = 0
+    unit_outcomes: tuple[RuleUnitOutcome, ...] = ()
     rule_templates: tuple[dict[str, Any], ...] = ()
     failure: CharterRuleExtractionFailure | None = None
 
@@ -121,7 +205,9 @@ class CharterRuleExtractionRequest:
     charter: ParsedCharter
     plan: EnrollmentPlanSnapshot
     policy: CharterRuleExtractionPolicy
-    rule_model: RuleModelAdapter
+    rule_model: RuleModelAdapter | SourceUnitRuleModelAdapter
+    source_units: RuleSourceUnitSet | None = None
+    hard_cue_inventory: HardCueInventory | None = None
 
 
 class CharterRuleExtraction(Protocol):
@@ -146,6 +232,11 @@ def resolve_extraction_version(
         return SelectedCharterRuleExtraction(
             extraction_version=version,
             extractor=LegacyCharterRuleExtraction(),
+        )
+    if version == SOURCE_UNIT_EXTRACTION_VERSION:
+        return SelectedCharterRuleExtraction(
+            extraction_version=version,
+            extractor=SourceUnitCharterRuleExtraction(),
         )
     raise ValueError(
         f"UNSUPPORTED_CHARTER_RULE_EXTRACTION_VERSION:{version}"
@@ -499,6 +590,574 @@ def _attach_physical_template_ids(
             candidate["rule_template_id"] = template_by_condition.get(
                 condition
             )
+
+
+def _json_digest(value: Any) -> str:
+    return sha256_text(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+    )
+
+
+def source_units_snapshot_sha256(unit_set: RuleSourceUnitSet) -> str:
+    return _json_digest(
+        {
+            "revision_id": unit_set.revision_id,
+            "unitization_version": unit_set.unitization_version,
+            "units": [
+                {
+                    "unit_id": unit.unit_id,
+                    "clause_group_id": unit.clause_group_id,
+                    "source_section": unit.source_section,
+                    "start": unit.start,
+                    "end": unit.end,
+                    "text_sha256": unit.text_sha256,
+                    "unit_type": unit.unit_type,
+                    "unit_role": unit.unit_role,
+                }
+                for unit in unit_set.units
+            ],
+        }
+    )
+
+
+def combined_source_units_snapshot_sha256(
+    unit_sets: list[RuleSourceUnitSet],
+) -> str:
+    return _json_digest(
+        [
+            {
+                "revision_id": unit_set.revision_id,
+                "source_snapshot_sha256": source_units_snapshot_sha256(
+                    unit_set
+                ),
+            }
+            for unit_set in unit_sets
+        ]
+    )
+
+
+class SourceUnitCharterRuleExtraction:
+    def extract(
+        self,
+        request: CharterRuleExtractionRequest,
+    ) -> CharterRuleExtractionResult:
+        source_units = request.source_units or enumerate_rule_source_units(
+            revision_id=request.charter.source_revision_id,
+            text=request.charter.text,
+        )
+        cue_inventory = (
+            request.hard_cue_inventory
+            or inventory_hard_cues(source_units.units)
+        )
+        snapshot = source_units_snapshot_sha256(source_units)
+        if not source_units.units:
+            return CharterRuleExtractionResult(
+                source_revision_id=request.charter.source_revision_id,
+                extraction_version=request.policy.version,
+                source_snapshot_sha256=snapshot,
+                source_units=source_units,
+                hard_cue_inventory=cue_inventory,
+                chunk_count=0,
+                candidates=(),
+                source_unit_count=0,
+                failure=CharterRuleExtractionFailure(
+                    code="RULE_SOURCE_UNITS_EMPTY",
+                    message="RULE_SOURCE_UNITS_EMPTY",
+                ),
+            )
+        model = request.rule_model
+        if not hasattr(model, "extract_units"):
+            return self._failed_result(
+                request,
+                source_units,
+                cue_inventory,
+                snapshot,
+                "RULE_MODEL_ADAPTER_UNSUPPORTED",
+                "source-unit-v1 requires extract_units",
+            )
+        try:
+            outcomes, candidates = self._extract_units(
+                request,
+                source_units.units,
+                snapshot,
+            )
+        except Exception as exc:
+            return self._failed_result(
+                request,
+                source_units,
+                cue_inventory,
+                snapshot,
+                "RULE_SOURCE_UNIT_EXTRACTION_FAILED",
+                str(exc),
+                cause=exc,
+            )
+        return CharterRuleExtractionResult(
+            source_revision_id=request.charter.source_revision_id,
+            extraction_version=request.policy.version,
+            source_snapshot_sha256=snapshot,
+            source_units=source_units,
+            hard_cue_inventory=cue_inventory,
+            chunk_count=0,
+            candidates=tuple(candidates),
+            source_unit_count=len(source_units.units),
+            unit_outcomes=tuple(outcomes),
+        )
+
+    def _extract_units(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        snapshot: str,
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        max_units = request.policy.max_units_per_request
+        if max_units < 1:
+            raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
+        outcomes: list[RuleUnitOutcome] = []
+        candidates: list[dict[str, Any]] = []
+        attempts = 0
+        for start in range(0, len(units), max_units):
+            batch = units[start : start + max_units]
+            batch_outcomes, batch_candidates, attempts = self._extract_batch(
+                request,
+                batch,
+                snapshot,
+                depth=0,
+                attempts=attempts,
+            )
+            outcomes.extend(batch_outcomes)
+            candidates.extend(batch_candidates)
+        order = {
+            unit.unit_id: index
+            for index, unit in enumerate(units)
+        }
+        outcomes.sort(key=lambda outcome: order[outcome.unit_id])
+        candidate_order = {
+            unit.unit_id: index
+            for index, unit in enumerate(units)
+        }
+        candidates.sort(
+            key=lambda candidate: candidate_order[
+                str(candidate["source_unit_id"])
+            ]
+        )
+        return outcomes, candidates
+
+    def _extract_batch(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        snapshot: str,
+        *,
+        depth: int,
+        attempts: int,
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]], int]:
+        local_attempts = 0
+        while True:
+            if attempts >= request.policy.max_model_attempts:
+                return (
+                    [
+                        self._failure_outcome(
+                            unit.unit_id,
+                            "RULE_MODEL_ATTEMPT_LIMIT",
+                            "RULE_MODEL_ATTEMPT_LIMIT",
+                            attempt_count=attempts,
+                            split_depth=depth,
+                        )
+                        for unit in units
+                    ],
+                    [],
+                    attempts,
+                )
+            local_attempts += 1
+            attempts += 1
+            try:
+                outcomes, candidates = self._extract_complete_batch(
+                    request,
+                    units,
+                    snapshot,
+                    depth=depth,
+                    attempt_count=attempts,
+                )
+                return outcomes, candidates, attempts
+            except RuleModelRecoverableError as exc:
+                code = str(getattr(exc, "code", "RULE_MODEL_RECOVERABLE_ERROR"))
+                if len(units) > 1:
+                    if depth >= request.policy.max_split_depth:
+                        return (
+                            [
+                                self._failure_outcome(
+                                    unit.unit_id,
+                                    code,
+                                    str(exc),
+                                    attempt_count=attempts,
+                                    split_depth=depth,
+                                )
+                                for unit in units
+                            ],
+                            [],
+                            attempts,
+                        )
+                    middle = (len(units) + 1) // 2
+                    left_outcomes, left_candidates, attempts = (
+                        self._extract_batch(
+                            request,
+                            units[:middle],
+                            snapshot,
+                            depth=depth + 1,
+                            attempts=attempts,
+                        )
+                    )
+                    right_outcomes, right_candidates, attempts = (
+                        self._extract_batch(
+                            request,
+                            units[middle:],
+                            snapshot,
+                            depth=depth + 1,
+                            attempts=attempts,
+                        )
+                    )
+                    return (
+                        left_outcomes + right_outcomes,
+                        left_candidates + right_candidates,
+                        attempts,
+                    )
+                if local_attempts <= request.policy.max_singleton_attempts:
+                    continue
+                return (
+                    [
+                        self._failure_outcome(
+                            units[0].unit_id,
+                            code,
+                            str(exc),
+                            attempt_count=attempts,
+                            split_depth=depth,
+                        )
+                    ],
+                    [],
+                    attempts,
+                )
+
+    def _extract_complete_batch(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        snapshot: str,
+        *,
+        depth: int,
+        attempt_count: int,
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        model_units = []
+        previous_context = ""
+        for unit in units:
+            model_units.append(
+                RuleModelUnitInput(
+                    unit_id=unit.unit_id,
+                    rule_group_id=unit.clause_group_id,
+                    section_path=unit.source_section,
+                    unit_type=unit.unit_type,
+                    text=unit.text,
+                    text_sha256=unit.text_sha256,
+                    context_text=previous_context,
+                )
+            )
+            previous_context = unit.text[:600]
+        request_id = _json_digest(
+            {
+                "snapshot": snapshot,
+                "policy": request.policy.version,
+                "unit_ids": [unit.unit_id for unit in units],
+            }
+        )
+        output = request.rule_model.extract_units(
+            RuleModelBatchRequest(
+                request_id=request_id,
+                attempt_index=attempt_count,
+                source_snapshot_sha256=snapshot,
+                school_name=request.charter.school_name,
+                application_year=request.charter.application_year,
+                units=tuple(model_units),
+                profile_fields=request.policy.profile_fields,
+                candidate_plan_text=_candidate_plan_text(request.plan.rows),
+                extraction_skill=request.policy.extraction_skill,
+                prompt_key=SOURCE_UNIT_PROMPT_KEY,
+                prompt_version=SOURCE_UNIT_PROMPT_VERSION,
+                schema_key=SOURCE_UNIT_SCHEMA_KEY,
+                schema_version=SOURCE_UNIT_SCHEMA_VERSION,
+            )
+        )
+        return self._validated_output(
+            request,
+            units,
+            output,
+            attempt_count=attempt_count,
+            split_depth=depth,
+        )
+
+    def _failure_outcome(
+        self,
+        unit_id: str,
+        code: str,
+        message: str,
+        *,
+        attempt_count: int,
+        split_depth: int,
+    ) -> RuleUnitOutcome:
+        return RuleUnitOutcome(
+            unit_id=unit_id,
+            disposition="UNSUPPORTED",
+            rules=(),
+            evidence=(),
+            review_note=message,
+            failure_code=code,
+            failure_message=message,
+            attempt_count=attempt_count,
+            split_depth=split_depth,
+        )
+
+    def _validated_output(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        output: Mapping[str, Any],
+        *,
+        attempt_count: int,
+        split_depth: int,
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        if not isinstance(output, Mapping):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: output must be an object"
+            )
+        raw_units = output.get("units")
+        if not isinstance(raw_units, list):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: units must be an array"
+            )
+        requested_by_id = {unit.unit_id: unit for unit in units}
+        seen: set[str] = set()
+        for raw_unit in raw_units:
+            if not isinstance(raw_unit, Mapping):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: unit must be an object"
+                )
+            unit_id = str(raw_unit.get("unit_id") or "")
+            if not unit_id:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: unit_id is required"
+                )
+            if unit_id in seen:
+                raise RuleUnitSetMismatch(
+                    "RULE_UNIT_DUPLICATE",
+                    f"RULE_UNIT_DUPLICATE:{unit_id}",
+                )
+            seen.add(unit_id)
+            if unit_id not in requested_by_id:
+                raise RuleUnitSetMismatch(
+                    "RULE_UNIT_UNKNOWN",
+                    f"RULE_UNIT_UNKNOWN:{unit_id}",
+                )
+        missing = [
+            unit.unit_id
+            for unit in units
+            if unit.unit_id not in seen
+        ]
+        if missing:
+            raise RuleUnitSetMismatch(
+                "RULE_UNIT_MISSING",
+                "RULE_UNIT_MISSING:" + ",".join(missing),
+            )
+
+        outcomes: list[RuleUnitOutcome] = []
+        candidates: list[dict[str, Any]] = []
+        for raw_unit in raw_units:
+            unit = requested_by_id[str(raw_unit["unit_id"])]
+            disposition = str(raw_unit.get("disposition") or "")
+            if disposition not in MODEL_DISPOSITIONS:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: invalid disposition"
+                )
+            raw_rules = raw_unit.get("rules")
+            if not isinstance(raw_rules, list):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: rules must be an array"
+                )
+            if disposition == "RULE" and not raw_rules:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: RULE requires rules"
+                )
+            if disposition != "RULE" and raw_rules:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: non-RULE requires empty rules"
+                )
+            review_note = str(raw_unit.get("review_note") or "")
+            rules: list[dict[str, Any]] = []
+            evidence_items: list[dict[str, Any]] = []
+            for raw_rule in raw_rules:
+                if not isinstance(raw_rule, Mapping):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: rule must be an object"
+                    )
+                rule = json.loads(json.dumps(raw_rule))
+                evidence = self._validated_evidence(
+                    rule.get("evidence"),
+                    requested_by_id,
+                )
+                if disposition == "RULE" and not evidence:
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: rule evidence is required"
+                    )
+                rule["evidence"] = list(evidence)
+                rules.append(rule)
+                evidence_items.extend(evidence)
+                candidates.append(
+                    self._candidate_for_rule(
+                        request,
+                        unit,
+                        rule,
+                    )
+                )
+            failure_code = ""
+            failure_message = ""
+            if disposition == "UNSUPPORTED":
+                failure_code = "RULE_MODEL_UNSUPPORTED"
+                failure_message = review_note
+            outcomes.append(
+                RuleUnitOutcome(
+                    unit_id=unit.unit_id,
+                    disposition=disposition,
+                    rules=tuple(rules),
+                    evidence=tuple(evidence_items),
+                    review_note=review_note,
+                    failure_code=failure_code,
+                    failure_message=failure_message,
+                    attempt_count=attempt_count,
+                    split_depth=split_depth,
+                )
+            )
+        return outcomes, candidates
+
+    def _validated_evidence(
+        self,
+        raw_evidence: Any,
+        units_by_id: Mapping[str, RuleSourceUnit],
+    ) -> tuple[dict[str, Any], ...]:
+        if not isinstance(raw_evidence, list):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: evidence must be an array"
+            )
+        evidence = []
+        for item in raw_evidence:
+            if not isinstance(item, Mapping):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: evidence must be an object"
+                )
+            source_unit_id = str(item.get("source_unit_id") or "")
+            quote = item.get("quote")
+            role = str(item.get("role") or "")
+            source_unit = units_by_id.get(source_unit_id)
+            if source_unit is None:
+                raise RuleUnitSetMismatch(
+                    "RULE_UNIT_UNKNOWN",
+                    f"RULE_UNIT_UNKNOWN:{source_unit_id}",
+                )
+            if (
+                not isinstance(quote, str)
+                or not quote
+                or quote not in source_unit.text
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: evidence quote is not "
+                    f"inside source unit {source_unit_id}"
+                )
+            if role not in {
+                "CONDITION",
+                "MAJOR_SCOPE",
+                "EXCEPTION",
+                "SUPPORT",
+            }:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: invalid evidence role"
+                )
+            evidence.append(
+                {
+                    "source_unit_id": source_unit_id,
+                    "quote": quote,
+                    "role": role,
+                }
+            )
+        return tuple(evidence)
+
+    def _candidate_for_rule(
+        self,
+        request: CharterRuleExtractionRequest,
+        unit: RuleSourceUnit,
+        rule: dict[str, Any],
+    ) -> dict[str, Any]:
+        normalized_rule = json.loads(json.dumps(rule))
+        scope = normalized_rule.setdefault("scope", {})
+        defaults = {
+            "province": (
+                request.charter.provinces[0]
+                if len(request.charter.provinces) == 1
+                else ""
+            ),
+            "application_year": request.charter.application_year,
+            "batch": (
+                request.charter.batches[0]
+                if len(request.charter.batches) == 1
+                else ""
+            ),
+            "university_id": request.charter.university_id,
+        }
+        for key, value in defaults.items():
+            if value not in (None, ""):
+                scope[key] = value
+        candidate = validate_candidate(
+            {
+                "doc_id": request.charter.document_id,
+                "chunk_id": f"{request.charter.document_id}:{unit.unit_id}",
+                "source_section": unit.source_section,
+                "source_text": unit.text,
+                "clause_classification": "HARD_REQUIREMENT",
+                "normalized_rule": normalized_rule,
+                "compile_status": "PENDING",
+            },
+            profile_fields=dict(request.policy.profile_fields),
+            plan_rows=[dict(row) for row in request.plan.rows],
+        )
+        candidate["source_unit_id"] = unit.unit_id
+        return candidate
+
+    def _failed_result(
+        self,
+        request: CharterRuleExtractionRequest,
+        source_units: RuleSourceUnitSet,
+        cue_inventory: HardCueInventory,
+        snapshot: str,
+        code: str,
+        message: str,
+        *,
+        cause: Exception | None = None,
+    ) -> CharterRuleExtractionResult:
+        return CharterRuleExtractionResult(
+            source_revision_id=request.charter.source_revision_id,
+            extraction_version=request.policy.version,
+            source_snapshot_sha256=snapshot,
+            source_units=source_units,
+            hard_cue_inventory=cue_inventory,
+            chunk_count=0,
+            candidates=(),
+            source_unit_count=len(source_units.units),
+            failure=CharterRuleExtractionFailure(
+                code=code,
+                message=message,
+                cause=cause,
+            ),
+        )
 
 
 class LegacyCharterRuleExtraction:

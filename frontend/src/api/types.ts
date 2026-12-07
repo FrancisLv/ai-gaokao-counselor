@@ -922,6 +922,10 @@ export interface CharterRuleReviewSourceUnit {
   hard_cue: boolean;
   hard_cue_kinds: string[];
   disposition: string;
+  failure_code?: string;
+  failure_message?: string;
+  attempt_count?: number;
+  split_depth?: number;
   candidate_ids: string[];
 }
 

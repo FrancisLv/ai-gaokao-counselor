@@ -309,6 +309,25 @@ describe("charter rule review page", () => {
         disposition: "",
         candidate_ids: [],
       },
+      {
+        unit_id: "rsu_cccccccccccccccccccccccc",
+        clause_group_id: "rsg_cccccccccccccccccccccccc",
+        source_section: "第二章 录取规则 > 第十九条 特殊条件",
+        start: 131,
+        end: 170,
+        text: "第十九条 特殊条件\n婚姻状况须符合特殊要求。",
+        text_sha256: "c".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "UNSUPPORTED",
+        failure_code: "RULE_MODEL_SCHEMA_REJECTED",
+        failure_message: "供应商输出不符合已注册 response schema",
+        attempt_count: 3,
+        split_depth: 2,
+        candidate_ids: ["candidate-exception"],
+      },
     ];
     payload.coverage = {
       extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
@@ -317,17 +336,17 @@ describe("charter rule review page", () => {
       source_snapshot_sha256: "c".repeat(64),
       unit_snapshot_sha256: "d".repeat(64),
       ledger_sha256: "e".repeat(64),
-      total_units: 2,
+      total_units: 3,
       hard_cue_units: 2,
-      disposed_units: 1,
+      disposed_units: 2,
       unresolved_units: 1,
       unresolved_zero_candidate_units: 1,
       rule_units: 1,
       advisory_units: 0,
       not_relevant_units: 0,
-      unsupported_units: 0,
+      unsupported_units: 1,
       no_rule_explained_units: 0,
-      candidate_count: 1,
+      candidate_count: 2,
     };
     vi.stubGlobal(
       "fetch",
@@ -368,7 +387,7 @@ describe("charter rule review page", () => {
       "未处置 1",
     );
     expect(wrapper.text()).toContain("零候选 1");
-    expect(wrapper.findAll(".charter-clause.source-unit")).toHaveLength(2);
+    expect(wrapper.findAll(".charter-clause.source-unit")).toHaveLength(3);
 
     await wrapper
       .get('[data-unit-filter="unresolved"]')
@@ -378,6 +397,19 @@ describe("charter rule review page", () => {
     expect(units[0].text()).toContain("第十八条 定向就业生");
     expect(units[0].text()).toContain("未处置");
     expect(units[0].text()).toContain("无候选");
+
+    await wrapper
+      .get('[data-unit-filter="exceptions"]')
+      .trigger("click");
+    const exceptionUnits = wrapper.findAll(".charter-clause.source-unit");
+    expect(exceptionUnits).toHaveLength(1);
+    expect(exceptionUnits[0].text()).toContain("第十九条 特殊条件");
+    expect(exceptionUnits[0].text()).toContain("RULE_MODEL_SCHEMA_REJECTED");
+    expect(exceptionUnits[0].text()).toContain(
+      "供应商输出不符合已注册 response schema",
+    );
+    expect(exceptionUnits[0].text()).toContain("第 3 次尝试");
+    expect(exceptionUnits[0].text()).toContain("拆分深度 2");
     wrapper.unmount();
   });
 
