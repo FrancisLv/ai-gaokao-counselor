@@ -213,6 +213,7 @@ func TestDedupeCharterExecutableBindings(t *testing.T) {
 func TestPublishRequiresASeparateViewConfirmation(t *testing.T) {
 	readiness := CharterRuleSetReadiness{
 		PublishReady:  true,
+		ApprovalValid: true,
 		ViewConfirmed: false,
 	}
 	if err := validateCharterRuleSetPublication(readiness); !errors.Is(

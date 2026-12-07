@@ -100,6 +100,8 @@ type CharterRuleReviewCandidate struct {
 	ScopeConfirmation      json.RawMessage             `json:"scope_confirmation"`
 	CompileStatus          string                      `json:"compile_status"`
 	CompileReason          string                      `json:"compile_reason"`
+	RequiresManualReview   bool                        `json:"requires_manual_review"`
+	RuleTemplateID         string                      `json:"rule_template_id"`
 	ReviewStatus           string                      `json:"review_status"`
 	ReviewedBy             string                      `json:"reviewed_by"`
 	ReviewedAt             string                      `json:"reviewed_at"`
@@ -118,6 +120,8 @@ type CharterRuleReviewCandidate struct {
 type CharterRuleReviewBlocker struct {
 	Code         string `json:"code"`
 	Message      string `json:"message"`
+	Stage        string `json:"stage"`
+	Severity     string `json:"severity"`
 	CandidateID  string `json:"candidate_id"`
 	SourceUnitID string `json:"source_unit_id"`
 }
@@ -155,6 +159,8 @@ type CharterRuleReviewSourceUnit struct {
 	HardCue              bool     `json:"hard_cue"`
 	HardCueKinds         []string `json:"hard_cue_kinds"`
 	Disposition          string   `json:"disposition"`
+	DispositionRationale string   `json:"disposition_rationale"`
+	DecidedBy            string   `json:"decided_by"`
 	FailureCode          string   `json:"failure_code"`
 	FailureMessage       string   `json:"failure_message"`
 	AttemptCount         int      `json:"attempt_count"`
@@ -257,26 +263,27 @@ type RuleExtractionExperience struct {
 }
 
 type CharterRuleReview struct {
-	Batch                 CharterRuleReviewBatch        `json:"batch"`
-	Documents             []CharterRuleReviewDocument   `json:"documents"`
-	SelectedDocument      CharterRuleReviewDocument     `json:"selected_document"`
-	RevisionID            string                        `json:"revision_id"`
-	FullText              string                        `json:"full_text"`
-	ParseQuality          CharterParseQuality           `json:"parse_quality"`
-	Candidates            []CharterRuleReviewCandidate  `json:"candidates"`
-	SourceUnits           []CharterRuleReviewSourceUnit `json:"source_units"`
-	Coverage              *CharterRuleReviewCoverage    `json:"coverage"`
-	Feedbacks             []CharterRuleReviewFeedback   `json:"feedbacks"`
-	Jobs                  []RuleReextractionJob         `json:"jobs"`
-	Experiences           []RuleExtractionExperience    `json:"experiences"`
-	PublishedSkill        *RuleExtractionSkill          `json:"published_skill"`
-	LatestDraftSkill      *RuleExtractionSkill          `json:"latest_draft_skill"`
-	DocumentReviewStatus  string                        `json:"document_review_status"`
-	ReviewCompletedBy     string                        `json:"review_completed_by"`
-	ReviewCompletedAt     string                        `json:"review_completed_at"`
-	FeedbackReasonOptions []RuleFeedbackReasonOption    `json:"feedback_reason_options"`
-	ReviewValidity        string                        `json:"review_validity"`
-	ReviewBlockers        []CharterRuleReviewBlocker    `json:"review_blockers"`
+	Batch                 CharterRuleReviewBatch         `json:"batch"`
+	Documents             []CharterRuleReviewDocument    `json:"documents"`
+	SelectedDocument      CharterRuleReviewDocument      `json:"selected_document"`
+	RevisionID            string                         `json:"revision_id"`
+	FullText              string                         `json:"full_text"`
+	ParseQuality          CharterParseQuality            `json:"parse_quality"`
+	Candidates            []CharterRuleReviewCandidate   `json:"candidates"`
+	SourceUnits           []CharterRuleReviewSourceUnit  `json:"source_units"`
+	Coverage              *CharterRuleReviewCoverage     `json:"coverage"`
+	Feedbacks             []CharterRuleReviewFeedback    `json:"feedbacks"`
+	Jobs                  []RuleReextractionJob          `json:"jobs"`
+	Experiences           []RuleExtractionExperience     `json:"experiences"`
+	PublishedSkill        *RuleExtractionSkill           `json:"published_skill"`
+	LatestDraftSkill      *RuleExtractionSkill           `json:"latest_draft_skill"`
+	DocumentReviewStatus  string                         `json:"document_review_status"`
+	ReviewCompletedBy     string                         `json:"review_completed_by"`
+	ReviewCompletedAt     string                         `json:"review_completed_at"`
+	FeedbackReasonOptions []RuleFeedbackReasonOption     `json:"feedback_reason_options"`
+	Readiness             CharterRuleExtractionReadiness `json:"readiness"`
+	ReviewValidity        string                         `json:"review_validity"`
+	ReviewBlockers        []CharterRuleReviewBlocker     `json:"review_blockers"`
 }
 
 type RuleExtractionFeedbackInput struct {
@@ -724,7 +731,16 @@ func (p *PostgresAdmin) loadCharterRuleReviewEvidence(
 	batchID string,
 	docID string,
 ) ([]persistedCharterRuleEvidence, error) {
-	rows, err := p.pool.Query(ctx, `
+	return loadCharterRuleReviewEvidence(ctx, p.pool, batchID, docID)
+}
+
+func loadCharterRuleReviewEvidence(
+	ctx context.Context,
+	querier charterReadinessQuerier,
+	batchID string,
+	docID string,
+) ([]persistedCharterRuleEvidence, error) {
+	rows, err := querier.Query(ctx, `
 		SELECT evidence.candidate_id::text, evidence.evidence_id,
 		       evidence.source_unit_id, evidence.quote,
 		       evidence.start_offset, evidence.end_offset,
@@ -911,7 +927,7 @@ func charterEvidenceAllowsApproval(
 	reviewValidity string,
 ) bool {
 	if contractVersion != "SOURCE_UNIT_COVERAGE_V1" {
-		return true
+		return false
 	}
 	return reviewValidity == "VALID"
 }
@@ -999,6 +1015,8 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 					ScopeConfirmation:      rawJSON(candidate.ScopeConfirmationJSON),
 					CompileStatus:          candidate.CompileStatus,
 					CompileReason:          candidate.CompileReason,
+					RequiresManualReview:   candidate.RequiresManualReview,
+					RuleTemplateID:         candidate.RuleTemplateID,
 					ReviewStatus:           candidate.ReviewStatus,
 					ReviewedBy:             candidate.ReviewedBy,
 					ReviewedAt:             reviewedAt,
@@ -1121,14 +1139,30 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	} else if err != nil {
 		return CharterRuleReview{}, err
 	}
-	reviewBlockers = dedupeCharterReviewBlockers(append(
+	readinessFacts, err := p.loadCharterRuleReadiness(
+		ctx,
+		batchID,
+		selected.DocID,
+		charterRuleReadinessOptions{},
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	readiness := evaluateCharterRuleReadiness(readinessFacts)
+	reviewBlockers = readiness.Blockers
+	if readiness.Legacy {
+		reviewValidity = "LEGACY"
+	} else if hasCharterReviewBlocker(
 		reviewBlockers,
-		majorScopeBlockersForDoc(
-			candidates,
-			selected.DocID,
-			batch.PromptTemplateKey == "m8_rule_extract_units",
-		)...,
-	))
+		"EVIDENCE_REVIEW_NOT_ATTESTED",
+	) || hasCharterReviewBlocker(
+		reviewBlockers,
+		"EVIDENCE_REVIEW_STALE",
+	) {
+		reviewValidity = "STALE"
+	} else {
+		reviewValidity = "VALID"
+	}
 	return CharterRuleReview{
 		Batch: CharterRuleReviewBatch{
 			BatchID:                   batch.BatchID,
@@ -1154,6 +1188,7 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		ReviewCompletedBy:     completedBy,
 		ReviewCompletedAt:     completedAt,
 		FeedbackReasonOptions: append([]RuleFeedbackReasonOption(nil), ruleFeedbackReasonOptions...),
+		Readiness:             readiness,
 		ReviewValidity:        reviewValidity,
 		ReviewBlockers:        reviewBlockers,
 	}, nil
@@ -1939,90 +1974,77 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
 		return CharterRuleReview{}, err
 	}
-	review, err := p.GetCharterRuleReview(ctx, accountID, batchID, docID)
-	if err != nil {
-		return CharterRuleReview{}, err
-	}
-	revisionID, err := charterRevisionIDFromDocID(docID)
-	if err != nil {
-		return CharterRuleReview{}, err
-	}
-	parseQuality, err := p.loadCharterParseQuality(ctx, revisionID)
-	if err != nil {
-		return CharterRuleReview{}, err
-	}
-	if parseQuality.BlockingForCompletion {
+	batchID = strings.TrimSpace(batchID)
+	docID = strings.TrimSpace(docID)
+	if batchID == "" || docID == "" {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
-	var activeJobs int
-	if err := p.pool.QueryRow(ctx, `
-		SELECT COUNT(*)::int
-		FROM rule_reextraction_job job
-		JOIN rule_extraction_feedback feedback
-		  ON feedback.feedback_id = job.feedback_id
-		WHERE feedback.batch_id = $1::uuid
-		  AND feedback.doc_id = $2
-		  AND job.status <> 'SUCCEEDED'`,
-		batchID,
-		docID,
-	).Scan(&activeJobs); err != nil {
-		return CharterRuleReview{}, err
-	}
-	if activeJobs > 0 {
-		return CharterRuleReview{}, ErrAdminConflict
-	}
-	var evidenceSetSHA256, reviewSnapshotSHA256 string
-	if review.Batch.ExtractionContractVersion == "SOURCE_UNIT_COVERAGE_V1" {
-		if review.Coverage == nil ||
-			!p.charterReviewRevisionIsCurrent(ctx, review.RevisionID) {
-			return CharterRuleReview{}, ErrAdminConflict
-		}
-		if reviewHasFinalEvidenceBlocker(review.ReviewBlockers) {
-			return CharterRuleReview{}, ErrAdminConflict
-		}
-		evidenceSetSHA256 = charterReviewCandidateEvidenceHash(
-			review.Candidates,
-		)
-		reviewSnapshotSHA256 = charterReviewSnapshotHash(
-			review.RevisionID,
-			review.Coverage.SourceSnapshotSHA256,
-			review.Coverage.UnitSnapshotSHA256,
-			review.Coverage.LedgerSHA256,
-			evidenceSetSHA256,
-		)
-	}
-
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if review.Batch.ExtractionContractVersion == "SOURCE_UNIT_COVERAGE_V1" {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO rule_extraction_review_attestation (
-				attestation_id, batch_id, doc_id, revision_id,
-				source_snapshot_sha256, unit_snapshot_sha256,
-				coverage_ledger_sha256, evidence_set_sha256,
-				review_snapshot_sha256, attested_by
-			) VALUES (
-				$1::uuid, $2::uuid, $3, $4::uuid,
-				$5, $6, $7, $8, $9, $10
-			)
-			ON CONFLICT (batch_id, doc_id, review_snapshot_sha256)
-			DO NOTHING`,
-			uuid.NewString(),
-			batchID,
-			docID,
-			review.RevisionID,
-			review.Coverage.SourceSnapshotSHA256,
-			review.Coverage.UnitSnapshotSHA256,
-			review.Coverage.LedgerSHA256,
-			evidenceSetSHA256,
-			reviewSnapshotSHA256,
-			accountID,
-		); err != nil {
-			return CharterRuleReview{}, err
-		}
+	var lockedBatchID string
+	if err := tx.QueryRow(ctx, `
+		SELECT batch_id::text
+		FROM rule_extraction_batch
+		WHERE batch_id = $1::uuid
+		FOR UPDATE`,
+		batchID,
+	).Scan(&lockedBatchID); errors.Is(err, pgx.ErrNoRows) {
+		return CharterRuleReview{}, ErrAdminNotFound
+	} else if err != nil {
+		return CharterRuleReview{}, err
+	}
+	facts, err := loadCharterRuleReadiness(
+		ctx,
+		tx,
+		batchID,
+		docID,
+		charterRuleReadinessOptions{},
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	readiness := evaluateCharterRuleReadiness(facts)
+	if !readiness.CanCompleteReview || facts.Coverage == nil {
+		return CharterRuleReview{}, ErrAdminConflict
+	}
+	parseQualitySnapshot := charterParseQualitySnapshotHash(
+		facts.ParseQuality,
+	)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO rule_extraction_review_attestation (
+			attestation_id, batch_id, doc_id, revision_id,
+			source_snapshot_sha256, unit_snapshot_sha256,
+			coverage_ledger_sha256, evidence_set_sha256,
+			review_snapshot_sha256, attested_by,
+			parse_artifact_id, parse_artifact_sha256,
+			parse_quality_policy_version, parse_quality_status,
+			parse_quality_diagnostics_sha256
+		) VALUES (
+			$1::uuid, $2::uuid, $3, $4::uuid,
+			$5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+		)
+		ON CONFLICT (batch_id, doc_id, review_snapshot_sha256)
+		DO NOTHING`,
+		uuid.NewString(),
+		batchID,
+		docID,
+		facts.RevisionID,
+		facts.Coverage.SourceSnapshotSHA256,
+		facts.Coverage.UnitSnapshotSHA256,
+		facts.Coverage.LedgerSHA256,
+		facts.EvidenceSetSHA256,
+		readiness.ReviewSnapshot,
+		accountID,
+		facts.ParseQuality.ArtifactID,
+		facts.ParseQuality.ArtifactSHA256,
+		facts.ParseQuality.QualityPolicyVersion,
+		facts.ParseQuality.Status,
+		parseQualitySnapshot,
+	); err != nil {
+		return CharterRuleReview{}, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO rule_extraction_document_review (
@@ -2248,13 +2270,24 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 	batchID string,
 	docID string,
 ) ([]CharterRuleReviewSourceUnit, *CharterRuleReviewCoverage, error) {
-	rows, err := p.pool.Query(ctx, `
+	return loadCharterRuleReviewSourceUnits(ctx, p.pool, batchID, docID)
+}
+
+func loadCharterRuleReviewSourceUnits(
+	ctx context.Context,
+	querier charterReadinessQuerier,
+	batchID string,
+	docID string,
+) ([]CharterRuleReviewSourceUnit, *CharterRuleReviewCoverage, error) {
+	rows, err := querier.Query(ctx, `
 		SELECT unit.doc_id, unit.unit_id, unit.clause_group_id,
 		       unit.source_section, unit.start_offset, unit.end_offset,
 		       unit.text_content, unit.text_sha256,
 		       unit.unit_type, unit.unit_role,
 		       unit.hard_cue, unit.hard_cue_kinds,
 		       COALESCE(disposition.disposition, ''),
+		       COALESCE(disposition.rationale, ''),
+		       COALESCE(disposition.decided_by, ''),
 		       COALESCE(disposition.failure_code, ''),
 		       COALESCE(disposition.failure_message, ''),
 		       COALESCE(disposition.attempt_count, 0),
@@ -2300,6 +2333,8 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 			&unit.HardCue,
 			&unit.HardCueKinds,
 			&unit.Disposition,
+			&unit.DispositionRationale,
+			&unit.DecidedBy,
 			&unit.FailureCode,
 			&unit.FailureMessage,
 			&unit.AttemptCount,
@@ -2321,7 +2356,7 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 	rows.Close()
 
 	var coverage CharterRuleReviewCoverage
-	err = p.pool.QueryRow(ctx, `
+	err = querier.QueryRow(ctx, `
 		SELECT extraction_contract_version, unitization_version,
 		       hard_cue_inventory_version, source_snapshot_sha256,
 		       unit_snapshot_sha256, ledger_sha256,
@@ -2400,8 +2435,16 @@ func (p *PostgresAdmin) loadCharterParseQuality(
 	ctx context.Context,
 	revisionID string,
 ) (CharterParseQuality, error) {
+	return loadCharterParseQuality(ctx, p.pool, revisionID)
+}
+
+func loadCharterParseQuality(
+	ctx context.Context,
+	querier charterReadinessQuerier,
+	revisionID string,
+) (CharterParseQuality, error) {
 	var artifactID, artifactSHA256, payload, textSHA256 string
-	err := p.pool.QueryRow(ctx, `
+	err := querier.QueryRow(ctx, `
 		SELECT COALESCE(structure.artifact_id, 'parsed-text-v1'),
 		       COALESCE(structure.content_sha256, text.content_sha256),
 		       COALESCE(structure.payload::text, ''),

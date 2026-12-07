@@ -117,14 +117,17 @@ type CharterRuleSetProvinceReadiness struct {
 }
 
 type CharterRuleSetReadiness struct {
-	RuleSetID       string                            `json:"rule_set_id"`
-	Status          string                            `json:"status"`
-	PublishReady    bool                              `json:"publish_ready"`
-	BlockingReasons []string                          `json:"blocking_reasons"`
-	Provinces       []CharterRuleSetProvinceReadiness `json:"provinces"`
-	ViewConfirmed   bool                              `json:"view_confirmed"`
-	ViewConfirmedBy string                            `json:"view_confirmed_by"`
-	ViewConfirmedAt *time.Time                        `json:"view_confirmed_at"`
+	RuleSetID              string                            `json:"rule_set_id"`
+	Status                 string                            `json:"status"`
+	Legacy                 bool                              `json:"legacy"`
+	PublishReady           bool                              `json:"publish_ready"`
+	ApprovalValid          bool                              `json:"approval_valid"`
+	ApprovalSnapshotSHA256 string                            `json:"approval_snapshot_sha256"`
+	BlockingReasons        []string                          `json:"blocking_reasons"`
+	Provinces              []CharterRuleSetProvinceReadiness `json:"provinces"`
+	ViewConfirmed          bool                              `json:"view_confirmed"`
+	ViewConfirmedBy        string                            `json:"view_confirmed_by"`
+	ViewConfirmedAt        *time.Time                        `json:"view_confirmed_at"`
 }
 
 var ErrCharterRuleSetViewConfirmationRequired = errors.New(
@@ -214,88 +217,39 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		len(input.SelectedProvinces) == 0 {
 		return CharterRuleSet{}, ErrAdminConflict
 	}
-	revisionID, err := charterRuleSetRevisionID(input.DocID)
-	if err != nil {
-		return CharterRuleSet{}, ErrAdminConflict
-	}
-	review, err := p.GetCharterRuleReview(
-		ctx,
-		accountID,
-		input.BatchID,
-		input.DocID,
-	)
-	if err != nil {
-		return CharterRuleSet{}, err
-	}
-	if !charterEvidenceAllowsApproval(
-		review.Batch.ExtractionContractVersion,
-		review.ReviewValidity,
-	) || len(review.ReviewBlockers) > 0 {
-		return CharterRuleSet{}, ErrAdminConflict
-	}
-	parseQuality, err := p.loadCharterParseQuality(ctx, revisionID)
-	if err != nil {
-		return CharterRuleSet{}, err
-	}
-	if parseQuality.BlockingForCompletion {
-		return CharterRuleSet{}, ErrAdminConflict
-	}
-
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return CharterRuleSet{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	var activeJobs int
+	var lockedBatchID string
 	if err := tx.QueryRow(ctx, `
-		SELECT COUNT(*)::int
-		FROM rule_reextraction_job job
-		JOIN rule_extraction_feedback feedback
-		  ON feedback.feedback_id = job.feedback_id
-		WHERE feedback.batch_id = $1::uuid
-		  AND feedback.doc_id = $2
-		  AND job.status <> 'SUCCEEDED'`,
+		SELECT batch_id::text
+		FROM rule_extraction_batch
+		WHERE batch_id = $1::uuid
+		FOR UPDATE`,
 		input.BatchID,
-		input.DocID,
-	).Scan(&activeJobs); err != nil {
-		return CharterRuleSet{}, err
-	}
-	if activeJobs > 0 {
-		return CharterRuleSet{}, ErrAdminConflict
-	}
-
-	var sourceSnapshot string
-	if err := tx.QueryRow(ctx, `
-		SELECT batch.source_snapshot_sha256
-		FROM charter_revision revision
-		JOIN rule_extraction_batch batch ON batch.batch_id = $2::uuid
-		WHERE revision.revision_id = $1::uuid`,
-		revisionID,
-		input.BatchID,
-	).Scan(&sourceSnapshot); errors.Is(err, pgx.ErrNoRows) {
+	).Scan(&lockedBatchID); errors.Is(err, pgx.ErrNoRows) {
 		return CharterRuleSet{}, ErrAdminNotFound
 	} else if err != nil {
 		return CharterRuleSet{}, err
 	}
-
-	available, err := p.ListAvailableCharterRuleProvinces(
+	readinessFacts, err := loadCharterRuleReadiness(
 		ctx,
-		accountID,
+		tx,
 		input.BatchID,
 		input.DocID,
+		charterRuleReadinessOptions{
+			ApprovalRequested: true,
+			SelectedProvinces: input.SelectedProvinces,
+		},
 	)
 	if err != nil {
 		return CharterRuleSet{}, err
 	}
-	availableSet := map[string]bool{}
-	for _, province := range available {
-		availableSet[province] = true
-	}
-	for _, province := range input.SelectedProvinces {
-		if !availableSet[province] {
-			return CharterRuleSet{}, ErrAdminConflict
-		}
+	readiness := evaluateCharterRuleReadiness(readinessFacts)
+	if !readiness.CanApproveRuleSet || readinessFacts.Coverage == nil {
+		return CharterRuleSet{}, ErrAdminConflict
 	}
 
 	rows, err := tx.Query(ctx, `
@@ -331,7 +285,7 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		         candidate.candidate_id
 		  )
 		ORDER BY candidate.candidate_id
-		FOR UPDATE`,
+		FOR UPDATE OF candidate`,
 		input.BatchID,
 		input.DocID,
 	)
@@ -386,6 +340,26 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 	}
 	ruleSetID := uuid.NewString()
 	rulesHash := charterRuleSetHash(candidates, input.SelectedProvinces)
+	scopeDependencies := []string{}
+	for _, candidate := range readinessFacts.Candidates {
+		if candidate.ClauseClassification != "HARD_REQUIREMENT" ||
+			candidate.ReviewStatus == "REJECTED" ||
+			!candidate.SemanticRepresentative {
+			continue
+		}
+		if dependency := charterScopeDependencySHA256(
+			candidate.ScopeCompilation,
+		); dependency != "" {
+			scopeDependencies = append(scopeDependencies, dependency)
+		}
+	}
+	sort.Strings(scopeDependencies)
+	approvalSnapshot := charterApprovalSnapshotHash(
+		readinessFacts,
+		scopeDependencies,
+		rulesHash,
+		input.SelectedProvinces,
+	)
 	if _, err := tx.Exec(ctx, `
 		UPDATE charter_rule_set
 		SET status = 'STALE',
@@ -414,7 +388,7 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		input.SelectedProvinces,
 		len(candidates),
 		rulesHash,
-		sourceSnapshot,
+		readinessFacts.Coverage.SourceSnapshotSHA256,
 		accountID,
 	); err != nil {
 		return CharterRuleSet{}, err
@@ -429,6 +403,58 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		); err != nil {
 			return CharterRuleSet{}, err
 		}
+	}
+	coverageStats, err := json.Marshal(readinessFacts.Coverage)
+	if err != nil {
+		return CharterRuleSet{}, err
+	}
+	scopeDependencyJSON, err := json.Marshal(scopeDependencies)
+	if err != nil {
+		return CharterRuleSet{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO charter_rule_set_approval_attestation (
+			rule_set_id, batch_id, doc_id, revision_id,
+			review_attestation_id, extraction_contract_version,
+			extraction_version, prompt_key, prompt_version,
+			schema_key, schema_version, unitization_version,
+			hard_cue_inventory_version, source_snapshot_sha256,
+			unit_snapshot_sha256, coverage_ledger_sha256,
+			evidence_set_sha256, parse_quality_snapshot_sha256,
+			coverage_stats, scope_dependency_sha256,
+			rules_sha256, approval_snapshot_sha256,
+			selected_provinces, approved_by
+		) VALUES (
+			$1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6,
+			$7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+			$17, $18, $19::jsonb, $20::jsonb, $21, $22, $23, $24
+		)`,
+		ruleSetID,
+		input.BatchID,
+		input.DocID,
+		readinessFacts.RevisionID,
+		readinessFacts.ReviewAttestation.AttestationID,
+		readinessFacts.ContractVersion,
+		readinessFacts.ExtractionVersion,
+		readinessFacts.PromptKey,
+		readinessFacts.PromptVersion,
+		readinessFacts.SchemaKey,
+		readinessFacts.SchemaVersion,
+		readinessFacts.Coverage.UnitizationVersion,
+		readinessFacts.Coverage.HardCueInventoryVersion,
+		readinessFacts.Coverage.SourceSnapshotSHA256,
+		readinessFacts.Coverage.UnitSnapshotSHA256,
+		readinessFacts.Coverage.LedgerSHA256,
+		readinessFacts.EvidenceSetSHA256,
+		charterParseQualitySnapshotHash(readinessFacts.ParseQuality),
+		string(coverageStats),
+		string(scopeDependencyJSON),
+		rulesHash,
+		approvalSnapshot,
+		input.SelectedProvinces,
+		accountID,
+	); err != nil {
+		return CharterRuleSet{}, err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE rule_extraction_candidate
@@ -679,6 +705,28 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 			"PROVINCE_PROJECTION_NOT_READY",
 		)
 	}
+	legacy, approvalValid, approvalSnapshot, err :=
+		p.charterRuleSetApprovalState(ctx, ruleSet)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	readiness.Legacy = legacy
+	readiness.ApprovalValid = approvalValid
+	readiness.ApprovalSnapshotSHA256 = approvalSnapshot
+	if ruleSet.Status != "PUBLISHED" && !approvalValid {
+		readiness.PublishReady = false
+		if legacy {
+			readiness.BlockingReasons = append(
+				readiness.BlockingReasons,
+				"EXTRACTION_LEGACY_READ_ONLY",
+			)
+		} else {
+			readiness.BlockingReasons = append(
+				readiness.BlockingReasons,
+				"RULE_SET_APPROVAL_SNAPSHOT_STALE",
+			)
+		}
+	}
 	confirmation, err := p.latestCharterRuleSetViewConfirmation(ctx, ruleSet)
 	if err != nil {
 		return CharterRuleSetReadiness{}, err
@@ -689,6 +737,69 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		readiness.ViewConfirmedAt = &confirmation.ConfirmedAt
 	}
 	return readiness, nil
+}
+
+func (p *PostgresAdmin) charterRuleSetApprovalState(
+	ctx context.Context,
+	ruleSet CharterRuleSet,
+) (bool, bool, string, error) {
+	var contractVersion string
+	if err := p.pool.QueryRow(ctx, `
+		SELECT extraction_contract_version
+		FROM rule_extraction_batch
+		WHERE batch_id = $1::uuid`,
+		ruleSet.BatchID,
+	).Scan(&contractVersion); err != nil {
+		return false, false, "", err
+	}
+	if contractVersion != "SOURCE_UNIT_COVERAGE_V1" {
+		return true, false, "", nil
+	}
+	facts, err := p.loadCharterRuleReadiness(
+		ctx,
+		ruleSet.BatchID,
+		ruleSet.DocID,
+		charterRuleReadinessOptions{
+			ApprovalRequested: true,
+			SelectedProvinces: ruleSet.SelectedProvinces,
+		},
+	)
+	if err != nil {
+		return false, false, "", err
+	}
+	readiness := evaluateCharterRuleReadiness(facts)
+	expectedSnapshot := charterApprovalSnapshotHash(
+		facts,
+		charterScopeDependencies(facts),
+		ruleSet.RulesSHA256,
+		ruleSet.SelectedProvinces,
+	)
+	var snapshot, rulesHash string
+	var provinces []string
+	err = p.pool.QueryRow(ctx, `
+		SELECT approval_snapshot_sha256, rules_sha256,
+		       selected_provinces
+		FROM charter_rule_set_approval_attestation
+		WHERE rule_set_id = $1::uuid`,
+		ruleSet.RuleSetID,
+	).Scan(&snapshot, &rulesHash, &provinces)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, "", nil
+	}
+	if err != nil {
+		return false, false, "", err
+	}
+	valid := readiness.CanApproveRuleSet &&
+		snapshot == expectedSnapshot &&
+		rulesHash == ruleSet.RulesSHA256 &&
+		strings.Join(
+			normalizedRuleSetProvinces(provinces),
+			"\x00",
+		) == strings.Join(
+			normalizedRuleSetProvinces(ruleSet.SelectedProvinces),
+			"\x00",
+		)
+	return false, valid, snapshot, nil
 }
 
 func applyCharterProvinceReadiness(item *CharterRuleSetProvinceReadiness) {
@@ -996,7 +1107,9 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 func validateCharterRuleSetPublication(
 	readiness CharterRuleSetReadiness,
 ) error {
-	if !readiness.PublishReady {
+	if readiness.Legacy ||
+		!readiness.ApprovalValid ||
+		!readiness.PublishReady {
 		return ErrAdminConflict
 	}
 	if !readiness.ViewConfirmed {

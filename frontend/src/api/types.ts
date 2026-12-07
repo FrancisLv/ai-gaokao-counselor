@@ -584,7 +584,10 @@ export interface AdminCharterRuleSetProvinceReadiness {
 export interface AdminCharterRuleSetReadiness {
   rule_set_id: string;
   status: string;
+  legacy: boolean;
   publish_ready: boolean;
+  approval_valid: boolean;
+  approval_snapshot_sha256: string;
   blocking_reasons: string[];
   provinces: AdminCharterRuleSetProvinceReadiness[];
   view_confirmed: boolean;
@@ -997,6 +1000,8 @@ export interface CharterRuleReviewEvidence {
 export interface CharterRuleReviewBlocker {
   code: string;
   message: string;
+  stage: "REVIEW_COMPLETION" | "RULE_SET_APPROVAL";
+  severity: "BLOCKER" | "WARNING";
   candidate_id: string;
   source_unit_id: string;
 }
@@ -1069,6 +1074,8 @@ export interface CharterRuleReviewSourceUnit {
   hard_cue: boolean;
   hard_cue_kinds: string[];
   disposition: string;
+  disposition_rationale?: string;
+  decided_by?: string;
   failure_code?: string;
   failure_message?: string;
   attempt_count?: number;
@@ -1112,6 +1119,7 @@ export interface CharterRuleReview {
   revision_id: string;
   full_text: string;
   parse_quality: CharterParseQuality;
+  readiness: CharterRuleExtractionReadiness;
   candidates: CharterRuleReviewCandidate[];
   source_units: CharterRuleReviewSourceUnit[];
   coverage: CharterRuleReviewCoverage | null;
@@ -1126,6 +1134,17 @@ export interface CharterRuleReview {
   review_validity: "VALID" | "STALE" | "LEGACY";
   review_blockers: CharterRuleReviewBlocker[];
   feedback_reason_options: RuleFeedbackReasonOption[];
+}
+
+export interface CharterRuleExtractionReadiness {
+  contract_version: string;
+  legacy: boolean;
+  revision_id: string;
+  can_complete_review: boolean;
+  can_approve_rule_set: boolean;
+  review_snapshot: string;
+  coverage: CharterRuleReviewCoverage | null;
+  blockers: CharterRuleReviewBlocker[];
 }
 
 export interface AdminRuleReviewTask {
