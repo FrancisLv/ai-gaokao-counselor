@@ -237,20 +237,22 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 			ordinal, source_section, start_offset, end_offset,
 			text_content, text_sha256, unit_type, unit_role,
 			hard_cue, hard_cue_kinds, unitization_version,
-			hard_cue_inventory_version
+			hard_cue_inventory_version, structure_block_id,
+			parse_structure_sha256, quality_policy_version
 		) VALUES
 			(
 				$1::uuid, $2, $3::uuid, $4, $5, 0,
 				'第一章 录取规则 > 第一条 外语要求', 0, $6,
 				$7, $8, 'ARTICLE', 'BODY', TRUE,
 				ARRAY['LIMITED_ENROLLMENT'], 'source-units-v1',
-				'hard-cues-v1'
+				'hard-cues-v1', $14, $15, $16
 			),
 			(
 				$1::uuid, $2, $3::uuid, $9, $5, 1,
 				'第一章 录取规则 > 第二条 学校地址', $10, $11,
 				$12, $13, 'ARTICLE', 'BODY', FALSE,
-				ARRAY[]::text[], 'source-units-v1', 'hard-cues-v1'
+				ARRAY[]::text[], 'source-units-v1', 'hard-cues-v1',
+				$17, $15, $16
 			)`,
 		batchID,
 		docID,
@@ -265,6 +267,10 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		secondEnd,
 		secondUnit,
 		testSHA256(secondUnit),
+		"pblk_"+strings.Repeat("a", 24),
+		structureSHA256,
+		CharterParseQualityPolicyVersion,
+		"pblk_"+strings.Repeat("c", 24),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -401,8 +407,22 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	); !errors.Is(err, ErrAdminConflict) {
 		t.Fatalf("completion error = %v", err)
 	}
+	if _, err := admin.ApproveCharterRuleSet(
+		ctx,
+		reviewerID,
+		CharterRuleSetApprovalInput{
+			BatchID:           batchID,
+			DocID:             docID,
+			SelectedProvinces: []string{"湖南"},
+		},
+	); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("approval error = %v", err)
+	}
 	if review.SourceUnits[0].Disposition != "RULE" ||
 		len(review.SourceUnits[0].CandidateIDs) != 1 ||
+		review.SourceUnits[0].StructureBlockID !=
+			"pblk_"+strings.Repeat("a", 24) ||
+		review.SourceUnits[0].ParseStructureSHA256 != structureSHA256 ||
 		review.SourceUnits[1].Disposition != "" ||
 		len(review.SourceUnits[1].CandidateIDs) != 0 {
 		t.Fatalf("source units = %#v", review.SourceUnits)

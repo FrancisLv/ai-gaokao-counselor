@@ -102,6 +102,184 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
         )
         self.assertTrue(all(unit.clause_group_id for unit in table_rows))
 
+    def test_structure_blocks_drive_units_and_preserve_lineage(self) -> None:
+        text = "\n".join(
+            (
+                "第一章 总则",
+                "第一条 外语要求\n英语专业限招英语语种考生。",
+                "（一）建议色弱考生慎重报考。",
+                "专业 | 要求",
+                "英语 | 色盲限报",
+                "专业 | 体检",
+                "英语 | 视力要求",
+            )
+        )
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            kind: str,
+            value: str,
+            *,
+            article: str = "",
+            table_id: str = "",
+            row_index: int = 0,
+            header: bool = False,
+        ) -> dict:
+            start = text.index(value)
+            result = {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": kind,
+                "role": "BODY",
+                "section_path": ["第一章 总则", article] if article else ["第一章 总则"],
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(text[: start + len(value)].encode("utf-8")),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+            if table_id:
+                result["table"] = {
+                    "table_id": table_id,
+                    "row_index": row_index,
+                    "header": header,
+                    "cells": [],
+                }
+            return result
+
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "HTML",
+            "parser": {"name": "charter-html", "version": "2"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block("pblk_heading", 0, "HEADING", "第一章 总则"),
+                block(
+                    "pblk_article",
+                    1,
+                    "PARAGRAPH",
+                    "第一条 外语要求\n英语专业限招英语语种考生。",
+                    article="第一条 外语要求",
+                ),
+                block(
+                    "pblk_item",
+                    2,
+                    "LIST_ITEM",
+                    "（一）建议色弱考生慎重报考。",
+                    article="第一条 外语要求",
+                ),
+                block(
+                    "pblk_table_ok_1",
+                    3,
+                    "TABLE_ROW",
+                    "专业 | 要求",
+                    article="第一条 外语要求",
+                    table_id="table_ok",
+                    row_index=0,
+                    header=True,
+                ),
+                block(
+                    "pblk_table_ok_2",
+                    4,
+                    "TABLE_ROW",
+                    "英语 | 色盲限报",
+                    article="第一条 外语要求",
+                    table_id="table_ok",
+                    row_index=1,
+                ),
+                block(
+                    "pblk_table_bad_1",
+                    5,
+                    "TABLE_ROW",
+                    "专业 | 体检",
+                    article="第一条 外语要求",
+                    table_id="table_bad",
+                    row_index=0,
+                    header=True,
+                ),
+                block(
+                    "pblk_table_bad_2",
+                    6,
+                    "TABLE_ROW",
+                    "英语 | 视力要求",
+                    article="第一条 外语要求",
+                    table_id="table_bad",
+                    row_index=1,
+                ),
+            ],
+            "furniture": [
+                {
+                    "kind": "TOC",
+                    "text": "目录 | 第一条 ........ 1",
+                    "text_sha256": MODULE.sha256_text("目录 | 第一条 ........ 1"),
+                    "pages": [1],
+                    "locators": [{"page": 1}],
+                }
+            ],
+            "diagnostics": [
+                {
+                    "diagnostic_id": "diag_bad_table",
+                    "code": "TABLE_RELATION_LOST",
+                    "severity": "WARNING",
+                    "policy_version": "charter-parse-quality-v1",
+                    "details": {
+                        "reason": "ROW_INCOMPLETE",
+                        "table_id": "table_bad",
+                    },
+                    "locators": [{"page": 1}],
+                    "quote": "英语 | 视力要求",
+                    "start_utf8": 0,
+                    "end_utf8": 0,
+                }
+            ],
+            "quality_status": "WARNING",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-structured",
+            text=text,
+            structure=structure,
+            structure_sha256="c" * 64,
+        )
+
+        self.assertEqual(
+            [unit.structure_block_id for unit in result.units],
+            [
+                "pblk_article",
+                "pblk_item",
+                "pblk_table_ok_1",
+                "pblk_table_ok_2",
+                "pblk_table_bad_1",
+                "pblk_table_bad_2",
+            ],
+        )
+        self.assertEqual(
+            [unit.unit_type for unit in result.units],
+            [
+                "ARTICLE",
+                "ITEM",
+                "TABLE_ROW",
+                "TABLE_ROW",
+                "PARAGRAPH",
+                "PARAGRAPH",
+            ],
+        )
+        self.assertEqual(
+            {unit.clause_group_id for unit in result.units[:4]}.__len__(),
+            1,
+        )
+        self.assertEqual(result.parse_structure_sha256, "c" * 64)
+        self.assertIn("TABLE_RELATION_LOST", result.quality_codes)
+        self.assertNotIn(
+            "目录 | 第一条 ........ 1",
+            {unit.text for unit in result.units},
+        )
+        for unit in result.units:
+            self.assertEqual(text[unit.start : unit.end], unit.text)
+
     def test_hard_cue_inventory_is_versioned_and_does_not_classify_units(
         self,
     ) -> None:

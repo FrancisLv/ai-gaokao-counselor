@@ -2,12 +2,14 @@
 
 项目开发过程中遇到的决策、踩坑与解决方案。
 
-## 2026-12-07 章程解析结构契约时间盒切片
+## 2026-12-07 章程解析结构、质量账本与来源血缘
 
-- #54 本阶段只完成 `CharterTextParser.Parse` 的结构输出切片：HTML 段落、内联文本、列表层级、表格行列与家具区；PDF 逐页视觉排序、重复页眉页脚和基础目录识别；TXT/JSON 兼容结构；空正文、正文长度和条款号序列诊断。现有 `Text` 继续作为 canonical 正文投影，OCR 空文本层仍返回 `OCR_PENDING`。
-- 结构使用 `parsed-structure-v1`，诊断政策固定为 `charter-parse-quality-v1`。本切片以公开 parser seam 的定向测试验证 UTF-8 偏移、文本哈希、页序、列表/表格关系及稳定诊断码。
-- 时间盒内未完成、必须由 #54 后续切片补齐：`PARSED_STRUCTURE` 迁移和事务持久化、不可变冲突校验、元数据更正复制；审核 API 的 `parse_quality` 与无候选文档枚举；审核页质量徽标/诊断面板/服务端阻断门禁；#52 从结构 artifact 读取来源输入；表格单元格正文偏移、列重叠诊断、重复目录、PDF 阅读顺序不确定和 HTML 内容根推断。
-- 因此本提交只能作为 parser 契约基础，不能宣称 #54 验收完成，也不能把现有 `PARSED_TEXT` 路径视为已具备结构质量审计。上述缺口不得用前端正则或“无候选”结果替代。
+- #54 已完成从解析到审核和 #52 来源输入的纵向链路。HTML 保留段落、内联文本、列表层级、表格行列和家具区；PDF 按页与视觉坐标排序并识别重复页眉页脚、目录和重复目录；TXT/JSON 生成同一 `parsed-structure-v1`。现有 `Text` 继续作为 canonical 正文投影，空文本层 PDF 仍返回 `OCR_PENDING`。
+- 成功导入在事务内同时确认 `PARSED_TEXT/parsed-text-v1` 与不可变 `PARSED_STRUCTURE/parsed-structure-v1`；同一结构 ID 内容哈希不一致时失败。仅元数据更正且文件哈希不变时，两份 artifact 一起复制。迁移编号最终为 89（#53 来源单元结果）与 90（结构 artifact kind + 来源单元结构血缘）；91/92 保留给 #55/#56。
+- 审核读取增加 `parse_quality`、文档级质量摘要和 release 绑定文档枚举；没有候选但绑定 release 的修订版仍可见，缺结构 artifact 的旧批次返回 `LEGACY_UNAVAILABLE`。审核页显示质量徽标、严重级别筛选、诊断码、页码与 quote。“无候选不等于无规则”替代旧误导文案。
+- 服务端门禁不依赖前端：`EMPTY_BODY` 在 `StartCharterExtraction` 处阻止抽取；`EMPTY_BODY` 与 `TABLE_RELATION_LOST` 阻止审核完成和章程规则集批准。`TABLE_RELATION_LOST` 仍允许抽取以保留可见审计位置。
+- #52 在存在结构 artifact 时从正文块生成 `RuleSourceUnit`，跳过 HEADING 与家具区，保留 `structure_block_id`、结构快照哈希和质量策略版本；UTF-8 字节偏移转换为 Python 字符偏移。关系丢失表格映射为待处理 PARAGRAPH，不伪装成可靠 `TABLE_ROW`。结构字段已写入 `rule_source_unit`。
+- 定向验证包括 Go parser/审核单测、真实隔离库导入 artifact/更正复制、审核读取/无候选文档/完成与批准阻断、Python 来源单元与持久化集成、前端审核页测试。结论仅覆盖合成 fixture 和隔离库，不代表真实章程质量或实际 PDF 表格解析产品能力。
 
 ## 2026-12-06 历史画像采集加固
 

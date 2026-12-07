@@ -78,10 +78,13 @@ def persist_rule_source_coverage(
                     clause_group_id, ordinal, source_section,
                     start_offset, end_offset, text_content, text_sha256,
                     unit_type, unit_role, hard_cue, hard_cue_kinds,
-                    unitization_version, hard_cue_inventory_version
+                    unitization_version, hard_cue_inventory_version,
+                    structure_block_id, parse_structure_sha256,
+                    quality_policy_version
                 ) VALUES (
                     %s::uuid, %s, %s::uuid, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s
                 )
                 ON CONFLICT (batch_id, unit_id) DO NOTHING
                 """,
@@ -103,6 +106,9 @@ def persist_rule_source_coverage(
                     kinds,
                     unit_set.unitization_version,
                     cue_inventory.version,
+                    unit.structure_block_id,
+                    unit_set.parse_structure_sha256 or None,
+                    unit_set.quality_policy_version,
                 ),
             )
             if covered.disposition:
@@ -244,10 +250,13 @@ def persist_source_unit_extraction(
                     clause_group_id, ordinal, source_section,
                     start_offset, end_offset, text_content, text_sha256,
                     unit_type, unit_role, hard_cue, hard_cue_kinds,
-                    unitization_version, hard_cue_inventory_version
+                    unitization_version, hard_cue_inventory_version,
+                    structure_block_id, parse_structure_sha256,
+                    quality_policy_version
                 ) VALUES (
                     %s::uuid, %s, %s::uuid, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s
                 )
                 ON CONFLICT (batch_id, unit_id) DO NOTHING
                 """,
@@ -269,6 +278,9 @@ def persist_source_unit_extraction(
                     kinds,
                     result.source_units.unitization_version,
                     result.hard_cue_inventory.version,
+                    unit.structure_block_id,
+                    result.source_units.parse_structure_sha256 or None,
+                    result.source_units.quality_policy_version,
                 ),
             )
             outcome = outcomes_by_unit[unit.unit_id]

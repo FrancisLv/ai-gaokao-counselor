@@ -34,7 +34,7 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		"08_release_and_run_foundation.sql",
 		"60_charter_import.sql",
 		"61_enrollment_plan_renamed_university_backfill.sql",
-		"90_parsed_structure_artifact.sql",
+		"90_rule_source_unit_structure_lineage.sql",
 	} {
 		content, err := os.ReadFile(filepath.Join(
 			"..", "..", "migrations", migration,
@@ -51,7 +51,8 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 			id, school_id, name, province
 		) VALUES
 			(1001, '31', '测试大学', '湖南'),
-			(1002, '32', '第二测试大学', '湖南')`,
+			(1002, '32', '第二测试大学', '湖南'),
+			(1003, '33', '第三测试大学', '湖南')`,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -83,9 +84,10 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		t.Fatalf("inferred metadata = %#v", inferred)
 	}
 	universities, err := store.SearchUniversities(ctx, "测试")
-	if err != nil || len(universities) != 2 ||
+	if err != nil || len(universities) != 3 ||
 		universities[0].UniversityID != 1001 ||
-		universities[1].UniversityID != 1002 {
+		universities[1].UniversityID != 1002 ||
+		universities[2].UniversityID != 1003 {
 		t.Fatalf("universities = %#v, err = %v", universities, err)
 	}
 	request := CharterImportRequest{
@@ -150,6 +152,16 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 	if corrected.Items[0].RevisionID == batch.Items[0].RevisionID {
 		t.Fatal("correction reused the old revision")
 	}
+	correctedArtifacts, err := store.GetCharterParsedArtifacts(
+		ctx,
+		corrected.Items[0].RevisionID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if correctedArtifacts.Structure == nil {
+		t.Fatal("corrected revision has no parsed structure")
+	}
 	var currentRevisionID string
 	if err := pool.QueryRow(ctx, `
 		SELECT identity.current_revision_id::text
@@ -188,6 +200,35 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 	}
 	if !foundSuperseded || !foundCorrected {
 		t.Fatalf("summaries = %#v", summaries)
+	}
+	metadataCorrection := correction
+	metadataCorrection.Manifest.Documents[0].SupersedesRevisionID =
+		corrected.Items[0].RevisionID
+	metadataCorrection.Manifest.Documents[0].SourceURI =
+		"https://example.edu.cn/charter-corrected"
+	metadataOnly, err := store.ImportCharterBatch(
+		ctx,
+		"reviewer-1",
+		metadataCorrection,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadataOnly.Status != "PARSED" ||
+		metadataOnly.Items[0].Status != "PARSED" {
+		t.Fatalf("metadata-only correction = %#v", metadataOnly)
+	}
+	copiedArtifacts, err := store.GetCharterParsedArtifacts(
+		ctx,
+		metadataOnly.Items[0].RevisionID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copiedArtifacts.Structure == nil ||
+		copiedArtifacts.StructureSHA256 !=
+			correctedArtifacts.StructureSHA256 {
+		t.Fatalf("copied artifacts = %#v", copiedArtifacts)
 	}
 
 	partialDocument := charterManifestDocument(
@@ -231,6 +272,45 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		partial.ImportID,
 	); err == nil {
 		t.Fatal("解析失败项不应被当作可重试的模型抽取失败")
+	}
+	emptyDocument := charterManifestDocument(
+		"empty-body.html",
+		"https://example.edu.cn/empty-body",
+	)
+	emptyDocument.UniversityID = 1003
+	emptyDocument.SchoolID = "33"
+	emptyBatch, err := store.ImportCharterBatch(
+		ctx,
+		"reviewer-1",
+		CharterImportRequest{
+			SourceChannel: "MANUAL_UPLOAD",
+			Actor:         "reviewer-1",
+			Manifest: CharterImportManifest{
+				SchemaVersion: 1,
+				Documents:     []CharterManifestDocument{emptyDocument},
+			},
+			Files: map[string]CharterSourceFile{
+				"empty-body.html": {
+					MediaType: "text/html",
+					Content: []byte(
+						"<html><body><header>测试大学</header></body></html>",
+					),
+				},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyBatch.Items[0].Status != "PARSED" {
+		t.Fatalf("empty body batch = %#v", emptyBatch)
+	}
+	if _, err := store.StartCharterExtraction(
+		ctx,
+		"reviewer-1",
+		emptyBatch.ImportID,
+	); err == nil {
+		t.Fatal("EMPTY_BODY must block starting extraction")
 	}
 
 	if _, err := pool.Exec(ctx, `

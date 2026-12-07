@@ -1318,6 +1318,30 @@ func (p *PostgresCharterImports) StartCharterExtraction(
 	if status != "PARSED" && status != "PARTIAL" {
 		return CharterImportBatch{}, ErrAdminConflict
 	}
+	var parseBlocked int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM charter_import_item item
+		JOIN charter_processing_artifact artifact
+		  ON artifact.revision_id = item.revision_id
+		 AND artifact.artifact_kind = 'PARSED_STRUCTURE'
+		 AND artifact.artifact_id = 'parsed-structure-v1'
+		WHERE item.import_id = $1
+		  AND jsonb_typeof(artifact.payload->'diagnostics') = 'array'
+		  AND EXISTS (
+		      SELECT 1
+		      FROM jsonb_array_elements(
+		          artifact.payload->'diagnostics'
+		      ) diagnostic
+		      WHERE diagnostic->>'code' = 'EMPTY_BODY'
+		  )`,
+		importID,
+	).Scan(&parseBlocked); err != nil {
+		return CharterImportBatch{}, err
+	}
+	if parseBlocked > 0 {
+		return CharterImportBatch{}, ErrAdminConflict
+	}
 	if status == "PARSED" {
 		var pending int
 		if err := tx.QueryRow(ctx, `

@@ -270,6 +270,7 @@ func charterPDFBodyAndFurniture(
 
 	tocIndexes := []int{}
 	inTOC := false
+	tocRegionCount := 0
 	for index, line := range lines {
 		if removed[index] {
 			continue
@@ -278,6 +279,7 @@ func charterPDFBodyAndFurniture(
 		case line.text == "目录" || line.text == "目次" ||
 			line.text == "Contents":
 			inTOC = true
+			tocRegionCount++
 		case inTOC && !strings.Contains(line.text, ".."):
 			inTOC = false
 		}
@@ -313,6 +315,15 @@ func charterPDFBodyAndFurniture(
 			locators,
 			text,
 		))
+		if tocRegionCount > 1 {
+			diagnostics = append(diagnostics, newCharterParseDiagnostic(
+				CharterDiagnosticDuplicateTOC,
+				"WARNING",
+				map[string]any{"region_count": tocRegionCount},
+				locators,
+				text,
+			))
+		}
 	}
 
 	blocks := make([]CharterStructureBlock, 0, len(lines))
@@ -346,6 +357,15 @@ func parseCharterHTML(content []byte) (CharterParseResult, error) {
 	blocks := []CharterStructureBlock{}
 	furniture := []CharterStructureFurniture{}
 	diagnostics := []CharterParseDiagnostic{}
+	if !charterHTMLHasContentRoot(document) {
+		diagnostics = append(diagnostics, newCharterParseDiagnostic(
+			CharterDiagnosticHTMLContentRootInferred,
+			"INFO",
+			map[string]any{"fallback_root": "body"},
+			nil,
+			"",
+		))
+	}
 	nextListID := 1
 	nextTableID := 1
 	var walk func(*html.Node, int)
@@ -458,6 +478,21 @@ func parseCharterHTML(content []byte) (CharterParseResult, error) {
 		Metadata:  charterTextMetadataHints(structure.CanonicalText),
 		Structure: structure,
 	}, nil
+}
+
+func charterHTMLHasContentRoot(node *html.Node) bool {
+	if node.Type == html.ElementNode {
+		switch strings.ToLower(node.Data) {
+		case "main", "article", "section":
+			return true
+		}
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if charterHTMLHasContentRoot(child) {
+			return true
+		}
+	}
+	return false
 }
 
 func charterHTMLTableBlocks(

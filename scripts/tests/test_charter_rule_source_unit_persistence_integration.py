@@ -20,6 +20,7 @@ from charter_rule_extraction import (
     CharterRuleExtractionRequest,
     EnrollmentPlanSnapshot,
     ParsedCharter,
+    sha256_text,
     resolve_extraction_version,
 )
 
@@ -48,6 +49,69 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             "第二条 特殊条件\n"
             "考生婚姻状况须符合特殊要求。\n"
         )
+        first_text = "第一条 外语要求\n英语专业限招英语语种考生。"
+        second_text = "第二条 特殊条件\n考生婚姻状况须符合特殊要求。"
+
+        def structure_block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            article_label: str,
+        ) -> dict:
+            start = text.index(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "section_path": ["第一章 录取规则", article_label],
+                "article_label": article_label,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": sha256_text(value),
+                "locator": {},
+            }
+
+        parse_structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "HTML",
+            "parser": {"name": "charter-html", "version": "2"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": sha256_text(text),
+            "blocks": [
+                {
+                    "block_id": "pblk_heading",
+                    "ordinal": 0,
+                    "kind": "HEADING",
+                    "role": "BODY",
+                    "section_path": ["第一章 录取规则"],
+                    "article_label": "",
+                    "text": "第一章 录取规则",
+                    "start_utf8": 0,
+                    "end_utf8": len("第一章 录取规则".encode("utf-8")),
+                    "text_sha256": sha256_text("第一章 录取规则"),
+                    "locator": {},
+                },
+                structure_block(
+                    "pblk_first_article",
+                    1,
+                    first_text,
+                    "第一条 外语要求",
+                ),
+                structure_block(
+                    "pblk_second_article",
+                    2,
+                    second_text,
+                    "第二条 特殊条件",
+                ),
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
         revision_id = str(uuid4())
         batch_id = str(uuid4())
         release_id = f"rel_t53_units_{uuid4().hex[:12]}"
@@ -105,6 +169,8 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     categories=("历史类",),
                     batches=("本科批",),
                     text=text,
+                    parse_structure=parse_structure,
+                    parse_structure_sha256="e" * 64,
                 ),
                 plan=EnrollmentPlanSnapshot(rows=()),
                 policy=CharterRuleExtractionPolicy(
@@ -241,6 +307,17 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     """,
                     (batch_id,),
                 ).fetchone()["extraction_contract_version"]
+                source_unit_lineage = conn.execute(
+                    """
+                    SELECT structure_block_id,
+                           parse_structure_sha256::text,
+                           quality_policy_version
+                    FROM rule_source_unit
+                    WHERE batch_id = %s::uuid
+                    ORDER BY ordinal
+                    """,
+                    (batch_id,),
+                ).fetchall()
 
             self.assertEqual(len(dispositions), 2)
             self.assertEqual(
@@ -273,6 +350,21 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 contract_version,
                 "SOURCE_UNIT_COVERAGE_V1",
+            )
+            self.assertEqual(
+                source_unit_lineage,
+                [
+                    {
+                        "structure_block_id": "pblk_first_article",
+                        "parse_structure_sha256": "e" * 64,
+                        "quality_policy_version": "charter-parse-quality-v1",
+                    },
+                    {
+                        "structure_block_id": "pblk_second_article",
+                        "parse_structure_sha256": "e" * 64,
+                        "quality_policy_version": "charter-parse-quality-v1",
+                    },
+                ],
             )
         finally:
             if university_id:

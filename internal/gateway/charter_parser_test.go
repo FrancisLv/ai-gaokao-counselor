@@ -240,6 +240,32 @@ func TestDefaultCharterTextParserSeparatesHTMLFurniture(t *testing.T) {
 	}
 }
 
+func TestDefaultCharterTextParserDiagnosesInferredHTMLContentRoot(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.html",
+		"text/html",
+		[]byte("<html><body><p>第一条 学校坚持公平招生。</p></body></html>"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	found := false
+	for _, diagnostic := range result.Structure.Diagnostics {
+		if diagnostic.Code == CharterDiagnosticHTMLContentRootInferred &&
+			diagnostic.Severity == "INFO" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("diagnostics = %#v", result.Structure.Diagnostics)
+	}
+}
+
 func TestDefaultCharterTextParserOrdersPDFPagesAndLinesVisually(t *testing.T) {
 	parser := DefaultCharterTextParser{}
 	result, err := parser.Parse(
@@ -347,6 +373,42 @@ func TestDefaultCharterTextParserSeparatesPDFFurnitureAndTOC(t *testing.T) {
 		if !codes[code] {
 			t.Fatalf("missing diagnostic %s: %#v", code, result.Structure.Diagnostics)
 		}
+	}
+}
+
+func TestDefaultCharterTextParserDiagnosesDuplicatePDFTOC(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.pdf",
+		"application/pdf",
+		testCharterPDF(
+			[]string{
+				pdfTextAt(72, 730, "Contents"),
+				pdfTextAt(72, 700, "Article One ........ 1"),
+				pdfTextAt(72, 650, "First body paragraph"),
+			},
+			[]string{
+				pdfTextAt(72, 730, "Contents"),
+				pdfTextAt(72, 700, "Article One ........ 2"),
+				pdfTextAt(72, 650, "Second body paragraph"),
+			},
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	found := false
+	for _, diagnostic := range result.Structure.Diagnostics {
+		if diagnostic.Code == CharterDiagnosticDuplicateTOC {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("diagnostics = %#v", result.Structure.Diagnostics)
 	}
 }
 
