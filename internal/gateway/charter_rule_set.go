@@ -227,6 +227,13 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 	); len(blockers) > 0 {
 		return CharterRuleSet{}, ErrAdminConflict
 	}
+	parseQuality, err := p.loadCharterParseQuality(ctx, revisionID)
+	if err != nil {
+		return CharterRuleSet{}, err
+	}
+	if parseQuality.BlockingForCompletion {
+		return CharterRuleSet{}, ErrAdminConflict
+	}
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {

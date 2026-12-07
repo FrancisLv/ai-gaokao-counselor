@@ -100,13 +100,20 @@
 > 2026-12-07 已建立 `CharterRuleExtraction` 高层 seam，并按 #52 从完整解析文本确定性枚举
 > 规则来源单元、保存 `hard-cues-v1` 硬提示清单和单文档覆盖汇总；审核读取接口及页面可展示
 > 未处置/零候选单元。当前仍使用 legacy chunk 级模型语义，只有正文完全对应的候选才形成
-> 单元处置；逐单元模型 Schema、精确规则证据和覆盖批准门禁仍待 #53/#55/#59。
+> 单元处置；集成分支后续 #53 已增加逐单元模型 Schema、递归拆分与异常持久化；
+> 精确规则证据和最终覆盖批准门禁仍分别由 #55/#59 收口。
 > 2026-12-07 #56 已将逐单元规则模型收敛为 `scope_basis + major_names + evidence`，
 > 模型不得返回专业组或代码；抽取模块内新增确定性专业编译器，按完整省年科批组码名身份
 > 生成 offer，并以 `COMPILED/PARTIAL/ALL_MAJORS/NOT_APPLICABLE/AMBIGUOUS/NEEDS_REVIEW`
 > 阻断问题范围。迁移 92 保存不可变编译和具名全部专业确认；审核页展示诊断与服务端
 > blocker，省份发布按专业组拆分同模板执行规则。精确证据持久化仍归 #55，覆盖总门禁仍归
 > #59；当前没有执行全量 2811 份章程重抽或人工范围签署。
+> 2026-12-07 #54 已把解析结构接入同一链路：新导入并行保存 `parsed-text-v1` 与
+> `parsed-structure-v1`，审核接口/页面展示 `parse_quality`，无候选但绑定 release 的文档仍可见；
+> `EMPTY_BODY` 阻止抽取，`EMPTY_BODY/TABLE_RELATION_LOST` 阻止审核完成与章程批准。#52 在结构
+> artifact 存在时从正文块生成来源单元并保存 `structure_block_id`，家具区不进入证据，关系丢失
+> 表格降级为待处理段落。上述结论来自合成 fixture 与隔离库定向测试，真实 2811 份章程质量重算
+> 和人工处置尚未执行。
 | FR-04 多轮修正与协商探索（P1） | 🟡 报告后筛选修订已接 | 报告后消息由 orchestrator 路由：解释创建绑定父结果的 `EXPLAIN_RESULT`，省份/城市/专业/学校层次/院校排除/风险变化创建 `REVISE_PLAN`；省份与城市分别使用独立硬约束。专业“想学 / 喜欢”只写受控名称软兴趣，“只看 / 仅限”才写 `required_major_names` 精确硬限定，相关专业扩围必须用户明确接受。明确“增加冲档”由 deterministic 规则直接写入偏冲刺与 `MORE_RUSH`，即使风险偏好已是偏冲刺也执行目标档门禁；含义模糊时才进入受限 LLM，意图调用只携带当前风险偏好和冲稳保数量。若修订后目标档没有实际增加则以 `TARGET_ALLOCATION_UNSATISFIED` 保留旧报告。无关问题与范围外问题分别返回 `off_topic / out_of_scope`，安全危机输入优先 `safety_support`，三者均不创建 run。同一 session 记录 `parent_result_version`，重新确认画像并完整重算，旧结果不可变。大区表达使用 release 绑定的七区目录和结构化 `SELECT_PROVINCES` 澄清；未确认时不创建修订 run，确认后只固化具体省份，显式取消才可绕过该限制 | 任意自然语言约束抽取、Critic 协商与软偏好增量复用仍待增强；当前不支持的约束必须明确澄清 | P1-13 | M6 进行中 |
 | FR-05 SSE 流式输出（P0） | ✅ RunLifecycle 侧 | `WatchRun` 提供持久 `event_seq`、typed progress/interrupt/result/error、游标补发和断线重订；gateway 已接 RunLifecycle 命令 | HTTP SSE 已适配；自然语言采集接入逐帧游标去重、断流重连与快照轮询兜底，真实全栈故障验收待补 | P1-08 | M2 已接 |
 | FR-06 任务状态机与超时（P0） | ✅ RunLifecycle 侧 | `app/run_lifecycle` 实现 QUEUED / RUNNING / WAITING_HITL / 终态、interrupt、租约 epoch、执行/HITL 时限与取消竞态；gateway 旧入口转同一命令 | 生产容量与外部队列扩展不在 M2 最小底座 | P1-01(生命周期), P1-10, P2-01, §9.1 | M2 已接 |

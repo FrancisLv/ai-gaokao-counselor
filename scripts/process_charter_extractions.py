@@ -256,7 +256,9 @@ def load_pending(conn, limit: int) -> list[dict[str, Any]]:
                revision.provinces, revision.categories, revision.batches,
                university.name AS school_name,
                artifact.text_content,
-               artifact.content_sha256 AS parsed_text_sha256
+               artifact.content_sha256 AS parsed_text_sha256,
+               structure.payload AS parse_structure,
+               structure.content_sha256 AS parse_structure_sha256
         FROM charter_import_item item
         JOIN charter_revision revision
           ON revision.revision_id = item.revision_id
@@ -264,6 +266,10 @@ def load_pending(conn, limit: int) -> list[dict[str, Any]]:
           ON artifact.revision_id = revision.revision_id
          AND artifact.artifact_kind = 'PARSED_TEXT'
          AND artifact.artifact_id = 'parsed-text-v1'
+        LEFT JOIN charter_processing_artifact structure
+          ON structure.revision_id = revision.revision_id
+         AND structure.artifact_kind = 'PARSED_STRUCTURE'
+         AND structure.artifact_id = 'parsed-structure-v1'
         JOIN charter_import_batch batch
           ON batch.import_id = item.import_id
         JOIN university
@@ -288,7 +294,9 @@ def load_import_items(dsn: str, import_id: str) -> list[dict[str, Any]]:
                    revision.provinces, revision.categories, revision.batches,
                    university.name AS school_name,
                    artifact.text_content,
-                   artifact.content_sha256 AS parsed_text_sha256
+                   artifact.content_sha256 AS parsed_text_sha256,
+                   structure.payload AS parse_structure,
+                   structure.content_sha256 AS parse_structure_sha256
             FROM charter_import_item item
             JOIN charter_revision revision
               ON revision.revision_id = item.revision_id
@@ -296,6 +304,10 @@ def load_import_items(dsn: str, import_id: str) -> list[dict[str, Any]]:
               ON artifact.revision_id = revision.revision_id
              AND artifact.artifact_kind = 'PARSED_TEXT'
              AND artifact.artifact_id = 'parsed-text-v1'
+            LEFT JOIN charter_processing_artifact structure
+              ON structure.revision_id = revision.revision_id
+             AND structure.artifact_kind = 'PARSED_STRUCTURE'
+             AND structure.artifact_id = 'parsed-structure-v1'
             JOIN university
               ON university.id = revision.university_id
             WHERE item.import_id = %s
@@ -322,6 +334,14 @@ def extraction_chunks(
             categories=tuple(item.get("categories") or ()),
             batches=tuple(item.get("batches") or ()),
             text=str(item.get("text_content") or ""),
+            parse_structure=(
+                item.get("parse_structure")
+                if isinstance(item.get("parse_structure"), dict)
+                else None
+            ),
+            parse_structure_sha256=str(
+                item.get("parse_structure_sha256") or ""
+            ),
         ),
         chunks,
     )
@@ -1340,6 +1360,14 @@ def process_charter_batch(
         source_units = enumerate_rule_source_units(
             revision_id=item["revision_id"],
             text=item["text_content"] or "",
+            structure=(
+                item.get("parse_structure")
+                if isinstance(item.get("parse_structure"), dict)
+                else None
+            ),
+            structure_sha256=str(
+                item.get("parse_structure_sha256") or ""
+            ),
         )
         prepared_items.append(
             {
@@ -1495,6 +1523,14 @@ def process_charter_batch(
                         categories=tuple(item.get("categories") or ()),
                         batches=tuple(item.get("batches") or ()),
                         text=str(item.get("text_content") or ""),
+                        parse_structure=(
+                            item.get("parse_structure")
+                            if isinstance(item.get("parse_structure"), dict)
+                            else None
+                        ),
+                        parse_structure_sha256=str(
+                            item.get("parse_structure_sha256") or ""
+                        ),
                     ),
                     plan=EnrollmentPlanSnapshot(
                         rows=tuple(

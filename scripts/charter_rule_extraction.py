@@ -58,6 +58,8 @@ class ParsedCharter:
     categories: tuple[str, ...]
     batches: tuple[str, ...]
     text: str
+    parse_structure: Mapping[str, Any] | None = None
+    parse_structure_sha256: str = ""
 
     @property
     def document_id(self) -> str:
@@ -649,6 +651,9 @@ def source_units_snapshot_sha256(unit_set: RuleSourceUnitSet) -> str:
         {
             "revision_id": unit_set.revision_id,
             "unitization_version": unit_set.unitization_version,
+            "parse_structure_sha256": unit_set.parse_structure_sha256,
+            "quality_policy_version": unit_set.quality_policy_version,
+            "quality_codes": list(unit_set.quality_codes),
             "units": [
                 {
                     "unit_id": unit.unit_id,
@@ -659,6 +664,7 @@ def source_units_snapshot_sha256(unit_set: RuleSourceUnitSet) -> str:
                     "text_sha256": unit.text_sha256,
                     "unit_type": unit.unit_type,
                     "unit_role": unit.unit_role,
+                    "structure_block_id": unit.structure_block_id,
                 }
                 for unit in unit_set.units
             ],
@@ -690,6 +696,8 @@ class SourceUnitCharterRuleExtraction:
         source_units = request.source_units or enumerate_rule_source_units(
             revision_id=request.charter.source_revision_id,
             text=request.charter.text,
+            structure=request.charter.parse_structure,
+            structure_sha256=request.charter.parse_structure_sha256,
         )
         cue_inventory = (
             request.hard_cue_inventory
@@ -1385,9 +1393,11 @@ class LegacyCharterRuleExtraction:
         chunks = charter_chunks(request.charter.text)
         chunk_rows = extraction_chunks(request.charter, chunks)
         snapshot = source_snapshot_sha256(chunk_rows)
-        source_units = enumerate_rule_source_units(
+        source_units = request.source_units or enumerate_rule_source_units(
             revision_id=request.charter.source_revision_id,
             text=request.charter.text,
+            structure=request.charter.parse_structure,
+            structure_sha256=request.charter.parse_structure_sha256,
         )
         cue_inventory = inventory_hard_cues(source_units.units)
         if not chunk_rows:

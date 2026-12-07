@@ -26,11 +26,35 @@ type RuleFeedbackReasonOption struct {
 }
 
 type CharterRuleReviewDocument struct {
-	DocID           string `json:"doc_id"`
-	Title           string `json:"title"`
-	UniversityName  string `json:"university_name"`
-	ApplicationYear int    `json:"application_year"`
-	CandidateCount  int    `json:"candidate_count"`
+	DocID                string `json:"doc_id"`
+	Title                string `json:"title"`
+	UniversityName       string `json:"university_name"`
+	ApplicationYear      int    `json:"application_year"`
+	CandidateCount       int    `json:"candidate_count"`
+	ParseQualityStatus   string `json:"parse_quality_status"`
+	ParseQualityWarnings int    `json:"parse_quality_warning_count"`
+	ParseQualityBlockers int    `json:"parse_quality_blocker_count"`
+	ArtifactVersion      string `json:"artifact_version"`
+}
+
+type CharterParseQualityCounts struct {
+	Blocker int `json:"blocker"`
+	Warning int `json:"warning"`
+	Info    int `json:"info"`
+}
+
+type CharterParseQuality struct {
+	ArtifactID            string                    `json:"artifact_id"`
+	ArtifactSHA256        string                    `json:"artifact_sha256"`
+	SchemaVersion         string                    `json:"schema_version"`
+	ParserName            string                    `json:"parser_name"`
+	ParserVersion         string                    `json:"parser_version"`
+	QualityPolicyVersion  string                    `json:"quality_policy_version"`
+	Status                string                    `json:"status"`
+	BlockingForExtraction bool                      `json:"blocking_for_extraction"`
+	BlockingForCompletion bool                      `json:"blocking_for_completion"`
+	Counts                CharterParseQualityCounts `json:"counts"`
+	Diagnostics           []CharterParseDiagnostic  `json:"diagnostics"`
 }
 
 type CharterRuleReviewBatch struct {
@@ -57,23 +81,26 @@ type CharterRuleReviewCandidate struct {
 }
 
 type CharterRuleReviewSourceUnit struct {
-	UnitID         string   `json:"unit_id"`
-	ClauseGroupID  string   `json:"clause_group_id"`
-	SourceSection  string   `json:"source_section"`
-	Start          int      `json:"start"`
-	End            int      `json:"end"`
-	Text           string   `json:"text"`
-	TextSHA256     string   `json:"text_sha256"`
-	UnitType       string   `json:"unit_type"`
-	UnitRole       string   `json:"unit_role"`
-	HardCue        bool     `json:"hard_cue"`
-	HardCueKinds   []string `json:"hard_cue_kinds"`
-	Disposition    string   `json:"disposition"`
-	FailureCode    string   `json:"failure_code"`
-	FailureMessage string   `json:"failure_message"`
-	AttemptCount   int      `json:"attempt_count"`
-	SplitDepth     int      `json:"split_depth"`
-	CandidateIDs   []string `json:"candidate_ids"`
+	UnitID               string   `json:"unit_id"`
+	ClauseGroupID        string   `json:"clause_group_id"`
+	SourceSection        string   `json:"source_section"`
+	Start                int      `json:"start"`
+	End                  int      `json:"end"`
+	Text                 string   `json:"text"`
+	TextSHA256           string   `json:"text_sha256"`
+	UnitType             string   `json:"unit_type"`
+	UnitRole             string   `json:"unit_role"`
+	HardCue              bool     `json:"hard_cue"`
+	HardCueKinds         []string `json:"hard_cue_kinds"`
+	Disposition          string   `json:"disposition"`
+	FailureCode          string   `json:"failure_code"`
+	FailureMessage       string   `json:"failure_message"`
+	AttemptCount         int      `json:"attempt_count"`
+	SplitDepth           int      `json:"split_depth"`
+	StructureBlockID     string   `json:"structure_block_id"`
+	ParseStructureSHA256 string   `json:"parse_structure_sha256"`
+	QualityPolicyVersion string   `json:"quality_policy_version"`
+	CandidateIDs         []string `json:"candidate_ids"`
 }
 
 type CharterRuleReviewCoverage struct {
@@ -158,6 +185,7 @@ type CharterRuleReview struct {
 	SelectedDocument      CharterRuleReviewDocument     `json:"selected_document"`
 	RevisionID            string                        `json:"revision_id"`
 	FullText              string                        `json:"full_text"`
+	ParseQuality          CharterParseQuality           `json:"parse_quality"`
 	Candidates            []CharterRuleReviewCandidate  `json:"candidates"`
 	SourceUnits           []CharterRuleReviewSourceUnit `json:"source_units"`
 	Coverage              *CharterRuleReviewCoverage    `json:"coverage"`
@@ -216,7 +244,12 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
-	documents, err := p.loadCharterRuleReviewDocuments(ctx, batchID, candidates)
+	documents, err := p.loadCharterRuleReviewDocuments(
+		ctx,
+		batchID,
+		batch.ReleaseID,
+		candidates,
+	)
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
@@ -234,6 +267,10 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		ctx,
 		selected.DocID,
 	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	parseQuality, err := p.loadCharterParseQuality(ctx, revisionID)
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
@@ -314,6 +351,7 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		SelectedDocument:      selected,
 		RevisionID:            revisionID,
 		FullText:              fullText,
+		ParseQuality:          parseQuality,
 		Candidates:            selectedCandidates,
 		SourceUnits:           sourceUnits,
 		Coverage:              coverage,
@@ -551,6 +589,17 @@ func (p *PostgresAdmin) CompleteCharterRuleExtractionReview(
 	); len(blockers) > 0 {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
+	revisionID, err := charterRevisionIDFromDocID(docID)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	parseQuality, err := p.loadCharterParseQuality(ctx, revisionID)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	if parseQuality.BlockingForCompletion {
+		return CharterRuleReview{}, ErrAdminConflict
+	}
 	var activeJobs int
 	if err := p.pool.QueryRow(ctx, `
 		SELECT COUNT(*)::int
@@ -712,15 +761,24 @@ func (p *PostgresAdmin) PublishRuleExtractionSkill(
 func (p *PostgresAdmin) loadCharterRuleReviewDocuments(
 	ctx context.Context,
 	batchID string,
+	releaseID string,
 	candidates []AdminCandidate,
 ) ([]CharterRuleReviewDocument, error) {
 	docs := map[string]CharterRuleReviewDocument{}
 	unitRows, err := p.pool.Query(ctx, `
-		SELECT DISTINCT doc_id
-		FROM rule_source_unit
-		WHERE batch_id = $1::uuid
+		SELECT doc_id
+		FROM (
+			SELECT DISTINCT doc_id
+			FROM rule_source_unit
+			WHERE batch_id = $1::uuid
+			UNION
+			SELECT 'charter:' || revision_id::text
+			FROM release_charter_revision
+			WHERE release_id = $2
+		) document_ids
 		ORDER BY doc_id`,
 		batchID,
+		releaseID,
 	)
 	if err != nil {
 		return nil, err
@@ -791,6 +849,9 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 		       COALESCE(disposition.failure_message, ''),
 		       COALESCE(disposition.attempt_count, 0),
 		       COALESCE(disposition.split_depth, 0),
+		       unit.structure_block_id,
+		       COALESCE(unit.parse_structure_sha256::text, ''),
+		       unit.quality_policy_version,
 		       COALESCE(mapped.candidate_ids, ARRAY[]::text[])
 		FROM rule_source_unit unit
 		LEFT JOIN rule_source_unit_disposition disposition
@@ -831,6 +892,9 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 			&unit.FailureMessage,
 			&unit.AttemptCount,
 			&unit.SplitDepth,
+			&unit.StructureBlockID,
+			&unit.ParseStructureSHA256,
+			&unit.QualityPolicyVersion,
 			&unit.CandidateIDs,
 		); err != nil {
 			rows.Close()
@@ -909,7 +973,90 @@ func (p *PostgresAdmin) loadCharterRuleReviewDocument(
 	); err != nil {
 		return CharterRuleReviewDocument{}, err
 	}
+	quality, err := p.loadCharterParseQuality(ctx, revisionID)
+	if err != nil {
+		return CharterRuleReviewDocument{}, err
+	}
+	document.ParseQualityStatus = quality.Status
+	document.ParseQualityWarnings = quality.Counts.Warning
+	document.ParseQualityBlockers = quality.Counts.Blocker
+	document.ArtifactVersion = quality.ArtifactID
 	return document, nil
+}
+
+func (p *PostgresAdmin) loadCharterParseQuality(
+	ctx context.Context,
+	revisionID string,
+) (CharterParseQuality, error) {
+	var artifactID, artifactSHA256, payload, textSHA256 string
+	err := p.pool.QueryRow(ctx, `
+		SELECT COALESCE(structure.artifact_id, 'parsed-text-v1'),
+		       COALESCE(structure.content_sha256, text.content_sha256),
+		       COALESCE(structure.payload::text, ''),
+		       text.content_sha256
+		FROM charter_processing_artifact text
+		LEFT JOIN charter_processing_artifact structure
+		  ON structure.revision_id = text.revision_id
+		 AND structure.artifact_kind = 'PARSED_STRUCTURE'
+		 AND structure.artifact_id = 'parsed-structure-v1'
+		WHERE text.revision_id = $1::uuid
+		  AND text.artifact_kind = 'PARSED_TEXT'
+		  AND text.artifact_id = 'parsed-text-v1'`,
+		revisionID,
+	).Scan(&artifactID, &artifactSHA256, &payload, &textSHA256)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CharterParseQuality{}, ErrAdminNotFound
+	}
+	if err != nil {
+		return CharterParseQuality{}, err
+	}
+	if payload == "" {
+		return CharterParseQuality{
+			ArtifactID:     artifactID,
+			ArtifactSHA256: textSHA256,
+			Status:         "LEGACY_UNAVAILABLE",
+			Diagnostics:    []CharterParseDiagnostic{},
+		}, nil
+	}
+	var structure CharterParsedStructure
+	if err := json.Unmarshal([]byte(payload), &structure); err != nil {
+		return CharterParseQuality{}, err
+	}
+	quality := CharterParseQuality{
+		ArtifactID:           artifactID,
+		ArtifactSHA256:       artifactSHA256,
+		SchemaVersion:        structure.SchemaVersion,
+		ParserName:           structure.Parser.Name,
+		ParserVersion:        structure.Parser.Version,
+		QualityPolicyVersion: structure.QualityPolicyVersion,
+		Status:               structure.QualityStatus,
+		Diagnostics: append(
+			[]CharterParseDiagnostic(nil),
+			structure.Diagnostics...,
+		),
+	}
+	if quality.Status == "" {
+		quality.Status = CharterParseQualityPass
+	}
+	for _, diagnostic := range structure.Diagnostics {
+		switch diagnostic.Severity {
+		case "BLOCKER":
+			quality.Counts.Blocker++
+		case "WARNING":
+			quality.Counts.Warning++
+		default:
+			quality.Counts.Info++
+		}
+		if diagnostic.Code == CharterDiagnosticEmptyBody ||
+			diagnostic.Severity == "BLOCKER" {
+			quality.BlockingForExtraction = true
+			quality.BlockingForCompletion = true
+		}
+		if diagnostic.Code == CharterDiagnosticTableRelationLost {
+			quality.BlockingForCompletion = true
+		}
+	}
+	return quality, nil
 }
 
 func (p *PostgresAdmin) loadCharterRuleReviewText(

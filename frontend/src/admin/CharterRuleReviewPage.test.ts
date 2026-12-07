@@ -52,6 +52,10 @@ function reviewPayload() {
         university_name: "测试大学",
         application_year: 2025,
         candidate_count: 1,
+        parse_quality_status: "LEGACY_UNAVAILABLE",
+        parse_quality_warning_count: 0,
+        parse_quality_blocker_count: 0,
+        artifact_version: "parsed-text-v1",
       },
     ],
     selected_document: {
@@ -60,10 +64,27 @@ function reviewPayload() {
       university_name: "测试大学",
       application_year: 2025,
       candidate_count: 1,
+      parse_quality_status: "LEGACY_UNAVAILABLE",
+      parse_quality_warning_count: 0,
+      parse_quality_blocker_count: 0,
+      artifact_version: "parsed-text-v1",
     },
     revision_id: "00000000-0000-0000-0000-000000000001",
     full_text:
       "第一章 总则\n第一条 为规范招生工作，制定本章程。\n第二章 录取规则\n第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。\n第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+    parse_quality: {
+      artifact_id: "parsed-text-v1",
+      artifact_sha256: "a".repeat(64),
+      schema_version: "",
+      parser_name: "",
+      parser_version: "",
+      quality_policy_version: "",
+      status: "LEGACY_UNAVAILABLE",
+      blocking_for_extraction: false,
+      blocking_for_completion: false,
+      counts: { blocker: 0, warning: 0, info: 0 },
+      diagnostics: [],
+    },
     candidates: [
       {
         candidate_id: "candidate-1",
@@ -438,6 +459,92 @@ describe("charter rule review page", () => {
     );
     expect(exceptionUnits[0].text()).toContain("第 3 次尝试");
     expect(exceptionUnits[0].text()).toContain("拆分深度 2");
+    wrapper.unmount();
+  });
+
+  it("shows parse quality diagnostics and blocks completion without candidates", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.candidate_count = 0;
+    payload.documents[0].candidate_count = 0;
+    payload.documents[0].parse_quality_status = "WARNING";
+    payload.documents[0].parse_quality_warning_count = 1;
+    payload.documents[0].artifact_version = "parsed-structure-v1";
+    payload.selected_document = payload.documents[0];
+    payload.candidates = [];
+    payload.parse_quality = {
+      artifact_id: "parsed-structure-v1",
+      artifact_sha256: "b".repeat(64),
+      schema_version: "parsed-structure-v1",
+      parser_name: "charter-html",
+      parser_version: "2",
+      quality_policy_version: "charter-parse-quality-v1",
+      status: "WARNING",
+      blocking_for_extraction: false,
+      blocking_for_completion: true,
+      counts: { blocker: 0, warning: 1, info: 0 },
+      diagnostics: [
+        {
+          diagnostic_id: "diag_aaaaaaaaaaaaaaaaaaaaaaaa",
+          code: "TABLE_RELATION_LOST",
+          severity: "WARNING",
+          policy_version: "charter-parse-quality-v1",
+          details: {
+            reason: "ROW_INCOMPLETE",
+            table_id: "table_1",
+            expected_columns: 3,
+          },
+          locators: [{ page: 3, x: 72, y: 700 }],
+          quote: "英语专业 | 视力要求",
+          start_utf8: 20,
+          end_utf8: 41,
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.get(".charter-parse-quality-badge").text()).toContain(
+      "解析需处理",
+    );
+    const panel = wrapper.get(".charter-parse-quality-panel");
+    expect(panel.text()).toContain("TABLE_RELATION_LOST");
+    expect(panel.text()).toContain("第 3 页");
+    expect(panel.text()).toContain("英语专业 | 视力要求");
+    expect(wrapper.text()).toContain("解析质量问题阻止完成审核");
+    expect(wrapper.text()).toContain("无候选不等于无规则");
+    expect(wrapper.text()).not.toContain("当前文档没有需要核对的规则候选");
+    expect(
+      wrapper.find('[data-parse-diagnostic-filter="warning"]').exists(),
+    ).toBe(true);
     wrapper.unmount();
   });
 

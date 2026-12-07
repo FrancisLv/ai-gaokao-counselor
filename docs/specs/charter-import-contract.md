@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.1 |
+| 版本 | v1.2 |
 | 状态 | 已确认；按 ADR-0034 实施 |
 | 上游 | [ADR-0034](../adr/0034-charter-import-and-eligibility-review.md)、[PRD v1.3 FR-03/FR-10/FR-11/FR-13](../prd.md) |
 | 关联 | [Eligibility Rules Contract](./eligibility-rules-contract.md)、[Rule Review Workflow Contract](./rule-review-contract.md)、[Evidence Contract](./evidence-contract.md) |
@@ -132,6 +132,26 @@ CharterRevision
 - 加密、损坏、空文件、伪造媒体类型和超限文件拒绝导入。
 - 扫描 PDF 进入 `OCR_PENDING`，可补充 OCR 文本或文本文件；原 PDF 保留为证据。
 - `OCR_PENDING` 不进入解析完成、规则抽取、审核或发布。
+
+### 5.1 解析文本与结构产物
+
+- 成功解析同时写入 `PARSED_TEXT/parsed-text-v1` 与
+  `PARSED_STRUCTURE/parsed-structure-v1`；前者继续作为全部旧读取方的 canonical 正文投影，
+  后者保存正文块、家具区、位置、稳定诊断和版本身份。
+- 正文块限于 `HEADING/PARAGRAPH/LIST_ITEM/TABLE_ROW`，开始/结束偏移是相对 canonical
+  正文的 UTF-8 字节偏移；同一正文的块偏移、文本哈希与正文哈希必须自洽。
+- 页眉、页脚、目录和导航进入 `furniture`，不得进入规则来源单元。
+- 结构 artifact 是不可变内容：同一修订版同一 artifact ID 的哈希冲突必须报错，不得覆盖；
+  仅元数据变化且正文哈希不变时，更正修订版复制 `PARSED_TEXT` 与 `PARSED_STRUCTURE`。
+- 诊断政策版本固定为 `charter-parse-quality-v1`，至少覆盖
+  `ARTICLE_NUMBER_SEQUENCE_BROKEN`、`EMPTY_BODY`、`BODY_LENGTH_ABNORMAL`、
+  `DUPLICATE_TOC`、`TABLE_RELATION_LOST`、PDF 页眉页脚重复、目录、阅读顺序不确定和
+  HTML 内容根推断。诊断码是机器契约，中文说明只由 UI 映射。
+- `EMPTY_BODY` 阻止启动规则抽取；`TABLE_RELATION_LOST` 允许保留审核可见性，但阻止审核完成与
+  章程规则集批准。扫描 PDF 仍只进入 `OCR_PENDING`，不是 `EMPTY_BODY`。
+- 缺失结构 artifact 的旧修订版返回 `LEGACY_UNAVAILABLE`，不得显示为 `PASS`；旧读取路径保留。
+- #52 仅从 `PARSED_STRUCTURE` 的正文块生成规则来源单元，保留 `structure_block_id` 与结构快照
+  哈希；关系丢失的表格行不得伪装为可靠 `TABLE_ROW`。
 
 ## 6. 状态机
 

@@ -3181,6 +3181,68 @@ pre {
   color: #24558c;
 }
 
+.charter-parse-quality-panel {
+  padding: 0 0 16px;
+}
+
+.charter-parse-quality-badge[data-tone="success"] {
+  background: #e8f6ef;
+  color: #19704a;
+}
+
+.charter-parse-quality-badge[data-tone="warning"] {
+  background: #fff4dc;
+  color: #8a5b00;
+}
+
+.charter-parse-quality-badge[data-tone="error"] {
+  background: #fdeaea;
+  color: #a12626;
+}
+
+.charter-parse-quality-badge[data-tone="neutral"] {
+  background: #eef2f7;
+  color: #53647b;
+}
+
+.charter-parse-diagnostics {
+  display: grid;
+  gap: 8px;
+  padding: 0 16px;
+}
+
+.charter-parse-diagnostics article {
+  padding: 10px 12px;
+  border: 1px solid #e1e8f2;
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.charter-parse-diagnostics article[data-severity="blocker"] {
+  border-color: #efc4c4;
+  background: #fffafa;
+}
+
+.charter-parse-diagnostics article[data-severity="warning"] {
+  border-color: #efd9a8;
+  background: #fffdf7;
+}
+
+.charter-parse-diagnostics header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.charter-parse-diagnostics blockquote {
+  margin: 8px 0 0;
+  padding-left: 10px;
+  border-left: 3px solid #d9e3ef;
+  color: #44556b;
+  white-space: pre-wrap;
+}
+
 .charter-source-panel,
 .charter-rules-panel {
   min-width: 0;

@@ -11,6 +11,15 @@
 - 审核完成和章程批准增加服务端专业范围门禁；legacy 批次不受新编译要求影响。省份发布将同一模板的 matched offers 按专业组展开，规则 ID、去重键和可执行 scope 均保留 `major_group`，同一代码跨组不再合并。
 - 验证：专业编译器、来源单元、模板、投影和 Schema 定向 Python 测试通过；新增 Go 范围门禁/专业组去重测试通过；前端审核模型/组件定向测试与生产构建通过。迁移 92 已在隔离测试库成功应用；来源单元数据库集成测试因该库缺少更早的 `charter_identity` schema 未能执行到新表。
 
+## 2026-12-07 章程解析结构、质量账本与来源血缘
+
+- #54 已完成从解析到审核和 #52 来源输入的纵向链路。HTML 保留段落、内联文本、列表层级、表格行列和家具区；PDF 按页与视觉坐标排序并识别重复页眉页脚、目录和重复目录；TXT/JSON 生成同一 `parsed-structure-v1`。现有 `Text` 继续作为 canonical 正文投影，空文本层 PDF 仍返回 `OCR_PENDING`。
+- 成功导入在事务内同时确认 `PARSED_TEXT/parsed-text-v1` 与不可变 `PARSED_STRUCTURE/parsed-structure-v1`；同一结构 ID 内容哈希不一致时失败。仅元数据更正且文件哈希不变时，两份 artifact 一起复制。迁移编号最终为 89（#53 来源单元结果）与 90（结构 artifact kind + 来源单元结构血缘）；91/92 保留给 #55/#56。
+- 审核读取增加 `parse_quality`、文档级质量摘要和 release 绑定文档枚举；没有候选但绑定 release 的修订版仍可见，缺结构 artifact 的旧批次返回 `LEGACY_UNAVAILABLE`。审核页显示质量徽标、严重级别筛选、诊断码、页码与 quote。“无候选不等于无规则”替代旧误导文案。
+- 服务端门禁不依赖前端：`EMPTY_BODY` 在 `StartCharterExtraction` 处阻止抽取；`EMPTY_BODY` 与 `TABLE_RELATION_LOST` 阻止审核完成和章程规则集批准。`TABLE_RELATION_LOST` 仍允许抽取以保留可见审计位置。
+- #52 在存在结构 artifact 时从正文块生成 `RuleSourceUnit`，跳过 HEADING 与家具区，保留 `structure_block_id`、结构快照哈希和质量策略版本；UTF-8 字节偏移转换为 Python 字符偏移。关系丢失表格映射为待处理 PARAGRAPH，不伪装成可靠 `TABLE_ROW`。结构字段已写入 `rule_source_unit`。
+- 定向验证包括 Go parser/审核单测、真实隔离库导入 artifact/更正复制、审核读取/无候选文档/完成与批准阻断、Python 来源单元与持久化集成、前端审核页测试。结论仅覆盖合成 fixture 和隔离库，不代表真实章程质量或实际 PDF 表格解析产品能力。
+
 ## 2026-12-06 历史画像采集加固
 
 - 管理后台“批准整份章程”报 `ADMIN_CONFLICT`：定位到中南林业科技大学章程原文“除上海、港澳台地区外的全国30个省份招生”被旧元数据解析器误判为仅上海招生。现排除项不再计入适用范围，全国范围仍按业务边界归一为湖南；若明确排除湖南则不补默认省份。前端同时在任何硬规则仍为 `NEEDS_REVIEW`、或规则省份与当前可选省份不一致时禁用批准，并展示具体阻塞原因。修复只影响新导入/更正，历史错误批次必须走“更正”重新生成。

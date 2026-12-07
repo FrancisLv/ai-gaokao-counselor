@@ -1,0 +1,320 @@
+package gateway
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	ParsedStructureSchemaVersion             = "parsed-structure-v1"
+	CharterParseQualityPolicyVersion         = "charter-parse-quality-v1"
+	CharterBlockHeading                      = "HEADING"
+	CharterBlockParagraph                    = "PARAGRAPH"
+	CharterBlockListItem                     = "LIST_ITEM"
+	CharterBlockTableRow                     = "TABLE_ROW"
+	CharterParseQualityPass                  = "PASS"
+	CharterParseQualityWarning               = "WARNING"
+	CharterParseQualityBlocked               = "BLOCKED"
+	CharterDiagnosticTableRelationLost       = "TABLE_RELATION_LOST"
+	CharterDiagnosticEmptyBody               = "EMPTY_BODY"
+	CharterDiagnosticBodyLengthAbnormal      = "BODY_LENGTH_ABNORMAL"
+	CharterDiagnosticArticleSequenceBroken   = "ARTICLE_NUMBER_SEQUENCE_BROKEN"
+	CharterDiagnosticPDFHeaderRepeated       = "PDF_PAGE_HEADER_REPEATED"
+	CharterDiagnosticPDFFooterRepeated       = "PDF_PAGE_FOOTER_REPEATED"
+	CharterDiagnosticTOCDetected             = "TOC_DETECTED"
+	CharterDiagnosticDuplicateTOC            = "DUPLICATE_TOC"
+	CharterDiagnosticHTMLContentRootInferred = "HTML_CONTENT_ROOT_INFERRED"
+
+	charterMinimumBodyRunes = 20
+	charterMaximumBodyRunes = 2_000_000
+)
+
+var charterArticleNumberPattern = regexp.MustCompile(
+	`(?m)^[ \t]*第([一二三四五六七八九十百千零〇两0-9]+)条`,
+)
+
+type CharterParsedStructure struct {
+	SchemaVersion        string                      `json:"schema_version"`
+	Format               string                      `json:"format"`
+	Parser               CharterParserIdentity       `json:"parser"`
+	QualityPolicyVersion string                      `json:"quality_policy_version"`
+	CanonicalText        string                      `json:"-"`
+	CanonicalTextSHA256  string                      `json:"canonical_text_sha256"`
+	Blocks               []CharterStructureBlock     `json:"blocks"`
+	Furniture            []CharterStructureFurniture `json:"furniture"`
+	Diagnostics          []CharterParseDiagnostic    `json:"diagnostics"`
+	QualityStatus        string                      `json:"quality_status"`
+}
+
+type CharterParsedArtifacts struct {
+	Text            string                  `json:"text"`
+	TextSHA256      string                  `json:"text_sha256"`
+	Structure       *CharterParsedStructure `json:"structure"`
+	StructureSHA256 string                  `json:"structure_sha256"`
+}
+
+type CharterParserIdentity struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type CharterStructureBlock struct {
+	BlockID      string              `json:"block_id"`
+	Ordinal      int                 `json:"ordinal"`
+	Kind         string              `json:"kind"`
+	Role         string              `json:"role"`
+	SectionPath  []string            `json:"section_path"`
+	ArticleLabel string              `json:"article_label"`
+	Text         string              `json:"text"`
+	StartUTF8    int                 `json:"start_utf8"`
+	EndUTF8      int                 `json:"end_utf8"`
+	TextSHA256   string              `json:"text_sha256"`
+	List         *CharterBlockList   `json:"list,omitempty"`
+	Table        *CharterBlockTable  `json:"table,omitempty"`
+	Locator      CharterBlockLocator `json:"locator"`
+}
+
+type CharterBlockList struct {
+	ListID    string `json:"list_id"`
+	ItemIndex int    `json:"item_index"`
+	Depth     int    `json:"depth"`
+	Marker    string `json:"marker"`
+}
+
+type CharterBlockTable struct {
+	TableID  string             `json:"table_id"`
+	RowIndex int                `json:"row_index"`
+	Header   bool               `json:"header"`
+	Cells    []CharterTableCell `json:"cells"`
+}
+
+type CharterTableCell struct {
+	ColumnIndex int    `json:"column_index"`
+	RowSpan     int    `json:"row_span"`
+	ColumnSpan  int    `json:"column_span"`
+	Text        string `json:"text"`
+	StartUTF8   int    `json:"start_utf8"`
+	EndUTF8     int    `json:"end_utf8"`
+}
+
+type CharterBlockLocator struct {
+	Page     int     `json:"page,omitempty"`
+	X        float64 `json:"x,omitempty"`
+	Y        float64 `json:"y,omitempty"`
+	FontSize float64 `json:"font_size,omitempty"`
+}
+
+type CharterStructureFurniture struct {
+	Kind       string                `json:"kind"`
+	Text       string                `json:"text"`
+	TextSHA256 string                `json:"text_sha256"`
+	Pages      []int                 `json:"pages"`
+	Locators   []CharterBlockLocator `json:"locators"`
+}
+
+type CharterParseDiagnostic struct {
+	DiagnosticID  string                `json:"diagnostic_id"`
+	Code          string                `json:"code"`
+	Severity      string                `json:"severity"`
+	PolicyVersion string                `json:"policy_version"`
+	Details       map[string]any        `json:"details"`
+	Locators      []CharterBlockLocator `json:"locators"`
+	Quote         string                `json:"quote"`
+	StartUTF8     int                   `json:"start_utf8"`
+	EndUTF8       int                   `json:"end_utf8"`
+}
+
+func buildCharterStructure(
+	format string,
+	parser CharterParserIdentity,
+	blocks []CharterStructureBlock,
+	furniture []CharterStructureFurniture,
+	diagnostics []CharterParseDiagnostic,
+) *CharterParsedStructure {
+	if len(blocks) == 0 {
+		diagnostics = append(diagnostics, newCharterParseDiagnostic(
+			CharterDiagnosticEmptyBody,
+			"BLOCKER",
+			map[string]any{"reason": "NO_BODY_BLOCKS"},
+			nil,
+			"",
+		))
+	}
+	texts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		texts = append(texts, block.Text)
+	}
+	canonicalText := strings.Join(texts, "\n")
+	if canonicalText != "" {
+		bodyRunes := utf8.RuneCountInString(canonicalText)
+		if bodyRunes < charterMinimumBodyRunes ||
+			bodyRunes > charterMaximumBodyRunes {
+			bound := "TOO_SHORT"
+			threshold := charterMinimumBodyRunes
+			if bodyRunes > charterMaximumBodyRunes {
+				bound = "TOO_LONG"
+				threshold = charterMaximumBodyRunes
+			}
+			diagnostics = append(diagnostics, newCharterParseDiagnostic(
+				CharterDiagnosticBodyLengthAbnormal,
+				"WARNING",
+				map[string]any{
+					"bound":     bound,
+					"actual":    bodyRunes,
+					"threshold": threshold,
+				},
+				nil,
+				"",
+			))
+		}
+		previous := 0
+		for _, match := range charterArticleNumberPattern.FindAllStringSubmatchIndex(
+			canonicalText,
+			-1,
+		) {
+			current, ok := charterArticleNumber(
+				canonicalText[match[2]:match[3]],
+			)
+			if !ok {
+				continue
+			}
+			reason := ""
+			switch {
+			case previous > 0 && current == previous:
+				reason = "DUPLICATE"
+			case previous > 0 && current < previous:
+				reason = "BACKWARD"
+			case previous > 0 && current > previous+1:
+				reason = "MISSING"
+			}
+			if reason != "" {
+				diagnostics = append(diagnostics, newCharterParseDiagnostic(
+					CharterDiagnosticArticleSequenceBroken,
+					"WARNING",
+					map[string]any{
+						"reason":           reason,
+						"previous_article": previous,
+						"current_article":  current,
+					},
+					nil,
+					canonicalText[match[0]:match[1]],
+				))
+			}
+			previous = current
+		}
+	}
+	offset := 0
+	for index := range blocks {
+		if index > 0 {
+			offset++
+		}
+		blocks[index].Ordinal = index
+		blocks[index].Role = "BODY"
+		blocks[index].StartUTF8 = offset
+		blocks[index].EndUTF8 = offset + len([]byte(blocks[index].Text))
+		blocks[index].TextSHA256 = charterTextSHA256(blocks[index].Text)
+		blocks[index].BlockID = fmt.Sprintf(
+			"pblk_%s",
+			charterTextSHA256(fmt.Sprintf(
+				"%s\x00%d\x00%s\x00%d\x00%s",
+				format,
+				index,
+				blocks[index].Kind,
+				blocks[index].StartUTF8,
+				blocks[index].TextSHA256,
+			))[:24],
+		)
+		offset = blocks[index].EndUTF8
+	}
+	qualityStatus := CharterParseQualityPass
+	for _, diagnostic := range diagnostics {
+		switch diagnostic.Severity {
+		case "BLOCKER":
+			qualityStatus = CharterParseQualityBlocked
+		case "WARNING":
+			if qualityStatus != CharterParseQualityBlocked {
+				qualityStatus = CharterParseQualityWarning
+			}
+		}
+	}
+	return &CharterParsedStructure{
+		SchemaVersion:        ParsedStructureSchemaVersion,
+		Format:               format,
+		Parser:               parser,
+		QualityPolicyVersion: CharterParseQualityPolicyVersion,
+		CanonicalText:        canonicalText,
+		CanonicalTextSHA256:  charterTextSHA256(canonicalText),
+		Blocks:               blocks,
+		Furniture:            furniture,
+		Diagnostics:          diagnostics,
+		QualityStatus:        qualityStatus,
+	}
+}
+
+func charterArticleNumber(value string) (int, bool) {
+	if number, err := strconv.Atoi(value); err == nil {
+		return number, number > 0
+	}
+	digits := map[rune]int{
+		'零': 0, '〇': 0,
+		'一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+		'五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+	}
+	total := 0
+	current := 0
+	for _, character := range value {
+		switch character {
+		case '十':
+			if current == 0 {
+				current = 1
+			}
+			total += current * 10
+			current = 0
+		case '百':
+			if current == 0 {
+				current = 1
+			}
+			total += current * 100
+			current = 0
+		case '千':
+			if current == 0 {
+				current = 1
+			}
+			total += current * 1000
+			current = 0
+		default:
+			digit, ok := digits[character]
+			if !ok {
+				return 0, false
+			}
+			current = digit
+		}
+	}
+	total += current
+	return total, total > 0
+}
+
+func charterTextSHA256(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func charterStructureArtifact(
+	structure *CharterParsedStructure,
+) ([]byte, string, error) {
+	payload, err := json.Marshal(structure)
+	if err != nil {
+		return nil, "", err
+	}
+	return payload, charterTextSHA256(string(payload)), nil
+}
+
+func normalizeCharterBlockText(value string) string {
+	return strings.Join(strings.Fields(value), " ")
+}
