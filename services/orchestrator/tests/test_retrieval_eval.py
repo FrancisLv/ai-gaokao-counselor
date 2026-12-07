@@ -4,9 +4,12 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date, datetime, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import sys
 import tempfile
 import unittest
 from uuid import uuid4
@@ -33,6 +36,42 @@ from rag.policy_retrieval import (
 ROOT = Path(__file__).resolve().parents[3]
 TEST_DSN = os.getenv("ORCHESTRATOR_TEST_DSN")
 AS_OF = date(2025, 11, 19)
+
+_CHARTER_EVAL_MODULE = "checked_in_charter_rule_extraction_eval"
+
+
+def _load_checked_in_golden_dataset(dataset_dir: Path):
+    manifest = json.loads(
+        (dataset_dir / "manifest.json").read_text(encoding="utf-8")
+    )
+    if manifest.get("dataset_kind") == "PROFILE_INTAKE":
+        return None
+    if (
+        manifest.get("cases_file") == "cases.jsonl"
+        and "extraction_versions" in manifest
+    ):
+        module = sys.modules.get(_CHARTER_EVAL_MODULE)
+        if module is None:
+            script = ROOT / "scripts" / "charter_rule_extraction_eval.py"
+            spec = importlib.util.spec_from_file_location(
+                _CHARTER_EVAL_MODULE,
+                script,
+            )
+            if spec is None or spec.loader is None:
+                raise RuntimeError("charter rule golden loader is unavailable")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[_CHARTER_EVAL_MODULE] = module
+            spec.loader.exec_module(module)
+        return "CHARTER_RULE_EXTRACTION", module.load_dataset(dataset_dir)
+    if "e2e_cases_file" in manifest:
+        from eval.eval_dataset import load_eval_dataset
+
+        return "JOINT_EVALUATION", load_eval_dataset(dataset_dir)
+    if "retrieval_cases_file" in manifest:
+        return "RETRIEVAL", load_retrieval_dataset(dataset_dir)
+    raise ValueError(
+        f"{dataset_dir.name}: unsupported golden dataset manifest"
+    )
 
 
 def evidence(
@@ -261,17 +300,58 @@ class RetrievalDatasetTests(unittest.TestCase):
                 or not (dataset_dir / "manifest.json").exists()
             ):
                 continue
-            manifest = json.loads((dataset_dir / "manifest.json").read_text())
-            if manifest.get("dataset_kind") == "PROFILE_INTAKE":
+            loaded = _load_checked_in_golden_dataset(dataset_dir)
+            if loaded is None:
                 continue
-            if (dataset_dir / "cases.jsonl").exists():
-                from eval.eval_dataset import load_eval_dataset
-
-                dataset = load_eval_dataset(dataset_dir)
+            kind, dataset = loaded
+            if kind == "JOINT_EVALUATION":
                 self.assertGreaterEqual(len(dataset.retrieval_cases), 30)
                 self.assertEqual(len(dataset.e2e_cases), 10)
+            elif kind == "CHARTER_RULE_EXTRACTION":
+                self.assertEqual(
+                    len(dataset.cases),
+                    dataset.manifest["case_count"],
+                )
+            elif kind == "RETRIEVAL":
+                self.assertEqual(
+                    len(dataset.cases),
+                    dataset.manifest["case_count"],
+                )
             else:
-                load_retrieval_dataset(dataset_dir)
+                self.fail(f"unhandled golden dataset kind: {kind}")
+
+    def test_charter_golden_uses_its_immutable_loader(self):
+        dataset_dir = (
+            ROOT
+            / "data"
+            / "golden"
+            / "charter-rule-extraction-hunan-2025-v0.2.0-draft"
+        )
+
+        kind, dataset = _load_checked_in_golden_dataset(dataset_dir)
+
+        self.assertEqual(kind, "CHARTER_RULE_EXTRACTION")
+        self.assertEqual(
+            dataset.manifest["dataset_version"],
+            dataset_dir.name,
+        )
+        self.assertTrue(dataset.manifest["immutable"])
+        self.assertEqual(dataset.cases_sha256, dataset.manifest["cases_sha256"])
+        self.assertEqual(
+            dataset.dataset_sha256,
+            dataset.manifest["dataset_sha256"],
+        )
+        self.assertEqual(len(dataset.cases), 18)
+        with tempfile.TemporaryDirectory() as directory:
+            copied = Path(directory) / dataset_dir.name
+            shutil.copytree(dataset_dir, copied)
+            with (copied / "cases.jsonl").open("ab") as cases_file:
+                cases_file.write(b"\n")
+            with self.assertRaisesRegex(
+                ValueError,
+                "CHARTER_RULE_GOLDEN_CASES_SHA256_MISMATCH",
+            ):
+                _load_checked_in_golden_dataset(copied)
 
     def test_v03_golden_set_contains_same_document_hard_negatives(self):
         dataset = load_retrieval_dataset(
