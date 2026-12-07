@@ -80,9 +80,11 @@ func TestRuleRolesAllowPolicyFactsInPublicDocumentPromptVariables(t *testing.T) 
 			Content: "抽取这段官方招生材料中的资格要求。",
 		}},
 		PromptVariables: map[string]string{
-			"source_text":    "本条规定新生入学后的复查程序。",
-			"context_text":   "色觉异常考生不得报考相关专业。",
-			"candidate_plan": "物理类|本科批|01|080901|计算机科学与技术|色盲色弱限报",
+			"source_text":      "本条规定新生入学后的复查程序。",
+			"context_text":     "色觉异常考生不得报考相关专业。",
+			"candidate_plan":   "物理类|本科批|01|080901|计算机科学与技术|色盲色弱限报",
+			"units_json":       `[{"unit_id":"rsu_1","text":"色盲考生不得报考计算机科学与技术。"}]`,
+			"feedback_context": "审核员反馈：漏掉了色弱限制。",
 		},
 		TraceID: "trace-rule-extract-context",
 	}
@@ -98,6 +100,12 @@ func TestRuleRolesAllowPolicyFactsInPublicDocumentPromptVariables(t *testing.T) 
 	request.PromptVariables["context_text"] = "身份证 11010519491231002X"
 	if err := rejectUnsafeInput(request); err == nil {
 		t.Fatal("公开材料上下文仍应拒绝居民身份证号")
+	}
+
+	request.PromptVariables["context_text"] = "普通招生章程"
+	request.PromptVariables["units_json"] = `[{"unit_id":"rsu_1","text":"身份证 11010519491231002X"}]`
+	if err := rejectUnsafeInput(request); err == nil {
+		t.Fatal("公开材料规则单元仍应拒绝居民身份证号")
 	}
 }
 

@@ -40,6 +40,7 @@ var publicDocumentPromptVariableKeys = map[string]struct{}{
 	"document_type":           {},
 	"extraction_skill":        {},
 	"extraction_output":       {},
+	"feedback_context":        {},
 	"feedback_kind":           {},
 	"original_candidate_json": {},
 	"profile_fields":          {},
@@ -48,6 +49,7 @@ var publicDocumentPromptVariableKeys = map[string]struct{}{
 	"school_name":             {},
 	"section_path":            {},
 	"source_text":             {},
+	"units_json":              {},
 }
 var publicDocumentBlockedPatterns = append(
 	[]*regexp.Regexp{residentIdentityPattern},
