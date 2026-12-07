@@ -3460,6 +3460,49 @@ pre {
   font-size: 11px;
 }
 
+.charter-rule-scope-summary {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #dfe6ef;
+  border-radius: 9px;
+  background: #f7f9fc;
+}
+
+.charter-rule-scope-summary > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.charter-rule-scope-summary > header div {
+  display: grid;
+  gap: 3px;
+}
+
+.charter-rule-scope-summary > header strong {
+  color: #26384f;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.charter-rule-scope-summary > p {
+  margin: 7px 0 0;
+  color: #657389;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.charter-rule-scope-summary .charter-rule-scope-result {
+  color: #2f5f8d;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.charter-rule-scope-summary details {
+  margin-top: 10px;
+}
+
 .charter-feedback-modal blockquote {
   margin: 12px 0;
   max-height: 160px;

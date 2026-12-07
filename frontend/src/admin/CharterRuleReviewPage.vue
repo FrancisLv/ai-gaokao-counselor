@@ -41,6 +41,7 @@ import {
   activationStatusLabel,
   readinessBlockingLabel,
   ruleSetStatusLabel,
+  summarizeMajorScope,
   splitCharterClauses,
   selectRuleClauseExcerpt,
   visibleRuleCandidates,
@@ -1578,19 +1579,38 @@ function parseDiagnosticLocation(
               </span>
             </div>
             <p>{{ candidate.source_section || "未标注章节" }}</p>
-            <details
+            <section
               v-if="candidate.scope_compilation"
-              class="technical-details compact-details"
-              open
+              class="charter-rule-scope-summary"
             >
-              <summary>
-                专业范围 ·
-                {{
-                  majorScopeStatusLabel(
-                    candidate.scope_compilation.compiled_scope_status,
-                  )
-                }}
-              </summary>
+              <header>
+                <div>
+                  <span class="panel-kicker">专业范围</span>
+                  <strong>
+                    {{ summarizeMajorScope(candidate.scope_compilation).headline }}
+                  </strong>
+                </div>
+                <span
+                  class="admin-chip"
+                  :data-tone="
+                    candidate.scope_compilation.compiled_scope_status ===
+                    'COMPILED'
+                      ? 'success'
+                      : 'warning'
+                  "
+                >
+                  {{
+                    majorScopeStatusLabel(
+                      candidate.scope_compilation.compiled_scope_status,
+                    )
+                  }}
+                </span>
+              </header>
+              <p class="charter-rule-scope-result">
+                {{ summarizeMajorScope(candidate.scope_compilation).categoryBreakdown }}
+                ·
+                {{ summarizeMajorScope(candidate.scope_compilation).matchSummary }}
+              </p>
               <p>
                 范围依据：
                 {{
@@ -1601,12 +1621,9 @@ function parseDiagnosticLocation(
                 · 适配器
                 {{ candidate.scope_compilation.adapter_version || "缺失" }}
               </p>
-              <p>
-                原文专业名：
-                {{
-                  candidate.scope_compilation.source_major_names.join("、") ||
-                  "无"
-                }}
+              <p v-if="candidate.scope_compilation.source_major_names.length">
+                <strong>原文点名：</strong>
+                {{ candidate.scope_compilation.source_major_names.join("、") }}
               </p>
               <p
                 v-for="diagnostic in candidate.scope_compilation.diagnostics"
@@ -1622,24 +1639,6 @@ function parseDiagnosticLocation(
                 <template v-if="diagnostic.plan_snapshot_sha256">
                   · 计划快照 {{ diagnostic.plan_snapshot_sha256.slice(0, 12) }}
                 </template>
-              </p>
-              <p
-                v-for="offer in candidate.scope_compilation.diagnostics.flatMap(
-                  (diagnostic) => diagnostic.candidate_offers ?? [],
-                )"
-                :key="`candidate-${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
-              >
-                候选计划行：{{ offer.category }} / {{ offer.batch }} /
-                专业组 {{ offer.major_group }} / 代码 {{ offer.major_code }} /
-                {{ offer.major_name }}
-              </p>
-              <p
-                v-for="offer in candidate.scope_compilation.compiled_offers"
-                :key="`${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
-              >
-                {{ offer.category }} / {{ offer.batch }} /
-                专业组 {{ offer.major_group }} / 代码 {{ offer.major_code }} /
-                {{ offer.major_name }}
               </p>
               <p
                 v-if="
@@ -1664,7 +1663,40 @@ function parseDiagnosticLocation(
                 已由 {{ candidate.scope_confirmation.confirmed_by }}
                 确认：{{ candidate.scope_confirmation.rationale }}
               </p>
-            </details>
+              <details
+                v-if="
+                  candidate.scope_compilation.compiled_offers.length ||
+                  candidate.scope_compilation.diagnostics.some(
+                    (diagnostic) => diagnostic.candidate_offers?.length,
+                  )
+                "
+                class="technical-details compact-details"
+              >
+                <summary>
+                  查看执行计划明细（{{
+                    candidate.scope_compilation.compiled_offers.length
+                  }} 条）
+                </summary>
+                <p
+                  v-for="offer in candidate.scope_compilation.diagnostics.flatMap(
+                    (diagnostic) => diagnostic.candidate_offers ?? [],
+                  )"
+                  :key="`candidate-${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
+                >
+                  候选计划行：{{ offer.category }} / {{ offer.batch }} /
+                  专业组 {{ offer.major_group }} / 代码 {{ offer.major_code }} /
+                  {{ offer.major_name }}
+                </p>
+                <p
+                  v-for="offer in candidate.scope_compilation.compiled_offers"
+                  :key="`${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
+                >
+                  {{ offer.category }} / {{ offer.batch }} /
+                  专业组 {{ offer.major_group }} / 代码 {{ offer.major_code }} /
+                  {{ offer.major_name }}
+                </p>
+              </details>
+            </section>
             <details class="technical-details compact-details">
               <summary>查看规则解释</summary>
               <p>{{ ruleSummary(candidate) }}</p>

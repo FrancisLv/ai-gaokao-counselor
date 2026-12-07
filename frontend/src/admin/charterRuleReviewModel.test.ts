@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import type { CharterRuleReviewSourceUnit } from "../api/types";
+import type {
+  CharterMajorScopeCompilation,
+  CharterRuleReviewSourceUnit,
+} from "../api/types";
 import {
   activationStatusLabel,
   clauseRuleTextSegments,
@@ -12,11 +15,63 @@ import {
   ruleSetStatusLabel,
   sampleStatusLabel,
   selectRuleClauseExcerpt,
+  summarizeMajorScope,
   splitCharterClauses,
   visibleRuleCandidates,
 } from "./charterRuleReviewModel";
 
 describe("charter rule review model", () => {
+  it("summarizes a professional scope before showing every plan row", () => {
+    const compilation = {
+      scope_basis: "NAMED_MAJORS",
+      source_major_names: ["金融学", "会计学", "电子信息工程", "林学"],
+      compiled_scope_status: "COMPILED",
+      compiled_offers: [
+        offer("物理类", "（201）", "01"),
+        offer("物理类", "（202）", "02"),
+        offer("历史类", "（101）", "03"),
+        offer("历史类", "（102）", "04"),
+      ],
+      missing_major_names: [],
+      ambiguous_major_names: [],
+      diagnostics: [],
+      matches: [],
+      adapter_version: "hunan-2025-v1",
+      adapter_sha256: "a".repeat(64),
+      plan_snapshot_sha256: "b".repeat(64),
+      dependency_sha256: "c".repeat(64),
+    } as CharterMajorScopeCompilation;
+
+    expect(summarizeMajorScope(compilation)).toEqual({
+      headline: "4 个原文专业 → 4 条执行计划",
+      categoryBreakdown: "历史类 2 · 物理类 2",
+      matchSummary: "全部原文专业已完成确定性映射",
+    });
+  });
+
+  it("does not imply broad applicability for a non-applicable scope", () => {
+    const compilation = {
+      scope_basis: "NAMED_MAJORS",
+      source_major_names: ["环境设计", "产品设计", "视觉传达设计"],
+      compiled_scope_status: "NOT_APPLICABLE",
+      compiled_offers: [],
+      missing_major_names: [],
+      ambiguous_major_names: [],
+      diagnostics: [],
+      matches: [],
+      adapter_version: "hunan-2025-v1",
+      adapter_sha256: "a".repeat(64),
+      plan_snapshot_sha256: "b".repeat(64),
+      dependency_sha256: "c".repeat(64),
+    } as CharterMajorScopeCompilation;
+
+    expect(summarizeMajorScope(compilation)).toEqual({
+      headline: "原文点名 3 个专业，本省当前计划未招生",
+      categoryBreakdown: "无执行计划",
+      matchSummary: "规则不扩大为其他专业",
+    });
+  });
+
   it("filters ambiguous and unconfirmed all-major scopes", () => {
     const candidates = [
       {
@@ -608,3 +663,15 @@ describe("charter rule review model", () => {
     ]);
   });
 });
+
+function offer(category: string, majorGroup: string, majorCode: string) {
+  return {
+    province: "湖南",
+    application_year: 2025,
+    category,
+    batch: "本科批",
+    major_group: majorGroup,
+    major_code: majorCode,
+    major_name: `专业${majorCode}`,
+  };
+}

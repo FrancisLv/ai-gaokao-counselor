@@ -1,4 +1,5 @@
 import type {
+  CharterMajorScopeCompilation,
   CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
   CharterRuleReviewSourceUnit,
@@ -19,6 +20,51 @@ export interface CharterClause {
 export interface RuleTextSegment {
   text: string;
   highlighted: boolean;
+}
+
+export interface MajorScopeSummary {
+  headline: string;
+  categoryBreakdown: string;
+  matchSummary: string;
+}
+
+export function summarizeMajorScope(
+  compilation: CharterMajorScopeCompilation,
+): MajorScopeSummary {
+  const sourceCount = compilation.source_major_names?.length ?? 0;
+  const offers = compilation.compiled_offers ?? [];
+  const categoryCounts = new Map<string, number>();
+  for (const offer of offers) {
+    const category = offer.category || "未标注科类";
+    categoryCounts.set(category, (categoryCounts.get(category) ?? 0) + 1);
+  }
+  const categoryBreakdown = categoryCounts.size
+    ? [...categoryCounts.entries()]
+        .sort(([left], [right]) => left.localeCompare(right, "zh-CN"))
+        .map(([category, count]) => `${category} ${count}`)
+        .join(" · ")
+    : "无执行计划";
+  if (compilation.compiled_scope_status === "NOT_APPLICABLE") {
+    return {
+      headline: `原文点名 ${sourceCount} 个专业，本省当前计划未招生`,
+      categoryBreakdown,
+      matchSummary: "规则不扩大为其他专业",
+    };
+  }
+  const sourceLabel =
+    compilation.scope_basis === "ALL_MAJORS_EXPLICIT"
+      ? "全部招生专业"
+      : `${sourceCount} 个原文专业`;
+  const missing = compilation.missing_major_names?.length ?? 0;
+  const ambiguous = compilation.ambiguous_major_names?.length ?? 0;
+  return {
+    headline: `${sourceLabel} → ${offers.length} 条执行计划`,
+    categoryBreakdown,
+    matchSummary:
+      missing || ambiguous
+        ? `缺失 ${missing} · 歧义 ${ambiguous}`
+        : "全部原文专业已完成确定性映射",
+  };
 }
 
 export type RuleSourceUnitFilter =
