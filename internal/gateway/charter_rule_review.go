@@ -18,6 +18,17 @@ import (
 const (
 	ruleFeedbackWrongRule   = "WRONG_RULE"
 	ruleFeedbackMissingRule = "MISSING_RULE"
+
+	ruleFeedbackTargetLegacy        = "LEGACY_CLAUSE_V1"
+	ruleFeedbackTargetSourceUnit    = "SOURCE_UNIT_FEEDBACK_V1"
+	ruleReextractionLegacy          = "LEGACY_CLAUSE_V1"
+	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
+	sourceUnitExtractionVersion     = "source-unit-v1"
+	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
+	sourceUnitReextractPromptVer    = "v1"
+	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v1"
+	sourceUnitExtractionSchemaVer   = "v1"
+	sourceUnitFeedbackEvidenceLimit = 64
 )
 
 type RuleFeedbackReasonOption struct {
@@ -175,36 +186,51 @@ type CharterRuleReviewCoverage struct {
 }
 
 type CharterRuleReviewFeedback struct {
-	FeedbackID         string `json:"feedback_id"`
-	DocID              string `json:"doc_id"`
-	CandidateID        string `json:"candidate_id"`
-	FeedbackKind       string `json:"feedback_kind"`
-	ReasonCode         string `json:"reason_code"`
-	ReasonLabel        string `json:"reason_label"`
-	ReviewNote         string `json:"review_note"`
-	ClauseID           string `json:"clause_id"`
-	ClauseSection      string `json:"clause_section"`
-	ClauseStart        int    `json:"clause_start"`
-	ClauseEnd          int    `json:"clause_end"`
-	ClauseText         string `json:"clause_text"`
-	ClauseSHA256       string `json:"clause_sha256"`
-	ReviewedBy         string `json:"reviewed_by"`
-	CreatedAt          string `json:"created_at"`
-	ReextractionJobID  string `json:"reextraction_job_id"`
-	ReextractionStatus string `json:"reextraction_status"`
+	FeedbackID            string   `json:"feedback_id"`
+	DocID                 string   `json:"doc_id"`
+	CandidateID           string   `json:"candidate_id"`
+	FeedbackKind          string   `json:"feedback_kind"`
+	ReasonCode            string   `json:"reason_code"`
+	ReasonLabel           string   `json:"reason_label"`
+	ReviewNote            string   `json:"review_note"`
+	ClauseID              string   `json:"clause_id"`
+	ClauseSection         string   `json:"clause_section"`
+	ClauseStart           int      `json:"clause_start"`
+	ClauseEnd             int      `json:"clause_end"`
+	ClauseText            string   `json:"clause_text"`
+	ClauseSHA256          string   `json:"clause_sha256"`
+	SemanticRuleID        string   `json:"semantic_rule_id"`
+	SourceUnitIDs         []string `json:"source_unit_ids"`
+	ClauseGroupID         string   `json:"clause_group_id"`
+	EvidenceIDs           []string `json:"evidence_ids"`
+	TargetContractVersion string   `json:"target_contract_version"`
+	ReviewedBy            string   `json:"reviewed_by"`
+	CreatedAt             string   `json:"created_at"`
+	ReextractionJobID     string   `json:"reextraction_job_id"`
+	ReextractionStatus    string   `json:"reextraction_status"`
 }
 
 type RuleReextractionJob struct {
-	JobID              string   `json:"job_id"`
-	FeedbackID         string   `json:"feedback_id"`
-	SkillVersionID     string   `json:"skill_version_id"`
-	Status             string   `json:"status"`
-	AttemptCount       int      `json:"attempt_count"`
-	ResultCandidateIDs []string `json:"result_candidate_ids"`
-	ErrorMessage       string   `json:"error_message"`
-	CreatedAt          string   `json:"created_at"`
-	StartedAt          string   `json:"started_at"`
-	CompletedAt        string   `json:"completed_at"`
+	JobID                       string   `json:"job_id"`
+	FeedbackID                  string   `json:"feedback_id"`
+	SkillVersionID              string   `json:"skill_version_id"`
+	SkillContentSHA256          string   `json:"skill_content_sha256"`
+	Status                      string   `json:"status"`
+	AttemptCount                int      `json:"attempt_count"`
+	RequestedUnitIDs            []string `json:"requested_unit_ids"`
+	SourceSnapshotSHA256        string   `json:"source_snapshot_sha256"`
+	UnitSnapshotSHA256          string   `json:"unit_snapshot_sha256"`
+	ExtractionVersion           string   `json:"extraction_version"`
+	PromptKey                   string   `json:"prompt_key"`
+	PromptVersion               string   `json:"prompt_version"`
+	SchemaKey                   string   `json:"schema_key"`
+	SchemaVersion               string   `json:"schema_version"`
+	ReextractionContractVersion string   `json:"reextraction_contract_version"`
+	ResultCandidateIDs          []string `json:"result_candidate_ids"`
+	ErrorMessage                string   `json:"error_message"`
+	CreatedAt                   string   `json:"created_at"`
+	StartedAt                   string   `json:"started_at"`
+	CompletedAt                 string   `json:"completed_at"`
 }
 
 type RuleExtractionSkill struct {
@@ -254,19 +280,54 @@ type CharterRuleReview struct {
 }
 
 type RuleExtractionFeedbackInput struct {
-	BatchID        string
-	DocID          string
-	CandidateID    string
-	FeedbackKind   string
-	ReasonCode     string
-	ReviewNote     string
-	ClauseID       string
-	ClauseSection  string
-	ClauseStart    int
-	ClauseEnd      int
-	ClauseText     string
-	ClauseSHA256   string
-	IdempotencyKey string
+	BatchID               string
+	DocID                 string
+	CandidateID           string
+	FeedbackKind          string
+	ReasonCode            string
+	ReviewNote            string
+	ClauseID              string
+	ClauseSection         string
+	ClauseStart           int
+	ClauseEnd             int
+	ClauseText            string
+	ClauseSHA256          string
+	SemanticRuleID        string
+	SourceUnitIDs         []string
+	ClauseGroupID         string
+	EvidenceIDs           []string
+	TargetContractVersion string
+	IdempotencyKey        string
+}
+
+type sourceUnitFeedback struct {
+	UnitIDs            []string
+	Ordinals           []int
+	ClauseID           string
+	ClauseSection      string
+	ClauseStart        int
+	ClauseEnd          int
+	ClauseText         string
+	ClauseSHA256       string
+	Evidence           []sourceUnitFeedbackEvidence
+	UnitSnapshotSHA256 string
+}
+
+type sourceUnitFeedbackEvidence struct {
+	CandidateID  string
+	EvidenceID   string
+	SourceUnitID string
+}
+
+type sourceUnitFeedbackUnit struct {
+	UnitID        string
+	DocID         string
+	ClauseGroupID string
+	Ordinal       int
+	SourceSection string
+	Start         int
+	End           int
+	Text          string
 }
 
 var ruleFeedbackReasonOptions = []RuleFeedbackReasonOption{
@@ -1159,6 +1220,388 @@ func rawJSON(value string) json.RawMessage {
 	return json.RawMessage(value)
 }
 
+func normalizedFeedbackStrings(values []string) []string {
+	seen := map[string]bool{}
+	result := []string{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	return result
+}
+
+func loadSourceUnitFeedback(
+	ctx context.Context,
+	tx pgx.Tx,
+	accountID string,
+	input RuleExtractionFeedbackInput,
+) (sourceUnitFeedback, error) {
+	result := sourceUnitFeedback{}
+	if input.ClauseID != "" || input.ClauseSection != "" ||
+		input.ClauseStart != 0 || input.ClauseEnd != 0 ||
+		input.ClauseText != "" || input.ClauseSHA256 != "" {
+		return result, ErrAdminConflict
+	}
+	var unitSnapshot string
+	if err := tx.QueryRow(ctx, `
+		SELECT unit_snapshot_sha256
+		FROM rule_extraction_coverage
+		WHERE batch_id = $1::uuid AND doc_id = $2`,
+		input.BatchID,
+		input.DocID,
+	).Scan(&unitSnapshot); errors.Is(err, pgx.ErrNoRows) {
+		return result, ErrAdminConflict
+	} else if err != nil {
+		return result, err
+	}
+	result.UnitSnapshotSHA256 = unitSnapshot
+
+	units := []sourceUnitFeedbackUnit{}
+	if input.FeedbackKind == ruleFeedbackWrongRule {
+		if input.CandidateID == "" || input.SemanticRuleID == "" ||
+			len(input.EvidenceIDs) == 0 ||
+			input.ClauseGroupID != "" {
+			return result, ErrAdminConflict
+		}
+		var representativeID, docID, status string
+		if err := tx.QueryRow(ctx, `
+			SELECT representative_candidate_id::text, doc_id, status
+			FROM rule_extraction_semantic_rule
+			WHERE batch_id = $1::uuid
+			  AND semantic_rule_id = $2
+			FOR UPDATE`,
+			input.BatchID,
+			input.SemanticRuleID,
+		).Scan(
+			&representativeID,
+			&docID,
+			&status,
+		); errors.Is(err, pgx.ErrNoRows) {
+			return result, ErrAdminConflict
+		} else if err != nil {
+			return result, err
+		}
+		if docID != input.DocID ||
+			representativeID != input.CandidateID ||
+			status != "CURRENT" {
+			return result, ErrAdminConflict
+		}
+
+		var memberCount, approvedCount int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*)::int,
+			       COUNT(*) FILTER (
+			           WHERE candidate.review_status IN (
+			               'APPROVED', 'AUTO_APPROVED'
+			           )
+			       )::int
+			FROM rule_extraction_semantic_member member
+			JOIN rule_extraction_candidate candidate
+			  ON candidate.batch_id = member.batch_id
+			 AND candidate.candidate_id = member.candidate_id
+			WHERE member.batch_id = $1::uuid
+			  AND member.semantic_rule_id = $2
+			  AND member.active`,
+			input.BatchID,
+			input.SemanticRuleID,
+		).Scan(&memberCount, &approvedCount); err != nil {
+			return result, err
+		}
+		if memberCount == 0 || approvedCount != 0 {
+			return result, ErrAdminConflict
+		}
+
+		evidenceIDs := normalizedFeedbackStrings(input.EvidenceIDs)
+		if len(evidenceIDs) == 0 ||
+			len(evidenceIDs) > sourceUnitFeedbackEvidenceLimit {
+			return result, ErrAdminConflict
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT evidence.candidate_id::text, evidence.evidence_id,
+			       evidence.source_unit_id
+			FROM rule_evidence evidence
+			JOIN rule_extraction_semantic_member member
+			  ON member.batch_id = evidence.batch_id
+			 AND member.candidate_id = evidence.candidate_id
+			WHERE evidence.batch_id = $1::uuid
+			  AND member.semantic_rule_id = $2
+			  AND member.active
+			  AND evidence.evidence_id = ANY($3::text[])
+			ORDER BY member.ordinal, evidence.ordinal`,
+			input.BatchID,
+			input.SemanticRuleID,
+			evidenceIDs,
+		)
+		if err != nil {
+			return result, err
+		}
+		seenEvidence := map[string]bool{}
+		for rows.Next() {
+			var item sourceUnitFeedbackEvidence
+			if err := rows.Scan(
+				&item.CandidateID,
+				&item.EvidenceID,
+				&item.SourceUnitID,
+			); err != nil {
+				rows.Close()
+				return result, err
+			}
+			seenEvidence[item.EvidenceID] = true
+			result.Evidence = append(result.Evidence, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return result, err
+		}
+		rows.Close()
+		if len(result.Evidence) != len(evidenceIDs) {
+			return result, ErrAdminConflict
+		}
+
+		requested := map[string]bool{}
+		for _, unitID := range input.SourceUnitIDs {
+			unitID = strings.TrimSpace(unitID)
+			if unitID != "" {
+				requested[unitID] = true
+			}
+		}
+		for _, evidence := range result.Evidence {
+			requested[evidence.SourceUnitID] = true
+		}
+		groupUnitRows, err := tx.Query(ctx, `
+			SELECT DISTINCT evidence.source_unit_id
+			FROM rule_evidence evidence
+			JOIN rule_extraction_semantic_member member
+			  ON member.batch_id = evidence.batch_id
+			 AND member.candidate_id = evidence.candidate_id
+			WHERE member.batch_id = $1::uuid
+			  AND member.semantic_rule_id = $2
+			  AND member.active`,
+			input.BatchID,
+			input.SemanticRuleID,
+		)
+		if err != nil {
+			return result, err
+		}
+		for groupUnitRows.Next() {
+			var unitID string
+			if err := groupUnitRows.Scan(&unitID); err != nil {
+				groupUnitRows.Close()
+				return result, err
+			}
+			requested[unitID] = true
+		}
+		if err := groupUnitRows.Err(); err != nil {
+			groupUnitRows.Close()
+			return result, err
+		}
+		groupUnitRows.Close()
+		unitIDs := make([]string, 0, len(requested))
+		for unitID := range requested {
+			unitIDs = append(unitIDs, unitID)
+		}
+		units, err = loadSourceUnitFeedbackUnits(
+			ctx,
+			tx,
+			input.BatchID,
+			input.DocID,
+			unitIDs,
+		)
+		if err != nil || len(units) != len(requested) {
+			return result, ErrAdminConflict
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE rule_extraction_candidate candidate
+			SET review_status = 'REJECTED',
+			    reviewed_by = $3,
+			    reviewed_at = clock_timestamp()
+			FROM rule_extraction_semantic_member member
+			WHERE candidate.batch_id = $1::uuid
+			  AND member.batch_id = candidate.batch_id
+			  AND member.candidate_id = candidate.candidate_id
+			  AND member.semantic_rule_id = $2
+			  AND member.active`,
+			input.BatchID,
+			input.SemanticRuleID,
+			accountID,
+		); err != nil {
+			return result, err
+		}
+	} else {
+		if input.CandidateID != "" || input.SemanticRuleID != "" ||
+			len(input.EvidenceIDs) != 0 ||
+			(len(input.SourceUnitIDs) > 0) ==
+				(strings.TrimSpace(input.ClauseGroupID) != "") {
+			return result, ErrAdminConflict
+		}
+		if input.ClauseGroupID != "" {
+			rows, err := tx.Query(ctx, `
+				SELECT unit_id, doc_id, clause_group_id, ordinal,
+				       source_section, start_offset, end_offset, text_content
+				FROM rule_source_unit
+				WHERE batch_id = $1::uuid
+				  AND doc_id = $2
+				  AND clause_group_id = $3
+				ORDER BY ordinal`,
+				input.BatchID,
+				input.DocID,
+				input.ClauseGroupID,
+			)
+			if err != nil {
+				return result, err
+			}
+			for rows.Next() {
+				var unit sourceUnitFeedbackUnit
+				if err := rows.Scan(
+					&unit.UnitID,
+					&unit.DocID,
+					&unit.ClauseGroupID,
+					&unit.Ordinal,
+					&unit.SourceSection,
+					&unit.Start,
+					&unit.End,
+					&unit.Text,
+				); err != nil {
+					rows.Close()
+					return result, err
+				}
+				units = append(units, unit)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return result, err
+			}
+			rows.Close()
+		} else {
+			unitIDs := normalizedFeedbackStrings(input.SourceUnitIDs)
+			if len(unitIDs) == 0 {
+				return result, ErrAdminConflict
+			}
+			var err error
+			units, err = loadSourceUnitFeedbackUnits(
+				ctx,
+				tx,
+				input.BatchID,
+				input.DocID,
+				unitIDs,
+			)
+			if err != nil || len(units) != len(unitIDs) {
+				return result, ErrAdminConflict
+			}
+		}
+	}
+	if len(units) == 0 {
+		return result, ErrAdminConflict
+	}
+	sort.Slice(units, func(i, j int) bool {
+		return units[i].Ordinal < units[j].Ordinal
+	})
+	texts := make([]string, 0, len(units))
+	for _, unit := range units {
+		result.UnitIDs = append(result.UnitIDs, unit.UnitID)
+		result.Ordinals = append(result.Ordinals, unit.Ordinal)
+		texts = append(texts, unit.Text)
+	}
+	result.ClauseID = units[0].UnitID
+	result.ClauseSection = units[0].SourceSection
+	result.ClauseStart = units[0].Start
+	result.ClauseEnd = units[len(units)-1].End
+	result.ClauseText = strings.Join(texts, "\n")
+	result.ClauseSHA256 = sha256Hex(result.ClauseText)
+	return result, nil
+}
+
+func loadSourceUnitFeedbackUnits(
+	ctx context.Context,
+	tx pgx.Tx,
+	batchID string,
+	docID string,
+	unitIDs []string,
+) ([]sourceUnitFeedbackUnit, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT unit_id, doc_id, clause_group_id, ordinal,
+		       source_section, start_offset, end_offset, text_content
+		FROM rule_source_unit
+		WHERE batch_id = $1::uuid
+		  AND doc_id = $2
+		  AND unit_id = ANY($3::text[])
+		ORDER BY ordinal`,
+		batchID,
+		docID,
+		unitIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	units := []sourceUnitFeedbackUnit{}
+	for rows.Next() {
+		var unit sourceUnitFeedbackUnit
+		if err := rows.Scan(
+			&unit.UnitID,
+			&unit.DocID,
+			&unit.ClauseGroupID,
+			&unit.Ordinal,
+			&unit.SourceSection,
+			&unit.Start,
+			&unit.End,
+			&unit.Text,
+		); err != nil {
+			return nil, err
+		}
+		units = append(units, unit)
+	}
+	return units, rows.Err()
+}
+
+func staleCharterReviewOutputs(
+	ctx context.Context,
+	tx pgx.Tx,
+	batchID string,
+	docID string,
+) error {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO rule_extraction_document_review (batch_id, doc_id, status)
+		VALUES ($1::uuid, $2, 'IN_REVIEW')
+		ON CONFLICT (batch_id, doc_id) DO UPDATE SET
+			status = 'IN_REVIEW',
+			completed_by = NULL,
+			completed_at = NULL,
+			updated_at = clock_timestamp()`,
+		batchID,
+		docID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE rule_review_plan
+		SET status = 'STALE',
+		    revision = revision + 1,
+		    updated_at = clock_timestamp()
+		WHERE batch_id = $1::uuid AND status <> 'STALE'`,
+		batchID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE charter_rule_set
+		SET status = 'STALE',
+		    updated_at = clock_timestamp()
+		WHERE batch_id = $1::uuid
+		  AND doc_id = $2
+		  AND status <> 'STALE'`,
+		batchID,
+		docID,
+	); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 	ctx context.Context,
 	accountID string,
@@ -1176,9 +1619,15 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 	input.ClauseSection = strings.TrimSpace(input.ClauseSection)
 	input.ClauseText = strings.TrimSpace(input.ClauseText)
 	input.ClauseSHA256 = strings.ToLower(strings.TrimSpace(input.ClauseSHA256))
+	input.SemanticRuleID = strings.TrimSpace(input.SemanticRuleID)
+	input.SourceUnitIDs = normalizedFeedbackStrings(input.SourceUnitIDs)
+	input.ClauseGroupID = strings.TrimSpace(input.ClauseGroupID)
+	input.EvidenceIDs = normalizedFeedbackStrings(input.EvidenceIDs)
+	input.TargetContractVersion = strings.ToUpper(
+		strings.TrimSpace(input.TargetContractVersion),
+	)
 	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
-	if input.DocID == "" || input.ClauseID == "" ||
-		input.ClauseText == "" || input.ReviewNote == "" ||
+	if input.DocID == "" || input.ReviewNote == "" ||
 		input.IdempotencyKey == "" {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
@@ -1186,33 +1635,41 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 	if !ok {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
-	_, fullText, err := p.loadCharterRuleReviewText(ctx, input.DocID)
-	if err != nil {
-		return CharterRuleReview{}, err
-	}
-	computedStart := strings.Index(fullText, input.ClauseText)
-	if computedStart < 0 {
-		return CharterRuleReview{}, ErrAdminConflict
-	}
-	input.ClauseSHA256 = sha256Hex(input.ClauseText)
-	input.ClauseStart = computedStart
-	input.ClauseEnd = computedStart + len(input.ClauseText)
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var batchSnapshot string
+	var batchSnapshot, extractionContract string
 	if err := tx.QueryRow(ctx, `
-		SELECT source_snapshot_sha256
+		SELECT source_snapshot_sha256, extraction_contract_version
 		FROM rule_extraction_batch
-		WHERE batch_id = $1::uuid`,
+		WHERE batch_id = $1::uuid
+		FOR UPDATE`,
 		input.BatchID,
-	).Scan(&batchSnapshot); errors.Is(err, pgx.ErrNoRows) {
+	).Scan(&batchSnapshot, &extractionContract); errors.Is(err, pgx.ErrNoRows) {
 		return CharterRuleReview{}, ErrAdminNotFound
 	} else if err != nil {
 		return CharterRuleReview{}, err
+	}
+	if input.TargetContractVersion == "" {
+		if extractionContract == "SOURCE_UNIT_COVERAGE_V1" {
+			input.TargetContractVersion = ruleFeedbackTargetSourceUnit
+		} else {
+			input.TargetContractVersion = ruleFeedbackTargetLegacy
+		}
+	}
+	if input.TargetContractVersion == ruleFeedbackTargetSourceUnit {
+		if extractionContract != "SOURCE_UNIT_COVERAGE_V1" {
+			return CharterRuleReview{}, ErrAdminConflict
+		}
+	} else if input.TargetContractVersion == ruleFeedbackTargetLegacy {
+		if extractionContract != "LEGACY_CHUNK_V1" {
+			return CharterRuleReview{}, ErrAdminConflict
+		}
+	} else {
+		return CharterRuleReview{}, ErrAdminConflict
 	}
 	var existingFeedbackID string
 	err = tx.QueryRow(ctx, `
@@ -1235,43 +1692,95 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return CharterRuleReview{}, err
 	}
-	if input.FeedbackKind == ruleFeedbackWrongRule {
-		var status, candidateDoc string
-		if err := tx.QueryRow(ctx, `
-			SELECT review_status, COALESCE(doc_id, '')
-			FROM rule_extraction_candidate
-			WHERE candidate_id = $1::uuid AND batch_id = $2::uuid
-			FOR UPDATE`,
-			input.CandidateID,
-			input.BatchID,
-		).Scan(&status, &candidateDoc); errors.Is(err, pgx.ErrNoRows) {
+
+	sourceFeedback := sourceUnitFeedback{}
+	if input.TargetContractVersion == ruleFeedbackTargetSourceUnit {
+		sourceFeedback, err = loadSourceUnitFeedback(
+			ctx,
+			tx,
+			accountID,
+			input,
+		)
+		if err != nil {
+			return CharterRuleReview{}, err
+		}
+		input.ClauseID = sourceFeedback.ClauseID
+		input.ClauseSection = sourceFeedback.ClauseSection
+		input.ClauseStart = sourceFeedback.ClauseStart
+		input.ClauseEnd = sourceFeedback.ClauseEnd
+		input.ClauseText = sourceFeedback.ClauseText
+		input.ClauseSHA256 = sourceFeedback.ClauseSHA256
+	} else {
+		if input.ClauseID == "" || input.ClauseText == "" ||
+			input.SemanticRuleID != "" ||
+			len(input.SourceUnitIDs) != 0 ||
+			input.ClauseGroupID != "" ||
+			len(input.EvidenceIDs) != 0 {
 			return CharterRuleReview{}, ErrAdminConflict
+		}
+		revisionID, err := charterRevisionIDFromDocID(input.DocID)
+		if err != nil {
+			return CharterRuleReview{}, ErrAdminConflict
+		}
+		var fullText string
+		if err := tx.QueryRow(ctx, `
+			SELECT text_content
+			FROM charter_processing_artifact
+			WHERE revision_id = $1::uuid
+			  AND artifact_kind = 'PARSED_TEXT'
+			  AND artifact_id = 'parsed-text-v1'`,
+			revisionID,
+		).Scan(&fullText); errors.Is(err, pgx.ErrNoRows) {
+			return CharterRuleReview{}, ErrAdminNotFound
 		} else if err != nil {
 			return CharterRuleReview{}, err
 		}
-		if candidateDoc != input.DocID ||
-			(status == "APPROVED" || status == "AUTO_APPROVED") {
+		computedStart := strings.Index(fullText, input.ClauseText)
+		if computedStart < 0 {
 			return CharterRuleReview{}, ErrAdminConflict
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE rule_extraction_candidate
-			SET review_status = 'REJECTED',
-			    reviewed_by = $2,
-			    reviewed_at = clock_timestamp()
-			WHERE candidate_id = $1::uuid`,
-			input.CandidateID,
-			accountID,
-		); err != nil {
-			return CharterRuleReview{}, err
+		input.ClauseSHA256 = sha256Hex(input.ClauseText)
+		input.ClauseStart = computedStart
+		input.ClauseEnd = computedStart + len(input.ClauseText)
+		if input.FeedbackKind == ruleFeedbackWrongRule {
+			var status, candidateDoc string
+			if err := tx.QueryRow(ctx, `
+				SELECT review_status, COALESCE(doc_id, '')
+				FROM rule_extraction_candidate
+				WHERE candidate_id = $1::uuid AND batch_id = $2::uuid
+				FOR UPDATE`,
+				input.CandidateID,
+				input.BatchID,
+			).Scan(&status, &candidateDoc); errors.Is(err, pgx.ErrNoRows) {
+				return CharterRuleReview{}, ErrAdminConflict
+			} else if err != nil {
+				return CharterRuleReview{}, err
+			}
+			if candidateDoc != input.DocID ||
+				(status == "APPROVED" || status == "AUTO_APPROVED") {
+				return CharterRuleReview{}, ErrAdminConflict
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE rule_extraction_candidate
+				SET review_status = 'REJECTED',
+				    reviewed_by = $2,
+				    reviewed_at = clock_timestamp()
+				WHERE candidate_id = $1::uuid`,
+				input.CandidateID,
+				accountID,
+			); err != nil {
+				return CharterRuleReview{}, err
+			}
+		} else if input.FeedbackKind != ruleFeedbackMissingRule {
+			return CharterRuleReview{}, ErrAdminConflict
 		}
-	} else if input.FeedbackKind != ruleFeedbackMissingRule {
-		return CharterRuleReview{}, ErrAdminConflict
 	}
-	var skillVersionID string
+	var skillVersionID, skillContentSHA256 string
 	if err := tx.QueryRow(ctx, `
-		SELECT skill_version_id
+		SELECT skill_version_id, content_sha256
 		FROM rule_extraction_skill_version
-		WHERE status = 'PUBLISHED'`).Scan(&skillVersionID); err != nil {
+		WHERE status = 'PUBLISHED'`,
+	).Scan(&skillVersionID, &skillContentSHA256); err != nil {
 		return CharterRuleReview{}, err
 	}
 	var feedbackID, jobID string
@@ -1281,10 +1790,12 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 			reason_code, reason_label, review_note,
 			clause_id, clause_section, clause_start, clause_end,
 			clause_text, clause_sha256, source_snapshot_sha256,
+			semantic_rule_id, target_contract_version,
 			reviewed_by, idempotency_key
 		) VALUES (
 			$1::uuid, $2, NULLIF($3, '')::uuid, $4,
-			$5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+			$5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+			NULLIF($15, ''), $16, $17, $18
 		)
 		RETURNING feedback_id::text`,
 		input.BatchID,
@@ -1301,40 +1812,110 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 		input.ClauseText,
 		input.ClauseSHA256,
 		batchSnapshot,
+		input.SemanticRuleID,
+		input.TargetContractVersion,
 		accountID,
 		input.IdempotencyKey,
 	).Scan(&feedbackID); err != nil {
 		return CharterRuleReview{}, err
 	}
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO rule_reextraction_job (feedback_id, skill_version_id)
-		VALUES ($1::uuid, $2)
-		RETURNING job_id::text`,
-		feedbackID,
-		skillVersionID,
-	).Scan(&jobID); err != nil {
-		return CharterRuleReview{}, err
+	if input.TargetContractVersion == ruleFeedbackTargetSourceUnit {
+		for index, unitID := range sourceFeedback.UnitIDs {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO rule_extraction_feedback_unit (
+					batch_id, feedback_id, unit_id, ordinal
+				) VALUES ($1::uuid, $2::uuid, $3, $4)`,
+				input.BatchID,
+				feedbackID,
+				unitID,
+				index,
+			); err != nil {
+				return CharterRuleReview{}, err
+			}
+		}
+		for index, evidence := range sourceFeedback.Evidence {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO rule_extraction_feedback_evidence (
+					batch_id, feedback_id, candidate_id,
+					evidence_id, ordinal
+				) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5)`,
+				input.BatchID,
+				feedbackID,
+				evidence.CandidateID,
+				evidence.EvidenceID,
+				index,
+			); err != nil {
+				return CharterRuleReview{}, err
+			}
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO rule_reextraction_job (
+				feedback_id, skill_version_id, source_snapshot_sha256,
+				unit_snapshot_sha256, skill_content_sha256,
+				extraction_version, prompt_key, prompt_version,
+				schema_key, schema_version,
+				reextraction_contract_version
+			) VALUES (
+				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+			)
+			RETURNING job_id::text`,
+			feedbackID,
+			skillVersionID,
+			batchSnapshot,
+			sourceFeedback.UnitSnapshotSHA256,
+			skillContentSHA256,
+			sourceUnitExtractionVersion,
+			sourceUnitReextractPromptKey,
+			sourceUnitReextractPromptVer,
+			sourceUnitExtractionSchemaKey,
+			sourceUnitExtractionSchemaVer,
+			ruleReextractionSourceUnit,
+		).Scan(&jobID); err != nil {
+			return CharterRuleReview{}, err
+		}
+		for index, unitID := range sourceFeedback.UnitIDs {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO rule_reextraction_job_unit (
+					job_id, batch_id, unit_id, original_ordinal
+				) VALUES ($1::uuid, $2::uuid, $3, $4)`,
+				jobID,
+				input.BatchID,
+				unitID,
+				sourceFeedback.Ordinals[index],
+			); err != nil {
+				return CharterRuleReview{}, err
+			}
+		}
+	} else {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO rule_reextraction_job (
+				feedback_id, skill_version_id, source_snapshot_sha256,
+				unit_snapshot_sha256, skill_content_sha256,
+				extraction_version, prompt_key, prompt_version,
+				schema_key, schema_version,
+				reextraction_contract_version
+			) VALUES (
+				$1::uuid, $2, $3, $3, $4, 'legacy-v1', $5, $6, $7, $8, $9
+			)
+			RETURNING job_id::text`,
+			feedbackID,
+			skillVersionID,
+			batchSnapshot,
+			skillContentSHA256,
+			"m8_rule_reextract",
+			"v1",
+			"m8_rule_extract_v1",
+			"v7",
+			ruleReextractionLegacy,
+		).Scan(&jobID); err != nil {
+			return CharterRuleReview{}, err
+		}
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO rule_extraction_document_review (batch_id, doc_id, status)
-		VALUES ($1::uuid, $2, 'IN_REVIEW')
-		ON CONFLICT (batch_id, doc_id) DO UPDATE SET
-			status = 'IN_REVIEW',
-			completed_by = NULL,
-			completed_at = NULL,
-			updated_at = clock_timestamp()`,
+	if err := staleCharterReviewOutputs(
+		ctx,
+		tx,
 		input.BatchID,
 		input.DocID,
-	); err != nil {
-		return CharterRuleReview{}, err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE rule_review_plan
-		SET status = 'STALE',
-		    revision = revision + 1,
-		    updated_at = clock_timestamp()
-		WHERE batch_id = $1::uuid AND status <> 'STALE'`,
-		input.BatchID,
 	); err != nil {
 		return CharterRuleReview{}, err
 	}
@@ -1692,6 +2273,7 @@ func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
 		    FROM rule_source_unit_candidate candidate
 		    WHERE candidate.batch_id = unit.batch_id
 		      AND candidate.unit_id = unit.unit_id
+		      AND candidate.active
 		) mapped ON TRUE
 		WHERE unit.batch_id = $1::uuid AND unit.doc_id = $2
 		ORDER BY unit.ordinal`,
@@ -1928,6 +2510,31 @@ func (p *PostgresAdmin) loadCharterRuleReviewFeedback(
 		       feedback.clause_id, feedback.clause_section,
 		       feedback.clause_start, feedback.clause_end,
 		       feedback.clause_text, feedback.clause_sha256,
+		       COALESCE(feedback.semantic_rule_id, ''),
+		       feedback.target_contract_version,
+		       ARRAY(
+		           SELECT unit_id
+		           FROM rule_extraction_feedback_unit unit
+		           WHERE unit.feedback_id = feedback.feedback_id
+		           ORDER BY unit.ordinal
+		       ),
+		       COALESCE((
+		           SELECT unit.clause_group_id
+		           FROM rule_extraction_feedback_unit feedback_unit
+		           JOIN rule_source_unit unit
+		             ON unit.batch_id = feedback_unit.batch_id
+		            AND unit.unit_id = feedback_unit.unit_id
+		           WHERE feedback_unit.feedback_id =
+		                 feedback.feedback_id
+		           ORDER BY feedback_unit.ordinal
+		           LIMIT 1
+		       ), ''),
+		       ARRAY(
+		           SELECT evidence_id
+		           FROM rule_extraction_feedback_evidence evidence
+		           WHERE evidence.feedback_id = feedback.feedback_id
+		           ORDER BY evidence.ordinal
+		       ),
 		       feedback.reviewed_by,
 		       to_char(feedback.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS OF'),
 		       job.job_id::text, job.status
@@ -1950,7 +2557,10 @@ func (p *PostgresAdmin) loadCharterRuleReviewFeedback(
 			&item.FeedbackKind, &item.ReasonCode, &item.ReasonLabel,
 			&item.ReviewNote, &item.ClauseID, &item.ClauseSection,
 			&item.ClauseStart, &item.ClauseEnd, &item.ClauseText,
-			&item.ClauseSHA256, &item.ReviewedBy, &item.CreatedAt,
+			&item.ClauseSHA256, &item.SemanticRuleID,
+			&item.TargetContractVersion, &item.SourceUnitIDs,
+			&item.ClauseGroupID, &item.EvidenceIDs,
+			&item.ReviewedBy, &item.CreatedAt,
 			&item.ReextractionJobID, &item.ReextractionStatus,
 		); err != nil {
 			rows.Close()
@@ -1966,7 +2576,18 @@ func (p *PostgresAdmin) loadCharterRuleReviewFeedback(
 
 	jobRows, err := p.pool.Query(ctx, `
 		SELECT job.job_id::text, job.feedback_id::text,
-		       job.skill_version_id, job.status, job.attempt_count,
+		       job.skill_version_id, job.skill_content_sha256,
+		       job.status, job.attempt_count,
+		       ARRAY(
+		           SELECT unit_id
+		           FROM rule_reextraction_job_unit unit
+		           WHERE unit.job_id = job.job_id
+		           ORDER BY unit.original_ordinal
+		       ),
+		       job.source_snapshot_sha256, job.unit_snapshot_sha256,
+		       job.extraction_version, job.prompt_key,
+		       job.prompt_version, job.schema_key, job.schema_version,
+		       job.reextraction_contract_version,
 		       job.result_json::text, job.error_message,
 		       to_char(job.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS OF'),
 		       COALESCE(to_char(job.started_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS OF'), ''),
@@ -1988,7 +2609,12 @@ func (p *PostgresAdmin) loadCharterRuleReviewFeedback(
 		var resultJSON string
 		if err := jobRows.Scan(
 			&item.JobID, &item.FeedbackID, &item.SkillVersionID,
-			&item.Status, &item.AttemptCount, &resultJSON,
+			&item.SkillContentSHA256, &item.Status,
+			&item.AttemptCount, &item.RequestedUnitIDs,
+			&item.SourceSnapshotSHA256, &item.UnitSnapshotSHA256,
+			&item.ExtractionVersion, &item.PromptKey,
+			&item.PromptVersion, &item.SchemaKey, &item.SchemaVersion,
+			&item.ReextractionContractVersion, &resultJSON,
 			&item.ErrorMessage, &item.CreatedAt, &item.StartedAt,
 			&item.CompletedAt,
 		); err != nil {

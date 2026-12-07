@@ -1028,12 +1028,19 @@ export async function submitAdminRuleExtractionFeedback(
     feedback_kind: "WRONG_RULE" | "MISSING_RULE";
     reason_code: string;
     review_note: string;
-    clause_id: string;
-    clause_section: string;
-    clause_start: number;
-    clause_end: number;
-    clause_text: string;
+    clause_id?: string;
+    clause_section?: string;
+    clause_start?: number;
+    clause_end?: number;
+    clause_text?: string;
     clause_sha256?: string;
+    semantic_rule_id?: string;
+    source_unit_ids?: string[];
+    clause_group_id?: string;
+    evidence_ids?: string[];
+    target_contract_version?:
+      | "LEGACY_CLAUSE_V1"
+      | "SOURCE_UNIT_FEEDBACK_V1";
     idempotency_key: string;
   },
 ): Promise<CharterRuleReview> {

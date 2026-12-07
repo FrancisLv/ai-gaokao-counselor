@@ -29,6 +29,8 @@ from charter_rule_extraction import (
     SOURCE_UNIT_EXTRACTION_VERSION,
     SOURCE_UNIT_PROMPT_KEY,
     SOURCE_UNIT_PROMPT_VERSION,
+    SOURCE_UNIT_REEXTRACT_PROMPT_KEY,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
     SOURCE_UNIT_SCHEMA_KEY,
     SOURCE_UNIT_SCHEMA_VERSION,
     CharterRuleExtractionPolicy,
@@ -52,8 +54,12 @@ from charter_rule_extraction import (
 from charter_rule_coverage_store import (
     persist_rule_source_coverage,
     persist_source_unit_extraction,
+    persist_source_unit_reextraction,
 )
 from charter_rule_source_units import (
+    RuleSourceUnit,
+    RuleSourceUnitSet,
+    build_outcome_coverage_plan,
     enumerate_rule_source_units,
     inventory_hard_cues,
 )
@@ -104,6 +110,7 @@ RULE_AUDIT_SCHEMA_KEY = "m8_rule_audit_v1"
 RULE_AUDIT_SCHEMA_VERSION = "v2"
 RULE_REEXTRACT_PROMPT_KEY = "m8_rule_reextract"
 RULE_REEXTRACT_PROMPT_VERSION = "v1"
+SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION = "SOURCE_UNIT_REEXTRACT_V1"
 REQUIRED_WORKER_ROLES = (
     "rule_extract",
     "rule_binding_suggest",
@@ -111,6 +118,10 @@ REQUIRED_WORKER_ROLES = (
 REQUIRED_WORKER_PROMPTS = (
     (RULE_EXTRACT_PROMPT_KEY, RULE_EXTRACT_PROMPT_VERSION),
     (SOURCE_UNIT_PROMPT_KEY, SOURCE_UNIT_PROMPT_VERSION),
+    (
+        SOURCE_UNIT_REEXTRACT_PROMPT_KEY,
+        SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+    ),
     (RULE_REEXTRACT_PROMPT_KEY, RULE_REEXTRACT_PROMPT_VERSION),
     (
         RULE_BINDING_SUGGEST_PROMPT_KEY,
@@ -2092,20 +2103,40 @@ def claim_reextraction_job(dsn: str) -> dict[str, Any] | None:
         row = conn.execute(
             """
             SELECT job.job_id::text, job.feedback_id::text,
+                   job.source_snapshot_sha256,
+                   job.unit_snapshot_sha256,
+                   job.skill_content_sha256,
+                   job.extraction_version, job.prompt_key,
+                   job.prompt_version, job.schema_key, job.schema_version,
+                   job.reextraction_contract_version,
                    feedback.batch_id::text, feedback.doc_id,
                    COALESCE(feedback.candidate_id::text, '') AS candidate_id,
                    feedback.feedback_kind, feedback.reason_code,
                    feedback.reason_label, feedback.review_note,
+                   COALESCE(feedback.semantic_rule_id, '')
+                       AS semantic_rule_id,
+                   feedback.target_contract_version,
                    feedback.clause_id, feedback.clause_section,
                    feedback.clause_start, feedback.clause_end,
                    feedback.clause_text,
+                   ARRAY(
+                       SELECT unit_id
+                       FROM rule_reextraction_job_unit unit
+                       WHERE unit.job_id = job.job_id
+                       ORDER BY unit.original_ordinal
+                   ) AS requested_unit_ids,
                    batch.release_id AS target_release_id,
+                   batch.source_snapshot_sha256 AS batch_source_snapshot_sha256,
                    revision.revision_id::text,
                    revision.university_id,
                    revision.application_year,
                    revision.provinces, revision.categories, revision.batches,
                    university.name AS school_name,
                    artifact.text_content AS full_text,
+                   COALESCE(structure.payload::text, '')
+                       AS parse_structure_payload,
+                   coverage.unitization_version,
+                   coverage.hard_cue_inventory_version,
                    skill.skill_version_id, skill.content AS skill_content,
                    COALESCE(candidate.normalized_rule::text, '') AS original_rule,
                    COALESCE(candidate.source_text, '') AS original_source_text
@@ -2124,6 +2155,13 @@ def claim_reextraction_job(dsn: str) -> dict[str, Any] | None:
               ON artifact.revision_id = revision.revision_id
              AND artifact.artifact_kind = 'PARSED_TEXT'
              AND artifact.artifact_id = 'parsed-text-v1'
+            LEFT JOIN charter_processing_artifact structure
+              ON structure.revision_id = revision.revision_id
+             AND structure.artifact_kind = 'PARSED_STRUCTURE'
+             AND structure.artifact_id = 'parsed-structure-v1'
+            LEFT JOIN rule_extraction_coverage coverage
+              ON coverage.batch_id = feedback.batch_id
+             AND coverage.doc_id = feedback.doc_id
             JOIN rule_extraction_skill_version skill
               ON skill.skill_version_id = job.skill_version_id
             WHERE job.status = 'QUEUED'
@@ -2215,6 +2253,43 @@ def reextract_clause(
         response.structured_output,
         preserving_proto_field_name=True,
     )
+
+
+def validate_reextraction_outcome(
+    job: dict[str, Any],
+    result: Any,
+) -> None:
+    if not getattr(result, "succeeded", False):
+        failure = getattr(result, "failure", None)
+        code = str(getattr(failure, "code", "") or "")
+        raise ValueError(code or "REEXTRACTION_PIPELINE_FAILED")
+    outcomes = tuple(getattr(result, "unit_outcomes", ()) or ())
+    if not outcomes:
+        raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
+    if any(
+        str(outcome.disposition) == "UNSUPPORTED"
+        for outcome in outcomes
+    ):
+        raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
+    valid_candidates = [
+        candidate
+        for candidate in tuple(getattr(result, "candidates", ()) or ())
+        if str(candidate.get("clause_classification") or "")
+        == "HARD_REQUIREMENT"
+        and str(candidate.get("compile_status") or "")
+        in {"PENDING", "VALID"}
+        and not bool(candidate.get("requires_manual_review"))
+        and isinstance(candidate.get("normalized_rule"), dict)
+    ]
+    if job.get("feedback_kind") == "MISSING_RULE":
+        if not valid_candidates:
+            raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
+        return
+    if any(
+        str(outcome.disposition) == "RULE"
+        for outcome in outcomes
+    ) and not valid_candidates:
+        raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
 
 
 def build_skill_draft(
@@ -2436,6 +2511,258 @@ def persist_reextraction_success(
     return result_json
 
 
+def load_reextraction_source_units(
+    dsn: str,
+    job: dict[str, Any],
+) -> RuleSourceUnitSet:
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        unit_rows = conn.execute(
+            """
+            SELECT unit_id, clause_group_id, source_section,
+                   start_offset, end_offset, text_content, text_sha256,
+                   unit_type, unit_role, structure_block_id,
+                   COALESCE(parse_structure_sha256::text, '')
+                       AS parse_structure_sha256,
+                   quality_policy_version
+            FROM rule_source_unit
+            WHERE batch_id = %s::uuid AND doc_id = %s
+            ORDER BY ordinal
+            """,
+            (job["batch_id"], job["doc_id"]),
+        ).fetchall()
+    units = tuple(
+        RuleSourceUnit(
+            unit_id=str(row["unit_id"]),
+            clause_group_id=str(row["clause_group_id"]),
+            source_section=str(row["source_section"]),
+            start=int(row["start_offset"]),
+            end=int(row["end_offset"]),
+            text=str(row["text_content"]),
+            text_sha256=str(row["text_sha256"]),
+            unit_type=str(row["unit_type"]),
+            unit_role=str(row["unit_role"]),
+            structure_block_id=str(row["structure_block_id"]),
+        )
+        for row in unit_rows
+    )
+    if not units:
+        raise ValueError("RULE_SOURCE_UNITS_EMPTY")
+    parse_structure: dict[str, Any] = {}
+    raw_structure = str(job.get("parse_structure_payload") or "")
+    if raw_structure:
+        parsed = json.loads(raw_structure)
+        if isinstance(parsed, dict):
+            parse_structure = parsed
+    diagnostics = parse_structure.get("diagnostics")
+    quality_codes = tuple(
+        sorted(
+            {
+                str(item.get("code") or "")
+                for item in diagnostics or ()
+                if isinstance(item, dict) and item.get("code")
+            }
+        )
+    )
+    return RuleSourceUnitSet(
+        revision_id=str(job["revision_id"]),
+        unitization_version=str(
+            job.get("unitization_version") or "source-units-v1"
+        ),
+        units=units,
+        parse_structure_sha256=str(
+            unit_rows[0]["parse_structure_sha256"] or ""
+        ),
+        quality_policy_version=str(
+            unit_rows[0]["quality_policy_version"] or ""
+        ),
+        quality_codes=quality_codes,
+    )
+
+
+def process_source_unit_reextraction(
+    args: argparse.Namespace,
+    stub,
+    *,
+    job: dict[str, Any],
+    session_id: str,
+    run_id: str,
+) -> dict[str, Any]:
+    requested_unit_ids = tuple(
+        str(unit_id) for unit_id in job.get("requested_unit_ids") or ()
+    )
+    if not requested_unit_ids:
+        raise ValueError("REEXTRACTION_REQUESTED_UNITS_EMPTY")
+    if (
+        job["source_snapshot_sha256"]
+        != job["batch_source_snapshot_sha256"]
+    ):
+        raise ValueError("REEXTRACTION_SOURCE_SNAPSHOT_MISMATCH")
+    unit_set = load_reextraction_source_units(args.dsn, job)
+    requested_set = set(requested_unit_ids)
+    known_set = {unit.unit_id for unit in unit_set.units}
+    if requested_set - known_set:
+        raise ValueError("REEXTRACTION_JOB_UNIT_SET_MISMATCH")
+    cue_inventory = inventory_hard_cues(unit_set.units)
+    snapshot_plan = build_outcome_coverage_plan(
+        unit_set,
+        cue_inventory,
+        {},
+        {},
+    )
+    if snapshot_plan.unit_snapshot_sha256 != job["unit_snapshot_sha256"]:
+        raise ValueError("REEXTRACTION_UNIT_SNAPSHOT_MISMATCH")
+
+    province_adapter = None
+    with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
+        profile_fields = load_profile_fields(
+            conn,
+            job["target_release_id"],
+        )
+        plan_rows, _ = load_candidate_plan(conn, job)
+        provinces = tuple(job.get("provinces") or ())
+        if len(provinces) == 1:
+            province_adapter = load_province_adapter(
+                provinces[0],
+                int(job["application_year"]),
+            )
+            province_adapter = province_adapter.with_major_aliases(
+                load_binding_alias_resolutions(
+                    conn,
+                    release_id=job["target_release_id"],
+                    province=provinces[0],
+                    application_year=int(job["application_year"]),
+                )
+            )
+    feedback_context = json.dumps(
+        {
+            "feedback_kind": str(job["feedback_kind"]),
+            "reason_code": str(job["reason_code"]),
+            "reason_label": str(job["reason_label"]),
+            "review_note": str(job["review_note"]),
+            "semantic_rule_id": str(
+                job.get("semantic_rule_id") or ""
+            ),
+            "requested_unit_ids": list(requested_unit_ids),
+            "original_candidate_rule": str(
+                job.get("original_rule") or ""
+            ),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    result = resolve_extraction_version(
+        SOURCE_UNIT_EXTRACTION_VERSION
+    ).extractor.extract(
+        CharterRuleExtractionRequest(
+            charter=ParsedCharter(
+                source_revision_id=str(job["revision_id"]),
+                title="",
+                school_name=str(job["school_name"]),
+                school_id=str(job["university_id"]),
+                university_id=int(job["university_id"]),
+                application_year=int(job["application_year"]),
+                provinces=tuple(job.get("provinces") or ()),
+                categories=tuple(job.get("categories") or ()),
+                batches=tuple(job.get("batches") or ()),
+                text=str(job["full_text"]),
+            ),
+            plan=EnrollmentPlanSnapshot(
+                rows=tuple(dict(row) for row in plan_rows),
+                province_adapter=province_adapter,
+            ),
+            policy=CharterRuleExtractionPolicy(
+                version=str(job["extraction_version"]),
+                extraction_skill=str(job["skill_content"]),
+                profile_fields=profile_fields,
+                prompt_key=str(job["prompt_key"]),
+                prompt_version=str(job["prompt_version"]),
+                schema_key=str(job["schema_key"]),
+                schema_version=str(job["schema_version"]),
+                feedback_context=feedback_context,
+            ),
+            rule_model=GatewayRuleModelAdapter(
+                stub,
+                batch_id=job["batch_id"],
+                config_release_id=args.config_release_id,
+                session_id=session_id,
+                run_id=run_id,
+            ),
+            source_units=unit_set,
+            hard_cue_inventory=cue_inventory,
+            unit_ids=requested_unit_ids,
+        )
+    )
+    validate_reextraction_outcome(job, result)
+    valid_candidates = [
+        candidate
+        for candidate in result.candidates
+        if str(candidate.get("clause_classification") or "")
+        == "HARD_REQUIREMENT"
+        and str(candidate.get("compile_status") or "")
+        in {"PENDING", "VALID"}
+    ]
+    classification = (
+        "RULE"
+        if valid_candidates
+        else str(result.unit_outcomes[0].disposition)
+    )
+    output = {
+        "clause_classification": classification,
+        "review_note": "; ".join(
+            str(outcome.review_note)
+            for outcome in result.unit_outcomes
+            if outcome.review_note
+        ),
+    }
+    rows = [
+        {"normalized_rule": candidate.get("normalized_rule")}
+        for candidate in valid_candidates
+    ]
+    principle, skill_content, skill_changed = build_skill_draft(
+        str(job["skill_content"]),
+        job=job,
+        candidate_count=len(valid_candidates),
+        output=output,
+        rows=rows,
+    )
+    skill_version_id = ""
+    if skill_changed:
+        skill_version_id = (
+            "rule_skill_"
+            + sha256_text(
+                str(job["job_id"])
+                + "\0"
+                + sha256_text(skill_content)
+            )[:24]
+        )
+    success_payload = {
+        "candidate_count": len(valid_candidates),
+        "clause_classification": classification,
+        "review_note": output["review_note"],
+        "requested_unit_count": len(requested_unit_ids),
+    }
+    persist_source_unit_reextraction(
+        args.dsn,
+        job=job,
+        result=result,
+        requested_unit_ids=requested_unit_ids,
+        success_payload=success_payload,
+        experience={
+            "principle_text": principle,
+            "skill_content": skill_content,
+            "skill_version_id": skill_version_id,
+            "created_by": job["reviewed_by"],
+        },
+    )
+    return {
+        "job_id": job["job_id"],
+        "feedback_id": job["feedback_id"],
+        "status": "SUCCEEDED",
+        "candidate_count": len(valid_candidates),
+    }
+
+
 def process_reextraction_jobs_once(
     args: argparse.Namespace,
     stub,
@@ -2465,6 +2792,25 @@ def process_reextraction_jobs_once(
                     """,
                     (job["feedback_id"],),
                 ).fetchone()["reviewed_by"]
+            if (
+                job["reextraction_contract_version"]
+                == SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION
+            ):
+                result = process_source_unit_reextraction(
+                    args,
+                    stub,
+                    job=job,
+                    session_id=session_id,
+                    run_id=run_id,
+                )
+                finish_internal_run(
+                    args.dsn,
+                    run_id=run_id,
+                    failed=False,
+                    stage="RULE_REEXTRACT_COMPLETE",
+                )
+                processed.append(result)
+                continue
             with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
                 profile_fields = load_profile_fields(
                     conn,

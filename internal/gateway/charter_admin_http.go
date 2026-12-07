@@ -47,18 +47,23 @@ type ruleCandidateRevisionHTTPRequest struct {
 }
 
 type charterRuleReviewFeedbackHTTPRequest struct {
-	DocID          string `json:"doc_id"`
-	CandidateID    string `json:"candidate_id"`
-	FeedbackKind   string `json:"feedback_kind"`
-	ReasonCode     string `json:"reason_code"`
-	ReviewNote     string `json:"review_note"`
-	ClauseID       string `json:"clause_id"`
-	ClauseSection  string `json:"clause_section"`
-	ClauseStart    int    `json:"clause_start"`
-	ClauseEnd      int    `json:"clause_end"`
-	ClauseText     string `json:"clause_text"`
-	ClauseSHA256   string `json:"clause_sha256"`
-	IdempotencyKey string `json:"idempotency_key"`
+	DocID                 string   `json:"doc_id"`
+	CandidateID           string   `json:"candidate_id"`
+	FeedbackKind          string   `json:"feedback_kind"`
+	ReasonCode            string   `json:"reason_code"`
+	ReviewNote            string   `json:"review_note"`
+	ClauseID              string   `json:"clause_id"`
+	ClauseSection         string   `json:"clause_section"`
+	ClauseStart           int      `json:"clause_start"`
+	ClauseEnd             int      `json:"clause_end"`
+	ClauseText            string   `json:"clause_text"`
+	ClauseSHA256          string   `json:"clause_sha256"`
+	SemanticRuleID        string   `json:"semantic_rule_id"`
+	SourceUnitIDs         []string `json:"source_unit_ids"`
+	ClauseGroupID         string   `json:"clause_group_id"`
+	EvidenceIDs           []string `json:"evidence_ids"`
+	TargetContractVersion string   `json:"target_contract_version"`
+	IdempotencyKey        string   `json:"idempotency_key"`
 }
 
 type charterRuleReviewCompleteHTTPRequest struct {
@@ -789,19 +794,24 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			ctx,
 			principal,
 			RuleExtractionFeedbackInput{
-				BatchID:        ctx.Vars().Get("batch_id"),
-				DocID:          payload.DocID,
-				CandidateID:    payload.CandidateID,
-				FeedbackKind:   payload.FeedbackKind,
-				ReasonCode:     payload.ReasonCode,
-				ReviewNote:     payload.ReviewNote,
-				ClauseID:       payload.ClauseID,
-				ClauseSection:  payload.ClauseSection,
-				ClauseStart:    payload.ClauseStart,
-				ClauseEnd:      payload.ClauseEnd,
-				ClauseText:     payload.ClauseText,
-				ClauseSHA256:   payload.ClauseSHA256,
-				IdempotencyKey: payload.IdempotencyKey,
+				BatchID:               ctx.Vars().Get("batch_id"),
+				DocID:                 payload.DocID,
+				CandidateID:           payload.CandidateID,
+				FeedbackKind:          payload.FeedbackKind,
+				ReasonCode:            payload.ReasonCode,
+				ReviewNote:            payload.ReviewNote,
+				ClauseID:              payload.ClauseID,
+				ClauseSection:         payload.ClauseSection,
+				ClauseStart:           payload.ClauseStart,
+				ClauseEnd:             payload.ClauseEnd,
+				ClauseText:            payload.ClauseText,
+				ClauseSHA256:          payload.ClauseSHA256,
+				SemanticRuleID:        payload.SemanticRuleID,
+				SourceUnitIDs:         payload.SourceUnitIDs,
+				ClauseGroupID:         payload.ClauseGroupID,
+				EvidenceIDs:           payload.EvidenceIDs,
+				TargetContractVersion: payload.TargetContractVersion,
+				IdempotencyKey:        payload.IdempotencyKey,
 			},
 		)
 		if err != nil {

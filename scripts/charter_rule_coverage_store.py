@@ -11,15 +11,142 @@ from psycopg.types.json import Jsonb
 
 from charter_rule_source_units import (
     HardCueInventory,
+    RuleSourceUnit,
     RuleSourceUnitSet,
     build_coverage_plan,
     build_outcome_coverage_plan,
+    sha256_text,
 )
 
 
 SOURCE_UNIT_CONTRACT_VERSION = "SOURCE_UNIT_COVERAGE_V1"
 DERIVED_DISPOSITION_SOURCE = "LEGACY_CHUNK_CANDIDATE_EXACT_MATCH"
 MODEL_DISPOSITION_SOURCE = "MODEL_SOURCE_UNIT_V1"
+REEXTRACTION_DISPOSITION_SOURCE = "MODEL_SOURCE_UNIT_REEXTRACT_V1"
+SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION = "SOURCE_UNIT_REEXTRACT_V1"
+
+
+def _write_disposition_revision(
+    conn,
+    *,
+    batch_id: str,
+    unit_id: str,
+    outcome: Any,
+    disposition_source: str,
+    decided_by: str,
+    extraction_version: str,
+    job_id: str | None = None,
+) -> int:
+    current = conn.execute(
+        """
+        SELECT revision
+        FROM rule_source_unit_disposition
+        WHERE batch_id = %s::uuid AND unit_id = %s
+        FOR UPDATE
+        """,
+        (batch_id, unit_id),
+    ).fetchone()
+    revision = int(current["revision"] or 0) + 1 if current else 1
+    conn.execute(
+        """
+        INSERT INTO rule_source_unit_disposition_revision (
+            batch_id, unit_id, revision, disposition, disposition_source,
+            rationale, decided_by, decided_at, extraction_version,
+            failure_code, failure_message, attempt_count, split_depth, job_id
+        )
+        SELECT %s::uuid, %s, %s, %s, %s, %s, %s, clock_timestamp(),
+               %s, %s, %s, %s, %s, %s::uuid
+        """,
+        (
+            batch_id,
+            unit_id,
+            revision,
+            outcome.disposition,
+            disposition_source,
+            outcome.review_note,
+            decided_by,
+            extraction_version,
+            outcome.failure_code,
+            outcome.failure_message,
+            outcome.attempt_count,
+            outcome.split_depth,
+            job_id,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO rule_source_unit_disposition (
+            batch_id, unit_id, disposition, disposition_source,
+            rationale, decided_by, extraction_version,
+            failure_code, failure_message, attempt_count, split_depth,
+            revision
+        ) VALUES (
+            %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+        )
+        ON CONFLICT (batch_id, unit_id) DO UPDATE SET
+            disposition = EXCLUDED.disposition,
+            disposition_source = EXCLUDED.disposition_source,
+            rationale = EXCLUDED.rationale,
+            decided_by = EXCLUDED.decided_by,
+            decided_at = clock_timestamp(),
+            extraction_version = EXCLUDED.extraction_version,
+            failure_code = EXCLUDED.failure_code,
+            failure_message = EXCLUDED.failure_message,
+            attempt_count = EXCLUDED.attempt_count,
+            split_depth = EXCLUDED.split_depth,
+            revision = EXCLUDED.revision
+        """,
+        (
+            batch_id,
+            unit_id,
+            outcome.disposition,
+            disposition_source,
+            outcome.review_note,
+            decided_by,
+            extraction_version,
+            outcome.failure_code,
+            outcome.failure_message,
+            outcome.attempt_count,
+            outcome.split_depth,
+            revision,
+        ),
+    )
+    return revision
+
+
+def _insert_current_mapping(
+    conn,
+    *,
+    batch_id: str,
+    unit_id: str,
+    candidate_id: str,
+) -> None:
+    generation = int(
+        conn.execute(
+            """
+            SELECT COALESCE(MAX(generation), 0) + 1 AS generation
+            FROM rule_source_unit_candidate
+            WHERE batch_id = %s::uuid AND unit_id = %s
+            """,
+            (batch_id, unit_id),
+        ).fetchone()["generation"]
+    )
+    conn.execute(
+        """
+        INSERT INTO rule_source_unit_candidate (
+            batch_id, unit_id, candidate_id, active, generation
+        ) VALUES (%s::uuid, %s, %s::uuid, TRUE, %s)
+        ON CONFLICT (batch_id, unit_id, candidate_id) DO UPDATE SET
+            active = TRUE,
+            generation = GREATEST(
+                rule_source_unit_candidate.generation,
+                EXCLUDED.generation
+            ),
+            retired_job_id = NULL,
+            retired_at = NULL
+        """,
+        (batch_id, unit_id, candidate_id, generation),
+    )
 
 
 def persist_rule_source_coverage(
@@ -292,39 +419,14 @@ def persist_source_unit_extraction(
         candidate_count = 0
         for unit in result.source_units.units:
             outcome = outcomes_by_unit[unit.unit_id]
-            conn.execute(
-                """
-                INSERT INTO rule_source_unit_disposition (
-                    batch_id, unit_id, disposition, disposition_source,
-                    rationale, decided_by, extraction_version,
-                    failure_code, failure_message, attempt_count, split_depth
-                ) VALUES (
-                    %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
-                )
-                ON CONFLICT (batch_id, unit_id) DO UPDATE SET
-                    disposition = EXCLUDED.disposition,
-                    disposition_source = EXCLUDED.disposition_source,
-                    rationale = EXCLUDED.rationale,
-                    decided_by = EXCLUDED.decided_by,
-                    extraction_version = EXCLUDED.extraction_version,
-                    failure_code = EXCLUDED.failure_code,
-                    failure_message = EXCLUDED.failure_message,
-                    attempt_count = EXCLUDED.attempt_count,
-                    split_depth = EXCLUDED.split_depth
-                """,
-                (
-                    batch_id,
-                    unit.unit_id,
-                    outcome.disposition,
-                    MODEL_DISPOSITION_SOURCE,
-                    outcome.review_note,
-                    "rule-extraction-worker",
-                    result.extraction_version,
-                    outcome.failure_code,
-                    outcome.failure_message,
-                    outcome.attempt_count,
-                    outcome.split_depth,
-                ),
+            _write_disposition_revision(
+                conn,
+                batch_id=batch_id,
+                unit_id=unit.unit_id,
+                outcome=outcome,
+                disposition_source=MODEL_DISPOSITION_SOURCE,
+                decided_by="rule-extraction-worker",
+                extraction_version=result.extraction_version,
             )
             unit_candidates = candidates_by_unit.get(unit.unit_id, [])
             if not unit_candidates and outcome.disposition == "UNSUPPORTED":
@@ -443,6 +545,406 @@ def persist_source_unit_extraction(
         conn.commit()
 
 
+def persist_source_unit_reextraction(
+    dsn: str,
+    *,
+    job: dict[str, Any],
+    result: Any,
+    requested_unit_ids: tuple[str, ...],
+    success_payload: dict[str, Any],
+    experience: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not result.succeeded:
+        raise ValueError(
+            getattr(result.failure, "code", "")
+            or "REEXTRACTION_PIPELINE_FAILED"
+        )
+    requested = tuple(requested_unit_ids)
+    if not requested or len(set(requested)) != len(requested):
+        raise ValueError("REEXTRACTION_REQUESTED_UNITS_INVALID")
+    requested_set = set(requested)
+    outcome_by_unit = {
+        outcome.unit_id: outcome
+        for outcome in result.unit_outcomes
+    }
+    if set(outcome_by_unit) != requested_set:
+        raise ValueError("REEXTRACTION_OUTCOME_UNIT_SET_MISMATCH")
+    unit_by_id = {
+        unit.unit_id: unit
+        for unit in result.source_units.units
+    }
+    if any(unit_id not in unit_by_id for unit_id in requested):
+        raise ValueError("REEXTRACTION_REQUESTED_UNIT_UNKNOWN")
+    candidates_by_unit: dict[str, list[dict[str, Any]]] = {}
+    for candidate in result.candidates:
+        unit_id = str(candidate.get("source_unit_id") or "")
+        if unit_id not in requested_set:
+            raise ValueError("REEXTRACTION_CANDIDATE_UNIT_OUT_OF_SCOPE")
+        candidates_by_unit.setdefault(unit_id, []).append(dict(candidate))
+
+    doc_id = f"charter:{result.source_units.revision_id}"
+    with psycopg.connect(
+        dsn,
+        row_factory=dict_row,
+        autocommit=False,
+    ) as conn:
+        job_row = conn.execute(
+            """
+            SELECT job.job_id::text, job.status,
+                   job.source_snapshot_sha256, job.unit_snapshot_sha256,
+                   job.reextraction_contract_version,
+                   feedback.batch_id::text, feedback.doc_id,
+                   feedback.feedback_kind, feedback.reviewed_by
+            FROM rule_reextraction_job job
+            JOIN rule_extraction_feedback feedback
+              ON feedback.feedback_id = job.feedback_id
+            WHERE job.job_id = %s::uuid
+            FOR UPDATE OF job
+            """,
+            (job["job_id"],),
+        ).fetchone()
+        if (
+            job_row is None
+            or job_row["status"] != "RUNNING"
+            or job_row["batch_id"] != str(job["batch_id"])
+            or job_row["doc_id"] != doc_id
+            or job_row["reextraction_contract_version"]
+            != SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION
+        ):
+            raise ValueError("REEXTRACTION_SOURCE_SNAPSHOT_MISMATCH")
+        frozen_unit_ids = tuple(
+            row["unit_id"]
+            for row in conn.execute(
+                """
+                SELECT unit_id
+                FROM rule_reextraction_job_unit
+                WHERE job_id = %s::uuid
+                ORDER BY original_ordinal
+                """,
+                (job["job_id"],),
+            ).fetchall()
+        )
+        if set(frozen_unit_ids) != requested_set:
+            raise ValueError("REEXTRACTION_JOB_UNIT_SET_MISMATCH")
+
+        old_groups = {
+            str(row["semantic_rule_id"])
+            for row in conn.execute(
+                """
+                SELECT DISTINCT member.semantic_rule_id
+                FROM rule_source_unit_candidate mapped
+                JOIN rule_extraction_semantic_member member
+                  ON member.batch_id = mapped.batch_id
+                 AND member.candidate_id = mapped.candidate_id
+                 AND member.active
+                JOIN rule_extraction_semantic_rule semantic
+                  ON semantic.batch_id = member.batch_id
+                 AND semantic.semantic_rule_id = member.semantic_rule_id
+                 AND semantic.status = 'CURRENT'
+                WHERE mapped.batch_id = %s::uuid
+                  AND mapped.active
+                  AND mapped.unit_id = ANY(%s::text[])
+                """,
+                (job["batch_id"], list(requested)),
+            ).fetchall()
+        }
+        conn.execute(
+            """
+            UPDATE rule_source_unit_candidate
+            SET active = FALSE,
+                retired_job_id = %s::uuid,
+                retired_at = clock_timestamp()
+            WHERE batch_id = %s::uuid
+              AND unit_id = ANY(%s::text[])
+              AND active
+            """,
+            (job["job_id"], job["batch_id"], list(requested)),
+        )
+        for semantic_rule_id in sorted(old_groups):
+            conn.execute(
+                """
+                UPDATE rule_extraction_semantic_member
+                SET active = FALSE,
+                    retired_job_id = %s::uuid,
+                    retired_at = clock_timestamp()
+                WHERE batch_id = %s::uuid
+                  AND semantic_rule_id = %s
+                  AND active
+                """,
+                (job["job_id"], job["batch_id"], semantic_rule_id),
+            )
+            conn.execute(
+                """
+                UPDATE rule_extraction_semantic_rule
+                SET status = 'RETIRED',
+                    retired_job_id = %s::uuid,
+                    retired_at = clock_timestamp()
+                WHERE batch_id = %s::uuid
+                  AND semantic_rule_id = %s
+                """,
+                (job["job_id"], job["batch_id"], semantic_rule_id),
+            )
+
+        candidate_ids_by_ref: dict[str, str] = {}
+        candidate_priority_by_ref: dict[str, int] = {}
+        inserted_candidate_ids: list[str] = []
+        for unit_id in frozen_unit_ids:
+            unit = unit_by_id[unit_id]
+            outcome = outcome_by_unit[unit_id]
+            _write_disposition_revision(
+                conn,
+                batch_id=job["batch_id"],
+                unit_id=unit_id,
+                outcome=outcome,
+                disposition_source=REEXTRACTION_DISPOSITION_SOURCE,
+                decided_by=job_row["reviewed_by"],
+                extraction_version=result.extraction_version,
+                job_id=job["job_id"],
+            )
+            unit_candidates = candidates_by_unit.get(unit_id, [])
+            if not unit_candidates and outcome.disposition == "UNSUPPORTED":
+                unit_candidates = [
+                    _exception_candidate(
+                        unit=unit,
+                        revision_id=result.source_units.revision_id,
+                        outcome=outcome,
+                    )
+                ]
+            for candidate in unit_candidates:
+                candidate_id = _insert_candidate(
+                    conn,
+                    batch_id=job["batch_id"],
+                    candidate=candidate,
+                )
+                candidate_ref = str(
+                    candidate.get("semantic_candidate_ref") or ""
+                )
+                if candidate_ref:
+                    candidate_ids_by_ref[candidate_ref] = candidate_id
+                    candidate_priority_by_ref[candidate_ref] = int(
+                        candidate.get("source_priority", 1)
+                    )
+                candidate["candidate_id"] = candidate_id
+                _insert_scope_compilation(
+                    conn,
+                    batch_id=job["batch_id"],
+                    candidate_id=candidate_id,
+                    candidate=candidate,
+                )
+                _persist_rule_evidence(
+                    conn,
+                    batch_id=job["batch_id"],
+                    candidate_id=candidate_id,
+                    candidate=candidate,
+                    primary_unit_id=unit_id,
+                )
+                inserted_candidate_ids.append(candidate_id)
+
+        _persist_semantic_groups(
+            conn,
+            batch_id=job["batch_id"],
+            doc_id=doc_id,
+            groups=getattr(result, "semantic_rules", ()),
+            candidate_ids_by_ref=candidate_ids_by_ref,
+            candidate_priority_by_ref=candidate_priority_by_ref,
+            retired_job_id=job["job_id"],
+        )
+
+        current_dispositions = {
+            str(row["unit_id"]): str(row["disposition"])
+            for row in conn.execute(
+                """
+                SELECT unit_id, disposition
+                FROM rule_source_unit_disposition
+                WHERE batch_id = %s::uuid
+                """,
+                (job["batch_id"],),
+            ).fetchall()
+        }
+        current_candidate_ids: dict[str, list[str]] = {}
+        candidate_count = 0
+        for row in conn.execute(
+            """
+            SELECT mapped.unit_id, mapped.candidate_id::text
+            FROM rule_source_unit_candidate mapped
+            LEFT JOIN rule_extraction_semantic_member member
+              ON member.batch_id = mapped.batch_id
+             AND member.candidate_id = mapped.candidate_id
+             AND member.active
+            LEFT JOIN rule_extraction_semantic_rule semantic
+              ON semantic.batch_id = member.batch_id
+             AND semantic.semantic_rule_id = member.semantic_rule_id
+             AND semantic.status = 'CURRENT'
+            WHERE mapped.batch_id = %s::uuid
+              AND mapped.active
+              AND (
+                  member.candidate_id IS NULL
+                  OR semantic.representative_candidate_id =
+                     mapped.candidate_id
+              )
+            ORDER BY mapped.unit_id, mapped.candidate_id
+            """,
+            (job["batch_id"],),
+        ).fetchall():
+            unit_id = str(row["unit_id"])
+            current_candidate_ids.setdefault(unit_id, []).append(
+                str(row["candidate_id"])
+            )
+            candidate_count += 1
+
+        plan = build_outcome_coverage_plan(
+            result.source_units,
+            result.hard_cue_inventory,
+            current_dispositions,
+            current_candidate_ids,
+        )
+        if plan.unit_snapshot_sha256 != job_row["unit_snapshot_sha256"]:
+            raise ValueError("REEXTRACTION_UNIT_SNAPSHOT_MISMATCH")
+        disposition_counts = Counter(current_dispositions.values())
+        conn.execute(
+            """
+            UPDATE rule_extraction_coverage
+            SET extraction_contract_version = %s,
+                unitization_version = %s,
+                hard_cue_inventory_version = %s,
+                source_snapshot_sha256 = %s,
+                unit_snapshot_sha256 = %s,
+                ledger_sha256 = %s,
+                total_units = %s,
+                hard_cue_units = %s,
+                disposed_units = %s,
+                unresolved_units = %s,
+                unresolved_zero_candidate_units = %s,
+                rule_units = %s,
+                advisory_units = %s,
+                not_relevant_units = %s,
+                unsupported_units = %s,
+                no_rule_explained_units = %s,
+                candidate_count = %s
+            WHERE batch_id = %s::uuid AND doc_id = %s
+            """,
+            (
+                SOURCE_UNIT_CONTRACT_VERSION,
+                result.source_units.unitization_version,
+                result.hard_cue_inventory.version,
+                result.source_snapshot_sha256,
+                plan.unit_snapshot_sha256,
+                plan.ledger_sha256,
+                plan.summary.total_units,
+                plan.summary.hard_cue_units,
+                plan.summary.disposed_units,
+                plan.summary.unresolved_units,
+                plan.summary.unresolved_zero_candidate_units,
+                disposition_counts["RULE"],
+                disposition_counts["ADVISORY"],
+                disposition_counts["NOT_RELEVANT"],
+                disposition_counts["UNSUPPORTED"],
+                disposition_counts["NO_RULE_EXPLAINED"],
+                candidate_count,
+                job["batch_id"],
+                doc_id,
+            ),
+        )
+
+        result_json = {
+            **success_payload,
+            "candidate_ids": inserted_candidate_ids,
+            "requested_unit_ids": list(frozen_unit_ids),
+            "reextraction_contract_version": (
+                SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION
+            ),
+            "ledger_sha256": plan.ledger_sha256,
+        }
+        if experience is not None:
+            skill_version_id = experience.get("skill_version_id") or None
+            skill_content = str(experience.get("skill_content") or "")
+            if skill_version_id:
+                conn.execute(
+                    """
+                    INSERT INTO rule_extraction_skill_version (
+                        skill_version_id, parent_skill_version_id, status,
+                        content, content_sha256, created_by
+                    ) VALUES (%s, %s, 'DRAFT', %s, %s, %s)
+                    ON CONFLICT (skill_version_id) DO NOTHING
+                    """,
+                    (
+                        skill_version_id,
+                        job["skill_version_id"],
+                        skill_content,
+                        sha256_text(skill_content),
+                        experience["created_by"],
+                    ),
+                )
+                result_json["skill_draft_version_id"] = skill_version_id
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_experience (
+                    feedback_id, skill_draft_version_id,
+                    source_skill_version_id, principle_text,
+                    outcome_json, created_by
+                ) VALUES (
+                    %s::uuid, %s, %s, %s, %s, %s
+                )
+                ON CONFLICT (feedback_id) DO NOTHING
+                """,
+                (
+                    job["feedback_id"],
+                    skill_version_id,
+                    job["skill_version_id"],
+                    experience["principle_text"],
+                    Jsonb(success_payload),
+                    experience["created_by"],
+                ),
+            )
+        conn.execute(
+            """
+            UPDATE rule_reextraction_job
+            SET status = 'SUCCEEDED',
+                result_json = %s,
+                error_message = '',
+                completed_at = clock_timestamp()
+            WHERE job_id = %s::uuid
+            """,
+            (Jsonb(result_json), job["job_id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO rule_extraction_document_review (
+                batch_id, doc_id, status
+            ) VALUES (%s::uuid, %s, 'IN_REVIEW')
+            ON CONFLICT (batch_id, doc_id) DO UPDATE SET
+                status = 'IN_REVIEW',
+                completed_by = NULL,
+                completed_at = NULL,
+                updated_at = clock_timestamp()
+            """,
+            (job["batch_id"], doc_id),
+        )
+        conn.execute(
+            """
+            UPDATE rule_review_plan
+            SET status = 'STALE',
+                revision = revision + 1,
+                updated_at = clock_timestamp()
+            WHERE batch_id = %s::uuid AND status <> 'STALE'
+            """,
+            (job["batch_id"],),
+        )
+        conn.execute(
+            """
+            UPDATE charter_rule_set
+            SET status = 'STALE',
+                updated_at = clock_timestamp()
+            WHERE batch_id = %s::uuid
+              AND doc_id = %s
+              AND status <> 'STALE'
+            """,
+            (job["batch_id"], doc_id),
+        )
+        conn.commit()
+    return result_json
+
+
 def _exception_candidate(unit, revision_id: str, outcome) -> dict[str, Any]:
     return {
         "doc_id": f"charter:{revision_id}",
@@ -490,14 +992,11 @@ def _persist_rule_evidence(
         if source_unit_id not in linked_unit_ids:
             linked_unit_ids.append(source_unit_id)
     for unit_id in linked_unit_ids:
-        conn.execute(
-            """
-            INSERT INTO rule_source_unit_candidate (
-                batch_id, unit_id, candidate_id
-            ) VALUES (%s::uuid, %s, %s::uuid)
-            ON CONFLICT DO NOTHING
-            """,
-            (batch_id, unit_id, candidate_id),
+        _insert_current_mapping(
+            conn,
+            batch_id=batch_id,
+            unit_id=unit_id,
+            candidate_id=candidate_id,
         )
     for ordinal, evidence in enumerate(evidence_items):
         if not isinstance(evidence, dict):
@@ -629,6 +1128,7 @@ def _persist_semantic_groups(
     groups,
     candidate_ids_by_ref: dict[str, str],
     candidate_priority_by_ref: dict[str, int],
+    retired_job_id: str | None = None,
 ) -> None:
     for group in groups:
         member_refs = [
@@ -651,40 +1151,114 @@ def _persist_semantic_groups(
             or len(member_ids) != int(group["merged_candidate_count"])
         ):
             raise ValueError("RULE_SEMANTIC_GROUP_INCOMPLETE")
-        conn.execute(
+        existing = conn.execute(
             """
-            INSERT INTO rule_extraction_semantic_rule (
-                batch_id, semantic_rule_id, doc_id,
-                semantic_identity_sha256, canonical_expression,
-                canonical_major_scope, evidence_group,
-                evidence_group_sha256, university_id, application_year,
-                rule_type, representative_candidate_id,
-                representative_rule_template_id, source_priority,
-                merged_candidate_count, merged_evidence_count
-            ) VALUES (
-                %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s::uuid, %s, %s, %s, %s
-            )
+            SELECT semantic_rule_id
+            FROM rule_extraction_semantic_rule
+            WHERE batch_id = %s::uuid
+              AND doc_id = %s
+              AND semantic_identity_sha256 = %s
+            FOR UPDATE
             """,
             (
                 batch_id,
-                group["semantic_rule_id"],
                 doc_id,
                 group["semantic_identity_sha256"],
-                Jsonb(group["canonical_expression"]),
-                Jsonb(group["canonical_major_scope"]),
-                group["evidence_group"],
-                group["evidence_group_sha256"],
-                int(group["university_id"]),
-                int(group["application_year"]),
-                group["rule_type"],
-                representative_id,
-                template_id,
-                int(group["source_priority"]),
-                int(group["merged_candidate_count"]),
-                int(group["merged_evidence_count"]),
             ),
-        )
+        ).fetchone()
+        persisted_semantic_rule_id = str(group["semantic_rule_id"])
+        if existing:
+            persisted_semantic_rule_id = str(existing["semantic_rule_id"])
+            if retired_job_id:
+                conn.execute(
+                    """
+                    UPDATE rule_extraction_semantic_member
+                    SET active = FALSE,
+                        retired_job_id = %s::uuid,
+                        retired_at = clock_timestamp()
+                    WHERE batch_id = %s::uuid
+                      AND semantic_rule_id = %s
+                      AND active
+                    """,
+                    (
+                        retired_job_id,
+                        batch_id,
+                        persisted_semantic_rule_id,
+                    ),
+                )
+            conn.execute(
+                """
+                UPDATE rule_extraction_semantic_rule
+                SET canonical_expression = %s,
+                    canonical_major_scope = %s,
+                    evidence_group = %s,
+                    evidence_group_sha256 = %s,
+                    university_id = %s,
+                    application_year = %s,
+                    rule_type = %s,
+                    representative_candidate_id = %s::uuid,
+                    representative_rule_template_id = %s,
+                    source_priority = %s,
+                    merged_candidate_count = %s,
+                    merged_evidence_count = %s,
+                    status = 'CURRENT',
+                    retired_job_id = NULL,
+                    retired_at = NULL
+                WHERE batch_id = %s::uuid
+                  AND semantic_rule_id = %s
+                """,
+                (
+                    Jsonb(group["canonical_expression"]),
+                    Jsonb(group["canonical_major_scope"]),
+                    group["evidence_group"],
+                    group["evidence_group_sha256"],
+                    int(group["university_id"]),
+                    int(group["application_year"]),
+                    group["rule_type"],
+                    representative_id,
+                    template_id,
+                    int(group["source_priority"]),
+                    int(group["merged_candidate_count"]),
+                    int(group["merged_evidence_count"]),
+                    batch_id,
+                    persisted_semantic_rule_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_semantic_rule (
+                    batch_id, semantic_rule_id, doc_id,
+                    semantic_identity_sha256, canonical_expression,
+                    canonical_major_scope, evidence_group,
+                    evidence_group_sha256, university_id, application_year,
+                    rule_type, representative_candidate_id,
+                    representative_rule_template_id, source_priority,
+                    merged_candidate_count, merged_evidence_count
+                ) VALUES (
+                    %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s::uuid, %s, %s, %s, %s
+                )
+                """,
+                (
+                    batch_id,
+                    persisted_semantic_rule_id,
+                    doc_id,
+                    group["semantic_identity_sha256"],
+                    Jsonb(group["canonical_expression"]),
+                    Jsonb(group["canonical_major_scope"]),
+                    group["evidence_group"],
+                    group["evidence_group_sha256"],
+                    int(group["university_id"]),
+                    int(group["application_year"]),
+                    group["rule_type"],
+                    representative_id,
+                    template_id,
+                    int(group["source_priority"]),
+                    int(group["merged_candidate_count"]),
+                    int(group["merged_evidence_count"]),
+                ),
+            )
         for ordinal, (member_ref, candidate_id) in enumerate(
             zip(member_refs, member_ids)
         ):
@@ -696,12 +1270,19 @@ def _persist_semantic_groups(
                 """
                 INSERT INTO rule_extraction_semantic_member (
                     batch_id, semantic_rule_id, candidate_id,
-                    source_priority, ordinal
-                ) VALUES (%s::uuid, %s, %s::uuid, %s, %s)
+                    source_priority, ordinal, active
+                ) VALUES (%s::uuid, %s, %s::uuid, %s, %s, TRUE)
+                ON CONFLICT (batch_id, candidate_id) DO UPDATE SET
+                    semantic_rule_id = EXCLUDED.semantic_rule_id,
+                    source_priority = EXCLUDED.source_priority,
+                    ordinal = EXCLUDED.ordinal,
+                    active = TRUE,
+                    retired_job_id = NULL,
+                    retired_at = NULL
                 """,
                 (
                     batch_id,
-                    group["semantic_rule_id"],
+                    persisted_semantic_rule_id,
                     candidate_id,
                     candidate_priority,
                     ordinal,

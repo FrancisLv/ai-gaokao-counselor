@@ -35,6 +35,7 @@ def source_unit_request(
     *,
     max_units_per_request: int = 12,
     plan_rows=None,
+    unit_ids=(),
 ):
     return MODULE.CharterRuleExtractionRequest(
         charter=MODULE.ParsedCharter(
@@ -70,10 +71,66 @@ def source_unit_request(
             max_units_per_request=max_units_per_request,
         ),
         rule_model=model,
+        unit_ids=tuple(unit_ids),
     )
 
 
 class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
+    def test_extraction_scope_only_sends_requested_units_to_the_model(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 外语要求\n"
+            "英语专业限招英语语种考生。\n"
+            "第二条 学校地址\n"
+            "学校地址为湖南省长沙市。\n"
+        )
+        all_units = MODULE.enumerate_rule_source_units(
+            revision_id="revision-source-unit",
+            text=text,
+        ).units
+        requested_unit = next(
+            unit for unit in all_units if "英语专业" in unit.text
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": request.units[0].unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "测试指定单元范围。",
+                    }
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                unit_ids=(requested_unit.unit_id,),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[0].units],
+            [requested_unit.unit_id],
+        )
+        self.assertEqual(
+            [unit.unit_id for unit in result.source_units.units],
+            [unit.unit_id for unit in all_units],
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            [requested_unit.unit_id],
+        )
+
     def test_same_semantics_in_one_clause_group_merges_evidence(self) -> None:
         text = (
             "第一章 录取规则\n"

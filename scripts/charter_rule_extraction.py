@@ -44,6 +44,8 @@ SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
 SOURCE_UNIT_PROMPT_VERSION = "v1"
 SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v1"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
+SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v1"
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 
 
@@ -87,6 +89,11 @@ class CharterRuleExtractionPolicy:
     max_singleton_attempts: int = 2
     max_split_depth: int = 8
     max_model_attempts: int = 64
+    prompt_key: str = SOURCE_UNIT_PROMPT_KEY
+    prompt_version: str = SOURCE_UNIT_PROMPT_VERSION
+    schema_key: str = SOURCE_UNIT_SCHEMA_KEY
+    schema_version: str = SOURCE_UNIT_SCHEMA_VERSION
+    feedback_context: str = ""
 
 
 @dataclass(frozen=True)
@@ -134,6 +141,7 @@ class RuleModelBatchRequest:
     prompt_version: str
     schema_key: str
     schema_version: str
+    feedback_context: str = ""
 
 
 class SourceUnitRuleModelAdapter(Protocol):
@@ -222,6 +230,7 @@ class CharterRuleExtractionRequest:
     rule_model: RuleModelAdapter | SourceUnitRuleModelAdapter
     source_units: RuleSourceUnitSet | None = None
     hard_cue_inventory: HardCueInventory | None = None
+    unit_ids: tuple[str, ...] = ()
 
 
 class CharterRuleExtraction(Protocol):
@@ -740,6 +749,24 @@ class SourceUnitCharterRuleExtraction:
                     message="RULE_SOURCE_UNITS_EMPTY",
                 ),
             )
+        requested_units = source_units.units
+        if request.unit_ids:
+            requested_ids = tuple(request.unit_ids)
+            if len(set(requested_ids)) != len(requested_ids):
+                raise ValueError("RULE_EXTRACTION_UNIT_IDS_DUPLICATE")
+            requested_set = set(requested_ids)
+            known_ids = {unit.unit_id for unit in source_units.units}
+            unknown_ids = requested_set - known_ids
+            if unknown_ids:
+                raise ValueError(
+                    "RULE_EXTRACTION_UNIT_IDS_UNKNOWN:"
+                    + ",".join(sorted(unknown_ids))
+                )
+            requested_units = tuple(
+                unit
+                for unit in source_units.units
+                if unit.unit_id in requested_set
+            )
         model = request.rule_model
         if not hasattr(model, "extract_units"):
             return self._failed_result(
@@ -753,7 +780,7 @@ class SourceUnitCharterRuleExtraction:
         try:
             outcomes, candidates = self._extract_units(
                 request,
-                source_units.units,
+                requested_units,
                 snapshot,
             )
         except Exception as exc:
@@ -1109,10 +1136,11 @@ class SourceUnitCharterRuleExtraction:
                     _relevant_plan_rows(units, request.plan.rows)
                 ),
                 extraction_skill=request.policy.extraction_skill,
-                prompt_key=SOURCE_UNIT_PROMPT_KEY,
-                prompt_version=SOURCE_UNIT_PROMPT_VERSION,
-                schema_key=SOURCE_UNIT_SCHEMA_KEY,
-                schema_version=SOURCE_UNIT_SCHEMA_VERSION,
+                prompt_key=request.policy.prompt_key,
+                prompt_version=request.policy.prompt_version,
+                schema_key=request.policy.schema_key,
+                schema_version=request.policy.schema_version,
+                feedback_context=request.policy.feedback_context,
             )
         )
         return self._validated_output(

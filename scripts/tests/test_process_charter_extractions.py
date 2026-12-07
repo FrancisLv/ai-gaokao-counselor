@@ -670,6 +670,61 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             "慎重报考不是硬规则。",
         )
 
+    def test_missing_rule_reextraction_requires_a_valid_rule_candidate(
+        self,
+    ) -> None:
+        result = SimpleNamespace(
+            succeeded=True,
+            unit_outcomes=(
+                SimpleNamespace(disposition="NOT_RELEVANT"),
+            ),
+            candidates=(),
+            failure=None,
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "REEXTRACTION_FEEDBACK_UNRESOLVED",
+        ):
+            MODULE.validate_reextraction_outcome(
+                {"feedback_kind": "MISSING_RULE"},
+                result,
+            )
+
+    def test_wrong_rule_reextraction_can_resolve_as_advisory(self) -> None:
+        result = SimpleNamespace(
+            succeeded=True,
+            unit_outcomes=(
+                SimpleNamespace(disposition="ADVISORY"),
+            ),
+            candidates=(),
+            failure=None,
+        )
+
+        MODULE.validate_reextraction_outcome(
+            {"feedback_kind": "WRONG_RULE"},
+            result,
+        )
+
+    def test_source_unit_reextraction_rejects_unsupported_outcome(
+        self,
+    ) -> None:
+        result = SimpleNamespace(
+            succeeded=True,
+            unit_outcomes=(
+                SimpleNamespace(disposition="UNSUPPORTED"),
+            ),
+            candidates=(),
+            failure=None,
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "REEXTRACTION_FEEDBACK_UNRESOLVED",
+        ):
+            MODULE.validate_reextraction_outcome(
+                {"feedback_kind": "WRONG_RULE"},
+                result,
+            )
+
     def test_audit_findings_force_rules_in_the_chunk_to_manual_review(self) -> None:
         candidates = [
             {
