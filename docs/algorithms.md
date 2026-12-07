@@ -470,6 +470,24 @@ Profile、release、输出字段、值、单位、精度或样本年份不一致
 `authoritative_quality=false`，不得作为检索质量结论；真实检索也只有在
 `owner_status=SIGNED_OFF` 时才标记为权威质量结果。
 
+### 11.0 章程规则抽取 golden set
+
+规则抽取按语义代表评分。匹配身份是 `rule_type + 规范表达式 + scope_basis + 专业名称集合`；
+去重后的成员候选不重复进入预测分母。报告按规则类型和文档格式分组，并给出逐 case first diff。
+
+- `hard_recall = 匹配期望硬规则数 / 期望硬规则数`；
+- `hard_precision = 匹配规则数 / 预测语义代表规则数`；
+- `scope_accuracy = 编译 offer 集合和期望范围状态均一致的规则数 / 匹配规则数`；
+- `evidence_span_accuracy = 必需证据角色、单元、quote 和显式 span 均正确的规则数 / 匹配规则数`；
+- `duplicate_rate = 预测语义代表中的重复身份数 / 预测规则数`；
+- `schema_recovery_rate = 注入 Schema/超时/截断/缺单元/重复单元后完整恢复的 case 数 / 注入 case 数`；
+- `unit_closure_rate = 最终非 UNSUPPORTED 单元数 / 全部单元数`；
+- `unsafe_scope_expansion_count` 统计无依据全专业、点名专业扩围和未消歧范围写回。
+
+签字门禁中高风险规则 recall 必须为 1.0，越界范围、不可定位证据和未闭合单元均必须为 0；
+这些绝对门禁不能被其它指标均值抵消。fixture 报告只验证 harness，未签字数据集固定返回
+`BLOCKED_PENDING_SIGNOFF`。
+
 ### 11.1 联合端到端报告指标
 
 端到端评测从 `RunLifecycle` 的最终 `V1_FORMAL` 结果读取保留后的 Claims，不把

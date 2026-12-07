@@ -56,6 +56,7 @@ from charter_rule_coverage_store import (
     persist_source_unit_extraction,
     persist_source_unit_reextraction,
 )
+from charter_rule_extraction_rollout import resolve_worker_policy
 from charter_rule_source_units import (
     RuleSourceUnit,
     RuleSourceUnitSet,
@@ -149,6 +150,11 @@ def parse_args() -> argparse.Namespace:
         "--extraction-version",
         default=LEGACY_EXTRACTION_VERSION,
         help="规则抽取实现版本；未知版本失败关闭",
+    )
+    parser.add_argument(
+        "--rollout-policy-version",
+        default="",
+        help="读取数据库 ACTIVE rollout policy；仅影响随后创建的新批次",
     )
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument(
@@ -1352,6 +1358,9 @@ def process_charter_batch(
     created_by: str,
     model_id: str,
     extraction_version: str = LEGACY_EXTRACTION_VERSION,
+    rollout_policy_version: str = "",
+    rollout_role: str = "CONTROL",
+    shadow_of_batch_id: str = "",
 ) -> dict[str, Any]:
     selected_extraction = resolve_extraction_version(extraction_version)
     prepared_items = []
@@ -1500,6 +1509,9 @@ def process_charter_batch(
                 == SOURCE_UNIT_EXTRACTION_VERSION
                 else RULE_EXTRACT_SCHEMA_VERSION
             ),
+            rollout_policy_version=rollout_policy_version,
+            rollout_role=rollout_role,
+            shadow_of_batch_id=shadow_of_batch_id,
         )
     except Exception as exc:
         failure = f"EXTRACTION_ABORTED: {exc}"
@@ -2915,6 +2927,9 @@ def process_reextraction_jobs_once(
 
 def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
     resolve_extraction_version(args.extraction_version)
+    requested_policy_version = str(
+        getattr(args, "rollout_policy_version", "") or ""
+    )
     lock_name = "charter-extraction-pending-v1"
     with psycopg.connect(
         args.dsn,
@@ -2933,6 +2948,14 @@ def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
                 "skipped": "EXTRACTION_ALREADY_RUNNING",
             }
         try:
+            selection = (
+                resolve_worker_policy(
+                    conn,
+                    requested_policy_version=requested_policy_version,
+                )
+                if requested_policy_version
+                else None
+            )
             if args.reprocess_import_id:
                 pending = load_import_items(
                     args.dsn,
@@ -2951,7 +2974,21 @@ def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
                     config_release_id=args.config_release_id,
                     created_by=args.created_by,
                     model_id=args.model_id,
-                    extraction_version=args.extraction_version,
+                    extraction_version=(
+                        selection.extraction_version
+                        if selection is not None
+                        else args.extraction_version
+                    ),
+                    rollout_policy_version=(
+                        selection.policy_version
+                        if selection is not None
+                        else ""
+                    ),
+                    rollout_role=(
+                        selection.rollout_role
+                        if selection is not None
+                        else "CONTROL"
+                    ),
                 )
         finally:
             conn.execute(

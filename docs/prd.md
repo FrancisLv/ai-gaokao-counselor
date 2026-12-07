@@ -333,6 +333,9 @@ run 生命周期状态：
 - 切分策略：政策按条款切分，保留父级标题路径，块 300–600 字；规则抽取额外携带上一篇条款作为
   指代上下文，但上下文不得单独形成规则证据，当前条款原文和哈希仍是唯一证据边界；表格转 KV
   文本并保留 table_id 回溯；原始文件入对象存储供溯源；
+- 规则抽取实现切换必须先通过不可变、范围化 golden set、真实章程影子差异人工核对和回退演练；
+  `LEGACY / SHADOW / SOURCE_UNIT` 使用版本化 rollout policy，只决定之后创建的新批次，历史批次
+  与已发布 release 不随切换改写；
 - V1 关键词检索使用 `pg_trgm`，接受长句中文关键词路的已知局限；只有 golden set 证明关键词路成为召回瓶颈后，才复评 zhparser / pg_jieba / pg_bigm（见 ADR-0001）；
 - `docs/charters/2025` 的既有 TXT/JSON 原料须转换为 manifest 批量包，通过新链路重新导入；
   旧 `ingest_charters.py` 退出正式增量写库路径。
@@ -461,6 +464,10 @@ run 生命周期状态：
 #### FR-23 评测与发布门禁（P0）
 
 - golden set（检索 + 端到端）进 CI：recall 不许降、幻觉率不许升、P99 不许超阈值，不通过阻断合并并输出 diff 报告；
+- 章程规则抽取评测另报硬规则召回/精确率、专业范围、证据 span、重复率、Schema 恢复率和单元
+  闭合率；签字高风险规则 recall 必须为 100%，越界范围、不可定位证据和未闭合单元必须为 0；
+- 未签字 golden set 或真实影子未人工 PASS 时，抽取实现只能保持 `LEGACY/SHADOW`，不得激活
+  `SOURCE_UNIT`；
 - 四层测试：L1 单元（算法 / 校验函数）→ L2 proto 契约兼容 → L3 单服务集成 → L4 端到端评测；
 - 每次评测记录 eval_run（git_sha + metrics）。
 

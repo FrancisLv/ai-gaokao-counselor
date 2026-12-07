@@ -227,6 +227,10 @@ CREATED
 上下文只用于解析“本专业/该专业/上述专业”等跨句引用，不能单独生成规则；候选证据仍只绑定当前
 条款原文及其哈希。抽取批次来源快照必须同时覆盖条款正文、`section_path` 和指代上下文。
 
+新批次的抽取实现由不可变 rollout policy 决定。`SHADOW` 只让正式新批次继续使用旧版并生成隔离
+候选影子结果；切换不修改历史批次、正式规则集或 release。评测、影子差异和激活门禁见
+[规则抽取评测契约](charter-rule-extraction-evaluation.md)。
+
 约束建议：
 
 - `charter_identity` 对“学校 + 报考年 + `document_type=charter`”唯一；

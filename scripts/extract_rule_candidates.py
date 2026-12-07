@@ -156,6 +156,9 @@ def create_batch(
     prompt_version: str = PROMPT_VERSION,
     schema_key: str = SCHEMA_KEY,
     schema_version: str = SCHEMA_VERSION,
+    rollout_policy_version: str = "",
+    rollout_role: str = "CONTROL",
+    shadow_of_batch_id: str = "",
 ) -> tuple[str, str, str]:
     session_id = str(uuid4())
     run_id = str(uuid4())
@@ -179,9 +182,11 @@ def create_batch(
                     release_id, source_snapshot_sha256, status,
                     prompt_template_key, prompt_template_version,
                     response_schema_key, response_schema_version,
-                    model_id, created_by
+                    model_id, created_by, rollout_policy_version,
+                    rollout_role, shadow_of_batch_id
                 ) VALUES (
-                    %s, %s, 'EXTRACTING', %s, %s, %s, %s, %s, %s
+                    %s, %s, 'EXTRACTING', %s, %s, %s, %s, %s, %s,
+                    NULLIF(%s, ''), %s, NULLIF(%s, '')::uuid
                 )
                 RETURNING batch_id
                 """,
@@ -194,6 +199,9 @@ def create_batch(
                     schema_version,
                     model_id,
                     created_by,
+                    rollout_policy_version,
+                    rollout_role,
+                    shadow_of_batch_id,
                 ),
             ).fetchone()[0]
         )

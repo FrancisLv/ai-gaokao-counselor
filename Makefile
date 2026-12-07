@@ -155,6 +155,12 @@ py-test: api-py ## Python 离线逻辑与导入测试，不下载模型、不入
 	HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 $(PY) -m unittest discover -s $(PY_SVC)/tests -p 'test_*.py' -v
 	HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 $(PY) -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
+charter-rule-eval: api-py ## 规则抽取 golden set 的离线 fixture 评测
+	$(PY) scripts/run_charter_rule_extraction_eval.py --fixture --output /tmp/charter-rule-extraction-eval.json
+
+charter-rule-shadow: api-py ## 真实章程快照上的隔离旧版/新版影子对比
+	$(PY) scripts/run_charter_rule_extraction_shadow.py --fixture --output /tmp/charter-rule-extraction-shadow.json
+
 m5b-release-gate: ## 执行安全测试、不可变 EvalRun 与 M5b 聚合发布门禁；需 DSN / SECURITY_TEST_DSN / EVAL_RUN_ID
 	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
 	@test -n "$(SECURITY_TEST_DSN)" || (echo '需设置 SECURITY_TEST_DSN'; exit 1)

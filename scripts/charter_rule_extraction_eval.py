@@ -1,0 +1,735 @@
+"""Versioned charter rule-extraction golden set loader and evaluator."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+DATASET_VERSION = "charter-rule-extraction-v1"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = ROOT / "scripts"
+ORCHESTRATOR_DIR = ROOT / "services" / "orchestrator"
+PB_DIR = ORCHESTRATOR_DIR / "pb"
+for path in (PB_DIR, ORCHESTRATOR_DIR, SCRIPTS_DIR):
+    if str(path) in sys.path:
+        sys.path.remove(str(path))
+    sys.path.insert(0, str(path))
+
+from charter_rule_extraction import (  # noqa: E402
+    CharterRuleExtractionPolicy,
+    CharterRuleExtractionRequest,
+    EnrollmentPlanSnapshot,
+    ParsedCharter,
+    RuleModelOutputMalformed,
+    RuleModelOutputTruncated,
+    RuleModelSchemaRejected,
+    RuleModelTimeout,
+    resolve_extraction_version,
+)
+from charter_rule_semantics import canonical_expression  # noqa: E402
+from province_adapter import load_province_adapter  # noqa: E402
+
+
+def _sha256_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _sha256_json(value: Any) -> str:
+    return _sha256_bytes(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    )
+
+
+def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "dataset_version",
+        "cases_sha256",
+        "case_count",
+        "document_count",
+        "release_id",
+        "required_coverage_tags",
+        "extraction_versions",
+        "prompt_version",
+        "schema_version",
+        "unitization_version",
+        "hard_cue_inventory_version",
+    )
+    identity = {key: manifest.get(key) for key in keys}
+    identity["thresholds"] = manifest.get("thresholds", {})
+    return identity
+
+
+def expected_dataset_sha256(manifest: dict[str, Any]) -> str:
+    return _sha256_json(dataset_identity(manifest))
+
+
+@dataclass(frozen=True)
+class CharterRuleExtractionDataset:
+    path: Path
+    manifest: dict[str, Any]
+    cases: tuple[dict[str, Any], ...]
+    cases_sha256: str
+    dataset_sha256: str
+
+
+class ScriptedSourceUnitModel:
+    def __init__(self, script: dict[str, Any]) -> None:
+        self.script = script
+        self.responses = script.get("units") or {}
+        self.default = script.get("default") or {
+            "disposition": "NOT_RELEVANT",
+            "rules": [],
+            "review_note": "与报考资格无关。",
+        }
+        self.failures = [
+            dict(item)
+            for item in script.get("injected_failures") or []
+        ]
+        self.requests = []
+
+    def extract_units(self, request):
+        self.requests.append(request)
+        for injected in self.failures:
+            if int(injected.get("times") or 0) <= 0:
+                continue
+            if len(request.units) < int(injected.get("min_units") or 0):
+                continue
+            injected["times"] = int(injected["times"]) - 1
+            kind = str(injected.get("kind") or "")
+            factory = {
+                "schema_reject": RuleModelSchemaRejected,
+                "timeout": RuleModelTimeout,
+                "truncated": RuleModelOutputTruncated,
+                "malformed": RuleModelOutputMalformed,
+            }.get(kind)
+            if factory is not None:
+                raise factory(kind)
+            if kind == "missing_unit":
+                return self._response(request, omit_last=True)
+            if kind == "duplicate_unit":
+                response = self._response(request)
+                response["units"].append(dict(response["units"][0]))
+                return response
+        return self._response(request)
+
+    def _response(
+        self,
+        request,
+        *,
+        omit_last: bool = False,
+    ) -> dict[str, Any]:
+        units = []
+        source_units = request.units[:-1] if omit_last else request.units
+        for unit in source_units:
+            selected = self.default
+            for marker, response in self.responses.items():
+                if marker in unit.text:
+                    selected = response
+                    break
+            item = json.loads(json.dumps(selected))
+            item["unit_id"] = unit.unit_id
+            item = _replace_unit_placeholder(
+                item,
+                unit.unit_id,
+                {
+                    requested.text: requested.unit_id
+                    for requested in request.units
+                },
+            )
+            item.setdefault("rules", [])
+            item.setdefault("review_note", "")
+            units.append(item)
+        return {"units": units}
+
+
+def _replace_unit_placeholder(
+    value: Any,
+    unit_id: str,
+    unit_ids_by_text: dict[str, str] | None = None,
+) -> Any:
+    if isinstance(value, str):
+        if value == "__UNIT__":
+            return unit_id
+        if value.startswith("__UNIT:") and value.endswith("__"):
+            marker = value[len("__UNIT:") : -2]
+            for text, matched_unit_id in (unit_ids_by_text or {}).items():
+                if marker in text:
+                    return matched_unit_id
+        return value
+    if isinstance(value, list):
+        return [
+            _replace_unit_placeholder(item, unit_id, unit_ids_by_text)
+            for item in value
+        ]
+    if isinstance(value, dict):
+        return {
+            key: _replace_unit_placeholder(
+                item,
+                unit_id,
+                unit_ids_by_text,
+            )
+            for key, item in value.items()
+        }
+    return value
+
+
+def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
+    dataset_path = Path(path)
+    manifest = json.loads(
+        (dataset_path / "manifest.json").read_text(encoding="utf-8")
+    )
+    cases_path = dataset_path / str(manifest.get("cases_file") or "")
+    cases_bytes = cases_path.read_bytes()
+    cases = tuple(
+        json.loads(line)
+        for line in cases_bytes.decode("utf-8").splitlines()
+        if line.strip()
+    )
+    cases_sha256 = _sha256_bytes(cases_bytes)
+    if manifest.get("immutable") is not True:
+        raise ValueError("CHARTER_RULE_GOLDEN_DATASET_NOT_IMMUTABLE")
+    if manifest.get("cases_sha256") != cases_sha256:
+        raise ValueError("CHARTER_RULE_GOLDEN_CASES_SHA256_MISMATCH")
+    if int(manifest.get("case_count") or -1) != len(cases):
+        raise ValueError("CHARTER_RULE_GOLDEN_CASE_COUNT_MISMATCH")
+    document_count = len(
+        {str(case.get("document_id") or "") for case in cases}
+    )
+    if int(manifest.get("document_count") or -1) != document_count:
+        raise ValueError("CHARTER_RULE_GOLDEN_DOCUMENT_COUNT_MISMATCH")
+    case_ids = [str(case.get("case_id") or "") for case in cases]
+    if any(not case_id for case_id in case_ids):
+        raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_MISSING")
+    if len(set(case_ids)) != len(case_ids):
+        raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_DUPLICATE")
+    expected_sha256 = expected_dataset_sha256(manifest)
+    dataset_sha256 = str(manifest.get("dataset_sha256") or "")
+    if dataset_sha256 != expected_sha256:
+        raise ValueError("CHARTER_RULE_GOLDEN_DATASET_SHA256_MISMATCH")
+    return CharterRuleExtractionDataset(
+        path=dataset_path,
+        manifest=manifest,
+        cases=cases,
+        cases_sha256=cases_sha256,
+        dataset_sha256=dataset_sha256,
+    )
+
+
+def _build_request(
+    case: dict[str, Any],
+    manifest: dict[str, Any],
+    model: ScriptedSourceUnitModel,
+) -> CharterRuleExtractionRequest:
+    plan_rows = tuple(case.get("plan_rows") or ())
+    source_text = str(case.get("source_text") or "")
+    parse_structure = case.get("parse_structure")
+    parse_structure_sha256 = ""
+    if isinstance(parse_structure, dict):
+        parse_structure_sha256 = _sha256_json(parse_structure)
+    return CharterRuleExtractionRequest(
+        charter=ParsedCharter(
+            source_revision_id=str(case["document_id"]),
+            title=str(case.get("title") or "规则抽取 golden case"),
+            school_name=str(case.get("school_name") or "测试大学"),
+            school_id=str(case.get("school_id") or "golden-school"),
+            university_id=int(case.get("university_id") or 1001),
+            application_year=int(case.get("application_year") or 2025),
+            provinces=tuple(case.get("provinces") or ("湖南",)),
+            categories=tuple(
+                case.get("categories") or ("物理类", "历史类")
+            ),
+            batches=tuple(case.get("batches") or ("本科批",)),
+            text=source_text,
+            parse_structure=parse_structure,
+            parse_structure_sha256=parse_structure_sha256,
+        ),
+        plan=EnrollmentPlanSnapshot(
+            rows=plan_rows,
+            province_adapter=load_province_adapter("湖南", 2025),
+        ),
+        policy=CharterRuleExtractionPolicy(
+            version="source-unit-v1",
+            extraction_skill="按规则来源单元完整提取，并给出逐字证据。",
+            max_units_per_request=int(
+                case.get("max_units_per_request") or 12
+            ),
+            prompt_version=str(manifest["prompt_version"]),
+            schema_version=str(manifest["schema_version"]),
+        ),
+        rule_model=model,
+    )
+
+
+def _rule_signature(rule: dict[str, Any]) -> tuple[str, str, str, tuple[str, ...]]:
+    expression = rule.get("expression")
+    if expression is None:
+        expression = rule.get("normalized_expression")
+    return (
+        str(rule.get("rule_type") or ""),
+        _sha256_json(canonical_expression(expression)),
+        str(rule.get("scope_basis") or "UNKNOWN"),
+        tuple(sorted(str(name) for name in rule.get("major_names") or ())),
+    )
+
+
+def _candidate_offers(candidate: dict[str, Any]) -> list[dict[str, Any]]:
+    compilation = candidate.get("scope_compilation")
+    if not isinstance(compilation, dict):
+        return []
+    return [
+        {
+            "major_group": str(offer.get("major_group") or ""),
+            "major_code": str(offer.get("major_code") or ""),
+            "major_name": str(offer.get("major_name") or ""),
+            "category": str(offer.get("category") or ""),
+            "batch": str(offer.get("batch") or ""),
+        }
+        for offer in compilation.get("offers") or ()
+        if isinstance(offer, dict)
+    ]
+
+
+def _expected_offers(rule: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            key: str(offer.get(key) or "")
+            for key in (
+                "category",
+                "batch",
+                "major_group",
+                "major_code",
+                "major_name",
+            )
+        }
+        for offer in rule.get("expected_offers") or ()
+        if isinstance(offer, dict)
+    ]
+
+
+def _normalized_offers(
+    offers: list[dict[str, Any]],
+) -> tuple[tuple[str, ...], ...]:
+    return tuple(
+        sorted(
+            tuple(
+                offer.get(key, "")
+                for key in (
+                    "category",
+                    "batch",
+                    "major_group",
+                    "major_code",
+                    "major_name",
+                )
+            )
+            for offer in offers
+        )
+    )
+
+
+def _evidence_matches(
+    expected: dict[str, Any],
+    actual: dict[str, Any],
+    source_unit_text: str,
+) -> bool:
+    if str(expected.get("role") or "") != str(actual.get("role") or ""):
+        return False
+    if str(expected.get("quote") or "") != str(actual.get("quote") or ""):
+        return False
+    expected_source = str(expected.get("source_text") or "")
+    if expected_source and expected_source not in source_unit_text:
+        return False
+    for key in ("start_offset", "end_offset"):
+        if key in expected and int(expected[key]) != int(actual.get(key) or -1):
+            return False
+    return True
+
+
+def _evaluate_case(
+    case: dict[str, Any],
+    manifest: dict[str, Any],
+) -> dict[str, Any]:
+    model = ScriptedSourceUnitModel(
+        case.get("scripted_model_responses") or {}
+    )
+    request = _build_request(case, manifest, model)
+    result = resolve_extraction_version(
+        "source-unit-v1"
+    ).extractor.extract(request)
+    source_unit_by_id = {
+        unit.unit_id: unit.text for unit in result.source_units.units
+    }
+    outcome_by_id = {
+        outcome.unit_id: outcome for outcome in result.unit_outcomes
+    }
+    failures = []
+    if result.failure is not None:
+        failures.append(
+            {
+                "kind": "EXTRACTION_FAILED",
+                "code": result.failure.code,
+                "message": result.failure.message,
+            }
+        )
+    expected_failure = str(case.get("expected_failure_code") or "")
+    if expected_failure and (
+        result.failure is None or result.failure.code != expected_failure
+    ):
+        failures.append(
+            {
+                "kind": "FAILURE_CODE_MISMATCH",
+                "expected": expected_failure,
+                "actual": result.failure.code if result.failure else "",
+            }
+        )
+    expected_unit_count = case.get("expected_unit_count")
+    if (
+        expected_unit_count is not None
+        and int(expected_unit_count) != len(result.unit_outcomes)
+    ):
+        failures.append(
+            {
+                "kind": "UNIT_COUNT_MISMATCH",
+                "expected": int(expected_unit_count),
+                "actual": len(result.unit_outcomes),
+            }
+        )
+    expected_quality_codes = set(case.get("expected_quality_codes") or ())
+    if expected_quality_codes != set(result.source_units.quality_codes):
+        failures.append(
+            {
+                "kind": "PARSE_QUALITY_MISMATCH",
+                "expected": sorted(expected_quality_codes),
+                "actual": list(result.source_units.quality_codes),
+            }
+        )
+    for expected_unit in case.get("expected_units") or ():
+        marker = str(expected_unit.get("text_contains") or "")
+        expected_disposition = str(
+            expected_unit.get("disposition") or ""
+        )
+        matched_outcomes = [
+            outcome
+            for unit_id, outcome in outcome_by_id.items()
+            if not marker or marker in source_unit_by_id.get(unit_id, "")
+        ]
+        if not matched_outcomes or any(
+            outcome.disposition != expected_disposition
+            for outcome in matched_outcomes
+        ):
+            failures.append(
+                {
+                    "kind": "UNIT_DISPOSITION",
+                    "expected": expected_unit,
+                    "actual": [
+                        {
+                            "unit_id": outcome.unit_id,
+                            "disposition": outcome.disposition,
+                        }
+                        for outcome in matched_outcomes
+                    ],
+                }
+            )
+
+    predicted = [
+        candidate
+        for candidate in result.candidates
+        if isinstance(candidate.get("normalized_rule"), dict)
+        and (
+            not candidate.get("semantic_rule_id")
+            or candidate.get("semantic_representative")
+        )
+    ]
+    expected_rules = [
+        dict(rule) for rule in case.get("expected_rules") or ()
+    ]
+    unmatched_predicted = list(range(len(predicted)))
+    matched: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for expected_rule in expected_rules:
+        signature = _rule_signature(expected_rule)
+        match_index = next(
+            (
+                index
+                for index in unmatched_predicted
+                if _rule_signature(predicted[index]["normalized_rule"])
+                == signature
+            ),
+            None,
+        )
+        if match_index is None:
+            failures.append(
+                {
+                    "kind": "RULE_MISSING",
+                    "expected": expected_rule,
+                }
+            )
+            continue
+        unmatched_predicted.remove(match_index)
+        matched.append((expected_rule, predicted[match_index]))
+
+    for index in unmatched_predicted:
+        failures.append(
+            {
+                "kind": "RULE_EXTRA",
+                "actual": predicted[index].get("normalized_rule"),
+            }
+        )
+
+    scope_matches = 0
+    evidence_matches = 0
+    unsafe_expansion_count = 0
+    for expected_rule, candidate in matched:
+        scope_compilation = candidate.get("scope_compilation") or {}
+        expected_scope_status = str(
+            expected_rule.get("expected_scope_status") or ""
+        )
+        scope_status_matches = (
+            not expected_scope_status
+            or str(scope_compilation.get("status") or "")
+            == expected_scope_status
+        )
+        offers_match = (
+            "expected_offers" not in expected_rule
+            or _normalized_offers(
+                _expected_offers(expected_rule)
+            )
+            == _normalized_offers(_candidate_offers(candidate))
+        )
+        if scope_status_matches and offers_match:
+            scope_matches += 1
+        else:
+            failures.append(
+                {
+                    "kind": "SCOPE_MISMATCH",
+                    "expected_status": expected_scope_status,
+                    "actual_status": str(
+                        scope_compilation.get("status") or ""
+                    ),
+                    "expected": _expected_offers(expected_rule),
+                    "actual": _candidate_offers(candidate),
+                }
+            )
+        actual_evidence = (
+            candidate["normalized_rule"].get("evidence") or []
+        )
+        required_evidence = expected_rule.get("expected_evidence") or []
+        evidence_ok = len(actual_evidence) >= len(required_evidence)
+        for expected_evidence_item in required_evidence:
+            matching_evidence = [
+                item
+                for item in actual_evidence
+                if _evidence_matches(
+                    expected_evidence_item,
+                    item,
+                    source_unit_by_id.get(
+                        str(item.get("source_unit_id") or ""),
+                        "",
+                    ),
+                )
+            ]
+            if not matching_evidence:
+                evidence_ok = False
+                failures.append(
+                    {
+                        "kind": "EVIDENCE_MISMATCH",
+                        "expected": expected_evidence_item,
+                    }
+                )
+        if evidence_ok:
+            evidence_matches += 1
+
+    for candidate in predicted:
+        rule = candidate.get("normalized_rule") or {}
+        if (
+            str(rule.get("scope_basis") or "") == "ALL_MAJORS_EXPLICIT"
+            and not any(
+                str(expected.get("scope_basis") or "")
+                == "ALL_MAJORS_EXPLICIT"
+                for expected in expected_rules
+            )
+        ):
+            unsafe_expansion_count += 1
+        forbidden = {
+            str(name) for name in case.get("forbidden_major_names") or ()
+        }
+        expanded = forbidden & {
+            str(offer.get("major_name") or "")
+            for offer in _candidate_offers(candidate)
+        }
+        if expanded:
+            unsafe_expansion_count += 1
+            failures.append(
+                {
+                    "kind": "UNSAFE_SCOPE_EXPANSION",
+                    "major_names": sorted(expanded),
+                }
+            )
+
+    predicted_signatures = [
+        _rule_signature(candidate["normalized_rule"])
+        for candidate in predicted
+    ]
+    duplicate_count = len(predicted_signatures) - len(
+        set(predicted_signatures)
+    )
+    injected = bool(
+        (case.get("scripted_model_responses") or {}).get(
+            "injected_failures"
+        )
+    )
+    unit_closed = bool(result.unit_outcomes) and all(
+        outcome.disposition != "UNSUPPORTED"
+        for outcome in result.unit_outcomes
+    )
+    return {
+        "case_id": str(case["case_id"]),
+        "document_format": str(case.get("document_format") or ""),
+        "rule_types": sorted(
+            {
+                str(rule.get("rule_type") or "")
+                for rule in expected_rules
+            }
+        ),
+        "expected_hard_count": len(expected_rules),
+        "predicted_count": len(predicted),
+        "matched_count": len(matched),
+        "scope_matches": scope_matches,
+        "evidence_matches": evidence_matches,
+        "duplicate_count": duplicate_count,
+        "injected_recovery": injected,
+        "recovered": injected and not failures and unit_closed,
+        "unit_count": len(result.unit_outcomes),
+        "closed_unit_count": sum(
+            outcome.disposition != "UNSUPPORTED"
+            for outcome in result.unit_outcomes
+        ),
+        "unsafe_scope_expansion_count": unsafe_expansion_count,
+        "failures": failures,
+        "criticality": str(case.get("criticality") or "NORMAL"),
+    }
+
+
+def _ratio(numerator: int, denominator: int) -> float:
+    return 1.0 if denominator == 0 else numerator / denominator
+
+
+def _threshold_failures(
+    metrics: dict[str, Any],
+    thresholds: dict[str, Any],
+) -> list[str]:
+    failures = []
+    for key, minimum in (
+        ("hard_recall", thresholds.get("hard_recall_min")),
+        ("hard_precision", thresholds.get("hard_precision_min")),
+        ("scope_accuracy", thresholds.get("scope_accuracy_min")),
+        (
+            "evidence_span_accuracy",
+            thresholds.get("evidence_span_accuracy_min"),
+        ),
+        ("schema_recovery_rate", thresholds.get("schema_recovery_rate_min")),
+        ("unit_closure_rate", thresholds.get("unit_closure_rate_min")),
+    ):
+        if minimum is not None and float(metrics[key]) < float(minimum):
+            failures.append(key)
+    maximum_duplicate = thresholds.get("duplicate_rate_max")
+    if (
+        maximum_duplicate is not None
+        and float(metrics["duplicate_rate"]) > float(maximum_duplicate)
+    ):
+        failures.append("duplicate_rate")
+    return failures
+
+
+def evaluate_dataset(
+    dataset: CharterRuleExtractionDataset,
+) -> dict[str, Any]:
+    case_results = [
+        _evaluate_case(case, dataset.manifest) for case in dataset.cases
+    ]
+    expected_hard = sum(
+        result["expected_hard_count"] for result in case_results
+    )
+    matched = sum(result["matched_count"] for result in case_results)
+    predicted = sum(result["predicted_count"] for result in case_results)
+    scope_matches = sum(
+        result["scope_matches"] for result in case_results
+    )
+    evidence_matches = sum(
+        result["evidence_matches"] for result in case_results
+    )
+    duplicate_count = sum(
+        result["duplicate_count"] for result in case_results
+    )
+    recovery_cases = [
+        result for result in case_results if result["injected_recovery"]
+    ]
+    unit_count = sum(result["unit_count"] for result in case_results)
+    closed_units = sum(result["closed_unit_count"] for result in case_results)
+    metrics = {
+        "hard_recall": _ratio(matched, expected_hard),
+        "hard_precision": _ratio(matched, predicted),
+        "scope_accuracy": _ratio(scope_matches, matched),
+        "evidence_span_accuracy": _ratio(evidence_matches, matched),
+        "duplicate_rate": _ratio(duplicate_count, predicted),
+        "schema_recovery_rate": _ratio(
+            sum(result["recovered"] for result in recovery_cases),
+            len(recovery_cases),
+        ),
+        "unit_closure_rate": _ratio(closed_units, unit_count),
+        "unsafe_scope_expansion_count": sum(
+            result["unsafe_scope_expansion_count"]
+            for result in case_results
+        ),
+        "unlocatable_evidence_count": sum(
+            failure["kind"] == "EVIDENCE_MISMATCH"
+            for result in case_results
+            for failure in result["failures"]
+        ),
+        "unresolved_unit_count": unit_count - closed_units,
+    }
+    failed_case_ids = [
+        result["case_id"]
+        for result in case_results
+        if result["failures"]
+    ]
+    critical_failures = [
+        result["case_id"]
+        for result in case_results
+        if result["failures"] and result["criticality"] == "CRITICAL"
+    ]
+    safety_failure = bool(
+        metrics["hard_recall"] < 1.0
+        or metrics["unsafe_scope_expansion_count"] != 0
+        or metrics["unlocatable_evidence_count"] != 0
+        or metrics["unresolved_unit_count"] != 0
+    )
+    threshold_failures = _threshold_failures(
+        metrics,
+        dataset.manifest.get("thresholds") or {},
+    )
+    if critical_failures or safety_failure or threshold_failures:
+        gate_status = "FAILED_QUALITY"
+    elif dataset.manifest.get("owner_status") != "SIGNED_OFF":
+        gate_status = "BLOCKED_PENDING_SIGNOFF"
+    else:
+        gate_status = "PASS"
+    return {
+        "dataset_version": dataset.manifest["dataset_version"],
+        "dataset_sha256": dataset.dataset_sha256,
+        "cases_sha256": dataset.cases_sha256,
+        "owner_status": dataset.manifest.get("owner_status"),
+        "metrics": metrics,
+        "case_results": case_results,
+        "failed_case_ids": failed_case_ids,
+        "critical_failed_case_ids": critical_failures,
+        "threshold_failures": threshold_failures,
+        "gate_status": gate_status,
+    }

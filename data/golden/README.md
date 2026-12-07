@@ -33,6 +33,26 @@ profile-intake-hunan-2025-v0.1.0/
 预期当成模型质量基线。定标理由和逐条审阅见
 `profile-intake-hunan-2025-v0.1.0-review.md`。
 
+当前规则抽取草稿：
+
+```text
+charter-rule-extraction-hunan-2025-v0.1.0-draft/
+  cases.jsonl
+  manifest.json
+```
+
+该版本含 18 个自包含 case，覆盖硬规则/提醒同块、25 项长目录、跨单元条件/范围/例外、重复概述、
+代码碰撞、“商务英语”、无依据全专业、同条件不同范围、第二十四条、中国农业大学多编号体检、
+语种、单科成绩、性别、毕业状态、特殊计划、HTML/PDF 文本/表格异常和 Schema/缺单元恢复。
+manifest 固化 case 与 dataset 双哈希、文档数、抽取/Prompt/Schema/unitization/hard-cue 版本、
+覆盖标签和显式阈值；任何修改必须新建版本目录。当前 `owner_status=PENDING_SIGNOFF`，
+fixture baseline 的 `authoritative_quality=false`，不能宣告质量门禁通过。
+
+真实章程影子快照位于
+`charter-rule-extraction-shadow-xiangtan-2025-v0.1.0/snapshot.json`，来自已提交湘潭大学
+2025 检索 baseline 文档，仅用于隔离旧版/新版差异。它使用脚本化模型边界替身，不写正式批次、
+规则集或 release，人工核对仍为 `PENDING_HUMAN_REVIEW`。
+
 第二次授权将 provider attempt 上限提高至 100 后，最终 v4 Prompt/Schema 已完成同版本
 20/20 全量通过；累计 50 次 provider attempt、约 0.99 元、未知费用 0。该结论只覆盖
 自然语言画像采集与确认，不代表完整资格报告或真实招生数据验收。详见该版本目录下

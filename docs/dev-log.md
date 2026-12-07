@@ -2,6 +2,26 @@
 
 项目开发过程中遇到的决策、踩坑与解决方案。
 
+## 2026-12-07 规则抽取 golden set、影子对比与版本化切换
+
+- 新增不可变 `charter-rule-extraction-hunan-2025-v0.1.0-draft`：18 个自包含 case，manifest
+  固化 case/dataset 双哈希、覆盖标签、版本和阈值。覆盖硬规则与提醒同块、25 项长目录、跨单元
+  条件/范围/例外、重复概述、代码碰撞、精确“商务英语”、无依据全专业、同条件不同范围、第二
+  十四条、中国农业大学多编号体检、语种、单科成绩、性别、毕业状态、特殊计划、HTML/PDF 文本/
+  表格异常及 Schema/缺单元恢复。
+- 新增规则抽取 evaluator 与拒绝覆盖输出的 CLI。指标包括硬召回、精确率、范围、证据 span、重复
+  率、Schema 恢复、单元闭合和越界扩围；高风险 recall=100%、越界范围/不可定位证据/未闭合单元
+  为 0 的绝对门禁不被均值抵消。草稿仍为 `PENDING_SIGNOFF`，fixture baseline 标记
+  `authoritative_quality=false`。
+- 新增湘潭大学 2025 真实章程快照上的隔离旧版/新版脚本化影子对比。新版发现英语语种硬规则，
+  旧版整块判为说明；报告列出 only-new 差异、来源哈希、失败单元和待人工核对状态，固定
+  `formal_state_mutated=false`，未创建正式批次、规则集或 release。
+- 迁移 96 新增不可变 `charter_rule_extraction_rollout_policy` 与批次 rollout 字段。worker 可显式
+  读取唯一 ACTIVE policy；缺失、未知或重复 ACTIVE 失败关闭。切换仅影响随后创建的新批次，回退
+  创建新的 LEGACY policy，不改历史批次或已发布 release。决策见 ADR-0064。
+- 未执行真实付费模型评测、真实数据库影子批次、人工 golden/影子签字、2811 份重抽或正式回退
+  演练；阻塞条件和上线检查见 `docs/charter-rule-extraction-rollout-handoff.md`。
+
 ## 2026-12-07 章程专业范围确定性编译
 
 - `source-unit-v1` 的规则 Schema 删除模型可直接填写的 `scope/major_group/major_code/major_codes`，只保留 `scope_basis + major_names + evidence`。抽取器在本进程拒绝模型越权返回计划代码，避免合法 Schema 之外的替换路径。

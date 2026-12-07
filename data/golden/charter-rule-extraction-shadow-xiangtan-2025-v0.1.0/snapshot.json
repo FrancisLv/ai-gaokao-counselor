@@ -1,0 +1,84 @@
+{
+  "snapshot_version": "charter-rule-extraction-shadow-xiangtan-2025-v0.1.0",
+  "source_baseline": "data/golden/baselines/retrieval-hunan-2025-v0.4.0-draft.vector.real-pending-signoff.json",
+  "source_release_id": "rel_real_2025_8b7c08a71dc6d68a375284ad",
+  "source_document_id": "doc_2025_eafdeb597333",
+  "source_chunk_id": "doc_2025_eafdeb597333_c0003",
+  "source_revision_id": "shadow-doc-2025-eafdeb597333",
+  "title": "湘潭大学2025年普通本科招生章程",
+  "school_name": "湘潭大学",
+  "school_id": "385",
+  "university_id": 10530,
+  "application_year": 2025,
+  "provinces": ["湖南"],
+  "categories": ["物理类", "历史类"],
+  "batches": ["本科批"],
+  "source_text": "【第四章 招生专业（类）及录取要求】\n\n高考综合改革省份的考生必须满足我校的招生专业选科要求，非改革省份的考生必须满足我校的招生专业文理科要求。学校2025年招生专业的专业名称、所在院系、学制、学费标准、高考综合改革省份的选科要求、非改革省份的文理科要求、中外合作办学等相关要求详见附件1（湘潭大学2025年普通本科招生专业一览表）；具体在各省（自治区、直辖市）的招生专业及相关类别，待我校分省分专业计划确定后，以各省（自治区、直辖市）招生考试机构公布的为准。\n\n英语类专业要求考生的外语应试语种为英语，其他专业原则上不限外语应试语种，考生进校后以英语、日语、法语、德语、西班牙语为公共外语安排教学。学校对往届生和应届生一视同仁，不作男女比例限制。\n\n学校艺术类专业招生（北京、上海、湖南、湖北、河南、河北、山东、广东）使用生源省（自治区、直辖市）美术类专业统考成绩，其他要求遵照教育部及生源地省级招生部门招生文件有关规定执行，具体要求以《湘潭大学2025年艺术类专业招生简章》为准。\n",
+  "plan_rows": [
+    {
+      "province": "湖南",
+      "year": 2025,
+      "category": "物理类",
+      "batch": "本科批",
+      "major_group": "（01）",
+      "major_code": "11",
+      "major_name": "英语",
+      "major_note": ""
+    },
+    {
+      "province": "湖南",
+      "year": 2025,
+      "category": "历史类",
+      "batch": "本科批",
+      "major_group": "（02）",
+      "major_code": "11",
+      "major_name": "英语",
+      "major_note": ""
+    }
+  ],
+  "legacy_response": {
+    "clause_classification": "ADVISORY",
+    "rules": [],
+    "review_note": "旧版将整块判为说明，没有形成英语语种硬规则。"
+  },
+  "source_unit_model": {
+    "default": {
+      "disposition": "NOT_RELEVANT",
+      "rules": [],
+      "review_note": "与报考资格无关。"
+    },
+    "units": {
+      "英语类专业要求": {
+        "disposition": "RULE",
+        "rules": [
+          {
+            "rule_key": "xiangtan-english-language",
+            "rule_type": "OTHER_HARD",
+            "scope_basis": "NAMED_MAJORS",
+            "major_names": ["英语"],
+            "required_profile_fields": ["foreign_language"],
+            "expression": {
+              "op": "NEQ",
+              "field": "foreign_language",
+              "value": "英语"
+            },
+            "reason_code": "FOREIGN_LANGUAGE_MISMATCH",
+            "evidence": [
+              {
+                "source_unit_id": "__UNIT__",
+                "quote": "英语类专业要求考生的外语应试语种为英语",
+                "role": "CONDITION"
+              },
+              {
+                "source_unit_id": "__UNIT__",
+                "quote": "英语类专业要求考生的外语应试语种为英语",
+                "role": "MAJOR_SCOPE"
+              }
+            ]
+          }
+        ],
+        "review_note": "新版把外语语种要求与无性别、应届限制拆开审核。"
+      }
+    }
+  }
+}

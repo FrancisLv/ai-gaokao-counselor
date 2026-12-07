@@ -1,0 +1,117 @@
+{
+  "batch_kind": "SHADOW",
+  "diff": {
+    "evidence_changes": [],
+    "expression_changes": [],
+    "only_new": [
+      {
+        "evidence": [
+          {
+            "end_offset": 19,
+            "quote": "英语类专业要求考生的外语应试语种为英语",
+            "quote_sha256": "02bfdb67d9e268b12f8324b622bbbc80a580953d4ba264fbeececec81ffb33b4",
+            "role": "CONDITION",
+            "source_unit_id": "rsu_f8fafee9d48c4672a87cf825",
+            "source_unit_sha256": "1b5d50b67e41e4ab3eedd7690ab3d7edeba259e2df2b0d24fb734bf0f516db04",
+            "start_offset": 0
+          },
+          {
+            "end_offset": 19,
+            "quote": "英语类专业要求考生的外语应试语种为英语",
+            "quote_sha256": "02bfdb67d9e268b12f8324b622bbbc80a580953d4ba264fbeececec81ffb33b4",
+            "role": "MAJOR_SCOPE",
+            "source_unit_id": "rsu_f8fafee9d48c4672a87cf825",
+            "source_unit_sha256": "1b5d50b67e41e4ab3eedd7690ab3d7edeba259e2df2b0d24fb734bf0f516db04",
+            "start_offset": 0
+          }
+        ],
+        "expression": {
+          "field": "foreign_language",
+          "op": "NEQ",
+          "value": "英语"
+        },
+        "major_names": [
+          "英语"
+        ],
+        "reason_code": "FOREIGN_LANGUAGE_MISMATCH",
+        "required_profile_fields": [
+          "foreign_language"
+        ],
+        "rule_key": "xiangtan-english-language",
+        "rule_type": "OTHER_HARD",
+        "scope": {
+          "application_year": 2025,
+          "batch": "本科批",
+          "province": "湖南",
+          "university_id": 10530
+        },
+        "scope_basis": "NAMED_MAJORS"
+      }
+    ],
+    "only_old": [],
+    "scope_changes": []
+  },
+  "diff_sha256": "b236665fce0438059ccc9969c4ce0c4062b6012f08e0e7e75a37c5194acf0c5a",
+  "formal_batches_modified": [],
+  "formal_state_mutated": false,
+  "model_mode": "SCRIPTED_FIXTURE",
+  "new": {
+    "candidate_count": 1,
+    "failure": null,
+    "parse_quality_codes": [],
+    "rule_count": 1,
+    "source_snapshot_sha256": "9ebf127bf5161649b14ae37e8ced04904ed0599a2d376b298139c861da20d7ea",
+    "succeeded": true,
+    "unit_count": 3,
+    "unit_outcomes": [
+      {
+        "disposition": "NOT_RELEVANT",
+        "failure_code": "",
+        "failure_message": "",
+        "unit_id": "rsu_1b2076ddb18a6c457b2ef659"
+      },
+      {
+        "disposition": "NOT_RELEVANT",
+        "failure_code": "",
+        "failure_message": "",
+        "unit_id": "rsu_04b887b8491e190d0d90f98d"
+      },
+      {
+        "disposition": "RULE",
+        "failure_code": "",
+        "failure_message": "",
+        "unit_id": "rsu_f8fafee9d48c4672a87cf825"
+      }
+    ]
+  },
+  "new_failure_units": [],
+  "new_version": "source-unit-v1",
+  "notice": "该影子报告使用真实章程快照和脚本化模型边界替身；不写正式批次、规则集或 release，也不替代真实模型与人工差异核对。",
+  "old": {
+    "candidate_count": 1,
+    "failure": null,
+    "rule_count": 0,
+    "source_snapshot_sha256": "af7d48ebcc1c071c3e9e2ac44d2d3527c1e4302bc8f55653aebde5fcccac5c4c",
+    "succeeded": true
+  },
+  "old_failure_candidates": [
+    {
+      "candidate_id": null,
+      "clause_classification": "ADVISORY",
+      "compile_reason": "旧版将整块判为说明，没有形成英语语种硬规则。",
+      "compile_status": "NEEDS_REVIEW"
+    }
+  ],
+  "old_version": "legacy-v1",
+  "releases_modified": [],
+  "review_status": "PENDING_HUMAN_REVIEW",
+  "source_snapshot": {
+    "snapshot_version": "charter-rule-extraction-shadow-xiangtan-2025-v0.1.0",
+    "source_baseline": "data/golden/baselines/retrieval-hunan-2025-v0.4.0-draft.vector.real-pending-signoff.json",
+    "source_chunk_id": "doc_2025_eafdeb597333_c0003",
+    "source_document_id": "doc_2025_eafdeb597333",
+    "source_release_id": "rel_real_2025_8b7c08a71dc6d68a375284ad",
+    "source_revision_id": "shadow-doc-2025-eafdeb597333"
+  },
+  "source_snapshot_sha256": "2522c1df25e6e0671a46c839ef797354483d88deb226f1ba82bbfeb2f71aa8ae"
+}
