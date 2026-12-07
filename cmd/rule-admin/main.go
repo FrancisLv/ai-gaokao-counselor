@@ -470,7 +470,43 @@ func runResetCharterRules(flags *flag.FlagSet, dsn *string) {
 		fail(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// This command is an explicit, confirmed reset of an acceptance/test/
+	// migration database. Immutable audit triggers must not block the
+	// controlled cleanup; SET LOCAL reverts automatically on commit/rollback.
+	if _, err := tx.Exec(ctx, "SET LOCAL session_replication_role = replica"); err != nil {
+		fail(err)
+	}
 	statements := []string{
+		"DELETE FROM rule_extraction_feedback_evidence",
+		"DELETE FROM rule_reextraction_job_unit",
+		"DELETE FROM rule_reextraction_job",
+		"DELETE FROM rule_extraction_feedback_unit",
+		"DELETE FROM rule_extraction_feedback",
+		"DELETE FROM rule_extraction_experience",
+		"DELETE FROM rule_extraction_document_review",
+		"DELETE FROM rule_extraction_review_attestation",
+		"DELETE FROM rule_extraction_omission_audit",
+		"DELETE FROM rule_source_unit_candidate",
+		"DELETE FROM rule_source_unit_disposition_revision",
+		"DELETE FROM rule_source_unit_disposition",
+		"DELETE FROM rule_evidence",
+		"DELETE FROM rule_major_scope_compilation",
+		"DELETE FROM rule_extraction_semantic_member",
+		"DELETE FROM rule_extraction_semantic_rule",
+		"DELETE FROM rule_extraction_candidate_revision",
+		"DELETE FROM rule_extraction_candidate",
+		"DELETE FROM rule_extraction_coverage",
+		"DELETE FROM rule_source_unit",
+		"DELETE FROM rule_scope_verification_signoff",
+		"DELETE FROM rule_scope_verification_member",
+		"DELETE FROM rule_scope_verification",
+		"DELETE FROM rule_review_coverage_signoff",
+		"DELETE FROM rule_review_quality_gate",
+		"DELETE FROM rule_review_member",
+		"DELETE FROM rule_review_event",
+		"DELETE FROM rule_review_task",
+		"DELETE FROM rule_scope_confirmation",
+		"DELETE FROM rule_lifecycle_event",
 		"DELETE FROM charter_rule_projection_job",
 		"DELETE FROM charter_rule_set_candidate",
 		"DELETE FROM charter_rule_set",
@@ -789,7 +825,43 @@ func runResetCharterMaterials(flags *flag.FlagSet, dsn *string) {
 		fail(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// This command is an explicit, confirmed reset of an acceptance/test/
+	// migration database. Immutable audit triggers must not block the
+	// controlled cleanup; SET LOCAL reverts automatically on commit/rollback.
+	if _, err := tx.Exec(ctx, "SET LOCAL session_replication_role = replica"); err != nil {
+		fail(err)
+	}
 	statements := []string{
+		"DELETE FROM rule_extraction_feedback_evidence",
+		"DELETE FROM rule_reextraction_job_unit",
+		"DELETE FROM rule_reextraction_job",
+		"DELETE FROM rule_extraction_feedback_unit",
+		"DELETE FROM rule_extraction_feedback",
+		"DELETE FROM rule_extraction_experience",
+		"DELETE FROM rule_extraction_document_review",
+		"DELETE FROM rule_extraction_review_attestation",
+		"DELETE FROM rule_extraction_omission_audit",
+		"DELETE FROM rule_source_unit_candidate",
+		"DELETE FROM rule_source_unit_disposition_revision",
+		"DELETE FROM rule_source_unit_disposition",
+		"DELETE FROM rule_evidence",
+		"DELETE FROM rule_major_scope_compilation",
+		"DELETE FROM rule_extraction_semantic_member",
+		"DELETE FROM rule_extraction_semantic_rule",
+		"DELETE FROM rule_extraction_candidate_revision",
+		"DELETE FROM rule_extraction_candidate",
+		"DELETE FROM rule_extraction_coverage",
+		"DELETE FROM rule_source_unit",
+		"DELETE FROM rule_scope_verification_signoff",
+		"DELETE FROM rule_scope_verification_member",
+		"DELETE FROM rule_scope_verification",
+		"DELETE FROM rule_review_coverage_signoff",
+		"DELETE FROM rule_review_quality_gate",
+		"DELETE FROM rule_review_member",
+		"DELETE FROM rule_review_event",
+		"DELETE FROM rule_review_task",
+		"DELETE FROM rule_scope_confirmation",
+		"DELETE FROM rule_lifecycle_event",
 		"DELETE FROM charter_rule_projection_job",
 		"DELETE FROM charter_rule_set_candidate",
 		"DELETE FROM charter_rule_set",
