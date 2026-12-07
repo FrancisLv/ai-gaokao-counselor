@@ -1102,6 +1102,32 @@ export async function confirmAdminCharterRuleAllMajors(input: {
   return parseResponse<CharterRuleReview>(response);
 }
 
+export async function setAdminCharterRuleSourceUnitDisposition(input: {
+  batchId: string;
+  docId: string;
+  unitId: string;
+  disposition: "NO_RULE_EXPLAINED";
+  rationale: string;
+  idempotencyKey: string;
+}): Promise<CharterRuleReview> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(
+      input.batchId,
+    )}/source-units/${encodeURIComponent(input.unitId)}:dispose`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        doc_id: input.docId,
+        disposition: input.disposition,
+        rationale: input.rationale,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<CharterRuleReview>(response);
+}
+
 export async function retryAdminRuleReextractionJob(input: {
   jobId: string;
   idempotencyKey: string;

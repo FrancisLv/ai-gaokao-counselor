@@ -36,7 +36,7 @@ profile-intake-hunan-2025-v0.1.0/
 当前规则抽取草稿：
 
 ```text
-charter-rule-extraction-hunan-2025-v0.1.0-draft/
+charter-rule-extraction-hunan-2025-v0.2.0-draft/
   cases.jsonl
   manifest.json
 ```
@@ -45,7 +45,8 @@ charter-rule-extraction-hunan-2025-v0.1.0-draft/
 代码碰撞、“商务英语”、无依据全专业、同条件不同范围、第二十四条、中国农业大学多编号体检、
 语种、单科成绩、性别、毕业状态、特殊计划、HTML/PDF 文本/表格异常和 Schema/缺单元恢复。
 manifest 固化 case 与 dataset 双哈希、文档数、抽取/Prompt/Schema/unitization/hard-cue 版本、
-覆盖标签和显式阈值；任何修改必须新建版本目录。当前 `owner_status=PENDING_SIGNOFF`，
+覆盖标签和显式阈值；期望证据还固化来源单元文本标记与字符偏移。任何修改必须新建版本目录。
+当前 `owner_status=PENDING_SIGNOFF`，
 fixture baseline 的 `authoritative_quality=false`，不能宣告质量门禁通过。
 
 真实章程影子快照位于

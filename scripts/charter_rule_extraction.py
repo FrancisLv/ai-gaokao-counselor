@@ -18,8 +18,10 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from charter_physical_rules import derive_physical_restriction_candidates
 import charter_physical_rules as physical
+from canonical_json import sha256_json
 from charter_major_scope import compile_major_scope
 from charter_rule_semantics import (
+    SOURCE_PRIORITY_DETERMINISTIC,
     SOURCE_PRIORITY_LLM,
     canonical_expression,
     deduplicate_rule_semantics,
@@ -93,12 +95,15 @@ class CharterRuleExtractionPolicy:
     prompt_version: str = SOURCE_UNIT_PROMPT_VERSION
     schema_key: str = SOURCE_UNIT_SCHEMA_KEY
     schema_version: str = SOURCE_UNIT_SCHEMA_VERSION
+    unitization_version: str = "source-units-v1"
+    hard_cue_inventory_version: str = "hard-cues-v1"
+    source_snapshot_sha256: str = ""
     feedback_context: str = ""
 
 
 @dataclass(frozen=True)
 class RuleModelRequest:
-    chunk_id: str
+    legacy_chunk_id: str
     school_name: str
     application_year: int
     section_path: str
@@ -209,7 +214,7 @@ class CharterRuleExtractionResult:
     source_snapshot_sha256: str
     source_units: RuleSourceUnitSet
     hard_cue_inventory: HardCueInventory
-    chunk_count: int
+    parsed_chunk_count: int
     candidates: tuple[dict[str, Any], ...]
     source_unit_count: int = 0
     unit_outcomes: tuple[RuleUnitOutcome, ...] = ()
@@ -586,7 +591,8 @@ def prefer_deterministic_physical_candidates(
     deterministic_keys = set()
     for candidate in deterministic:
         if (
-            candidate.get("compile_status") not in {"PENDING", "VALID"}
+            candidate.get("compile_status", "PENDING")
+            not in {"PENDING", "VALID"}
             or candidate.get("requires_manual_review")
         ):
             continue
@@ -666,14 +672,7 @@ def _attach_physical_template_ids(
 
 
 def _json_digest(value: Any) -> str:
-    return sha256_text(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        )
-    )
+    return sha256_json(value)
 
 
 def source_units_snapshot_sha256(unit_set: RuleSourceUnitSet) -> str:
@@ -718,6 +717,25 @@ def combined_source_units_snapshot_sha256(
     )
 
 
+def parsed_charter_snapshot_sha256(
+    items: list[Mapping[str, Any]],
+) -> str:
+    return _json_digest(
+        [
+            {
+                "revision_id": str(item.get("revision_id") or ""),
+                "text_sha256": sha256_text(
+                    str(item.get("text_content") or "")
+                ),
+                "parse_structure_sha256": str(
+                    item.get("parse_structure_sha256") or ""
+                ),
+            }
+            for item in items
+        ]
+    )
+
+
 class SourceUnitCharterRuleExtraction:
     def extract(
         self,
@@ -728,12 +746,19 @@ class SourceUnitCharterRuleExtraction:
             text=request.charter.text,
             structure=request.charter.parse_structure,
             structure_sha256=request.charter.parse_structure_sha256,
+            unitization_version=request.policy.unitization_version,
         )
         cue_inventory = (
             request.hard_cue_inventory
-            or inventory_hard_cues(source_units.units)
+            or inventory_hard_cues(
+                source_units.units,
+                version=request.policy.hard_cue_inventory_version,
+            )
         )
-        snapshot = source_units_snapshot_sha256(source_units)
+        snapshot = (
+            request.policy.source_snapshot_sha256
+            or source_units_snapshot_sha256(source_units)
+        )
         if not source_units.units:
             return CharterRuleExtractionResult(
                 source_revision_id=request.charter.source_revision_id,
@@ -741,7 +766,7 @@ class SourceUnitCharterRuleExtraction:
                 source_snapshot_sha256=snapshot,
                 source_units=source_units,
                 hard_cue_inventory=cue_inventory,
-                chunk_count=0,
+                parsed_chunk_count=0,
                 candidates=(),
                 source_unit_count=0,
                 failure=CharterRuleExtractionFailure(
@@ -811,7 +836,7 @@ class SourceUnitCharterRuleExtraction:
             source_snapshot_sha256=snapshot,
             source_units=source_units,
             hard_cue_inventory=cue_inventory,
-            chunk_count=0,
+            parsed_chunk_count=0,
             candidates=tuple(candidates),
             source_unit_count=len(source_units.units),
             unit_outcomes=tuple(outcomes),
@@ -889,7 +914,7 @@ class SourceUnitCharterRuleExtraction:
                     "source_revision_id": (
                         request.charter.source_revision_id
                     ),
-                    "chunk_id": f"{request.charter.document_id}:{unit_id}",
+                    "source_unit_id": unit_id,
                     "text_sha256": unit.text_sha256,
                 },
                 normalized_rule,
@@ -936,7 +961,7 @@ class SourceUnitCharterRuleExtraction:
                 "university_id": request.charter.university_id,
                 "application_year": request.charter.application_year,
                 "source_revision_id": request.charter.source_revision_id,
-                "chunk_id": f"{request.charter.document_id}:{unit_id}",
+                "source_unit_id": unit_id,
                 "text_sha256": unit.text_sha256,
             },
             normalized_rule,
@@ -956,6 +981,10 @@ class SourceUnitCharterRuleExtraction:
             canonical_major_scope=(
                 (semantic_rule or {}).get("canonical_major_scope")
             ),
+            compiled_offers=list(
+                (candidate.get("scope_compilation") or {}).get("offers")
+                or ()
+            ),
         )
 
     def _extract_units(
@@ -970,6 +999,7 @@ class SourceUnitCharterRuleExtraction:
         outcomes: list[RuleUnitOutcome] = []
         candidates: list[dict[str, Any]] = []
         attempts = 0
+        previous_context = ""
         for start in range(0, len(units), max_units):
             batch = units[start : start + max_units]
             batch_outcomes, batch_candidates, attempts = self._extract_batch(
@@ -978,9 +1008,14 @@ class SourceUnitCharterRuleExtraction:
                 snapshot,
                 depth=0,
                 attempts=attempts,
+                previous_context=previous_context,
             )
             outcomes.extend(batch_outcomes)
             candidates.extend(batch_candidates)
+            if batch:
+                previous_context = (
+                    f"{batch[-1].source_section}\n{batch[-1].text}"
+                ).strip()[:600]
         order = {
             unit.unit_id: index
             for index, unit in enumerate(units)
@@ -995,7 +1030,271 @@ class SourceUnitCharterRuleExtraction:
                 str(candidate["source_unit_id"])
             ]
         )
+        outcomes, candidates = self._merge_deterministic_physical_rules(
+            request,
+            units,
+            outcomes,
+            candidates,
+        )
         return outcomes, candidates
+
+    def _merge_deterministic_physical_rules(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        outcomes: list[RuleUnitOutcome],
+        candidates: list[dict[str, Any]],
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        outcome_by_unit = {
+            outcome.unit_id: outcome for outcome in outcomes
+        }
+        candidates_by_unit: dict[str, list[dict[str, Any]]] = {}
+        for candidate in candidates:
+            candidates_by_unit.setdefault(
+                str(candidate.get("source_unit_id") or ""),
+                [],
+            ).append(candidate)
+        merged: list[dict[str, Any]] = []
+        for unit in units:
+            deterministic = self._deterministic_physical_candidates(
+                request,
+                unit,
+            )
+            model_candidates = candidates_by_unit.get(unit.unit_id, [])
+            if not deterministic:
+                merged.extend(model_candidates)
+                continue
+            unit_candidates = prefer_deterministic_physical_candidates(
+                model_candidates,
+                deterministic,
+            )
+            merged.extend(unit_candidates)
+            outcome = outcome_by_unit[unit.unit_id]
+            rules = tuple(
+                dict(candidate["normalized_rule"])
+                for candidate in unit_candidates
+                if isinstance(candidate.get("normalized_rule"), dict)
+            )
+            evidence = tuple(
+                dict(item)
+                for rule in rules
+                for item in rule.get("evidence") or ()
+                if isinstance(item, Mapping)
+            )
+            outcome_by_unit[unit.unit_id] = RuleUnitOutcome(
+                unit_id=outcome.unit_id,
+                disposition="RULE" if rules else outcome.disposition,
+                rules=rules,
+                evidence=evidence,
+                review_note=(
+                    outcome.review_note
+                    or "确定性体检规则命中，已覆盖模型漏抽。"
+                ),
+                failure_code="" if rules else outcome.failure_code,
+                failure_message="" if rules else outcome.failure_message,
+                attempt_count=outcome.attempt_count,
+                split_depth=outcome.split_depth,
+            )
+        order = {unit.unit_id: index for index, unit in enumerate(units)}
+        merged.sort(
+            key=lambda candidate: (
+                order[str(candidate.get("source_unit_id") or "")],
+                int(candidate.get("source_priority") or 0),
+                str(candidate.get("candidate_id") or ""),
+            )
+        )
+        return (
+            [outcome_by_unit[unit.unit_id] for unit in units],
+            merged,
+        )
+
+    def _deterministic_physical_candidates(
+        self,
+        request: CharterRuleExtractionRequest,
+        unit: RuleSourceUnit,
+    ) -> list[dict[str, Any]]:
+        province = (
+            request.charter.provinces[0]
+            if len(request.charter.provinces) == 1
+            else ""
+        )
+        batch = (
+            request.charter.batches[0]
+            if len(request.charter.batches) == 1
+            else ""
+        )
+        chunk = {
+            "doc_id": request.charter.document_id,
+            "source_unit_id": unit.unit_id,
+            "source_revision_id": request.charter.source_revision_id,
+            "section_path": unit.source_section,
+            "source_section": unit.source_section,
+            "text": unit.text,
+            "text_sha256": unit.text_sha256,
+            "province": province,
+            "batch": batch,
+            "application_year": request.charter.application_year,
+            "university_id": request.charter.university_id,
+        }
+        candidates = derive_physical_restriction_candidates(
+            chunk=chunk,
+            plan_rows=[dict(row) for row in request.plan.rows],
+            province_adapter=request.plan.province_adapter,
+        )
+        for candidate in candidates:
+            normalized_rule = candidate.get("normalized_rule")
+            if not isinstance(normalized_rule, dict):
+                continue
+            quote = self._physical_evidence_quote(unit.text)
+            if not quote:
+                continue
+            start = unit.text.index(quote)
+            evidence = [
+                {
+                    "source_unit_id": unit.unit_id,
+                    "quote": quote,
+                    "role": role,
+                    "start_offset": start,
+                    "end_offset": start + len(quote),
+                    "quote_sha256": sha256_text(quote),
+                    "source_unit_sha256": unit.text_sha256,
+                }
+                for role in ("CONDITION", "MAJOR_SCOPE")
+            ]
+            normalized_rule["evidence"] = evidence
+            normalized_rule["scope_basis"] = "NAMED_MAJORS"
+            normalized_rule["major_names"] = [
+                str(row.get("major_name") or "")
+                for row in request.plan.rows
+                if str(row.get("major_code") or "")
+                in {
+                    str(value)
+                    for value in (
+                        normalized_rule.get("scope") or {}
+                    ).get("major_codes")
+                    or ()
+                }
+            ]
+            candidate["source_unit_id"] = unit.unit_id
+            candidate.pop("chunk_id", None)
+            candidate["source_priority"] = SOURCE_PRIORITY_DETERMINISTIC
+            candidate["scope_compilation"] = (
+                self._deterministic_scope_compilation(
+                    request,
+                    normalized_rule,
+                )
+            )
+            if candidate["scope_compilation"]["status"] == "COMPILED":
+                candidate["compile_status"] = "VALID"
+            else:
+                candidate["compile_status"] = "NEEDS_REVIEW"
+                candidate["requires_manual_review"] = True
+        return candidates
+
+    def _deterministic_scope_compilation(
+        self,
+        request: CharterRuleExtractionRequest,
+        normalized_rule: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        scope = normalized_rule.get("scope")
+        scope = scope if isinstance(scope, Mapping) else {}
+        codes = {
+            str(value)
+            for value in scope.get("major_codes") or ()
+            if str(value)
+        }
+        category = str(scope.get("category") or "")
+        batch = str(scope.get("batch") or "")
+        rows = [
+            row
+            for row in request.plan.rows
+            if str(row.get("major_code") or "") in codes
+            and (not category or str(row.get("category") or "") == category)
+            and (not batch or str(row.get("batch") or "") == batch)
+        ]
+        offers = sorted(
+            (
+                {
+                    "province": str(row.get("province") or ""),
+                    "application_year": int(
+                        row.get("year")
+                        or row.get("application_year")
+                        or 0
+                    ),
+                    "category": str(row.get("category") or ""),
+                    "batch": str(row.get("batch") or ""),
+                    "major_group": str(row.get("major_group") or ""),
+                    "major_code": str(row.get("major_code") or ""),
+                    "major_name": str(row.get("major_name") or ""),
+                    "major_note": str(row.get("major_note") or ""),
+                }
+                for row in rows
+            ),
+            key=lambda offer: tuple(str(value) for value in offer.values()),
+        )
+        matched_codes = {
+            str(offer["major_code"]) for offer in offers
+        }
+        status = (
+            "COMPILED"
+            if codes and matched_codes == codes
+            else "NEEDS_REVIEW"
+        )
+        return {
+            "scope_basis": "NAMED_MAJORS",
+            "source_major_names": [
+                str(offer["major_name"]) for offer in offers
+            ],
+            "status": status,
+            "offers": offers,
+            "matches": [],
+            "missing_major_names": sorted(codes - matched_codes),
+            "ambiguous_major_names": [],
+            "diagnostics": [
+                {
+                    "code": (
+                        "DETERMINISTIC_PHYSICAL_SCOPE_COMPILED"
+                        if status == "COMPILED"
+                        else "DETERMINISTIC_PHYSICAL_SCOPE_INCOMPLETE"
+                    )
+                }
+            ],
+            "adapter_version": (
+                request.plan.province_adapter.adapter_version
+                if request.plan.province_adapter
+                else ""
+            ),
+            "adapter_sha256": (
+                request.plan.province_adapter.adapter_sha256
+                if request.plan.province_adapter
+                else ""
+            ),
+            "plan_snapshot_sha256": "",
+            "dependency_sha256": _json_digest(
+                {
+                    "scope": dict(scope),
+                    "offers": offers,
+                }
+            ),
+        }
+
+    @staticmethod
+    def _physical_evidence_quote(text: str) -> str:
+        for sentence in re.split(r"(?<=[。；;])", text):
+            sentence = sentence.strip()
+            if sentence and any(
+                marker in sentence
+                for marker in ("色弱", "色盲", "色觉", "颜色")
+            ):
+                if "\n" in sentence:
+                    sentence = sentence.rsplit("\n", 1)[-1].strip()
+                sentence = re.sub(
+                    r"^[（(][一二三四五六七八九十0-9]+[）)]\s*",
+                    "",
+                    sentence,
+                )
+                return sentence
+        return ""
 
     def _extract_batch(
         self,
@@ -1005,6 +1304,7 @@ class SourceUnitCharterRuleExtraction:
         *,
         depth: int,
         attempts: int,
+        previous_context: str,
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]], int]:
         local_attempts = 0
         while True:
@@ -1032,6 +1332,7 @@ class SourceUnitCharterRuleExtraction:
                     snapshot,
                     depth=depth,
                     attempt_count=attempts,
+                    previous_context=previous_context,
                 )
                 return outcomes, candidates, attempts
             except RuleModelRecoverableError as exc:
@@ -1060,6 +1361,7 @@ class SourceUnitCharterRuleExtraction:
                             snapshot,
                             depth=depth + 1,
                             attempts=attempts,
+                            previous_context=previous_context,
                         )
                     )
                     right_outcomes, right_candidates, attempts = (
@@ -1069,6 +1371,10 @@ class SourceUnitCharterRuleExtraction:
                             snapshot,
                             depth=depth + 1,
                             attempts=attempts,
+                            previous_context=(
+                                f"{units[middle - 1].source_section}\n"
+                                f"{units[middle - 1].text}"
+                            ).strip()[:600],
                         )
                     )
                     return (
@@ -1100,9 +1406,10 @@ class SourceUnitCharterRuleExtraction:
         *,
         depth: int,
         attempt_count: int,
+        previous_context: str,
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         model_units = []
-        previous_context = ""
+        previous_context = previous_context[-600:]
         for unit in units:
             model_units.append(
                 RuleModelUnitInput(
@@ -1435,7 +1742,7 @@ class SourceUnitCharterRuleExtraction:
         candidate = validate_candidate(
             {
                 "doc_id": request.charter.document_id,
-                "chunk_id": f"{request.charter.document_id}:{unit.unit_id}",
+                "source_unit_id": unit.unit_id,
                 "source_section": unit.source_section,
                 "source_text": unit.text,
                 "clause_classification": "HARD_REQUIREMENT",
@@ -1445,6 +1752,7 @@ class SourceUnitCharterRuleExtraction:
             profile_fields=dict(request.policy.profile_fields),
             plan_rows=[dict(row) for row in request.plan.rows],
         )
+        candidate.pop("chunk_id", None)
         candidate["source_unit_id"] = unit.unit_id
         candidate["source_priority"] = SOURCE_PRIORITY_LLM
         candidate["scope_compilation"] = self._compile_scope(
@@ -1552,7 +1860,7 @@ class SourceUnitCharterRuleExtraction:
             source_snapshot_sha256=snapshot,
             source_units=source_units,
             hard_cue_inventory=cue_inventory,
-            chunk_count=0,
+            parsed_chunk_count=0,
             candidates=(),
             source_unit_count=len(source_units.units),
             failure=CharterRuleExtractionFailure(
@@ -1585,7 +1893,7 @@ class LegacyCharterRuleExtraction:
                 source_snapshot_sha256=snapshot,
                 source_units=source_units,
                 hard_cue_inventory=cue_inventory,
-                chunk_count=0,
+                parsed_chunk_count=0,
                 candidates=(),
                 failure=CharterRuleExtractionFailure(
                     code="PARSED_TEXT_EMPTY",
@@ -1600,7 +1908,7 @@ class LegacyCharterRuleExtraction:
                 try:
                     output = request.rule_model.extract(
                         RuleModelRequest(
-                            chunk_id=chunk["chunk_id"],
+                            legacy_chunk_id=chunk["chunk_id"],
                             school_name=request.charter.school_name,
                             application_year=request.charter.application_year,
                             section_path=chunk["section_path"],
@@ -1688,7 +1996,7 @@ class LegacyCharterRuleExtraction:
                 source_snapshot_sha256=snapshot,
                 source_units=source_units,
                 hard_cue_inventory=cue_inventory,
-                chunk_count=len(chunk_rows),
+                parsed_chunk_count=len(chunk_rows),
                 candidates=tuple(candidates),
                 rule_templates=tuple(templates.values()),
                 failure=CharterRuleExtractionFailure(
@@ -1703,7 +2011,7 @@ class LegacyCharterRuleExtraction:
             source_snapshot_sha256=snapshot,
             source_units=source_units,
             hard_cue_inventory=cue_inventory,
-            chunk_count=len(chunk_rows),
+            parsed_chunk_count=len(chunk_rows),
             candidates=tuple(candidates),
             rule_templates=tuple(templates.values()),
         )

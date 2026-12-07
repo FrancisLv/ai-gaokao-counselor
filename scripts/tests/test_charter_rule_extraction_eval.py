@@ -22,7 +22,7 @@ DATASET = (
     ROOT
     / "data"
     / "golden"
-    / "charter-rule-extraction-hunan-2025-v0.1.0-draft"
+    / "charter-rule-extraction-hunan-2025-v0.2.0-draft"
 )
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
@@ -69,8 +69,81 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         self.assertEqual(report["metrics"]["hard_precision"], 1.0)
         self.assertEqual(report["metrics"]["scope_accuracy"], 1.0)
         self.assertEqual(report["metrics"]["evidence_span_accuracy"], 1.0)
+        self.assertEqual(report["metrics"]["high_risk_recall"], 1.0)
+        self.assertIn("OTHER_HARD", report["metrics_by_rule_type"])
+        self.assertIn(
+            "PHYSICAL_RESTRICTION",
+            report["metrics_by_rule_type"],
+        )
+        self.assertIn("TXT", report["metrics_by_document_format"])
+        self.assertIn("HTML", report["metrics_by_document_format"])
         self.assertEqual(report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
         self.assertEqual(report["failed_case_ids"], [])
+
+    def test_evidence_requires_explicit_source_unit_and_offsets(self) -> None:
+        dataset = MODULE.load_dataset(DATASET)
+        case = dict(dataset.cases[0])
+        expected_rules = [dict(rule) for rule in case["expected_rules"]]
+        evidence = [
+            dict(item) for item in expected_rules[0]["expected_evidence"]
+        ]
+        evidence[0].update(
+            {
+                "source_unit_text_contains": "英语专业限招英语语种考生。",
+                "start_offset": 0,
+                "end_offset": 13,
+            }
+        )
+        expected_rules[0]["expected_evidence"] = evidence
+        case["expected_rules"] = expected_rules
+        broken = replace(dataset, cases=(case,))
+
+        report = MODULE.evaluate_dataset(broken)
+
+        self.assertLess(report["metrics"]["evidence_span_accuracy"], 1.0)
+        self.assertIn(
+            "EVIDENCE_MISMATCH",
+            {
+                failure["kind"]
+                for failure in report["case_results"][0]["failures"]
+            },
+        )
+
+    def test_duplicate_identity_includes_evidence_rule_group(self) -> None:
+        rule = {
+            "rule_type": "OTHER_HARD",
+            "expression": {
+                "op": "NEQ",
+                "field": "foreign_language",
+                "value": "英语",
+            },
+            "scope_basis": "NAMED_MAJORS",
+            "major_names": ["英语"],
+            "evidence": [
+                {
+                    "source_unit_id": "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                    "quote": "英语专业限招英语语种考生。",
+                }
+            ],
+        }
+        first = MODULE._rule_signature(
+            rule,
+            {
+                "rsu_aaaaaaaaaaaaaaaaaaaaaaaa": (
+                    "rsg_aaaaaaaaaaaaaaaaaaaaaaaa"
+                )
+            },
+        )
+        second = MODULE._rule_signature(
+            rule,
+            {
+                "rsu_aaaaaaaaaaaaaaaaaaaaaaaa": (
+                    "rsg_bbbbbbbbbbbbbbbbbbbbbbbb"
+                )
+            },
+        )
+
+        self.assertNotEqual(first, second)
 
     def test_signed_high_risk_set_passes_but_scope_expansion_fails_closed(
         self,

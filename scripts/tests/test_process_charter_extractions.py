@@ -760,6 +760,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                     "field": "physical_exam.color_vision",
                     "value": "COLOR_WEAK",
                 },
+                "scope": {"major_codes": ["16"]},
             },
         }
         info = {"clause_classification": "NOT_RELEVANT", "normalized_rule": None}
@@ -1061,7 +1062,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             run_id="run-id",
         )
         request = MODULE.RuleModelRequest(
-            chunk_id="chunk-1",
+            legacy_chunk_id="chunk-1",
             school_name="测试大学",
             application_year=2025,
             section_path="第二章 > 第十条",

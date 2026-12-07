@@ -276,3 +276,4 @@
 | [0062](docs/adr/0062-charter-rule-extraction-seam-and-coverage-unit.md) | 章程规则抽取使用高层 seam，规则来源单元覆盖账本作为完整性单位 |
 | [0063](docs/adr/0063-rule-semantic-identity-and-evidence-dedup.md) | 规则按规范表达式、完整专业范围和证据组去重，确定性来源只优先成为代表 |
 | [0064](docs/adr/0064-charter-rule-extraction-versioned-rollout.md) | 规则抽取以签字 golden gate 和版本化 rollout policy 切换，回退创建新 policy |
+| [0065](docs/adr/0065-reextract-by-source-unit-in-same-ledger.md) | 按来源单元重新抽取并更新同一覆盖账本 |

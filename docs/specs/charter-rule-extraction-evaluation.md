@@ -18,7 +18,7 @@
 当前草稿目录：
 
 ```text
-data/golden/charter-rule-extraction-hunan-2025-v0.1.0-draft/
+data/golden/charter-rule-extraction-hunan-2025-v0.2.0-draft/
   cases.jsonl
   manifest.json
 ```
@@ -34,17 +34,19 @@ data/golden/charter-rule-extraction-hunan-2025-v0.1.0-draft/
 
 ## 3. 指标
 
-规则匹配身份为 `rule_type + 规范表达式 + scope_basis + 专业名称集合`。同一语义已确定性去重时，
-只计语义代表，不把成员候选重复计分。
+规则匹配身份为 `rule_type + 规范表达式 + scope_basis + 专业名称集合`；重复率统计再纳入
+证据所属规则组。同一语义已确定性去重时，只计语义代表，不把成员候选重复计分。
 
 - `hard_recall = 匹配期望硬规则数 / 期望硬规则数`
 - `hard_precision = 匹配规则数 / 预测语义代表规则数`
 - `scope_accuracy = offer 集合完全相等且期望状态一致的匹配规则数 / 匹配规则数`
-- `evidence_span_accuracy = 必需证据角色、quote、来源单元和显式偏移全部正确的规则数 / 匹配规则数`
+- `evidence_span_accuracy = 必需证据角色、quote、来源单元标记和显式偏移全部正确的规则数 / 匹配规则数`
 - `duplicate_rate = 预测语义代表中的重复身份数 / 预测规则数`
 - `schema_recovery_rate = 注入恢复后完整恢复的 case 数 / 注入恢复 case 数`
 - `unit_closure_rate = 非 UNSUPPORTED 终态单元数 / 总单元数`
 - `unsafe_scope_expansion_count = 无依据全专业、禁用专业扩围或未消歧扩围计数`
+- `high_risk_recall = 匹配的 HIGH 规则数 / 标注 HIGH 规则数`
+- 报告同时按 `rule_type` 和 `document_format` 输出召回、精确率、范围与证据 span 指标。
 
 高风险绝对门禁不受平均值冲抵：
 
@@ -112,3 +114,8 @@ policy 均失败关闭。policy 只决定随后创建的新抽取批次，历史
 从影子进入 `SOURCE_UNIT` 的激活证据至少要求：签字 golden set、高风险 recall 100%、越界范围 0、
 不可定位证据 0、未闭合单元 0、critical case 全通过、真实影子人工 PASS、critical diff 均已处置、
 回退演练 PASS。
+
+评测与影子证据必须持久化到迁移 97 的不可变 attestation。激活按 `eval_attestation_id`、
+`report_sha256`、`shadow_batch_id` 和 `shadow_review_sha256` 从数据库读取，重新验证报告内容
+哈希、数据集身份、Prompt/Schema/unitization/hard-cue 版本及 `real_batch=true`；不接受调用方
+临时拼装的 PASS 指标。

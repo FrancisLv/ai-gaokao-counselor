@@ -167,6 +167,96 @@ func TestDefaultCharterTextParserPreservesHTMLTableRelations(t *testing.T) {
 	}
 }
 
+func TestDefaultCharterTextParserAnnotatesChapterArticleAndContextRoles(
+	t *testing.T,
+) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.html",
+		"text/html",
+		[]byte(`<html><body><main>
+			<h2>第二章 录取规则</h2>
+			<p>本章规则适用于后续条款。</p>
+			<p>第十七条 外语语种</p>
+			<p>英语专业限招英语语种考生。</p>
+			<ul><li>商务英语专业同样适用。</li></ul>
+			<p>第十八条 体检要求</p>
+			<p>色弱考生不得报考农学专业。</p>
+		</main></body></html>`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	blocks := result.Structure.Blocks
+	if len(blocks) != 7 {
+		t.Fatalf("blocks = %#v", blocks)
+	}
+	if blocks[1].Role != "CONTEXT" ||
+		blocks[1].ArticleLabel != "" ||
+		len(blocks[1].SectionPath) != 1 ||
+		blocks[1].SectionPath[0] != "第二章 录取规则" {
+		t.Fatalf("chapter introduction = %#v", blocks[1])
+	}
+	for _, index := range []int{3, 4} {
+		block := blocks[index]
+		if block.Role != "BODY" ||
+			block.ArticleLabel != "第十七条 外语语种" ||
+			len(block.SectionPath) != 2 ||
+			block.SectionPath[0] != "第二章 录取规则" ||
+			block.SectionPath[1] != "第十七条 外语语种" {
+			t.Fatalf("article block %d = %#v", index, block)
+		}
+	}
+	if blocks[2].Role != "CONTEXT" ||
+		blocks[2].ArticleLabel != "第十七条 外语语种" {
+		t.Fatalf("article heading = %#v", blocks[2])
+	}
+	if blocks[5].Role != "CONTEXT" ||
+		blocks[6].Role != "BODY" ||
+		blocks[6].ArticleLabel != "第十八条 体检要求" {
+		t.Fatalf("second article = %#v", blocks[5:])
+	}
+}
+
+func TestDefaultCharterTextParserAnnotatesPlainTextArticles(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"第一章 录取规则\n"+
+				"本章说明。\n"+
+				"第十七条 外语语种\n"+
+				"英语专业限招英语语种考生。\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	var body *CharterStructureBlock
+	for index := range result.Structure.Blocks {
+		block := &result.Structure.Blocks[index]
+		if block.Text == "英语专业限招英语语种考生。" {
+			body = block
+		}
+	}
+	if body == nil ||
+		body.Role != "BODY" ||
+		body.ArticleLabel != "第十七条 外语语种" ||
+		fmt.Sprint(body.SectionPath) !=
+			fmt.Sprint([]string{"第一章 录取规则", "第十七条 外语语种"}) {
+		t.Fatalf("body = %#v", body)
+	}
+}
+
 func TestDefaultCharterTextParserDiagnosesIncompleteHTMLTable(t *testing.T) {
 	parser := DefaultCharterTextParser{}
 	result, err := parser.Parse(

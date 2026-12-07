@@ -487,33 +487,25 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	); !errors.Is(err, ErrAdminConflict) {
 		t.Fatalf("unresolved unit completion error = %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO rule_source_unit_disposition (
-			batch_id, unit_id, disposition, disposition_source,
-			rationale, decided_by
-		) VALUES (
-			$1::uuid, $2, 'NO_RULE_EXPLAINED', 'TEST_REVIEW',
-			'学校地址不是报考资格规则', $3
-		)`,
-		batchID,
-		unitTwoID,
+	manualReview, err := admin.SetCharterRuleSourceUnitDisposition(
+		ctx,
 		reviewerID,
-	); err != nil {
+		CharterRuleSourceUnitDispositionInput{
+			BatchID:        batchID,
+			DocID:          docID,
+			UnitID:         unitTwoID,
+			Disposition:    "NO_RULE_EXPLAINED",
+			Rationale:      "学校地址不是报考资格规则",
+			IdempotencyKey: "manual-no-rule-1",
+		},
+	)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE rule_extraction_coverage
-		SET disposed_units = 2,
-		    unresolved_units = 0,
-		    unresolved_zero_candidate_units = 0,
-		    no_rule_explained_units = 1,
-		    ledger_sha256 = $3
-		WHERE batch_id = $1::uuid AND doc_id = $2`,
-		batchID,
-		docID,
-		strings.Repeat("e", 64),
-	); err != nil {
-		t.Fatal(err)
+	if manualReview.Coverage == nil ||
+		manualReview.Coverage.UnresolvedUnits != 0 ||
+		manualReview.Coverage.NoRuleExplainedUnits != 1 {
+		t.Fatalf("manual disposition coverage = %#v", manualReview.Coverage)
 	}
 	completed, err := admin.CompleteCharterRuleExtractionReview(
 		ctx,

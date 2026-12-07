@@ -611,6 +611,64 @@ func TestCharterAdminHTTPReturnsMissingMetadataFields(t *testing.T) {
 	}
 }
 
+func TestCharterRuleSourceUnitDispositionHTTPAcceptsNamedNoRuleReason(
+	t *testing.T,
+) {
+	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		admin,
+	))
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	body, err := json.Marshal(map[string]string{
+		"doc_id":          "charter:revision-1",
+		"disposition":     "NO_RULE_EXPLAINED",
+		"rationale":       "该条仅说明校园地址，不构成报考资格条件。",
+		"idempotency_key": "dispose-no-rule-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+
+			"/v1/admin/charter-rule-reviews/batch-1/source-units/"+
+			"rsu_aaaaaaaaaaaaaaaaaaaaaaaa:dispose",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		var payload map[string]any
+		_ = json.NewDecoder(response.Body).Decode(&payload)
+		t.Fatalf("status = %d payload = %#v", response.StatusCode, payload)
+	}
+	if admin.sourceUnitDisposition.Disposition != "NO_RULE_EXPLAINED" ||
+		admin.sourceUnitDisposition.Rationale == "" ||
+		admin.sourceUnitDisposition.UnitID !=
+			"rsu_aaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf(
+			"source unit disposition = %#v",
+			admin.sourceUnitDisposition,
+		)
+	}
+}
+
 func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing.T) {
 	admin := &fakeAdminStore{
 		roles: []string{"RULE_REVIEWER"},

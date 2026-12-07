@@ -1,13 +1,13 @@
 """Deterministic semantic identity and deduplication for charter rules."""
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from charter_rule_source_units import RuleSourceUnit
+from canonical_json import compact_json, sha256_json
 
 
 SEMANTIC_RULES_VERSION = "semantic-rules-v1"
@@ -51,7 +51,7 @@ class RuleSemanticIdentity:
 
     @property
     def identity_sha256(self) -> str:
-        return _sha256_json(self.as_dict())
+        return sha256_json(self.as_dict())
 
     @property
     def semantic_rule_id(self) -> str:
@@ -76,19 +76,19 @@ def canonical_expression(value: Any) -> Any:
         if isinstance(values, list):
             normalized["values"] = sorted(
                 {
-                    _compact_json(item): item
+            compact_json(item): item
                     for item in values
                 }.values(),
-                key=_compact_json,
+                key=compact_json,
             )
     if operation in _COMMUTATIVE_TREE_OPERATIONS:
         children = normalized.get("children")
         if isinstance(children, list):
-            normalized["children"] = sorted(children, key=_compact_json)
+            normalized["children"] = sorted(children, key=compact_json)
         elif "left" in normalized and "right" in normalized:
             left, right = sorted(
                 (normalized["left"], normalized["right"]),
-                key=_compact_json,
+                key=compact_json,
             )
             normalized["left"] = left
             normalized["right"] = right
@@ -103,15 +103,15 @@ def canonical_major_scope(
         raise ValueError("SEMANTIC_SCOPE_COMPILATION_MISSING")
     offers = sorted(
         {
-            _compact_json(_canonical_offer(offer)): _canonical_offer(offer)
+            compact_json(_canonical_offer(offer)): _canonical_offer(offer)
             for offer in compilation.get("offers") or []
             if isinstance(offer, Mapping)
         }.values(),
-        key=_compact_json,
+        key=compact_json,
     )
     contexts = sorted(
         {
-            _compact_json(context): context
+            compact_json(context): context
             for context in (
                 {
                     "province": offer["province"],
@@ -122,7 +122,7 @@ def canonical_major_scope(
                 for offer in offers
             )
         }.values(),
-        key=_compact_json,
+        key=compact_json,
     )
     if not contexts:
         normalized_rule = candidate.get("normalized_rule")
@@ -224,7 +224,7 @@ def deduplicate_rule_semantics(
                 identity.canonical_major_scope
             ),
             "evidence_group": list(identity.evidence_group),
-            "evidence_group_sha256": _sha256_json(
+            "evidence_group_sha256": sha256_json(
                 list(identity.evidence_group)
             ),
             "university_id": identity.university_id,
@@ -276,7 +276,7 @@ def semantic_rules_sha256(
             if group.get("semantic_identity_sha256")
         }
     )
-    return _sha256_json(
+    return sha256_json(
         {
             "version": SEMANTIC_RULES_VERSION,
             "selected_provinces": sorted(
@@ -285,8 +285,6 @@ def semantic_rules_sha256(
             "semantic_identity_sha256": identities,
         }
     )
-
-
 def _identity_for_candidate(
     candidate: Mapping[str, Any],
     unit_by_id: Mapping[str, RuleSourceUnit],
@@ -327,7 +325,7 @@ def _identity_for_candidate(
     )
     if not evidence_group:
         return None
-    candidate["semantic_candidate_ref"] = _sha256_json(
+    candidate["semantic_candidate_ref"] = sha256_json(
         {
             "source_unit_id": str(candidate.get("source_unit_id") or ""),
             "canonical_rule": canonical_expression(normalized_rule),
@@ -359,8 +357,8 @@ def _representative_sort_key(
     }
     return (
         int(candidate.get("source_priority", SOURCE_PRIORITY_LLM)),
-        _sha256_json(list(identity.evidence_group)),
-        _sha256_json(payload),
+        sha256_json(list(identity.evidence_group)),
+        sha256_json(payload),
         unit.start if unit else 0,
         unit.end if unit else 0,
         int(evidence[0].get("start_offset") or 0)
@@ -395,16 +393,3 @@ def _sorted_normalized_strings(values: Any) -> list[str]:
             if str(value).strip()
         }
     )
-
-
-def _compact_json(value: Any) -> str:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-
-
-def _sha256_json(value: Any) -> str:
-    return hashlib.sha256(_compact_json(value).encode("utf-8")).hexdigest()

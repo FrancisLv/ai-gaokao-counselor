@@ -4,6 +4,21 @@
 
 ## 2026-12-07 规则抽取 golden set、影子对比与版本化切换
 
+- review 修复把 golden 草稿复制为 `v0.2.0-draft`，为每条期望证据固化来源单元文本标记和字符
+  偏移；重复率身份加入证据规则组，评测增加高风险 recall 及按规则类型/文档格式的分组指标。
+- `CharterRuleExtraction` seam 已上收来源单元枚举和硬提示盘点：worker 只提交完整章程、计划
+  快照、政策和模型 adapter；新批次使用 policy 中冻结的 Prompt/Schema/unitization/hard-cue
+  版本。跨传输批次保留前一来源单元上下文，递归拆分时右半批继承左半批末尾。
+- 解析结构现在给正文块标注章节路径、真实条款标签和 `CONTEXT/BODY` 角色；章标题与概述只作
+  上下文，不同条款生成不同 `clause_group_id`。source-unit 路径重新接入确定性体检规则，并把
+  命中单元提升为 `RULE`；专业组范围按组上下文编译，全专业明确范围会扣除例外 offer。
+- 人工 `NO_RULE_EXPLAINED` 通过服务端来源单元处置接口写入不可变修订并重算覆盖账本；前端把
+  `NOT_RELEVANT` 显示为机器判断无关内容，只有人工签署显示“已审核说明无需规则”。
+- 迁移 97 新增不可变评测与影子证明。activation 不再信任调用方传入的 PASS 字典，而是按
+  attestation id、报告哈希、数据集哈希、版本字段和真实批次状态读取数据库记录；脚本化 fixture
+  明确不能解锁 `SOURCE_UNIT`。
+- ADR 重抽决策编号冲突修正为 `0065`，并增加 ADR 编号唯一性回归。
+
 - 新增不可变 `charter-rule-extraction-hunan-2025-v0.1.0-draft`：18 个自包含 case，manifest
   固化 case/dataset 双哈希、覆盖标签、版本和阈值。覆盖硬规则与提醒同块、25 项长目录、跨单元
   条件/范围/例外、重复概述、代码碰撞、精确“商务英语”、无依据全专业、同条件不同范围、第二

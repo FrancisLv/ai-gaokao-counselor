@@ -82,11 +82,15 @@ def _rules(result) -> list[dict[str, Any]]:
     ]
 
 
-def _scope(result, signature: tuple[str, str, str, tuple[str, ...]]):
+def _scope(result, signature, unit_to_group):
     for candidate in result.candidates:
         if (
             isinstance(candidate.get("normalized_rule"), dict)
-            and _rule_signature(candidate["normalized_rule"]) == signature
+            and _rule_signature(
+                candidate["normalized_rule"],
+                unit_to_group,
+            )
+            == signature
             and (
                 not candidate.get("semantic_rule_id")
                 or candidate.get("semantic_representative")
@@ -102,11 +106,15 @@ def _scope(result, signature: tuple[str, str, str, tuple[str, ...]]):
     return {"status": "", "offers": []}
 
 
-def _evidence(result, signature: tuple[str, str, str, tuple[str, ...]]):
+def _evidence(result, signature, unit_to_group):
     for candidate in result.candidates:
         if (
             isinstance(candidate.get("normalized_rule"), dict)
-            and _rule_signature(candidate["normalized_rule"]) == signature
+            and _rule_signature(
+                candidate["normalized_rule"],
+                unit_to_group,
+            )
+            == signature
             and (
                 not candidate.get("semantic_rule_id")
                 or candidate.get("semantic_representative")
@@ -121,11 +129,21 @@ def _evidence(result, signature: tuple[str, str, str, tuple[str, ...]]):
 def _diff(old_result, new_result) -> dict[str, Any]:
     old_rules = _rules(old_result)
     new_rules = _rules(new_result)
+    old_unit_to_group = {
+        unit.unit_id: unit.clause_group_id
+        for unit in old_result.source_units.units
+    }
+    new_unit_to_group = {
+        unit.unit_id: unit.clause_group_id
+        for unit in new_result.source_units.units
+    }
     old_by_signature = {
-        _rule_signature(rule): rule for rule in old_rules
+        _rule_signature(rule, old_unit_to_group): rule
+        for rule in old_rules
     }
     new_by_signature = {
-        _rule_signature(rule): rule for rule in new_rules
+        _rule_signature(rule, new_unit_to_group): rule
+        for rule in new_rules
     }
     only_old = [
         old_by_signature[signature]
@@ -138,14 +156,22 @@ def _diff(old_result, new_result) -> dict[str, Any]:
     scope_changes = []
     evidence_changes = []
     for signature in sorted(set(old_by_signature) & set(new_by_signature)):
-        old_scope = _scope(old_result, signature)
-        new_scope = _scope(new_result, signature)
+        old_scope = _scope(old_result, signature, old_unit_to_group)
+        new_scope = _scope(new_result, signature, new_unit_to_group)
         if old_scope["offers"] != new_scope["offers"]:
             scope_changes.append(
                 {"rule": new_by_signature[signature], "old": old_scope, "new": new_scope}
             )
-        old_evidence = _evidence(old_result, signature)
-        new_evidence = _evidence(new_result, signature)
+        old_evidence = _evidence(
+            old_result,
+            signature,
+            old_unit_to_group,
+        )
+        new_evidence = _evidence(
+            new_result,
+            signature,
+            new_unit_to_group,
+        )
         if old_evidence != new_evidence:
             evidence_changes.append(
                 {

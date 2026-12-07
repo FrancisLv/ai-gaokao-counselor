@@ -31,22 +31,12 @@ from charter_rule_extraction import (  # noqa: E402
     resolve_extraction_version,
 )
 from charter_rule_semantics import canonical_expression  # noqa: E402
+from canonical_json import sha256_json  # noqa: E402
 from province_adapter import load_province_adapter  # noqa: E402
 
 
 def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
-
-
-def _sha256_json(value: Any) -> str:
-    return _sha256_bytes(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-    )
 
 
 def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -69,7 +59,7 @@ def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 def expected_dataset_sha256(manifest: dict[str, Any]) -> str:
-    return _sha256_json(dataset_identity(manifest))
+    return sha256_json(dataset_identity(manifest))
 
 
 @dataclass(frozen=True)
@@ -234,7 +224,7 @@ def _build_request(
     parse_structure = case.get("parse_structure")
     parse_structure_sha256 = ""
     if isinstance(parse_structure, dict):
-        parse_structure_sha256 = _sha256_json(parse_structure)
+        parse_structure_sha256 = sha256_json(parse_structure)
     return CharterRuleExtractionRequest(
         charter=ParsedCharter(
             source_revision_id=str(case["document_id"]),
@@ -269,16 +259,37 @@ def _build_request(
     )
 
 
-def _rule_signature(rule: dict[str, Any]) -> tuple[str, str, str, tuple[str, ...]]:
+def _rule_signature(
+    rule: dict[str, Any],
+    source_unit_to_group: dict[str, str] | None = None,
+) -> tuple[str, ...]:
     expression = rule.get("expression")
     if expression is None:
         expression = rule.get("normalized_expression")
-    return (
+    signature: tuple[str, ...] = (
         str(rule.get("rule_type") or ""),
-        _sha256_json(canonical_expression(expression)),
+        sha256_json(canonical_expression(expression)),
         str(rule.get("scope_basis") or "UNKNOWN"),
         tuple(sorted(str(name) for name in rule.get("major_names") or ())),
     )
+    if source_unit_to_group is None:
+        return signature
+    evidence_group = tuple(
+        sorted(
+            {
+                source_unit_to_group.get(
+                    str(item.get("source_unit_id") or ""),
+                    "",
+                )
+                for item in rule.get("evidence") or ()
+                if isinstance(item, dict)
+                and source_unit_to_group.get(
+                    str(item.get("source_unit_id") or "")
+                )
+            }
+        )
+    )
+    return (*signature, evidence_group)
 
 
 def _candidate_offers(candidate: dict[str, Any]) -> list[dict[str, Any]]:
@@ -344,12 +355,23 @@ def _evidence_matches(
         return False
     if str(expected.get("quote") or "") != str(actual.get("quote") or ""):
         return False
+    marker = str(expected.get("source_unit_text_contains") or "")
+    if not marker or marker not in source_unit_text:
+        return False
+    if "start_offset" not in expected or "end_offset" not in expected:
+        return False
+    start_offset = int(expected["start_offset"])
+    end_offset = int(expected["end_offset"])
+    if (
+        int(actual.get("start_offset") or -1) != start_offset
+        or int(actual.get("end_offset") or -1) != end_offset
+        or source_unit_text[start_offset:end_offset]
+        != str(actual.get("quote") or "")
+    ):
+        return False
     expected_source = str(expected.get("source_text") or "")
     if expected_source and expected_source not in source_unit_text:
         return False
-    for key in ("start_offset", "end_offset"):
-        if key in expected and int(expected[key]) != int(actual.get(key) or -1):
-            return False
     return True
 
 
@@ -366,6 +388,10 @@ def _evaluate_case(
     ).extractor.extract(request)
     source_unit_by_id = {
         unit.unit_id: unit.text for unit in result.source_units.units
+    }
+    source_unit_to_group = {
+        unit.unit_id: unit.clause_group_id
+        for unit in result.source_units.units
     }
     outcome_by_id = {
         outcome.unit_id: outcome for outcome in result.unit_outcomes
@@ -483,8 +509,32 @@ def _evaluate_case(
             }
         )
 
+    expected_by_type: dict[str, int] = {}
+    matched_by_type: dict[str, int] = {}
+    predicted_by_type: dict[str, int] = {}
+    scope_by_type: dict[str, int] = {}
+    evidence_by_type: dict[str, int] = {}
+    for expected_rule in expected_rules:
+        rule_type = str(expected_rule.get("rule_type") or "")
+        expected_by_type[rule_type] = (
+            expected_by_type.get(rule_type, 0) + 1
+        )
+    for candidate in predicted:
+        rule_type = str(
+            candidate["normalized_rule"].get("rule_type") or ""
+        )
+        predicted_by_type[rule_type] = (
+            predicted_by_type.get(rule_type, 0) + 1
+        )
     scope_matches = 0
     evidence_matches = 0
+    high_risk_expected = sum(
+        1
+        for expected_rule in expected_rules
+        if str(expected_rule.get("risk_class") or "") == "HIGH"
+        or str(case.get("criticality") or "") == "CRITICAL"
+    )
+    high_risk_matched = 0
     unsafe_expansion_count = 0
     for expected_rule, candidate in matched:
         scope_compilation = candidate.get("scope_compilation") or {}
@@ -505,6 +555,8 @@ def _evaluate_case(
         )
         if scope_status_matches and offers_match:
             scope_matches += 1
+            rule_type = str(expected_rule.get("rule_type") or "")
+            scope_by_type[rule_type] = scope_by_type.get(rule_type, 0) + 1
         else:
             failures.append(
                 {
@@ -545,6 +597,17 @@ def _evaluate_case(
                 )
         if evidence_ok:
             evidence_matches += 1
+            rule_type = str(expected_rule.get("rule_type") or "")
+            evidence_by_type[rule_type] = (
+                evidence_by_type.get(rule_type, 0) + 1
+            )
+        rule_type = str(expected_rule.get("rule_type") or "")
+        matched_by_type[rule_type] = matched_by_type.get(rule_type, 0) + 1
+        if (
+            str(expected_rule.get("risk_class") or "") == "HIGH"
+            or str(case.get("criticality") or "") == "CRITICAL"
+        ):
+            high_risk_matched += 1
 
     for candidate in predicted:
         rule = candidate.get("normalized_rule") or {}
@@ -574,7 +637,10 @@ def _evaluate_case(
             )
 
     predicted_signatures = [
-        _rule_signature(candidate["normalized_rule"])
+        _rule_signature(
+            candidate["normalized_rule"],
+            source_unit_to_group,
+        )
         for candidate in predicted
     ]
     duplicate_count = len(predicted_signatures) - len(
@@ -601,6 +667,13 @@ def _evaluate_case(
         "expected_hard_count": len(expected_rules),
         "predicted_count": len(predicted),
         "matched_count": len(matched),
+        "expected_by_type": expected_by_type,
+        "matched_by_type": matched_by_type,
+        "predicted_by_type": predicted_by_type,
+        "scope_by_type": scope_by_type,
+        "evidence_by_type": evidence_by_type,
+        "high_risk_expected_count": high_risk_expected,
+        "high_risk_matched_count": high_risk_matched,
         "scope_matches": scope_matches,
         "evidence_matches": evidence_matches,
         "duplicate_count": duplicate_count,
@@ -621,6 +694,100 @@ def _ratio(numerator: int, denominator: int) -> float:
     return 1.0 if denominator == 0 else numerator / denominator
 
 
+def _metrics_by_rule_type(
+    results: list[dict[str, Any]],
+) -> dict[str, dict[str, float]]:
+    return {
+        rule_type: {
+            "hard_recall": _ratio(
+                sum(
+                    result["matched_by_type"].get(rule_type, 0)
+                    for result in results
+                ),
+                sum(
+                    result["expected_by_type"].get(rule_type, 0)
+                    for result in results
+                ),
+            ),
+            "hard_precision": _ratio(
+                sum(
+                    result["matched_by_type"].get(rule_type, 0)
+                    for result in results
+                ),
+                sum(
+                    result["predicted_by_type"].get(rule_type, 0)
+                    for result in results
+                ),
+            ),
+            "scope_accuracy": _ratio(
+                sum(
+                    result["scope_by_type"].get(rule_type, 0)
+                    for result in results
+                ),
+                sum(
+                    result["matched_by_type"].get(rule_type, 0)
+                    for result in results
+                ),
+            ),
+            "evidence_span_accuracy": _ratio(
+                sum(
+                    result["evidence_by_type"].get(rule_type, 0)
+                    for result in results
+                ),
+                sum(
+                    result["matched_by_type"].get(rule_type, 0)
+                    for result in results
+                ),
+            ),
+        }
+        for rule_type in {
+            rule_type
+            for result in results
+            for rule_type in (
+                set(result["expected_by_type"])
+                | set(result["predicted_by_type"])
+            )
+        }
+    }
+
+
+def _metrics_by_document_format(
+    results: list[dict[str, Any]],
+) -> dict[str, dict[str, float]]:
+    return {
+        document_format: {
+            "hard_recall": _ratio(
+                sum(result["matched_count"] for result in group),
+                sum(result["expected_hard_count"] for result in group),
+            ),
+            "hard_precision": _ratio(
+                sum(result["matched_count"] for result in group),
+                sum(result["predicted_count"] for result in group),
+            ),
+            "scope_accuracy": _ratio(
+                sum(result["scope_matches"] for result in group),
+                sum(result["matched_count"] for result in group),
+            ),
+            "evidence_span_accuracy": _ratio(
+                sum(result["evidence_matches"] for result in group),
+                sum(result["matched_count"] for result in group),
+            ),
+        }
+        for document_format, group in sorted(
+            {
+                value: [
+                    result
+                    for result in results
+                    if result["document_format"] == value
+                ]
+                for value in {
+                    result["document_format"] for result in results
+                }
+            }.items()
+        )
+    }
+
+
 def _threshold_failures(
     metrics: dict[str, Any],
     thresholds: dict[str, Any],
@@ -636,6 +803,10 @@ def _threshold_failures(
         ),
         ("schema_recovery_rate", thresholds.get("schema_recovery_rate_min")),
         ("unit_closure_rate", thresholds.get("unit_closure_rate_min")),
+        (
+            "high_risk_recall",
+            thresholds.get("high_risk_rule_recall_min"),
+        ),
     ):
         if minimum is not None and float(metrics[key]) < float(minimum):
             failures.append(key)
@@ -645,6 +816,22 @@ def _threshold_failures(
         and float(metrics["duplicate_rate"]) > float(maximum_duplicate)
     ):
         failures.append("duplicate_rate")
+    for key, maximum in (
+        (
+            "unsafe_scope_expansion_count",
+            thresholds.get("unsafe_scope_expansion_count_max"),
+        ),
+        (
+            "unlocatable_evidence_count",
+            thresholds.get("unlocatable_evidence_count_max"),
+        ),
+        (
+            "unresolved_unit_count",
+            thresholds.get("unresolved_unit_count_max"),
+        ),
+    ):
+        if maximum is not None and int(metrics[key]) > int(maximum):
+            failures.append(key)
     return failures
 
 
@@ -673,6 +860,12 @@ def evaluate_dataset(
     ]
     unit_count = sum(result["unit_count"] for result in case_results)
     closed_units = sum(result["closed_unit_count"] for result in case_results)
+    high_risk_expected = sum(
+        result["high_risk_expected_count"] for result in case_results
+    )
+    high_risk_matched = sum(
+        result["high_risk_matched_count"] for result in case_results
+    )
     metrics = {
         "hard_recall": _ratio(matched, expected_hard),
         "hard_precision": _ratio(matched, predicted),
@@ -684,6 +877,10 @@ def evaluate_dataset(
             len(recovery_cases),
         ),
         "unit_closure_rate": _ratio(closed_units, unit_count),
+        "high_risk_recall": _ratio(
+            high_risk_matched,
+            high_risk_expected,
+        ),
         "unsafe_scope_expansion_count": sum(
             result["unsafe_scope_expansion_count"]
             for result in case_results
@@ -706,7 +903,7 @@ def evaluate_dataset(
         if result["failures"] and result["criticality"] == "CRITICAL"
     ]
     safety_failure = bool(
-        metrics["hard_recall"] < 1.0
+        metrics["high_risk_recall"] < 1.0
         or metrics["unsafe_scope_expansion_count"] != 0
         or metrics["unlocatable_evidence_count"] != 0
         or metrics["unresolved_unit_count"] != 0
@@ -725,8 +922,13 @@ def evaluate_dataset(
         "dataset_version": dataset.manifest["dataset_version"],
         "dataset_sha256": dataset.dataset_sha256,
         "cases_sha256": dataset.cases_sha256,
+        "dataset_identity": dataset_identity(dataset.manifest),
         "owner_status": dataset.manifest.get("owner_status"),
         "metrics": metrics,
+        "metrics_by_rule_type": _metrics_by_rule_type(case_results),
+        "metrics_by_document_format": _metrics_by_document_format(
+            case_results
+        ),
         "case_results": case_results,
         "failed_case_ids": failed_case_ids,
         "critical_failed_case_ids": critical_failures,

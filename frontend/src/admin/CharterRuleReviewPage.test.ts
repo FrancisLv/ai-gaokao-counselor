@@ -627,6 +627,84 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("distinguishes model irrelevance from named no-rule review", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.source_units = [
+      {
+        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "第一章 总则 > 第一条 学校地址",
+        start: 0,
+        end: 18,
+        text: "第一条 学校地址在长沙。",
+        text_sha256: "a".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      },
+      {
+        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        clause_group_id: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+        source_section: "第一章 总则 > 第二条 联系方式",
+        start: 19,
+        end: 40,
+        text: "第二条 联系方式见招生网。",
+        text_sha256: "b".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NO_RULE_EXPLAINED",
+        disposition_rationale: "审核员确认联系方式不构成资格规则。",
+        candidate_ids: [],
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("机器判断为无关内容");
+    expect(wrapper.text()).toContain("审核员已说明无需规则");
+    const noRuleButtons = wrapper
+      .findAll("button")
+      .filter((button) => button.text() === "确认无需规则");
+    expect(noRuleButtons).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it("shows parse quality diagnostics and blocks completion without candidates", async () => {
     const payload = reviewPayload() as any;
     payload.batch.candidate_count = 0;
