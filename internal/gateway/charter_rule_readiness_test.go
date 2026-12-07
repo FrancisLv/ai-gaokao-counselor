@@ -1,0 +1,563 @@
+package gateway
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestCharterRuleReadinessBlocksUnresolvedSourceUnits(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{
+			{
+				UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+				Disposition: "NOT_RELEVANT",
+				DecidedBy:   "reviewer",
+			},
+			{
+				UnitID: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+			},
+		},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                2,
+			DisposedUnits:             1,
+			UnresolvedUnits:           1,
+			NotRelevantUnits:          1,
+		},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"COVERAGE_UNRESOLVED_UNITS",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessRecomputesCoverageAccounting(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                2,
+			DisposedUnits:             2,
+			NotRelevantUnits:          2,
+		},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"COVERAGE_ACCOUNTING_MISMATCH",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessRejectsUnsupportedHardCueUnits(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			HardCue:     true,
+			Disposition: "UNSUPPORTED",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			HardCueUnits:              1,
+			DisposedUnits:             1,
+			UnsupportedUnits:          1,
+		},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"COVERAGE_UNSUPPORTED_UNITS",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessMakesLegacyBatchesReadOnly(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "LEGACY_CHUNK_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+	})
+
+	if !readiness.Legacy ||
+		readiness.CanCompleteReview ||
+		readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"EXTRACTION_LEGACY_READ_ONLY",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessBlocksUnfinishedReextractionJobs(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			NotRelevantUnits:          1,
+		},
+		Jobs: []RuleReextractionJob{{
+			JobID:  "job-failed",
+			Status: "FAILED",
+		}},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"REEXTRACTION_JOB_INCOMPLETE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessBlocksParseQualityCompletionGates(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			NotRelevantUnits:          1,
+		},
+		ParseQuality: CharterParseQuality{
+			Status:                CharterParseQualityWarning,
+			BlockingForCompletion: true,
+			Diagnostics: []CharterParseDiagnostic{{
+				Code:     CharterDiagnosticTableRelationLost,
+				Severity: "WARNING",
+			}},
+		},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"PARSE_QUALITY_BLOCKING",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessCarriesEvidenceBlockersIntoCompletionGate(
+	t *testing.T,
+) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			NotRelevantUnits:          1,
+		},
+		EvidenceBlockers: []CharterRuleReviewBlocker{
+			charterRuleReviewBlocker(
+				"EVIDENCE_MISSING",
+				"有效硬规则没有可定位的原文证据。",
+				"candidate-1",
+				"",
+			),
+		},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(readiness.Blockers, "EVIDENCE_MISSING") {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessSeparatesCompletionFromApproval(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		ReviewStatus:    "IN_REVIEW",
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			NotRelevantUnits:          1,
+		},
+	})
+
+	if !readiness.CanCompleteReview {
+		t.Fatalf("completion should be available: %#v", readiness)
+	}
+	if readiness.CanApproveRuleSet {
+		t.Fatalf("approval should require completed review: %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"EXTRACTION_REVIEW_NOT_COMPLETED",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessRequiresCurrentReviewAttestationForApproval(
+	t *testing.T,
+) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		ReviewStatus:    "COMPLETED",
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			NotRelevantUnits:          1,
+		},
+	})
+
+	if !readiness.CanCompleteReview {
+		t.Fatalf("completion should be available: %#v", readiness)
+	}
+	if readiness.CanApproveRuleSet {
+		t.Fatalf("approval should require attestation: %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"EVIDENCE_REVIEW_NOT_ATTESTED",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessBlocksAmbiguousScopeOnlyAtApproval(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		ReviewStatus:    "COMPLETED",
+		ReviewAttestation: &charterReviewAttestation{
+			AttestationID: "review-attestation-1",
+		},
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "RULE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			RuleUnits:                 1,
+		},
+		Candidates: []CharterRuleReviewCandidate{{
+			CandidateID:            "candidate-1",
+			ClauseClassification:   "HARD_REQUIREMENT",
+			CompileStatus:          "VALID",
+			RuleTemplateID:         "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+			ScopeCompilation:       []byte(`{"scope_basis":"MAJOR_GROUP","compiled_scope_status":"AMBIGUOUS","dependency_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","plan_snapshot_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`),
+			SemanticRepresentative: true,
+		}},
+	})
+
+	if !readiness.CanCompleteReview {
+		t.Fatalf("scope should not block completion: %#v", readiness)
+	}
+	if readiness.CanApproveRuleSet {
+		t.Fatalf("approval should be blocked: %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"MAJOR_SCOPE_AMBIGUOUS",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessRequiresScopeCompilationAtApproval(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		ReviewStatus:    "COMPLETED",
+		ReviewAttestation: &charterReviewAttestation{
+			AttestationID: "review-attestation-1",
+		},
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "RULE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			RuleUnits:                 1,
+		},
+		Candidates: []CharterRuleReviewCandidate{{
+			CandidateID:            "candidate-1",
+			ClauseClassification:   "HARD_REQUIREMENT",
+			CompileStatus:          "VALID",
+			RuleTemplateID:         "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+			SemanticRepresentative: true,
+		}},
+	})
+
+	if readiness.CanApproveRuleSet {
+		t.Fatalf("approval should be blocked: %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"MAJOR_SCOPE_COMPILATION_MISSING",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessRequiresApprovedRuleCompilation(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		ReviewStatus:    "COMPLETED",
+		ReviewAttestation: &charterReviewAttestation{
+			AttestationID: "review-attestation-1",
+		},
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "RULE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			RuleUnits:                 1,
+		},
+		Candidates: []CharterRuleReviewCandidate{{
+			CandidateID:            "candidate-1",
+			ClauseClassification:   "HARD_REQUIREMENT",
+			CompileStatus:          "INVALID",
+			ScopeCompilation:       []byte(`{"scope_basis":"NAMED_MAJORS","compiled_scope_status":"COMPILED","dependency_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","plan_snapshot_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`),
+			SemanticRepresentative: true,
+		}},
+	})
+
+	if readiness.CanApproveRuleSet {
+		t.Fatalf("approval should be blocked: %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"RULE_NOT_COMPILABLE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessRequiresCoverageLedger(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		ReviewStatus:    "IN_REVIEW",
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"COVERAGE_LEDGER_MISSING",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessRejectsSupersededRevision(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: false,
+		ReviewStatus:    "IN_REVIEW",
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			NotRelevantUnits:          1,
+		},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"EVIDENCE_REVIEW_STALE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessRejectsCoverageSourceSnapshotMismatch(
+	t *testing.T,
+) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion:      "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:           "00000000-0000-0000-0000-000000000001",
+		CurrentRevision:      true,
+		ReviewStatus:         "IN_REVIEW",
+		SourceSnapshotSHA256: strings.Repeat("a", 64),
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "NOT_RELEVANT",
+			DecidedBy:   "reviewer",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			SourceSnapshotSHA256:      strings.Repeat("b", 64),
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			NotRelevantUnits:          1,
+		},
+	})
+
+	if readiness.CanCompleteReview || readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"RULE_SET_SOURCE_SNAPSHOT_MISMATCH",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessAllowsCompleteApprovedCoverage(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion:      "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:           "00000000-0000-0000-0000-000000000001",
+		CurrentRevision:      true,
+		ReviewStatus:         "COMPLETED",
+		SourceSnapshotSHA256: strings.Repeat("a", 64),
+		EvidenceSetSHA256:    strings.Repeat("d", 64),
+		SelectedProvinces:    []string{"湖南"},
+		AvailableProvinces:   []string{"湖南"},
+		ApprovalRequested:    true,
+		ReviewAttestation: &charterReviewAttestation{
+			AttestationID:        "review-attestation-1",
+			RevisionID:           "00000000-0000-0000-0000-000000000001",
+			SourceSnapshotSHA256: strings.Repeat("a", 64),
+			UnitSnapshotSHA256:   strings.Repeat("b", 64),
+			CoverageLedgerSHA256: strings.Repeat("c", 64),
+			EvidenceSetSHA256:    strings.Repeat("d", 64),
+			ReviewSnapshotSHA256: "9bd09a049b6442be852c59cc5ef572c4d64b25fc08d1682af67a24ba811fce1f",
+		},
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			HardCue:     true,
+			Disposition: "RULE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			SourceSnapshotSHA256:      strings.Repeat("a", 64),
+			UnitSnapshotSHA256:        strings.Repeat("b", 64),
+			LedgerSHA256:              strings.Repeat("c", 64),
+			TotalUnits:                1,
+			HardCueUnits:              1,
+			DisposedUnits:             1,
+			RuleUnits:                 1,
+		},
+		Candidates: []CharterRuleReviewCandidate{{
+			CandidateID:          "candidate-1",
+			ClauseClassification: "HARD_REQUIREMENT",
+			CompileStatus:        "VALID",
+			RuleTemplateID:       "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+			ScopeCompilation: []byte(
+				`{"scope_basis":"NAMED_MAJORS","compiled_scope_status":"COMPILED","dependency_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","plan_snapshot_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`,
+			),
+			SemanticRepresentative: true,
+		}},
+	})
+
+	if !readiness.CanCompleteReview || !readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if len(readiness.Blockers) != 0 {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}

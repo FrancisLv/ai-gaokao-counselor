@@ -243,10 +243,10 @@ func TestCharterEvidenceApprovalRequiresValidSourceUnitReview(t *testing.T) {
 		want     bool
 	}{
 		{
-			name:     "legacy remains traceable under old review",
+			name:     "legacy remains read only",
 			contract: "LEGACY_CHUNK_V1",
 			validity: "LEGACY",
-			want:     true,
+			want:     false,
 		},
 		{
 			name:     "new valid evidence can be approved",

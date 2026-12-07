@@ -122,83 +122,19 @@ const candidates = computed(() =>
     ),
   ),
 );
-const activeHardRuleCandidates = computed(() =>
-  (review.value?.candidates ?? []).filter(
-    (candidate) =>
-      candidate.clause_classification === "HARD_REQUIREMENT" &&
-      !["REJECTED", "EXCLUDED"].includes(candidate.review_status),
-  ),
-);
 const charterApprovalBlockers = computed(() => {
-  if (!review.value) return [];
-  const blockers: string[] = [
+  if (!review.value?.readiness) return [];
+  return [
     ...new Set(
-      review.value.review_blockers.map(
-        (blocker) => `${blocker.code}：${blocker.message}`,
-      ),
+      review.value.readiness.blockers
+        .filter(
+          (blocker) =>
+            blocker.stage === "RULE_SET_APPROVAL" &&
+            blocker.severity === "BLOCKER",
+        )
+        .map((blocker) => `${blocker.code}：${blocker.message}`),
     ),
   ];
-  if (review.value.parse_quality.blocking_for_completion) {
-    const codes = [
-      ...new Set(
-        review.value.parse_quality.diagnostics
-          .filter(
-            (diagnostic) =>
-              diagnostic.severity === "BLOCKER" ||
-              diagnostic.code === "TABLE_RELATION_LOST",
-          )
-          .map((diagnostic) => diagnostic.code),
-      ),
-    ];
-    blockers.push(
-      `解析质量问题阻止完成审核${codes.length ? `（${codes.join("、")}）` : ""}，请先处理诊断或重新解析。`,
-    );
-  }
-  if (review.value.review_validity === "STALE") {
-    blockers.unshift("当前审核证据快照已失效，不能批准整份章程。");
-  }
-  const hardRules = activeHardRuleCandidates.value;
-  if (!hardRules.length) {
-    blockers.push("当前章程没有可批准的有效硬规则。");
-  }
-  const unresolved = hardRules.filter(
-    (candidate) =>
-      !["PENDING", "VALID"].includes(candidate.compile_status),
-  );
-  if (unresolved.length) {
-    const sections = [
-      ...new Set(
-        unresolved
-          .map((candidate) => candidate.source_section.trim())
-          .filter(Boolean),
-      ),
-    ];
-    blockers.push(
-      `仍有 ${unresolved.length} 条硬规则需要人工处理${sections.length ? `（${sections.join("、")}）` : ""}，请先重新抽取或在规则卡片中标记“这条不应当抽取”。`,
-    );
-  }
-  const available = new Set(availableProvinces.value);
-  const unsupportedProvinces = [
-    ...new Set(
-      hardRules.flatMap((candidate) => {
-        try {
-          const rule = JSON.parse(candidate.normalized_rule_json) as {
-            scope?: { province?: unknown };
-          };
-          const province = String(rule.scope?.province ?? "").trim();
-          return province ? [province] : [];
-        } catch {
-          return [];
-        }
-      }),
-    ),
-  ].filter((province) => available.size > 0 && !available.has(province));
-  if (unsupportedProvinces.length) {
-    blockers.push(
-      `规则范围包含当前不支持的省份：${unsupportedProvinces.join("、")}。请到材料管理中使用“更正”重新上传同一章程，再重新抽取。`,
-    );
-  }
-  return blockers;
 });
 const clauses = computed<CharterClause[]>(() =>
   review.value
@@ -277,8 +213,7 @@ const canApproveCharter = computed(
     Boolean(review.value) &&
     canReview.value &&
     !busy.value &&
-    !blockingJobs.value.length &&
-    charterApprovalBlockers.value.length === 0 &&
+    review.value!.readiness.can_approve_rule_set &&
     selectedProvinces.value.length > 0 &&
     !ruleSetInProgress.value,
 );
@@ -287,14 +222,7 @@ const canCompleteReview = computed(
     Boolean(review.value) &&
     canReview.value &&
     !busy.value &&
-    !blockingJobs.value.length &&
-    !review.value!.review_blockers.some(
-      (blocker) =>
-        ![
-          "EVIDENCE_REVIEW_NOT_ATTESTED",
-          "EVIDENCE_REVIEW_STALE",
-        ].includes(blocker.code),
-    ),
+    review.value!.readiness.can_complete_review,
 );
 const canPublishRuleSet = computed(
   () =>

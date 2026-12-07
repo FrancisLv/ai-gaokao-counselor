@@ -323,6 +323,14 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 			batchID,
 		)
 		_, _ = pool.Exec(context.Background(),
+			"DELETE FROM enrollment_plan WHERE university_id = $1 AND year = 2025",
+			universityID,
+		)
+		_, _ = pool.Exec(context.Background(),
+			"DELETE FROM rule_template WHERE university_id = $1 AND application_year = 2025",
+			universityID,
+		)
+		_, _ = pool.Exec(context.Background(),
 			"DELETE FROM release WHERE release_id = $1",
 			releaseID,
 		)
@@ -471,6 +479,42 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := admin.CompleteCharterRuleExtractionReview(
+		ctx,
+		reviewerID,
+		batchID,
+		docID,
+	); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("unresolved unit completion error = %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_source_unit_disposition (
+			batch_id, unit_id, disposition, disposition_source,
+			rationale, decided_by
+		) VALUES (
+			$1::uuid, $2, 'NO_RULE_EXPLAINED', 'TEST_REVIEW',
+			'学校地址不是报考资格规则', $3
+		)`,
+		batchID,
+		unitTwoID,
+		reviewerID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE rule_extraction_coverage
+		SET disposed_units = 2,
+		    unresolved_units = 0,
+		    unresolved_zero_candidate_units = 0,
+		    no_rule_explained_units = 1,
+		    ledger_sha256 = $3
+		WHERE batch_id = $1::uuid AND doc_id = $2`,
+		batchID,
+		docID,
+		strings.Repeat("e", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
 	completed, err := admin.CompleteCharterRuleExtractionReview(
 		ctx,
 		reviewerID,
@@ -484,6 +528,202 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		len(completed.Candidates) != 1 ||
 		len(completed.Candidates[0].Evidence) != 1 {
 		t.Fatalf("completed review = %#v", completed)
+	}
+	ruleTemplateID := "rule_template_" + strings.Repeat("a", 24)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_template (
+			template_id, university_id, application_year,
+			source_revision_id, source_chunk_id, source_sha256,
+			rule_key, rule_type, expression, required_profile_fields,
+			reason_code, major_selectors, created_by
+		) VALUES (
+			$1, $2, 2025, $3::uuid, 'chunk-1', $4,
+			'english-only', 'OTHER_HARD', '{"any":true}'::jsonb,
+			'[]'::jsonb, 'ENGLISH_ONLY', ARRAY[]::text[], 'test'
+		)`,
+		ruleTemplateID,
+		universityID,
+		revisionID,
+		testSHA256(firstUnit),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE rule_extraction_candidate
+		SET rule_template_id = $2,
+		    normalized_rule = NULL
+		WHERE batch_id = $1::uuid AND candidate_id = $3::uuid`,
+		batchID,
+		ruleTemplateID,
+		candidateID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_major_scope_compilation (
+			batch_id, candidate_id, scope_basis, source_major_names,
+			compiled_scope_status, compiled_offers, matches,
+			missing_major_names, ambiguous_major_names, diagnostics,
+			adapter_version, adapter_sha256, plan_snapshot_sha256,
+			dependency_sha256
+		) VALUES (
+			$1::uuid, $2::uuid, 'NAMED_MAJORS', ARRAY['英语'],
+			'COMPILED', '[]'::jsonb, '[]'::jsonb,
+			ARRAY[]::text[], ARRAY[]::text[], '[]'::jsonb,
+			'hunan-2025-v1', $3, $4, $5
+		)`,
+		batchID,
+		candidateID,
+		strings.Repeat("f", 64),
+		strings.Repeat("1", 64),
+		strings.Repeat("2", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO enrollment_plan (
+			university_id, province, year, category, batch,
+			university_code, university_name, major_group,
+			major_code, major_name, plan_count, release_id
+		) VALUES (
+			$1, '湖南', 2025, '物理类', '本科批',
+			't59', '覆盖读接口测试大学', '01', '01', '英语', 1, $2
+		)`,
+		universityID,
+		releaseID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		CREATE FUNCTION t59_fail_projection() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'forced projection failure';
+		END
+		$$;
+		CREATE TRIGGER t59_fail_projection_trigger
+			BEFORE INSERT ON charter_rule_projection_job
+			FOR EACH ROW EXECUTE FUNCTION t59_fail_projection()`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.ApproveCharterRuleSet(
+		ctx,
+		reviewerID,
+		CharterRuleSetApprovalInput{
+			BatchID:           batchID,
+			DocID:             docID,
+			SelectedProvinces: []string{"湖南"},
+		},
+	); err == nil {
+		t.Fatal("approval unexpectedly succeeded when projection insert failed")
+	}
+	var partialApprovals int
+	if err := pool.QueryRow(ctx, `
+		SELECT (
+			SELECT COUNT(*) FROM charter_rule_set
+			WHERE batch_id = $1::uuid AND doc_id = $2
+		) + (
+			SELECT COUNT(*)
+			FROM charter_rule_set_approval_attestation
+			WHERE batch_id = $1::uuid AND doc_id = $2
+		)`,
+		batchID,
+		docID,
+	).Scan(&partialApprovals); err != nil {
+		t.Fatal(err)
+	}
+	if partialApprovals != 0 {
+		t.Fatalf("partial approvals = %d", partialApprovals)
+	}
+	if _, err := pool.Exec(ctx, `
+		DROP TRIGGER t59_fail_projection_trigger
+		ON charter_rule_projection_job;
+		DROP FUNCTION t59_fail_projection()`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := admin.ApproveCharterRuleSet(
+		ctx,
+		reviewerID,
+		CharterRuleSetApprovalInput{
+			BatchID:           batchID,
+			DocID:             docID,
+			SelectedProvinces: []string{"湖南"},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var approvalSnapshots int
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM charter_rule_set_approval_attestation
+		WHERE rule_set_id = $1::uuid
+		  AND source_snapshot_sha256 = $2
+		  AND approval_snapshot_sha256 <> ''
+		  AND coverage_stats ? 'total_units'`,
+		approved.RuleSetID,
+		strings.Repeat("b", 64),
+	).Scan(&approvalSnapshots); err != nil {
+		t.Fatal(err)
+	}
+	if approvalSnapshots != 1 {
+		t.Fatalf("approval snapshots = %d", approvalSnapshots)
+	}
+	ruleSetReadiness, err := admin.GetCharterRuleSetReadiness(
+		ctx,
+		reviewerID,
+		approved.RuleSetID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ruleSetReadiness.ApprovalValid ||
+		ruleSetReadiness.ApprovalSnapshotSHA256 == "" {
+		t.Fatalf("rule set readiness = %#v", ruleSetReadiness)
+	}
+	var legacyBatchID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO rule_extraction_batch (
+			release_id, source_snapshot_sha256, status,
+			prompt_template_key, prompt_template_version,
+			response_schema_key, response_schema_version,
+			model_id, created_by, extraction_contract_version
+		) VALUES (
+			$1, $2, 'REVIEW_READY', 'legacy', 'v1', 'legacy', 'v1',
+			'legacy-model', 'test', 'LEGACY_CHUNK_V1'
+		)
+		RETURNING batch_id::text`,
+		releaseID,
+		strings.Repeat("c", 64),
+	).Scan(&legacyBatchID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			"DELETE FROM rule_extraction_batch WHERE batch_id = $1::uuid",
+			legacyBatchID,
+		)
+	})
+	if _, err := admin.CompleteCharterRuleExtractionReview(
+		ctx,
+		reviewerID,
+		legacyBatchID,
+		docID,
+	); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("legacy completion error = %v", err)
+	}
+	if _, err := admin.ApproveCharterRuleSet(
+		ctx,
+		reviewerID,
+		CharterRuleSetApprovalInput{
+			BatchID:           legacyBatchID,
+			DocID:             docID,
+			SelectedProvinces: []string{"湖南"},
+		},
+	); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("legacy approval error = %v", err)
 	}
 	if review.SourceUnits[0].Disposition != "RULE" ||
 		len(review.SourceUnits[0].CandidateIDs) != 1 ||

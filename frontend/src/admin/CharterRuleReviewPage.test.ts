@@ -186,6 +186,25 @@ function reviewPayload() {
     review_completed_at: "",
     review_validity: "LEGACY",
     review_blockers: [],
+    readiness: {
+      contract_version: "LEGACY_CHUNK_V1",
+      legacy: true,
+      revision_id: "00000000-0000-0000-0000-000000000001",
+      can_complete_review: false,
+      can_approve_rule_set: false,
+      review_snapshot: "",
+      coverage: null,
+      blockers: [
+        {
+          code: "EXTRACTION_LEGACY_READ_ONLY",
+          message: "历史抽取批次只读。",
+          stage: "REVIEW_COMPLETION",
+          severity: "BLOCKER",
+          candidate_id: "",
+          source_unit_id: "",
+        },
+      ],
+    },
     feedback_reason_options: [
       {
         kind: "MISSING_RULE",
@@ -275,6 +294,16 @@ describe("charter rule review page", () => {
 
   it("blocks whole-charter approval when hard rules still need review", async () => {
     const payload = reviewPayload();
+    payload.readiness.blockers = [
+      {
+        code: "RULE_NOT_COMPILABLE",
+        message: "仍有 1 条硬规则需要人工处理（上海）。",
+        stage: "RULE_SET_APPROVAL",
+        severity: "BLOCKER",
+        candidate_id: "candidate-needs-review",
+        source_unit_id: "",
+      },
+    ];
     payload.batch.candidate_count = 2;
     payload.documents[0].candidate_count = 2;
     payload.selected_document.candidate_count = 2;
