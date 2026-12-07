@@ -583,9 +583,8 @@ function openWrongFeedback(candidate: CharterRuleReviewCandidate): void {
   feedbackClause.value = clause;
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
-  feedbackEvidenceIDs.value = candidate.evidence.map(
-    (evidence) => evidence.evidence_id,
-  );
+  feedbackEvidenceIDs.value =
+    candidate.evidence?.map((evidence) => evidence.evidence_id) ?? [];
 }
 
 function openMissingFeedback(clause: CharterClause): void {

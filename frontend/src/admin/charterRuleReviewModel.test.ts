@@ -125,6 +125,8 @@ describe("charter rule review model", () => {
         {
           code: "EVIDENCE_QUOTE_MISMATCH",
           message: "证据偏移不一致",
+          stage: "REVIEW_COMPLETION",
+          severity: "BLOCKER",
           candidate_id: "candidate-1",
           source_unit_id: "",
         },
