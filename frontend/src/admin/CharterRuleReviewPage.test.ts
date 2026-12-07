@@ -108,6 +108,8 @@ function reviewPayload() {
         created_at: "2026-12-03T10:02:00Z",
       },
     ],
+    source_units: [],
+    coverage: null,
     feedbacks: [],
     jobs: [],
     experiences: [],
@@ -270,6 +272,112 @@ describe("charter rule review page", () => {
       .findAll("button")
       .find((button) => button.text() === "批准整份章程");
     expect(approve?.attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it("shows coverage and filters unresolved zero-candidate units", async () => {
+    const payload = reviewPayload() as any;
+    payload.source_units = [
+      {
+        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "第二章 录取规则 > 第十七条 外语语种",
+        start: 40,
+        end: 80,
+        text: "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。",
+        text_sha256: "a".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["LIMITED_ENROLLMENT"],
+        disposition: "RULE",
+        candidate_ids: ["candidate-1"],
+      },
+      {
+        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        clause_group_id: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+        source_section: "第二章 录取规则 > 第十八条 定向就业生",
+        start: 81,
+        end: 130,
+        text:
+          "第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+        text_sha256: "b".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["SPECIAL_PLAN", "GRADUATE_STATUS"],
+        disposition: "",
+        candidate_ids: [],
+      },
+    ];
+    payload.coverage = {
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v1",
+      hard_cue_inventory_version: "hard-cues-v1",
+      source_snapshot_sha256: "c".repeat(64),
+      unit_snapshot_sha256: "d".repeat(64),
+      ledger_sha256: "e".repeat(64),
+      total_units: 2,
+      hard_cue_units: 2,
+      disposed_units: 1,
+      unresolved_units: 1,
+      unresolved_zero_candidate_units: 1,
+      rule_units: 1,
+      advisory_units: 0,
+      not_relevant_units: 0,
+      unsupported_units: 0,
+      no_rule_explained_units: 0,
+      candidate_count: 1,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.get(".charter-coverage-summary").text()).toContain(
+      "规则来源单元覆盖",
+    );
+    expect(wrapper.get(".charter-coverage-summary").text()).toContain(
+      "未处置 1",
+    );
+    expect(wrapper.text()).toContain("零候选 1");
+    expect(wrapper.findAll(".charter-clause.source-unit")).toHaveLength(2);
+
+    await wrapper
+      .get('[data-unit-filter="unresolved"]')
+      .trigger("click");
+    const units = wrapper.findAll(".charter-clause.source-unit");
+    expect(units).toHaveLength(1);
+    expect(units[0].text()).toContain("第十八条 定向就业生");
+    expect(units[0].text()).toContain("未处置");
+    expect(units[0].text()).toContain("无候选");
     wrapper.unmount();
   });
 

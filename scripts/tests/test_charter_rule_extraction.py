@@ -126,6 +126,21 @@ class CharterRuleExtractionTests(unittest.TestCase):
             model.requests[0].profile_fields,
             request.policy.profile_fields,
         )
+        self.assertEqual(
+            result.source_units.revision_id,
+            request.charter.source_revision_id,
+        )
+        self.assertGreater(len(result.source_units.units), 0)
+        self.assertEqual(
+            result.hard_cue_inventory.version,
+            "hard-cues-v1",
+        )
+        self.assertTrue(
+            all(
+                unit.text == request.charter.text[unit.start : unit.end]
+                for unit in result.source_units.units
+            )
+        )
 
     def test_existing_fixture_is_equivalent_to_the_legacy_path(self) -> None:
         fixture_text = FIXTURE.read_text(encoding="utf-8")

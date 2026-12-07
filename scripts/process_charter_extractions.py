@@ -39,6 +39,7 @@ from charter_rule_extraction import (
     resolve_extraction_version,
     sha256_text,
 )
+from charter_rule_coverage_store import persist_rule_source_coverage
 from extract_rule_candidates import (
     PROMPT_KEY as RULE_EXTRACT_PROMPT_KEY,
     PROMPT_VERSION as RULE_EXTRACT_PROMPT_VERSION,
@@ -1448,6 +1449,12 @@ def process_charter_batch(
                 batch_id=extraction_batch_id,
                 rows=rows,
                 complete_batch=False,
+            )
+            persist_rule_source_coverage(
+                dsn,
+                batch_id=extraction_batch_id,
+                unit_set=extraction_result.source_units,
+                cue_inventory=extraction_result.hard_cue_inventory,
             )
             with psycopg.connect(dsn, autocommit=False) as conn:
                 mark_extracted(

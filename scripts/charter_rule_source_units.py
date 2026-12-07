@@ -1,0 +1,496 @@
+"""Deterministically enumerate immutable rule-source units from charter text."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+
+UNITIZATION_VERSION = "source-units-v1"
+HARD_CUE_INVENTORY_VERSION = "hard-cues-v1"
+
+_ARTICLE_RE = re.compile(
+    r"(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+条"
+    r"[^\r\n]*)[ \t]*$"
+)
+_CHAPTER_RE = re.compile(
+    r"(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+章"
+    r"[^\r\n]*)[ \t]*$"
+)
+_ITEM_RE = re.compile(
+    r"(?m)^[ \t]*(?:(?:[（(][一二三四五六七八九十百]+[）)])|"
+    r"(?:[0-9]{1,3}[.、])|(?:[（(][0-9]{1,3}[）)]))"
+)
+_HARD_CUE_PATTERNS = (
+    (
+        "PROHIBITION",
+        re.compile(r"不得(?:报考|录取|申请)|不予录取|不能录取"),
+    ),
+    (
+        "LIMITED_ENROLLMENT",
+        re.compile(r"限报|限招|只招|仅招|退档"),
+    ),
+    (
+        "SCORE_THRESHOLD",
+        re.compile(r"(?:成绩|分数)(?:不低于|须达到)|单科.{0,8}分"),
+    ),
+    (
+        "PHYSICAL_EXAM",
+        re.compile(r"色弱|色盲|色觉|视力|听力|身高|体检"),
+    ),
+    ("GENDER", re.compile(r"性别|男生|女生|男性|女性")),
+    ("GRADUATE_STATUS", re.compile(r"应届|往届|毕业")),
+    (
+        "SPECIAL_PLAN",
+        re.compile(r"定向就业|专项计划|中外合作|特殊类型"),
+    ),
+)
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class RuleSourceUnit:
+    unit_id: str
+    clause_group_id: str
+    source_section: str
+    start: int
+    end: int
+    text: str
+    text_sha256: str
+    unit_type: str
+    unit_role: str = "BODY"
+
+
+@dataclass(frozen=True)
+class RuleSourceUnitSet:
+    revision_id: str
+    unitization_version: str
+    units: tuple[RuleSourceUnit, ...]
+
+
+@dataclass(frozen=True)
+class HardCueHit:
+    unit_id: str
+    cue_kind: str
+    matched_text: str
+
+
+@dataclass(frozen=True)
+class HardCueInventory:
+    version: str
+    hits: tuple[HardCueHit, ...]
+
+
+def inventory_hard_cues(
+    units: tuple[RuleSourceUnit, ...] | list[RuleSourceUnit],
+) -> HardCueInventory:
+    hits: list[HardCueHit] = []
+    for unit in units:
+        for cue_kind, pattern in _HARD_CUE_PATTERNS:
+            for match in pattern.finditer(unit.text):
+                hits.append(
+                    HardCueHit(
+                        unit_id=unit.unit_id,
+                        cue_kind=cue_kind,
+                        matched_text=match.group(0),
+                    )
+                )
+    return HardCueInventory(
+        version=HARD_CUE_INVENTORY_VERSION,
+        hits=tuple(hits),
+    )
+
+
+@dataclass(frozen=True)
+class UnitCoverage:
+    unit: RuleSourceUnit
+    disposition: str
+    candidate_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CoverageSummary:
+    total_units: int
+    hard_cue_units: int
+    disposed_units: int
+    unresolved_units: int
+    unresolved_zero_candidate_units: int
+
+
+@dataclass(frozen=True)
+class CoveragePlan:
+    units: tuple[UnitCoverage, ...]
+    summary: CoverageSummary
+    unit_snapshot_sha256: str
+    ledger_sha256: str
+
+
+def build_coverage_plan(
+    unit_set: RuleSourceUnitSet,
+    inventory: HardCueInventory,
+    candidates: Sequence[Mapping[str, Any]],
+) -> CoveragePlan:
+    hard_cue_ids = {hit.unit_id for hit in inventory.hits}
+    candidate_ids_by_unit: dict[str, list[str]] = {}
+    classifications_by_unit: dict[str, list[str]] = {}
+    units_by_exact_text: dict[str, list[RuleSourceUnit]] = {}
+    for unit in unit_set.units:
+        units_by_exact_text.setdefault(unit.text.strip(), []).append(unit)
+    for candidate in candidates:
+        candidate_text = str(candidate.get("source_text") or "").strip()
+        if not candidate_text:
+            continue
+        exact_units = units_by_exact_text.get(candidate_text, [])
+        if len(exact_units) != 1:
+            continue
+        for unit in exact_units:
+            unit_candidate_ids = candidate_ids_by_unit.setdefault(
+                unit.unit_id,
+                [],
+            )
+            candidate_id = str(candidate.get("candidate_id") or "")
+            if candidate_id and candidate_id not in unit_candidate_ids:
+                unit_candidate_ids.append(candidate_id)
+            classifications_by_unit.setdefault(unit.unit_id, []).append(
+                str(candidate.get("clause_classification") or "")
+            )
+
+    covered_units = []
+    for unit in unit_set.units:
+        candidate_ids = tuple(candidate_ids_by_unit.get(unit.unit_id, ()))
+        disposition = _single_disposition(
+            classifications_by_unit.get(unit.unit_id, ())
+        )
+        covered_units.append(
+            UnitCoverage(
+                unit=unit,
+                disposition=disposition,
+                candidate_ids=candidate_ids,
+            )
+        )
+    disposed = sum(1 for unit in covered_units if unit.disposition)
+    unresolved = len(covered_units) - disposed
+    unresolved_without_candidate = sum(
+        1
+        for unit in covered_units
+        if not unit.disposition and not unit.candidate_ids
+    )
+    summary = CoverageSummary(
+        total_units=len(covered_units),
+        hard_cue_units=sum(
+            1 for unit in unit_set.units if unit.unit_id in hard_cue_ids
+        ),
+        disposed_units=disposed,
+        unresolved_units=unresolved,
+        unresolved_zero_candidate_units=unresolved_without_candidate,
+    )
+    unit_snapshot_sha256 = _digest_json(
+        {
+            "revision_id": unit_set.revision_id,
+            "unitization_version": unit_set.unitization_version,
+            "units": [
+                {
+                    "unit_id": unit.unit_id,
+                    "clause_group_id": unit.clause_group_id,
+                    "source_section": unit.source_section,
+                    "start": unit.start,
+                    "end": unit.end,
+                    "text_sha256": unit.text_sha256,
+                    "unit_type": unit.unit_type,
+                    "unit_role": unit.unit_role,
+                }
+                for unit in unit_set.units
+            ],
+        }
+    )
+    ledger_sha256 = _digest_json(
+        {
+            "unit_snapshot_sha256": unit_snapshot_sha256,
+            "hard_cue_inventory_version": inventory.version,
+            "summary": summary.__dict__,
+            "units": [
+                {
+                    "unit_id": item.unit.unit_id,
+                    "disposition": item.disposition,
+                    "candidate_ids": list(item.candidate_ids),
+                }
+                for item in covered_units
+            ],
+        }
+    )
+    return CoveragePlan(
+        units=tuple(covered_units),
+        summary=summary,
+        unit_snapshot_sha256=unit_snapshot_sha256,
+        ledger_sha256=ledger_sha256,
+    )
+
+
+def _single_disposition(classifications: Sequence[str]) -> str:
+    mapping = {
+        "HARD_REQUIREMENT": "RULE",
+        "ADVISORY": "ADVISORY",
+        "NOT_RELEVANT": "NOT_RELEVANT",
+        "UNSUPPORTED": "UNSUPPORTED",
+    }
+    dispositions = {mapping.get(value, "UNSUPPORTED") for value in classifications}
+    return dispositions.pop() if len(dispositions) == 1 else ""
+
+
+def _digest_json(value: Any) -> str:
+    return sha256_text(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+    )
+
+
+def enumerate_rule_source_units(
+    *,
+    revision_id: str,
+    text: str,
+) -> RuleSourceUnitSet:
+    articles = list(_ARTICLE_RE.finditer(text))
+    if not articles:
+        return RuleSourceUnitSet(
+            revision_id=revision_id,
+            unitization_version=UNITIZATION_VERSION,
+            units=tuple(_paragraph_units(revision_id, text)),
+        )
+
+    units: list[RuleSourceUnit] = []
+    for index, article in enumerate(articles):
+        article_end = (
+            articles[index + 1].start()
+            if index + 1 < len(articles)
+            else len(text)
+        )
+        heading = article.group(1).strip()
+        article_start = article.start(1)
+        heading_end = article.end(1)
+        group_id = _stable_id(
+            "rsg",
+            revision_id,
+            str(article_start),
+            heading,
+        )
+        section = _section_path(text, article_start, heading)
+        body_start = heading_end
+        body_end = _trimmed_end(text, body_start, article_end)
+
+        table_rows = _table_rows(
+            revision_id=revision_id,
+            text=text,
+            body_start=body_start,
+            body_end=body_end,
+            section=section,
+            group_id=group_id,
+        )
+        if table_rows:
+            units.append(
+                _unit(
+                    text,
+                    revision_id,
+                    article_start,
+                    heading_end,
+                    section,
+                    group_id,
+                    "ARTICLE",
+                )
+            )
+            units.extend(table_rows)
+            continue
+
+        items = list(_ITEM_RE.finditer(text, body_start, body_end))
+        if items:
+            lead_end = _trimmed_end(text, body_start, items[0].start())
+            if lead_end > body_start:
+                units.append(
+                    _unit(
+                        text,
+                        revision_id,
+                        article_start,
+                        lead_end,
+                        section,
+                        group_id,
+                        "ARTICLE",
+                        role="INTRODUCTION",
+                    )
+                )
+            else:
+                units.append(
+                    _unit(
+                        text,
+                        revision_id,
+                        article_start,
+                        heading_end,
+                        section,
+                        group_id,
+                        "ARTICLE",
+                    )
+                )
+            for item_index, item in enumerate(items):
+                item_end = (
+                    items[item_index + 1].start()
+                    if item_index + 1 < len(items)
+                    else body_end
+                )
+                start = _trimmed_start(text, item.start(), item_end)
+                end = _trimmed_end(text, start, item_end)
+                if end <= start:
+                    continue
+                units.append(
+                    _unit(
+                        text,
+                        revision_id,
+                        start,
+                        end,
+                        section,
+                        group_id,
+                        "ITEM",
+                    )
+                )
+            continue
+
+        if body_end > article_start:
+            units.append(
+                _unit(
+                    text,
+                    revision_id,
+                    article_start,
+                    body_end,
+                    section,
+                    group_id,
+                    "ARTICLE",
+                )
+            )
+    return RuleSourceUnitSet(
+        revision_id=revision_id,
+        unitization_version=UNITIZATION_VERSION,
+        units=tuple(units),
+    )
+
+
+def _table_rows(
+    *,
+    revision_id: str,
+    text: str,
+    body_start: int,
+    body_end: int,
+    section: str,
+    group_id: str,
+) -> list[RuleSourceUnit]:
+    rows = []
+    offset = body_start
+    for line in text[body_start:body_end].splitlines(keepends=True):
+        start = offset
+        offset += len(line)
+        content = line.strip()
+        if content.count("|") < 2:
+            continue
+        relative = line.index(content[0])
+        start += relative
+        end = start + len(content)
+        rows.append(
+            _unit(
+                text,
+                revision_id,
+                start,
+                end,
+                section,
+                group_id,
+                "TABLE_ROW",
+            )
+        )
+    return rows
+
+
+def _paragraph_units(
+    revision_id: str,
+    text: str,
+) -> list[RuleSourceUnit]:
+    units = []
+    for paragraph in re.finditer(r"(?m)(?:^|\n)(?=\S)(.+?)(?=\n\s*\n|\Z)", text):
+        start = _trimmed_start(text, paragraph.start(1), paragraph.end(1))
+        end = _trimmed_end(text, start, paragraph.end(1))
+        if end <= start:
+            continue
+        group_id = _stable_id("rsg", revision_id, str(start))
+        units.append(
+            _unit(
+                text,
+                revision_id,
+                start,
+                end,
+                "招生章程",
+                group_id,
+                "PARAGRAPH",
+            )
+        )
+    return units
+
+
+def _unit(
+    source_text: str,
+    revision_id: str,
+    start: int,
+    end: int,
+    section: str,
+    group_id: str,
+    unit_type: str,
+    *,
+    role: str = "BODY",
+) -> RuleSourceUnit:
+    unit_text = source_text[start:end]
+    return RuleSourceUnit(
+        unit_id=_stable_id(
+            "rsu",
+            revision_id,
+            unit_type,
+            str(start),
+            str(end),
+            sha256_text(unit_text),
+        ),
+        clause_group_id=group_id,
+        source_section=section,
+        start=start,
+        end=end,
+        text=unit_text,
+        text_sha256=sha256_text(unit_text),
+        unit_type=unit_type,
+        unit_role=role,
+    )
+
+
+def _stable_id(prefix: str, *parts: str) -> str:
+    digest = hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+    return f"{prefix}_{digest[:24]}"
+
+
+def _section_path(text: str, article_start: int, article_heading: str) -> str:
+    chapter = ""
+    for match in _CHAPTER_RE.finditer(text, 0, article_start):
+        chapter = match.group(1).strip()
+    label = article_heading.splitlines()[0].strip()
+    return f"{chapter} > {label}" if chapter else label
+
+
+def _trimmed_start(text: str, start: int, end: int) -> int:
+    while start < end and text[start].isspace():
+        start += 1
+    return start
+
+
+def _trimmed_end(text: str, start: int, end: int) -> int:
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    return end

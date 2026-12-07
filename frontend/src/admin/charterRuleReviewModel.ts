@@ -1,4 +1,7 @@
-import type { CharterRuleReviewCandidate } from "../api/types";
+import type {
+  CharterRuleReviewCandidate,
+  CharterRuleReviewSourceUnit,
+} from "../api/types";
 
 export interface CharterClause {
   clauseId: string;
@@ -9,11 +12,32 @@ export interface CharterClause {
   end: number;
   text: string;
   candidateIDs: string[];
+  sourceUnit?: CharterRuleReviewSourceUnit;
 }
 
 export interface RuleTextSegment {
   text: string;
   highlighted: boolean;
+}
+
+export type RuleSourceUnitFilter =
+  | "all"
+  | "unresolved"
+  | "hard_cue"
+  | "zero_candidate";
+
+export function filterRuleSourceUnits(
+  units: CharterRuleReviewSourceUnit[],
+  filter: RuleSourceUnitFilter,
+): CharterRuleReviewSourceUnit[] {
+  return units.filter((unit) => {
+    if (filter === "unresolved") return unit.disposition === "";
+    if (filter === "hard_cue") return unit.hard_cue;
+    if (filter === "zero_candidate") {
+      return unit.disposition === "" && unit.candidate_ids.length === 0;
+    }
+    return true;
+  });
 }
 
 export function ruleSetStatusLabel(status: string): string {

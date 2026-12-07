@@ -17,6 +17,12 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from charter_physical_rules import derive_physical_restriction_candidates
+from charter_rule_source_units import (
+    HardCueInventory,
+    RuleSourceUnitSet,
+    enumerate_rule_source_units,
+    inventory_hard_cues,
+)
 from charter_rule_templates import (
     derive_candidate_rule_template,
     derive_physical_rule_templates,
@@ -98,6 +104,8 @@ class CharterRuleExtractionResult:
     source_revision_id: str
     extraction_version: str
     source_snapshot_sha256: str
+    source_units: RuleSourceUnitSet
+    hard_cue_inventory: HardCueInventory
     chunk_count: int
     candidates: tuple[dict[str, Any], ...]
     rule_templates: tuple[dict[str, Any], ...] = ()
@@ -501,11 +509,18 @@ class LegacyCharterRuleExtraction:
         chunks = charter_chunks(request.charter.text)
         chunk_rows = extraction_chunks(request.charter, chunks)
         snapshot = source_snapshot_sha256(chunk_rows)
+        source_units = enumerate_rule_source_units(
+            revision_id=request.charter.source_revision_id,
+            text=request.charter.text,
+        )
+        cue_inventory = inventory_hard_cues(source_units.units)
         if not chunk_rows:
             return CharterRuleExtractionResult(
                 source_revision_id=request.charter.source_revision_id,
                 extraction_version=request.policy.version,
                 source_snapshot_sha256=snapshot,
+                source_units=source_units,
+                hard_cue_inventory=cue_inventory,
                 chunk_count=0,
                 candidates=(),
                 failure=CharterRuleExtractionFailure(
@@ -607,6 +622,8 @@ class LegacyCharterRuleExtraction:
                 source_revision_id=request.charter.source_revision_id,
                 extraction_version=request.policy.version,
                 source_snapshot_sha256=snapshot,
+                source_units=source_units,
+                hard_cue_inventory=cue_inventory,
                 chunk_count=len(chunk_rows),
                 candidates=tuple(candidates),
                 rule_templates=tuple(templates.values()),
@@ -620,6 +637,8 @@ class LegacyCharterRuleExtraction:
             source_revision_id=request.charter.source_revision_id,
             extraction_version=request.policy.version,
             source_snapshot_sha256=snapshot,
+            source_units=source_units,
+            hard_cue_inventory=cue_inventory,
             chunk_count=len(chunk_rows),
             candidates=tuple(candidates),
             rule_templates=tuple(templates.values()),

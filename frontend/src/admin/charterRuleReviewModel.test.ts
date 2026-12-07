@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import type { CharterRuleReviewSourceUnit } from "../api/types";
 import {
   activationStatusLabel,
   clauseRuleTextSegments,
+  filterRuleSourceUnits,
   mapCandidatesToClauses,
   readinessBlockingLabel,
   ruleSetStatusLabel,
@@ -24,6 +26,57 @@ describe("charter rule review model", () => {
     expect(readinessBlockingLabel("PROJECTION_EXCEPTION")).toBe(
       "存在专业映射异常",
     );
+  });
+
+  it("filters unresolved source units, including zero-candidate units", () => {
+    const units: CharterRuleReviewSourceUnit[] = [
+      {
+        unit_id: "resolved",
+        clause_group_id: "group-1",
+        source_section: "第一章 > 第一条",
+        start: 0,
+        end: 10,
+        text: "第一条 规则。",
+        text_sha256: "a".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "RULE",
+        candidate_ids: ["candidate-1"],
+      },
+      {
+        unit_id: "zero-candidate",
+        clause_group_id: "group-2",
+        source_section: "第二章 > 第二条",
+        start: 11,
+        end: 22,
+        text: "第二条 限制。",
+        text_sha256: "b".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["LIMITED_ENROLLMENT"],
+        disposition: "",
+        candidate_ids: [],
+      },
+    ];
+
+    expect(
+      filterRuleSourceUnits(units, "unresolved").map(
+        (unit) => unit.unit_id,
+      ),
+    ).toEqual(["zero-candidate"]);
+    expect(
+      filterRuleSourceUnits(units, "hard_cue").map(
+        (unit) => unit.unit_id,
+      ),
+    ).toEqual(["zero-candidate"]);
+    expect(
+      filterRuleSourceUnits(units, "zero_candidate").map(
+        (unit) => unit.unit_id,
+      ),
+    ).toEqual(["zero-candidate"]);
   });
 
   it("splits complete charter into clause blocks", () => {

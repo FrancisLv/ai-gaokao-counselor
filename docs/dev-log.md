@@ -6963,3 +6963,34 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - 定向规则抽取与 worker 测试通过。
 - `make py-check py-test` 通过：orchestrator 501 项（232 项因未设置数据库 DSN 跳过），
   scripts 93 项全部通过。
+
+## 232. 建立规则来源单元覆盖账本与审核展示
+
+**日期与范围**：2026-12-07。对应 #52，只交付来源单元、版本化硬提示清单、持久账本和
+审核读取/页面；不提前实现逐单元模型抽取、精确规则证据或后续批准门禁。
+
+### 实现
+
+- 从完整解析章程确定性枚举 `ARTICLE / ITEM / PARAGRAPH / TABLE_ROW`，保存稳定
+  `unit_id`、`clause_group_id`、章节路径、字符区间、正文哈希和单元角色。章标题、章概述和
+  上一篇条款不进入当前单元正文。
+- 新增 `hard-cues-v1` 确定性词典，覆盖禁止、限招、成绩门槛、体检、性别、毕业状态和特殊
+  计划提示；清单版本随来源单元和账本持久化，命中只建立待处置项，不直接决定规则或提醒。
+- 迁移 88 新增 `rule_source_unit`、`rule_source_unit_disposition`、
+  `rule_source_unit_candidate` 和 `rule_extraction_coverage`，并为抽取批次增加
+  `extraction_contract_version`。历史批次保持 `LEGACY_CHUNK_V1`，新来源单元批次标记为
+  `SOURCE_UNIT_COVERAGE_V1`。
+- worker 在候选持久化后生成账本。现有 chunk 级候选只有正文与来源单元完全对应时才建立映射
+  和处置；无法精确对应或无候选的单元保持未处置，避免把块级结果误当成单元级覆盖。
+- 现有章程审核读取接口新增 `source_units` 和 `coverage`。页面在有账本时完全消费服务端单元，
+  展示总数、硬提示、已处置、未处置和零候选计数，并支持对应筛选；legacy 批次仍使用原条款视图。
+- 来源单元身份字段由数据库触发器禁止原地更新；重新抽取仍应建立新批次，不能改写历史账本。
+
+### 验证
+
+- `make py-check py-test` 通过：orchestrator 501 项（232 项因未设置数据库 DSN 跳过），
+  scripts 98 项（1 项真实库测试因未设置专用 DSN 跳过）；来源单元、硬提示、覆盖汇总和
+  定向抽取 seam 均通过。
+- 在隔离 PostgreSQL 临时库顺序应用全部迁移，并验证来源单元、候选映射、处置与汇总真实落库。
+- gateway 读接口集成测试验证零候选未处置单元和覆盖汇总被返回；Go 结构序列化测试通过。
+- `make build && make check test` 通过；前端 102 项 Vitest 与生产构建通过。

@@ -116,10 +116,17 @@ worker 为一次章程导入批次创建一个共享 staging release 和一个
 `legacy-v1` 是当前默认实现；未知版本会失败关闭。`make charter-extract-worker` 可通过
 `EXTRACTION_VERSION` 显式选择版本。
 
+worker 还会从完整 `PARSED_TEXT` 确定性枚举 `rule_source_unit`，保存章节路径、字符区间、
+正文哈希、单元类型、规则组和版本化硬提示清单。审核读取接口返回 `source_units` 和
+`coverage`；审核页可按未处置、硬提示和零候选未处置筛选，不能把“没有候选”当成“无需规则”。
+当前账本只把与规则来源单元正文完全对应的现有 chunk 级候选映射为处置，其余单元保持未处置；
+逐单元模型抽取和覆盖批准门禁尚未在本能力中启用。
+
 成功后：
 
 - 材料批次变为 `REVIEW_READY`；
 - 创建对应的 `rule_extraction_batch`；
+- 保存来源单元、硬提示清单及 `rule_extraction_coverage` 汇总；
 - `/admin/rules.html` 可以继续执行审核计划、质量抽样、覆盖签字和发布。
 
 本仓库离线测试不调用真实模型，因此没有模型配置时只验收至 `EXTRACTING`，不得声称规则抽取完成。

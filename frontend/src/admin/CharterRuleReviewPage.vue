@@ -26,6 +26,7 @@ import type {
   CharterRuleReview,
   CharterRuleReviewCandidate,
   CharterRuleReviewFeedback,
+  CharterRuleReviewSourceUnit,
 } from "../api/types";
 import AdminHeader from "./AdminHeader.vue";
 import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
@@ -38,7 +39,9 @@ import {
   selectRuleClauseExcerpt,
   visibleRuleCandidates,
   clauseRuleTextSegments,
+  filterRuleSourceUnits,
   type CharterClause,
+  type RuleSourceUnitFilter,
 } from "./charterRuleReviewModel";
 import { explainRule } from "./ruleExplanation";
 
@@ -54,6 +57,7 @@ const selectedProvinces = ref<string[]>([]);
 const selectedDocumentID = ref("");
 const selectedCandidateID = ref("");
 const selectedClauseID = ref("");
+const unitFilter = ref<RuleSourceUnitFilter>("all");
 const skillOpen = ref(false);
 const samplingOpen = ref(false);
 const busy = ref(false);
@@ -68,6 +72,15 @@ const feedbackNote = ref("");
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
 const reviewableBatchStatuses = ["REVIEW_READY", "REVIEWING"] as const;
+const sourceUnitFilters: Array<{
+  value: RuleSourceUnitFilter;
+  label: string;
+}> = [
+  { value: "all", label: "全部单元" },
+  { value: "unresolved", label: "仅看未处置" },
+  { value: "hard_cue", label: "硬提示" },
+  { value: "zero_candidate", label: "零候选未处置" },
+];
 
 const canReview = computed(() =>
   session.value.roles.includes("RULE_REVIEWER"),
@@ -133,12 +146,21 @@ const charterApprovalBlockers = computed(() => {
 });
 const clauses = computed<CharterClause[]>(() =>
   review.value
-    ? mapCandidatesToClauses(
+    ? review.value.source_units.length
+      ? filterRuleSourceUnits(
+          review.value.source_units,
+          unitFilter.value,
+        ).map(sourceUnitClause)
+      : mapCandidatesToClauses(
         splitCharterClauses(review.value.full_text),
         candidates.value,
       )
     : [],
 );
+const sourceUnitCount = computed(
+  () => review.value?.source_units.length ?? 0,
+);
+const coverage = computed(() => review.value?.coverage ?? null);
 const candidateByID = computed(
   () =>
     new Map(
@@ -214,6 +236,60 @@ onUnmounted(stopPolling);
 
 function newKey(prefix: string): string {
   return `${prefix}:${crypto.randomUUID()}`;
+}
+
+function sourceUnitClause(
+  unit: CharterRuleReviewSourceUnit,
+  index: number,
+): CharterClause {
+  const section = unit.source_section.split(" > ").at(-1)?.trim() ?? "";
+  const article = section.match(
+    /第[一二三四五六七八九十百千零〇两0-9]+条/,
+  )?.[0];
+  const suffix =
+    unit.unit_type === "ITEM"
+      ? ` · 编号子项`
+      : unit.unit_type === "TABLE_ROW"
+        ? ` · 表格行`
+        : "";
+  return {
+    clauseId: unit.unit_id,
+    index,
+    label: `${article ?? `来源单元 ${index + 1}`}${suffix}`,
+    sectionPath: unit.source_section || "招生章程",
+    start: unit.start,
+    end: unit.end,
+    text: unit.text,
+    candidateIDs: [...unit.candidate_ids],
+    sourceUnit: unit,
+  };
+}
+
+function sourceUnitDispositionLabel(unit: CharterRuleReviewSourceUnit): string {
+  return (
+    {
+      RULE: "已形成规则",
+      ADVISORY: "已标记提醒",
+      NOT_RELEVANT: "无需规则",
+      UNSUPPORTED: "无法结构化",
+      NO_RULE_EXPLAINED: "已说明无需规则",
+    }[unit.disposition] ?? "未处置"
+  );
+}
+
+function sourceUnitTypeLabel(unit: CharterRuleReviewSourceUnit): string {
+  return (
+    {
+      ARTICLE: "条款",
+      ITEM: "编号子项",
+      PARAGRAPH: "段落",
+      TABLE_ROW: "表格行",
+    }[unit.unit_type] ?? "来源单元"
+  );
+}
+
+function sourceUnitCandidateCount(unit: CharterRuleReviewSourceUnit): number {
+  return unit.candidate_ids.length;
 }
 
 async function run(action: () => Promise<void>): Promise<void> {
@@ -851,6 +927,44 @@ function jobStatusLabel(status: string): string {
       </div>
     </section>
 
+    <section
+      v-if="review && coverage"
+      class="admin-panel charter-coverage-summary"
+    >
+      <header class="charter-panel-header">
+        <div>
+          <span class="panel-kicker">完整性账本</span>
+          <h2>规则来源单元覆盖</h2>
+          <p>
+            服务端按条款、编号子项、段落和表格行枚举；无候选的单元不会被隐藏。
+          </p>
+        </div>
+        <span class="admin-chip">
+          硬提示词典 {{ coverage.hard_cue_inventory_version }}
+        </span>
+      </header>
+      <div class="charter-coverage-metrics">
+        <span>总单元 <strong>{{ coverage.total_units }}</strong></span>
+        <span>硬提示 <strong>{{ coverage.hard_cue_units }}</strong></span>
+        <span>已处置 <strong>{{ coverage.disposed_units }}</strong></span>
+        <span>未处置 <strong>{{ coverage.unresolved_units }}</strong></span>
+        <span>零候选 <strong>{{ coverage.unresolved_zero_candidate_units }}</strong></span>
+      </div>
+      <div class="charter-unit-filters" aria-label="规则来源单元筛选">
+        <button
+          v-for="filter in sourceUnitFilters"
+          :key="filter.value"
+          type="button"
+          class="secondary compact-button"
+          :class="{ active: unitFilter === filter.value }"
+          :data-unit-filter="filter.value"
+          @click="unitFilter = filter.value"
+        >
+          {{ filter.label }}
+        </button>
+      </div>
+    </section>
+
     <section v-if="review" class="charter-review-columns">
       <article class="admin-panel charter-source-panel">
         <header class="charter-panel-header">
@@ -859,7 +973,13 @@ function jobStatusLabel(status: string): string {
             <h2>{{ review.selected_document.title }}</h2>
             <p>点击条款可提交漏抽反馈；编号徽标对应右侧规则。</p>
           </div>
-          <span class="admin-chip">{{ clauses.length }} 个条款块</span>
+          <span class="admin-chip">
+            {{
+              sourceUnitCount
+                ? `${sourceUnitCount} 个来源单元`
+                : `${clauses.length} 个条款块`
+            }}
+          </span>
         </header>
         <div class="charter-clause-list">
           <article
@@ -870,6 +990,9 @@ function jobStatusLabel(status: string): string {
             :class="{
               active: selectedClauseID === clause.clauseId,
               'has-rules': clause.candidateIDs.length,
+              'source-unit': Boolean(clause.sourceUnit),
+              unresolved: clause.sourceUnit?.disposition === '',
+              'hard-cue': clause.sourceUnit?.hard_cue,
             }"
             @click="focusClause(clause)"
           >
@@ -877,10 +1000,41 @@ function jobStatusLabel(status: string): string {
               <div>
                 <span class="clause-label">{{ clause.label }}</span>
                 <small>{{ clause.sectionPath }}</small>
+                <div
+                  v-if="clause.sourceUnit"
+                  class="charter-source-unit-badges"
+                >
+                  <span class="admin-chip">
+                    {{ sourceUnitTypeLabel(clause.sourceUnit) }}
+                  </span>
+                  <span
+                    class="admin-chip"
+                    :data-tone="
+                      clause.sourceUnit.disposition ? 'success' : 'warning'
+                    "
+                  >
+                    {{ sourceUnitDispositionLabel(clause.sourceUnit) }}
+                  </span>
+                  <span
+                    v-if="clause.sourceUnit.hard_cue"
+                    class="admin-chip"
+                    data-tone="warning"
+                  >
+                    硬提示
+                  </span>
+                  <span
+                    v-if="sourceUnitCandidateCount(clause.sourceUnit) === 0"
+                    class="admin-chip"
+                  >
+                    无候选
+                  </span>
+                </div>
               </div>
               <div class="clause-markers">
                 <button
-                  v-for="candidateID in clause.candidateIDs"
+                  v-for="candidateID in clause.candidateIDs.filter(
+                    (candidateID) => candidateByID.has(candidateID),
+                  )"
                   :key="candidateID"
                   type="button"
                   class="rule-marker"

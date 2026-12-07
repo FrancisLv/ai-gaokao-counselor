@@ -54,6 +54,42 @@ type CharterRuleReviewCandidate struct {
 	CreatedAt            string `json:"created_at"`
 }
 
+type CharterRuleReviewSourceUnit struct {
+	UnitID        string   `json:"unit_id"`
+	ClauseGroupID string   `json:"clause_group_id"`
+	SourceSection string   `json:"source_section"`
+	Start         int      `json:"start"`
+	End           int      `json:"end"`
+	Text          string   `json:"text"`
+	TextSHA256    string   `json:"text_sha256"`
+	UnitType      string   `json:"unit_type"`
+	UnitRole      string   `json:"unit_role"`
+	HardCue       bool     `json:"hard_cue"`
+	HardCueKinds  []string `json:"hard_cue_kinds"`
+	Disposition   string   `json:"disposition"`
+	CandidateIDs  []string `json:"candidate_ids"`
+}
+
+type CharterRuleReviewCoverage struct {
+	ExtractionContractVersion    string `json:"extraction_contract_version"`
+	UnitizationVersion           string `json:"unitization_version"`
+	HardCueInventoryVersion      string `json:"hard_cue_inventory_version"`
+	SourceSnapshotSHA256         string `json:"source_snapshot_sha256"`
+	UnitSnapshotSHA256           string `json:"unit_snapshot_sha256"`
+	LedgerSHA256                 string `json:"ledger_sha256"`
+	TotalUnits                   int    `json:"total_units"`
+	HardCueUnits                 int    `json:"hard_cue_units"`
+	DisposedUnits                int    `json:"disposed_units"`
+	UnresolvedUnits              int    `json:"unresolved_units"`
+	UnresolvedZeroCandidateUnits int    `json:"unresolved_zero_candidate_units"`
+	RuleUnits                    int    `json:"rule_units"`
+	AdvisoryUnits                int    `json:"advisory_units"`
+	NotRelevantUnits             int    `json:"not_relevant_units"`
+	UnsupportedUnits             int    `json:"unsupported_units"`
+	NoRuleExplainedUnits         int    `json:"no_rule_explained_units"`
+	CandidateCount               int    `json:"candidate_count"`
+}
+
 type CharterRuleReviewFeedback struct {
 	FeedbackID         string `json:"feedback_id"`
 	DocID              string `json:"doc_id"`
@@ -111,21 +147,23 @@ type RuleExtractionExperience struct {
 }
 
 type CharterRuleReview struct {
-	Batch                 CharterRuleReviewBatch       `json:"batch"`
-	Documents             []CharterRuleReviewDocument  `json:"documents"`
-	SelectedDocument      CharterRuleReviewDocument    `json:"selected_document"`
-	RevisionID            string                       `json:"revision_id"`
-	FullText              string                       `json:"full_text"`
-	Candidates            []CharterRuleReviewCandidate `json:"candidates"`
-	Feedbacks             []CharterRuleReviewFeedback  `json:"feedbacks"`
-	Jobs                  []RuleReextractionJob        `json:"jobs"`
-	Experiences           []RuleExtractionExperience   `json:"experiences"`
-	PublishedSkill        *RuleExtractionSkill         `json:"published_skill"`
-	LatestDraftSkill      *RuleExtractionSkill         `json:"latest_draft_skill"`
-	DocumentReviewStatus  string                       `json:"document_review_status"`
-	ReviewCompletedBy     string                       `json:"review_completed_by"`
-	ReviewCompletedAt     string                       `json:"review_completed_at"`
-	FeedbackReasonOptions []RuleFeedbackReasonOption   `json:"feedback_reason_options"`
+	Batch                 CharterRuleReviewBatch        `json:"batch"`
+	Documents             []CharterRuleReviewDocument   `json:"documents"`
+	SelectedDocument      CharterRuleReviewDocument     `json:"selected_document"`
+	RevisionID            string                        `json:"revision_id"`
+	FullText              string                        `json:"full_text"`
+	Candidates            []CharterRuleReviewCandidate  `json:"candidates"`
+	SourceUnits           []CharterRuleReviewSourceUnit `json:"source_units"`
+	Coverage              *CharterRuleReviewCoverage    `json:"coverage"`
+	Feedbacks             []CharterRuleReviewFeedback   `json:"feedbacks"`
+	Jobs                  []RuleReextractionJob         `json:"jobs"`
+	Experiences           []RuleExtractionExperience    `json:"experiences"`
+	PublishedSkill        *RuleExtractionSkill          `json:"published_skill"`
+	LatestDraftSkill      *RuleExtractionSkill          `json:"latest_draft_skill"`
+	DocumentReviewStatus  string                        `json:"document_review_status"`
+	ReviewCompletedBy     string                        `json:"review_completed_by"`
+	ReviewCompletedAt     string                        `json:"review_completed_at"`
+	FeedbackReasonOptions []RuleFeedbackReasonOption    `json:"feedback_reason_options"`
 }
 
 type RuleExtractionFeedbackInput struct {
@@ -217,6 +255,14 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 			)
 		}
 	}
+	sourceUnits, coverage, err := p.loadCharterRuleReviewSourceUnits(
+		ctx,
+		batchID,
+		selected.DocID,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
 	feedbacks, jobs, err := p.loadCharterRuleReviewFeedback(
 		ctx,
 		batchID,
@@ -260,6 +306,8 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		RevisionID:            revisionID,
 		FullText:              fullText,
 		Candidates:            selectedCandidates,
+		SourceUnits:           sourceUnits,
+		Coverage:              coverage,
 		Feedbacks:             feedbacks,
 		Jobs:                  jobs,
 		Experiences:           experiences,
@@ -635,6 +683,34 @@ func (p *PostgresAdmin) loadCharterRuleReviewDocuments(
 	candidates []AdminCandidate,
 ) ([]CharterRuleReviewDocument, error) {
 	docs := map[string]CharterRuleReviewDocument{}
+	unitRows, err := p.pool.Query(ctx, `
+		SELECT DISTINCT doc_id
+		FROM rule_source_unit
+		WHERE batch_id = $1::uuid
+		ORDER BY doc_id`,
+		batchID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for unitRows.Next() {
+		var docID string
+		if err := unitRows.Scan(&docID); err != nil {
+			unitRows.Close()
+			return nil, err
+		}
+		document, err := p.loadCharterRuleReviewDocument(ctx, docID)
+		if err != nil {
+			unitRows.Close()
+			return nil, err
+		}
+		docs[docID] = document
+	}
+	if err := unitRows.Err(); err != nil {
+		unitRows.Close()
+		return nil, err
+	}
+	unitRows.Close()
 	for _, candidate := range candidates {
 		if candidate.DocID == "" {
 			continue
@@ -665,6 +741,109 @@ func (p *PostgresAdmin) loadCharterRuleReviewDocuments(
 		return result[i].DocID < result[j].DocID
 	})
 	return result, nil
+}
+
+func (p *PostgresAdmin) loadCharterRuleReviewSourceUnits(
+	ctx context.Context,
+	batchID string,
+	docID string,
+) ([]CharterRuleReviewSourceUnit, *CharterRuleReviewCoverage, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT unit.unit_id, unit.clause_group_id,
+		       unit.source_section, unit.start_offset, unit.end_offset,
+		       unit.text_content, unit.text_sha256,
+		       unit.unit_type, unit.unit_role,
+		       unit.hard_cue, unit.hard_cue_kinds,
+		       COALESCE(disposition.disposition, ''),
+		       COALESCE(mapped.candidate_ids, ARRAY[]::text[])
+		FROM rule_source_unit unit
+		LEFT JOIN rule_source_unit_disposition disposition
+		  ON disposition.batch_id = unit.batch_id
+		 AND disposition.unit_id = unit.unit_id
+		LEFT JOIN LATERAL (
+		    SELECT array_agg(candidate_id::text ORDER BY candidate_id)
+		           AS candidate_ids
+		    FROM rule_source_unit_candidate candidate
+		    WHERE candidate.batch_id = unit.batch_id
+		      AND candidate.unit_id = unit.unit_id
+		) mapped ON TRUE
+		WHERE unit.batch_id = $1::uuid AND unit.doc_id = $2
+		ORDER BY unit.ordinal`,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	units := []CharterRuleReviewSourceUnit{}
+	for rows.Next() {
+		var unit CharterRuleReviewSourceUnit
+		if err := rows.Scan(
+			&unit.UnitID,
+			&unit.ClauseGroupID,
+			&unit.SourceSection,
+			&unit.Start,
+			&unit.End,
+			&unit.Text,
+			&unit.TextSHA256,
+			&unit.UnitType,
+			&unit.UnitRole,
+			&unit.HardCue,
+			&unit.HardCueKinds,
+			&unit.Disposition,
+			&unit.CandidateIDs,
+		); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		units = append(units, unit)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
+	}
+	rows.Close()
+
+	var coverage CharterRuleReviewCoverage
+	err = p.pool.QueryRow(ctx, `
+		SELECT extraction_contract_version, unitization_version,
+		       hard_cue_inventory_version, source_snapshot_sha256,
+		       unit_snapshot_sha256, ledger_sha256,
+		       total_units, hard_cue_units, disposed_units,
+		       unresolved_units, unresolved_zero_candidate_units,
+		       rule_units, advisory_units, not_relevant_units,
+		       unsupported_units, no_rule_explained_units,
+		       candidate_count
+		FROM rule_extraction_coverage
+		WHERE batch_id = $1::uuid AND doc_id = $2`,
+		batchID,
+		docID,
+	).Scan(
+		&coverage.ExtractionContractVersion,
+		&coverage.UnitizationVersion,
+		&coverage.HardCueInventoryVersion,
+		&coverage.SourceSnapshotSHA256,
+		&coverage.UnitSnapshotSHA256,
+		&coverage.LedgerSHA256,
+		&coverage.TotalUnits,
+		&coverage.HardCueUnits,
+		&coverage.DisposedUnits,
+		&coverage.UnresolvedUnits,
+		&coverage.UnresolvedZeroCandidateUnits,
+		&coverage.RuleUnits,
+		&coverage.AdvisoryUnits,
+		&coverage.NotRelevantUnits,
+		&coverage.UnsupportedUnits,
+		&coverage.NoRuleExplainedUnits,
+		&coverage.CandidateCount,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return units, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return units, &coverage, nil
 }
 
 func (p *PostgresAdmin) loadCharterRuleReviewDocument(

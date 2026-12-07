@@ -909,6 +909,42 @@ export interface CharterRuleReviewCandidate {
   created_at: string;
 }
 
+export interface CharterRuleReviewSourceUnit {
+  unit_id: string;
+  clause_group_id: string;
+  source_section: string;
+  start: number;
+  end: number;
+  text: string;
+  text_sha256: string;
+  unit_type: "ARTICLE" | "ITEM" | "PARAGRAPH" | "TABLE_ROW";
+  unit_role: string;
+  hard_cue: boolean;
+  hard_cue_kinds: string[];
+  disposition: string;
+  candidate_ids: string[];
+}
+
+export interface CharterRuleReviewCoverage {
+  extraction_contract_version: string;
+  unitization_version: string;
+  hard_cue_inventory_version: string;
+  source_snapshot_sha256: string;
+  unit_snapshot_sha256: string;
+  ledger_sha256: string;
+  total_units: number;
+  hard_cue_units: number;
+  disposed_units: number;
+  unresolved_units: number;
+  unresolved_zero_candidate_units: number;
+  rule_units: number;
+  advisory_units: number;
+  not_relevant_units: number;
+  unsupported_units: number;
+  no_rule_explained_units: number;
+  candidate_count: number;
+}
+
 export interface CharterRuleReview {
   batch: {
     batch_id: string;
@@ -921,6 +957,8 @@ export interface CharterRuleReview {
   revision_id: string;
   full_text: string;
   candidates: CharterRuleReviewCandidate[];
+  source_units: CharterRuleReviewSourceUnit[];
+  coverage: CharterRuleReviewCoverage | null;
   feedbacks: CharterRuleReviewFeedback[];
   jobs: RuleReextractionJob[];
   experiences: RuleExtractionExperience[];
