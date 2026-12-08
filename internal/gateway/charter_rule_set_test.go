@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -175,6 +176,34 @@ func TestAllNotApplicableProjectionCanPublishButNotActivate(t *testing.T) {
 	}
 	if item.ReadyForActivation {
 		t.Fatalf("activation should require executable bindings: %#v", item)
+	}
+}
+
+func TestHighRiskReviewUnlocksActivationWithoutChangingRisk(t *testing.T) {
+	item := CharterRuleSetProvinceReadiness{
+		Province:            "湖南",
+		ProjectionCount:     2,
+		CleanCount:          1,
+		HighRiskCount:       1,
+		SamplePassedCount:   1,
+		HighRiskPassedCount: 0,
+	}
+
+	applyCharterProvinceReadiness(&item)
+
+	if item.ReadyForActivation {
+		t.Fatalf("activation should require high-risk review: %#v", item)
+	}
+	if !slices.Contains(
+		item.BlockingReasons,
+		"HIGH_RISK_REVIEW_REQUIRED",
+	) {
+		t.Fatalf("blocking reasons = %#v", item.BlockingReasons)
+	}
+	item.HighRiskPassedCount = 1
+	applyCharterProvinceReadiness(&item)
+	if !item.ReadyForActivation || item.HighRiskCount != 1 {
+		t.Fatalf("reviewed readiness = %#v", item)
 	}
 }
 

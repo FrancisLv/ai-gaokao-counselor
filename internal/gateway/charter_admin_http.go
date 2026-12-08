@@ -119,6 +119,12 @@ type charterRuleSetViewConfirmationHTTPRequest struct {
 	IdempotencyKey          string   `json:"idempotency_key"`
 }
 
+type charterRuleHighRiskReviewHTTPRequest struct {
+	ExecutionSnapshotSHA256 string `json:"execution_snapshot_sha256"`
+	Rationale               string `json:"rationale"`
+	IdempotencyKey          string `json:"idempotency_key"`
+}
+
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 	route := server.Route("/")
 	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
@@ -609,6 +615,41 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			return adminStatusError(err)
 		}
 		return ctx.Result(http.StatusOK, readiness)
+	})
+	route.POST("/v1/admin/charter-rule-sets/{rule_set_id}/high-risk-review", func(ctx khttp.Context) error {
+		principal, err := service.requireRuleReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		var payload charterRuleHighRiskReviewHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.IdempotencyKey) == "" ||
+			strings.TrimSpace(payload.ExecutionSnapshotSHA256) == "" ||
+			strings.TrimSpace(payload.Rationale) == "" {
+			return status.Error(codes.InvalidArgument, "HIGH_RISK_REVIEW_FIELDS_REQUIRED")
+		}
+		review, err := service.charterRuleSets.ReviewCharterRuleSetHighRisk(
+			ctx,
+			principal,
+			CharterRuleHighRiskReviewInput{
+				RuleSetID:               ctx.Vars().Get("rule_set_id"),
+				ExecutionSnapshotSHA256: payload.ExecutionSnapshotSHA256,
+				Rationale:               payload.Rationale,
+				IdempotencyKey:          payload.IdempotencyKey,
+			},
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, review)
 	})
 	route.POST("/v1/admin/charter-rule-sets/{rule_set_id}/provinces/{province}:activate", func(ctx khttp.Context) error {
 		principal, err := service.requireCharterAdmin(ctx)

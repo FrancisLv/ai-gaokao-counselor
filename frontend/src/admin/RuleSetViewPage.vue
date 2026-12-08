@@ -7,6 +7,7 @@ import {
   getAdminCharterRuleSetProvinceView,
   getAdminSession,
   listAdminCharterRuleSetViews,
+  reviewAdminCharterRuleSetHighRisk,
 } from "../api/gateway";
 import type {
   AdminCharterRuleSetProvinceDetail,
@@ -42,6 +43,7 @@ const includeHistory = ref(false);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
+const highRiskRationale = ref("");
 const authRequired = ref(false);
 let universitySearchTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -68,6 +70,17 @@ const canConfirmSelected = computed(
     selected.value?.status === "REVIEW_READY" &&
     Boolean(selected.value.execution_snapshot_sha256) &&
     !selected.value.view_confirmed &&
+    !busy.value,
+);
+const canReviewHighRisk = computed(
+  () =>
+    Boolean(selected.value) &&
+    canReview.value &&
+    selected.value?.status === "REVIEW_READY" &&
+    Boolean(selected.value.execution_snapshot_sha256) &&
+    selected.value.readiness.high_risk_passed_count <
+      selected.value.readiness.high_risk_count &&
+    Boolean(highRiskRationale.value.trim()) &&
     !busy.value,
 );
 const filteredUniversities = computed(() => {
@@ -223,6 +236,31 @@ async function confirmView(): Promise<void> {
     notice.value =
       `已由 ${confirmation.reviewed_by} 完成发布前查看确认，` +
       `确认 ${confirmation.selected_provinces.length} 个省份。`;
+    await loadViews();
+    const refreshed = items.value.find(
+      (item) =>
+        item.rule_set_id === current.rule_set_id &&
+        item.province === current.province,
+    );
+    if (refreshed) await selectView(refreshed);
+  });
+}
+
+async function reviewHighRisk(): Promise<void> {
+  const current = selected.value;
+  const snapshot = detail.value?.view.execution_snapshot_sha256;
+  const rationale = highRiskRationale.value.trim();
+  if (!current || !snapshot || !rationale) return;
+  await run(async () => {
+    const review = await reviewAdminCharterRuleSetHighRisk({
+      ruleSetId: current.rule_set_id,
+      executionSnapshotSha256: snapshot,
+      rationale,
+      idempotencyKey: newKey("review-rule-set-high-risk"),
+    });
+    notice.value =
+      `已完成 ${review.template_ids.length} 个高风险规则模板的具名复核。`;
+    highRiskRationale.value = "";
     await loadViews();
     const refreshed = items.value.find(
       (item) =>
@@ -580,6 +618,41 @@ function formatTime(value: string | null): string {
             ) }}
           </span>
         </div>
+
+        <article
+          v-if="
+            detail.view.status === 'REVIEW_READY' &&
+            detail.view.readiness.high_risk_count > 0
+          "
+          class="rule-set-confirmation"
+        >
+          <div>
+            <strong>高风险规则复核</strong>
+            <p>
+              已复核
+              {{ detail.view.readiness.high_risk_passed_count }}
+              /
+              {{ detail.view.readiness.high_risk_count }}
+              条投影。复核绑定当前执行快照，计划或投影变化后需要重新确认。
+            </p>
+            <textarea
+              v-model="highRiskRationale"
+              rows="3"
+              placeholder="填写已核对的范围、异常和放行依据"
+            />
+          </div>
+          <button
+            type="button"
+            :disabled="!canReviewHighRisk"
+            @click="reviewHighRisk"
+          >
+            {{
+              canReview
+                ? "确认已完整复核高风险规则"
+                : "需要规则审核员复核"
+            }}
+          </button>
+        </article>
 
         <article
           v-if="detail.view.status === 'REVIEW_READY'"

@@ -4,6 +4,7 @@ import type {
   AdminCharterRuleSetReadiness,
   AdminCharterRuleSetProvinceDetail,
   AdminCharterRuleSetViewConfirmation,
+  AdminCharterRuleHighRiskReview,
   AdminCharterRuleSetViewList,
   AdminExtractionBatch,
   AdminExtractionCandidate,
@@ -883,6 +884,27 @@ export async function confirmAdminCharterRuleSetView(input: {
     throw new Error("RULE_SET_VIEW_CONFIRMATION_EMPTY");
   }
   return payload.confirmation;
+}
+
+export async function reviewAdminCharterRuleSetHighRisk(input: {
+  ruleSetId: string;
+  executionSnapshotSha256: string;
+  rationale: string;
+  idempotencyKey: string;
+}): Promise<AdminCharterRuleHighRiskReview> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/${encodeURIComponent(input.ruleSetId)}/high-risk-review`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        execution_snapshot_sha256: input.executionSnapshotSha256,
+        rationale: input.rationale,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<AdminCharterRuleHighRiskReview>(response);
 }
 
 export async function publishCharterRuleSet(input: {

@@ -566,6 +566,7 @@ export interface AdminCharterRuleSetProvinceReadiness {
   not_applicable_count: number;
   clean_count: number;
   high_risk_count: number;
+  high_risk_passed_count: number;
   exception_count: number;
   pending_count: number;
   stale_count: number;
@@ -703,6 +704,18 @@ export interface AdminCharterRuleSetViewConfirmation {
   selected_provinces: string[];
   reviewed_by: string;
   confirmed_at: string;
+}
+
+export interface AdminCharterRuleHighRiskReview {
+  review_group_id: string;
+  rule_set_id: string;
+  execution_snapshot_sha256: string;
+  high_risk_sha256: string;
+  template_ids: string[];
+  review_status: string;
+  rationale: string;
+  reviewed_by: string;
+  reviewed_at: string;
 }
 
 export interface EnrollmentPlanQueryOptions {

@@ -95,6 +95,16 @@ func (f *fakeCharterRuleSetStore) PublishCharterRuleSet(
 	return f.GetCharterRuleSetReadiness(context.Background(), "", "")
 }
 
+func (f *fakeCharterRuleSetStore) ReviewCharterRuleSetHighRisk(
+	context.Context,
+	string,
+	CharterRuleHighRiskReviewInput,
+) (CharterRuleHighRiskReview, error) {
+	return CharterRuleHighRiskReview{
+		ReviewStatus: "PASSED",
+	}, nil
+}
+
 func (f *fakeCharterRuleSetStore) ActivateCharterRuleSetProvince(
 	context.Context,
 	string,

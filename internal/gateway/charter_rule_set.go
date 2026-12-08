@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,6 +43,11 @@ type CharterRuleSetStore interface {
 		string,
 		string,
 	) (CharterRuleSetReadiness, error)
+	ReviewCharterRuleSetHighRisk(
+		context.Context,
+		string,
+		CharterRuleHighRiskReviewInput,
+	) (CharterRuleHighRiskReview, error)
 	ActivateCharterRuleSetProvince(
 		context.Context,
 		string,
@@ -95,25 +101,45 @@ type CharterRuleSetApprovalInput struct {
 }
 
 type CharterRuleSetProvinceReadiness struct {
-	Province           string   `json:"province"`
-	ApplicationYear    int      `json:"application_year"`
-	ProjectionCount    int      `json:"projection_count"`
-	NotApplicableCount int      `json:"not_applicable_count"`
-	CleanCount         int      `json:"clean_count"`
-	HighRiskCount      int      `json:"high_risk_count"`
-	ExceptionCount     int      `json:"exception_count"`
-	PendingCount       int      `json:"pending_count"`
-	StaleCount         int      `json:"stale_count"`
-	SamplePassedCount  int      `json:"sample_passed_count"`
-	SamplePendingCount int      `json:"sample_pending_count"`
-	SampleFailedCount  int      `json:"sample_failed_count"`
-	ActivationStatus   string   `json:"activation_status"`
-	AdapterVersion     string   `json:"adapter_version"`
-	AdapterSHA256      string   `json:"adapter_sha256"`
-	PlanSnapshotSHA256 string   `json:"plan_snapshot_sha256"`
-	ReadyForPublish    bool     `json:"ready_for_publish"`
-	ReadyForActivation bool     `json:"ready_for_activation"`
-	BlockingReasons    []string `json:"blocking_reasons"`
+	Province            string   `json:"province"`
+	ApplicationYear     int      `json:"application_year"`
+	ProjectionCount     int      `json:"projection_count"`
+	NotApplicableCount  int      `json:"not_applicable_count"`
+	CleanCount          int      `json:"clean_count"`
+	HighRiskCount       int      `json:"high_risk_count"`
+	HighRiskPassedCount int      `json:"high_risk_passed_count"`
+	ExceptionCount      int      `json:"exception_count"`
+	PendingCount        int      `json:"pending_count"`
+	StaleCount          int      `json:"stale_count"`
+	SamplePassedCount   int      `json:"sample_passed_count"`
+	SamplePendingCount  int      `json:"sample_pending_count"`
+	SampleFailedCount   int      `json:"sample_failed_count"`
+	ActivationStatus    string   `json:"activation_status"`
+	AdapterVersion      string   `json:"adapter_version"`
+	AdapterSHA256       string   `json:"adapter_sha256"`
+	PlanSnapshotSHA256  string   `json:"plan_snapshot_sha256"`
+	ReadyForPublish     bool     `json:"ready_for_publish"`
+	ReadyForActivation  bool     `json:"ready_for_activation"`
+	BlockingReasons     []string `json:"blocking_reasons"`
+}
+
+type CharterRuleHighRiskReviewInput struct {
+	RuleSetID               string
+	ExecutionSnapshotSHA256 string
+	Rationale               string
+	IdempotencyKey          string
+}
+
+type CharterRuleHighRiskReview struct {
+	ReviewGroupID           string    `json:"review_group_id"`
+	RuleSetID               string    `json:"rule_set_id"`
+	ExecutionSnapshotSHA256 string    `json:"execution_snapshot_sha256"`
+	HighRiskSHA256          string    `json:"high_risk_sha256"`
+	TemplateIDs             []string  `json:"template_ids"`
+	ReviewStatus            string    `json:"review_status"`
+	Rationale               string    `json:"rationale"`
+	ReviewedBy              string    `json:"reviewed_by"`
+	ReviewedAt              time.Time `json:"reviewed_at"`
 }
 
 type CharterRuleSetReadiness struct {
@@ -721,6 +747,24 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 			return CharterRuleSetReadiness{}, snapshotErr
 		}
 		readiness.ExecutionSnapshotSHA256 = snapshot.SnapshotSHA256
+		passed, passedErr := p.charterHighRiskPassedCounts(
+			ctx,
+			ruleSet,
+			snapshot.SnapshotSHA256,
+		)
+		if passedErr != nil {
+			return CharterRuleSetReadiness{}, passedErr
+		}
+		for index := range readiness.Provinces {
+			readiness.Provinces[index].HighRiskPassedCount =
+				passed[readiness.Provinces[index].Province]
+			applyCharterProvinceReadiness(&readiness.Provinces[index])
+		}
+	} else {
+		for index := range readiness.Provinces {
+			readiness.Provinces[index].HighRiskPassedCount = 0
+			applyCharterProvinceReadiness(&readiness.Provinces[index])
+		}
 	}
 	if ruleSet.Status != "PUBLISHED" && !approvalValid {
 		readiness.PublishReady = false
@@ -752,6 +796,59 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 			confirmation.ExecutionSnapshotSHA256
 	}
 	return readiness, nil
+}
+
+func (p *PostgresAdmin) charterHighRiskPassedCounts(
+	ctx context.Context,
+	ruleSet CharterRuleSet,
+	snapshotSHA256 string,
+) (map[string]int, error) {
+	result := map[string]int{}
+	rows, err := p.pool.Query(ctx, `
+		SELECT binding.province, COUNT(DISTINCT
+		           binding.template_id || ':' || binding.category ||
+		           ':' || binding.batch
+		       )::int
+		FROM rule_template_plan_binding binding
+		JOIN rule_extraction_batch batch
+		  ON batch.release_id = binding.release_id
+		 AND batch.batch_id = $1::uuid
+		WHERE binding.template_id IN (
+		    SELECT candidate.rule_template_id
+		    FROM charter_rule_set_candidate member
+		    JOIN rule_extraction_candidate candidate
+		      ON candidate.candidate_id = member.candidate_id
+		    WHERE member.rule_set_id = $2::uuid
+		)
+		  AND binding.province = ANY($3::text[])
+		  AND binding.quality_status = 'HIGH_RISK'
+		  AND EXISTS (
+		      SELECT 1
+		      FROM charter_rule_high_risk_review review
+		      WHERE review.rule_set_id = $2::uuid
+		        AND review.execution_snapshot_sha256 = $4
+		        AND review.template_id = binding.template_id
+		        AND review.review_status = 'PASSED'
+		  )
+		GROUP BY binding.province`,
+		ruleSet.BatchID,
+		ruleSet.RuleSetID,
+		ruleSet.SelectedProvinces,
+		snapshotSHA256,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var province string
+		var count int
+		if err := rows.Scan(&province, &count); err != nil {
+			return nil, err
+		}
+		result[province] = count
+	}
+	return result, rows.Err()
 }
 
 func (p *PostgresAdmin) charterRuleSetApprovalState(
@@ -834,13 +931,13 @@ func applyCharterProvinceReadiness(item *CharterRuleSetProvinceReadiness) {
 	if item.SampleFailedCount > 0 {
 		item.BlockingReasons = append(item.BlockingReasons, "SAMPLE_FAILED")
 	}
-	if item.CleanCount != item.ProjectionCount {
+	if item.HighRiskPassedCount != item.HighRiskCount {
 		item.BlockingReasons = append(
 			item.BlockingReasons,
 			"HIGH_RISK_REVIEW_REQUIRED",
 		)
 	}
-	if item.SamplePassedCount != item.ProjectionCount {
+	if item.SamplePassedCount != item.CleanCount {
 		item.BlockingReasons = append(item.BlockingReasons, "SAMPLE_NOT_PASSED")
 	}
 	item.ReadyForPublish = item.ProjectionCount+item.NotApplicableCount > 0 &&
@@ -849,8 +946,8 @@ func applyCharterProvinceReadiness(item *CharterRuleSetProvinceReadiness) {
 		item.StaleCount == 0
 	item.ReadyForActivation = item.ProjectionCount > 0 &&
 		item.ReadyForPublish &&
-		item.CleanCount == item.ProjectionCount &&
-		item.SamplePassedCount == item.ProjectionCount
+		item.HighRiskPassedCount == item.HighRiskCount &&
+		item.SamplePassedCount == item.CleanCount
 }
 
 type charterExecutableBinding struct {
@@ -1406,6 +1503,251 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 	}
 	ruleSet.Status = "PUBLISHED"
 	return p.charterRuleSetReadiness(ctx, ruleSet)
+}
+
+type charterHighRiskBindingIdentity struct {
+	TemplateID         string          `json:"template_id"`
+	Province           string          `json:"province"`
+	Category           string          `json:"category"`
+	Batch              string          `json:"batch"`
+	PlanSnapshotSHA256 string          `json:"plan_snapshot_sha256"`
+	ProjectionSHA256   string          `json:"projection_sha256"`
+	MatchedOffers      json.RawMessage `json:"matched_offers"`
+}
+
+func charterHighRiskReviewIdentity(
+	bindings []charterHighRiskBindingIdentity,
+) (string, []string, error) {
+	if len(bindings) == 0 {
+		return "", nil, ErrAdminConflict
+	}
+	templates := map[string]bool{}
+	for _, binding := range bindings {
+		if binding.TemplateID == "" ||
+			binding.PlanSnapshotSHA256 == "" ||
+			binding.ProjectionSHA256 == "" {
+			return "", nil, ErrAdminConflict
+		}
+		templates[binding.TemplateID] = true
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"version":  "high-risk-review-v1",
+		"bindings": bindings,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	digest := sha256.Sum256(encoded)
+	templateIDs := make([]string, 0, len(templates))
+	for templateID := range templates {
+		templateIDs = append(templateIDs, templateID)
+	}
+	sort.Strings(templateIDs)
+	return hex.EncodeToString(digest[:]), templateIDs, nil
+}
+
+func (p *PostgresAdmin) ReviewCharterRuleSetHighRisk(
+	ctx context.Context,
+	accountID string,
+	input CharterRuleHighRiskReviewInput,
+) (CharterRuleHighRiskReview, error) {
+	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	input.RuleSetID = strings.TrimSpace(input.RuleSetID)
+	input.ExecutionSnapshotSHA256 = strings.TrimSpace(
+		input.ExecutionSnapshotSHA256,
+	)
+	input.Rationale = strings.TrimSpace(input.Rationale)
+	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
+	if input.RuleSetID == "" ||
+		input.ExecutionSnapshotSHA256 == "" ||
+		input.Rationale == "" ||
+		input.IdempotencyKey == "" {
+		return CharterRuleHighRiskReview{}, ErrAdminConflict
+	}
+	ruleSet, err := p.loadCharterRuleSetByID(ctx, input.RuleSetID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CharterRuleHighRiskReview{}, ErrAdminNotFound
+	}
+	if err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	if ruleSet.Status != "REVIEW_READY" &&
+		ruleSet.Status != "PUBLISHED" {
+		return CharterRuleHighRiskReview{}, ErrAdminConflict
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	snapshot, err := loadCharterRuleSetExecutionSnapshot(ctx, tx, ruleSet)
+	if err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	if snapshot.SnapshotSHA256 != input.ExecutionSnapshotSHA256 {
+		return CharterRuleHighRiskReview{}, ErrAdminConflict
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT binding.template_id, binding.province,
+		       binding.category, binding.batch,
+		       COALESCE(binding.plan_snapshot_sha256::text, ''),
+		       COALESCE(binding.projection_sha256::text, ''),
+		       binding.matched_offers
+		FROM charter_rule_set_candidate member
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		JOIN rule_extraction_batch batch
+		  ON batch.batch_id = candidate.batch_id
+		JOIN rule_template_plan_binding binding
+		  ON binding.template_id = candidate.rule_template_id
+		 AND binding.release_id = batch.release_id
+		WHERE member.rule_set_id = $1::uuid
+		  AND binding.province = ANY($2::text[])
+		  AND binding.quality_status = 'HIGH_RISK'
+		ORDER BY binding.template_id, binding.province,
+		         binding.category, binding.batch`,
+		ruleSet.RuleSetID,
+		ruleSet.SelectedProvinces,
+	)
+	if err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	bindings := []charterHighRiskBindingIdentity{}
+	for rows.Next() {
+		var item charterHighRiskBindingIdentity
+		if err := rows.Scan(
+			&item.TemplateID,
+			&item.Province,
+			&item.Category,
+			&item.Batch,
+			&item.PlanSnapshotSHA256,
+			&item.ProjectionSHA256,
+			&item.MatchedOffers,
+		); err != nil {
+			rows.Close()
+			return CharterRuleHighRiskReview{}, err
+		}
+		bindings = append(bindings, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return CharterRuleHighRiskReview{}, err
+	}
+	rows.Close()
+	highRiskSHA256, templateIDs, err :=
+		charterHighRiskReviewIdentity(bindings)
+	if err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	existing, err := p.loadExistingHighRiskReview(
+		ctx,
+		tx,
+		input.IdempotencyKey,
+	)
+	if err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	if existing != nil {
+		if existing.RuleSetID != ruleSet.RuleSetID ||
+			existing.ExecutionSnapshotSHA256 !=
+				input.ExecutionSnapshotSHA256 ||
+			existing.HighRiskSHA256 != highRiskSHA256 ||
+			existing.ReviewStatus != "PASSED" ||
+			existing.Rationale != input.Rationale ||
+			existing.ReviewedBy != accountID ||
+			!slices.Equal(existing.TemplateIDs, templateIDs) {
+			return CharterRuleHighRiskReview{}, ErrAdminConflict
+		}
+		return *existing, nil
+	}
+	reviewGroupID := uuid.NewString()
+	for _, templateID := range templateIDs {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO charter_rule_high_risk_review (
+				review_group_id, rule_set_id,
+				execution_snapshot_sha256, high_risk_sha256,
+				template_id, review_status, rationale,
+				reviewed_by, idempotency_key
+			) VALUES (
+				$1::uuid, $2::uuid, $3, $4, $5, 'PASSED',
+				$6, $7::uuid, $8
+			)`,
+			reviewGroupID,
+			ruleSet.RuleSetID,
+			input.ExecutionSnapshotSHA256,
+			highRiskSHA256,
+			templateID,
+			input.Rationale,
+			accountID,
+			input.IdempotencyKey,
+		); err != nil {
+			return CharterRuleHighRiskReview{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	review, err := p.loadExistingHighRiskReview(
+		ctx,
+		p.pool,
+		input.IdempotencyKey,
+	)
+	if err != nil {
+		return CharterRuleHighRiskReview{}, err
+	}
+	if review == nil {
+		return CharterRuleHighRiskReview{}, ErrAdminConflict
+	}
+	return *review, nil
+}
+
+func (p *PostgresAdmin) loadExistingHighRiskReview(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	idempotencyKey string,
+) (*CharterRuleHighRiskReview, error) {
+	rows, err := q.Query(ctx, `
+		SELECT review_group_id::text, rule_set_id::text,
+		       execution_snapshot_sha256, high_risk_sha256,
+		       template_id, review_status, rationale,
+		       reviewed_by::text, created_at
+		FROM charter_rule_high_risk_review
+		WHERE idempotency_key = $1
+		ORDER BY template_id`,
+		idempotencyKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result *CharterRuleHighRiskReview
+	for rows.Next() {
+		var item CharterRuleHighRiskReview
+		var templateID string
+		if err := rows.Scan(
+			&item.ReviewGroupID,
+			&item.RuleSetID,
+			&item.ExecutionSnapshotSHA256,
+			&item.HighRiskSHA256,
+			&templateID,
+			&item.ReviewStatus,
+			&item.Rationale,
+			&item.ReviewedBy,
+			&item.ReviewedAt,
+		); err != nil {
+			return nil, err
+		}
+		if result == nil {
+			result = &item
+		}
+		result.TemplateIDs = append(result.TemplateIDs, templateID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func validateCharterRuleSetPublication(

@@ -17,6 +17,7 @@ const readiness = {
   not_applicable_count: 1,
   clean_count: 1,
   high_risk_count: 1,
+  high_risk_passed_count: 0,
   exception_count: 0,
   pending_count: 0,
   stale_count: 0,
