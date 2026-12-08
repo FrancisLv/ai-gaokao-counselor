@@ -537,6 +537,163 @@ def _rule_allowed_languages(expression: Any) -> set[str]:
     return set()
 
 
+def _allowed_languages_from_evidence(evidence_text: str) -> set[str]:
+    allowed: set[str] = set()
+    for match in re.finditer(
+        r"(?:只招收|仅招收|限招收|只招|仅招|限招)"
+        r"\s*([^。；，,\n]+?)\s*语种考生",
+        evidence_text,
+    ):
+        allowed.update(
+            value
+            for value in re.split(r"[、/和及\s]+", match.group(1))
+            if value
+        )
+    return allowed
+
+
+def _compile_controlled_rule_expression(
+    rule: dict[str, Any],
+    evidence: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+) -> None:
+    fields = rule.get("required_profile_fields")
+    evidence_text = "\n".join(
+        str(item.get("quote") or "")
+        for item in evidence
+        if isinstance(item, Mapping)
+    )
+    if (
+        isinstance(fields, list)
+        and len(fields) == 1
+        and fields[0].startswith("single_subject_scores.")
+    ):
+        field = fields[0]
+        subject = field.rsplit(".", 1)[-1]
+        comparison = re.search(
+            rf"{re.escape(subject)}"
+            r"(?:成绩|分数)?\s*"
+            r"(不低于|不少于|达到|不高于|不超过|不得高于|"
+            r"高于|超过|低于|不足)\s*"
+            r"(\d+)\s*分",
+            evidence_text,
+        )
+        if comparison is None:
+            return
+        operator = comparison.group(1)
+        threshold = int(comparison.group(2))
+        if operator in {"不低于", "不少于", "达到"}:
+            expression = {
+                "op": "NOT",
+                "child": {
+                    "op": "GTE",
+                    "field": field,
+                    "value": threshold,
+                },
+            }
+        elif operator in {"不高于", "不超过", "不得高于"}:
+            expression = {
+                "op": "NOT",
+                "child": {
+                    "op": "LTE",
+                    "field": field,
+                    "value": threshold,
+                },
+            }
+        elif operator in {"高于", "超过"}:
+            expression = {
+                "op": "LTE",
+                "field": field,
+                "value": threshold,
+            }
+        else:
+            expression = {
+                "op": "GTE",
+                "field": field,
+                "value": threshold,
+            }
+        rule["expression"] = expression
+        rule["semantic_compilation"] = {
+            "version": "controlled-rule-families-v1",
+            "family": "SINGLE_SUBJECT_SCORE",
+            "direction": "REJECT_OUTSIDE_BOUNDARY",
+        }
+        return
+    if fields == ["gender"]:
+        gender = re.search(
+            r"(?:只招|仅招|限招)(?:男性|男生|女生|女性)",
+            evidence_text,
+        )
+        if gender is None:
+            return
+        value = (
+            "FEMALE"
+            if re.search(r"(?:只招|仅招|限招)(?:女生|女性)", evidence_text)
+            else "MALE"
+        )
+        rule["expression"] = {
+            "op": "NEQ",
+            "field": "gender",
+            "value": value,
+        }
+        rule["semantic_compilation"] = {
+            "version": "controlled-rule-families-v1",
+            "family": "GENDER",
+            "direction": "REJECT_NOT_ALLOWED",
+        }
+        return
+    if fields == ["graduate_status"]:
+        if re.search(
+            r"(?:只招|仅招|限招)\s*应届(?:毕业生|生)?",
+            evidence_text,
+        ):
+            value = "FRESH"
+        elif re.search(
+            r"(?:只招|仅招|限招)\s*往届(?:毕业生|生)?",
+            evidence_text,
+        ):
+            value = "PREVIOUS"
+        else:
+            return
+        rule["expression"] = {
+            "op": "NEQ",
+            "field": "graduate_status",
+            "value": value,
+        }
+        rule["semantic_compilation"] = {
+            "version": "controlled-rule-families-v1",
+            "family": "GRADUATE_STATUS",
+            "direction": "REJECT_NOT_ALLOWED",
+        }
+        return
+    if fields != ["foreign_language"]:
+        return
+    allowed = _allowed_languages_from_evidence(evidence_text)
+    if not allowed:
+        return
+    ordered = sorted(allowed)
+    if len(ordered) == 1:
+        expression = {
+            "op": "NEQ",
+            "field": "foreign_language",
+            "value": ordered[0],
+        }
+    else:
+        expression = {
+            "op": "NOT",
+            "child": {
+                "op": "IN",
+                "field": "foreign_language",
+                "values": ordered,
+            },
+        }
+    rule["expression"] = expression
+    rule["semantic_compilation"] = {
+        "version": "controlled-rule-families-v1",
+        "family": "FOREIGN_LANGUAGE",
+        "direction": "REJECT_NOT_ALLOWED",
+    }
+
+
 def _rule_support_sentence(source_text: str, rule: dict[str, Any]) -> str:
     field = ""
     expression = rule.get("expression")
@@ -1622,6 +1779,7 @@ class SourceUnitCharterRuleExtraction:
                         "requires MAJOR_SCOPE evidence"
                     )
                 rule["evidence"] = list(evidence)
+                _compile_controlled_rule_expression(rule, evidence)
                 rules.append(rule)
                 evidence_items.extend(evidence)
                 candidates.append(
