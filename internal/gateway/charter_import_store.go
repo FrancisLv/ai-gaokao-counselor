@@ -761,12 +761,18 @@ func (p *PostgresCharterImports) ListCharterImports(
 		       COUNT(item.item_index)::int,
 		       COALESCE(
 		           array_agg(DISTINCT university.name)
-		               FILTER (WHERE item.item_index IS NOT NULL),
+		               FILTER (
+		                   WHERE item.item_index IS NOT NULL
+		                     AND university.name IS NOT NULL
+		               ),
 		           ARRAY[]::text[]
 		       ),
 		       COALESCE(
 		           array_agg(DISTINCT revision.title)
-		               FILTER (WHERE item.item_index IS NOT NULL),
+		               FILTER (
+		                   WHERE item.item_index IS NOT NULL
+		                     AND revision.title IS NOT NULL
+		               ),
 		           ARRAY[]::text[]
 		       ),
 		       COALESCE(

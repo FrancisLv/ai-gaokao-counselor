@@ -132,7 +132,7 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		}
 		items, err := service.charters.ListCharterImports(ctx, limit)
 		if err != nil {
-			return adminStatusError(err)
+			return charterImportStatusError(err)
 		}
 		return ctx.Result(http.StatusOK, map[string]any{"imports": items})
 	})
@@ -270,7 +270,7 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			ctx.Vars().Get("import_id"),
 		)
 		if err != nil {
-			return adminStatusError(err)
+			return charterImportStatusError(err)
 		}
 		return ctx.Result(http.StatusOK, batch)
 	})
