@@ -882,6 +882,8 @@ func runResetCharterMaterials(flags *flag.FlagSet, dsn *string) {
 		"DELETE FROM release_charter_revision",
 		"UPDATE charter_identity SET current_revision_id = NULL",
 		"UPDATE charter_revision SET supersedes_revision_id = NULL",
+		"DELETE FROM charter_import_event",
+		"DELETE FROM charter_import_item",
 		"DELETE FROM charter_import_batch",
 		"DELETE FROM charter_processing_artifact",
 		"DELETE FROM charter_revision",
