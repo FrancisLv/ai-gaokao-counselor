@@ -25,8 +25,10 @@ from charter_rule_extraction import (
     EnrollmentPlanSnapshot,
     ParsedCharter,
     resolve_extraction_version,
+    sha256_text,
 )
 from province_adapter import load_province_adapter
+from process_charter_extractions import claim_reextraction_job
 
 
 class ScriptedUnitModel:
@@ -129,6 +131,18 @@ class SourceUnitReextractionIntegrationTests(unittest.TestCase):
                 )
                 conn.execute(
                     """
+                    INSERT INTO charter_processing_artifact (
+                        revision_id, artifact_kind, artifact_id,
+                        content_sha256, text_content
+                    ) VALUES (
+                        %s::uuid, 'PARSED_TEXT', 'parsed-text-v1',
+                        %s, %s
+                    )
+                    """,
+                    (revision_id, sha256_text(text), text),
+                )
+                conn.execute(
+                    """
                     INSERT INTO release (
                         release_id, status, manifest, manifest_sha256
                     ) VALUES (%s, 'STAGING', '{}'::jsonb, %s)
@@ -213,12 +227,12 @@ class SourceUnitReextractionIntegrationTests(unittest.TestCase):
                         unit_snapshot_sha256, skill_content_sha256,
                         extraction_version, prompt_key, prompt_version,
                         schema_key, schema_version,
-                        reextraction_contract_version, started_at
+                        reextraction_contract_version
                     ) VALUES (
-                        %s::uuid, %s, 'RUNNING', 1, %s, %s, %s,
+                        %s::uuid, %s, 'QUEUED', 0, %s, %s, %s,
                         'source-unit-v1', 'm8_rule_reextract_units', 'v2',
                         'm8_rule_extract_units_v1', 'v1',
-                        'SOURCE_UNIT_REEXTRACT_V1', clock_timestamp()
+                        'SOURCE_UNIT_REEXTRACT_V1'
                     )
                     RETURNING job_id::text
                     """,
@@ -291,9 +305,19 @@ class SourceUnitReextractionIntegrationTests(unittest.TestCase):
             )
             self.assertTrue(reextracted.rule_templates)
 
+            claimed = claim_reextraction_job(
+                dsn,
+                worker_id="reextract-worker",
+                lease_seconds=30,
+            )
+            self.assertIsNotNone(claimed)
+            assert claimed is not None
+            self.assertEqual(claimed["job_id"], job_id)
+            self.assertEqual(claimed["lease_owner"], "reextract-worker")
+            self.assertEqual(claimed["lease_epoch"], 1)
             result_json = persist_source_unit_reextraction(
                 dsn,
-                job={"job_id": job_id, "batch_id": batch_id},
+                job=claimed,
                 result=reextracted,
                 requested_unit_ids=(unit["unit_id"],),
                 success_payload={
@@ -350,7 +374,7 @@ class SourceUnitReextractionIntegrationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 persist_source_unit_reextraction(
                     dsn,
-                    job={"job_id": job_id, "batch_id": batch_id},
+                    job=claimed,
                     result=reextracted,
                     requested_unit_ids=(unit["unit_id"],),
                     success_payload={

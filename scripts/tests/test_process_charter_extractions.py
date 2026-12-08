@@ -949,6 +949,47 @@ class CharterExtractionWorkerTests(unittest.TestCase):
 
         self.assertEqual(calls, [1, 2])
 
+    def test_worker_round_limits_initial_extraction_to_protect_followups(
+        self,
+    ) -> None:
+        args = SimpleNamespace(
+            limit=9,
+            reprocess_import_id="",
+            gateway="unused",
+        )
+        process_once = Mock(
+            return_value={
+                "processed": 0,
+                "results": [],
+                "failures": [],
+            }
+        )
+        projection = Mock(
+            return_value={"processed": 0, "results": [], "failures": []}
+        )
+        reextraction = Mock(
+            return_value={"processed": 0, "results": [], "failures": []}
+        )
+        with patch.object(
+            MODULE,
+            "process_pending_once",
+            process_once,
+        ), patch.object(
+            MODULE,
+            "process_charter_rule_projection_jobs_once",
+            projection,
+        ), patch.object(
+            MODULE,
+            "process_reextraction_jobs_once",
+            reextraction,
+        ), patch.object(MODULE.grpc, "insecure_channel"):
+            MODULE.process_worker_once(args)
+
+        self.assertEqual(process_once.call_args.args[0].limit, 1)
+        self.assertEqual(args.limit, 9)
+        projection.assert_called_once()
+        reextraction.assert_called_once()
+
     def test_chunk_text_keeps_content_and_respects_limit(self) -> None:
         text = "\n".join(
             [

@@ -593,6 +593,7 @@ def persist_source_unit_reextraction(
             SELECT job.job_id::text, job.status,
                    job.source_snapshot_sha256, job.unit_snapshot_sha256,
                    job.reextraction_contract_version,
+                   job.lease_owner, job.lease_epoch,
                    feedback.batch_id::text, feedback.doc_id,
                    feedback.feedback_kind, feedback.reviewed_by
             FROM rule_reextraction_job job
@@ -612,6 +613,12 @@ def persist_source_unit_reextraction(
             != SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION
         ):
             raise ValueError("REEXTRACTION_SOURCE_SNAPSHOT_MISMATCH")
+        expected_owner = str(
+            job.get("lease_owner") or job_row["lease_owner"]
+        )
+        expected_epoch = int(
+            job.get("lease_epoch", job_row["lease_epoch"])
+        )
         frozen_unit_ids = tuple(
             row["unit_id"]
             for row in conn.execute(
@@ -982,17 +989,32 @@ def persist_source_unit_reextraction(
                     experience["created_by"],
                 ),
             )
-        conn.execute(
+        completed = conn.execute(
             """
             UPDATE rule_reextraction_job
             SET status = 'SUCCEEDED',
                 result_json = %s,
                 error_message = '',
-                completed_at = clock_timestamp()
+                completed_at = clock_timestamp(),
+                lease_owner = '',
+                lease_expires_at = NULL,
+                heartbeat_at = NULL
             WHERE job_id = %s::uuid
+              AND status = 'RUNNING'
+              AND lease_owner = %s
+              AND lease_epoch = %s
+            RETURNING job_id::text
             """,
-            (Jsonb(result_json), job["job_id"]),
-        )
+            (
+                Jsonb(result_json),
+                job["job_id"],
+                expected_owner,
+                expected_epoch,
+            ),
+        ).fetchone()
+        if completed is None:
+            conn.rollback()
+            raise ValueError("LEASE_LOST")
         conn.execute(
             """
             INSERT INTO rule_extraction_document_review (

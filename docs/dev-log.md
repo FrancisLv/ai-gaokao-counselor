@@ -7271,3 +7271,27 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
   全部专业加例外选择器，换新计划重投影仍只保留普通专业。
 - 隔离 PostgreSQL 应用全部迁移及迁移 98 后，章程规则测试 70 项通过（1 项签字证据测试因未
   设置专用 DSN 跳过）。
+
+## 242. 投影与重抽任务租约和接管 fencing
+
+**日期与范围**：2026-12-08。对应 #69；使用迁移 102，不引入新的任务系统。
+
+### 实现
+
+- 投影和反馈重抽任务增加 `lease_owner`、递增 `lease_epoch`、`lease_expires_at`、
+  `heartbeat_at` 和 `deadline_at`；领取同时接受 `QUEUED` 与租约过期且未耗尽尝试次数的
+  `RUNNING`。
+- 领取使用行锁和 `SKIP LOCKED`，写入 owner/epoch/到期时间；重抽和投影 runtime、心跳、
+  成功及失败提交都校验 job id、status、owner 和 epoch，旧 worker 稳定得到 `LEASE_LOST`。
+- 超过最大尝试次数或 deadline 的任务转为可审计 `FAILED`；人工重试重置尝试次数并递增 epoch、
+  清除旧租约和 deadline。
+- 单轮 worker 将初抽限制为 1 条，再处理投影和反馈重抽，避免批量初抽长期饿死后续任务。
+- 租约只授予执行权；候选、模板、投影和覆盖仍使用各自幂等键和事务。
+
+### 验证
+
+- 隔离 PostgreSQL 应用迁移 102 后，验证投影任务领取、心跳、过期接管、epoch 递增、旧 worker
+  续租/失败被拒绝、尝试次数和 deadline 耗尽。
+- 反馈重抽任务通过正式 claim seam 获取 owner/epoch 后再完成持久化；重抽事务和全部章程规则
+  测试保持通过。
+- gateway 定向 Go 测试通过；`gofmt`、Python 编译检查和任务 worker 33 项测试通过。

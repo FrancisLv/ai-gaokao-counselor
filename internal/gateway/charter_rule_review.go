@@ -2106,8 +2106,14 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 		    run_id = NULL,
 		    result_json = '{}'::jsonb,
 		    error_message = '',
+		    attempt_count = 0,
 		    started_at = NULL,
-		    completed_at = NULL
+		    completed_at = NULL,
+		    lease_owner = '',
+		    lease_epoch = lease_epoch + 1,
+		    lease_expires_at = NULL,
+		    heartbeat_at = NULL,
+		    deadline_at = NULL
 		WHERE job_id = $1::uuid`,
 		jobID,
 	); err != nil {

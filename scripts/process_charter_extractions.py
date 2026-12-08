@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
+import os
 import re
 import signal
 import sys
@@ -108,6 +110,140 @@ RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
 RULE_AUDIT_SCHEMA_KEY = "m8_rule_audit_v1"
 RULE_AUDIT_SCHEMA_VERSION = "v2"
+LEASE_TTL_SECONDS = 60
+LEASE_MAX_ATTEMPTS = 3
+LEASE_MAX_RUNTIME_SECONDS = 30 * 60
+LEASE_TABLES = {
+    "charter_rule_projection_job",
+    "rule_reextraction_job",
+}
+
+
+class LeaseLostError(ValueError):
+    code = "LEASE_LOST"
+
+    def __init__(self) -> None:
+        super().__init__(self.code)
+
+
+def _lease_owner(worker_id: str | None) -> str:
+    return (
+        str(worker_id or "").strip()
+        or f"worker-{os.getpid()}-{uuid4().hex[:12]}"
+    )
+
+
+def _lease_table(table: str) -> str:
+    if table not in LEASE_TABLES:
+        raise ValueError("LEASE_TABLE_UNSUPPORTED")
+    return table
+
+
+def expire_exhausted_leases(
+    conn,
+    table: str,
+    *,
+    max_attempts: int = LEASE_MAX_ATTEMPTS,
+) -> None:
+    table = _lease_table(table)
+    conn.execute(
+        f"""
+        UPDATE {table}
+        SET status = 'FAILED',
+            error_message = CASE
+                WHEN deadline_at IS NOT NULL
+                 AND deadline_at <= clock_timestamp()
+                    THEN 'LEASE_DEADLINE_EXCEEDED'
+                ELSE 'LEASE_ATTEMPTS_EXHAUSTED'
+            END,
+            completed_at = clock_timestamp(),
+            lease_owner = '',
+            lease_expires_at = NULL,
+            heartbeat_at = NULL
+        WHERE status IN ('QUEUED', 'RUNNING')
+          AND (
+              attempt_count >= %s
+              OR (
+                  deadline_at IS NOT NULL
+                  AND deadline_at <= clock_timestamp()
+              )
+          )
+        """,
+        (max_attempts,),
+    )
+
+
+def renew_job_lease(
+    dsn: str,
+    *,
+    table: str,
+    job: Mapping[str, Any],
+    lease_seconds: int = LEASE_TTL_SECONDS,
+) -> None:
+    table = _lease_table(table)
+    with psycopg.connect(dsn, autocommit=False) as conn:
+        renewed = conn.execute(
+            f"""
+            UPDATE {table}
+            SET lease_expires_at =
+                    clock_timestamp() + (%s * INTERVAL '1 second'),
+                heartbeat_at = clock_timestamp()
+            WHERE job_id = %s::uuid
+              AND status = 'RUNNING'
+              AND lease_owner = %s
+              AND lease_epoch = %s
+              AND (
+                  deadline_at IS NULL
+                  OR deadline_at > clock_timestamp()
+              )
+            RETURNING job_id::text
+            """,
+            (
+                lease_seconds,
+                job["job_id"],
+                job["lease_owner"],
+                int(job["lease_epoch"]),
+            ),
+        ).fetchone()
+        if renewed is None:
+            conn.rollback()
+            raise LeaseLostError()
+        conn.commit()
+
+
+def fail_job_if_owned(
+    dsn: str,
+    *,
+    table: str,
+    job: Mapping[str, Any],
+    error_message: str,
+) -> bool:
+    table = _lease_table(table)
+    with psycopg.connect(dsn, autocommit=False) as conn:
+        updated = conn.execute(
+            f"""
+            UPDATE {table}
+            SET status = 'FAILED',
+                error_message = %s,
+                completed_at = clock_timestamp(),
+                lease_owner = '',
+                lease_expires_at = NULL,
+                heartbeat_at = NULL
+            WHERE job_id = %s::uuid
+              AND status = 'RUNNING'
+              AND lease_owner = %s
+              AND lease_epoch = %s
+            RETURNING job_id::text
+            """,
+            (
+                str(error_message)[:1000],
+                job["job_id"],
+                job["lease_owner"],
+                int(job["lease_epoch"]),
+            ),
+        ).fetchone()
+        conn.commit()
+        return updated is not None
 RULE_REEXTRACT_PROMPT_KEY = "m8_rule_reextract"
 RULE_REEXTRACT_PROMPT_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION = "SOURCE_UNIT_REEXTRACT_V1"
@@ -156,6 +292,12 @@ def parse_args() -> argparse.Namespace:
         help="读取数据库 ACTIVE rollout policy；仅影响随后创建的新批次",
     )
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--worker-id", default="")
+    parser.add_argument(
+        "--lease-seconds",
+        type=int,
+        default=LEASE_TTL_SECONDS,
+    )
     parser.add_argument(
         "--reprocess-import-id",
         default="",
@@ -1696,6 +1838,8 @@ def create_reextraction_runtime(
     *,
     job_id: str,
     config_release_id: str,
+    lease_owner: str,
+    lease_epoch: int,
 ) -> tuple[str, str]:
     session_id = str(uuid4())
     run_id = str(uuid4())
@@ -1736,14 +1880,27 @@ def create_reextraction_runtime(
             """,
             (session_id,),
         )
-        conn.execute(
+        updated = conn.execute(
             """
             UPDATE rule_reextraction_job
             SET session_id = %s::uuid, run_id = %s::uuid
             WHERE job_id = %s::uuid
+              AND status = 'RUNNING'
+              AND lease_owner = %s
+              AND lease_epoch = %s
+            RETURNING job_id::text
             """,
-            (session_id, run_id, job_id),
-        )
+            (
+                session_id,
+                run_id,
+                job_id,
+                lease_owner,
+                lease_epoch,
+            ),
+        ).fetchone()
+        if updated is None:
+            conn.rollback()
+            raise LeaseLostError()
         conn.commit()
     return session_id, run_id
 
@@ -1753,6 +1910,9 @@ def create_projection_runtime(
     *,
     rule_set_id: str,
     config_release_id: str,
+    job_id: str,
+    lease_owner: str,
+    lease_epoch: int,
 ) -> tuple[str, str]:
     session_id = str(uuid4())
     run_id = str(uuid4())
@@ -1793,19 +1953,55 @@ def create_projection_runtime(
             """,
             (session_id,),
         )
+        updated = conn.execute(
+            """
+            UPDATE charter_rule_projection_job
+            SET session_id = %s::uuid, run_id = %s::uuid
+            WHERE job_id = %s::uuid
+              AND status = 'RUNNING'
+              AND lease_owner = %s
+              AND lease_epoch = %s
+            RETURNING job_id::text
+            """,
+            (
+                session_id,
+                run_id,
+                job_id,
+                lease_owner,
+                lease_epoch,
+            ),
+        ).fetchone()
+        if updated is None:
+            conn.rollback()
+            raise LeaseLostError()
         conn.commit()
     return session_id, run_id
 
 
-def claim_charter_rule_projection_job(dsn: str) -> dict[str, Any] | None:
+def claim_charter_rule_projection_job(
+    dsn: str,
+    *,
+    worker_id: str | None = None,
+    lease_seconds: int = LEASE_TTL_SECONDS,
+    max_attempts: int = LEASE_MAX_ATTEMPTS,
+) -> dict[str, Any] | None:
+    if lease_seconds <= 0:
+        raise ValueError("LEASE_TTL_INVALID")
+    owner = _lease_owner(worker_id)
     with psycopg.connect(
         dsn,
         row_factory=dict_row,
         autocommit=False,
     ) as conn:
+        expire_exhausted_leases(
+            conn,
+            "charter_rule_projection_job",
+            max_attempts=max_attempts,
+        )
         job = conn.execute(
             """
             SELECT job.job_id::text, job.rule_set_id::text,
+                   job.lease_epoch, job.deadline_at,
                    ruleset.batch_id::text, ruleset.doc_id,
                    ruleset.selected_provinces,
                    batch.release_id
@@ -1814,28 +2010,65 @@ def claim_charter_rule_projection_job(dsn: str) -> dict[str, Any] | None:
               ON ruleset.rule_set_id = job.rule_set_id
             JOIN rule_extraction_batch batch
               ON batch.batch_id = ruleset.batch_id
-            WHERE job.status = 'QUEUED'
-            ORDER BY job.created_at
+            WHERE (
+                job.status = 'QUEUED'
+                OR (
+                    job.status = 'RUNNING'
+                    AND job.lease_expires_at < clock_timestamp()
+                )
+            )
+              AND job.attempt_count < %s
+              AND (
+                  job.deadline_at IS NULL
+                  OR job.deadline_at > clock_timestamp()
+              )
+            ORDER BY
+                CASE WHEN job.status = 'QUEUED' THEN 0 ELSE 1 END,
+                job.created_at
             LIMIT 1
             FOR UPDATE OF job SKIP LOCKED
-            """
+            """,
+            (max_attempts,),
         ).fetchone()
         if job is None:
             conn.rollback()
             return None
-        conn.execute(
+        claimed = conn.execute(
             """
             UPDATE charter_rule_projection_job
             SET status = 'RUNNING',
                 attempt_count = attempt_count + 1,
-                started_at = clock_timestamp(),
-                error_message = ''
+                started_at = COALESCE(started_at, clock_timestamp()),
+                error_message = '',
+                lease_owner = %s,
+                lease_epoch = lease_epoch + 1,
+                lease_expires_at =
+                    clock_timestamp() + (%s * INTERVAL '1 second'),
+                heartbeat_at = clock_timestamp(),
+                deadline_at = COALESCE(
+                    deadline_at,
+                    clock_timestamp()
+                    + (%s * INTERVAL '1 second')
+                )
             WHERE job_id = %s::uuid
+            RETURNING lease_owner, lease_epoch, lease_expires_at,
+                      heartbeat_at, deadline_at
             """,
-            (job["job_id"],),
-        )
+            (
+                owner,
+                lease_seconds,
+                LEASE_MAX_RUNTIME_SECONDS,
+                job["job_id"],
+            ),
+        ).fetchone()
+        if claimed is None:
+            conn.rollback()
+            raise LeaseLostError()
         conn.commit()
-        return job
+        return {
+            **job,
+            **dict(claimed),
+        }
 
 
 def load_rule_set_templates(
@@ -1901,7 +2134,13 @@ def process_charter_rule_projection_jobs_once(
     processed = []
     failures = []
     for _ in range(limit):
-        job = claim_charter_rule_projection_job(args.dsn)
+        job = claim_charter_rule_projection_job(
+            args.dsn,
+            worker_id=getattr(args, "worker_id", None),
+            lease_seconds=int(
+                getattr(args, "lease_seconds", LEASE_TTL_SECONDS)
+            ),
+        )
         if job is None:
             break
         run_id = ""
@@ -1910,6 +2149,9 @@ def process_charter_rule_projection_jobs_once(
                 args.dsn,
                 rule_set_id=job["rule_set_id"],
                 config_release_id=args.config_release_id,
+                job_id=job["job_id"],
+                lease_owner=job["lease_owner"],
+                lease_epoch=int(job["lease_epoch"]),
             )
             with psycopg.connect(
                 args.dsn,
@@ -2029,6 +2271,11 @@ def process_charter_rule_projection_jobs_once(
                             suggestions=suggestions,
                             model_id=args.model_id,
                         )
+            renew_job_lease(
+                args.dsn,
+                table="charter_rule_projection_job",
+                job=job,
+            )
             with psycopg.connect(args.dsn, autocommit=False) as conn:
                 conn.execute(
                     """
@@ -2058,14 +2305,21 @@ def process_charter_rule_projection_jobs_once(
                     """,
                     (job["rule_set_id"], job["release_id"]),
                 )
-                conn.execute(
+                completed = conn.execute(
                     """
                     UPDATE charter_rule_projection_job
                     SET status = 'SUCCEEDED',
                         result_json = %s,
                         error_message = '',
-                        completed_at = clock_timestamp()
+                        completed_at = clock_timestamp(),
+                        lease_owner = '',
+                        lease_expires_at = NULL,
+                        heartbeat_at = NULL
                     WHERE job_id = %s::uuid
+                      AND status = 'RUNNING'
+                      AND lease_owner = %s
+                      AND lease_epoch = %s
+                    RETURNING job_id::text
                     """,
                     (
                         Jsonb(
@@ -2075,8 +2329,13 @@ def process_charter_rule_projection_jobs_once(
                             }
                         ),
                         job["job_id"],
+                        job["lease_owner"],
+                        int(job["lease_epoch"]),
                     ),
-                )
+                ).fetchone()
+                if completed is None:
+                    conn.rollback()
+                    raise LeaseLostError()
                 conn.execute(
                     """
                     UPDATE charter_rule_set
@@ -2102,27 +2361,24 @@ def process_charter_rule_projection_jobs_once(
                 }
             )
         except Exception as exc:
-            with psycopg.connect(args.dsn, autocommit=True) as conn:
-                conn.execute(
-                    """
-                    UPDATE charter_rule_projection_job
-                    SET status = 'FAILED',
-                        error_message = %s,
-                        completed_at = clock_timestamp()
-                    WHERE job_id = %s::uuid
-                    """,
-                    (str(exc)[:1000], job["job_id"]),
-                )
-                conn.execute(
-                    """
-                    UPDATE charter_rule_set
-                    SET status = 'FAILED',
-                        error_message = %s,
-                        updated_at = clock_timestamp()
-                    WHERE rule_set_id = %s::uuid
-                    """,
-                    (str(exc)[:1000], job["rule_set_id"]),
-                )
+            owned = fail_job_if_owned(
+                args.dsn,
+                table="charter_rule_projection_job",
+                job=job,
+                error_message=str(exc),
+            )
+            if owned:
+                with psycopg.connect(args.dsn, autocommit=True) as conn:
+                    conn.execute(
+                        """
+                        UPDATE charter_rule_set
+                        SET status = 'FAILED',
+                            error_message = %s,
+                            updated_at = clock_timestamp()
+                        WHERE rule_set_id = %s::uuid
+                        """,
+                        (str(exc)[:1000], job["rule_set_id"]),
+                    )
             if run_id:
                 finish_internal_run(
                     args.dsn,
@@ -2140,15 +2396,30 @@ def process_charter_rule_projection_jobs_once(
     return {"processed": len(processed), "results": processed, "failures": failures}
 
 
-def claim_reextraction_job(dsn: str) -> dict[str, Any] | None:
+def claim_reextraction_job(
+    dsn: str,
+    *,
+    worker_id: str | None = None,
+    lease_seconds: int = LEASE_TTL_SECONDS,
+    max_attempts: int = LEASE_MAX_ATTEMPTS,
+) -> dict[str, Any] | None:
+    if lease_seconds <= 0:
+        raise ValueError("LEASE_TTL_INVALID")
+    owner = _lease_owner(worker_id)
     with psycopg.connect(
         dsn,
         row_factory=dict_row,
         autocommit=False,
     ) as conn:
+        expire_exhausted_leases(
+            conn,
+            "rule_reextraction_job",
+            max_attempts=max_attempts,
+        )
         row = conn.execute(
             """
             SELECT job.job_id::text, job.feedback_id::text,
+                   job.lease_epoch, job.deadline_at,
                    job.source_snapshot_sha256,
                    job.unit_snapshot_sha256,
                    job.skill_content_sha256,
@@ -2210,28 +2481,65 @@ def claim_reextraction_job(dsn: str) -> dict[str, Any] | None:
              AND coverage.doc_id = feedback.doc_id
             JOIN rule_extraction_skill_version skill
               ON skill.skill_version_id = job.skill_version_id
-            WHERE job.status = 'QUEUED'
-            ORDER BY job.created_at
+            WHERE (
+                job.status = 'QUEUED'
+                OR (
+                    job.status = 'RUNNING'
+                    AND job.lease_expires_at < clock_timestamp()
+                )
+            )
+              AND job.attempt_count < %s
+              AND (
+                  job.deadline_at IS NULL
+                  OR job.deadline_at > clock_timestamp()
+              )
+            ORDER BY
+                CASE WHEN job.status = 'QUEUED' THEN 0 ELSE 1 END,
+                job.created_at
             LIMIT 1
             FOR UPDATE OF job SKIP LOCKED
-            """
+            """,
+            (max_attempts,),
         ).fetchone()
         if row is None:
             conn.rollback()
             return None
-        conn.execute(
+        claimed = conn.execute(
             """
             UPDATE rule_reextraction_job
             SET status = 'RUNNING',
                 attempt_count = attempt_count + 1,
-                started_at = clock_timestamp(),
-                error_message = ''
+                started_at = COALESCE(started_at, clock_timestamp()),
+                error_message = '',
+                lease_owner = %s,
+                lease_epoch = lease_epoch + 1,
+                lease_expires_at =
+                    clock_timestamp() + (%s * INTERVAL '1 second'),
+                heartbeat_at = clock_timestamp(),
+                deadline_at = COALESCE(
+                    deadline_at,
+                    clock_timestamp()
+                    + (%s * INTERVAL '1 second')
+                )
             WHERE job_id = %s::uuid
+            RETURNING lease_owner, lease_epoch, lease_expires_at,
+                      heartbeat_at, deadline_at
             """,
-            (row["job_id"],),
-        )
+            (
+                owner,
+                lease_seconds,
+                LEASE_MAX_RUNTIME_SECONDS,
+                row["job_id"],
+            ),
+        ).fetchone()
+        if claimed is None:
+            conn.rollback()
+            raise LeaseLostError()
         conn.commit()
-        return dict(row)
+        return {
+            **dict(row),
+            **dict(claimed),
+        }
 
 
 def reextract_clause(
@@ -2532,17 +2840,32 @@ def persist_reextraction_success(
         }
         if skill_changed:
             result_json["skill_draft_version_id"] = skill_version_id
-        conn.execute(
+        completed = conn.execute(
             """
             UPDATE rule_reextraction_job
             SET status = 'SUCCEEDED',
                 result_json = %s,
                 error_message = '',
-                completed_at = clock_timestamp()
+                completed_at = clock_timestamp(),
+                lease_owner = '',
+                lease_expires_at = NULL,
+                heartbeat_at = NULL
             WHERE job_id = %s::uuid
+              AND status = 'RUNNING'
+              AND lease_owner = %s
+              AND lease_epoch = %s
+            RETURNING job_id::text
             """,
-            (Jsonb(result_json), job["job_id"]),
-        )
+            (
+                Jsonb(result_json),
+                job["job_id"],
+                job["lease_owner"],
+                int(job["lease_epoch"]),
+            ),
+        ).fetchone()
+        if completed is None:
+            conn.rollback()
+            raise LeaseLostError()
         conn.execute(
             """
             UPDATE rule_review_plan
@@ -2801,6 +3124,11 @@ def process_source_unit_reextraction(
         "review_note": output["review_note"],
         "requested_unit_count": len(requested_unit_ids),
     }
+    renew_job_lease(
+        args.dsn,
+        table="rule_reextraction_job",
+        job=job,
+    )
     persist_source_unit_reextraction(
         args.dsn,
         job=job,
@@ -2831,7 +3159,13 @@ def process_reextraction_jobs_once(
     processed = []
     failures = []
     for _ in range(limit):
-        job = claim_reextraction_job(args.dsn)
+        job = claim_reextraction_job(
+            args.dsn,
+            worker_id=getattr(args, "worker_id", None),
+            lease_seconds=int(
+                getattr(args, "lease_seconds", LEASE_TTL_SECONDS)
+            ),
+        )
         if job is None:
             break
         session_id = ""
@@ -2841,6 +3175,8 @@ def process_reextraction_jobs_once(
                 args.dsn,
                 job_id=job["job_id"],
                 config_release_id=args.config_release_id,
+                lease_owner=job["lease_owner"],
+                lease_epoch=int(job["lease_epoch"]),
             )
             with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
                 job["reviewed_by"] = conn.execute(
@@ -2918,6 +3254,11 @@ def process_reextraction_jobs_once(
                 profile_fields=profile_fields,
                 plan_rows=plan_rows,
             )
+            renew_job_lease(
+                args.dsn,
+                table="rule_reextraction_job",
+                job=job,
+            )
             result = persist_reextraction_success(
                 args.dsn,
                 job=job,
@@ -2939,17 +3280,12 @@ def process_reextraction_jobs_once(
                 }
             )
         except Exception as exc:
-            with psycopg.connect(args.dsn, autocommit=True) as conn:
-                conn.execute(
-                    """
-                    UPDATE rule_reextraction_job
-                    SET status = 'FAILED',
-                        error_message = %s,
-                        completed_at = clock_timestamp()
-                    WHERE job_id = %s::uuid
-                    """,
-                    (str(exc)[:1000], job["job_id"]),
-                )
+            fail_job_if_owned(
+                args.dsn,
+                table="rule_reextraction_job",
+                job=job,
+                error_message=str(exc),
+            )
             if run_id:
                 finish_internal_run(
                     args.dsn,
@@ -3065,7 +3401,11 @@ def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def process_worker_once(args: argparse.Namespace) -> dict[str, Any]:
-    extraction = process_pending_once(args)
+    extraction_args = args
+    if not getattr(args, "reprocess_import_id", ""):
+        extraction_args = copy.copy(args)
+        extraction_args.limit = 1
+    extraction = process_pending_once(extraction_args)
     with grpc.insecure_channel(args.gateway) as channel:
         stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
         projection = process_charter_rule_projection_jobs_once(args, stub)
