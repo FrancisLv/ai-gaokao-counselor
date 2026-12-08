@@ -911,13 +911,16 @@ def persist_rule_template(
                 source_revision_id, source_chunk_id, source_sha256,
                 rule_key, rule_type, expression,
                 required_profile_fields, reason_code, major_selectors,
+                source_scope_basis, source_major_names,
+                excluded_major_selectors, all_majors_explicit,
+                source_scope_evidence,
                 applicability_mode, applicable_provinces,
                 excluded_provinces,
                 created_by
             ) VALUES (
                 %s, %s, %s, %s::uuid, %s, %s,
                 %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (template_id) DO NOTHING
             """,
@@ -934,6 +937,16 @@ def persist_rule_template(
                 Jsonb(template["required_profile_fields"]),
                 template["reason_code"],
                 template["major_names"],
+                template.get(
+                    "source_scope_basis",
+                    template.get("scope_basis", ""),
+                ),
+                template.get("source_major_names")
+                or template.get("major_names")
+                or [],
+                template.get("excluded_major_selectors") or [],
+                bool(template.get("all_majors_explicit")),
+                Jsonb(template.get("source_scope_evidence") or []),
                 template.get(
                     "applicability_mode",
                     "ALL_PLAN_PROVINCES",
@@ -1837,7 +1850,14 @@ def load_rule_set_templates(
                template.source_chunk_id, template.source_sha256,
                template.rule_key, template.rule_type, template.expression,
                template.required_profile_fields, template.reason_code,
-               template.major_selectors
+               template.major_selectors,
+               template.source_scope_basis, template.source_major_names,
+               template.excluded_major_selectors,
+               template.all_majors_explicit,
+               template.source_scope_evidence,
+               template.applicability_mode,
+               template.applicable_provinces,
+               template.excluded_provinces
         FROM charter_rule_set_candidate member
         JOIN rule_extraction_candidate candidate
           ON candidate.candidate_id = member.candidate_id
@@ -1857,6 +1877,16 @@ def load_rule_set_templates(
                 else row["template_id"]
             ),
             "major_names": list(row["major_selectors"]),
+            "source_scope_basis": str(row["source_scope_basis"] or ""),
+            "source_major_names": list(row["source_major_names"]),
+            "excluded_major_selectors": list(
+                row["excluded_major_selectors"]
+            ),
+            "all_majors_explicit": bool(row["all_majors_explicit"]),
+            "source_scope_evidence": list(row["source_scope_evidence"]),
+            "applicability_mode": str(row["applicability_mode"]),
+            "applicable_provinces": list(row["applicable_provinces"]),
+            "excluded_provinces": list(row["excluded_provinces"]),
         }
         for row in rows
     ]

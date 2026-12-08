@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from province_adapter import load_province_adapter
+from rule_projection import project_rule_template
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "charter_rule_extraction.py"
@@ -2098,6 +2099,145 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         }
         self.assertEqual(scopes["COLOR_WEAK"], ["61"])
         self.assertEqual(scopes["COLOR_BLIND"], ["61", "62"])
+
+    def test_all_majors_exception_survives_template_reprojection(
+        self,
+    ) -> None:
+        text = (
+            "第一条 适用范围\n"
+            "学校当年招生的所有专业均要求外语语种为英语，"
+            "中外合作办学专业除外。\n"
+        )
+        province_adapter = load_province_adapter("湖南", 2025)
+        original_plan = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "16",
+                "major_name": "农学",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（02）",
+                "major_code": "20",
+                "major_name": "计算机科学与技术",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（03）",
+                "major_code": "21",
+                "major_name": "计算机科学与技术（中外合作办学）",
+                "major_note": "（中外合作办学）",
+            },
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "all-majors-except-cooperative",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "中外合作办学专业除外。",
+                                        "role": "EXCEPTION",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                plan_rows=original_plan,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1, result.unit_outcomes)
+        self.assertEqual(
+            result.candidates[0]["compile_status"],
+            "VALID",
+            result.candidates[0],
+        )
+        self.assertEqual(len(result.rule_templates), 1)
+        template = result.rule_templates[0]
+        self.assertEqual(template["major_names"], [])
+        self.assertEqual(
+            template["excluded_major_selectors"],
+            ["EXCEPTION_MARKER:中外合作办学"],
+        )
+        projection = project_rule_template(
+            template,
+            release_id="release-new-plan",
+            plan_rows=[
+                *original_plan,
+                {
+                    "province": "湖南",
+                    "year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                    "major_group": "（04）",
+                    "major_code": "22",
+                    "major_name": "软件工程（中外合作办学）",
+                    "major_note": "（中外合作办学）",
+                },
+            ],
+            adapter_loader=lambda province, year: province_adapter,
+        )
+
+        self.assertEqual(len(projection["bindings"]), 1)
+        self.assertEqual(
+            projection["bindings"][0]["matched_major_codes"],
+            ["16", "20"],
+        )
 
 
 if __name__ == "__main__":

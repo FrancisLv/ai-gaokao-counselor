@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 import charter_physical_rules as physical
@@ -21,13 +22,20 @@ def _template_id(
     applicability_mode: str,
     applicable_provinces: list[str],
     excluded_provinces: list[str],
+    excluded_major_selectors: list[str] | None = None,
+    source_scope_basis: str = "",
     semantic_identity_sha256: str = "",
 ) -> str:
+    excluded_major_selectors = excluded_major_selectors or []
     if semantic_identity_sha256:
         identity = {
             "version": "rule-template-semantic-v1",
             "semantic_identity_sha256": semantic_identity_sha256,
             "major_names": sorted(set(major_names)),
+            "excluded_major_selectors": sorted(
+                set(excluded_major_selectors)
+            ),
+            "source_scope_basis": source_scope_basis,
             "applicability_mode": applicability_mode,
             "applicable_provinces": sorted(set(applicable_provinces)),
             "excluded_provinces": sorted(set(excluded_provinces)),
@@ -48,6 +56,8 @@ def _template_id(
             "rule_key": rule_key,
             "expression": expression,
             "major_names": major_names,
+            "excluded_major_selectors": excluded_major_selectors,
+            "source_scope_basis": source_scope_basis,
             "applicability_mode": applicability_mode,
             "applicable_provinces": applicable_provinces,
             "excluded_provinces": excluded_provinces,
@@ -56,6 +66,82 @@ def _template_id(
         sort_keys=True,
     )
     return "rule_template_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+_STATIC_EXCEPTION_MARKERS = (
+    "中外合作办学",
+    "中外合作",
+    "专项计划",
+    "定向就业",
+    "特殊类型",
+    "预科",
+)
+
+
+def _exception_major_selectors(evidence: Any) -> list[str]:
+    if not isinstance(evidence, list):
+        return []
+    selectors: set[str] = set()
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("role") or "") != "EXCEPTION":
+            continue
+        quote = physical._normalized_name(str(item.get("quote") or ""))
+        if not quote:
+            continue
+        matching_markers = [
+            marker
+            for marker in _STATIC_EXCEPTION_MARKERS
+            if marker in quote
+        ]
+        if matching_markers:
+            marker = max(matching_markers, key=len)
+            selectors.add(f"EXCEPTION_MARKER:{marker}")
+        named = re.sub(
+            r"(?:等)?专业?(?:除外|不适用|不含).*$|^除",
+            "",
+            quote,
+        )
+        named = re.sub(r"专业?外$", "", named)
+        for name in re.split(r"[、，,和及]", named):
+            normalized = physical._normalized_name(name)
+            if (
+                not normalized
+                or normalized in _STATIC_EXCEPTION_MARKERS
+                or len(normalized) > 128
+            ):
+                continue
+            selectors.add(f"EXCEPTION_MAJOR:{normalized}")
+    return sorted(selectors)
+
+
+def row_matches_exception_selector(
+    row: dict[str, Any],
+    selector: str,
+) -> bool:
+    value = str(selector or "").strip()
+    if not value:
+        return False
+    normalized_name = physical._normalized_name(
+        str(row.get("major_name") or "")
+    )
+    normalized_note = physical._normalized_name(
+        str(row.get("major_note") or "")
+    )
+    searchable = normalized_name + normalized_note
+    if value.startswith("EXCEPTION_MARKER:"):
+        marker = physical._normalized_name(value.split(":", 1)[1])
+        return bool(marker) and marker in searchable
+    if value.startswith("EXCEPTION_MAJOR:"):
+        wanted = physical._normalized_name(value.split(":", 1)[1])
+        aliases = {
+            physical._normalized_name(str(alias))
+            for alias in physical._plan_aliases(row)
+        }
+        aliases.update(physical._contained_majors(row))
+        return wanted in aliases
+    return False
 
 
 def derive_physical_rule_templates(chunk: dict[str, Any]) -> list[dict[str, Any]]:
@@ -147,6 +233,7 @@ def derive_physical_rule_templates(chunk: dict[str, Any]) -> list[dict[str, Any]
                     applicability_mode=applicability_mode,
                     applicable_provinces=applicable_provinces,
                     excluded_provinces=excluded_provinces,
+                    source_scope_basis="NAMED_MAJORS",
                 ),
                 "condition": condition,
                 "university_id": int(chunk["university_id"]),
@@ -166,6 +253,11 @@ def derive_physical_rule_templates(chunk: dict[str, Any]) -> list[dict[str, Any]
                     "value": value,
                 },
                 "major_names": list(dict.fromkeys(major_names)),
+                "source_scope_basis": "NAMED_MAJORS",
+                "source_major_names": list(dict.fromkeys(major_names)),
+                "excluded_major_selectors": [],
+                "all_majors_explicit": False,
+                "source_scope_evidence": [],
                 "applicability_mode": applicability_mode,
                 "applicable_provinces": applicable_provinces,
                 "excluded_provinces": excluded_provinces,
@@ -272,6 +364,16 @@ def derive_candidate_rule_template(
     )
     scope_basis = str(normalized_rule.get("scope_basis") or "").strip()
     model_major_names = normalized_rule.get("major_names")
+    source_major_names = sorted(
+        {
+            physical._normalized_name(str(name))
+            for name in model_major_names or []
+            if physical._normalized_name(str(name))
+        }
+    )
+    excluded_major_selectors = _exception_major_selectors(
+        normalized_rule.get("evidence")
+    )
     compiled_major_names = sorted(
         {
             physical._normalized_name(
@@ -283,17 +385,10 @@ def derive_candidate_rule_template(
             )
         }
     )
-    if (
-        isinstance(model_major_names, list)
-        and model_major_names
-    ):
-        major_names = list(
-            dict.fromkeys(
-                physical._normalized_name(str(name))
-                for name in model_major_names
-                if physical._normalized_name(str(name))
-            )
-        )
+    if scope_basis == "ALL_MAJORS_EXPLICIT":
+        major_names = []
+    elif source_major_names:
+        major_names = list(source_major_names)
     elif scope_basis == "MAJOR_GROUP" and compiled_major_names:
         major_names = compiled_major_names
     else:
@@ -331,6 +426,8 @@ def derive_candidate_rule_template(
         applicability_mode=applicability_mode,
         applicable_provinces=applicable_provinces,
         excluded_provinces=excluded_provinces,
+        excluded_major_selectors=excluded_major_selectors,
+        source_scope_basis=scope_basis,
         semantic_identity_sha256=semantic_identity_sha256,
     )
     template = {
@@ -350,7 +447,21 @@ def derive_candidate_rule_template(
         "required_profile_fields": required_profile_fields,
         "reason_code": reason_code,
         "scope_basis": scope_basis,
+        "source_scope_basis": scope_basis,
         "major_names": major_names,
+        "source_major_names": source_major_names,
+        "excluded_major_selectors": excluded_major_selectors,
+        "all_majors_explicit": scope_basis == "ALL_MAJORS_EXPLICIT",
+        "source_scope_evidence": [
+            {
+                "role": str(item.get("role") or ""),
+                "quote": str(item.get("quote") or ""),
+            }
+            for item in normalized_rule.get("evidence") or []
+            if isinstance(item, dict)
+            and str(item.get("role") or "")
+            in {"MAJOR_SCOPE", "EXCEPTION"}
+        ],
         "applicability_mode": applicability_mode,
         "applicable_provinces": applicable_provinces,
         "excluded_provinces": excluded_provinces,
@@ -515,6 +626,20 @@ def bind_rule_template(
                 ambiguous_names.append(name)
             if not matches:
                 missing_names.append(name)
+    excluded_selectors = [
+        str(value)
+        for value in template.get("excluded_major_selectors") or []
+        if str(value)
+    ]
+    if excluded_selectors:
+        matched_rows = [
+            row
+            for row in matched_rows
+            if not any(
+                row_matches_exception_selector(row, selector)
+                for selector in excluded_selectors
+            )
+        ]
     matched_codes = sorted(
         {
             str(row.get("major_code") or "")
@@ -575,6 +700,7 @@ def bind_rule_template(
             if missing_names
             else ""
         ),
+        "excluded_major_selectors": excluded_selectors,
         "adapter_version": adapter_version,
         "adapter_sha256": (
             province_adapter.adapter_sha256 if province_adapter else ""

@@ -143,6 +143,21 @@ def canonical_major_scope(
         }
         if context:
             contexts = [context]
+    normalized_rule = candidate.get("normalized_rule")
+    evidence = (
+        normalized_rule.get("evidence")
+        if isinstance(normalized_rule, Mapping)
+        else []
+    )
+    exception_evidence = sorted(
+        {
+            str(item.get("quote") or "").strip()
+            for item in evidence or []
+            if isinstance(item, Mapping)
+            and str(item.get("role") or "") == "EXCEPTION"
+            and str(item.get("quote") or "").strip()
+        }
+    )
     return {
         "scope_basis": str(compilation.get("scope_basis") or ""),
         "compiled_scope_status": str(
@@ -161,6 +176,7 @@ def canonical_major_scope(
         "ambiguous_major_names": _sorted_normalized_strings(
             compilation.get("ambiguous_major_names")
         ),
+        "exception_evidence": exception_evidence,
     }
 
 

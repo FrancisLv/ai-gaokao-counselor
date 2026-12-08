@@ -639,11 +639,15 @@ def persist_source_unit_reextraction(
                     source_revision_id, source_chunk_id, source_sha256,
                     rule_key, rule_type, expression,
                     required_profile_fields, reason_code, major_selectors,
+                    source_scope_basis, source_major_names,
+                    excluded_major_selectors, all_majors_explicit,
+                    source_scope_evidence,
                     applicability_mode, applicable_provinces,
                     excluded_provinces, created_by
                 ) VALUES (
                     %s, %s, %s, %s::uuid, %s, %s,
                     %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    , %s, %s, %s, %s, %s
                 )
                 ON CONFLICT (template_id) DO NOTHING
                 """,
@@ -660,6 +664,16 @@ def persist_source_unit_reextraction(
                     Jsonb(template["required_profile_fields"]),
                     template["reason_code"],
                     template["major_names"],
+                    template.get(
+                        "source_scope_basis",
+                        template.get("scope_basis", ""),
+                    ),
+                    template.get("source_major_names")
+                    or template.get("major_names")
+                    or [],
+                    template.get("excluded_major_selectors") or [],
+                    bool(template.get("all_majors_explicit")),
+                    Jsonb(template.get("source_scope_evidence") or []),
                     template.get(
                         "applicability_mode",
                         "ALL_PLAN_PROVINCES",

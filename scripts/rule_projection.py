@@ -5,7 +5,10 @@ import hashlib
 import json
 from typing import Any, Callable
 
-from charter_rule_templates import bind_rule_template
+from charter_rule_templates import (
+    bind_rule_template,
+    row_matches_exception_selector,
+)
 from province_adapter import ProvinceAdapter, load_province_adapter
 
 
@@ -119,6 +122,29 @@ def plan_snapshot_sha256(plan_rows: list[dict[str, Any]]) -> str:
 
 def template_snapshot_sha256(template: dict[str, Any]) -> str:
     mode, applicable, excluded = normalize_applicability(template)
+    source_scope = {
+        "scope_basis": str(template.get("source_scope_basis") or ""),
+        "source_major_names": sorted(
+            {
+                str(value)
+                for value in template.get("source_major_names") or []
+                if str(value)
+            }
+        ),
+        "excluded_major_selectors": sorted(
+            {
+                str(value)
+                for value in template.get("excluded_major_selectors") or []
+                if str(value)
+            }
+        ),
+        "all_majors_explicit": bool(
+            template.get("all_majors_explicit")
+        ),
+        "source_scope_evidence": list(
+            template.get("source_scope_evidence") or []
+        ),
+    }
     if template.get("semantic_identity_sha256"):
         return _sha256_json(
             {
@@ -154,6 +180,7 @@ def template_snapshot_sha256(template: dict[str, Any]) -> str:
                 "applicability_mode": mode,
                 "applicable_provinces": list(applicable),
                 "excluded_provinces": list(excluded),
+                "source_scope": source_scope,
             }
         )
     return _sha256_json(
@@ -177,6 +204,7 @@ def template_snapshot_sha256(template: dict[str, Any]) -> str:
             "applicability_mode": mode,
             "applicable_provinces": list(applicable),
             "excluded_provinces": list(excluded),
+            "source_scope": source_scope,
         }
     )
 
