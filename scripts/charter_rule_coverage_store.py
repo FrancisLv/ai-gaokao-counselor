@@ -324,12 +324,102 @@ def persist_rule_source_coverage(
         conn.commit()
 
 
+def _insert_rule_template(
+    conn,
+    template: dict[str, Any],
+    *,
+    created_by: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO rule_template (
+            template_id, university_id, application_year,
+            source_revision_id, source_chunk_id, source_sha256,
+            rule_key, rule_type, expression,
+            required_profile_fields, reason_code, major_selectors,
+            source_scope_basis, source_major_names,
+            excluded_major_selectors, all_majors_explicit,
+            source_scope_evidence, applicability_mode,
+            applicable_provinces, excluded_provinces, created_by
+        ) VALUES (
+            %s, %s, %s, %s::uuid, %s, %s,
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s
+        )
+        ON CONFLICT (template_id) DO NOTHING
+        """,
+        (
+            template["template_id"],
+            template["university_id"],
+            template["application_year"],
+            template["source_revision_id"] or None,
+            template["source_chunk_id"],
+            template["source_sha256"],
+            template["rule_key"],
+            template["rule_type"],
+            Jsonb(template["expression"]),
+            Jsonb(template["required_profile_fields"]),
+            template["reason_code"],
+            template["major_names"],
+            template.get(
+                "source_scope_basis",
+                template.get("scope_basis", ""),
+            ),
+            template.get("source_major_names")
+            or template.get("major_names")
+            or [],
+            template.get("excluded_major_selectors") or [],
+            bool(template.get("all_majors_explicit")),
+            Jsonb(template.get("source_scope_evidence") or []),
+            template.get(
+                "applicability_mode",
+                "ALL_PLAN_PROVINCES",
+            ),
+            template.get("applicable_provinces") or [],
+            template.get("excluded_provinces") or [],
+            created_by,
+        ),
+    )
+
+
+def _require_persisted_templates(
+    conn,
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    error_code: str = "RULE_TEMPLATE_MISSING",
+) -> None:
+    referenced = {
+        str(candidate.get("rule_template_id") or "")
+        for candidate in candidates
+        if candidate.get("rule_template_id")
+    }
+    if not referenced:
+        return
+    persisted = {
+        str(row["template_id"])
+        for row in conn.execute(
+            """
+            SELECT template_id
+            FROM rule_template
+            WHERE template_id = ANY(%s::text[])
+            """,
+            (sorted(referenced),),
+        ).fetchall()
+    }
+    missing = referenced - persisted
+    if missing:
+        raise ValueError(
+            error_code + ":" + ",".join(sorted(missing))
+        )
+
+
 def persist_source_unit_extraction(
     dsn: str,
     *,
     batch_id: str,
     result: Any,
     finalize: Callable[[Any], None] | None = None,
+    created_by: str = "rule-extraction-worker",
 ) -> None:
     if not result.unit_outcomes:
         raise ValueError("RULE_SOURCE_UNIT_OUTCOMES_EMPTY")
@@ -368,6 +458,13 @@ def persist_source_unit_extraction(
         if batch is None:
             raise ValueError("RULE_EXTRACTION_BATCH_NOT_FOUND")
         doc_id = f"charter:{result.source_units.revision_id}"
+        for template in getattr(result, "rule_templates", ()):
+            _insert_rule_template(
+                conn,
+                dict(template),
+                created_by=created_by,
+            )
+        _require_persisted_templates(conn, result.candidates)
 
         # 先写完整单元集，再写候选与证据，保证跨单元证据的复合外键可解析。
         for ordinal, unit in enumerate(result.source_units.units):
@@ -639,82 +736,16 @@ def persist_source_unit_reextraction(
             for template in getattr(result, "rule_templates", ())
         )
         for template in result_templates:
-            conn.execute(
-                """
-                INSERT INTO rule_template (
-                    template_id, university_id, application_year,
-                    source_revision_id, source_chunk_id, source_sha256,
-                    rule_key, rule_type, expression,
-                    required_profile_fields, reason_code, major_selectors,
-                    source_scope_basis, source_major_names,
-                    excluded_major_selectors, all_majors_explicit,
-                    source_scope_evidence,
-                    applicability_mode, applicable_provinces,
-                    excluded_provinces, created_by
-                ) VALUES (
-                    %s, %s, %s, %s::uuid, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
-                    , %s, %s, %s, %s, %s
-                )
-                ON CONFLICT (template_id) DO NOTHING
-                """,
-                (
-                    template["template_id"],
-                    template["university_id"],
-                    template["application_year"],
-                    template["source_revision_id"] or None,
-                    template["source_chunk_id"],
-                    template["source_sha256"],
-                    template["rule_key"],
-                    template["rule_type"],
-                    Jsonb(template["expression"]),
-                    Jsonb(template["required_profile_fields"]),
-                    template["reason_code"],
-                    template["major_names"],
-                    template.get(
-                        "source_scope_basis",
-                        template.get("scope_basis", ""),
-                    ),
-                    template.get("source_major_names")
-                    or template.get("major_names")
-                    or [],
-                    template.get("excluded_major_selectors") or [],
-                    bool(template.get("all_majors_explicit")),
-                    Jsonb(template.get("source_scope_evidence") or []),
-                    template.get(
-                        "applicability_mode",
-                        "ALL_PLAN_PROVINCES",
-                    ),
-                    template.get("applicable_provinces") or [],
-                    template.get("excluded_provinces") or [],
-                    job_row["reviewed_by"],
-                ),
+            _insert_rule_template(
+                conn,
+                template,
+                created_by=job_row["reviewed_by"],
             )
-        referenced_template_ids = {
-            str(candidate.get("rule_template_id") or "")
-            for candidate in result.candidates
-            if candidate.get("rule_template_id")
-        }
-        if referenced_template_ids:
-            persisted_template_ids = {
-                str(row["template_id"])
-                for row in conn.execute(
-                    """
-                    SELECT template_id
-                    FROM rule_template
-                    WHERE template_id = ANY(%s::text[])
-                    """,
-                    (sorted(referenced_template_ids),),
-                ).fetchall()
-            }
-            missing_template_ids = (
-                referenced_template_ids - persisted_template_ids
-            )
-            if missing_template_ids:
-                raise ValueError(
-                    "REEXTRACTION_RULE_TEMPLATE_MISSING:"
-                    + ",".join(sorted(missing_template_ids))
-                )
+        _require_persisted_templates(
+            conn,
+            result.candidates,
+            error_code="REEXTRACTION_RULE_TEMPLATE_MISSING",
+        )
 
         old_groups = {
             str(row["semantic_rule_id"])

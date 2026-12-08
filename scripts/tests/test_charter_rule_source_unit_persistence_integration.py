@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 import sys
 import unittest
@@ -24,7 +25,6 @@ from charter_rule_extraction import (
     resolve_extraction_version,
 )
 from province_adapter import load_province_adapter
-from process_charter_extractions import persist_rule_template
 class ScriptedUnitModel:
     def __init__(self, response):
         self.response = response
@@ -285,16 +285,37 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 )
                 conn.commit()
 
-            for rule_template in result.rule_templates:
-                persist_rule_template(
+            failed_result = copy.deepcopy(result)
+            failed_result.candidates[0]["rule_template_id"] = (
+                "rule_template_" + "f" * 24
+            )
+            with self.assertRaisesRegex(
+                ValueError,
+                "RULE_TEMPLATE_MISSING",
+            ):
+                persist_source_unit_extraction(
                     dsn,
-                    dict(rule_template),
-                    created_by="test",
+                    batch_id=batch_id,
+                    result=failed_result,
                 )
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                self.assertEqual(
+                    conn.execute(
+                        """
+                        SELECT count(*) AS count
+                        FROM rule_template
+                        WHERE source_revision_id = %s::uuid
+                        """,
+                        (revision_id,),
+                    ).fetchone()["count"],
+                    0,
+                )
+
             persist_source_unit_extraction(
                 dsn,
                 batch_id=batch_id,
                 result=result,
+                created_by="test",
             )
 
             with psycopg.connect(dsn, row_factory=dict_row) as conn:

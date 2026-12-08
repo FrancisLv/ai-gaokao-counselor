@@ -1740,12 +1740,6 @@ def process_charter_batch(
                     ),
                 )
             )
-            for rule_template in extraction_result.rule_templates:
-                persist_rule_template(
-                    dsn,
-                    dict(rule_template),
-                    created_by=created_by,
-                )
             if extraction_result.failure is not None:
                 if extraction_result.failure.cause is not None:
                     raise extraction_result.failure.cause
@@ -1769,8 +1763,15 @@ def process_charter_batch(
                     batch_id=extraction_batch_id,
                     result=extraction_result,
                     finalize=finalize_source_unit_extraction,
+                    created_by=created_by,
                 )
             else:
+                for rule_template in extraction_result.rule_templates:
+                    persist_rule_template(
+                        dsn,
+                        dict(rule_template),
+                        created_by=created_by,
+                    )
                 persist_candidates(
                     dsn,
                     batch_id=extraction_batch_id,

@@ -142,6 +142,19 @@ type CharterRuleHighRiskReview struct {
 	ReviewedAt              time.Time `json:"reviewed_at"`
 }
 
+func beginRuleGovernanceTx(
+	ctx context.Context,
+	p *PostgresAdmin,
+) (pgx.Tx, error) {
+	return p.pool.BeginTx(
+		ctx,
+		pgx.TxOptions{
+			IsoLevel:   pgx.RepeatableRead,
+			AccessMode: pgx.ReadWrite,
+		},
+	)
+}
+
 type CharterRuleSetReadiness struct {
 	RuleSetID               string                            `json:"rule_set_id"`
 	Status                  string                            `json:"status"`
@@ -244,7 +257,7 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		len(input.SelectedProvinces) == 0 {
 		return CharterRuleSet{}, ErrAdminConflict
 	}
-	tx, err := p.pool.Begin(ctx)
+	tx, err := beginRuleGovernanceTx(ctx, p)
 	if err != nil {
 		return CharterRuleSet{}, err
 	}
@@ -1361,7 +1374,7 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 	if len(bindings) == 0 {
 		return CharterRuleSetReadiness{}, ErrAdminConflict
 	}
-	tx, err := p.pool.Begin(ctx)
+	tx, err := beginRuleGovernanceTx(ctx, p)
 	if err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
@@ -1585,7 +1598,7 @@ func (p *PostgresAdmin) ReviewCharterRuleSetHighRisk(
 		ruleSet.Status != "PUBLISHED" {
 		return CharterRuleHighRiskReview{}, ErrAdminConflict
 	}
-	tx, err := p.pool.Begin(ctx)
+	tx, err := beginRuleGovernanceTx(ctx, p)
 	if err != nil {
 		return CharterRuleHighRiskReview{}, err
 	}
@@ -1961,7 +1974,7 @@ func (p *PostgresAdmin) ActivateCharterRuleSetProvince(
 	if err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
-	tx, err := p.pool.Begin(ctx)
+	tx, err := beginRuleGovernanceTx(ctx, p)
 	if err != nil {
 		return CharterRuleSetReadiness{}, err
 	}

@@ -63,6 +63,16 @@ MIGRATIONS = (
     "90_rule_source_unit_structure_lineage.sql",
     "91_rule_evidence_and_review_validity.sql",
     "92_rule_major_scope_compilation.sql",
+    "93_rule_semantic_dedup.sql",
+    "94_rule_unit_feedback_reextraction.sql",
+    "95_charter_rule_set_approval_attestation.sql",
+    "96_charter_rule_extraction_rollout_policy.sql",
+    "97_charter_rule_extraction_attestations.sql",
+    "98_rule_canonical_source_scope.sql",
+    "99_rule_high_risk_review.sql",
+    "100_rule_execution_snapshot.sql",
+    "101_rule_province_activation_manifest.sql",
+    "102_rule_worker_lease.sql",
 )
 
 

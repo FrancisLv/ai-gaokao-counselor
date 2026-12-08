@@ -76,10 +76,10 @@ const canReviewHighRisk = computed(
   () =>
     Boolean(selected.value) &&
     canReview.value &&
-    selected.value?.status === "REVIEW_READY" &&
-    Boolean(selected.value.execution_snapshot_sha256) &&
-    selected.value.readiness.high_risk_passed_count <
-      selected.value.readiness.high_risk_count &&
+    ["REVIEW_READY", "PUBLISHED"].includes(selected.value?.status ?? "") &&
+    Boolean(selected.value?.execution_snapshot_sha256) &&
+    (selected.value?.readiness.high_risk_passed_count ?? 0) <
+      (selected.value?.readiness.high_risk_count ?? 0) &&
     Boolean(highRiskRationale.value.trim()) &&
     !busy.value,
 );
@@ -621,7 +621,7 @@ function formatTime(value: string | null): string {
 
         <article
           v-if="
-            detail.view.status === 'REVIEW_READY' &&
+            ['REVIEW_READY', 'PUBLISHED'].includes(detail.view.status) &&
             detail.view.readiness.high_risk_count > 0
           "
           class="rule-set-confirmation"

@@ -920,7 +920,7 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 		!slices.Equal(ruleSet.SelectedProvinces, input.SelectedProvinces) {
 		return CharterRuleSetViewConfirmation{}, ErrAdminConflict
 	}
-	tx, err := p.pool.Begin(ctx)
+	tx, err := beginRuleGovernanceTx(ctx, p)
 	if err != nil {
 		return CharterRuleSetViewConfirmation{}, err
 	}
