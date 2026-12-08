@@ -53,10 +53,15 @@ def main() -> int:
     report.update(
         {
             "mode": "FIXTURE",
+            "quality_mode": "FIXTURE",
             "git_sha": git_sha(),
             "release_id": dataset.manifest["release_id"],
             "extraction_version": "source-unit-v1",
             "model_route": "scripted-source-unit-v1",
+            "model_identity": {
+                "model_route": "scripted-source-unit-v1",
+                "fixture": True,
+            },
             "authoritative_quality": False,
             "notice": (
                 "fixture 结果只验证代码、指标和失败定位；"

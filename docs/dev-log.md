@@ -7353,3 +7353,24 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 
 - 新增单测验证 release 增加规则集或替换规则版本会使激活清单失效。
 - gateway 与 algo 定向 Go 测试通过，迁移 101 在隔离 PostgreSQL 成功应用。
+
+## 246. 调试/保留集与权威质量证据门禁
+
+**日期与范围**：2026-12-08。对应 #70；不执行真实付费模型或替代人工签字。
+
+### 实现
+
+- golden case 支持 `DEBUG` / `HOLDOUT` 分区，也可由不可变 manifest 的
+  `case_partitions` 固定；签字数据集必须同时包含两个分区，否则质量门禁失败。
+- 评测报告新增分区 case 数、硬规则召回/精确率、范围、证据和高风险召回指标；fixture 当前默认
+  全部归入 `DEBUG`，报告仍明确 `quality_mode=FIXTURE`、`authoritative_quality=false`。
+- 持久化评测 attestation 读取真实模式、权威质量、模型身份和分区 case 数；正式 rollout 只有
+  在 `REAL_MODEL + authoritative_quality=true + model identity + DEBUG/HOLDOUT` 均齐备时
+  才可能通过。
+- 脚本化 fixture、缺失真实模型身份、只跑调试集或把 fixture 宣称为权威结果都会稳定阻断
+  `SOURCE_UNIT` 切换。
+
+### 验证
+
+- golden 评测 6 项通过，覆盖签字数据集双分区、分区指标和范围扩围失败关闭。
+- rollout 门禁 9 项通过，覆盖 fixture 不得作为正式质量证据、持久化 attestation 与回退要求。

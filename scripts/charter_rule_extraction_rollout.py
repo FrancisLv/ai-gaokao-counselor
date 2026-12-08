@@ -100,6 +100,20 @@ def verify_persisted_eval_attestation(
         "dataset_sha256": str(row.get("dataset_sha256") or ""),
         "dataset_owner_status": str(row.get("owner_status") or ""),
         "eval_gate_status": str(row.get("gate_status") or ""),
+        "quality_mode": str(report.get("quality_mode") or ""),
+        "authoritative_quality": bool(
+            report.get("authoritative_quality") is True
+        ),
+        "model_identity": dict(
+            report.get("model_identity")
+            if isinstance(report.get("model_identity"), Mapping)
+            else {}
+        ),
+        "partition_case_counts": dict(
+            report.get("partition_case_counts")
+            if isinstance(report.get("partition_case_counts"), Mapping)
+            else {}
+        ),
         "high_risk_recall": float(metrics.get("high_risk_recall") or 0),
         "unsafe_scope_expansion_count": int(
             metrics.get("unsafe_scope_expansion_count") or 0
@@ -295,6 +309,20 @@ def evaluate_activation(
             blockers.append("EVAL_GATE_NOT_PASSED")
         if evidence.get("dataset_owner_status") != "SIGNED_OFF":
             blockers.append("GOLDEN_SET_NOT_SIGNED")
+        if evidence.get("quality_mode") != "REAL_MODEL":
+            blockers.append("QUALITY_EVIDENCE_NOT_REAL_MODEL")
+        if evidence.get("authoritative_quality") is not True:
+            blockers.append("QUALITY_EVIDENCE_NOT_AUTHORITATIVE")
+        model_identity = evidence.get("model_identity")
+        if not isinstance(model_identity, Mapping) or not model_identity:
+            blockers.append("REAL_MODEL_IDENTITY_MISSING")
+        partition_counts = evidence.get("partition_case_counts")
+        if (
+            not isinstance(partition_counts, Mapping)
+            or int(partition_counts.get("DEBUG") or 0) <= 0
+            or int(partition_counts.get("HOLDOUT") or 0) <= 0
+        ):
+            blockers.append("PARTITION_COVERAGE_INCOMPLETE")
         if float(evidence.get("high_risk_recall") or 0) < 1.0:
             blockers.append("HIGH_RISK_RECALL_INCOMPLETE")
         if int(evidence.get("unsafe_scope_expansion_count") or 0) != 0:

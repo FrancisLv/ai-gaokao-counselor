@@ -235,6 +235,7 @@ def run_shadow(snapshot_path: Path | str) -> dict[str, Any]:
     diff = _diff(old_result, new_result)
     return {
         "batch_kind": "SHADOW",
+        "quality_mode": "FIXTURE",
         "formal_state_mutated": False,
         "formal_batches_modified": [],
         "releases_modified": [],

@@ -77,6 +77,10 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         )
         self.assertIn("TXT", report["metrics_by_document_format"])
         self.assertIn("HTML", report["metrics_by_document_format"])
+        self.assertEqual(
+            report["partition_case_counts"],
+            {"DEBUG": len(dataset.cases)},
+        )
         self.assertEqual(report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
         self.assertEqual(report["failed_case_ids"], [])
 
@@ -151,6 +155,13 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         dataset = MODULE.load_dataset(DATASET)
         signed_manifest = dict(dataset.manifest)
         signed_manifest["owner_status"] = "SIGNED_OFF"
+        signed_manifest["partition_policy_version"] = (
+            "debug-holdout-v1"
+        )
+        signed_manifest["case_partitions"] = {
+            str(dataset.cases[0]["case_id"]): "DEBUG",
+            str(dataset.cases[1]["case_id"]): "HOLDOUT",
+        }
         signed_manifest["thresholds"] = {
             "hard_recall_min": 1.0,
             "hard_precision_min": 1.0,
@@ -162,7 +173,16 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         }
         signed = replace(dataset, manifest=signed_manifest)
 
-        self.assertEqual(MODULE.evaluate_dataset(signed)["gate_status"], "PASS")
+        signed_report = MODULE.evaluate_dataset(signed)
+        self.assertEqual(signed_report["gate_status"], "PASS")
+        self.assertEqual(
+            set(signed_report["metrics_by_partition"]),
+            {"DEBUG", "HOLDOUT"},
+        )
+        self.assertEqual(
+            signed_report["partition_case_counts"],
+            {"DEBUG": len(dataset.cases) - 1, "HOLDOUT": 1},
+        )
 
         unsafe_case = dict(dataset.cases[0])
         unsafe_case["forbidden_major_names"] = ["英语"]

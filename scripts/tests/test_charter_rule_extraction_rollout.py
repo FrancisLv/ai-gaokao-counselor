@@ -61,6 +61,16 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         evidence = {
             "evidence_source": "PERSISTED_ATTESTATION",
             "dataset_owner_status": "SIGNED_OFF",
+            "quality_mode": "REAL_MODEL",
+            "authoritative_quality": True,
+            "model_identity": {
+                "model_route": "deepseek-v4-pro",
+                "release_id": "config-release",
+            },
+            "partition_case_counts": {
+                "DEBUG": 12,
+                "HOLDOUT": 6,
+            },
             "high_risk_recall": 1.0,
             "unsafe_scope_expansion_count": 0,
             "unlocatable_evidence_count": 0,
@@ -199,6 +209,45 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             decision["blockers"],
         )
 
+    def test_activation_rejects_fixture_as_authoritative_quality(
+        self,
+    ) -> None:
+        decision = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence={
+                "evidence_source": "PERSISTED_ATTESTATION",
+                "dataset_owner_status": "SIGNED_OFF",
+                "eval_gate_status": "PASS",
+                "quality_mode": "FIXTURE",
+                "authoritative_quality": False,
+                "model_identity": {},
+                "partition_case_counts": {
+                    "DEBUG": 18,
+                    "HOLDOUT": 0,
+                },
+                "high_risk_recall": 1.0,
+                "unsafe_scope_expansion_count": 0,
+                "unlocatable_evidence_count": 0,
+                "unresolved_unit_count": 0,
+                "critical_failed_case_ids": [],
+                "shadow_review_status": "PASS",
+                "shadow_batch_id": "shadow-batch",
+                "critical_diff_dispositions": [],
+                "rollback_drill_status": "PASS",
+            },
+        )
+
+        self.assertEqual(decision["status"], "BLOCKED")
+        self.assertEqual(
+            set(decision["blockers"]),
+            {
+                "QUALITY_EVIDENCE_NOT_REAL_MODEL",
+                "QUALITY_EVIDENCE_NOT_AUTHORITATIVE",
+                "REAL_MODEL_IDENTITY_MISSING",
+                "PARTITION_COVERAGE_INCOMPLETE",
+            },
+        )
+
     def test_persisted_eval_and_real_shadow_attestations_are_hashed(
         self,
     ) -> None:
@@ -206,6 +255,16 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             "dataset_version": "golden-v2",
             "dataset_sha256": "a" * 64,
             "owner_status": "SIGNED_OFF",
+            "quality_mode": "REAL_MODEL",
+            "authoritative_quality": True,
+            "model_identity": {
+                "model_route": "deepseek-v4-pro",
+                "release_id": "config-release",
+            },
+            "partition_case_counts": {
+                "DEBUG": 12,
+                "HOLDOUT": 6,
+            },
             "gate_status": "PASS",
             "metrics": {
                 "high_risk_recall": 1.0,
@@ -238,6 +297,8 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             },
         )
         self.assertEqual(eval_evidence["dataset_owner_status"], "SIGNED_OFF")
+        self.assertEqual(eval_evidence["quality_mode"], "REAL_MODEL")
+        self.assertTrue(eval_evidence["authoritative_quality"])
 
         shadow_report = {
             "batch_kind": "SHADOW",

@@ -54,6 +54,12 @@ def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
         "hard_cue_inventory_version",
     )
     identity = {key: manifest.get(key) for key in keys}
+    for key in (
+        "partition_policy_version",
+        "case_partitions",
+    ):
+        if key in manifest:
+            identity[key] = manifest.get(key)
     identity["thresholds"] = manifest.get("thresholds", {})
     return identity
 
@@ -201,6 +207,20 @@ def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
         raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_MISSING")
     if len(set(case_ids)) != len(case_ids):
         raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_DUPLICATE")
+    partitions = {
+        case_id: _case_partition(case, manifest)
+        for case_id, case in zip(case_ids, cases, strict=True)
+    }
+    if any(
+        partition not in {"DEBUG", "HOLDOUT"}
+        for partition in partitions.values()
+    ):
+        raise ValueError("CHARTER_RULE_GOLDEN_PARTITION_INVALID")
+    if manifest.get("owner_status") == "SIGNED_OFF" and not {
+        "DEBUG",
+        "HOLDOUT",
+    }.issubset(set(partitions.values())):
+        raise ValueError("CHARTER_RULE_GOLDEN_PARTITIONS_INCOMPLETE")
     expected_sha256 = expected_dataset_sha256(manifest)
     dataset_sha256 = str(manifest.get("dataset_sha256") or "")
     if dataset_sha256 != expected_sha256:
@@ -212,6 +232,18 @@ def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
         cases_sha256=cases_sha256,
         dataset_sha256=dataset_sha256,
     )
+
+
+def _case_partition(
+    case: dict[str, Any],
+    manifest: dict[str, Any],
+) -> str:
+    mapping = manifest.get("case_partitions")
+    if isinstance(mapping, dict):
+        configured = mapping.get(str(case.get("case_id") or ""))
+        if configured:
+            return str(configured).strip().upper()
+    return str(case.get("partition") or "DEBUG").strip().upper()
 
 
 def _build_request(
@@ -657,6 +689,7 @@ def _evaluate_case(
     )
     return {
         "case_id": str(case["case_id"]),
+        "partition": _case_partition(case, manifest),
         "document_format": str(case.get("document_format") or ""),
         "rule_types": sorted(
             {
@@ -788,6 +821,54 @@ def _metrics_by_document_format(
     }
 
 
+def _metrics_by_partition(
+    results: list[dict[str, Any]],
+) -> dict[str, dict[str, float]]:
+    return {
+        partition: {
+            "case_count": len(group),
+            "hard_recall": _ratio(
+                sum(result["matched_count"] for result in group),
+                sum(result["expected_hard_count"] for result in group),
+            ),
+            "hard_precision": _ratio(
+                sum(result["matched_count"] for result in group),
+                sum(result["predicted_count"] for result in group),
+            ),
+            "scope_accuracy": _ratio(
+                sum(result["scope_matches"] for result in group),
+                sum(result["matched_count"] for result in group),
+            ),
+            "evidence_span_accuracy": _ratio(
+                sum(result["evidence_matches"] for result in group),
+                sum(result["matched_count"] for result in group),
+            ),
+            "high_risk_recall": _ratio(
+                sum(
+                    result["high_risk_matched_count"]
+                    for result in group
+                ),
+                sum(
+                    result["high_risk_expected_count"]
+                    for result in group
+                ),
+            ),
+        }
+        for partition, group in sorted(
+            {
+                partition: [
+                    result
+                    for result in results
+                    if result["partition"] == partition
+                ]
+                for partition in {
+                    result["partition"] for result in results
+                }
+            }.items()
+        )
+    }
+
+
 def _threshold_failures(
     metrics: dict[str, Any],
     thresholds: dict[str, Any],
@@ -912,6 +993,12 @@ def evaluate_dataset(
         metrics,
         dataset.manifest.get("thresholds") or {},
     )
+    partition_metrics = _metrics_by_partition(case_results)
+    if dataset.manifest.get("owner_status") == "SIGNED_OFF" and not {
+        "DEBUG",
+        "HOLDOUT",
+    }.issubset(partition_metrics):
+        threshold_failures.append("partition_coverage")
     if critical_failures or safety_failure or threshold_failures:
         gate_status = "FAILED_QUALITY"
     elif dataset.manifest.get("owner_status") != "SIGNED_OFF":
@@ -929,6 +1016,11 @@ def evaluate_dataset(
         "metrics_by_document_format": _metrics_by_document_format(
             case_results
         ),
+        "metrics_by_partition": partition_metrics,
+        "partition_case_counts": {
+            partition: metrics["case_count"]
+            for partition, metrics in partition_metrics.items()
+        },
         "case_results": case_results,
         "failed_case_ids": failed_case_ids,
         "critical_failed_case_ids": critical_failures,
