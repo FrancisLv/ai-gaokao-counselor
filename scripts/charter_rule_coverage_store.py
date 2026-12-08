@@ -627,6 +627,74 @@ def persist_source_unit_reextraction(
         if set(frozen_unit_ids) != requested_set:
             raise ValueError("REEXTRACTION_JOB_UNIT_SET_MISMATCH")
 
+        result_templates = tuple(
+            dict(template)
+            for template in getattr(result, "rule_templates", ())
+        )
+        for template in result_templates:
+            conn.execute(
+                """
+                INSERT INTO rule_template (
+                    template_id, university_id, application_year,
+                    source_revision_id, source_chunk_id, source_sha256,
+                    rule_key, rule_type, expression,
+                    required_profile_fields, reason_code, major_selectors,
+                    applicability_mode, applicable_provinces,
+                    excluded_provinces, created_by
+                ) VALUES (
+                    %s, %s, %s, %s::uuid, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                ON CONFLICT (template_id) DO NOTHING
+                """,
+                (
+                    template["template_id"],
+                    template["university_id"],
+                    template["application_year"],
+                    template["source_revision_id"] or None,
+                    template["source_chunk_id"],
+                    template["source_sha256"],
+                    template["rule_key"],
+                    template["rule_type"],
+                    Jsonb(template["expression"]),
+                    Jsonb(template["required_profile_fields"]),
+                    template["reason_code"],
+                    template["major_names"],
+                    template.get(
+                        "applicability_mode",
+                        "ALL_PLAN_PROVINCES",
+                    ),
+                    template.get("applicable_provinces") or [],
+                    template.get("excluded_provinces") or [],
+                    job_row["reviewed_by"],
+                ),
+            )
+        referenced_template_ids = {
+            str(candidate.get("rule_template_id") or "")
+            for candidate in result.candidates
+            if candidate.get("rule_template_id")
+        }
+        if referenced_template_ids:
+            persisted_template_ids = {
+                str(row["template_id"])
+                for row in conn.execute(
+                    """
+                    SELECT template_id
+                    FROM rule_template
+                    WHERE template_id = ANY(%s::text[])
+                    """,
+                    (sorted(referenced_template_ids),),
+                ).fetchall()
+            }
+            missing_template_ids = (
+                referenced_template_ids - persisted_template_ids
+            )
+            if missing_template_ids:
+                raise ValueError(
+                    "REEXTRACTION_RULE_TEMPLATE_MISSING:"
+                    + ",".join(sorted(missing_template_ids))
+                )
+
         old_groups = {
             str(row["semantic_rule_id"])
             for row in conn.execute(
@@ -849,6 +917,10 @@ def persist_source_unit_reextraction(
         result_json = {
             **success_payload,
             "candidate_ids": inserted_candidate_ids,
+            "rule_template_ids": sorted(
+                str(template["template_id"])
+                for template in result_templates
+            ),
             "requested_unit_ids": list(frozen_unit_ids),
             "reextraction_contract_version": (
                 SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION
