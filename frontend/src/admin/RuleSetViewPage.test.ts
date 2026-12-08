@@ -51,6 +51,7 @@ const view = {
   view_confirmed: false,
   view_confirmed_by: "",
   view_confirmed_at: null,
+  execution_snapshot_sha256: "d".repeat(64),
   readiness,
 };
 
@@ -189,6 +190,9 @@ describe("rule set view page", () => {
               rule_set_id: "rule-set-1",
               revision: 1,
               rules_sha256: "a".repeat(64),
+              execution_snapshot_id:
+                "00000000-0000-0000-0000-000000000002",
+              execution_snapshot_sha256: "d".repeat(64),
               selected_provinces: ["湖南"],
               reviewed_by: "reviewer",
               confirmed_at: "2026-12-04T11:00:00Z",

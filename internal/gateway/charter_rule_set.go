@@ -117,17 +117,18 @@ type CharterRuleSetProvinceReadiness struct {
 }
 
 type CharterRuleSetReadiness struct {
-	RuleSetID              string                            `json:"rule_set_id"`
-	Status                 string                            `json:"status"`
-	Legacy                 bool                              `json:"legacy"`
-	PublishReady           bool                              `json:"publish_ready"`
-	ApprovalValid          bool                              `json:"approval_valid"`
-	ApprovalSnapshotSHA256 string                            `json:"approval_snapshot_sha256"`
-	BlockingReasons        []string                          `json:"blocking_reasons"`
-	Provinces              []CharterRuleSetProvinceReadiness `json:"provinces"`
-	ViewConfirmed          bool                              `json:"view_confirmed"`
-	ViewConfirmedBy        string                            `json:"view_confirmed_by"`
-	ViewConfirmedAt        *time.Time                        `json:"view_confirmed_at"`
+	RuleSetID               string                            `json:"rule_set_id"`
+	Status                  string                            `json:"status"`
+	Legacy                  bool                              `json:"legacy"`
+	PublishReady            bool                              `json:"publish_ready"`
+	ApprovalValid           bool                              `json:"approval_valid"`
+	ApprovalSnapshotSHA256  string                            `json:"approval_snapshot_sha256"`
+	BlockingReasons         []string                          `json:"blocking_reasons"`
+	Provinces               []CharterRuleSetProvinceReadiness `json:"provinces"`
+	ViewConfirmed           bool                              `json:"view_confirmed"`
+	ViewConfirmedBy         string                            `json:"view_confirmed_by"`
+	ViewConfirmedAt         *time.Time                        `json:"view_confirmed_at"`
+	ExecutionSnapshotSHA256 string                            `json:"execution_snapshot_sha256"`
 }
 
 var ErrCharterRuleSetViewConfirmationRequired = errors.New(
@@ -713,6 +714,14 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 	readiness.Legacy = legacy
 	readiness.ApprovalValid = approvalValid
 	readiness.ApprovalSnapshotSHA256 = approvalSnapshot
+	if !legacy && approvalValid {
+		snapshot, snapshotErr :=
+			p.charterRuleSetExecutionSnapshot(ctx, ruleSet)
+		if snapshotErr != nil {
+			return CharterRuleSetReadiness{}, snapshotErr
+		}
+		readiness.ExecutionSnapshotSHA256 = snapshot.SnapshotSHA256
+	}
 	if ruleSet.Status != "PUBLISHED" && !approvalValid {
 		readiness.PublishReady = false
 		if legacy {
@@ -727,14 +736,20 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 			)
 		}
 	}
-	confirmation, err := p.latestCharterRuleSetViewConfirmation(ctx, ruleSet)
-	if err != nil {
-		return CharterRuleSetReadiness{}, err
+	var confirmation *CharterRuleSetViewConfirmation
+	if readiness.ExecutionSnapshotSHA256 != "" {
+		confirmation, err =
+			p.latestCharterRuleSetViewConfirmation(ctx, ruleSet)
+		if err != nil {
+			return CharterRuleSetReadiness{}, err
+		}
 	}
 	if confirmation != nil {
 		readiness.ViewConfirmed = true
 		readiness.ViewConfirmedBy = confirmation.ReviewedBy
 		readiness.ViewConfirmedAt = &confirmation.ConfirmedAt
+		readiness.ExecutionSnapshotSHA256 =
+			confirmation.ExecutionSnapshotSHA256
 	}
 	return readiness, nil
 }
@@ -857,6 +872,283 @@ type charterExecutableBinding struct {
 	MatchedOffers    []byte
 }
 
+type charterExecutionSnapshot struct {
+	SnapshotSHA256 string
+	Dependencies   []byte
+}
+
+type charterSnapshotQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type charterExecutionCandidateIdentity struct {
+	CompileStatus          string `json:"compile_status"`
+	RequiresManualReview   bool   `json:"requires_manual_review"`
+	SemanticIdentitySHA256 string `json:"semantic_identity_sha256"`
+	TemplateID             string `json:"template_id"`
+}
+
+type charterExecutionTemplateIdentity struct {
+	TemplateID             string          `json:"template_id"`
+	RuleType               string          `json:"rule_type"`
+	SourceChunkID          string          `json:"source_chunk_id"`
+	SourceSHA256           string          `json:"source_sha256"`
+	Expression             json.RawMessage `json:"expression"`
+	RequiredProfileFields  json.RawMessage `json:"required_profile_fields"`
+	SourceScopeBasis       string          `json:"source_scope_basis"`
+	SourceMajorNames       []string        `json:"source_major_names"`
+	ExcludedMajorSelectors []string        `json:"excluded_major_selectors"`
+	AllMajorsExplicit      bool            `json:"all_majors_explicit"`
+	SourceScopeEvidence    json.RawMessage `json:"source_scope_evidence"`
+}
+
+type charterExecutionBindingIdentity struct {
+	TemplateID         string          `json:"template_id"`
+	Province           string          `json:"province"`
+	Category           string          `json:"category"`
+	Batch              string          `json:"batch"`
+	PlanSnapshotSHA256 string          `json:"plan_snapshot_sha256"`
+	AdapterVersion     string          `json:"adapter_version"`
+	AdapterSHA256      string          `json:"adapter_sha256"`
+	DependencySHA256   string          `json:"dependency_sha256"`
+	ProjectionSHA256   string          `json:"projection_sha256"`
+	QualityStatus      string          `json:"quality_status"`
+	SampleStatus       string          `json:"sample_status"`
+	MatchedOffers      json.RawMessage `json:"matched_offers"`
+}
+
+func charterExecutionSnapshotIdentity(
+	ruleSet CharterRuleSet,
+	releaseID string,
+	approvalSnapshot string,
+	scopeDependencies json.RawMessage,
+	candidates []charterExecutionCandidateIdentity,
+	templates []charterExecutionTemplateIdentity,
+	bindings []charterExecutionBindingIdentity,
+) (charterExecutionSnapshot, error) {
+	dependencies := map[string]any{
+		"version":                     "rule-execution-snapshot-v1",
+		"rule_set_id":                 ruleSet.RuleSetID,
+		"batch_id":                    ruleSet.BatchID,
+		"doc_id":                      ruleSet.DocID,
+		"revision":                    ruleSet.Revision,
+		"release_id":                  releaseID,
+		"rules_sha256":                ruleSet.RulesSHA256,
+		"selected_provinces":          normalizedRuleSetProvinces(ruleSet.SelectedProvinces),
+		"approval_snapshot_sha256":    approvalSnapshot,
+		"scope_dependency_sha256":     scopeDependencies,
+		"candidate_identities":        candidates,
+		"template_identities":         templates,
+		"province_binding_identities": bindings,
+	}
+	encoded, err := json.Marshal(dependencies)
+	if err != nil {
+		return charterExecutionSnapshot{}, err
+	}
+	digest := sha256.Sum256(encoded)
+	return charterExecutionSnapshot{
+		SnapshotSHA256: hex.EncodeToString(digest[:]),
+		Dependencies:   encoded,
+	}, nil
+}
+
+func (p *PostgresAdmin) charterRuleSetExecutionSnapshot(
+	ctx context.Context,
+	ruleSet CharterRuleSet,
+) (charterExecutionSnapshot, error) {
+	return loadCharterRuleSetExecutionSnapshot(ctx, p.pool, ruleSet)
+}
+
+func loadCharterRuleSetExecutionSnapshot(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	ruleSet CharterRuleSet,
+) (charterExecutionSnapshot, error) {
+	var releaseID, approvalSnapshot string
+	var scopeDependencies []byte
+	if err := q.QueryRow(ctx, `
+		SELECT batch.release_id, approval.approval_snapshot_sha256,
+		       approval.scope_dependency_sha256
+		FROM rule_extraction_batch batch
+		JOIN charter_rule_set_approval_attestation approval
+		  ON approval.batch_id = batch.batch_id
+		 AND approval.rule_set_id = $2::uuid
+		WHERE batch.batch_id = $1::uuid`,
+		ruleSet.BatchID,
+		ruleSet.RuleSetID,
+	).Scan(
+		&releaseID,
+		&approvalSnapshot,
+		&scopeDependencies,
+	); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return charterExecutionSnapshot{}, ErrAdminConflict
+		}
+		return charterExecutionSnapshot{}, err
+	}
+
+	rows, err := q.Query(ctx, `
+		SELECT DISTINCT candidate.compile_status,
+		       candidate.requires_manual_review,
+		       COALESCE(semantic.semantic_identity_sha256, ''),
+		       COALESCE(candidate.rule_template_id, '')
+		FROM charter_rule_set_candidate member
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		LEFT JOIN rule_extraction_semantic_member semantic_member
+		  ON semantic_member.batch_id = candidate.batch_id
+		 AND semantic_member.candidate_id = candidate.candidate_id
+		 AND semantic_member.active
+		LEFT JOIN rule_extraction_semantic_rule semantic
+		  ON semantic.batch_id = semantic_member.batch_id
+		 AND semantic.semantic_rule_id = semantic_member.semantic_rule_id
+		 AND semantic.status = 'CURRENT'
+		WHERE member.rule_set_id = $1::uuid
+		ORDER BY semantic.semantic_identity_sha256,
+		         candidate.rule_template_id,
+		         candidate.compile_status`,
+		ruleSet.RuleSetID,
+	)
+	if err != nil {
+		return charterExecutionSnapshot{}, err
+	}
+	candidates := []charterExecutionCandidateIdentity{}
+	for rows.Next() {
+		var item charterExecutionCandidateIdentity
+		if err := rows.Scan(
+			&item.CompileStatus,
+			&item.RequiresManualReview,
+			&item.SemanticIdentitySHA256,
+			&item.TemplateID,
+		); err != nil {
+			rows.Close()
+			return charterExecutionSnapshot{}, err
+		}
+		candidates = append(candidates, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return charterExecutionSnapshot{}, err
+	}
+	rows.Close()
+
+	rows, err = q.Query(ctx, `
+		SELECT DISTINCT template.template_id, template.rule_type,
+		       template.source_chunk_id, template.source_sha256,
+		       template.expression, template.required_profile_fields,
+		       template.source_scope_basis, template.source_major_names,
+		       template.excluded_major_selectors,
+		       template.all_majors_explicit,
+		       template.source_scope_evidence
+		FROM charter_rule_set_candidate member
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		JOIN rule_template template
+		  ON template.template_id = candidate.rule_template_id
+		WHERE member.rule_set_id = $1::uuid
+		ORDER BY template.template_id`,
+		ruleSet.RuleSetID,
+	)
+	if err != nil {
+		return charterExecutionSnapshot{}, err
+	}
+	templates := []charterExecutionTemplateIdentity{}
+	for rows.Next() {
+		var item charterExecutionTemplateIdentity
+		if err := rows.Scan(
+			&item.TemplateID,
+			&item.RuleType,
+			&item.SourceChunkID,
+			&item.SourceSHA256,
+			&item.Expression,
+			&item.RequiredProfileFields,
+			&item.SourceScopeBasis,
+			&item.SourceMajorNames,
+			&item.ExcludedMajorSelectors,
+			&item.AllMajorsExplicit,
+			&item.SourceScopeEvidence,
+		); err != nil {
+			rows.Close()
+			return charterExecutionSnapshot{}, err
+		}
+		templates = append(templates, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return charterExecutionSnapshot{}, err
+	}
+	rows.Close()
+
+	rows, err = q.Query(ctx, `
+		SELECT DISTINCT binding.template_id, binding.province,
+		       binding.category, binding.batch,
+		       COALESCE(binding.plan_snapshot_sha256::text, ''),
+		       COALESCE(binding.adapter_version, ''),
+		       COALESCE(binding.adapter_sha256::text, ''),
+		       COALESCE(binding.dependency_sha256::text, ''),
+		       COALESCE(binding.projection_sha256::text, ''),
+		       binding.quality_status, binding.sample_status,
+		       binding.matched_offers
+		FROM rule_template_plan_binding binding
+		JOIN rule_extraction_batch batch
+		  ON batch.release_id = binding.release_id
+		 AND batch.batch_id = $1::uuid
+		WHERE binding.template_id IN (
+		    SELECT candidate.rule_template_id
+		    FROM charter_rule_set_candidate member
+		    JOIN rule_extraction_candidate candidate
+		      ON candidate.candidate_id = member.candidate_id
+		    WHERE member.rule_set_id = $2::uuid
+		)
+		  AND binding.province = ANY($3::text[])
+		ORDER BY binding.template_id, binding.province,
+		         binding.category, binding.batch`,
+		ruleSet.BatchID,
+		ruleSet.RuleSetID,
+		ruleSet.SelectedProvinces,
+	)
+	if err != nil {
+		return charterExecutionSnapshot{}, err
+	}
+	bindings := []charterExecutionBindingIdentity{}
+	for rows.Next() {
+		var item charterExecutionBindingIdentity
+		if err := rows.Scan(
+			&item.TemplateID,
+			&item.Province,
+			&item.Category,
+			&item.Batch,
+			&item.PlanSnapshotSHA256,
+			&item.AdapterVersion,
+			&item.AdapterSHA256,
+			&item.DependencySHA256,
+			&item.ProjectionSHA256,
+			&item.QualityStatus,
+			&item.SampleStatus,
+			&item.MatchedOffers,
+		); err != nil {
+			rows.Close()
+			return charterExecutionSnapshot{}, err
+		}
+		bindings = append(bindings, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return charterExecutionSnapshot{}, err
+	}
+	rows.Close()
+	return charterExecutionSnapshotIdentity(
+		ruleSet,
+		releaseID,
+		approvalSnapshot,
+		json.RawMessage(scopeDependencies),
+		candidates,
+		templates,
+		bindings,
+	)
+}
+
 const charterRuleCoverageUpsertSQL = `
 	INSERT INTO rule_coverage (
 		release_id, rule_type, scope, status,
@@ -977,6 +1269,18 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		ruleSet.BatchID,
 	).Scan(&releaseID, &sourceSnapshot); err != nil {
 		return CharterRuleSetReadiness{}, err
+	}
+	currentSnapshot, err := loadCharterRuleSetExecutionSnapshot(
+		ctx,
+		tx,
+		ruleSet,
+	)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if currentSnapshot.SnapshotSHA256 !=
+		readiness.ExecutionSnapshotSHA256 {
+		return CharterRuleSetReadiness{}, ErrAdminConflict
 	}
 	ruleTypes := map[string]bool{}
 	for _, binding := range bindings {
@@ -1114,6 +1418,9 @@ func validateCharterRuleSetPublication(
 	}
 	if !readiness.ViewConfirmed {
 		return ErrCharterRuleSetViewConfirmationRequired
+	}
+	if readiness.ExecutionSnapshotSHA256 == "" {
+		return ErrAdminConflict
 	}
 	return nil
 }

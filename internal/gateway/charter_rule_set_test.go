@@ -223,7 +223,75 @@ func TestPublishRequiresASeparateViewConfirmation(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 	readiness.ViewConfirmed = true
+	readiness.ExecutionSnapshotSHA256 = strings.Repeat("a", 64)
 	if err := validateCharterRuleSetPublication(readiness); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCharterExecutionSnapshotBindsProjectionDependencies(t *testing.T) {
+	ruleSet := CharterRuleSet{
+		RuleSetID:         "rule-set-1",
+		BatchID:           "batch-1",
+		DocID:             "charter:revision-1",
+		Revision:          1,
+		RulesSHA256:       strings.Repeat("a", 64),
+		SelectedProvinces: []string{"湖南"},
+	}
+	candidates := []charterExecutionCandidateIdentity{{
+		CompileStatus:          "VALID",
+		SemanticIdentitySHA256: strings.Repeat("b", 64),
+		TemplateID:             "rule_template_1",
+	}}
+	templates := []charterExecutionTemplateIdentity{{
+		TemplateID:       "rule_template_1",
+		RuleType:         "PHYSICAL_RESTRICTION",
+		SourceChunkID:    "chunk-1",
+		SourceSHA256:     strings.Repeat("c", 64),
+		Expression:       json.RawMessage(`{"op":"EQ"}`),
+		SourceScopeBasis: "NAMED_MAJORS",
+		SourceMajorNames: []string{"农学"},
+	}}
+	binding := charterExecutionBindingIdentity{
+		TemplateID:         "rule_template_1",
+		Province:           "湖南",
+		Category:           "物理类",
+		Batch:              "本科批",
+		PlanSnapshotSHA256: strings.Repeat("d", 64),
+		AdapterVersion:     "hunan-2025-v1",
+		AdapterSHA256:      strings.Repeat("e", 64),
+		DependencySHA256:   strings.Repeat("f", 64),
+		ProjectionSHA256:   strings.Repeat("1", 64),
+		QualityStatus:      "CLEAN",
+		SampleStatus:       "PASSED",
+		MatchedOffers:      json.RawMessage(`[{"major_code":"16"}]`),
+	}
+	first, err := charterExecutionSnapshotIdentity(
+		ruleSet,
+		"release-1",
+		strings.Repeat("2", 64),
+		json.RawMessage(`[]`),
+		candidates,
+		templates,
+		[]charterExecutionBindingIdentity{binding},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.ProjectionSHA256 = strings.Repeat("3", 64)
+	second, err := charterExecutionSnapshotIdentity(
+		ruleSet,
+		"release-1",
+		strings.Repeat("2", 64),
+		json.RawMessage(`[]`),
+		candidates,
+		templates,
+		[]charterExecutionBindingIdentity{binding},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SnapshotSHA256 == second.SnapshotSHA256 {
+		t.Fatal("projection change must change execution snapshot")
 	}
 }

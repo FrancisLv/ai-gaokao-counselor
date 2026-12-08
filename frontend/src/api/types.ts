@@ -625,6 +625,7 @@ export interface AdminCharterRuleSetProvinceView {
   view_confirmed: boolean;
   view_confirmed_by: string;
   view_confirmed_at: string | null;
+  execution_snapshot_sha256: string;
   readiness: AdminCharterRuleSetProvinceReadiness;
 }
 
@@ -697,6 +698,8 @@ export interface AdminCharterRuleSetViewConfirmation {
   rule_set_id: string;
   revision: number;
   rules_sha256: string;
+  execution_snapshot_id: string;
+  execution_snapshot_sha256: string;
   selected_provinces: string[];
   reviewed_by: string;
   confirmed_at: string;

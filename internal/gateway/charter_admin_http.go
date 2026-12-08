@@ -112,10 +112,11 @@ type charterRuleSetActionHTTPRequest struct {
 }
 
 type charterRuleSetViewConfirmationHTTPRequest struct {
-	Revision          int      `json:"revision"`
-	RulesSHA256       string   `json:"rules_sha256"`
-	SelectedProvinces []string `json:"selected_provinces"`
-	IdempotencyKey    string   `json:"idempotency_key"`
+	Revision                int      `json:"revision"`
+	RulesSHA256             string   `json:"rules_sha256"`
+	ExecutionSnapshotSHA256 string   `json:"execution_snapshot_sha256"`
+	SelectedProvinces       []string `json:"selected_provinces"`
+	IdempotencyKey          string   `json:"idempotency_key"`
 }
 
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
@@ -516,11 +517,12 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			ctx,
 			principal,
 			CharterRuleSetViewConfirmationInput{
-				RuleSetID:         ctx.Vars().Get("rule_set_id"),
-				Revision:          payload.Revision,
-				RulesSHA256:       payload.RulesSHA256,
-				SelectedProvinces: payload.SelectedProvinces,
-				IdempotencyKey:    payload.IdempotencyKey,
+				RuleSetID:               ctx.Vars().Get("rule_set_id"),
+				Revision:                payload.Revision,
+				RulesSHA256:             payload.RulesSHA256,
+				ExecutionSnapshotSHA256: payload.ExecutionSnapshotSHA256,
+				SelectedProvinces:       payload.SelectedProvinces,
+				IdempotencyKey:          payload.IdempotencyKey,
 			},
 		)
 		if err != nil {

@@ -33,25 +33,26 @@ type CharterRuleSetViewOptions struct {
 }
 
 type CharterRuleSetProvinceView struct {
-	RuleSetID         string                          `json:"rule_set_id"`
-	BatchID           string                          `json:"batch_id"`
-	DocID             string                          `json:"doc_id"`
-	Revision          int                             `json:"revision"`
-	Status            string                          `json:"status"`
-	RuleCount         int                             `json:"rule_count"`
-	RulesSHA256       string                          `json:"rules_sha256"`
-	ApprovedBy        string                          `json:"approved_by"`
-	ApprovedAt        time.Time                       `json:"approved_at"`
-	UniversityID      int64                           `json:"university_id"`
-	UniversityName    string                          `json:"university_name"`
-	SchoolID          string                          `json:"school_id"`
-	ApplicationYear   int                             `json:"application_year"`
-	Province          string                          `json:"province"`
-	SelectedProvinces []string                        `json:"selected_provinces"`
-	ViewConfirmed     bool                            `json:"view_confirmed"`
-	ViewConfirmedBy   string                          `json:"view_confirmed_by"`
-	ViewConfirmedAt   *time.Time                      `json:"view_confirmed_at"`
-	Readiness         CharterRuleSetProvinceReadiness `json:"readiness"`
+	RuleSetID               string                          `json:"rule_set_id"`
+	BatchID                 string                          `json:"batch_id"`
+	DocID                   string                          `json:"doc_id"`
+	Revision                int                             `json:"revision"`
+	Status                  string                          `json:"status"`
+	RuleCount               int                             `json:"rule_count"`
+	RulesSHA256             string                          `json:"rules_sha256"`
+	ApprovedBy              string                          `json:"approved_by"`
+	ApprovedAt              time.Time                       `json:"approved_at"`
+	UniversityID            int64                           `json:"university_id"`
+	UniversityName          string                          `json:"university_name"`
+	SchoolID                string                          `json:"school_id"`
+	ApplicationYear         int                             `json:"application_year"`
+	Province                string                          `json:"province"`
+	SelectedProvinces       []string                        `json:"selected_provinces"`
+	ViewConfirmed           bool                            `json:"view_confirmed"`
+	ViewConfirmedBy         string                          `json:"view_confirmed_by"`
+	ViewConfirmedAt         *time.Time                      `json:"view_confirmed_at"`
+	ExecutionSnapshotSHA256 string                          `json:"execution_snapshot_sha256"`
+	Readiness               CharterRuleSetProvinceReadiness `json:"readiness"`
 }
 
 type CharterRuleSetViewList struct {
@@ -119,42 +120,46 @@ type CharterRuleSetProvinceDetail struct {
 }
 
 type CharterRuleSetViewConfirmation struct {
-	ConfirmationID    string    `json:"confirmation_id"`
-	RuleSetID         string    `json:"rule_set_id"`
-	Revision          int       `json:"revision"`
-	RulesSHA256       string    `json:"rules_sha256"`
-	SelectedProvinces []string  `json:"selected_provinces"`
-	ReviewedBy        string    `json:"reviewed_by"`
-	ConfirmedAt       time.Time `json:"confirmed_at"`
+	ConfirmationID          string    `json:"confirmation_id"`
+	RuleSetID               string    `json:"rule_set_id"`
+	Revision                int       `json:"revision"`
+	RulesSHA256             string    `json:"rules_sha256"`
+	SelectedProvinces       []string  `json:"selected_provinces"`
+	ExecutionSnapshotID     string    `json:"execution_snapshot_id"`
+	ExecutionSnapshotSHA256 string    `json:"execution_snapshot_sha256"`
+	ReviewedBy              string    `json:"reviewed_by"`
+	ConfirmedAt             time.Time `json:"confirmed_at"`
 }
 
 type CharterRuleSetViewConfirmationInput struct {
-	RuleSetID         string
-	Revision          int
-	RulesSHA256       string
-	SelectedProvinces []string
-	IdempotencyKey    string
+	RuleSetID               string
+	Revision                int
+	RulesSHA256             string
+	SelectedProvinces       []string
+	ExecutionSnapshotSHA256 string
+	IdempotencyKey          string
 }
 
 type charterRuleSetViewRow struct {
-	RuleSetID         string
-	BatchID           string
-	DocID             string
-	Revision          int
-	Status            string
-	RuleCount         int
-	RulesSHA256       string
-	ApprovedBy        string
-	ApprovedAt        time.Time
-	UniversityID      int64
-	UniversityName    string
-	SchoolID          string
-	ApplicationYear   int
-	Province          string
-	SelectedProvinces []string
-	ViewConfirmed     bool
-	ViewConfirmedBy   string
-	ViewConfirmedAt   *time.Time
+	RuleSetID               string
+	BatchID                 string
+	DocID                   string
+	Revision                int
+	Status                  string
+	RuleCount               int
+	RulesSHA256             string
+	ApprovedBy              string
+	ApprovedAt              time.Time
+	UniversityID            int64
+	UniversityName          string
+	SchoolID                string
+	ApplicationYear         int
+	Province                string
+	SelectedProvinces       []string
+	ViewConfirmed           bool
+	ViewConfirmedBy         string
+	ViewConfirmedAt         *time.Time
+	ExecutionSnapshotSHA256 string
 }
 
 type charterRuleViewBindingRow struct {
@@ -310,25 +315,26 @@ func (p *PostgresAdmin) ListCharterRuleSetViews(
 			}
 		}
 		result.Items = append(result.Items, CharterRuleSetProvinceView{
-			RuleSetID:         row.RuleSetID,
-			BatchID:           row.BatchID,
-			DocID:             row.DocID,
-			Revision:          row.Revision,
-			Status:            row.Status,
-			RuleCount:         row.RuleCount,
-			RulesSHA256:       row.RulesSHA256,
-			ApprovedBy:        row.ApprovedBy,
-			ApprovedAt:        row.ApprovedAt,
-			UniversityID:      row.UniversityID,
-			UniversityName:    row.UniversityName,
-			SchoolID:          row.SchoolID,
-			ApplicationYear:   row.ApplicationYear,
-			Province:          row.Province,
-			SelectedProvinces: row.SelectedProvinces,
-			ViewConfirmed:     row.ViewConfirmed,
-			ViewConfirmedBy:   row.ViewConfirmedBy,
-			ViewConfirmedAt:   row.ViewConfirmedAt,
-			Readiness:         provinceReadiness,
+			RuleSetID:               row.RuleSetID,
+			BatchID:                 row.BatchID,
+			DocID:                   row.DocID,
+			Revision:                row.Revision,
+			Status:                  row.Status,
+			RuleCount:               row.RuleCount,
+			RulesSHA256:             row.RulesSHA256,
+			ApprovedBy:              row.ApprovedBy,
+			ApprovedAt:              row.ApprovedAt,
+			UniversityID:            row.UniversityID,
+			UniversityName:          row.UniversityName,
+			SchoolID:                row.SchoolID,
+			ApplicationYear:         row.ApplicationYear,
+			Province:                row.Province,
+			SelectedProvinces:       row.SelectedProvinces,
+			ViewConfirmed:           readiness.ViewConfirmed,
+			ViewConfirmedBy:         readiness.ViewConfirmedBy,
+			ViewConfirmedAt:         readiness.ViewConfirmedAt,
+			ExecutionSnapshotSHA256: readiness.ExecutionSnapshotSHA256,
+			Readiness:               provinceReadiness,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -475,19 +481,20 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		return CharterRuleSetProvinceDetail{}, err
 	}
 	view := CharterRuleSetProvinceView{
-		RuleSetID:         ruleSet.RuleSetID,
-		BatchID:           ruleSet.BatchID,
-		DocID:             ruleSet.DocID,
-		Revision:          ruleSet.Revision,
-		Status:            ruleSet.Status,
-		RuleCount:         ruleSet.RuleCount,
-		RulesSHA256:       ruleSet.RulesSHA256,
-		ApprovedBy:        ruleSet.ApprovedBy,
-		ApprovedAt:        ruleSet.ApprovedAt,
-		Province:          province,
-		SelectedProvinces: ruleSet.SelectedProvinces,
-		ViewConfirmed:     confirmation != nil,
-		Readiness:         provinceReadiness,
+		RuleSetID:               ruleSet.RuleSetID,
+		BatchID:                 ruleSet.BatchID,
+		DocID:                   ruleSet.DocID,
+		Revision:                ruleSet.Revision,
+		Status:                  ruleSet.Status,
+		RuleCount:               ruleSet.RuleCount,
+		RulesSHA256:             ruleSet.RulesSHA256,
+		ApprovedBy:              ruleSet.ApprovedBy,
+		ApprovedAt:              ruleSet.ApprovedAt,
+		Province:                province,
+		SelectedProvinces:       ruleSet.SelectedProvinces,
+		ViewConfirmed:           confirmation != nil,
+		ExecutionSnapshotSHA256: readiness.ExecutionSnapshotSHA256,
+		Readiness:               provinceReadiness,
 	}
 	if confirmation != nil {
 		view.ViewConfirmedBy = confirmation.ReviewedBy
@@ -888,10 +895,15 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 	}
 	input.RuleSetID = strings.TrimSpace(input.RuleSetID)
 	input.RulesSHA256 = strings.TrimSpace(input.RulesSHA256)
+	input.ExecutionSnapshotSHA256 = strings.TrimSpace(
+		input.ExecutionSnapshotSHA256,
+	)
 	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
 	input.SelectedProvinces = normalizedRuleSetProvinces(input.SelectedProvinces)
 	if input.RuleSetID == "" || input.Revision <= 0 ||
-		input.RulesSHA256 == "" || input.IdempotencyKey == "" ||
+		input.RulesSHA256 == "" ||
+		input.ExecutionSnapshotSHA256 == "" ||
+		input.IdempotencyKey == "" ||
 		len(input.SelectedProvinces) == 0 {
 		return CharterRuleSetViewConfirmation{}, ErrAdminConflict
 	}
@@ -908,23 +920,74 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 		!slices.Equal(ruleSet.SelectedProvinces, input.SelectedProvinces) {
 		return CharterRuleSetViewConfirmation{}, ErrAdminConflict
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return CharterRuleSetViewConfirmation{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	snapshot, err := loadCharterRuleSetExecutionSnapshot(
+		ctx,
+		tx,
+		ruleSet,
+	)
+	if err != nil {
+		return CharterRuleSetViewConfirmation{}, err
+	}
+	if snapshot.SnapshotSHA256 != input.ExecutionSnapshotSHA256 {
+		return CharterRuleSetViewConfirmation{}, ErrAdminConflict
+	}
+	var snapshotID string
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO charter_rule_execution_snapshot (
+			rule_set_id, revision, rules_sha256, selected_provinces,
+			snapshot_sha256, dependencies
+		) VALUES (
+			$1::uuid, $2, $3, $4, $5, $6::jsonb
+		)
+		ON CONFLICT (rule_set_id, snapshot_sha256) DO NOTHING
+		RETURNING snapshot_id::text`,
+		ruleSet.RuleSetID,
+		ruleSet.Revision,
+		ruleSet.RulesSHA256,
+		ruleSet.SelectedProvinces,
+		snapshot.SnapshotSHA256,
+		string(snapshot.Dependencies),
+	).Scan(&snapshotID); errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `
+			SELECT snapshot_id::text
+			FROM charter_rule_execution_snapshot
+			WHERE rule_set_id = $1::uuid
+			  AND snapshot_sha256 = $2`,
+			ruleSet.RuleSetID,
+			snapshot.SnapshotSHA256,
+		).Scan(&snapshotID)
+	}
+	if err != nil {
+		return CharterRuleSetViewConfirmation{}, err
+	}
 	var confirmation CharterRuleSetViewConfirmation
-	err = p.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO charter_rule_set_view_confirmation (
 			confirmation_id, rule_set_id, revision, rules_sha256,
-			selected_provinces, reviewed_by, idempotency_key
+			selected_provinces, execution_snapshot_id,
+			execution_snapshot_sha256, reviewed_by, idempotency_key
 		) VALUES (
-			$1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7
+			$1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7,
+			$8::uuid, $9
 		)
 		ON CONFLICT (idempotency_key) DO NOTHING
 		RETURNING confirmation_id::text, rule_set_id::text,
 		          revision, rules_sha256, selected_provinces,
+		          execution_snapshot_id::text,
+		          execution_snapshot_sha256,
 		          reviewed_by::text, created_at`,
 		uuid.NewString(),
 		input.RuleSetID,
 		input.Revision,
 		input.RulesSHA256,
 		input.SelectedProvinces,
+		snapshotID,
+		snapshot.SnapshotSHA256,
 		accountID,
 		input.IdempotencyKey,
 	).Scan(
@@ -933,13 +996,17 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 		&confirmation.Revision,
 		&confirmation.RulesSHA256,
 		&confirmation.SelectedProvinces,
+		&confirmation.ExecutionSnapshotID,
+		&confirmation.ExecutionSnapshotSHA256,
 		&confirmation.ReviewedBy,
 		&confirmation.ConfirmedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = p.pool.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			SELECT confirmation_id::text, rule_set_id::text,
 			       revision, rules_sha256, selected_provinces,
+			       execution_snapshot_id::text,
+			       execution_snapshot_sha256,
 			       reviewed_by::text, created_at
 			FROM charter_rule_set_view_confirmation
 			WHERE idempotency_key = $1`,
@@ -950,6 +1017,8 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 			&confirmation.Revision,
 			&confirmation.RulesSHA256,
 			&confirmation.SelectedProvinces,
+			&confirmation.ExecutionSnapshotID,
+			&confirmation.ExecutionSnapshotSHA256,
 			&confirmation.ReviewedBy,
 			&confirmation.ConfirmedAt,
 		)
@@ -960,11 +1029,16 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 	if confirmation.RuleSetID != input.RuleSetID ||
 		confirmation.Revision != input.Revision ||
 		confirmation.RulesSHA256 != input.RulesSHA256 ||
+		confirmation.ExecutionSnapshotSHA256 !=
+			input.ExecutionSnapshotSHA256 ||
 		!slices.Equal(
 			normalizedRuleSetProvinces(confirmation.SelectedProvinces),
 			input.SelectedProvinces,
 		) {
 		return CharterRuleSetViewConfirmation{}, ErrAdminConflict
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CharterRuleSetViewConfirmation{}, err
 	}
 	return confirmation, nil
 }
@@ -973,28 +1047,38 @@ func (p *PostgresAdmin) latestCharterRuleSetViewConfirmation(
 	ctx context.Context,
 	ruleSet CharterRuleSet,
 ) (*CharterRuleSetViewConfirmation, error) {
+	snapshot, err := p.charterRuleSetExecutionSnapshot(ctx, ruleSet)
+	if err != nil {
+		return nil, err
+	}
 	var confirmation CharterRuleSetViewConfirmation
-	err := p.pool.QueryRow(ctx, `
+	err = p.pool.QueryRow(ctx, `
 		SELECT confirmation_id::text, rule_set_id::text,
 		       revision, rules_sha256, selected_provinces,
+		       execution_snapshot_id::text,
+		       execution_snapshot_sha256,
 		       reviewed_by::text, created_at
 		FROM charter_rule_set_view_confirmation
 		WHERE rule_set_id = $1::uuid
 		  AND revision = $2
 		  AND rules_sha256 = $3
 		  AND selected_provinces = $4
+		  AND execution_snapshot_sha256 = $5
 		ORDER BY created_at DESC
 		LIMIT 1`,
 		ruleSet.RuleSetID,
 		ruleSet.Revision,
 		ruleSet.RulesSHA256,
 		ruleSet.SelectedProvinces,
+		snapshot.SnapshotSHA256,
 	).Scan(
 		&confirmation.ConfirmationID,
 		&confirmation.RuleSetID,
 		&confirmation.Revision,
 		&confirmation.RulesSHA256,
 		&confirmation.SelectedProvinces,
+		&confirmation.ExecutionSnapshotID,
+		&confirmation.ExecutionSnapshotSHA256,
 		&confirmation.ReviewedBy,
 		&confirmation.ConfirmedAt,
 	)

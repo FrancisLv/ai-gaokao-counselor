@@ -858,6 +858,7 @@ export async function confirmAdminCharterRuleSetView(input: {
   ruleSetId: string;
   revision: number;
   rulesSha256: string;
+  executionSnapshotSha256: string;
   selectedProvinces: string[];
   idempotencyKey: string;
 }): Promise<AdminCharterRuleSetViewConfirmation> {
@@ -869,6 +870,7 @@ export async function confirmAdminCharterRuleSetView(input: {
       body: JSON.stringify({
         revision: input.revision,
         rules_sha256: input.rulesSha256,
+        execution_snapshot_sha256: input.executionSnapshotSha256,
         selected_provinces: input.selectedProvinces,
         idempotency_key: input.idempotencyKey,
       }),

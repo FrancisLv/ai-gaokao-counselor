@@ -66,6 +66,7 @@ const canConfirmSelected = computed(
     Boolean(selected.value) &&
     canReview.value &&
     selected.value?.status === "REVIEW_READY" &&
+    Boolean(selected.value.execution_snapshot_sha256) &&
     !selected.value.view_confirmed &&
     !busy.value,
 );
@@ -208,12 +209,14 @@ async function selectView(item: AdminCharterRuleSetProvinceView): Promise<void> 
 
 async function confirmView(): Promise<void> {
   const current = selected.value;
-  if (!current) return;
+  const snapshot = detail.value?.view.execution_snapshot_sha256;
+  if (!current || !snapshot) return;
   await run(async () => {
     const confirmation = await confirmAdminCharterRuleSetView({
       ruleSetId: current.rule_set_id,
       revision: current.revision,
       rulesSha256: current.rules_sha256,
+      executionSnapshotSha256: snapshot,
       selectedProvinces: current.selected_provinces,
       idempotencyKey: newKey("confirm-rule-set-view"),
     });
@@ -554,6 +557,7 @@ function formatTime(value: string | null): string {
             <div><dt>规则集 ID</dt><dd>{{ detail.view.rule_set_id }}</dd></div>
             <div><dt>规则批次 ID</dt><dd>{{ detail.view.batch_id }}</dd></div>
             <div><dt>规则内容哈希</dt><dd>{{ detail.view.rules_sha256 }}</dd></div>
+            <div><dt>执行快照</dt><dd>{{ detail.view.execution_snapshot_sha256 }}</dd></div>
             <div><dt>批准人</dt><dd>{{ detail.view.approved_by }}</dd></div>
             <div><dt>批准时间</dt><dd>{{ formatTime(detail.view.approved_at) }}</dd></div>
           </dl>
