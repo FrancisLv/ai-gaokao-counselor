@@ -1893,6 +1893,212 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             },
         )
 
+    def test_physical_major_list_continues_after_a_line_break(
+        self,
+    ) -> None:
+        plan_rows = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "41",
+                "major_name": "化学",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "42",
+                "major_name": "生物科学",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（02）",
+                "major_code": "43",
+                "major_name": "计算机科学与技术",
+                "major_note": "",
+            },
+        )
+
+        def extract(text: str):
+            model = ScriptedUnitModel(
+                lambda request: {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "模型漏抽，由确定性体检规则兜底。",
+                        }
+                        for unit in request.units
+                    ]
+                }
+            )
+            result = MODULE.resolve_extraction_version(
+                "source-unit-v1"
+            ).extractor.extract(
+                source_unit_request(
+                    text,
+                    model,
+                    plan_rows=plan_rows,
+                )
+            )
+            self.assertTrue(result.succeeded, result.failure)
+            candidates = [
+                candidate
+                for candidate in result.candidates
+                if candidate.get("normalized_rule", {}).get("expression", {}).get(
+                    "value"
+                )
+                == "COLOR_WEAK"
+            ]
+            self.assertEqual(len(candidates), 1)
+            return candidates[0]["normalized_rule"]["scope"]["major_codes"]
+
+        same_line = extract(
+            "第一条 体检要求\n"
+            "色弱不能录取的专业：化学、生物科学等专业。\n"
+        )
+        split_line = extract(
+            "第一条 体检要求\n"
+            "色弱不能录取的专业：\n"
+            "化学、生物科学等专业。\n"
+        )
+
+        self.assertEqual(same_line, ["41", "42"])
+        self.assertEqual(split_line, same_line)
+
+    def test_long_physical_major_list_keeps_every_continuation_line(
+        self,
+    ) -> None:
+        names = [f"专业{index}" for index in range(1, 13)]
+        plan_rows = tuple(
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": str(50 + index),
+                "major_name": name,
+                "major_note": "",
+            }
+            for index, name in enumerate(names, start=1)
+        )
+        continuation = "\n".join(
+            f"{name}、"
+            for name in names[:-1]
+        ) + f"\n{names[-1]}等专业。"
+        text = (
+            "第一条 体检要求\n"
+            "色弱不能录取的专业：\n"
+            f"{continuation}\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型漏抽，由确定性体检规则兜底。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, model, plan_rows=plan_rows)
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidates = [
+            candidate
+            for candidate in result.candidates
+            if candidate.get("normalized_rule", {}).get("expression", {}).get(
+                "value"
+            )
+            == "COLOR_WEAK"
+        ]
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(
+            candidates[0]["normalized_rule"]["scope"]["major_codes"],
+            [str(50 + index) for index in range(1, 13)],
+        )
+
+    def test_physical_list_does_not_absorb_the_next_condition(
+        self,
+    ) -> None:
+        text = (
+            "第一条 体检要求\n"
+            "色弱不能录取的专业：\n"
+            "化学等专业。\n"
+            "色盲不能录取计算机科学与技术专业。\n"
+        )
+        plan_rows = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "61",
+                "major_name": "化学",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（02）",
+                "major_code": "62",
+                "major_name": "计算机科学与技术",
+                "major_note": "",
+            },
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型漏抽，由确定性体检规则兜底。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, model, plan_rows=plan_rows)
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        scopes = {
+            candidate["normalized_rule"]["expression"]["value"]: candidate[
+                "normalized_rule"
+            ]["scope"]["major_codes"]
+            for candidate in result.candidates
+        }
+        self.assertEqual(scopes["COLOR_WEAK"], ["61"])
+        self.assertEqual(scopes["COLOR_BLIND"], ["61", "62"])
+
 
 if __name__ == "__main__":
     unittest.main()

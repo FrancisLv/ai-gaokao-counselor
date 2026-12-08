@@ -35,7 +35,7 @@ def _line_major_names(
     exclude_keywords: tuple[str, ...] = (),
 ) -> list[str]:
     names: list[str] = []
-    for line in text.splitlines():
+    for line in _logical_rule_lines(text):
         line = line.strip()
         if not line or not any(keyword in line for keyword in keywords):
             continue
@@ -53,6 +53,66 @@ def _line_major_names(
             for marker in re.finditer(pattern, line):
                 names.extend(_split_major_names(marker.group(1)))
     return list(dict.fromkeys(names))
+
+
+def _logical_rule_lines(text: str) -> list[str]:
+    lines = [line.strip() for line in text.splitlines()]
+    logical: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not line:
+            index += 1
+            continue
+        if not re.search(
+            r"(?:不能录取的专业|不予录取的专业)\s*[：:]\s*$",
+            line,
+        ):
+            logical.append(line)
+            index += 1
+            continue
+        parts = [line]
+        next_index = index + 1
+        while next_index < len(lines) and len(parts) <= 64:
+            continuation = lines[next_index]
+            if not continuation:
+                next_index += 1
+                continue
+            if _starts_separate_clause(continuation):
+                break
+            parts.append(continuation)
+            next_index += 1
+            if re.search(r"[。；;]$", continuation):
+                break
+        logical.append("".join(parts))
+        index = next_index
+    return logical
+
+
+def _starts_separate_clause(line: str) -> bool:
+    if re.match(
+        r"^(?:第[一二三四五六七八九十百千零〇两0-9]+条|"
+        r"[（(][一二三四五六七八九十百0-9]+[）)]|"
+        r"[0-9]{1,3}[.、])",
+        line,
+    ):
+        return True
+    return any(
+        cue in line
+        for cue in (
+            "不能录取",
+            "不予录取",
+            "限招",
+            "只招",
+            "仅招",
+            "色弱",
+            "色盲",
+            "色觉",
+            "视力",
+            "听力",
+            "身高",
+        )
+    )
 
 
 def _plan_aliases(row: dict[str, Any]) -> set[str]:
