@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,6 +15,10 @@ import (
 
 type eligibilityRepo struct {
 	d *Data
+}
+
+type eligibilityQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
 func NewEligibilityRepo(d *Data) biz.EligibilityRepo {
@@ -48,22 +54,100 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 		return biz.EligibilityRuleSet{}, err
 	}
 	var activationStatus string
+	var manifestSHA256 string
+	var manifestRuleSetIDs []string
+	var manifestRuleVersionKeys []string
+	var manifestSnapshotSHAs []string
 	err = r.d.pool.QueryRow(ctx, `
-		SELECT COALESCE((
-			SELECT status
-			FROM rule_province_activation
-			WHERE release_id = $1
-			  AND province = $2
-			  AND application_year = $3
-		), '')`,
+		SELECT
+		    COALESCE((
+		        SELECT status
+		        FROM rule_province_activation
+		        WHERE release_id = $1
+		          AND province = $2
+		          AND application_year = $3
+		    ), ''),
+		    COALESCE((
+		        SELECT manifest_sha256::text
+		        FROM rule_province_activation
+		        WHERE release_id = $1
+		          AND province = $2
+		          AND application_year = $3
+		    ), ''),
+		    COALESCE((
+		        SELECT rule_set_ids
+		        FROM rule_province_activation
+		        WHERE release_id = $1
+		          AND province = $2
+		          AND application_year = $3
+		    ), ARRAY[]::text[]),
+		    COALESCE((
+		        SELECT rule_version_keys
+		        FROM rule_province_activation
+		        WHERE release_id = $1
+		          AND province = $2
+		          AND application_year = $3
+		    ), ARRAY[]::text[]),
+		    COALESCE((
+		        SELECT execution_snapshot_sha256s
+		        FROM rule_province_activation
+		        WHERE release_id = $1
+		          AND province = $2
+		          AND application_year = $3
+		    ), ARRAY[]::text[])`,
 		releaseID,
 		scope.Province,
 		scope.ApplicationYear,
-	).Scan(&activationStatus)
+	).Scan(
+		&activationStatus,
+		&manifestSHA256,
+		&manifestRuleSetIDs,
+		&manifestRuleVersionKeys,
+		&manifestSnapshotSHAs,
+	)
 	if err != nil {
 		return biz.EligibilityRuleSet{}, err
 	}
-	if activationStatus != "ACTIVE" {
+	if activationStatus != "ACTIVE" ||
+		manifestSHA256 == "" ||
+		manifestSHA256 == strings.Repeat("0", 64) ||
+		len(manifestRuleSetIDs) == 0 ||
+		len(manifestSnapshotSHAs) == 0 {
+		return biz.EligibilityRuleSet{
+			ReleaseStatus:             status,
+			ReleaseScopeSupported:     scopeSupported,
+			ProvinceActivationChecked: true,
+			ProvinceActivated:         false,
+		}, nil
+	}
+	currentRuleSetIDs, err := currentReleaseProvinceRuleSetIDs(
+		ctx,
+		r.d.pool,
+		releaseID,
+		scope.Province,
+		scope.ApplicationYear,
+	)
+	if err != nil {
+		return biz.EligibilityRuleSet{}, err
+	}
+	currentRuleVersionKeys, err := currentReleaseProvinceRuleVersionKeys(
+		ctx,
+		r.d.pool,
+		releaseID,
+		scope.Province,
+		scope.ApplicationYear,
+	)
+	if err != nil {
+		return biz.EligibilityRuleSet{}, err
+	}
+	slices.Sort(manifestRuleSetIDs)
+	slices.Sort(manifestRuleVersionKeys)
+	if !activationManifestIdentityMatches(
+		manifestRuleSetIDs,
+		manifestRuleVersionKeys,
+		currentRuleSetIDs,
+		currentRuleVersionKeys,
+	) {
 		return biz.EligibilityRuleSet{
 			ReleaseStatus:             status,
 			ReleaseScopeSupported:     scopeSupported,
@@ -175,6 +259,92 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 		ProvinceActivationChecked: true,
 		ProvinceActivated:         true,
 	}, nil
+}
+
+func activationManifestIdentityMatches(
+	manifestRuleSetIDs []string,
+	manifestRuleVersionKeys []string,
+	currentRuleSetIDs []string,
+	currentRuleVersionKeys []string,
+) bool {
+	return slices.Equal(currentRuleSetIDs, manifestRuleSetIDs) &&
+		slices.Equal(currentRuleVersionKeys, manifestRuleVersionKeys)
+}
+
+func currentReleaseProvinceRuleSetIDs(
+	ctx context.Context,
+	q eligibilityQuerier,
+	releaseID string,
+	province string,
+	applicationYear int,
+) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		SELECT DISTINCT ruleset.rule_set_id::text
+		FROM charter_rule_set ruleset
+		JOIN rule_extraction_batch batch
+		  ON batch.batch_id = ruleset.batch_id
+		JOIN charter_rule_set_candidate member
+		  ON member.rule_set_id = ruleset.rule_set_id
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		JOIN rule_template template
+		  ON template.template_id = candidate.rule_template_id
+		WHERE batch.release_id = $1
+		  AND ruleset.status = 'PUBLISHED'
+		  AND $2 = ANY(ruleset.selected_provinces)
+		  AND template.application_year = $3
+		ORDER BY ruleset.rule_set_id::text`,
+		releaseID,
+		province,
+		applicationYear,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []string{}
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		result = append(result, value)
+	}
+	return result, rows.Err()
+}
+
+func currentReleaseProvinceRuleVersionKeys(
+	ctx context.Context,
+	q eligibilityQuerier,
+	releaseID string,
+	province string,
+	applicationYear int,
+) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		SELECT rule_id || '@' || version::text
+		FROM rule_version
+		WHERE release_id = $1
+		  AND review_status = 'PUBLISHED'
+		  AND scope->>'province' = $2
+		  AND (scope->>'application_year')::int = $3
+		ORDER BY rule_id, version`,
+		releaseID,
+		province,
+		applicationYear,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []string{}
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		result = append(result, value)
+	}
+	return result, rows.Err()
 }
 
 func hasPublishedReplacement(ruleKey string, scope biz.RuleScope, rules []biz.RuleVersion) bool {

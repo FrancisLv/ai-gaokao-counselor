@@ -572,8 +572,16 @@ func (p *PostgresAdmin) loadCharterRuleSetByID(
 	ctx context.Context,
 	ruleSetID string,
 ) (CharterRuleSet, error) {
+	return loadCharterRuleSetByIDWithQuerier(ctx, p.pool, ruleSetID)
+}
+
+func loadCharterRuleSetByIDWithQuerier(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	ruleSetID string,
+) (CharterRuleSet, error) {
 	var item CharterRuleSet
-	err := p.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT rule_set_id::text, batch_id::text, doc_id, revision,
 		       status, selected_provinces, rule_count, rules_sha256,
 		       approved_by, approved_at, error_message
@@ -1945,21 +1953,45 @@ func (p *PostgresAdmin) ActivateCharterRuleSetProvince(
 	if target == nil || !target.ReadyForActivation {
 		return CharterRuleSetReadiness{}, ErrAdminConflict
 	}
-	var releaseID string
-	if err := p.pool.QueryRow(ctx, `
-		SELECT release_id FROM rule_extraction_batch
-		WHERE batch_id = $1::uuid`,
-		ruleSet.BatchID,
-	).Scan(&releaseID); err != nil {
+	plan, err := p.buildCharterProvinceActivationPlan(
+		ctx,
+		ruleSet.RuleSetID,
+		target.Province,
+	)
+	if err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
-	if _, err := p.pool.Exec(ctx, `
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(
+			hashtextextended($1, 0)
+		)`,
+		"rule-province-activation:"+
+			plan.ReleaseID+":"+plan.Province,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if err := validateCharterProvinceActivationPlan(
+		ctx,
+		tx,
+		plan,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO rule_province_activation (
 			release_id, province, application_year, status,
 			adapter_version, adapter_sha256, plan_snapshot_sha256,
+			manifest_sha256, manifest, rule_set_ids,
+			rule_version_keys, execution_snapshot_sha256s,
 			activated_by, activation_reason, activated_at, updated_at
 		) VALUES (
-			$1, $2, $3, 'ACTIVE', $4, $5, $6, $7, $8,
+			$1, $2, $3, 'ACTIVE', $4, $5, $6, $7, $8::jsonb,
+			$9, $10, $11, $12, $13,
 			clock_timestamp(), clock_timestamp()
 		)
 		ON CONFLICT (release_id, province, application_year) DO UPDATE SET
@@ -1967,23 +1999,293 @@ func (p *PostgresAdmin) ActivateCharterRuleSetProvince(
 			adapter_version = EXCLUDED.adapter_version,
 			adapter_sha256 = EXCLUDED.adapter_sha256,
 			plan_snapshot_sha256 = EXCLUDED.plan_snapshot_sha256,
+			manifest_sha256 = EXCLUDED.manifest_sha256,
+			manifest = EXCLUDED.manifest,
+			rule_set_ids = EXCLUDED.rule_set_ids,
+			rule_version_keys = EXCLUDED.rule_version_keys,
+			execution_snapshot_sha256s =
+				EXCLUDED.execution_snapshot_sha256s,
 			activated_by = EXCLUDED.activated_by,
 			activation_reason = EXCLUDED.activation_reason,
 			activated_at = clock_timestamp(),
 			suspended_at = NULL,
 			updated_at = clock_timestamp()`,
-		releaseID,
-		target.Province,
-		ruleSetApplicationYear(ctx, p, ruleSet),
+		plan.ReleaseID,
+		plan.Province,
+		plan.ApplicationYear,
 		target.AdapterVersion,
 		target.AdapterSHA256,
 		target.PlanSnapshotSHA256,
+		plan.ManifestSHA256,
+		string(plan.Manifest),
+		plan.RuleSetIDs,
+		plan.RuleVersionKeys,
+		plan.ExecutionSnapshotSHA256s,
 		accountID,
 		reason,
 	); err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
 	return p.charterRuleSetReadiness(ctx, ruleSet)
+}
+
+type charterProvinceActivationPlan struct {
+	ReleaseID                string
+	Province                 string
+	ApplicationYear          int
+	RuleSetIDs               []string
+	RuleVersionKeys          []string
+	ExecutionSnapshotSHA256s []string
+	Manifest                 []byte
+	ManifestSHA256           string
+}
+
+func (p *PostgresAdmin) buildCharterProvinceActivationPlan(
+	ctx context.Context,
+	requestedRuleSetID string,
+	province string,
+) (charterProvinceActivationPlan, error) {
+	province = strings.TrimSpace(province)
+	var releaseID string
+	var applicationYear int
+	if err := p.pool.QueryRow(ctx, `
+		SELECT batch.release_id,
+		       MIN(template.application_year)
+		FROM charter_rule_set ruleset
+		JOIN rule_extraction_batch batch
+		  ON batch.batch_id = ruleset.batch_id
+		JOIN charter_rule_set_candidate member
+		  ON member.rule_set_id = ruleset.rule_set_id
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		JOIN rule_template template
+		  ON template.template_id = candidate.rule_template_id
+		WHERE ruleset.rule_set_id = $1::uuid
+		GROUP BY batch.release_id`,
+		requestedRuleSetID,
+	).Scan(&releaseID, &applicationYear); err != nil {
+		return charterProvinceActivationPlan{}, err
+	}
+	ruleSetIDs, err := charterReleaseProvinceRuleSetIDs(
+		ctx,
+		p.pool,
+		releaseID,
+		province,
+		applicationYear,
+	)
+	if err != nil {
+		return charterProvinceActivationPlan{}, err
+	}
+	if !slices.Contains(ruleSetIDs, requestedRuleSetID) {
+		return charterProvinceActivationPlan{}, ErrAdminConflict
+	}
+	snapshotHashes := make([]string, 0, len(ruleSetIDs))
+	for _, ruleSetID := range ruleSetIDs {
+		ruleSet, err := p.loadCharterRuleSetByID(ctx, ruleSetID)
+		if err != nil {
+			return charterProvinceActivationPlan{}, err
+		}
+		if ruleSet.Status != "PUBLISHED" {
+			return charterProvinceActivationPlan{}, ErrAdminConflict
+		}
+		readiness, err := p.charterRuleSetReadiness(ctx, ruleSet)
+		if err != nil {
+			return charterProvinceActivationPlan{}, err
+		}
+		ready := false
+		for _, item := range readiness.Provinces {
+			if item.Province == province && item.ReadyForActivation {
+				ready = true
+				break
+			}
+		}
+		if !ready || readiness.ExecutionSnapshotSHA256 == "" {
+			return charterProvinceActivationPlan{}, ErrAdminConflict
+		}
+		snapshot, err := p.charterRuleSetExecutionSnapshot(ctx, ruleSet)
+		if err != nil {
+			return charterProvinceActivationPlan{}, err
+		}
+		if snapshot.SnapshotSHA256 != readiness.ExecutionSnapshotSHA256 {
+			return charterProvinceActivationPlan{}, ErrAdminConflict
+		}
+		snapshotHashes = append(
+			snapshotHashes,
+			ruleSetID+"="+snapshot.SnapshotSHA256,
+		)
+	}
+	ruleVersionKeys, err := charterReleaseProvinceRuleVersionKeys(
+		ctx,
+		p.pool,
+		releaseID,
+		province,
+		applicationYear,
+	)
+	if err != nil {
+		return charterProvinceActivationPlan{}, err
+	}
+	manifestValue := map[string]any{
+		"version":                    "release-province-activation-v1",
+		"release_id":                 releaseID,
+		"province":                   province,
+		"application_year":           applicationYear,
+		"rule_set_ids":               ruleSetIDs,
+		"rule_version_keys":          ruleVersionKeys,
+		"execution_snapshot_sha256s": snapshotHashes,
+	}
+	manifest, err := json.Marshal(manifestValue)
+	if err != nil {
+		return charterProvinceActivationPlan{}, err
+	}
+	digest := sha256.Sum256(manifest)
+	return charterProvinceActivationPlan{
+		ReleaseID:                releaseID,
+		Province:                 province,
+		ApplicationYear:          applicationYear,
+		RuleSetIDs:               ruleSetIDs,
+		RuleVersionKeys:          ruleVersionKeys,
+		ExecutionSnapshotSHA256s: snapshotHashes,
+		Manifest:                 manifest,
+		ManifestSHA256:           hex.EncodeToString(digest[:]),
+	}, nil
+}
+
+func charterReleaseProvinceRuleSetIDs(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	releaseID string,
+	province string,
+	applicationYear int,
+) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		SELECT DISTINCT ruleset.rule_set_id::text
+		FROM charter_rule_set ruleset
+		JOIN rule_extraction_batch batch
+		  ON batch.batch_id = ruleset.batch_id
+		JOIN charter_rule_set_candidate member
+		  ON member.rule_set_id = ruleset.rule_set_id
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		JOIN rule_template template
+		  ON template.template_id = candidate.rule_template_id
+		WHERE batch.release_id = $1
+		  AND ruleset.status = 'PUBLISHED'
+		  AND $2 = ANY(ruleset.selected_provinces)
+		  AND template.application_year = $3
+		ORDER BY ruleset.rule_set_id::text`,
+		releaseID,
+		province,
+		applicationYear,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []string{}
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		result = append(result, value)
+	}
+	return result, rows.Err()
+}
+
+func charterReleaseProvinceRuleVersionKeys(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	releaseID string,
+	province string,
+	applicationYear int,
+) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		SELECT rule_id || '@' || version::text
+		FROM rule_version
+		WHERE release_id = $1
+		  AND review_status = 'PUBLISHED'
+		  AND scope->>'province' = $2
+		  AND (scope->>'application_year')::int = $3
+		ORDER BY rule_id, version`,
+		releaseID,
+		province,
+		applicationYear,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []string{}
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		result = append(result, value)
+	}
+	return result, rows.Err()
+}
+
+func validateCharterProvinceActivationPlan(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	plan charterProvinceActivationPlan,
+) error {
+	ruleSetIDs, err := charterReleaseProvinceRuleSetIDs(
+		ctx,
+		q,
+		plan.ReleaseID,
+		plan.Province,
+		plan.ApplicationYear,
+	)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(ruleSetIDs, plan.RuleSetIDs) {
+		return ErrAdminConflict
+	}
+	ruleVersionKeys, err := charterReleaseProvinceRuleVersionKeys(
+		ctx,
+		q,
+		plan.ReleaseID,
+		plan.Province,
+		plan.ApplicationYear,
+	)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(ruleVersionKeys, plan.RuleVersionKeys) {
+		return ErrAdminConflict
+	}
+	for index, ruleSetID := range plan.RuleSetIDs {
+		ruleSet, err := loadCharterRuleSetByIDWithQuerier(
+			ctx,
+			q,
+			ruleSetID,
+		)
+		if err != nil {
+			return err
+		}
+		if ruleSet.Status != "PUBLISHED" {
+			return ErrAdminConflict
+		}
+		snapshot, err := loadCharterRuleSetExecutionSnapshot(
+			ctx,
+			q,
+			ruleSet,
+		)
+		if err != nil {
+			return err
+		}
+		if plan.ExecutionSnapshotSHA256s[index] !=
+			ruleSetID+"="+snapshot.SnapshotSHA256 {
+			return ErrAdminConflict
+		}
+	}
+	return nil
 }
 
 func ruleSetApplicationYear(
