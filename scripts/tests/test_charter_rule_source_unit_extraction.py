@@ -1552,11 +1552,10 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             "quality_policy_version": "charter-parse-quality-v1",
             "canonical_text_sha256": MODULE.sha256_text(text),
             "blocks": [
-                block("pblk_article", 0, article, role="CONTEXT"),
                 *[
                     block(
                         f"pblk_table_{index}",
-                        index + 1,
+                        index,
                         line,
                         role="BODY",
                     )

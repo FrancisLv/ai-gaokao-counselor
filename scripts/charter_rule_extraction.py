@@ -803,8 +803,10 @@ def normalize_subject_requirement(value: str) -> str:
 
 def markdown_subject_table(
     text: str,
+    source_section: str = "",
 ) -> tuple[list[dict[str, str]], str, str] | None:
-    if "须符合" not in text or "选考科目" not in text:
+    mandatory_context = f"{source_section}\n{text}"
+    if "须符合" not in mandatory_context or "选考科目" not in mandatory_context:
         return None
     support_quote = next(
         (
@@ -1393,7 +1395,10 @@ class SourceUnitCharterRuleExtraction:
         request: CharterRuleExtractionRequest,
         unit: RuleSourceUnit,
     ) -> list[dict[str, Any]]:
-        parsed = markdown_subject_table(unit.text)
+        parsed = markdown_subject_table(
+            unit.text,
+            unit.source_section,
+        )
         if parsed is None:
             return []
         rows, condition_quote, support_quote = parsed
