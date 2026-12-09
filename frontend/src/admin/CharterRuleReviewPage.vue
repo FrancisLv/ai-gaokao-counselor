@@ -16,7 +16,6 @@ import {
   publishCharterRuleSet,
   publishAdminRuleExtractionSkill,
   retryAdminRuleReextractionJob,
-  setAdminCharterRuleSourceUnitDisposition,
   submitAdminRuleExtractionFeedback,
   suspendCharterRuleSetProvince,
 } from "../api/gateway";
@@ -379,33 +378,6 @@ function sourceUnitClause(
   };
 }
 
-function sourceUnitDispositionLabel(unit: CharterRuleReviewSourceUnit): string {
-  return (
-    {
-      RULE: "已形成规则",
-      ADVISORY: "已标记提醒",
-      NOT_RELEVANT: "机器判断为无关内容",
-      UNSUPPORTED: "无法结构化",
-      NO_RULE_EXPLAINED: "审核员已说明无需规则",
-    }[unit.disposition] ?? "未处置"
-  );
-}
-
-function sourceUnitTypeLabel(unit: CharterRuleReviewSourceUnit): string {
-  return (
-    {
-      ARTICLE: "条款",
-      ITEM: "编号子项",
-      PARAGRAPH: "段落",
-      TABLE_ROW: "表格行",
-    }[unit.unit_type] ?? "来源单元"
-  );
-}
-
-function sourceUnitCandidateCount(unit: CharterRuleReviewSourceUnit): number {
-  return unit.candidate_ids.length;
-}
-
 async function run(action: () => Promise<void>): Promise<void> {
   busy.value = true;
   error.value = "";
@@ -422,26 +394,6 @@ async function run(action: () => Promise<void>): Promise<void> {
   } finally {
     busy.value = false;
   }
-}
-
-async function explainSourceUnitNoRule(
-  unit: CharterRuleReviewSourceUnit,
-): Promise<void> {
-  const rationale = window.prompt(
-    "请说明该规则来源单元为何无需形成规则；该说明会绑定当前审核人和批次。",
-  );
-  if (!rationale?.trim() || !review.value) return;
-  await run(async () => {
-    review.value = await setAdminCharterRuleSourceUnitDisposition({
-      batchId: review.value!.batch.batch_id,
-      docId: review.value!.selected_document.doc_id,
-      unitId: unit.unit_id,
-      disposition: "NO_RULE_EXPLAINED",
-      rationale: rationale.trim(),
-      idempotencyKey: newKey("source-unit-no-rule"),
-    });
-    selectedClauseID.value = unit.unit_id;
-  });
 }
 
 async function loadInitial(): Promise<void> {
@@ -986,16 +938,6 @@ function blockersForCandidate(
   );
 }
 
-function blockersForUnit(
-  unit: CharterRuleReviewSourceUnit,
-): CharterRuleReviewBlocker[] {
-  return (review.value?.review_blockers ?? []).filter(
-    (blocker) =>
-      blocker.source_unit_id === unit.unit_id ||
-      unit.candidate_ids.includes(blocker.candidate_id),
-  );
-}
-
 function candidateStatusLabel(status: string): string {
   return (
     {
@@ -1503,76 +1445,6 @@ function parseDiagnosticLocation(
               <div>
                 <span class="clause-label">{{ clause.label }}</span>
                 <small>{{ clause.sectionPath }}</small>
-                <div
-                  v-if="clause.sourceUnit"
-                  class="charter-source-unit-badges"
-                >
-                  <span class="admin-chip">
-                    {{ sourceUnitTypeLabel(clause.sourceUnit) }}
-                  </span>
-                  <span
-                    class="admin-chip"
-                    :data-tone="
-                      clause.sourceUnit.disposition ? 'success' : 'warning'
-                    "
-                  >
-                    {{ sourceUnitDispositionLabel(clause.sourceUnit) }}
-                  </span>
-                  <span
-                    v-if="clause.sourceUnit.hard_cue"
-                    class="admin-chip"
-                    data-tone="warning"
-                  >
-                    硬提示
-                  </span>
-                  <span
-                    v-if="sourceUnitCandidateCount(clause.sourceUnit) === 0"
-                    class="admin-chip"
-                  >
-                    无候选
-                  </span>
-                  <span
-                    v-if="clause.sourceUnit.structure_block_id"
-                    class="admin-chip"
-                    :title="clause.sourceUnit.structure_block_id"
-                  >
-                    结构块
-                  </span>
-                  <span
-                    v-if="clause.sourceUnit.failure_code"
-                    class="admin-chip"
-                    data-tone="error"
-                    :title="clause.sourceUnit.failure_code"
-                  >
-                    抽取未完成
-                  </span>
-                  <button
-                    v-if="
-                      !['RULE', 'NO_RULE_EXPLAINED'].includes(
-                        clause.sourceUnit.disposition,
-                      )
-                    "
-                    type="button"
-                    class="secondary compact-button"
-                    :disabled="busy"
-                    @click.stop="
-                      explainSourceUnitNoRule(clause.sourceUnit)
-                    "
-                  >
-                    确认无需规则
-                  </button>
-                  <span
-                    v-for="blocker in clause.sourceUnit
-                      ? blockersForUnit(clause.sourceUnit)
-                      : []"
-                    :key="`${blocker.code}-${blocker.candidate_id}`"
-                    class="admin-chip"
-                    data-tone="error"
-                    :title="blocker.code"
-                  >
-                    {{ readinessBlockingLabel(blocker.code) }}
-                  </span>
-                </div>
               </div>
               <div class="clause-markers">
                 <button

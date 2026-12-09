@@ -773,8 +773,8 @@ describe("charter rule review page", () => {
     const units = wrapper.findAll(".charter-clause.source-unit");
     expect(units).toHaveLength(1);
     expect(units[0].text()).toContain("第十八条 定向就业生");
-    expect(units[0].text()).toContain("未处置");
-    expect(units[0].text()).toContain("无候选");
+    expect(units[0].findAll(".admin-chip")).toHaveLength(0);
+    expect(units[0].text()).toContain("这里漏掉了规则");
 
     await wrapper
       .get('[data-unit-filter="exceptions"]')
@@ -782,7 +782,7 @@ describe("charter rule review page", () => {
     const exceptionUnits = wrapper.findAll(".charter-clause.source-unit");
     expect(exceptionUnits).toHaveLength(1);
     expect(exceptionUnits[0].text()).toContain("第十九条 特殊条件");
-    expect(exceptionUnits[0].text()).toContain("抽取未完成");
+    expect(exceptionUnits[0].findAll(".admin-chip")).toHaveLength(0);
     expect(exceptionUnits[0].text()).toContain(
       "供应商输出不符合已注册 response schema",
     );
@@ -895,7 +895,7 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
-  it("distinguishes model irrelevance from named no-rule review", async () => {
+  it("keeps clause cards action-focused without internal source labels", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
     payload.source_units = [
@@ -964,12 +964,16 @@ describe("charter rule review page", () => {
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
 
-    expect(wrapper.text()).toContain("机器判断为无关内容");
-    expect(wrapper.text()).toContain("审核员已说明无需规则");
-    const noRuleButtons = wrapper
-      .findAll("button")
-      .filter((button) => button.text() === "确认无需规则");
-    expect(noRuleButtons).toHaveLength(1);
+    expect(wrapper.find(".charter-source-unit-badges").exists()).toBe(false);
+    expect(wrapper.findAll(".charter-clause .admin-chip")).toHaveLength(0);
+    expect(wrapper.text()).not.toContain("确认无需规则");
+    expect(wrapper.text()).not.toContain("机器判断为无关内容");
+    expect(wrapper.text()).not.toContain("审核员已说明无需规则");
+    expect(
+      wrapper
+        .findAll(".charter-clause button")
+        .filter((button) => button.text() === "这里漏掉了规则").length,
+    ).toBeGreaterThan(0);
     wrapper.unmount();
   });
 

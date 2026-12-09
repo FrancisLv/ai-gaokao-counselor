@@ -3322,13 +3322,6 @@ pre {
   gap: 3px;
 }
 
-.charter-source-unit-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 3px;
-}
-
 .clause-label {
   color: #294d7d;
   font-size: 13px;
