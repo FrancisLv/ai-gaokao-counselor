@@ -283,7 +283,6 @@ describe("charter rule review page", () => {
         .findAll(".charter-rules-panel .rule-marker")
         .map((marker) => marker.text()),
     ).toEqual(["R1"]);
-
     const missing = wrapper
       .findAll("button")
       .find((button) => button.text() === "这里漏掉了规则");
@@ -454,6 +453,17 @@ describe("charter rule review page", () => {
     expect(
       wrapper.get(".charter-rule-evidence-disclosure").attributes("open"),
     ).toBeUndefined();
+    const ruleCard = wrapper.get(".charter-rule-card");
+    await wrapper
+      .get(".charter-rule-evidence-disclosure > summary")
+      .trigger("click");
+    expect(ruleCard.classes()).not.toContain("active");
+    const explanation = ruleCard
+      .findAll(".technical-details > summary")
+      .find((summary) => summary.text() === "查看规则解释");
+    expect(explanation).toBeTruthy();
+    await explanation!.trigger("click");
+    expect(ruleCard.classes()).not.toContain("active");
     wrapper.unmount();
   });
 

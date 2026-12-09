@@ -1757,6 +1757,7 @@ function parseDiagnosticLocation(
               v-if="candidateEvidence(candidate).length"
               class="charter-rule-evidence-disclosure"
               :open="!candidateHasAbstractSummary(candidate)"
+              @click.stop
             >
               <summary>
                 查看原文证据（{{ candidateEvidence(candidate).length }}）
@@ -1860,6 +1861,7 @@ function parseDiagnosticLocation(
               <details
                 v-if="candidate.scope_compilation.compiled_offers.length"
                 class="technical-details compact-details"
+                @click.stop
               >
                 <summary>
                   查看专业映射明细（{{
@@ -1876,7 +1878,10 @@ function parseDiagnosticLocation(
                 </p>
               </details>
             </section>
-            <details class="technical-details compact-details">
+            <details
+              class="technical-details compact-details"
+              @click.stop
+            >
               <summary>查看规则解释</summary>
               <p>{{ ruleSummary(candidate) }}</p>
             </details>
