@@ -558,9 +558,14 @@ button:disabled {
   overflow: auto;
 }
 
-.charter-rule-set-panel {
+.admin-panel.charter-rule-set-panel {
   display: grid;
   gap: 16px;
+  padding: 0;
+}
+
+.charter-rule-set-panel > :not(summary) {
+  margin-inline: 16px;
 }
 
 .charter-province-options {
@@ -3368,7 +3373,7 @@ details[open] > .charter-details-summary::after {
 .charter-rule-list {
   display: grid;
   gap: 8px;
-  padding: 12px;
+  padding: 12px 16px 16px;
 }
 
 .charter-clause {
@@ -3575,6 +3580,10 @@ details[open] > .charter-details-summary::after {
 .charter-rule-evidence-missing {
   color: #9a6b2e !important;
   font-size: 11px;
+}
+
+.charter-rules-panel > .charter-rule-evidence-missing {
+  margin: 12px 16px 0;
 }
 
 .charter-rule-scope-summary {
