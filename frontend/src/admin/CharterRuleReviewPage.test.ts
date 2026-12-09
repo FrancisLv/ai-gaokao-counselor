@@ -260,7 +260,7 @@ describe("charter rule review page", () => {
     expect(wrapper.text()).toContain("R1");
     expect(wrapper.text()).toContain("外语语种要求为英语");
     expect(wrapper.text()).toContain("其他专业不限语种");
-    expect(wrapper.text()).toContain("专业范围已唯一编译");
+    expect(wrapper.text()).not.toContain("专业范围已唯一编译");
     expect(wrapper.text()).toContain("专业组 （01） / 代码 11 / 英语");
     expect(wrapper.get(".charter-rule-evidence").text()).toContain(
       "报考英语专业的考生，外语语种要求为英语。",
@@ -531,6 +531,82 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("collapses normal technical panels and secondary review actions", async () => {
+    const payload = reviewPayload() as any;
+    payload.parse_quality = {
+      ...payload.parse_quality,
+      status: "PASS",
+      blocking_for_extraction: false,
+      blocking_for_completion: false,
+      counts: { blocker: 0, warning: 0, info: 0 },
+      diagnostics: [],
+    };
+    payload.coverage = {
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v1",
+      hard_cue_inventory_version: "hard-cues-v1",
+      source_snapshot_sha256: "c".repeat(64),
+      unit_snapshot_sha256: "d".repeat(64),
+      ledger_sha256: "e".repeat(64),
+      total_units: 3,
+      hard_cue_units: 0,
+      disposed_units: 3,
+      unresolved_units: 0,
+      unresolved_zero_candidate_units: 0,
+      rule_units: 1,
+      advisory_units: 0,
+      not_relevant_units: 2,
+      unsupported_units: 0,
+      no_rule_explained_units: 0,
+      candidate_count: 1,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    for (const selector of [
+      ".charter-parse-quality-panel",
+      ".charter-coverage-summary",
+      ".charter-rule-set-panel",
+    ]) {
+      const panel = wrapper.get(selector);
+      expect(panel.element.tagName).toBe("DETAILS");
+      expect(panel.attributes("open")).toBeUndefined();
+    }
+    expect(wrapper.find(".admin-page-more-actions").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("规则原文证据");
+    expect(wrapper.text()).not.toContain("查看规则结构");
+    wrapper.unmount();
+  });
+
   it("renders persisted evidence spans independently across source units", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
@@ -646,7 +722,7 @@ describe("charter rule review page", () => {
     expect(cards[1].text()).toContain("应届高中毕业考生。");
     expect(
       wrapper.find(".charter-rules-panel").text(),
-    ).toContain("已合并 2 条候选");
+    ).not.toContain("已合并 2 条候选");
     wrapper.unmount();
   });
 
@@ -757,13 +833,16 @@ describe("charter rule review page", () => {
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
 
+    expect(
+      wrapper.get(".charter-coverage-summary").attributes("open"),
+    ).toBeDefined();
     expect(wrapper.get(".charter-coverage-summary").text()).toContain(
-      "规则来源单元覆盖",
+      "条款完整性核对",
     );
     expect(wrapper.get(".charter-coverage-summary").text()).toContain(
-      "未处置 1",
+      "未完成 1",
     );
-    expect(wrapper.text()).toContain("零候选 1");
+    expect(wrapper.text()).toContain("无规则且未说明 1");
     expect(wrapper.findAll(".charter-clause.source-unit")).toHaveLength(3);
     expect(wrapper.findAll(".charter-clause-text mark")).toHaveLength(0);
 
@@ -786,8 +865,8 @@ describe("charter rule review page", () => {
     expect(exceptionUnits[0].text()).toContain(
       "供应商输出不符合已注册 response schema",
     );
-    expect(exceptionUnits[0].text()).toContain("第 3 次尝试");
-    expect(exceptionUnits[0].text()).toContain("拆分深度 2");
+    expect(exceptionUnits[0].text()).not.toContain("第 3 次尝试");
+    expect(exceptionUnits[0].text()).not.toContain("拆分深度 2");
     wrapper.unmount();
   });
 
@@ -1051,6 +1130,7 @@ describe("charter rule review page", () => {
       "解析需处理",
     );
     const panel = wrapper.get(".charter-parse-quality-panel");
+    expect(panel.attributes("open")).toBeDefined();
     expect(panel.text()).toContain("TABLE_RELATION_LOST");
     expect(panel.text()).toContain("第 3 页");
     expect(panel.text()).toContain("英语专业 | 视力要求");

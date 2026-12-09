@@ -27,7 +27,6 @@ import type {
   AdminSession,
   CharterParseDiagnostic,
   CharterRuleReview,
-  CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
   CharterRuleReviewEvidence,
   CharterRuleReviewFeedback,
@@ -51,7 +50,6 @@ import {
   clauseRuleTextSegments,
   filterRuleSourceUnits,
   filterCandidatesByMajorScope,
-  majorScopeBasisLabel,
   majorScopeStatusLabel,
   type CharterClause,
   type MajorScopeFilter,
@@ -104,12 +102,12 @@ const sourceUnitFilters: Array<{
   value: RuleSourceUnitFilter;
   label: string;
 }> = [
-  { value: "all", label: "全部单元" },
-  { value: "unresolved", label: "仅看未处置" },
-  { value: "exceptions", label: "人工异常" },
-  { value: "evidence_invalid", label: "证据无效" },
-  { value: "hard_cue", label: "硬提示" },
-  { value: "zero_candidate", label: "零候选未处置" },
+  { value: "all", label: "全部条款" },
+  { value: "unresolved", label: "未完成核对" },
+  { value: "exceptions", label: "自动抽取失败" },
+  { value: "evidence_invalid", label: "证据待核对" },
+  { value: "hard_cue", label: "重点条款" },
+  { value: "zero_candidate", label: "无规则且未说明" },
 ];
 const majorScopeFilters: Array<{
   value: MajorScopeFilter;
@@ -227,6 +225,30 @@ function articleLabelFromSection(sectionPath: string): string {
 }
 const coverage = computed(() => review.value?.coverage ?? null);
 const parseQuality = computed(() => review.value?.parse_quality ?? null);
+const parseQualityNeedsAttention = computed(() => {
+  const quality = parseQuality.value;
+  if (!quality) return false;
+  return (
+    quality.status === "LEGACY_UNAVAILABLE" ||
+    quality.blocking_for_extraction ||
+    quality.blocking_for_completion ||
+    quality.counts.blocker > 0 ||
+    quality.counts.warning > 0 ||
+    quality.diagnostics.length > 0
+  );
+});
+const coverageNeedsAttention = computed(() => {
+  const current = coverage.value;
+  if (!current) return false;
+  return (
+    current.unresolved_units > 0 ||
+    current.unresolved_zero_candidate_units > 0 ||
+    current.unsupported_units > 0
+  );
+});
+const charterApprovalNeedsAttention = computed(
+  () => review.value?.document_review_status === "COMPLETED",
+);
 const filteredParseDiagnostics = computed(() => {
   const diagnostics = review.value?.parse_quality.diagnostics ?? [];
   if (parseDiagnosticFilter.value === "ALL") return diagnostics;
@@ -358,16 +380,10 @@ function sourceUnitClause(
   const article = section.match(
     /第[一二三四五六七八九十百千零〇两0-9]+条/,
   )?.[0];
-  const suffix =
-    unit.unit_type === "ITEM"
-      ? ` · 编号子项`
-      : unit.unit_type === "TABLE_ROW"
-        ? ` · 表格行`
-        : "";
   return {
     clauseId: units.length > 1 ? unit.clause_group_id : unit.unit_id,
     index,
-    label: `${article ?? `来源单元 ${index + 1}`}${suffix}`,
+    label: article ?? `条款 ${index + 1}`,
     sectionPath: unit.source_section || "招生章程",
     start: Math.min(...units.map((item) => item.start)),
     end: Math.max(...units.map((item) => item.end)),
@@ -902,7 +918,7 @@ function evidenceSourceSection(evidence: CharterRuleReviewEvidence): string {
   return (
     review.value?.source_units.find(
       (unit) => unit.unit_id === evidence.source_unit_id,
-    )?.source_section ?? "来源单元"
+    )?.source_section ?? "未定位条款"
   );
 }
 
@@ -920,21 +936,6 @@ function reviewValidityLabel(validity: string): string {
       STALE: "证据审核已失效",
       LEGACY: "历史批次只读追溯",
     }[validity] ?? "证据状态未知"
-  );
-}
-
-function blockersForCandidate(
-  candidateID: string,
-): CharterRuleReviewBlocker[] {
-  const candidate = review.value?.candidates.find(
-    (item) => item.candidate_id === candidateID,
-  );
-  const candidateIDs = new Set([
-    candidateID,
-    ...(candidate?.merged_candidate_ids ?? []),
-  ]);
-  return (review.value?.review_blockers ?? []).filter(
-    (blocker) => candidateIDs.has(blocker.candidate_id),
   );
 }
 
@@ -1017,24 +1018,27 @@ function parseDiagnosticLocation(
 
     <section class="admin-page-heading">
       <div>
-        <span class="admin-page-kicker">新版抽取审核</span>
+        <span class="admin-page-kicker">招生章程审核</span>
         <h1>招生章程规则逐条核验</h1>
         <p>左侧查看完整章程，右侧核对规则；误抽和漏抽会触发后台重新抽取。</p>
       </div>
-      <div class="admin-page-actions">
-        <button type="button" class="secondary" :disabled="busy" @click="skillOpen = true">
-          抽取经验与 Skill
-          <span v-if="review?.latest_draft_skill" class="action-count">有草稿</span>
-        </button>
-        <button
-          type="button"
-          class="secondary"
-          :disabled="busy || !selectedBatch"
-          @click="samplingOpen = true"
-        >
-          省份投影与抽样
-        </button>
-      </div>
+      <details class="admin-page-more-actions">
+        <summary>更多操作</summary>
+        <div class="admin-page-more-menu">
+          <button type="button" class="secondary" :disabled="busy" @click="skillOpen = true">
+            抽取经验与 Skill
+            <span v-if="review?.latest_draft_skill" class="action-count">有草稿</span>
+          </button>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="busy || !selectedBatch"
+            @click="samplingOpen = true"
+          >
+            省份投影与抽样
+          </button>
+        </div>
+      </details>
     </section>
 
     <p v-if="authRequired" class="admin-alert error">
@@ -1101,16 +1105,21 @@ function parseDiagnosticLocation(
       </div>
     </section>
 
-    <section
+    <details
       v-if="review && parseQuality"
       class="admin-panel charter-parse-quality-panel"
+      :open="parseQualityNeedsAttention"
     >
-      <header class="charter-panel-header">
+      <summary class="charter-panel-header charter-details-summary">
         <div>
-          <span class="panel-kicker">解析质量账本</span>
+          <span class="panel-kicker">解析质量</span>
           <h2>结构解析与诊断</h2>
           <p>
-            诊断与位置来自服务端解析 artifact；无候选不代表没有规则。
+            {{
+              parseQualityNeedsAttention
+                ? "存在需要核对的解析诊断。"
+                : "解析质量正常，需要时再展开查看。"
+            }}
           </p>
         </div>
         <span
@@ -1119,7 +1128,7 @@ function parseDiagnosticLocation(
         >
           {{ parseQualityStatusLabel(parseQuality.status) }}
         </span>
-      </header>
+      </summary>
       <div class="charter-coverage-metrics">
         <span>阻断 <strong>{{ parseQuality.counts.blocker }}</strong></span>
         <span>警告 <strong>{{ parseQuality.counts.warning }}</strong></span>
@@ -1197,15 +1206,20 @@ function parseDiagnosticLocation(
           }}
         </p>
       </div>
-    </section>
+    </details>
 
-    <section v-if="review" class="admin-panel charter-rule-set-panel">
-      <header class="charter-panel-header">
+    <details
+      v-if="review"
+      id="charter-approval"
+      class="admin-panel charter-rule-set-panel"
+      :open="charterApprovalNeedsAttention"
+    >
+      <summary class="charter-panel-header charter-details-summary">
         <div>
-          <span class="panel-kicker">章程级审核</span>
-          <h2>选择适用省份并批准整份章程</h2>
+          <span class="panel-kicker">审核完成后的下一步</span>
+          <h2>章程审批与发布</h2>
           <p>
-            省份范围会应用到本批次全部有效规则；原文明确限制省份时只能进一步缩小。
+            完成逐条审核后，在这里选择适用省份并批准整份章程。
           </p>
         </div>
         <span
@@ -1214,7 +1228,7 @@ function parseDiagnosticLocation(
         >
           第 {{ latestRuleSet.revision }} 版，{{ ruleSetStatusLabel(latestRuleSet.status) }}
         </span>
-      </header>
+      </summary>
       <div class="charter-province-options">
         <label
           v-for="province in availableProvinces"
@@ -1373,33 +1387,45 @@ function parseDiagnosticLocation(
           </div>
         </article>
       </div>
-    </section>
+    </details>
 
-    <section
+    <details
       v-if="review && coverage"
       class="admin-panel charter-coverage-summary"
+      :open="coverageNeedsAttention"
     >
-      <header class="charter-panel-header">
+      <summary class="charter-panel-header charter-details-summary">
         <div>
-          <span class="panel-kicker">完整性账本</span>
-          <h2>规则来源单元覆盖</h2>
+          <span class="panel-kicker">完整性检查</span>
+          <h2>条款完整性核对</h2>
           <p>
-            服务端按条款、编号子项、段落和表格行枚举；无候选的单元不会被隐藏。
+            {{
+              coverageNeedsAttention
+                ? "仍有条款未完成处置，请查看异常明细。"
+                : "所有条款均已完成处置。"
+            }}
           </p>
         </div>
-        <span class="admin-chip">
-          硬提示词典 {{ coverage.hard_cue_inventory_version }}
+        <span
+          class="admin-chip"
+          :data-tone="coverageNeedsAttention ? 'warning' : 'success'"
+        >
+          {{
+            coverageNeedsAttention
+              ? "有异常待处理"
+              : "核对完成"
+          }}
         </span>
-      </header>
+      </summary>
       <div class="charter-coverage-metrics">
-        <span>总单元 <strong>{{ coverage.total_units }}</strong></span>
-        <span>硬提示 <strong>{{ coverage.hard_cue_units }}</strong></span>
-        <span>已处置 <strong>{{ coverage.disposed_units }}</strong></span>
-        <span>未处置 <strong>{{ coverage.unresolved_units }}</strong></span>
-        <span>零候选 <strong>{{ coverage.unresolved_zero_candidate_units }}</strong></span>
-        <span>人工异常 <strong>{{ coverage.unsupported_units }}</strong></span>
+        <span>条款总数 <strong>{{ coverage.total_units }}</strong></span>
+        <span>重点条款 <strong>{{ coverage.hard_cue_units }}</strong></span>
+        <span>已完成 <strong>{{ coverage.disposed_units }}</strong></span>
+        <span>未完成 <strong>{{ coverage.unresolved_units }}</strong></span>
+        <span>无规则且未说明 <strong>{{ coverage.unresolved_zero_candidate_units }}</strong></span>
+        <span>自动抽取失败 <strong>{{ coverage.unsupported_units }}</strong></span>
       </div>
-      <div class="charter-unit-filters" aria-label="规则来源单元筛选">
+      <div class="charter-unit-filters" aria-label="条款筛选">
         <button
           v-for="filter in sourceUnitFilters"
           :key="filter.value"
@@ -1412,7 +1438,7 @@ function parseDiagnosticLocation(
           {{ filter.label }}
         </button>
       </div>
-    </section>
+    </details>
 
     <section v-if="review" class="charter-review-columns">
       <article class="admin-panel charter-source-panel">
@@ -1422,9 +1448,6 @@ function parseDiagnosticLocation(
             <h2>{{ review.selected_document.title }}</h2>
             <p>点击条款可提交漏抽反馈；编号徽标对应右侧规则。</p>
           </div>
-          <span class="admin-chip">
-            {{ clauses.length }} 个条款块
-          </span>
         </header>
         <div class="charter-clause-list">
           <article
@@ -1474,18 +1497,16 @@ function parseDiagnosticLocation(
                 <template v-else>{{ segment.text }}</template>
               </template>
             </p>
-            <p
+            <div
               v-if="clause.sourceUnit?.failure_code"
               class="charter-source-unit-failure"
             >
-              {{ clause.sourceUnit.failure_message }}
-              <span v-if="clause.sourceUnit.attempt_count">
-                · 第 {{ clause.sourceUnit.attempt_count }} 次尝试
-              </span>
-              <span v-if="clause.sourceUnit.split_depth !== undefined">
-                · 拆分深度 {{ clause.sourceUnit.split_depth }}
-              </span>
-            </p>
+              这条内容尚未完成自动抽取，请提交漏抽反馈或重试任务。
+              <details class="technical-details compact-details">
+                <summary>查看技术原因</summary>
+                <p>{{ clause.sourceUnit.failure_message }}</p>
+              </details>
+            </div>
             <div class="charter-clause-actions">
               <button type="button" class="secondary compact-button" @click.stop="openMissingFeedback(clause)">
                 这里漏掉了规则
@@ -1525,6 +1546,7 @@ function parseDiagnosticLocation(
           </div>
           <div class="admin-page-actions">
             <button
+              v-if="review.document_review_status !== 'COMPLETED'"
               type="button"
               class="secondary"
               :disabled="!canCompleteReview"
@@ -1532,27 +1554,26 @@ function parseDiagnosticLocation(
             >
               完成抽取审核
             </button>
-            <button
-              type="button"
-              :disabled="!canApproveCharter"
-              @click="approveCharter"
-            >
-              批准整份章程
-            </button>
+            <a v-else class="secondary button-link" href="#charter-approval">
+              进入章程审批
+            </a>
           </div>
         </header>
-        <div class="charter-unit-filters" aria-label="专业范围筛选">
-          <button
-            v-for="filter in majorScopeFilters"
-            :key="filter.value"
-            type="button"
-            class="secondary compact-button"
-            :class="{ active: majorScopeFilter === filter.value }"
-            @click="majorScopeFilter = filter.value"
-          >
-            {{ filter.label }}
-          </button>
-        </div>
+        <details class="review-advanced-filter">
+          <summary>筛选专业范围</summary>
+          <div class="charter-unit-filters" aria-label="专业范围筛选">
+            <button
+              v-for="filter in majorScopeFilters"
+              :key="filter.value"
+              type="button"
+              class="secondary compact-button"
+              :class="{ active: majorScopeFilter === filter.value }"
+              @click="majorScopeFilter = filter.value"
+            >
+              {{ filter.label }}
+            </button>
+          </div>
+        </details>
         <div
           v-if="reviewBlockerGroups.length"
           class="charter-rule-evidence-missing"
@@ -1582,15 +1603,13 @@ function parseDiagnosticLocation(
           >
             <header>
               <span class="rule-marker">R{{ candidateNumber(candidate.candidate_id) }}</span>
-              <strong>规则原文证据</strong>
               <span
-                v-if="(candidate.merged_candidate_count ?? 1) > 1"
+                v-if="candidate.review_status === 'REJECTED'"
                 class="admin-chip"
+                data-tone="error"
               >
-                已合并 {{ candidate.merged_candidate_count }} 条候选 ·
-                {{ candidate.merged_evidence_count ?? candidateEvidence(candidate).length }} 条证据
+                {{ candidateStatusLabel(candidate.review_status) }}
               </span>
-              <span class="admin-chip">{{ candidateStatusLabel(candidate.review_status) }}</span>
             </header>
             <div
               v-if="candidateEvidence(candidate).length"
@@ -1620,26 +1639,6 @@ function parseDiagnosticLocation(
             <p v-else class="charter-rule-evidence-missing">
               未能自动定位到可靠原文证据，请根据条款位置人工核对。
             </p>
-            <div
-              v-if="blockersForCandidate(candidate.candidate_id).length"
-              class="charter-rule-blockers"
-            >
-              <span
-                v-for="blocker in groupReviewBlockers(
-                  blockersForCandidate(candidate.candidate_id),
-                )"
-                :key="blocker.code"
-                class="admin-chip"
-                data-tone="error"
-                :title="blocker.code"
-              >
-                {{ blocker.label }}
-                <template v-if="blocker.count > 1">
-                  （{{ blocker.count }} 处）
-                </template>
-              </span>
-            </div>
-            <p>{{ candidate.source_section || "未标注章节" }}</p>
             <section
               v-if="candidate.scope_compilation"
               class="charter-rule-scope-summary"
@@ -1652,13 +1651,12 @@ function parseDiagnosticLocation(
                   </strong>
                 </div>
                 <span
-                  class="admin-chip"
-                  :data-tone="
-                    candidate.scope_compilation.compiled_scope_status ===
+                  v-if="
+                    candidate.scope_compilation.compiled_scope_status !==
                     'COMPILED'
-                      ? 'success'
-                      : 'warning'
                   "
+                  class="admin-chip"
+                  data-tone="warning"
                 >
                   {{
                     majorScopeStatusLabel(
@@ -1672,34 +1670,22 @@ function parseDiagnosticLocation(
                 ·
                 {{ summarizeMajorScope(candidate.scope_compilation).matchSummary }}
               </p>
-              <p>
-                范围依据：
-                {{
-                  majorScopeBasisLabel(
-                    candidate.scope_compilation.scope_basis,
-                  )
-                }}
-                · 适配器
-                {{ candidate.scope_compilation.adapter_version || "缺失" }}
-              </p>
               <p v-if="candidate.scope_compilation.source_major_names.length">
                 <strong>原文点名：</strong>
                 {{ candidate.scope_compilation.source_major_names.join("、") }}
               </p>
               <p
-                v-for="diagnostic in candidate.scope_compilation.diagnostics"
+                v-for="diagnostic in
+                  candidate.scope_compilation.compiled_scope_status ===
+                  'COMPILED'
+                    ? []
+                    : candidate.scope_compilation.diagnostics"
                 :key="`${candidate.candidate_id}-${diagnostic.code}`"
                 :title="diagnostic.code"
               >
                 {{ scopeDiagnosticLabel(diagnostic.code) }}
                 <template v-if="diagnostic.source_major_name">
                   · {{ diagnostic.source_major_name }}
-                </template>
-                <template v-if="diagnostic.adapter_version">
-                  · 适配器 {{ diagnostic.adapter_version }}
-                </template>
-                <template v-if="diagnostic.plan_snapshot_sha256">
-                  · 计划快照 {{ diagnostic.plan_snapshot_sha256.slice(0, 12) }}
                 </template>
               </p>
               <p
@@ -1726,29 +1712,14 @@ function parseDiagnosticLocation(
                 确认：{{ candidate.scope_confirmation.rationale }}
               </p>
               <details
-                v-if="
-                  candidate.scope_compilation.compiled_offers.length ||
-                  candidate.scope_compilation.diagnostics.some(
-                    (diagnostic) => diagnostic.candidate_offers?.length,
-                  )
-                "
+                v-if="candidate.scope_compilation.compiled_offers.length"
                 class="technical-details compact-details"
               >
                 <summary>
-                  查看执行计划明细（{{
+                  查看专业映射明细（{{
                     candidate.scope_compilation.compiled_offers.length
                   }} 条）
                 </summary>
-                <p
-                  v-for="offer in candidate.scope_compilation.diagnostics.flatMap(
-                    (diagnostic) => diagnostic.candidate_offers ?? [],
-                  )"
-                  :key="`candidate-${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
-                >
-                  候选计划行：{{ offer.category }} / {{ offer.batch }} /
-                  专业组 {{ offer.major_group }} / 代码 {{ offer.major_code }} /
-                  {{ offer.major_name }}
-                </p>
                 <p
                   v-for="offer in candidate.scope_compilation.compiled_offers"
                   :key="`${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
@@ -1793,15 +1764,11 @@ function parseDiagnosticLocation(
                 重试任务
               </button>
             </div>
-            <details v-if="selectedCandidateID === candidate.candidate_id" class="technical-details compact-details">
-              <summary>查看规则结构</summary>
-              <pre>{{ candidate.normalized_rule_json }}</pre>
-            </details>
           </article>
           <div v-if="!candidates.length" class="admin-empty-state compact">
             <strong>无候选不等于无规则</strong>
             <p>
-              请先核对解析质量和规则来源单元；确认遗漏后可在左侧条款提交漏抽反馈。
+              请先核对解析质量和章程条款；确认遗漏后可在左侧提交漏抽反馈。
             </p>
           </div>
         </div>
