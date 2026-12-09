@@ -218,9 +218,6 @@ function articleLabelFromSection(sectionPath: string): string {
     ""
   );
 }
-const sourceUnitCount = computed(
-  () => review.value?.source_units.length ?? 0,
-);
 const coverage = computed(() => review.value?.coverage ?? null);
 const parseQuality = computed(() => review.value?.parse_quality ?? null);
 const filteredParseDiagnostics = computed(() => {
@@ -1437,11 +1434,7 @@ function parseDiagnosticLocation(
             <p>点击条款可提交漏抽反馈；编号徽标对应右侧规则。</p>
           </div>
           <span class="admin-chip">
-            {{
-              sourceUnitCount
-                ? `${clauses.length} 个条款块 · ${sourceUnitCount} 个来源单元`
-                : `${clauses.length} 个条款块`
-            }}
+            {{ clauses.length }} 个条款块
           </span>
         </header>
         <div class="charter-clause-list">
