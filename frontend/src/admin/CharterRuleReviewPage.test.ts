@@ -262,6 +262,12 @@ describe("charter rule review page", () => {
     expect(wrapper.text()).toContain("其他专业不限语种");
     expect(wrapper.text()).not.toContain("专业范围已唯一编译");
     expect(wrapper.text()).toContain("专业组 （01） / 代码 11 / 英语");
+    const conditionSummary = wrapper.get(".charter-rule-conditions");
+    expect(conditionSummary.text()).toContain("限制条件");
+    expect(conditionSummary.text()).toContain("高考外语语种 ≠ 英语");
+    expect(conditionSummary.text()).toContain(
+      "当高考外语语种不等于英语时，判定为不符合",
+    );
     expect(wrapper.get(".charter-rule-evidence").text()).toContain(
       "报考英语专业的考生，外语语种要求为英语。",
     );

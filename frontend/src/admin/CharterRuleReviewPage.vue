@@ -926,22 +926,32 @@ function candidateConditionSummary(
   candidate: CharterRuleReviewCandidate,
 ): Array<{ label: string; value: string; note?: string }> {
   const subjectRequirement = subjectRequirementFromCandidate(candidate);
-  if (!subjectRequirement) return [];
-  const categories = nonReformCategories(candidate);
+  if (subjectRequirement) {
+    const categories = nonReformCategories(candidate);
+    return [
+      {
+        label: "选考科目要求（改革省）",
+        value: compactSubjectRequirement(subjectRequirement),
+      },
+      ...(categories.length
+        ? [
+            {
+              label: "科类（非改革省）",
+              value: categories.join("、"),
+              note: "仅保留原文对照；当前湖南按上方改革省选科口径执行。",
+            },
+          ]
+        : []),
+    ];
+  }
+  const explanation = explainRule(candidate.normalized_rule_json);
+  if (!explanation) return [];
   return [
     {
-      label: "选考科目要求（改革省）",
-      value: compactSubjectRequirement(subjectRequirement),
+      label: "限制条件",
+      value: explanation.condition,
+      note: explanation.summary,
     },
-    ...(categories.length
-      ? [
-          {
-            label: "科类（非改革省）",
-            value: categories.join("、"),
-            note: "仅保留原文对照；当前湖南按上方改革省选科口径执行。",
-          },
-        ]
-      : []),
   ];
 }
 
