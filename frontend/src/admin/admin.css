@@ -309,7 +309,7 @@ button:disabled {
 
 .admin-page-heading {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 24px;
   padding: 8px 2px 18px;
@@ -3332,6 +3332,7 @@ pre {
 
 .charter-details-summary {
   position: static;
+  align-items: center;
   cursor: pointer;
   list-style: none;
 }
@@ -3418,6 +3419,8 @@ details[open] > .charter-details-summary::after {
 
 .charter-clause > header small {
   color: #8a96a7;
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .charter-clause > p {
@@ -3449,6 +3452,7 @@ details[open] > .charter-details-summary::after {
 .charter-clause-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
 
@@ -3497,6 +3501,8 @@ details[open] > .charter-details-summary::after {
 }
 
 .charter-rule-card {
+  display: grid;
+  gap: 2px;
   padding: 12px;
   border: 1px solid #e1e7ef;
   border-radius: 11px;
@@ -3513,6 +3519,11 @@ details[open] > .charter-details-summary::after {
   opacity: 0.62;
 }
 
+.charter-rule-card > header {
+  min-height: 30px;
+  align-items: center;
+}
+
 .charter-rule-card > header strong {
   flex: 1;
   color: #2d3d55;
@@ -3526,6 +3537,8 @@ details[open] > .charter-details-summary::after {
 }
 
 .charter-rule-evidence {
+  display: grid;
+  gap: 6px;
   margin: 10px 0;
   padding: 10px 12px;
   border-left: 3px solid #d39a21;
@@ -3534,6 +3547,29 @@ details[open] > .charter-details-summary::after {
   color: #3e4652;
   line-height: 1.75;
   white-space: pre-wrap;
+}
+
+.charter-rule-evidence-role {
+  width: fit-content;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f3e5b6;
+  color: #76551a;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.charter-rule-evidence p {
+  margin: 0;
+  line-height: 1.75;
+}
+
+.charter-rule-evidence small {
+  display: block;
+  color: #82785e;
+  font-size: 10px;
+  line-height: 1.55;
 }
 
 .charter-rule-evidence-missing {
@@ -3551,7 +3587,7 @@ details[open] > .charter-details-summary::after {
 
 .charter-rule-scope-summary > header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
@@ -3572,6 +3608,23 @@ details[open] > .charter-details-summary::after {
   color: #657389;
   font-size: 11px;
   line-height: 1.65;
+}
+
+.charter-scope-source-list {
+  margin-top: 9px;
+  color: #52637a;
+  font-size: 11px;
+}
+
+.charter-scope-source-list > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.charter-scope-source-list > p {
+  margin: 7px 0 0;
+  line-height: 1.7;
 }
 
 .charter-rule-scope-summary .charter-rule-scope-result {

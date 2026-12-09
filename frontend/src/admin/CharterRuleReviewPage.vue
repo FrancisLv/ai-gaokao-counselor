@@ -915,11 +915,11 @@ function evidenceRoleLabel(role: CharterRuleReviewEvidence["role"]): string {
 }
 
 function evidenceSourceSection(evidence: CharterRuleReviewEvidence): string {
-  return (
+  const section =
     review.value?.source_units.find(
       (unit) => unit.unit_id === evidence.source_unit_id,
-    )?.source_section ?? "未定位条款"
-  );
+    )?.source_section ?? "";
+  return articleLabelFromSection(section) || section || "未定位条款";
 }
 
 function sourceUnitSectionName(unitID: string): string {
@@ -1620,10 +1620,10 @@ function parseDiagnosticLocation(
                 :key="evidence.evidence_id"
                 class="charter-rule-evidence"
               >
-                <span class="admin-chip">
+                <span class="charter-rule-evidence-role">
                   {{ evidenceRoleLabel(evidence.role) }}
                 </span>
-                {{ evidence.quote }}
+                <p>{{ evidence.quote }}</p>
                 <small>{{ evidenceSourceSection(evidence) }}</small>
               </blockquote>
             </div>
@@ -1670,16 +1670,27 @@ function parseDiagnosticLocation(
                 ·
                 {{ summarizeMajorScope(candidate.scope_compilation).matchSummary }}
               </p>
-              <p v-if="candidate.scope_compilation.source_major_names.length">
-                <strong>原文点名：</strong>
-                {{ candidate.scope_compilation.source_major_names.join("、") }}
-              </p>
+              <details
+                v-if="candidate.scope_compilation.source_major_names.length"
+                class="charter-scope-source-list"
+              >
+                <summary>
+                  查看原文专业名单（{{
+                    candidate.scope_compilation.source_major_names.length
+                  }}）
+                </summary>
+                <p>
+                  {{ candidate.scope_compilation.source_major_names.join("、") }}
+                </p>
+              </details>
               <p
                 v-for="diagnostic in
                   candidate.scope_compilation.compiled_scope_status ===
                   'COMPILED'
                     ? []
-                    : candidate.scope_compilation.diagnostics"
+                    : candidate.scope_compilation.diagnostics.filter(
+                        (item) => item.code !== 'MAJOR_SCOPE_MATCHED',
+                      )"
                 :key="`${candidate.candidate_id}-${diagnostic.code}`"
                 :title="diagnostic.code"
               >
