@@ -403,6 +403,91 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
             second.clause_group_id,
         )
 
+    def test_isolated_context_article_is_kept_as_full_clause(self) -> None:
+        text = (
+            "第一章 总则\n"
+            "第一条 根据法律法规制定本章程。\n"
+            "第二条 学校全称：测试大学\n"
+            "办学地点：湖南省长沙市。\n"
+        )
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            *,
+            role: str,
+            article: str,
+        ) -> dict:
+            start = text.index(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": role,
+                "section_path": ["第一章 总则", article],
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "2"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(
+                    "pblk_article_1",
+                    0,
+                    "第一条 根据法律法规制定本章程。",
+                    role="CONTEXT",
+                    article="第一条 根据法律法规制定本章程。",
+                ),
+                block(
+                    "pblk_article_2",
+                    1,
+                    "第二条 学校全称：测试大学",
+                    role="CONTEXT",
+                    article="第二条 学校全称：测试大学",
+                ),
+                block(
+                    "pblk_body_2",
+                    2,
+                    "办学地点：湖南省长沙市。",
+                    role="BODY",
+                    article="第二条 学校全称：测试大学",
+                ),
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-isolated-context",
+            text=text,
+            structure=structure,
+        )
+
+        self.assertEqual(
+            [unit.structure_block_id for unit in result.units],
+            ["pblk_article_1", "pblk_body_2"],
+        )
+        self.assertEqual(
+            [unit.text for unit in result.units],
+            [
+                "第一条 根据法律法规制定本章程。",
+                "办学地点：湖南省长沙市。",
+            ],
+        )
+
     def test_hard_cue_inventory_is_versioned_and_does_not_classify_units(
         self,
     ) -> None:

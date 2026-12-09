@@ -717,11 +717,17 @@ describe("charter rule review page", () => {
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
 
-    const clauses = wrapper.findAll(".charter-clause.source-unit");
-    expect(clauses).toHaveLength(1);
-    expect(clauses[0].text()).toContain("第十三条");
-    expect(clauses[0].text()).toContain("序号");
-    expect(clauses[0].text()).toContain("林学院");
+    const allClauses = wrapper.findAll(".charter-clause");
+    expect(allClauses).toHaveLength(5);
+    expect(wrapper.text()).toContain("第一条 为规范招生工作");
+    expect(wrapper.text()).toContain("第十七条 外语语种");
+    expect(wrapper.text()).toContain("第十八条 定向就业生");
+
+    const sourceUnitClauses = wrapper.findAll(".charter-clause.source-unit");
+    expect(sourceUnitClauses).toHaveLength(1);
+    expect(sourceUnitClauses[0].text()).toContain("第十三条");
+    expect(sourceUnitClauses[0].text()).toContain("序号");
+    expect(sourceUnitClauses[0].text()).toContain("林学院");
     wrapper.unmount();
   });
 

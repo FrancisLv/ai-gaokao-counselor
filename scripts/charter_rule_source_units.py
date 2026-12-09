@@ -469,13 +469,29 @@ def _structure_rule_source_units(
         key=lambda block: int(block.get("ordinal") or 0),
     )
     blocks = _coalesce_plain_text_table_blocks(text, blocks)
+    body_article_labels = {
+        str(block.get("article_label") or "").strip()
+        for block in blocks
+        if str(block.get("role") or "BODY") == "BODY"
+        and str(block.get("article_label") or "").strip()
+    }
     units: list[RuleSourceUnit] = []
     for block in blocks:
-        if str(block.get("role") or "BODY") != "BODY":
-            continue
+        role = str(block.get("role") or "BODY")
         kind = str(block.get("kind") or "")
         if kind == "HEADING":
             continue
+        article_label = str(block.get("article_label") or "").strip()
+        if role != "BODY":
+            if (
+                role != "CONTEXT"
+                or not article_label
+                or article_label in body_article_labels
+                or not str(block.get("text") or "").startswith(
+                    article_label
+                )
+            ):
+                continue
         value = str(block.get("text") or "")
         if not value:
             continue
@@ -490,7 +506,6 @@ def _structure_rule_source_units(
         if text[start:end] != value:
             raise ValueError("PARSED_STRUCTURE_BLOCK_SPAN_MISMATCH")
         block_id = str(block.get("block_id") or "")
-        article_label = str(block.get("article_label") or "").strip()
         section_path = [
             str(part).strip()
             for part in block.get("section_path") or ()

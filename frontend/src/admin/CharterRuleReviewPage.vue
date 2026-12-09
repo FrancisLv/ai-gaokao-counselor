@@ -147,20 +147,77 @@ const clauses = computed<CharterClause[]>(() => {
       candidates.value,
     );
   }
-  const groups = filterRuleSourceUnits(
-    current.source_units,
-    unitFilter.value,
-    current.review_blockers,
-  ).reduce<Map<string, CharterRuleReviewSourceUnit[]>>(
+  if (unitFilter.value === "all") {
+    return mergeSourceUnitsWithFullCharter(
+      current.full_text,
+      current.source_units,
+      candidates.value,
+    );
+  }
+  return groupRuleSourceUnits(
+    filterRuleSourceUnits(
+      current.source_units,
+      unitFilter.value,
+      current.review_blockers,
+    ),
+  ).map(sourceUnitClause);
+});
+
+function groupRuleSourceUnits(
+  units: CharterRuleReviewSourceUnit[],
+): CharterRuleReviewSourceUnit[][] {
+  return Array.from(
+    units.reduce<Map<string, CharterRuleReviewSourceUnit[]>>(
     (items, unit) => {
       const key = unit.clause_group_id || unit.unit_id;
       items.set(key, [...(items.get(key) ?? []), unit]);
       return items;
     },
     new Map(),
+    ).values(),
   );
-  return Array.from(groups.values()).map(sourceUnitClause);
-});
+}
+
+function mergeSourceUnitsWithFullCharter(
+  fullText: string,
+  units: CharterRuleReviewSourceUnit[],
+  ruleCandidates: CharterRuleReviewCandidate[],
+): CharterClause[] {
+  const clauses = mapCandidatesToClauses(
+    splitCharterClauses(fullText),
+    ruleCandidates,
+  );
+  const unmatched: CharterClause[] = [];
+  for (const [index, group] of groupRuleSourceUnits(units).entries()) {
+    const sourceClause = sourceUnitClause(group, index);
+    const article = articleLabelFromSection(sourceClause.sectionPath);
+    const target = article
+      ? clauses.find((clause) => clause.label === article)
+      : undefined;
+    if (!target) {
+      unmatched.push(sourceClause);
+      continue;
+    }
+    target.sourceUnit = sourceClause.sourceUnit;
+    target.sourceUnitIDs = sourceClause.sourceUnitIDs;
+    target.candidateIDs = [
+      ...new Set([
+        ...target.candidateIDs,
+        ...sourceClause.candidateIDs,
+      ]),
+    ];
+  }
+  return [...clauses, ...unmatched]
+    .sort((left, right) => left.start - right.start)
+    .map((clause, index) => ({ ...clause, index }));
+}
+
+function articleLabelFromSection(sectionPath: string): string {
+  return (
+    sectionPath.match(/第[一二三四五六七八九十百千零〇两0-9]+条/)?.[0] ??
+    ""
+  );
+}
 const sourceUnitCount = computed(
   () => review.value?.source_units.length ?? 0,
 );
@@ -801,12 +858,17 @@ function candidateEvidenceText(candidate: CharterRuleReviewCandidate): string {
 function clauseEvidenceSegments(clause: CharterClause) {
   if (review.value?.review_validity !== "LEGACY") {
     const spans: Array<{ start: number; end: number }> = [];
+    const sourceUnitIDs = new Set(
+      clause.sourceUnitIDs ?? [clause.clauseId],
+    );
     for (const candidateID of clause.candidateIDs) {
       const candidate = candidateByID.value.get(candidateID);
       if (!candidate || candidate.review_status === "REJECTED") continue;
       for (const evidence of candidateEvidence(candidate)) {
-        if (evidence.source_unit_id !== clause.clauseId) continue;
-        spans.push({ start: evidence.start, end: evidence.end });
+        if (!sourceUnitIDs.has(evidence.source_unit_id)) continue;
+        const start = clause.text.indexOf(evidence.quote);
+        if (start < 0) continue;
+        spans.push({ start, end: start + evidence.quote.length });
       }
     }
     return evidenceTextSegments(clause.text, spans);
