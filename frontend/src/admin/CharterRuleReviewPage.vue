@@ -90,6 +90,14 @@ const feedbackClause = ref<CharterClause | null>(null);
 const feedbackReasonCode = ref("");
 const feedbackNote = ref("");
 const feedbackEvidenceIDs = ref<string[]>([]);
+const feedbackSubmitting = ref(false);
+const feedbackValidationError = ref("");
+const feedbackResult = ref<{
+  status: "success" | "failure";
+  title: string;
+  message: string;
+  detail: string;
+} | null>(null);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
 const reviewableBatchStatuses = ["REVIEW_READY", "REVIEWING"] as const;
@@ -682,6 +690,8 @@ function openWrongFeedback(candidate: CharterRuleReviewCandidate): void {
   feedbackClause.value = clause;
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
+  feedbackValidationError.value = "";
+  feedbackResult.value = null;
   feedbackEvidenceIDs.value =
     candidate.evidence?.map((evidence) => evidence.evidence_id) ?? [];
 }
@@ -692,23 +702,33 @@ function openMissingFeedback(clause: CharterClause): void {
   feedbackClause.value = clause;
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
+  feedbackValidationError.value = "";
+  feedbackResult.value = null;
   feedbackEvidenceIDs.value = [];
 }
 
 function closeFeedback(): void {
-  if (busy.value) return;
+  if (busy.value || feedbackSubmitting.value) return;
   feedbackKind.value = "";
   feedbackCandidate.value = null;
   feedbackClause.value = null;
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
+  feedbackValidationError.value = "";
+  feedbackResult.value = null;
   feedbackEvidenceIDs.value = [];
+}
+
+function returnToFeedbackEdit(): void {
+  feedbackValidationError.value = "";
+  feedbackResult.value = null;
 }
 
 async function submitFeedback(): Promise<void> {
   const kind = feedbackKind.value;
   const clause = feedbackClause.value;
   const currentReview = review.value;
+  feedbackValidationError.value = "";
   if (
     !currentReview ||
     !clause ||
@@ -720,10 +740,12 @@ async function submitFeedback(): Promise<void> {
     !feedbackReasonCode.value ||
     !feedbackNote.value.trim()
   ) {
-    notice.value = "请选择审核原因并填写审核说明。";
+    feedbackValidationError.value =
+      "请选择审核原因，并填写至少一句审核说明。";
     return;
   }
-  await run(async () => {
+  feedbackSubmitting.value = true;
+  try {
     const sourceUnitContract =
       currentReview.batch.extraction_contract_version ===
       "SOURCE_UNIT_COVERAGE_V1";
@@ -767,11 +789,36 @@ async function submitFeedback(): Promise<void> {
         idempotency_key: newKey("rule-feedback"),
       },
     );
-    closeFeedback();
+    feedbackResult.value = {
+      status: "success",
+      title: "提交成功",
+      message: "审核反馈已提交，已进入重新抽取队列。",
+      detail:
+        "后台完成重新抽取后，规则和条款状态会自动刷新，你可以关闭此窗口继续查看。",
+    };
+    feedbackKind.value = "";
+    feedbackCandidate.value = null;
+    feedbackClause.value = null;
+    feedbackEvidenceIDs.value = [];
     notice.value =
       "审核反馈已提交，后台正在重新抽取；处理完成后会自动刷新。";
     syncPolling();
-  });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 401) {
+      authRequired.value = true;
+    }
+    feedbackResult.value = {
+      status: "failure",
+      title: "提交失败",
+      message: humanizeReviewMessage(
+        cause instanceof Error ? cause.message : String(cause),
+      ),
+      detail:
+        "已填写的原因和审核说明仍保留。你可以返回修改，或稍后重新提交。",
+    };
+  } finally {
+    feedbackSubmitting.value = false;
+  }
 }
 
 async function retryJob(jobID: string): Promise<void> {
@@ -1889,72 +1936,136 @@ function parseDiagnosticLocation(
       </article>
     </section>
 
-    <div v-if="feedbackKind" class="coverage-modal-backdrop">
+    <div v-if="feedbackKind || feedbackResult" class="coverage-modal-backdrop">
       <section class="coverage-modal charter-feedback-modal" role="dialog" aria-modal="true">
-        <header>
-          <div>
-            <span class="panel-kicker">{{ feedbackTitle }}</span>
-            <h2>{{ feedbackClause?.label }} · {{ feedbackClause?.sectionPath }}</h2>
-          </div>
-          <button type="button" class="secondary compact-button" @click="closeFeedback">关闭</button>
-        </header>
-        <blockquote>{{ feedbackClause?.text }}</blockquote>
-        <fieldset
-          v-if="
-            feedbackKind === 'WRONG_RULE' &&
-            (feedbackCandidate?.evidence?.length ?? 0) > 0
-          "
-          class="feedback-reason-list"
-        >
-          <legend>绑定误抽证据</legend>
-          <label
-            v-for="evidence in feedbackCandidate?.evidence ?? []"
-            :key="evidence.evidence_id"
-            class="feedback-reason-option"
+        <template v-if="feedbackResult">
+          <div
+            class="charter-feedback-result"
+            :data-status="feedbackResult.status"
+            aria-live="polite"
           >
-            <input
-              v-model="feedbackEvidenceIDs"
-              type="checkbox"
-              :value="evidence.evidence_id"
+            <span class="feedback-result-icon" aria-hidden="true">
+              {{ feedbackResult.status === "success" ? "✓" : "!" }}
+            </span>
+            <div>
+              <span class="panel-kicker">
+                {{ feedbackResult.status === "success" ? "操作完成" : "需要处理" }}
+              </span>
+              <h2>{{ feedbackResult.title }}</h2>
+              <p>{{ feedbackResult.message }}</p>
+              <small>{{ feedbackResult.detail }}</small>
+            </div>
+          </div>
+          <footer>
+            <button
+              v-if="feedbackResult.status === 'failure'"
+              type="button"
+              class="secondary"
+              @click="returnToFeedbackEdit"
+            >
+              返回修改
+            </button>
+            <button type="button" @click="closeFeedback">
+              {{ feedbackResult.status === "success" ? "知道了" : "关闭" }}
+            </button>
+          </footer>
+        </template>
+        <template v-else>
+          <header>
+            <div>
+              <span class="panel-kicker">{{ feedbackTitle }}</span>
+              <h2>{{ feedbackClause?.label }} · {{ feedbackClause?.sectionPath }}</h2>
+            </div>
+            <button type="button" class="secondary compact-button" @click="closeFeedback">关闭</button>
+          </header>
+          <blockquote>{{ feedbackClause?.text }}</blockquote>
+          <fieldset
+            v-if="
+              feedbackKind === 'WRONG_RULE' &&
+              (feedbackCandidate?.evidence?.length ?? 0) > 0
+            "
+            class="feedback-reason-list"
+          >
+            <legend>绑定误抽证据</legend>
+            <label
+              v-for="evidence in feedbackCandidate?.evidence ?? []"
+              :key="evidence.evidence_id"
+              class="feedback-reason-option"
+            >
+              <input
+                v-model="feedbackEvidenceIDs"
+                type="checkbox"
+                :value="evidence.evidence_id"
+              />
+              <span>
+                <strong
+                  :title="`${evidence.role} · ${evidence.source_unit_id}`"
+                >
+                  {{ evidenceRoleLabel(evidence.role) }} ·
+                  {{ evidenceSourceSection(evidence) }}
+                </strong>
+                <small>{{ evidence.quote }}</small>
+              </span>
+            </label>
+          </fieldset>
+          <fieldset class="feedback-reason-list">
+            <legend>请选择审核原因</legend>
+            <label v-for="option in reasonOptions" :key="option.code" class="feedback-reason-option">
+              <input v-model="feedbackReasonCode" type="radio" :value="option.code" />
+              <span>
+                <strong>{{ option.label }}</strong>
+                <small>{{ option.description }}</small>
+              </span>
+            </label>
+          </fieldset>
+          <p v-if="selectedReasonDescription" class="feedback-reason-help">
+            {{ selectedReasonDescription }}
+          </p>
+          <label
+            class="feedback-note-field"
+            :class="{ 'has-error': feedbackValidationError }"
+          >
+            <span class="feedback-note-heading">
+              <strong>审核说明</strong>
+              <small>必填，请写明原文依据和缺失或错误的规则</small>
+            </span>
+            <textarea
+              v-model="feedbackNote"
+              rows="5"
+              maxlength="1000"
+              aria-describedby="feedback-note-help"
+              placeholder="例如：第十三条表格中的选科要求没有形成规则，应为物理+化学专业生成选科限制。不要填写考生个人健康信息。"
+              @input="feedbackValidationError = ''"
             />
-            <span>
-              <strong
-                :title="`${evidence.role} · ${evidence.source_unit_id}`"
+            <span class="feedback-note-meta">
+              <span
+                id="feedback-note-help"
+                :class="{ error: feedbackValidationError }"
               >
-                {{ evidenceRoleLabel(evidence.role) }} ·
-                {{ evidenceSourceSection(evidence) }}
-              </strong>
-              <small>{{ evidence.quote }}</small>
+                {{ feedbackValidationError || "说明会绑定当前审核人和规则快照。" }}
+              </span>
+              <span>{{ feedbackNote.length }} / 1000</span>
             </span>
           </label>
-        </fieldset>
-        <fieldset class="feedback-reason-list">
-          <legend>请选择审核原因</legend>
-          <label v-for="option in reasonOptions" :key="option.code" class="feedback-reason-option">
-            <input v-model="feedbackReasonCode" type="radio" :value="option.code" />
-            <span>
-              <strong>{{ option.label }}</strong>
-              <small>{{ option.description }}</small>
-            </span>
-          </label>
-        </fieldset>
-        <p v-if="selectedReasonDescription" class="feedback-reason-help">
-          {{ selectedReasonDescription }}
-        </p>
-        <label class="wide">
-          审核说明
-          <textarea
-            v-model="feedbackNote"
-            rows="5"
-            placeholder="请说明为什么误抽，或这里漏掉了什么规则。不要填写考生个人健康信息。"
-          />
-        </label>
-        <footer>
-          <button type="button" class="secondary" :disabled="busy" @click="closeFeedback">取消</button>
-          <button type="button" :disabled="busy" @click="submitFeedback">
-            提交并重新抽取
-          </button>
-        </footer>
+          <footer>
+            <button
+              type="button"
+              class="secondary"
+              :disabled="feedbackSubmitting"
+              @click="closeFeedback"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              :disabled="feedbackSubmitting"
+              :aria-busy="feedbackSubmitting"
+              @click="submitFeedback"
+            >
+              {{ feedbackSubmitting ? "正在提交…" : "提交并重新抽取" }}
+            </button>
+          </footer>
+        </template>
       </section>
     </div>
 

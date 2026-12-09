@@ -3514,6 +3514,63 @@ pre {
   line-height: 1.8;
 }
 
+.charter-feedback-modal {
+  width: min(760px, 100%);
+}
+
+.charter-feedback-result {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  padding: 20px;
+  border: 1px solid #d5e2dc;
+  border-radius: 14px;
+  background: #f3faf6;
+}
+
+.charter-feedback-result[data-status="failure"] {
+  border-color: #efd2d2;
+  background: #fff5f5;
+}
+
+.charter-feedback-result h2 {
+  margin: 3px 0 8px;
+}
+
+.charter-feedback-result p {
+  margin: 0 0 8px;
+  color: #31483b;
+  font-weight: 650;
+  line-height: 1.7;
+}
+
+.charter-feedback-result[data-status="failure"] p {
+  color: #7d3030;
+}
+
+.charter-feedback-result small {
+  display: block;
+  color: #66766c;
+  line-height: 1.7;
+}
+
+.feedback-result-icon {
+  display: grid;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border-radius: 50%;
+  background: #287a50;
+  color: white;
+  font-size: 21px;
+  font-weight: 800;
+}
+
+.charter-feedback-result[data-status="failure"] .feedback-result-icon {
+  background: #a84040;
+}
+
 .feedback-reason-list {
   display: grid;
   gap: 7px;
@@ -3552,6 +3609,87 @@ pre {
   border-radius: 8px;
   background: #f0f5fb;
   color: #4b6484;
+}
+
+.feedback-note-field {
+  display: grid;
+  gap: 9px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid #d9e2ed;
+  border-radius: 12px;
+  background: #f8fafc;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    background 160ms ease;
+}
+
+.feedback-note-field:focus-within {
+  border-color: #5683bf;
+  background: white;
+  box-shadow: 0 0 0 3px rgb(70 113 174 / 12%);
+}
+
+.feedback-note-field.has-error {
+  border-color: #ca6d6d;
+  background: #fff8f8;
+}
+
+.feedback-note-heading,
+.feedback-note-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.feedback-note-heading strong {
+  color: #253851;
+  font-size: 14px;
+}
+
+.feedback-note-heading small,
+.feedback-note-meta {
+  color: #748297;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.feedback-note-field textarea {
+  width: 100%;
+  min-height: 126px;
+  padding: 12px 13px;
+  box-sizing: border-box;
+  resize: vertical;
+  border: 1px solid #cbd6e4;
+  border-radius: 9px;
+  outline: none;
+  background: white;
+  color: #26384f;
+  font-size: 13px;
+  line-height: 1.75;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.feedback-note-field textarea::placeholder {
+  color: #98a3b3;
+}
+
+.feedback-note-field textarea:focus {
+  border-color: #5683bf;
+  box-shadow: 0 0 0 3px rgb(70 113 174 / 12%);
+}
+
+.feedback-note-field.has-error textarea {
+  border-color: #ca6d6d;
+}
+
+.feedback-note-meta .error {
+  color: #a63c3c;
+  font-weight: 650;
 }
 
 .charter-feedback-modal footer,

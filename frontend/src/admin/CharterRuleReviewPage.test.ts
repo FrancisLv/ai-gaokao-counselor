@@ -292,6 +292,170 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("moves a successful missing-rule feedback dialog to a success result", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(reviewPayload());
+        }
+        if (
+          url.pathname ===
+            "/v1/admin/charter-rule-reviews/batch-1/feedback" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse(reviewPayload());
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const missing = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "这里漏掉了规则");
+    expect(missing).toBeTruthy();
+    await missing!.trigger("click");
+
+    const modal = wrapper.get(".charter-feedback-modal");
+    await modal.get('input[type="radio"]').setValue();
+    const submit = modal
+      .findAll("button")
+      .find((button) => button.text() === "提交并重新抽取");
+    expect(submit).toBeTruthy();
+    await submit!.trigger("click");
+    await flushPromises();
+
+    expect(modal.get(".feedback-note-field").classes()).toContain(
+      "has-error",
+    );
+    expect(modal.text()).toContain("请选择审核原因，并填写至少一句审核说明");
+
+    await modal
+      .get("textarea")
+      .setValue("第十三条的选科要求没有形成规则。");
+    await submit!.trigger("click");
+    await flushPromises();
+
+    const result = wrapper.get(".charter-feedback-result");
+    expect(result.attributes("data-status")).toBe("success");
+    expect(result.text()).toContain("提交成功");
+    expect(result.text()).toContain("已进入重新抽取队列");
+    expect(wrapper.find(".charter-feedback-modal textarea").exists()).toBe(
+      false,
+    );
+    wrapper.unmount();
+  });
+
+  it("shows a failure result and preserves the note for retry", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(reviewPayload());
+        }
+        if (
+          url.pathname ===
+            "/v1/admin/charter-rule-reviews/batch-1/feedback" &&
+          init?.method === "POST"
+        ) {
+          return new Response(
+            JSON.stringify({ message: "后台暂时不可用，请稍后重试" }),
+            {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const missing = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "这里漏掉了规则");
+    await missing!.trigger("click");
+    const modal = wrapper.get(".charter-feedback-modal");
+    await modal.get('input[type="radio"]').setValue();
+    const note = "第十三条选科要求没有生成规则。";
+    await modal.get("textarea").setValue(note);
+
+    expect(modal.get(".feedback-note-field").text()).toContain(
+      "说明会绑定当前审核人和规则快照",
+    );
+    expect(modal.get(".feedback-note-field").text()).toContain(
+      `${note.length} / 1000`,
+    );
+
+    const submit = modal
+      .findAll("button")
+      .find((button) => button.text() === "提交并重新抽取");
+    await submit!.trigger("click");
+    await flushPromises();
+
+    const result = wrapper.get(".charter-feedback-result");
+    expect(result.attributes("data-status")).toBe("failure");
+    expect(result.text()).toContain("提交失败");
+    expect(result.text()).toContain("后台暂时不可用，请稍后重试");
+    expect(result.text()).toContain("审核说明仍保留");
+
+    const back = wrapper
+      .get(".charter-feedback-modal")
+      .findAll("button")
+      .find((button) => button.text() === "返回修改");
+    expect(back).toBeTruthy();
+    await back!.trigger("click");
+
+    expect(wrapper.get(".charter-feedback-modal textarea").element).toHaveProperty(
+      "value",
+      note,
+    );
+    wrapper.unmount();
+  });
+
   it("blocks whole-charter approval when hard rules still need review", async () => {
     const payload = reviewPayload();
     payload.readiness.blockers = [
