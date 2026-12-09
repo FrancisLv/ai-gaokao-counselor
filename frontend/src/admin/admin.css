@@ -3529,6 +3529,97 @@ details[open] > .charter-details-summary::after {
   align-items: center;
 }
 
+.charter-rule-abstract-summary {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid #dfe6ef;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.charter-rule-conditions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.charter-rule-condition {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid #dce5ef;
+  border-radius: 8px;
+  background: white;
+}
+
+.charter-rule-condition > span,
+.charter-rule-major-scope > header > span {
+  color: #6c7b90;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.charter-rule-condition strong {
+  color: #22364f;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.charter-rule-condition small {
+  color: #7a8799;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.charter-rule-major-scope {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid #e1e8f1;
+}
+
+.charter-rule-major-scope > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.charter-rule-major-scope > header strong {
+  color: #45617f;
+  font-size: 11px;
+}
+
+.charter-rule-major-names {
+  margin: 0;
+  color: #26384f;
+  font-size: 12px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+
+.charter-rule-evidence-disclosure {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e4eaf2;
+}
+
+.charter-rule-evidence-disclosure > summary {
+  width: fit-content;
+  color: #66768b;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.charter-rule-evidence-disclosure .charter-rule-evidence-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .charter-rule-card > header strong {
   flex: 1;
   color: #2d3d55;
@@ -3617,23 +3708,6 @@ details[open] > .charter-details-summary::after {
   color: #657389;
   font-size: 11px;
   line-height: 1.65;
-}
-
-.charter-scope-source-list {
-  margin-top: 9px;
-  color: #52637a;
-  font-size: 11px;
-}
-
-.charter-scope-source-list > summary {
-  width: fit-content;
-  cursor: pointer;
-  font-weight: 650;
-}
-
-.charter-scope-source-list > p {
-  margin: 7px 0 0;
-  line-height: 1.7;
 }
 
 .charter-rule-scope-summary .charter-rule-scope-result {

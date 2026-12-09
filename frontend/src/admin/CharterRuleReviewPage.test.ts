@@ -368,6 +368,89 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("summarizes subject-table conditions and aggregates major names", async () => {
+    const payload = reviewPayload() as any;
+    const candidate = payload.candidates[0];
+    candidate.normalized_rule_json = JSON.stringify({
+      rule_key: "subject-requirement-physics",
+      rule_type: "SUBJECT_REQUIREMENT",
+      expression: {
+        op: "NOT",
+        child: {
+          op: "SUBJECT_MATCH",
+          subject_req: "首选物理，再选不限",
+        },
+      },
+    });
+    candidate.scope_compilation.source_major_names = [
+      "风景园林",
+      "建筑学",
+      "城乡规划",
+    ];
+    candidate.evidence = [
+      "| 18 | 风景园林学院 | 风景园林 | 4年 | 5900 | 物理 | 理工 |",
+      "| 20 | 风景园林学院 | 建筑学 | 5年 | 5900 | 物理 | 理工 |",
+      "| 21 | 风景园林学院 | 城乡规划 | 5年 | 5900 | 物理 | 理工 |",
+    ].map((quote, index) => ({
+      evidence_id: `ev_${index}`,
+      source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+      quote,
+      start: 0,
+      end: quote.length,
+      quote_sha256: "a".repeat(64),
+      source_unit_sha256: "b".repeat(64),
+      role: "MAJOR_SCOPE",
+    }));
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const conditions = wrapper.get(".charter-rule-conditions");
+    expect(conditions.text()).toContain("选考科目要求（改革省）");
+    expect(conditions.text()).toContain("物理");
+    expect(conditions.text()).toContain("科类（非改革省）");
+    expect(conditions.text()).toContain("理工");
+    expect(wrapper.get(".charter-rule-major-names").text()).toContain(
+      "风景园林、建筑学、城乡规划",
+    );
+    expect(wrapper.get(".charter-rule-major-names").text()).not.toContain(
+      "4年",
+    );
+    expect(
+      wrapper.get(".charter-rule-evidence-disclosure").attributes("open"),
+    ).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("shows a failure result and preserves the note for retry", async () => {
     vi.stubGlobal(
       "fetch",

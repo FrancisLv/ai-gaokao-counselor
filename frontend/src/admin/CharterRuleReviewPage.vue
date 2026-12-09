@@ -867,6 +867,105 @@ function candidateEvidenceText(candidate: CharterRuleReviewCandidate): string {
   return "";
 }
 
+function compactSubjectRequirement(subjectRequirement: string): string {
+  const [firstPart, reselectPart] = subjectRequirement.split("，");
+  const first = firstPart?.replace(/^首选/, "").trim() ?? "";
+  const reselect = reselectPart
+    ?.replace(/^再选/, "")
+    .replace(/\(2科必选\)$/, "")
+    .trim();
+  if (!reselect || reselect === "不限") return first;
+  const subjects = reselect.split("、").filter(Boolean);
+  if (!first || first === "不限") return subjects.join("+");
+  return [first, ...subjects].join("+");
+}
+
+function subjectRequirementFromCandidate(
+  candidate: CharterRuleReviewCandidate,
+): string {
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      expression?: {
+        op?: string;
+        subject_req?: string;
+        child?: { op?: string; subject_req?: string };
+      };
+    };
+    const expression = rule.expression;
+    const subjectExpression =
+      expression?.op === "NOT" ? expression.child : expression;
+    return subjectExpression?.op === "SUBJECT_MATCH"
+      ? String(subjectExpression.subject_req ?? "")
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function nonReformCategories(
+  candidate: CharterRuleReviewCandidate,
+): string[] {
+  const categories = new Set<string>();
+  for (const evidence of candidateEvidence(candidate)) {
+    if (evidence.role !== "MAJOR_SCOPE") continue;
+    const quote = evidence.quote.trim();
+    if (!quote.startsWith("|")) continue;
+    const cells = quote
+      .split("|")
+      .map((cell) => cell.trim())
+      .filter(Boolean);
+    const category = cells.at(-1) ?? "";
+    if (category && category !== "科类（非改革省）") {
+      categories.add(category);
+    }
+  }
+  return [...categories];
+}
+
+function candidateConditionSummary(
+  candidate: CharterRuleReviewCandidate,
+): Array<{ label: string; value: string; note?: string }> {
+  const subjectRequirement = subjectRequirementFromCandidate(candidate);
+  if (!subjectRequirement) return [];
+  const categories = nonReformCategories(candidate);
+  return [
+    {
+      label: "选考科目要求（改革省）",
+      value: compactSubjectRequirement(subjectRequirement),
+    },
+    ...(categories.length
+      ? [
+          {
+            label: "科类（非改革省）",
+            value: categories.join("、"),
+            note: "仅保留原文对照；当前湖南按上方改革省选科口径执行。",
+          },
+        ]
+      : []),
+  ];
+}
+
+function candidateMajorNames(
+  candidate: CharterRuleReviewCandidate,
+): string[] {
+  return [
+    ...new Set(
+      (candidate.scope_compilation?.source_major_names ?? [])
+        .map((name) => name.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+function candidateHasAbstractSummary(
+  candidate: CharterRuleReviewCandidate,
+): boolean {
+  return (
+    candidateConditionSummary(candidate).length > 0 ||
+    candidateMajorNames(candidate).length > 0
+  );
+}
+
 function clauseEvidenceSegments(clause: CharterClause) {
   if (review.value?.review_validity !== "LEGACY") {
     const spans: Array<{ start: number; end: number }> = [];
@@ -1611,22 +1710,61 @@ function parseDiagnosticLocation(
                 {{ candidateStatusLabel(candidate.review_status) }}
               </span>
             </header>
-            <div
-              v-if="candidateEvidence(candidate).length"
-              class="charter-rule-evidence-list"
+            <section
+              v-if="candidateHasAbstractSummary(candidate)"
+              class="charter-rule-abstract-summary"
             >
-              <blockquote
-                v-for="evidence in candidateEvidence(candidate)"
-                :key="evidence.evidence_id"
-                class="charter-rule-evidence"
+              <div
+                v-if="candidateConditionSummary(candidate).length"
+                class="charter-rule-conditions"
               >
-                <span class="charter-rule-evidence-role">
-                  {{ evidenceRoleLabel(evidence.role) }}
-                </span>
-                <p>{{ evidence.quote }}</p>
-                <small>{{ evidenceSourceSection(evidence) }}</small>
-              </blockquote>
-            </div>
+                <div
+                  v-for="condition in candidateConditionSummary(candidate)"
+                  :key="condition.label"
+                  class="charter-rule-condition"
+                >
+                  <span>{{ condition.label }}</span>
+                  <strong>{{ condition.value }}</strong>
+                  <small v-if="condition.note">{{ condition.note }}</small>
+                </div>
+              </div>
+              <div
+                v-if="candidateMajorNames(candidate).length"
+                class="charter-rule-major-scope"
+              >
+                <header>
+                  <span>专业范围</span>
+                  <strong>
+                    {{ candidateMajorNames(candidate).length }} 个专业
+                  </strong>
+                </header>
+                <p class="charter-rule-major-names">
+                  {{ candidateMajorNames(candidate).join("、") }}
+                </p>
+              </div>
+            </section>
+            <details
+              v-if="candidateEvidence(candidate).length"
+              class="charter-rule-evidence-disclosure"
+              :open="!candidateHasAbstractSummary(candidate)"
+            >
+              <summary>
+                查看原文证据（{{ candidateEvidence(candidate).length }}）
+              </summary>
+              <div class="charter-rule-evidence-list">
+                <blockquote
+                  v-for="evidence in candidateEvidence(candidate)"
+                  :key="evidence.evidence_id"
+                  class="charter-rule-evidence"
+                >
+                  <span class="charter-rule-evidence-role">
+                    {{ evidenceRoleLabel(evidence.role) }}
+                  </span>
+                  <p>{{ evidence.quote }}</p>
+                  <small>{{ evidenceSourceSection(evidence) }}</small>
+                </blockquote>
+              </div>
+            </details>
             <blockquote
               v-else-if="
                 review?.review_validity === 'LEGACY' &&
@@ -1670,19 +1808,6 @@ function parseDiagnosticLocation(
                 ·
                 {{ summarizeMajorScope(candidate.scope_compilation).matchSummary }}
               </p>
-              <details
-                v-if="candidate.scope_compilation.source_major_names.length"
-                class="charter-scope-source-list"
-              >
-                <summary>
-                  查看原文专业名单（{{
-                    candidate.scope_compilation.source_major_names.length
-                  }}）
-                </summary>
-                <p>
-                  {{ candidate.scope_compilation.source_major_names.join("、") }}
-                </p>
-              </details>
               <p
                 v-for="diagnostic in
                   candidate.scope_compilation.compiled_scope_status ===
