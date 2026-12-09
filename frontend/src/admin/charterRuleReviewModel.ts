@@ -14,6 +14,7 @@ export interface CharterClause {
   end: number;
   text: string;
   candidateIDs: string[];
+  sourceUnitIDs?: string[];
   sourceUnit?: CharterRuleReviewSourceUnit;
 }
 

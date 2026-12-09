@@ -138,20 +138,29 @@ const charterApprovalBlockers = computed(() => {
     ),
   );
 });
-const clauses = computed<CharterClause[]>(() =>
-  review.value
-    ? review.value.source_units.length
-      ? filterRuleSourceUnits(
-          review.value.source_units,
-          unitFilter.value,
-          review.value.review_blockers,
-        ).map(sourceUnitClause)
-      : mapCandidatesToClauses(
-        splitCharterClauses(review.value.full_text),
-        candidates.value,
-      )
-    : [],
-);
+const clauses = computed<CharterClause[]>(() => {
+  const current = review.value;
+  if (!current) return [];
+  if (!current.source_units.length) {
+    return mapCandidatesToClauses(
+      splitCharterClauses(current.full_text),
+      candidates.value,
+    );
+  }
+  const groups = filterRuleSourceUnits(
+    current.source_units,
+    unitFilter.value,
+    current.review_blockers,
+  ).reduce<Map<string, CharterRuleReviewSourceUnit[]>>(
+    (items, unit) => {
+      const key = unit.clause_group_id || unit.unit_id;
+      items.set(key, [...(items.get(key) ?? []), unit]);
+      return items;
+    },
+    new Map(),
+  );
+  return Array.from(groups.values()).map(sourceUnitClause);
+});
 const sourceUnitCount = computed(
   () => review.value?.source_units.length ?? 0,
 );
@@ -252,9 +261,38 @@ function newKey(prefix: string): string {
 }
 
 function sourceUnitClause(
-  unit: CharterRuleReviewSourceUnit,
+  units: CharterRuleReviewSourceUnit[],
   index: number,
 ): CharterClause {
+  const unit = units[0];
+  const candidateIDs = [
+    ...new Set(units.flatMap((item) => item.candidate_ids)),
+  ];
+  const hardCueKinds = [
+    ...new Set(units.flatMap((item) => item.hard_cue_kinds)),
+  ];
+  const dispositions = new Set(
+    units.map((item) => item.disposition),
+  );
+  const failure = units.find((item) => item.failure_code);
+  const sourceUnit: CharterRuleReviewSourceUnit = {
+    ...unit,
+    candidate_ids: candidateIDs,
+    text: units.map((item) => item.text).join("\n"),
+    hard_cue: units.some((item) => item.hard_cue),
+    hard_cue_kinds: hardCueKinds,
+    disposition: dispositions.size === 1 ? unit.disposition : "",
+    failure_code: failure?.failure_code,
+    failure_message: failure?.failure_message,
+    attempt_count: Math.max(
+      0,
+      ...units.map((item) => item.attempt_count ?? 0),
+    ),
+    split_depth: Math.max(
+      0,
+      ...units.map((item) => item.split_depth ?? 0),
+    ),
+  };
   const section = unit.source_section.split(" > ").at(-1)?.trim() ?? "";
   const article = section.match(
     /第[一二三四五六七八九十百千零〇两0-9]+条/,
@@ -266,15 +304,16 @@ function sourceUnitClause(
         ? ` · 表格行`
         : "";
   return {
-    clauseId: unit.unit_id,
+    clauseId: units.length > 1 ? unit.clause_group_id : unit.unit_id,
     index,
     label: `${article ?? `来源单元 ${index + 1}`}${suffix}`,
     sectionPath: unit.source_section || "招生章程",
-    start: unit.start,
-    end: unit.end,
-    text: unit.text,
-    candidateIDs: [...unit.candidate_ids],
-    sourceUnit: unit,
+    start: Math.min(...units.map((item) => item.start)),
+    end: Math.max(...units.map((item) => item.end)),
+    text: sourceUnit.text,
+    candidateIDs,
+    sourceUnitIDs: units.map((item) => item.unit_id),
+    sourceUnit,
   };
 }
 
@@ -656,7 +695,7 @@ async function submitFeedback(): Promise<void> {
               source_unit_ids:
                 kind === "WRONG_RULE"
                   ? evidenceSourceUnitIDs
-                  : [clause.clauseId],
+                  : (clause.sourceUnitIDs ?? [clause.clauseId]),
               evidence_ids:
                 kind === "WRONG_RULE"
                   ? feedbackEvidenceIDs.value
@@ -712,9 +751,14 @@ function feedbackForCandidate(
   );
 }
 
-function feedbackForClause(clauseID: string): CharterRuleReviewFeedback[] {
+function feedbackForClause(clause: CharterClause): CharterRuleReviewFeedback[] {
   return (review.value?.feedbacks ?? []).filter(
-    (feedback) => feedback.clause_id === clauseID,
+    (feedback) =>
+      feedback.clause_id === clause.clauseId ||
+      feedback.clause_group_id === clause.sourceUnit?.clause_group_id ||
+      (feedback.source_unit_ids ?? []).some((unitID) =>
+        (clause.sourceUnitIDs ?? [clause.clauseId]).includes(unitID),
+      ),
   );
 }
 
@@ -1333,7 +1377,7 @@ function parseDiagnosticLocation(
           <span class="admin-chip">
             {{
               sourceUnitCount
-                ? `${sourceUnitCount} 个来源单元`
+                ? `${clauses.length} 个条款块 · ${sourceUnitCount} 个来源单元`
                 : `${clauses.length} 个条款块`
             }}
           </span>
@@ -1473,7 +1517,7 @@ function parseDiagnosticLocation(
                 这里漏掉了规则
               </button>
               <span
-                v-for="feedback in feedbackForClause(clause.clauseId)"
+                v-for="feedback in feedbackForClause(clause)"
                 :key="feedback.feedback_id"
                 class="feedback-status"
                 :data-tone="feedback.reextraction_status"
@@ -1482,7 +1526,7 @@ function parseDiagnosticLocation(
                 {{ jobStatusLabel(feedback.reextraction_status) }}
               </span>
               <button
-                v-for="feedback in feedbackForClause(clause.clauseId).filter(
+                v-for="feedback in feedbackForClause(clause).filter(
                   (item) => item.reextraction_status === 'FAILED',
                 )"
                 :key="`retry-${feedback.feedback_id}`"

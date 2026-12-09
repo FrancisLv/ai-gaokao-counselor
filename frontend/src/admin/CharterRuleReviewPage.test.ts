@@ -627,6 +627,104 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("collapses repeated source units from the same clause group", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    payload.source_units = [
+      {
+        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "第四章 > 第十三条 招生专业表",
+        start: 0,
+        end: 2,
+        text: "序号",
+        text_sha256: "a".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      },
+      {
+        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "第四章 > 第十三条 招生专业表",
+        start: 3,
+        end: 6,
+        text: "林学院",
+        text_sha256: "b".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      },
+    ];
+    payload.coverage = {
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v1",
+      hard_cue_inventory_version: "hard-cues-v1",
+      source_snapshot_sha256: "c".repeat(64),
+      unit_snapshot_sha256: "d".repeat(64),
+      ledger_sha256: "e".repeat(64),
+      total_units: 2,
+      hard_cue_units: 0,
+      disposed_units: 2,
+      unresolved_units: 0,
+      unresolved_zero_candidate_units: 0,
+      rule_units: 0,
+      advisory_units: 0,
+      not_relevant_units: 2,
+      unsupported_units: 0,
+      no_rule_explained_units: 0,
+      candidate_count: 0,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const clauses = wrapper.findAll(".charter-clause.source-unit");
+    expect(clauses).toHaveLength(1);
+    expect(clauses[0].text()).toContain("第十三条");
+    expect(clauses[0].text()).toContain("序号");
+    expect(clauses[0].text()).toContain("林学院");
+    wrapper.unmount();
+  });
+
   it("distinguishes model irrelevance from named no-rule review", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";

@@ -468,6 +468,7 @@ def _structure_rule_source_units(
         ),
         key=lambda block: int(block.get("ordinal") or 0),
     )
+    blocks = _coalesce_plain_text_table_blocks(text, blocks)
     units: list[RuleSourceUnit] = []
     for block in blocks:
         if str(block.get("role") or "BODY") != "BODY":
@@ -543,6 +544,77 @@ def _structure_rule_source_units(
             structure.get("quality_policy_version") or ""
         ),
         quality_codes=quality_codes,
+    )
+
+
+def _coalesce_plain_text_table_blocks(
+    text: str,
+    blocks: list[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    result: list[Mapping[str, Any]] = []
+    index = 0
+    while index < len(blocks):
+        block = blocks[index]
+        article_label = str(block.get("article_label") or "").strip()
+        if not _plain_text_table_lead(block):
+            result.append(block)
+            index += 1
+            continue
+        run = [block]
+        next_index = index + 1
+        while next_index < len(blocks):
+            candidate = blocks[next_index]
+            if (
+                str(candidate.get("role") or "BODY") != "BODY"
+                or str(candidate.get("kind") or "") != "PARAGRAPH"
+                or str(candidate.get("article_label") or "").strip()
+                != article_label
+            ):
+                break
+            run.append(candidate)
+            next_index += 1
+        if len(run) == 1:
+            result.append(block)
+            index += 1
+            continue
+        first = run[0]
+        last = run[-1]
+        coalesced = dict(first)
+        start = _utf8_offset_to_character_offset(
+            text,
+            int(first.get("start_utf8") or 0),
+        )
+        end = _utf8_offset_to_character_offset(
+            text,
+            int(last.get("end_utf8") or 0),
+        )
+        coalesced["text"] = text[start:end]
+        coalesced["end_utf8"] = int(last.get("end_utf8") or 0)
+        coalesced["text_sha256"] = sha256_text(str(coalesced["text"]))
+        coalesced["coalesced_block_ids"] = [
+            str(item.get("block_id") or "")
+            for item in run
+        ]
+        result.append(coalesced)
+        index = next_index
+    return result
+
+
+def _plain_text_table_lead(block: Mapping[str, Any]) -> bool:
+    article_label = str(block.get("article_label") or "")
+    return bool(
+        article_label
+        and any(
+            cue in article_label
+            for cue in (
+                "如下表",
+                "见下表",
+                "详见下表",
+                "见下表所示",
+            )
+        )
+        and str(block.get("role") or "BODY") == "BODY"
+        and str(block.get("kind") or "") == "PARAGRAPH"
     )
 
 

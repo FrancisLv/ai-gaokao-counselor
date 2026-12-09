@@ -487,6 +487,117 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
         self.assertEqual(ledger.ledger_sha256, rebuilt.ledger_sha256)
         self.assertEqual(len(ledger.ledger_sha256), 64)
 
+    def test_plain_text_table_cells_are_one_article_unit(self) -> None:
+        article = (
+            "第十三条 学校2025年招生专业（类）如下表，"
+            "高考综合改革省份的考生须符合专业选考科目要求。"
+        )
+        text = (
+            "第四章 招生专业（类）录取要求\n"
+            f"{article}\n"
+            "序号\n"
+            "学院名称\n"
+            "招生专业目录\n"
+            "学制\n"
+            "1\n"
+            "林学院\n"
+            "林学类（含林学、森林保护、经济林）\n"
+            "4年\n"
+            "2\n"
+            "林学院\n"
+            "智慧林业\n"
+            "4年\n"
+        )
+
+        cursor = 0
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            *,
+            role: str = "BODY",
+        ) -> dict:
+            nonlocal cursor
+            start = text.index(value, cursor)
+            cursor = start + len(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": role,
+                "section_path": ["第四章 招生专业（类）录取要求", article],
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        values = [
+            "序号",
+            "学院名称",
+            "招生专业目录",
+            "学制",
+            "1",
+            "林学院",
+            "林学类（含林学、森林保护、经济林）",
+            "4年",
+            "2",
+            "林学院",
+            "智慧林业",
+            "4年",
+        ]
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "2"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(
+                    "pblk_context",
+                    0,
+                    article,
+                    role="CONTEXT",
+                ),
+                *[
+                    block(
+                        f"pblk_cell_{index}",
+                        index + 1,
+                        value,
+                    )
+                    for index, value in enumerate(values)
+                ],
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-plain-table",
+            text=text,
+            structure=structure,
+            structure_sha256="d" * 64,
+        )
+        article_units = [
+            unit
+            for unit in result.units
+            if unit.source_section.endswith(article)
+        ]
+
+        self.assertEqual(len(article_units), 1)
+        self.assertIn("序号", article_units[0].text)
+        self.assertIn(
+            "林学类（含林学、森林保护、经济林）",
+            article_units[0].text,
+        )
+        self.assertIn("智慧林业", article_units[0].text)
+
 
 if __name__ == "__main__":
     unittest.main()
