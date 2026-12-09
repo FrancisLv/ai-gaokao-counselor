@@ -38,6 +38,8 @@ def source_unit_request(
     max_units_per_request: int = 12,
     plan_rows=None,
     unit_ids=(),
+    parse_structure=None,
+    parse_structure_sha256="",
 ):
     return MODULE.CharterRuleExtractionRequest(
         charter=MODULE.ParsedCharter(
@@ -51,6 +53,8 @@ def source_unit_request(
             categories=("物理类", "历史类"),
             batches=("本科批",),
             text=text,
+            parse_structure=parse_structure,
+            parse_structure_sha256=parse_structure_sha256,
         ),
         plan=MODULE.EnrollmentPlanSnapshot(
             rows=plan_rows or (
@@ -1485,6 +1489,187 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertIn(
             "轻度色觉异常（色弱）不能录取农学专业。",
             {item["quote"] for item in evidence},
+        )
+
+    def test_subject_table_rules_are_extracted_despite_model_miss(
+        self,
+    ) -> None:
+        article = (
+            "第十三条 学校2025年招生专业（类）如下表，"
+            "高考综合改革省份的考生须符合专业选考科目要求。"
+        )
+        text = (
+            "第四章 招生专业（类）录取要求\n"
+            f"{article}\n"
+            "| 序号 | 学院名称 | 招生专业目录（大类含专业名称） | "
+            "学制 | 学费（元/年） | 选考科目要求（改革省） | "
+            "科类（非改革省） |\n"
+            "| --- | --- | --- | --- | --- | --- | --- |\n"
+            "| 1 | 材料学院 | 木材科学与工程 | 4年 | 5900 | "
+            "物理+化学 | 理工 |\n"
+            "| 2 | 土木学院 | 工程管理 | 4年 | 5900 | 物理 | 理工 |\n"
+            "| 3 | 经管学院 | 会计学 | 4年 | 5000 | "
+            "不提科目要求 | 文史/理工 |\n"
+            "| 4 | 园林学院 | 园林 | 4年 | 3600 | 生物 | 文史/理工 |\n"
+        )
+        cursor = 0
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            *,
+            role: str,
+        ) -> dict:
+            nonlocal cursor
+            start = text.index(value, cursor)
+            cursor = start + len(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": role,
+                "section_path": ["第四章 招生专业（类）录取要求", article],
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        table_lines = [
+            line
+            for line in text.splitlines()
+            if line.startswith("|")
+        ]
+        parse_structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "2"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block("pblk_article", 0, article, role="CONTEXT"),
+                *[
+                    block(
+                        f"pblk_table_{index}",
+                        index + 1,
+                        line,
+                        role="BODY",
+                    )
+                    for index, line in enumerate(table_lines)
+                ],
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型漏抽选科要求。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                plan_rows=(
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "11",
+                        "major_name": "木材科学与工程",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（02）",
+                        "major_code": "12",
+                        "major_name": "工程管理",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "历史类",
+                        "batch": "本科批",
+                        "major_group": "（03）",
+                        "major_code": "13",
+                        "major_name": "会计学",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "历史类",
+                        "batch": "本科批",
+                        "major_group": "（04）",
+                        "major_code": "14",
+                        "major_name": "园林",
+                        "major_note": "",
+                    },
+                ),
+                parse_structure=parse_structure,
+                parse_structure_sha256="e" * 64,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        subject_candidates = [
+            candidate
+            for candidate in result.candidates
+            if candidate.get("source_priority") == 0
+            and candidate["normalized_rule"].get("rule_type")
+            == "SUBJECT_REQUIREMENT"
+        ]
+        self.assertEqual(len(subject_candidates), 3)
+        self.assertEqual(
+            {
+                candidate["normalized_rule"]["expression"]["child"][
+                    "subject_req"
+                ]
+                for candidate in subject_candidates
+            },
+            {
+                "首选物理，再选化学",
+                "首选物理，再选不限",
+                "首选不限，再选生物",
+            },
+        )
+        self.assertTrue(
+            all(
+                candidate["compile_status"] == "VALID"
+                for candidate in subject_candidates
+            )
+        )
+        self.assertEqual(result.unit_outcomes[0].disposition, "RULE")
+        self.assertNotIn(
+            "会计学",
+            {
+                major
+                for candidate in subject_candidates
+                for major in candidate["normalized_rule"]["major_names"]
+            },
         )
 
     def test_major_group_rule_compiles_and_can_produce_template(self) -> None:

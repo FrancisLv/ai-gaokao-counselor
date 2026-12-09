@@ -676,6 +676,8 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
         ]
 
         self.assertEqual(len(article_units), 1)
+        self.assertTrue(article_units[0].text.startswith(article))
+        self.assertIn("须符合专业选考科目要求", article_units[0].text)
         self.assertIn("序号", article_units[0].text)
         self.assertIn(
             "林学类（含林学、森林保护、经济林）",

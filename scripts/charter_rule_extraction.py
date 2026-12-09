@@ -765,6 +765,113 @@ def prefer_deterministic_physical_candidates(
     return kept
 
 
+SUBJECT_ALIASES = {
+    "政治": "思想政治",
+}
+FIRST_CHOICE_SUBJECTS = {"物理", "历史"}
+RESELECT_SUBJECTS = {"化学", "生物", "思想政治", "地理"}
+NO_SUBJECT_REQUIREMENT_VALUES = {
+    "不限",
+    "不提科目要求",
+    "无",
+}
+
+
+def normalize_subject_requirement(value: str) -> str:
+    normalized = re.sub(r"\s+", "", value)
+    normalized = normalized.replace("＋", "+")
+    if normalized in NO_SUBJECT_REQUIREMENT_VALUES:
+        return ""
+    parts = [
+        SUBJECT_ALIASES.get(part, part)
+        for part in re.split(r"[+、/]", normalized)
+        if part
+    ]
+    first = [part for part in parts if part in FIRST_CHOICE_SUBJECTS]
+    reselect = [part for part in parts if part in RESELECT_SUBJECTS]
+    if len(first) > 1 or len(first) + len(reselect) != len(parts):
+        return ""
+    if not first and len(reselect) != 1:
+        return ""
+    first_choice = first[0] if first else "不限"
+    if not reselect:
+        return f"首选{first_choice}，再选不限"
+    if len(reselect) == 1:
+        return f"首选{first_choice}，再选{reselect[0]}"
+    return f"首选{first_choice}，再选{reselect[0]}、{reselect[1]}(2科必选)"
+
+
+def markdown_subject_table(
+    text: str,
+) -> tuple[list[dict[str, str]], str, str] | None:
+    if "须符合" not in text or "选考科目" not in text:
+        return None
+    support_quote = next(
+        (
+            line.strip()
+            for line in text.splitlines()
+            if line.strip()
+            and "须符合" in line
+            and "选考科目" in line
+        ),
+        "",
+    )
+    lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip().startswith("|")
+    ]
+    if len(lines) < 3:
+        return None
+    header_cells = [
+        cell.strip()
+        for cell in re.split(r"(?<!\\)\|", lines[0].strip().strip("|"))
+    ]
+    major_index = next(
+        (
+            index
+            for index, cell in enumerate(header_cells)
+            if "招生专业目录" in cell
+        ),
+        None,
+    )
+    subject_index = next(
+        (
+            index
+            for index, cell in enumerate(header_cells)
+            if "选考科目要求" in cell
+        ),
+        None,
+    )
+    if major_index is None or subject_index is None:
+        return None
+    condition_quote = lines[0]
+    rows = []
+    for line in lines[2:]:
+        cells = [
+            cell.strip()
+            for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))
+        ]
+        if max(major_index, subject_index) >= len(cells):
+            continue
+        major_name = cells[major_index]
+        subject_requirement = normalize_subject_requirement(
+            cells[subject_index]
+        )
+        if not major_name or not subject_requirement:
+            continue
+        rows.append(
+            {
+                "major_name": major_name,
+                "subject_req": subject_requirement,
+                "quote": line,
+            }
+        )
+    if not rows:
+        return None
+    return rows, condition_quote, support_quote
+
+
 def _legacy_rule_semantic_key(candidate: dict[str, Any]) -> tuple[str, ...]:
     rule = candidate.get("normalized_rule")
     if not isinstance(rule, dict):
@@ -1193,7 +1300,178 @@ class SourceUnitCharterRuleExtraction:
             outcomes,
             candidates,
         )
+        outcomes, candidates = (
+            self._merge_deterministic_subject_requirement_rules(
+                request,
+                units,
+                outcomes,
+                candidates,
+            )
+        )
         return outcomes, candidates
+
+    def _merge_deterministic_subject_requirement_rules(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        outcomes: list[RuleUnitOutcome],
+        candidates: list[dict[str, Any]],
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        outcome_by_unit = {
+            outcome.unit_id: outcome for outcome in outcomes
+        }
+        candidates_by_unit: dict[str, list[dict[str, Any]]] = {}
+        for candidate in candidates:
+            candidates_by_unit.setdefault(
+                str(candidate.get("source_unit_id") or ""),
+                [],
+            ).append(candidate)
+        merged: list[dict[str, Any]] = []
+        for unit in units:
+            deterministic = (
+                self._deterministic_subject_requirement_candidates(
+                    request,
+                    unit,
+                )
+            )
+            existing = candidates_by_unit.get(unit.unit_id, [])
+            if not deterministic:
+                merged.extend(existing)
+                continue
+            unit_candidates = [
+                candidate
+                for candidate in existing
+                if (
+                    (candidate.get("normalized_rule") or {}).get(
+                        "rule_type"
+                    )
+                    != "SUBJECT_REQUIREMENT"
+                )
+            ]
+            unit_candidates.extend(deterministic)
+            merged.extend(unit_candidates)
+            outcome = outcome_by_unit[unit.unit_id]
+            rules = tuple(
+                dict(candidate["normalized_rule"])
+                for candidate in unit_candidates
+                if isinstance(candidate.get("normalized_rule"), dict)
+            )
+            evidence = tuple(
+                dict(item)
+                for rule in rules
+                for item in rule.get("evidence") or ()
+                if isinstance(item, Mapping)
+            )
+            outcome_by_unit[unit.unit_id] = RuleUnitOutcome(
+                unit_id=outcome.unit_id,
+                disposition="RULE",
+                rules=rules,
+                evidence=evidence,
+                review_note=(
+                    "确定性选科表格规则命中，已覆盖模型处置。"
+                ),
+                failure_code="",
+                failure_message="",
+                attempt_count=outcome.attempt_count,
+                split_depth=outcome.split_depth,
+            )
+        order = {unit.unit_id: index for index, unit in enumerate(units)}
+        merged.sort(
+            key=lambda candidate: (
+                order[str(candidate.get("source_unit_id") or "")],
+                int(candidate.get("source_priority") or 0),
+                str(candidate.get("candidate_id") or ""),
+            )
+        )
+        return (
+            [outcome_by_unit[unit.unit_id] for unit in units],
+            merged,
+        )
+
+    def _deterministic_subject_requirement_candidates(
+        self,
+        request: CharterRuleExtractionRequest,
+        unit: RuleSourceUnit,
+    ) -> list[dict[str, Any]]:
+        parsed = markdown_subject_table(unit.text)
+        if parsed is None:
+            return []
+        rows, condition_quote, support_quote = parsed
+        grouped: dict[str, list[dict[str, str]]] = {}
+        for row in rows:
+            grouped.setdefault(row["subject_req"], []).append(row)
+        candidates = []
+        for subject_req, requirement_rows in grouped.items():
+            major_names = list(
+                dict.fromkeys(
+                    row["major_name"] for row in requirement_rows
+                )
+            )
+            evidence = []
+            for quote, role in (
+                (support_quote, "SUPPORT"),
+                (condition_quote, "CONDITION"),
+            ):
+                if not quote:
+                    continue
+                start = unit.text.index(quote)
+                evidence.append(
+                    {
+                        "source_unit_id": unit.unit_id,
+                        "quote": quote,
+                        "role": role,
+                        "start_offset": start,
+                        "end_offset": start + len(quote),
+                        "quote_sha256": sha256_text(quote),
+                        "source_unit_sha256": unit.text_sha256,
+                    }
+                )
+            for row in requirement_rows:
+                quote = row["quote"]
+                start = unit.text.index(quote)
+                evidence.append(
+                    {
+                        "source_unit_id": unit.unit_id,
+                        "quote": quote,
+                        "role": "MAJOR_SCOPE",
+                        "start_offset": start,
+                        "end_offset": start + len(quote),
+                        "quote_sha256": sha256_text(quote),
+                        "source_unit_sha256": unit.text_sha256,
+                    }
+                )
+            rule = {
+                "rule_key": (
+                    "subject_requirement_"
+                    + sha256_text(subject_req)[:16]
+                ),
+                "rule_type": "SUBJECT_REQUIREMENT",
+                "scope_basis": "NAMED_MAJORS",
+                "major_names": major_names,
+                "required_profile_fields": ["subjects", "category"],
+                "expression": {
+                    "op": "NOT",
+                    "child": {
+                        "op": "SUBJECT_MATCH",
+                        "subject_req": subject_req,
+                    },
+                },
+                "reason_code": "SUBJECT_REQUIREMENT_MISMATCH",
+                "evidence": evidence,
+                "semantic_compilation": {
+                    "version": "controlled-rule-families-v1",
+                    "family": "SUBJECT_REQUIREMENT",
+                    "direction": "REJECT_NOT_MATCHED",
+                },
+            }
+            candidate = self._candidate_for_rule(
+                request,
+                unit,
+                rule,
+            )
+            candidate["source_priority"] = SOURCE_PRIORITY_DETERMINISTIC
+            candidates.append(candidate)
+        return candidates
 
     def _merge_deterministic_physical_rules(
         self,

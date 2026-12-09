@@ -575,7 +575,13 @@ def _coalesce_plain_text_table_blocks(
             result.append(block)
             index += 1
             continue
-        run = [block]
+        preface = None
+        if result and _plain_text_table_preface(
+            result[-1],
+            article_label,
+        ):
+            preface = result.pop()
+        run = [preface, block] if preface is not None else [block]
         next_index = index + 1
         while next_index < len(blocks):
             candidate = blocks[next_index]
@@ -630,6 +636,21 @@ def _plain_text_table_lead(block: Mapping[str, Any]) -> bool:
         )
         and str(block.get("role") or "BODY") == "BODY"
         and str(block.get("kind") or "") == "PARAGRAPH"
+    )
+
+
+def _plain_text_table_preface(
+    block: Mapping[str, Any],
+    article_label: str,
+) -> bool:
+    text = str(block.get("text") or "")
+    return bool(
+        article_label
+        and str(block.get("role") or "") == "CONTEXT"
+        and str(block.get("kind") or "") == "PARAGRAPH"
+        and str(block.get("article_label") or "").strip()
+        == article_label
+        and text.startswith(article_label)
     )
 
 
