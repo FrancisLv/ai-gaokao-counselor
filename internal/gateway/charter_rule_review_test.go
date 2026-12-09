@@ -136,7 +136,7 @@ func TestRuleFeedbackAndJobSerializeSourceUnitContract(t *testing.T) {
 			SkillContentSHA256:          strings.Repeat("c", 64),
 			ExtractionVersion:           "source-unit-v1",
 			PromptKey:                   "m8_rule_reextract_units",
-			PromptVersion:               "v1",
+			PromptVersion:               "v2",
 			SchemaKey:                   "m8_rule_extract_units_v1",
 			SchemaVersion:               "v1",
 			ReextractionContractVersion: "SOURCE_UNIT_REEXTRACT_V1",
@@ -160,11 +160,43 @@ func TestRuleFeedbackAndJobSerializeSourceUnitContract(t *testing.T) {
 	}
 	job := body["jobs"].([]any)[0].(map[string]any)
 	if job["prompt_key"] != "m8_rule_reextract_units" ||
+		job["prompt_version"] != "v2" ||
 		job["extraction_version"] != "source-unit-v1" ||
 		job["reextraction_contract_version"] !=
 			"SOURCE_UNIT_REEXTRACT_V1" ||
 		len(job["requested_unit_ids"].([]any)) != 1 {
 		t.Fatalf("job = %#v", job)
+	}
+}
+
+func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
+	promptKey, promptVersion, schemaKey, schemaVersion :=
+		reextractionRetryVersions(ruleReextractionSourceUnit)
+	if promptKey != "m8_rule_reextract_units" ||
+		promptVersion != "v2" ||
+		schemaKey != "m8_rule_extract_units_v1" ||
+		schemaVersion != "v1" {
+		t.Fatalf(
+			"versions = %s@%s %s@%s",
+			promptKey,
+			promptVersion,
+			schemaKey,
+			schemaVersion,
+		)
+	}
+	legacyPrompt, legacyPromptVersion, legacySchema, legacySchemaVersion :=
+		reextractionRetryVersions(ruleReextractionLegacy)
+	if legacyPrompt != "" ||
+		legacyPromptVersion != "" ||
+		legacySchema != "" ||
+		legacySchemaVersion != "" {
+		t.Fatalf(
+			"legacy versions = %s@%s %s@%s",
+			legacyPrompt,
+			legacyPromptVersion,
+			legacySchema,
+			legacySchemaVersion,
+		)
 	}
 }
 

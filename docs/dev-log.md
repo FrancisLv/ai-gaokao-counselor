@@ -7477,3 +7477,31 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 
 - 审核页组件新增成功结果切换和失败返回修改测试，完整 11 项通过。
 - TypeScript 检查与 Vite 生产构建通过。
+
+## 251. 来源单元重抽引用过期 Prompt 版本
+
+**日期与范围**：2026-12-09。修复第十三条漏抽反馈创建的重抽任务立即失败。
+
+### 根因
+
+- 当前配置 release 和 Python 抽取器使用 `m8_rule_reextract_units@v2`，worker 预检也只
+  校验 v2。
+- Gateway 创建来源单元重抽任务时仍写死 `@v1`。LLM Gateway 因该版本不在当前 release
+  返回 `INVALID_ARGUMENT: prompt template 未注册、已撤销或版本不受支持`。
+- 原任务错误被稳定码 `RULE_SOURCE_UNIT_EXTRACTION_FAILED` 掩盖；精确重放后才拿到
+  gRPC 拒绝原因。
+- 已失败的旧任务点击“重试”只重置状态，没有刷新 Prompt 版本，因此会继续失败。
+
+### 修复
+
+- Gateway 新建来源单元重抽任务改用 `m8_rule_reextract_units@v2`。
+- `RetryRuleReextractionJob` 对来源单元重抽合同重新写入当前 Prompt 与 Schema 版本；
+  legacy 合同保持原版本。
+- 任务序列化和重试版本选择测试同步收紧为 v2，legacy 合同保持空覆盖。
+
+### 验证
+
+- Gateway 定向测试、`make build`、`make check test` 全部通过。
+- 对真实失败任务执行新的重试逻辑：任务由 v1 升级为 v2 并进入队列。
+- worker 完成真实重抽，生成 3 条 `VALID` 选科候选，分别覆盖 42 个“物理+化学”、
+  8 个“物理”和 1 个“生物”专业；任务状态为 `SUCCEEDED`。

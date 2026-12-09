@@ -25,7 +25,7 @@ const (
 	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
 	sourceUnitExtractionVersion     = "source-unit-v1"
 	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer    = "v1"
+	sourceUnitReextractPromptVer    = "v2"
 	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v1"
 	sourceUnitExtractionSchemaVer   = "v1"
 	sourceUnitFeedbackEvidenceLimit = 64
@@ -2082,16 +2082,22 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 		return CharterRuleReview{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var batchID, docID, status string
+	var batchID, docID, status, contractVersion string
 	if err := tx.QueryRow(ctx, `
-		SELECT feedback.batch_id::text, feedback.doc_id, job.status
+		SELECT feedback.batch_id::text, feedback.doc_id, job.status,
+		       job.reextraction_contract_version
 		FROM rule_reextraction_job job
 		JOIN rule_extraction_feedback feedback
 		  ON feedback.feedback_id = job.feedback_id
 		WHERE job.job_id = $1::uuid
 		FOR UPDATE OF job`,
 		jobID,
-	).Scan(&batchID, &docID, &status); errors.Is(err, pgx.ErrNoRows) {
+	).Scan(
+		&batchID,
+		&docID,
+		&status,
+		&contractVersion,
+	); errors.Is(err, pgx.ErrNoRows) {
 		return CharterRuleReview{}, ErrAdminNotFound
 	} else if err != nil {
 		return CharterRuleReview{}, err
@@ -2099,6 +2105,8 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 	if status != "FAILED" {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
+	promptKey, promptVersion, schemaKey, schemaVersion :=
+		reextractionRetryVersions(contractVersion)
 	if _, err := tx.Exec(ctx, `
 		UPDATE rule_reextraction_job
 		SET status = 'QUEUED',
@@ -2113,9 +2121,25 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 		    lease_epoch = lease_epoch + 1,
 		    lease_expires_at = NULL,
 		    heartbeat_at = NULL,
-		    deadline_at = NULL
+		    deadline_at = NULL,
+		    prompt_key = CASE
+		        WHEN $2 = '' THEN prompt_key ELSE $2
+		    END,
+		    prompt_version = CASE
+		        WHEN $3 = '' THEN prompt_version ELSE $3
+		    END,
+		    schema_key = CASE
+		        WHEN $4 = '' THEN schema_key ELSE $4
+		    END,
+		    schema_version = CASE
+		        WHEN $5 = '' THEN schema_version ELSE $5
+		    END
 		WHERE job_id = $1::uuid`,
 		jobID,
+		promptKey,
+		promptVersion,
+		schemaKey,
+		schemaVersion,
 	); err != nil {
 		return CharterRuleReview{}, err
 	}
@@ -2136,6 +2160,18 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 		return CharterRuleReview{}, err
 	}
 	return p.GetCharterRuleReview(ctx, accountID, batchID, docID)
+}
+
+func reextractionRetryVersions(
+	contractVersion string,
+) (promptKey, promptVersion, schemaKey, schemaVersion string) {
+	if contractVersion != ruleReextractionSourceUnit {
+		return "", "", "", ""
+	}
+	return sourceUnitReextractPromptKey,
+		sourceUnitReextractPromptVer,
+		sourceUnitExtractionSchemaKey,
+		sourceUnitExtractionSchemaVer
 }
 
 func (p *PostgresAdmin) PublishRuleExtractionSkill(
