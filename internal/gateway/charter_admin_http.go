@@ -79,10 +79,12 @@ type charterRuleScopeConfirmationHTTPRequest struct {
 }
 
 type charterRuleSourceUnitDispositionHTTPRequest struct {
-	DocID          string `json:"doc_id"`
-	Disposition    string `json:"disposition"`
-	Rationale      string `json:"rationale"`
-	IdempotencyKey string `json:"idempotency_key"`
+	DocID              string   `json:"doc_id"`
+	Disposition        string   `json:"disposition"`
+	ReasonCode         string   `json:"reason_code"`
+	Rationale          string   `json:"rationale"`
+	AffectedMajorNames []string `json:"affected_major_names"`
+	IdempotencyKey     string   `json:"idempotency_key"`
 }
 
 type ruleBindingSampleGenerateHTTPRequest struct {
@@ -943,12 +945,14 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 				ctx,
 				principal,
 				CharterRuleSourceUnitDispositionInput{
-					BatchID:        ctx.Vars().Get("batch_id"),
-					DocID:          payload.DocID,
-					UnitID:         ctx.Vars().Get("unit_id"),
-					Disposition:    payload.Disposition,
-					Rationale:      payload.Rationale,
-					IdempotencyKey: payload.IdempotencyKey,
+					BatchID:            ctx.Vars().Get("batch_id"),
+					DocID:              payload.DocID,
+					UnitID:             ctx.Vars().Get("unit_id"),
+					Disposition:        payload.Disposition,
+					ReasonCode:         payload.ReasonCode,
+					Rationale:          payload.Rationale,
+					AffectedMajorNames: payload.AffectedMajorNames,
+					IdempotencyKey:     payload.IdempotencyKey,
 				},
 			)
 			if err != nil {

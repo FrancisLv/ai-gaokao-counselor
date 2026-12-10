@@ -16,6 +16,7 @@ import {
   publishCharterRuleSet,
   publishAdminRuleExtractionSkill,
   retryAdminRuleReextractionJob,
+  setAdminCharterRuleSourceUnitDisposition,
   submitAdminRuleExtractionFeedback,
   suspendCharterRuleSetProvince,
 } from "../api/gateway";
@@ -95,6 +96,15 @@ const feedbackResult = ref<{
   message: string;
   detail: string;
 } | null>(null);
+const exceptionUnit = ref<CharterRuleReviewSourceUnit | null>(null);
+const exceptionReasonCode = ref<
+  "PROFILE_FIELD_UNSUPPORTED" | "PLAN_MAJOR_NOT_OFFERED" | "OUT_OF_V1_SCOPE"
+>("PROFILE_FIELD_UNSUPPORTED");
+const exceptionMajorNames = ref("");
+const exceptionNote = ref("");
+const exceptionSubmitting = ref(false);
+const exceptionError = ref("");
+const exceptionResult = ref<{ success: boolean; message: string } | null>(null);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
 const reviewableBatchStatuses = ["REVIEW_READY", "REVIEWING"] as const;
@@ -673,6 +683,84 @@ function openMissingFeedback(clause: CharterClause): void {
   feedbackValidationError.value = "";
   feedbackResult.value = null;
   feedbackEvidenceIDs.value = [];
+}
+
+function inferredAffectedMajorNames(text: string): string {
+  const names = new Set<string>();
+  for (const pattern of [
+    /([\p{Script=Han}A-Za-z0-9（）()·\-]{2,50})专业/gu,
+    /([\p{Script=Han}A-Za-z0-9（）()·\-]{2,50})限招/gu,
+  ]) {
+    for (const match of text.matchAll(pattern)) {
+      const name = String(match[1] ?? "")
+        .replace(/^(?:其中|以及|并且)/, "")
+        .trim();
+      if (name && !name.includes("招生专业")) names.add(name);
+    }
+  }
+  return [...names].join("、");
+}
+
+function openExceptionResolution(unit: CharterRuleReviewSourceUnit): void {
+  exceptionUnit.value = unit;
+  exceptionReasonCode.value = "PROFILE_FIELD_UNSUPPORTED";
+  exceptionMajorNames.value = inferredAffectedMajorNames(unit.text);
+  exceptionNote.value = "";
+  exceptionError.value = "";
+  exceptionResult.value = null;
+}
+
+function closeExceptionResolution(): void {
+  if (exceptionSubmitting.value) return;
+  exceptionUnit.value = null;
+  exceptionReasonCode.value = "PROFILE_FIELD_UNSUPPORTED";
+  exceptionMajorNames.value = "";
+  exceptionNote.value = "";
+  exceptionError.value = "";
+  exceptionResult.value = null;
+}
+
+async function submitExceptionResolution(): Promise<void> {
+  const unit = exceptionUnit.value;
+  if (!review.value || !unit) return;
+  const names = [
+    ...new Set(
+      exceptionMajorNames.value
+        .split(/[、,，\n]/)
+        .map((name) => name.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!names.length || !exceptionNote.value.trim()) {
+    exceptionError.value = "请确认受影响专业，并填写处理说明。";
+    return;
+  }
+  exceptionSubmitting.value = true;
+  exceptionError.value = "";
+  try {
+    review.value = await setAdminCharterRuleSourceUnitDisposition({
+      batchId: review.value.batch.batch_id,
+      docId: review.value.selected_document.doc_id,
+      unitId: unit.unit_id,
+      disposition: "MANUAL_EXCLUSION",
+      reasonCode: exceptionReasonCode.value,
+      rationale: exceptionNote.value.trim(),
+      affectedMajorNames: names,
+      idempotencyKey: newKey("source-unit-exception"),
+    });
+    exceptionResult.value = {
+      success: true,
+      message: `已确认人工排除：${names.join("、")}。相关专业不会进入推荐。`,
+    };
+  } catch (cause) {
+    exceptionResult.value = {
+      success: false,
+      message:
+        cause instanceof Error ? cause.message : String(cause),
+    };
+  } finally {
+    exceptionSubmitting.value = false;
+  }
 }
 
 function closeFeedback(): void {
@@ -1533,6 +1621,7 @@ function parseDiagnosticLocation(
         <span>未完成 <strong>{{ coverage.unresolved_units }}</strong></span>
         <span>无规则且未说明 <strong>{{ coverage.unresolved_zero_candidate_units }}</strong></span>
         <span>自动抽取失败 <strong>{{ coverage.unsupported_units }}</strong></span>
+        <span>人工排除 <strong>{{ coverage.manual_exclusion_units ?? 0 }}</strong></span>
       </div>
       <div class="charter-unit-filters" aria-label="条款筛选">
         <button
@@ -1617,6 +1706,23 @@ function parseDiagnosticLocation(
               </details>
             </div>
             <div class="charter-clause-actions">
+              <button
+                v-if="clause.sourceUnit?.disposition === 'UNSUPPORTED'"
+                type="button"
+                class="secondary compact-button"
+                :disabled="busy"
+                @click.stop="openExceptionResolution(clause.sourceUnit)"
+              >
+                处理异常
+              </button>
+              <span
+                v-if="clause.sourceUnit?.disposition === 'MANUAL_EXCLUSION'"
+                class="feedback-status"
+                data-tone="SUCCEEDED"
+              >
+                已人工排除：
+                {{ (clause.sourceUnit.affected_major_names ?? []).join("、") }}
+              </span>
               <button type="button" class="secondary compact-button" @click.stop="openMissingFeedback(clause)">
                 这里漏掉了规则
               </button>
@@ -1925,6 +2031,116 @@ function parseDiagnosticLocation(
         </div>
       </article>
     </section>
+
+    <div v-if="exceptionUnit" class="coverage-modal-backdrop">
+      <section class="coverage-modal charter-feedback-modal" role="dialog" aria-modal="true">
+        <template v-if="exceptionResult">
+          <div
+            class="charter-feedback-result"
+            :data-status="exceptionResult.success ? 'success' : 'failure'"
+            aria-live="polite"
+          >
+            <span class="feedback-result-icon" aria-hidden="true">
+              {{ exceptionResult.success ? "✓" : "!" }}
+            </span>
+            <div>
+              <span class="panel-kicker">
+                {{ exceptionResult.success ? "处理完成" : "处理失败" }}
+              </span>
+              <h2>
+                {{
+                  exceptionResult.success
+                    ? "人工排除已记录"
+                    : "未能处理异常"
+                }}
+              </h2>
+              <p>{{ exceptionResult.message }}</p>
+            </div>
+          </div>
+          <footer>
+            <button type="button" @click="closeExceptionResolution">
+              知道了
+            </button>
+          </footer>
+        </template>
+        <template v-else>
+          <header>
+            <div>
+              <span class="panel-kicker">处理无法结构化的资格要求</span>
+              <h2>{{ exceptionUnit.source_section }}</h2>
+            </div>
+            <button
+              type="button"
+              class="secondary compact-button"
+              :disabled="exceptionSubmitting"
+              @click="closeExceptionResolution"
+            >
+              关闭
+            </button>
+          </header>
+          <blockquote>{{ exceptionUnit.text }}</blockquote>
+          <label class="feedback-note-field">
+            <span class="feedback-note-heading">
+              <strong>处理原因</strong>
+              <small>选择为什么当前规则无法继续执行</small>
+            </span>
+            <select v-model="exceptionReasonCode">
+              <option value="PROFILE_FIELD_UNSUPPORTED">
+                当前画像字段无法判断
+              </option>
+              <option value="PLAN_MAJOR_NOT_OFFERED">
+                当前招生计划没有对应专业
+              </option>
+              <option value="OUT_OF_V1_SCOPE">
+                不属于当前 V1 可执行范围
+              </option>
+            </select>
+          </label>
+          <label class="feedback-note-field">
+            <span class="feedback-note-heading">
+              <strong>受影响专业</strong>
+              <small>这些专业及所在专业组不会进入推荐</small>
+            </span>
+            <textarea
+              v-model="exceptionMajorNames"
+              rows="3"
+              placeholder="多个专业使用顿号、逗号或换行分隔"
+            />
+          </label>
+          <label class="feedback-note-field">
+            <span class="feedback-note-heading">
+              <strong>处理说明</strong>
+              <small>必填，会绑定当前审核人和来源快照</small>
+            </span>
+            <textarea
+              v-model="exceptionNote"
+              rows="4"
+              placeholder="例如：当前画像没有乐器种类和唱法类型，确认排除音乐表演相关专业。"
+            />
+          </label>
+          <p v-if="exceptionError" class="admin-alert error">
+            {{ exceptionError }}
+          </p>
+          <footer>
+            <button
+              type="button"
+              class="secondary"
+              :disabled="exceptionSubmitting"
+              @click="closeExceptionResolution"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              :disabled="exceptionSubmitting"
+              @click="submitExceptionResolution"
+            >
+              {{ exceptionSubmitting ? "正在处理…" : "确认人工排除" }}
+            </button>
+          </footer>
+        </template>
+      </section>
+    </div>
 
     <div v-if="feedbackKind || feedbackResult" class="coverage-modal-backdrop">
       <section class="coverage-modal charter-feedback-modal" role="dialog" aria-modal="true">

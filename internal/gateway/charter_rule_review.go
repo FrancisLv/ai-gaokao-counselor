@@ -146,29 +146,32 @@ type charterRuleEvidenceAssessment struct {
 }
 
 type CharterRuleReviewSourceUnit struct {
-	DocID                string   `json:"doc_id"`
-	UnitID               string   `json:"unit_id"`
-	ClauseGroupID        string   `json:"clause_group_id"`
-	SourceSection        string   `json:"source_section"`
-	Start                int      `json:"start"`
-	End                  int      `json:"end"`
-	Text                 string   `json:"text"`
-	TextSHA256           string   `json:"text_sha256"`
-	UnitType             string   `json:"unit_type"`
-	UnitRole             string   `json:"unit_role"`
-	HardCue              bool     `json:"hard_cue"`
-	HardCueKinds         []string `json:"hard_cue_kinds"`
-	Disposition          string   `json:"disposition"`
-	DispositionRationale string   `json:"disposition_rationale"`
-	DecidedBy            string   `json:"decided_by"`
-	FailureCode          string   `json:"failure_code"`
-	FailureMessage       string   `json:"failure_message"`
-	AttemptCount         int      `json:"attempt_count"`
-	SplitDepth           int      `json:"split_depth"`
-	StructureBlockID     string   `json:"structure_block_id"`
-	ParseStructureSHA256 string   `json:"parse_structure_sha256"`
-	QualityPolicyVersion string   `json:"quality_policy_version"`
-	CandidateIDs         []string `json:"candidate_ids"`
+	DocID                string                 `json:"doc_id"`
+	UnitID               string                 `json:"unit_id"`
+	ClauseGroupID        string                 `json:"clause_group_id"`
+	SourceSection        string                 `json:"source_section"`
+	Start                int                    `json:"start"`
+	End                  int                    `json:"end"`
+	Text                 string                 `json:"text"`
+	TextSHA256           string                 `json:"text_sha256"`
+	UnitType             string                 `json:"unit_type"`
+	UnitRole             string                 `json:"unit_role"`
+	HardCue              bool                   `json:"hard_cue"`
+	HardCueKinds         []string               `json:"hard_cue_kinds"`
+	Disposition          string                 `json:"disposition"`
+	DispositionRationale string                 `json:"disposition_rationale"`
+	DecidedBy            string                 `json:"decided_by"`
+	FailureCode          string                 `json:"failure_code"`
+	FailureMessage       string                 `json:"failure_message"`
+	AttemptCount         int                    `json:"attempt_count"`
+	SplitDepth           int                    `json:"split_depth"`
+	ExceptionReasonCode  string                 `json:"exception_reason_code"`
+	AffectedMajorNames   []string               `json:"affected_major_names"`
+	AffectedOffers       []manualExclusionOffer `json:"affected_offers"`
+	StructureBlockID     string                 `json:"structure_block_id"`
+	ParseStructureSHA256 string                 `json:"parse_structure_sha256"`
+	QualityPolicyVersion string                 `json:"quality_policy_version"`
+	CandidateIDs         []string               `json:"candidate_ids"`
 }
 
 type CharterRuleReviewCoverage struct {
@@ -188,6 +191,7 @@ type CharterRuleReviewCoverage struct {
 	NotRelevantUnits             int    `json:"not_relevant_units"`
 	UnsupportedUnits             int    `json:"unsupported_units"`
 	NoRuleExplainedUnits         int    `json:"no_rule_explained_units"`
+	ManualExclusionUnits         int    `json:"manual_exclusion_units"`
 	CandidateCount               int    `json:"candidate_count"`
 }
 
@@ -2334,6 +2338,9 @@ func loadCharterRuleReviewSourceUnits(
 		       COALESCE(disposition.failure_message, ''),
 		       COALESCE(disposition.attempt_count, 0),
 		       COALESCE(disposition.split_depth, 0),
+		       COALESCE(exception.reason_code, ''),
+		       COALESCE(exception.affected_major_names, ARRAY[]::text[]),
+		       COALESCE(exception.affected_offers, '[]'::jsonb),
 		       unit.structure_block_id,
 		       COALESCE(unit.parse_structure_sha256::text, ''),
 		       unit.quality_policy_version,
@@ -2342,6 +2349,16 @@ func loadCharterRuleReviewSourceUnits(
 		LEFT JOIN rule_source_unit_disposition disposition
 		  ON disposition.batch_id = unit.batch_id
 		 AND disposition.unit_id = unit.unit_id
+		LEFT JOIN LATERAL (
+		    SELECT resolution.reason_code,
+		           resolution.affected_major_names,
+		           resolution.affected_offers
+		    FROM rule_source_unit_exception_resolution resolution
+		    WHERE resolution.batch_id = unit.batch_id
+		      AND resolution.unit_id = unit.unit_id
+		    ORDER BY resolution.reviewed_at DESC, resolution.resolution_id DESC
+		    LIMIT 1
+		) exception ON TRUE
 		LEFT JOIN LATERAL (
 		    SELECT array_agg(candidate_id::text ORDER BY candidate_id)
 		           AS candidate_ids
@@ -2381,6 +2398,9 @@ func loadCharterRuleReviewSourceUnits(
 			&unit.FailureMessage,
 			&unit.AttemptCount,
 			&unit.SplitDepth,
+			&unit.ExceptionReasonCode,
+			&unit.AffectedMajorNames,
+			&unit.AffectedOffers,
 			&unit.StructureBlockID,
 			&unit.ParseStructureSHA256,
 			&unit.QualityPolicyVersion,
@@ -2406,6 +2426,7 @@ func loadCharterRuleReviewSourceUnits(
 		       unresolved_units, unresolved_zero_candidate_units,
 		       rule_units, advisory_units, not_relevant_units,
 		       unsupported_units, no_rule_explained_units,
+		       manual_exclusion_units,
 		       candidate_count
 		FROM rule_extraction_coverage
 		WHERE batch_id = $1::uuid AND doc_id = $2`,
@@ -2428,6 +2449,7 @@ func loadCharterRuleReviewSourceUnits(
 		&coverage.NotRelevantUnits,
 		&coverage.UnsupportedUnits,
 		&coverage.NoRuleExplainedUnits,
+		&coverage.ManualExclusionUnits,
 		&coverage.CandidateCount,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

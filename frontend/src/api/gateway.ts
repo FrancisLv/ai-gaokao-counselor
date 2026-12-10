@@ -1130,8 +1130,10 @@ export async function setAdminCharterRuleSourceUnitDisposition(input: {
   batchId: string;
   docId: string;
   unitId: string;
-  disposition: "NO_RULE_EXPLAINED";
+  disposition: "NO_RULE_EXPLAINED" | "MANUAL_EXCLUSION";
+  reasonCode?: "PROFILE_FIELD_UNSUPPORTED" | "PLAN_MAJOR_NOT_OFFERED" | "OUT_OF_V1_SCOPE";
   rationale: string;
+  affectedMajorNames?: string[];
   idempotencyKey: string;
 }): Promise<CharterRuleReview> {
   const response = await fetch(
@@ -1144,7 +1146,9 @@ export async function setAdminCharterRuleSourceUnitDisposition(input: {
       body: JSON.stringify({
         doc_id: input.docId,
         disposition: input.disposition,
+        reason_code: input.reasonCode,
         rationale: input.rationale,
+        affected_major_names: input.affectedMajorNames,
         idempotency_key: input.idempotencyKey,
       }),
     },

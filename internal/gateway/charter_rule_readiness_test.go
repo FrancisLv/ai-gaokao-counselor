@@ -100,6 +100,40 @@ func TestCharterRuleReadinessRejectsUnsupportedHardCueUnits(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReadinessAllowsNamedManualExclusion(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:               "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			HardCue:              true,
+			Disposition:          "MANUAL_EXCLUSION",
+			DispositionRationale: "画像字段不足，排除音乐表演专业",
+			DecidedBy:            "reviewer",
+			ExceptionReasonCode:  "PROFILE_FIELD_UNSUPPORTED",
+			AffectedMajorNames:   []string{"音乐表演（器乐）", "音乐表演（声乐）"},
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			HardCueUnits:              1,
+			DisposedUnits:             1,
+			ManualExclusionUnits:      1,
+		},
+	})
+
+	if !readiness.CanCompleteReview {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if hasCharterReviewBlockerAtStage(
+		readiness.Blockers,
+		charterRuleReviewStageCompletion,
+	) {
+		t.Fatalf("completion blockers = %#v", readiness.Blockers)
+	}
+}
+
 func TestCharterRuleReadinessMakesLegacyBatchesReadOnly(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
 		ContractVersion: "LEGACY_CHUNK_V1",

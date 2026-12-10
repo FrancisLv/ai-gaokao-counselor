@@ -7,18 +7,31 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
 
 type CharterRuleSourceUnitDispositionInput struct {
-	BatchID       string
-	DocID         string
-	UnitID        string
-	Disposition   string
-	Rationale     string
-	IdempotencyKey string
+	BatchID            string
+	DocID              string
+	UnitID             string
+	Disposition        string
+	ReasonCode         string
+	Rationale          string
+	AffectedMajorNames []string
+	IdempotencyKey     string
+}
+
+type manualExclusionOffer struct {
+	Province        string `json:"province"`
+	ApplicationYear int    `json:"application_year"`
+	Category        string `json:"category"`
+	Batch           string `json:"batch"`
+	MajorGroup      string `json:"major_group"`
+	MajorCode       string `json:"major_code"`
+	MajorName       string `json:"major_name"`
 }
 
 type charterCoverageLedgerUnit struct {
@@ -40,6 +53,7 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 	input.DocID = strings.TrimSpace(input.DocID)
 	input.UnitID = strings.TrimSpace(input.UnitID)
 	input.Disposition = strings.TrimSpace(input.Disposition)
+	input.ReasonCode = strings.TrimSpace(input.ReasonCode)
 	input.Rationale = strings.TrimSpace(input.Rationale)
 	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
 	if input.BatchID == "" ||
@@ -48,11 +62,35 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 		input.IdempotencyKey == "" {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
-	if input.Disposition != "NO_RULE_EXPLAINED" {
+	if input.Disposition != "NO_RULE_EXPLAINED" &&
+		input.Disposition != "MANUAL_EXCLUSION" {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
 	if input.Rationale == "" {
 		return CharterRuleReview{}, ErrAdminConflict
+	}
+	if input.Disposition == "MANUAL_EXCLUSION" {
+		switch input.ReasonCode {
+		case "PROFILE_FIELD_UNSUPPORTED",
+			"PLAN_MAJOR_NOT_OFFERED",
+			"OUT_OF_V1_SCOPE":
+		default:
+			return CharterRuleReview{}, ErrAdminConflict
+		}
+		names := make([]string, 0, len(input.AffectedMajorNames))
+		seen := map[string]bool{}
+		for _, name := range input.AffectedMajorNames {
+			name = strings.TrimSpace(name)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+		if len(names) == 0 {
+			return CharterRuleReview{}, ErrAdminConflict
+		}
+		input.AffectedMajorNames = names
 	}
 
 	tx, err := p.pool.Begin(ctx)
@@ -102,7 +140,76 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 		if currentDisposition == "RULE" {
 			return CharterRuleReview{}, ErrAdminConflict
 		}
+		if input.Disposition == "MANUAL_EXCLUSION" &&
+			currentDisposition != "UNSUPPORTED" {
+			return CharterRuleReview{}, ErrAdminConflict
+		}
 		revision++
+	}
+
+	affectedOffers := []manualExclusionOffer{}
+	if input.Disposition == "MANUAL_EXCLUSION" {
+		affectedOffers, err = compileManualExclusionOffers(
+			ctx,
+			tx,
+			input,
+		)
+		if err != nil {
+			return CharterRuleReview{}, err
+		}
+		var sourceSnapshot, textSHA256 string
+		if err := tx.QueryRow(ctx, `
+			SELECT batch.source_snapshot_sha256, unit.text_sha256
+			FROM rule_extraction_batch batch
+			JOIN rule_source_unit unit
+			  ON unit.batch_id = batch.batch_id
+			WHERE batch.batch_id = $1::uuid
+			  AND unit.unit_id = $2`,
+			input.BatchID,
+			input.UnitID,
+		).Scan(&sourceSnapshot, &textSHA256); err != nil {
+			return CharterRuleReview{}, err
+		}
+		offersJSON, err := json.Marshal(affectedOffers)
+		if err != nil {
+			return CharterRuleReview{}, err
+		}
+		dependencySHA256, err := charterCanonicalSHA256(map[string]any{
+			"source_snapshot_sha256": sourceSnapshot,
+			"unit_text_sha256":       textSHA256,
+			"reason_code":            input.ReasonCode,
+			"affected_major_names":   input.AffectedMajorNames,
+			"affected_offers":        affectedOffers,
+		})
+		if err != nil {
+			return CharterRuleReview{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_source_unit_exception_resolution (
+				resolution_id, batch_id, unit_id, revision_id, reason_code,
+				review_note, affected_major_names, affected_offers,
+				source_snapshot_sha256, unit_text_sha256,
+				dependency_sha256, reviewed_by, idempotency_key
+			) VALUES (
+				gen_random_uuid(), $1::uuid, $2, $3::uuid, $4, $5,
+				$6, $7::jsonb, $8, $9, $10, $11, $12
+			)
+			ON CONFLICT (batch_id, unit_id, idempotency_key) DO NOTHING`,
+			input.BatchID,
+			input.UnitID,
+			strings.TrimPrefix(input.DocID, "charter:"),
+			input.ReasonCode,
+			input.Rationale,
+			input.AffectedMajorNames,
+			string(offersJSON),
+			sourceSnapshot,
+			textSHA256,
+			dependencySHA256,
+			accountID,
+			input.IdempotencyKey,
+		); err != nil {
+			return CharterRuleReview{}, err
+		}
 	}
 
 	if _, err := tx.Exec(ctx, `
@@ -111,12 +218,13 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 			rationale, decided_by, decided_at, extraction_version,
 			failure_code, failure_message, attempt_count, split_depth
 		) VALUES (
-			$1::uuid, $2, $3, 'NO_RULE_EXPLAINED', 'MANUAL_REVIEW',
-			$4, $5, clock_timestamp(), $6, '', '', 0, 0
+			$1::uuid, $2, $3, $4, 'MANUAL_REVIEW',
+			$5, $6, clock_timestamp(), $7, '', '', 0, 0
 		)`,
 		input.BatchID,
 		input.UnitID,
 		revision,
+		input.Disposition,
 		input.Rationale,
 		accountID,
 		extractionVersion,
@@ -130,8 +238,8 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 			failure_code, failure_message, attempt_count, split_depth,
 			revision
 		) VALUES (
-			$1::uuid, $2, 'NO_RULE_EXPLAINED', 'MANUAL_REVIEW',
-			$3, $4, clock_timestamp(), $5, '', '', 0, 0, $6
+			$1::uuid, $2, $3, 'MANUAL_REVIEW',
+			$4, $5, clock_timestamp(), $6, '', '', 0, 0, $7
 		)
 		ON CONFLICT (batch_id, unit_id) DO UPDATE SET
 			disposition = EXCLUDED.disposition,
@@ -147,6 +255,7 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 			revision = EXCLUDED.revision`,
 		input.BatchID,
 		input.UnitID,
+		input.Disposition,
 		input.Rationale,
 		accountID,
 		extractionVersion,
@@ -184,6 +293,87 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 		input.BatchID,
 		input.DocID,
 	)
+}
+
+func compileManualExclusionOffers(
+	ctx context.Context,
+	tx pgx.Tx,
+	input CharterRuleSourceUnitDispositionInput,
+) ([]manualExclusionOffer, error) {
+	revisionID := strings.TrimPrefix(input.DocID, "charter:")
+	var universityID int64
+	var applicationYear int
+	var provinces, categories, batches []string
+	if err := tx.QueryRow(ctx, `
+		SELECT university_id, application_year, provinces, categories, batches
+		FROM charter_revision
+		WHERE revision_id = $1::uuid`,
+		revisionID,
+	).Scan(
+		&universityID,
+		&applicationYear,
+		&provinces,
+		&categories,
+		&batches,
+	); errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrAdminNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT province, year, category, batch, major_group,
+		       major_code, major_name
+		FROM enrollment_plan
+		WHERE university_id = $1
+		  AND year = $2
+		  AND province = ANY($3::text[])
+		  AND category = ANY($4::text[])
+		  AND batch = ANY($5::text[])`,
+		universityID,
+		applicationYear,
+		provinces,
+		categories,
+		batches,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	wanted := make(map[string]bool, len(input.AffectedMajorNames))
+	for _, name := range input.AffectedMajorNames {
+		wanted[normalizedCharterRuleSetMajorName(name)] = true
+	}
+	offers := []manualExclusionOffer{}
+	for rows.Next() {
+		var offer manualExclusionOffer
+		if err := rows.Scan(
+			&offer.Province,
+			&offer.ApplicationYear,
+			&offer.Category,
+			&offer.Batch,
+			&offer.MajorGroup,
+			&offer.MajorCode,
+			&offer.MajorName,
+		); err != nil {
+			return nil, err
+		}
+		normalizedName := normalizedCharterRuleSetMajorName(offer.MajorName)
+		matched := wanted[normalizedName]
+		if matched {
+			offers = append(offers, offer)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(offers, func(i, j int) bool {
+		left, right := offers[i], offers[j]
+		return left.Province+"\x00"+left.Category+"\x00"+
+			left.Batch+"\x00"+left.MajorGroup+"\x00"+left.MajorCode <
+			right.Province+"\x00"+right.Category+"\x00"+
+				right.Batch+"\x00"+right.MajorGroup+"\x00"+right.MajorCode
+	})
+	return offers, nil
 }
 
 func recomputeCharterCoverageAfterManualDisposition(
@@ -281,17 +471,17 @@ func recomputeCharterCoverageAfterManualDisposition(
 		})
 	}
 	summary := map[string]any{
-		"total_units":                   totalUnits,
-		"hard_cue_units":                hardCueUnits,
-		"disposed_units":                disposedUnits,
-		"unresolved_units":              totalUnits - disposedUnits,
+		"total_units":                     totalUnits,
+		"hard_cue_units":                  hardCueUnits,
+		"disposed_units":                  disposedUnits,
+		"unresolved_units":                totalUnits - disposedUnits,
 		"unresolved_zero_candidate_units": unresolvedZeroCandidate,
 	}
 	ledgerSHA256, err := charterCanonicalSHA256(map[string]any{
-		"unit_snapshot_sha256":         unitSnapshotSHA256,
-		"hard_cue_inventory_version":   hardCueVersion,
-		"summary":                      summary,
-		"units":                        ledgerUnits,
+		"unit_snapshot_sha256":       unitSnapshotSHA256,
+		"hard_cue_inventory_version": hardCueVersion,
+		"summary":                    summary,
+		"units":                      ledgerUnits,
 	})
 	if err != nil {
 		return err
@@ -307,8 +497,9 @@ func recomputeCharterCoverageAfterManualDisposition(
 		    not_relevant_units = $9,
 		    unsupported_units = $10,
 		    no_rule_explained_units = $11,
-		    candidate_count = $12,
-		    ledger_sha256 = $13
+		    manual_exclusion_units = $12,
+		    candidate_count = $13,
+		    ledger_sha256 = $14
 		WHERE batch_id = $1::uuid AND doc_id = $2`,
 		batchID,
 		docID,
@@ -321,6 +512,7 @@ func recomputeCharterCoverageAfterManualDisposition(
 		counts["NOT_RELEVANT"],
 		counts["UNSUPPORTED"],
 		counts["NO_RULE_EXPLAINED"],
+		counts["MANUAL_EXCLUSION"],
 		len(candidateSet),
 		ledgerSHA256,
 	)

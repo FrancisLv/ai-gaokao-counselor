@@ -1096,6 +1096,17 @@ export interface CharterRuleReviewSourceUnit {
   failure_message?: string;
   attempt_count?: number;
   split_depth?: number;
+  exception_reason_code?: string;
+  affected_major_names?: string[];
+  affected_offers?: Array<{
+    province: string;
+    application_year: number;
+    category: string;
+    batch: string;
+    major_group: string;
+    major_code: string;
+    major_name: string;
+  }>;
   structure_block_id?: string;
   parse_structure_sha256?: string;
   quality_policy_version?: string;
@@ -1119,6 +1130,7 @@ export interface CharterRuleReviewCoverage {
   not_relevant_units: number;
   unsupported_units: number;
   no_rule_explained_units: number;
+  manual_exclusion_units: number;
   candidate_count: number;
 }
 

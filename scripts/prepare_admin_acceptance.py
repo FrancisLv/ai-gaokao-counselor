@@ -73,6 +73,7 @@ MIGRATIONS = (
     "100_rule_execution_snapshot.sql",
     "101_rule_province_activation_manifest.sql",
     "102_rule_worker_lease.sql",
+    "103_manual_rule_exclusions.sql",
 )
 
 

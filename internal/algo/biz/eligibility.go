@@ -20,11 +20,25 @@ type EligibilityRuleSet struct {
 	ReleaseStatus             string
 	Rules                     []RuleVersion
 	Coverage                  []RuleCoverage
+	ManualExclusions          []ManualExclusion
 	ProfileFields             []ProfileFieldDefinition
 	RevokedRules              []RevokedRuleVersion
 	ReleaseScopeSupported     bool
 	ProvinceActivationChecked bool
 	ProvinceActivated         bool
+}
+
+type ManualExclusion struct {
+	ExclusionID     string
+	UniversityID    int
+	Province        string
+	ApplicationYear int
+	Category        string
+	Batch           string
+	MajorGroup      string
+	MajorCode       string
+	MajorName       string
+	ReasonCode      string
 }
 
 type RevokedRuleVersion struct {
@@ -275,6 +289,7 @@ const (
 
 const (
 	ReasonRuleCoverageMissing     = "RULE_COVERAGE_MISSING"
+	ReasonManualExclusion         = "MANUAL_EXCLUSION"
 	ReasonProfileFactMissing      = "PROFILE_FACT_MISSING"
 	ReasonRuleExpression          = "RULE_EXPRESSION_INVALID"
 	ReasonRuleConflict            = "RULE_CONFLICT"
@@ -439,7 +454,15 @@ func (u *EligibilityUsecase) EvaluateEligibility(ctx context.Context, req Eligib
 		return result, nil
 	}
 	for _, group := range req.CandidateGroups {
-		ground := evaluateGroup(req.Scope, group, rules, set.Coverage, set.RevokedRules, facts)
+		ground := evaluateGroup(
+			req.Scope,
+			group,
+			rules,
+			set.Coverage,
+			set.RevokedRules,
+			set.ManualExclusions,
+			facts,
+		)
 		result.Groups = append(result.Groups, ground)
 	}
 	sort.Slice(result.Groups, func(i, j int) bool { return result.Groups[i].GroupKey < result.Groups[j].GroupKey })
@@ -462,6 +485,7 @@ func evaluateGroup(
 	rules []RuleVersion,
 	coverage []RuleCoverage,
 	revokedRules []RevokedRuleVersion,
+	manualExclusions []ManualExclusion,
 	facts map[string]ProfileFact,
 ) GroupEligibility {
 	out := GroupEligibility{
@@ -470,7 +494,16 @@ func evaluateGroup(
 	majors := append([]CandidateMajor(nil), group.Majors...)
 	sort.Slice(majors, func(i, j int) bool { return majors[i].MajorCode < majors[j].MajorCode })
 	for _, major := range majors {
-		evaluated := evaluateMajor(scope, group, major, rules, coverage, revokedRules, facts)
+		evaluated := evaluateMajor(
+			scope,
+			group,
+			major,
+			rules,
+			coverage,
+			revokedRules,
+			manualExclusions,
+			facts,
+		)
 		out.Majors = append(out.Majors, evaluated)
 		out.EvidenceRefs = appendUniqueEvidence(out.EvidenceRefs, evaluated.EvidenceRefs...)
 	}
@@ -509,6 +542,7 @@ func evaluateMajor(
 	rules []RuleVersion,
 	coverage []RuleCoverage,
 	revokedRules []RevokedRuleVersion,
+	manualExclusions []ManualExclusion,
 	facts map[string]ProfileFact,
 ) MajorEligibility {
 	out := MajorEligibility{MajorCode: major.MajorCode}
@@ -516,6 +550,15 @@ func evaluateMajor(
 		out.Status = MajorNotApplicable
 		out.UnknownReasons = []string{ReasonCandidateNotInPlan}
 		return out
+	}
+	for _, exclusion := range manualExclusions {
+		if exclusion.applies(scope, group, major) {
+			out.Status = MajorFail
+			out.FailureRuleKeys = []string{
+				"manual-exclusion:" + exclusion.ExclusionID,
+			}
+			return out
+		}
 	}
 
 	var applicable []RuleVersion
@@ -583,6 +626,20 @@ func evaluateMajor(
 	}
 	out.Status = MajorPass
 	return out
+}
+
+func (e ManualExclusion) applies(
+	scope EligibilityScope,
+	group CandidateGroup,
+	major CandidateMajor,
+) bool {
+	return e.UniversityID == group.UniversityID &&
+		(e.Province == "" || e.Province == scope.Province) &&
+		(e.ApplicationYear == 0 || e.ApplicationYear == scope.ApplicationYear) &&
+		(e.Category == "" || e.Category == scope.Category) &&
+		(e.Batch == "" || e.Batch == scope.Batch) &&
+		(e.MajorGroup == "" || e.MajorGroup == group.MajorGroup) &&
+		(e.MajorCode == "" || e.MajorCode == major.MajorCode)
 }
 
 func (s RuleScope) Applies(scope EligibilityScope, group CandidateGroup, major CandidateMajor) bool {

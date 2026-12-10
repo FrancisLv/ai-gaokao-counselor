@@ -1439,6 +1439,15 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 			return CharterRuleSetReadiness{}, err
 		}
 	}
+	if err := insertManualExclusionsForRelease(
+		ctx,
+		tx,
+		ruleSet.BatchID,
+		releaseID,
+		ruleSet.SelectedProvinces,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
 	for _, binding := range bindings {
 		scope, err := executableRuleScope(binding)
 		if err != nil {
@@ -1524,6 +1533,51 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 	}
 	ruleSet.Status = "PUBLISHED"
 	return p.charterRuleSetReadiness(ctx, ruleSet)
+}
+
+func insertManualExclusionsForRelease(
+	ctx context.Context,
+	tx pgx.Tx,
+	batchID string,
+	releaseID string,
+	selectedProvinces []string,
+) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO rule_manual_exclusion (
+			exclusion_id, release_id, source_resolution_id,
+			university_id, province, application_year, category,
+			batch, major_group, major_code, major_name,
+			reason_code, notes, reviewed_by
+		)
+		SELECT gen_random_uuid(), $2, resolution.resolution_id,
+		       revision.university_id,
+		       offer.value->>'province',
+		       (offer.value->>'application_year')::integer,
+		       offer.value->>'category',
+		       offer.value->>'batch',
+		       COALESCE(offer.value->>'major_group', ''),
+		       offer.value->>'major_code',
+		       offer.value->>'major_name',
+		       resolution.reason_code,
+		       resolution.review_note,
+		       resolution.reviewed_by
+		FROM rule_source_unit_exception_resolution resolution
+		JOIN charter_revision revision
+		  ON revision.revision_id = resolution.revision_id
+		CROSS JOIN LATERAL jsonb_array_elements(
+			resolution.affected_offers
+		) offer(value)
+		WHERE resolution.batch_id = $1::uuid
+		  AND offer.value->>'province' = ANY($3::text[])
+		ON CONFLICT (
+			release_id, province, application_year, category, batch,
+			major_group, major_code
+		) DO NOTHING`,
+		batchID,
+		releaseID,
+		selectedProvinces,
+	)
+	return err
 }
 
 type charterHighRiskBindingIdentity struct {

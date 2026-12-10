@@ -101,6 +101,62 @@ func TestEvaluateEligibility_SubjectRulePassAndFail(t *testing.T) {
 	}
 }
 
+func TestEvaluateEligibility_ManualExclusionFailsOnlyScopedMajor(t *testing.T) {
+	set := appendSubjectRule(
+		eligibilityFixtureRuleSet(),
+		"rule-subject-080902",
+		"080902",
+		"首选物理，再选化学",
+	)
+	set.Rules[len(set.Rules)-1].Scope.UniversityID = 1
+	set.ManualExclusions = []ManualExclusion{{
+		ExclusionID:     "exclusion-music",
+		UniversityID:    1,
+		Province:        "湖南",
+		ApplicationYear: 2025,
+		Category:        "物理类",
+		Batch:           "本科批",
+		MajorGroup:      "01",
+		MajorCode:       "080901",
+		MajorName:       "音乐表演（器乐）",
+		ReasonCode:      ReasonManualExclusion,
+	}}
+	request := eligibilityFixtureRequest()
+	request.CandidateGroups = []CandidateGroup{
+		{
+			UniversityID: 1, UniversityCode: "1001", UniversityName: "测试大学", MajorGroup: "01",
+			Majors: []CandidateMajor{{
+				MajorCode: "080901", MajorName: "音乐表演（器乐）",
+				SubjectRequirement: "首选物理，再选化学", InCurrentPlan: true,
+			}},
+		},
+		{
+			UniversityID: 1, UniversityCode: "1001", UniversityName: "测试大学", MajorGroup: "02",
+			Majors: []CandidateMajor{{
+				MajorCode: "080902", MajorName: "计算机科学与技术",
+				SubjectRequirement: "首选物理，再选化学", InCurrentPlan: true,
+			}},
+		},
+	}
+	result, err := NewEligibilityUsecase(
+		fakeEligibilityRepo{set: set},
+	).EvaluateEligibility(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != EligibilityComplete {
+		t.Fatalf("status = %q, groups=%+v", result.Status, result.Groups)
+	}
+	if result.Groups[0].GroupStatus != GroupFail ||
+		result.Groups[0].Majors[0].Status != MajorFail {
+		t.Fatalf("excluded group = %+v", result.Groups[0])
+	}
+	if result.Groups[1].GroupStatus != GroupPass ||
+		result.Groups[1].Majors[0].Status != MajorPass {
+		t.Fatalf("normal group = %+v", result.Groups[1])
+	}
+}
+
 func TestEvaluateEligibility_BlocksReleaseAndDoesNotTreatUnknownAsPass(t *testing.T) {
 	t.Run("revoked release", func(t *testing.T) {
 		uc := NewEligibilityUsecase(fakeEligibilityRepo{set: EligibilityRuleSet{ReleaseStatus: "REVOKED"}})

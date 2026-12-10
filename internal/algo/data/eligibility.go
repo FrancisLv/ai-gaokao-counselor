@@ -249,10 +249,48 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 			Scope:    scope,
 		})
 	}
+	exclusionRows, err := r.d.pool.Query(ctx, `
+		SELECT exclusion_id::text, university_id, province,
+		       application_year, category, batch, major_group,
+		       major_code, major_name, reason_code
+		FROM rule_manual_exclusion
+		WHERE release_id = $1
+		ORDER BY province, category, batch, major_group, major_code`,
+		releaseID,
+	)
+	if err != nil {
+		return biz.EligibilityRuleSet{}, err
+	}
+	manualExclusions := []biz.ManualExclusion{}
+	for exclusionRows.Next() {
+		var item biz.ManualExclusion
+		if err := exclusionRows.Scan(
+			&item.ExclusionID,
+			&item.UniversityID,
+			&item.Province,
+			&item.ApplicationYear,
+			&item.Category,
+			&item.Batch,
+			&item.MajorGroup,
+			&item.MajorCode,
+			&item.MajorName,
+			&item.ReasonCode,
+		); err != nil {
+			exclusionRows.Close()
+			return biz.EligibilityRuleSet{}, err
+		}
+		manualExclusions = append(manualExclusions, item)
+	}
+	if err := exclusionRows.Err(); err != nil {
+		exclusionRows.Close()
+		return biz.EligibilityRuleSet{}, err
+	}
+	exclusionRows.Close()
 	return biz.EligibilityRuleSet{
 		ReleaseStatus:             status,
 		Rules:                     rules,
 		Coverage:                  coverage,
+		ManualExclusions:          manualExclusions,
 		ProfileFields:             profileFields,
 		RevokedRules:              revokedRules,
 		ReleaseScopeSupported:     scopeSupported,

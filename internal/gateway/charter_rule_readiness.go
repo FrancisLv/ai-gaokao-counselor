@@ -568,7 +568,8 @@ func charterCoverageAccountingMismatch(
 		coverage.AdvisoryUnits != counts["ADVISORY"] ||
 		coverage.NotRelevantUnits != counts["NOT_RELEVANT"] ||
 		coverage.UnsupportedUnits != counts["UNSUPPORTED"] ||
-		coverage.NoRuleExplainedUnits != counts["NO_RULE_EXPLAINED"]
+		coverage.NoRuleExplainedUnits != counts["NO_RULE_EXPLAINED"] ||
+		coverage.ManualExclusionUnits != counts["MANUAL_EXCLUSION"]
 }
 
 func charterReadinessBlocker(

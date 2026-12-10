@@ -3873,11 +3873,15 @@ details[open] > .charter-details-summary::after {
   line-height: 1.55;
 }
 
-.feedback-note-field textarea {
+.feedback-note-field textarea,
+.feedback-note-field select {
   width: 100%;
+  box-sizing: border-box;
+}
+
+.feedback-note-field textarea {
   min-height: 126px;
   padding: 12px 13px;
-  box-sizing: border-box;
   resize: vertical;
   border: 1px solid #cbd6e4;
   border-radius: 9px;
@@ -3889,6 +3893,15 @@ details[open] > .charter-details-summary::after {
   transition:
     border-color 160ms ease,
     box-shadow 160ms ease;
+}
+
+.feedback-note-field select {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #cbd6e4;
+  border-radius: 9px;
+  background: white;
+  color: #26384f;
 }
 
 .feedback-note-field textarea::placeholder {

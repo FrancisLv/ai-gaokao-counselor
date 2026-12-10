@@ -224,7 +224,7 @@ describe("charter rule review page", () => {
   it("renders the complete charter with rule markers and Chinese feedback reasons", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url === "/v1/admin/auth/session") {
           return jsonResponse({ roles: ["RULE_REVIEWER"] });
@@ -661,7 +661,7 @@ describe("charter rule review page", () => {
     };
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://localhost");
         if (url.pathname === "/v1/admin/auth/session") {
           return jsonResponse({ roles: ["RULE_REVIEWER"] });
@@ -902,7 +902,7 @@ describe("charter rule review page", () => {
     };
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://localhost");
         if (url.pathname === "/v1/admin/auth/session") {
           return jsonResponse({ roles: ["RULE_REVIEWER"] });
@@ -924,6 +924,27 @@ describe("charter rule review page", () => {
           return jsonResponse({ rule_set: null });
         }
         if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        if (
+          url.pathname ===
+            "/v1/admin/charter-rule-reviews/batch-1/source-units/rsu_cccccccccccccccccccccccc:dispose" &&
+          init?.method === "POST"
+        ) {
+          const unit = payload.source_units.find(
+            (item: any) =>
+              item.unit_id === "rsu_cccccccccccccccccccccccc",
+          );
+          unit.disposition = "MANUAL_EXCLUSION";
+          unit.exception_reason_code = "PROFILE_FIELD_UNSUPPORTED";
+          unit.affected_major_names = ["特殊专业"];
+          unit.failure_code = "";
+          unit.failure_message = "";
+          payload.coverage.disposed_units = 3;
+          payload.coverage.unresolved_units = 0;
+          payload.coverage.unresolved_zero_candidate_units = 0;
+          payload.coverage.unsupported_units = 0;
+          payload.coverage.manual_exclusion_units = 1;
           return jsonResponse(payload);
         }
         throw new Error(`unexpected request: ${url.toString()}`);
@@ -966,6 +987,29 @@ describe("charter rule review page", () => {
     );
     expect(exceptionUnits[0].text()).not.toContain("第 3 次尝试");
     expect(exceptionUnits[0].text()).not.toContain("拆分深度 2");
+    const resolve = exceptionUnits[0]
+      .findAll("button")
+      .find((button) => button.text() === "处理异常");
+    expect(resolve).toBeTruthy();
+    await resolve!.trigger("click");
+    const modal = wrapper.get(".charter-feedback-modal");
+    await modal
+      .findAll("textarea")[0]
+      .setValue("特殊专业");
+    await modal
+      .findAll("textarea")[1]
+      .setValue("当前画像没有可执行字段，确认排除。");
+    await modal
+      .findAll("button")
+      .find((button) => button.text() === "确认人工排除")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".charter-feedback-result").text()).toContain(
+      "人工排除已记录",
+    );
+    expect(wrapper.get(".charter-feedback-result").text()).toContain(
+      "特殊专业",
+    );
     wrapper.unmount();
   });
 
