@@ -635,6 +635,15 @@ function focusCandidate(candidate: CharterRuleReviewCandidate): void {
     ?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
+function focusRuleCard(candidateID: string): void {
+  selectedCandidateID.value = candidateID;
+  const clause = candidateClause(candidateID);
+  selectedClauseID.value = clause?.clauseId ?? "";
+  document
+    .getElementById(`rule-${candidateID}`)
+    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
 function focusClause(clause: CharterClause): void {
   selectedClauseID.value = clause.clauseId;
   selectedCandidateID.value = "";
@@ -1705,7 +1714,7 @@ function parseDiagnosticLocation(
                       candidateByID.get(candidateID)?.review_status ===
                       'REJECTED',
                   }"
-                  @click.stop="focusCandidate(candidateByID.get(candidateID)!)"
+                  @click.stop="focusRuleCard(candidateID)"
                 >
                   R{{ candidateNumber(candidateID) }}
                 </button>
@@ -1818,6 +1827,7 @@ function parseDiagnosticLocation(
         <div class="charter-rule-list">
           <article
             v-for="candidate in candidates"
+            :id="`rule-${candidate.candidate_id}`"
             :key="candidate.candidate_id"
             class="charter-rule-card"
             :class="{

@@ -305,6 +305,23 @@ describe("charter rule review page", () => {
         .findAll(".charter-rules-panel .rule-marker")
         .map((marker) => marker.text()),
     ).toEqual(["R1"]);
+    const ruleCardElement = document.createElement("article");
+    ruleCardElement.id = "rule-candidate-1";
+    const scrollSpy = vi.fn();
+    ruleCardElement.scrollIntoView = scrollSpy;
+    const getElementSpy = vi
+      .spyOn(document, "getElementById")
+      .mockImplementation((id) =>
+        id === "rule-candidate-1" ? ruleCardElement : null,
+      );
+    await wrapper.get(".charter-clause .rule-marker").trigger("click");
+    expect(getElementSpy).toHaveBeenCalledWith("rule-candidate-1");
+    expect(scrollSpy).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+    });
+    expect(wrapper.get(".charter-rule-card").classes()).toContain("active");
+    getElementSpy.mockRestore();
     const missing = wrapper
       .findAll("button")
       .find((button) => button.text() === "这里漏掉了规则");
