@@ -1208,6 +1208,8 @@ export async function queryAdminEnrollmentPlans(input: {
   province?: string;
   universityName?: string;
   category?: string;
+  batch?: string;
+  majorGroup?: string;
   majorNames?: string;
   page?: number;
   pageSize?: number;
@@ -1221,6 +1223,8 @@ export async function queryAdminEnrollmentPlans(input: {
     query.set("university_name", input.universityName);
   }
   if (input.category) query.set("category", input.category);
+  if (input.batch) query.set("batch", input.batch);
+  if (input.majorGroup) query.set("major_group", input.majorGroup);
   if (input.majorNames) query.set("major_names", input.majorNames);
   query.set("page", String(input.page ?? 1));
   query.set("page_size", String(input.pageSize ?? 20));

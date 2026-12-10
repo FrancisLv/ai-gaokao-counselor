@@ -34,6 +34,7 @@ import type {
   CharterRuleReviewSourceUnit,
 } from "../api/types";
 import AdminHeader from "./AdminHeader.vue";
+import ClauseEvidenceDisclosure from "./ClauseEvidenceDisclosure.vue";
 import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
 import {
   mapCandidatesToClauses,
@@ -44,7 +45,6 @@ import {
   readinessBlockingLabel,
   ruleSetStatusLabel,
   splitCharterClauses,
-  selectRuleClauseExcerpt,
   visibleRuleCandidates,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
@@ -52,7 +52,11 @@ import {
   type RuleSourceUnitFilter,
 } from "./charterRuleReviewModel";
 import { explainRule } from "./ruleExplanation";
-import { evidenceTextSegments } from "./ruleEvidence";
+import {
+  evidenceTextSegments,
+  highlightRuleEvidence,
+  type RuleEvidenceSegment,
+} from "./ruleEvidence";
 
 const session = ref<AdminSession>({ roles: [] });
 const batches = ref<AdminExtractionBatch[]>([]);
@@ -74,6 +78,7 @@ const skillOpen = ref(false);
 const samplingOpen = ref(false);
 const busy = ref(false);
 const error = ref("");
+const ruleSetContextFailed = ref(false);
 const notice = ref("");
 const authRequired = ref(false);
 const feedbackKind = ref<"WRONG_RULE" | "MISSING_RULE" | "">("");
@@ -90,6 +95,8 @@ const feedbackResult = ref<{
   message: string;
   detail: string;
 } | null>(null);
+const completeReviewConfirmOpen = ref(false);
+const completeReviewSubmitting = ref(false);
 const exceptionUnit = ref<CharterRuleReviewSourceUnit | null>(null);
 const exceptionReasonCode = ref<
   "PROFILE_FIELD_UNSUPPORTED" | "PLAN_MAJOR_NOT_OFFERED" | "OUT_OF_V1_SCOPE"
@@ -216,6 +223,7 @@ function articleLabelFromSection(sectionPath: string): string {
     ""
   );
 }
+
 const coverage = computed(() => review.value?.coverage ?? null);
 const parseQuality = computed(() => review.value?.parse_quality ?? null);
 const parseQualityNeedsAttention = computed(() => {
@@ -314,6 +322,28 @@ const canCompleteReview = computed(
     !busy.value &&
     review.value!.readiness.can_complete_review,
 );
+const completionBlockerGroups = computed(() => {
+  if (!review.value?.readiness) return [];
+  return groupReviewBlockers(
+    review.value.readiness.blockers.filter(
+      (blocker) =>
+        blocker.stage === "REVIEW_COMPLETION" &&
+        blocker.severity === "BLOCKER",
+    ),
+  );
+});
+const completionStatusText = computed(() => {
+  if (!review.value || review.value.document_review_status === "COMPLETED") {
+    return "";
+  }
+  if (!canReview.value) return "当前账号无完成审核权限";
+  if (completionBlockerGroups.value.length) {
+    return `还有 ${completionBlockerGroups.value.length} 类问题需要处理`;
+  }
+  return review.value.readiness.can_complete_review
+    ? "审核问题已全部处理"
+    : "当前不能完成审核";
+});
 const canPublishRuleSet = computed(
   () =>
     canPublish.value &&
@@ -448,28 +478,40 @@ async function loadReview(): Promise<void> {
     selectedDocumentID.value,
   );
   selectedDocumentID.value = review.value.selected_document.doc_id;
-  await loadRuleSetContext();
-  syncPolling();
+  try {
+    await loadRuleSetContext();
+  } finally {
+    syncPolling();
+  }
 }
 
 async function loadRuleSetContext(): Promise<void> {
   if (!selectedBatch.value || !selectedDocumentID.value) return;
-  const [provinces, ruleSet] = await Promise.all([
-    listAvailableCharterRuleProvinces(
-      selectedBatch.value.batchId,
-      selectedDocumentID.value,
-    ),
-    getLatestCharterRuleSet(
-      selectedBatch.value.batchId,
-      selectedDocumentID.value,
-    ),
-  ]);
-  availableProvinces.value = provinces;
-  latestRuleSet.value = ruleSet;
-  ruleSetReadiness.value = ruleSet
-    ? await getCharterRuleSetReadiness(ruleSet.rule_set_id)
-    : null;
-  selectedProvinces.value = ruleSet?.selected_provinces ?? [];
+  try {
+    const [provinces, ruleSet] = await Promise.all([
+      listAvailableCharterRuleProvinces(
+        selectedBatch.value.batchId,
+        selectedDocumentID.value,
+      ),
+      getLatestCharterRuleSet(
+        selectedBatch.value.batchId,
+        selectedDocumentID.value,
+      ),
+    ]);
+    availableProvinces.value = provinces;
+    latestRuleSet.value = ruleSet;
+    ruleSetReadiness.value = ruleSet
+      ? await getCharterRuleSetReadiness(ruleSet.rule_set_id)
+      : null;
+    selectedProvinces.value = ruleSet?.selected_provinces ?? [];
+    if (ruleSetContextFailed.value) {
+      error.value = "";
+    }
+    ruleSetContextFailed.value = false;
+  } catch (cause) {
+    ruleSetContextFailed.value = true;
+    throw cause;
+  }
 }
 
 function toggleProvince(province: string): void {
@@ -518,14 +560,31 @@ async function confirmAllMajors(
 
 async function completeReview(): Promise<void> {
   if (!selectedBatch.value || !selectedDocumentID.value) return;
-  await run(async () => {
-    review.value = await completeAdminCharterRuleExtractionReview({
-      batchId: selectedBatch.value!.batchId,
-      docId: selectedDocumentID.value,
-      idempotencyKey: newKey("complete-charter-rule-review"),
+  completeReviewSubmitting.value = true;
+  try {
+    await run(async () => {
+      review.value = await completeAdminCharterRuleExtractionReview({
+        batchId: selectedBatch.value!.batchId,
+        docId: selectedDocumentID.value,
+        idempotencyKey: newKey("complete-charter-rule-review"),
+      });
+      completeReviewConfirmOpen.value = false;
+      notice.value = "抽取审核证据快照已完成具名签署。";
     });
-    notice.value = "抽取审核证据快照已完成具名签署。";
-  });
+  } finally {
+    completeReviewSubmitting.value = false;
+  }
+}
+
+function openCompleteReviewConfirm(): void {
+  if (!canCompleteReview.value) return;
+  error.value = "";
+  completeReviewConfirmOpen.value = true;
+}
+
+function closeCompleteReviewConfirm(): void {
+  if (completeReviewSubmitting.value) return;
+  completeReviewConfirmOpen.value = false;
 }
 
 async function publishRuleSet(): Promise<void> {
@@ -604,10 +663,16 @@ async function pollReview(): Promise<void> {
       selectedDocumentID.value,
     );
     await loadRuleSetContext();
-    syncPolling();
-  } catch {
-    stopPolling();
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 401) {
+      authRequired.value = true;
+    } else {
+      error.value = humanizeReviewMessage(
+        cause instanceof Error ? cause.message : String(cause),
+      );
+    }
   } finally {
+    syncPolling();
     pollInFlight = false;
   }
 }
@@ -911,132 +976,27 @@ function feedbackForClause(clause: CharterClause): CharterRuleReviewFeedback[] {
   );
 }
 
-function ruleSummary(candidate: CharterRuleReviewCandidate): string {
-  const logic =
-    explainRule(candidate.normalized_rule_json)?.summary ||
-    candidate.compile_reason ||
-    "规则结构尚未生成中文解释。";
+function candidateRulePresentation(
+  candidate: CharterRuleReviewCandidate,
+): { scope: string; logic: string } {
+  const explanation = explainRule(candidate.normalized_rule_json);
   const names = candidateMajorNames(candidate);
   const scope = names.length
-    ? `${names.join("、")}${names.at(-1)?.endsWith("专业") ? "" : "专业"}`
-    : "当前规则声明的专业范围";
-  return `适用范围：仅限${scope}。判定逻辑：${logic}`;
+    ? `仅限${names.join("、")}${names.at(-1)?.endsWith("专业") ? "" : "专业"}`
+    : "当前规则未限定具体专业";
+  return {
+    scope,
+    logic:
+      explanation?.summary ||
+      candidate.compile_reason ||
+      "规则结构尚未生成中文解释。",
+  };
 }
 
 function candidateEvidence(
   candidate: CharterRuleReviewCandidate,
 ): CharterRuleReviewEvidence[] {
   return candidate.evidence ?? [];
-}
-
-function candidateEvidenceText(candidate: CharterRuleReviewCandidate): string {
-  try {
-    const rule = JSON.parse(candidate.normalized_rule_json) as {
-      evidence_text?: unknown;
-    };
-    if (typeof rule.evidence_text === "string" && rule.evidence_text.trim()) {
-      return rule.evidence_text.trim();
-    }
-  } catch {
-    // Fall through to clause matching for legacy candidates.
-  }
-  for (const clause of clauses.value) {
-    if (!clause.candidateIDs.includes(candidate.candidate_id)) continue;
-    const excerpt = selectRuleClauseExcerpt(
-      clause.text,
-      candidate.normalized_rule_json,
-    );
-    if (excerpt) return excerpt;
-  }
-  return "";
-}
-
-function compactSubjectRequirement(subjectRequirement: string): string {
-  const [firstPart, reselectPart] = subjectRequirement.split("，");
-  const first = firstPart?.replace(/^首选/, "").trim() ?? "";
-  const reselect = reselectPart
-    ?.replace(/^再选/, "")
-    .replace(/\(2科必选\)$/, "")
-    .trim();
-  if (!reselect || reselect === "不限") return first;
-  const subjects = reselect.split("、").filter(Boolean);
-  if (!first || first === "不限") return subjects.join("+");
-  return [first, ...subjects].join("+");
-}
-
-function subjectRequirementFromCandidate(
-  candidate: CharterRuleReviewCandidate,
-): string {
-  try {
-    const rule = JSON.parse(candidate.normalized_rule_json) as {
-      expression?: {
-        op?: string;
-        subject_req?: string;
-        child?: { op?: string; subject_req?: string };
-      };
-    };
-    const expression = rule.expression;
-    const subjectExpression =
-      expression?.op === "NOT" ? expression.child : expression;
-    return subjectExpression?.op === "SUBJECT_MATCH"
-      ? String(subjectExpression.subject_req ?? "")
-      : "";
-  } catch {
-    return "";
-  }
-}
-
-function nonReformCategories(
-  candidate: CharterRuleReviewCandidate,
-): string[] {
-  const categories = new Set<string>();
-  for (const evidence of candidateEvidence(candidate)) {
-    if (evidence.role !== "MAJOR_SCOPE") continue;
-    const quote = evidence.quote.trim();
-    if (!quote.startsWith("|")) continue;
-    const cells = quote
-      .split("|")
-      .map((cell) => cell.trim())
-      .filter(Boolean);
-    const category = cells.at(-1) ?? "";
-    if (category && category !== "科类（非改革省）") {
-      categories.add(category);
-    }
-  }
-  return [...categories];
-}
-
-function candidateConditionSummary(
-  candidate: CharterRuleReviewCandidate,
-): Array<{ label: string; value: string; note?: string }> {
-  const subjectRequirement = subjectRequirementFromCandidate(candidate);
-  if (subjectRequirement) {
-    const categories = nonReformCategories(candidate);
-    return [
-      {
-        label: "选考科目要求（改革省）",
-        value: compactSubjectRequirement(subjectRequirement),
-      },
-      ...(categories.length
-        ? [
-            {
-              label: "科类（非改革省）",
-              value: categories.join("、"),
-              note: "仅保留原文对照；当前湖南按上方改革省选科口径执行。",
-            },
-          ]
-        : []),
-    ];
-  }
-  const explanation = explainRule(candidate.normalized_rule_json);
-  if (!explanation) return [];
-  return [
-    {
-      label: "限制条件",
-      value: explanation.condition,
-      note: explanation.summary,
-    },
-  ];
 }
 
 function candidateMajorNames(
@@ -1077,25 +1037,95 @@ function candidateMajorNames(
   ];
 }
 
-function candidateHasAbstractSummary(
-  candidate: CharterRuleReviewCandidate,
-): boolean {
-  return (
-    candidateConditionSummary(candidate).length > 0 ||
-    candidateMajorNames(candidate).length > 0
-  );
+interface CandidateEvidenceExcerpt {
+  key: string;
+  sourceLabel: string;
+  segments: RuleEvidenceSegment[];
 }
 
-function candidateTemplateApplicability(
+function evidenceSpan(
+  evidence: CharterRuleReviewEvidence,
+  text: string,
+): { start: number; end: number } | null {
+  const characters = Array.from(text);
+  if (
+    Number.isInteger(evidence.start) &&
+    Number.isInteger(evidence.end) &&
+    evidence.start >= 0 &&
+    evidence.end > evidence.start &&
+    characters.slice(evidence.start, evidence.end).join("") === evidence.quote
+  ) {
+    return { start: evidence.start, end: evidence.end };
+  }
+  const characterIndex = text.indexOf(evidence.quote);
+  if (characterIndex < 0) return null;
+  const start = Array.from(text.slice(0, characterIndex)).length;
+  return { start, end: start + Array.from(evidence.quote).length };
+}
+
+function candidateEvidenceExcerpts(
   candidate: CharterRuleReviewCandidate,
-): string {
-  const semantic = candidate.rule_template_semantic;
-  if (!semantic) return "";
-  const included = (semantic.applicable_provinces ?? []).filter(Boolean);
-  const excluded = (semantic.excluded_provinces ?? []).filter(Boolean);
-  if (included.length) return `原文仅限：${included.join("、")}`;
-  if (excluded.length) return `原文不含：${excluded.join("、")}`;
-  return "";
+): CandidateEvidenceExcerpt[] {
+  const evidenceByUnit = new Map<
+    string,
+    CharterRuleReviewEvidence[]
+  >();
+  for (const evidence of candidateEvidence(candidate)) {
+    evidenceByUnit.set(evidence.source_unit_id, [
+      ...(evidenceByUnit.get(evidence.source_unit_id) ?? []),
+      evidence,
+    ]);
+  }
+  if (evidenceByUnit.size) {
+    return [...evidenceByUnit.entries()]
+      .map(([sourceUnitID, evidence]) => {
+        const unit = review.value?.source_units.find(
+          (item) => item.unit_id === sourceUnitID,
+        );
+        const text =
+          unit?.text.trim() ||
+          evidence.map((item) => item.quote).join("\n");
+        const spans = evidence
+          .map((item) => evidenceSpan(item, text))
+          .filter(
+            (span): span is { start: number; end: number } =>
+              span !== null,
+          );
+        const section = unit?.source_section ?? "";
+        return {
+          key: sourceUnitID,
+          sourceLabel:
+            articleLabelFromSection(section) ||
+            section ||
+            "招生章程原文",
+          order: unit?.start ?? Number.MAX_SAFE_INTEGER,
+          segments: evidenceTextSegments(text, spans),
+        };
+      })
+      .sort((left, right) => left.order - right.order)
+      .map(({ order: _order, ...excerpt }) => excerpt);
+  }
+
+  const sourceText =
+    clauses.value.find((clause) =>
+      clause.candidateIDs.includes(candidate.candidate_id),
+    )?.text.trim() ||
+    candidate.source_text.trim() ||
+    "";
+  if (!sourceText) return [];
+  return [
+    {
+      key: `candidate-${candidate.candidate_id}`,
+      sourceLabel:
+        articleLabelFromSection(candidate.source_section) ||
+        candidate.source_section ||
+        "招生章程原文",
+      segments: highlightRuleEvidence(
+        sourceText,
+        candidate.normalized_rule_json,
+      ),
+    },
+  ];
 }
 
 function clauseEvidenceSegments(clause: CharterClause) {
@@ -1757,9 +1787,6 @@ function parseDiagnosticLocation(
                 已人工排除：
                 {{ (clause.sourceUnit.affected_major_names ?? []).join("、") }}
               </span>
-              <button type="button" class="secondary compact-button" @click.stop="openMissingFeedback(clause)">
-                这里漏掉了规则
-              </button>
               <span
                 v-for="feedback in feedbackForClause(clause)"
                 :key="feedback.feedback_id"
@@ -1781,6 +1808,14 @@ function parseDiagnosticLocation(
               >
                 重试任务
               </button>
+              <button
+                type="button"
+                class="secondary compact-button charter-missing-rule-button"
+                :disabled="busy"
+                @click.stop="openMissingFeedback(clause)"
+              >
+                反馈漏抽
+              </button>
             </div>
           </article>
         </div>
@@ -1794,16 +1829,41 @@ function parseDiagnosticLocation(
             <p>点击规则可定位左侧条款；认为抽取错误时提交审核说明。</p>
           </div>
           <div class="admin-page-actions">
-            <button
+            <div
               v-if="review.document_review_status !== 'COMPLETED'"
-              type="button"
-              class="secondary"
-              :disabled="!canCompleteReview"
-              @click="completeReview"
+              class="charter-completion-action"
             >
-              完成抽取审核
-            </button>
-            <a v-else class="secondary button-link" href="#charter-approval">
+              <button
+                type="button"
+                :class="{
+                  secondary: !canCompleteReview,
+                  'charter-complete-review-button': canCompleteReview,
+                }"
+                :disabled="!canCompleteReview"
+                :aria-busy="completeReviewSubmitting"
+                @click="openCompleteReviewConfirm"
+              >
+                {{
+                  completeReviewSubmitting
+                    ? "正在完成审核…"
+                    : "完成抽取审核"
+                }}
+              </button>
+              <small
+                v-if="completionStatusText"
+                class="charter-completion-hint"
+                :data-ready="
+                  review.readiness.can_complete_review ? 'true' : 'false'
+                "
+              >
+                {{ completionStatusText }}
+              </small>
+            </div>
+            <a
+              v-else
+              class="button-link charter-complete-review-button"
+              href="#charter-approval"
+            >
               进入章程审批
             </a>
           </div>
@@ -1846,81 +1906,33 @@ function parseDiagnosticLocation(
                 {{ candidateStatusLabel(candidate.review_status) }}
               </span>
             </header>
-            <section
-              v-if="candidateHasAbstractSummary(candidate)"
-              class="charter-rule-abstract-summary"
-            >
-              <div
-                v-if="candidateConditionSummary(candidate).length"
-                class="charter-rule-conditions"
-              >
-                <div
-                  v-for="condition in candidateConditionSummary(candidate)"
-                  :key="condition.label"
-                  class="charter-rule-condition"
-                >
-                  <span>{{ condition.label }}</span>
-                  <strong>{{ condition.value }}</strong>
-                  <small v-if="condition.note">{{ condition.note }}</small>
-                </div>
-              </div>
-              <div
-                v-if="candidateMajorNames(candidate).length"
-                class="charter-rule-major-scope"
-              >
-                <header>
-                  <span>专业作用对象</span>
-                  <strong>
-                    {{ candidateMajorNames(candidate).length }} 个专业
-                  </strong>
-                </header>
-                <p class="charter-rule-major-names">
-                  {{ candidateMajorNames(candidate).join("、") }}
-                </p>
-              </div>
-              <p
-                v-if="candidateTemplateApplicability(candidate)"
-                class="charter-rule-template-applicability"
-              >
-                <strong>模板适用范围：</strong>
-                {{ candidateTemplateApplicability(candidate) }}
-              </p>
-            </section>
-            <details
-              v-if="candidateEvidence(candidate).length"
+            <ClauseEvidenceDisclosure
+              v-for="excerpt in candidateEvidenceExcerpts(candidate)"
+              :key="excerpt.key"
               class="charter-rule-evidence-disclosure"
-              :open="!candidateHasAbstractSummary(candidate)"
-              @click.stop
+              :segments="excerpt.segments"
+              :source-label="excerpt.sourceLabel"
+            />
+            <p
+              v-if="!candidateEvidenceExcerpts(candidate).length"
+              class="charter-rule-evidence-missing"
             >
-              <summary>
-                查看原文证据（{{ candidateEvidence(candidate).length }}）
-              </summary>
-              <div class="charter-rule-evidence-list">
-                <blockquote
-                  v-for="evidence in candidateEvidence(candidate)"
-                  :key="evidence.evidence_id"
-                  class="charter-rule-evidence"
-                >
-                  <span class="charter-rule-evidence-role">
-                    {{ evidenceRoleLabel(evidence.role) }}
-                  </span>
-                  <p>{{ evidence.quote }}</p>
-                  <small>{{ evidenceSourceSection(evidence) }}</small>
-                </blockquote>
-              </div>
-            </details>
-            <blockquote
-              v-else-if="
-                review?.review_validity === 'LEGACY' &&
-                candidateEvidenceText(candidate)
-              "
-              class="charter-rule-evidence"
-            >
-              {{ candidateEvidenceText(candidate) }}
-            </blockquote>
-            <p v-else class="charter-rule-evidence-missing">
               未能自动定位到可靠原文证据，请根据条款位置人工核对。
             </p>
+            <section
+              class="charter-rule-statement"
+              aria-label="规则内容"
+              @click.stop
+            >
+              <div class="charter-rule-field" data-kind="scope">
+                <span>适用范围</span>
+                <p>{{ candidateRulePresentation(candidate).scope }}</p>
+              </div>
+              <div class="charter-rule-field" data-kind="logic">
+                <span>判断逻辑</span>
+                <p>{{ candidateRulePresentation(candidate).logic }}</p>
+              </div>
+            </section>
             <div
               v-if="
                 candidate.scope_compilation?.scope_basis ===
@@ -1949,17 +1961,10 @@ function parseDiagnosticLocation(
               {{ candidate.scope_confirmation.confirmed_by }}
               确认：{{ candidate.scope_confirmation.rationale }}
             </p>
-            <details
-              class="technical-details compact-details"
-              @click.stop
-            >
-              <summary>查看规则解释</summary>
-              <p>{{ ruleSummary(candidate) }}</p>
-            </details>
             <div class="charter-rule-actions">
               <button
                 type="button"
-                class="secondary compact-button"
+                class="secondary compact-button charter-rule-reject-button"
                 :disabled="candidate.review_status === 'REJECTED'"
                 @click.stop="openWrongFeedback(candidate)"
               >
@@ -1996,6 +2001,71 @@ function parseDiagnosticLocation(
         </div>
       </article>
     </section>
+
+    <div
+      v-if="completeReviewConfirmOpen"
+      class="coverage-modal-backdrop"
+      @click.self="closeCompleteReviewConfirm"
+    >
+      <section
+        class="coverage-modal charter-completion-confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="complete-review-title"
+      >
+        <header>
+          <div>
+            <span class="panel-kicker">审核结果签署</span>
+            <h2 id="complete-review-title">确认完成抽取审核？</h2>
+          </div>
+          <button
+            type="button"
+            class="secondary compact-button"
+            :disabled="completeReviewSubmitting"
+            @click="closeCompleteReviewConfirm"
+          >
+            关闭
+          </button>
+        </header>
+        <p>
+          完成后将以当前审核人的身份签署本次审核证据快照，并进入章程审批。
+        </p>
+        <dl class="coverage-dialog-summary">
+          <div>
+            <dt>审核章程</dt>
+            <dd>{{ review?.selected_document.title }}</dd>
+          </div>
+          <div>
+            <dt>规则数量</dt>
+            <dd>{{ candidates.length }} 条</dd>
+          </div>
+          <div>
+            <dt>当前状态</dt>
+            <dd>影响审核完成的阻断问题已全部处理</dd>
+          </div>
+        </dl>
+        <p v-if="error" class="admin-alert error">{{ error }}</p>
+        <footer>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="completeReviewSubmitting"
+            @click="closeCompleteReviewConfirm"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="charter-complete-review-button"
+            :disabled="completeReviewSubmitting"
+            :aria-busy="completeReviewSubmitting"
+            @click="completeReview"
+          >
+            {{ completeReviewSubmitting ? "正在完成审核…" : "确认并完成审核" }}
+          </button>
+        </footer>
+      </section>
+    </div>
 
     <div v-if="exceptionUnit" class="coverage-modal-backdrop">
       <section class="coverage-modal charter-feedback-modal" role="dialog" aria-modal="true">

@@ -1123,8 +1123,8 @@ func loadCharterRuleSetExecutionSnapshot(
 		 AND semantic.semantic_rule_id = semantic_member.semantic_rule_id
 		 AND semantic.status = 'CURRENT'
 		WHERE member.rule_set_id = $1::uuid
-		ORDER BY semantic.semantic_identity_sha256,
-		         candidate.rule_template_id,
+		ORDER BY COALESCE(semantic.semantic_identity_sha256, ''),
+		         COALESCE(candidate.rule_template_id, ''),
 		         candidate.compile_status`,
 		ruleSet.RuleSetID,
 	)

@@ -19,6 +19,7 @@ import type {
 import AdminHeader from "./AdminHeader.vue";
 import {
   bindingQualityLabel,
+  humanizeReviewMessage,
   ruleSetStatusLabel,
   sampleStatusLabel,
 } from "./charterRuleReviewModel";
@@ -109,7 +110,9 @@ async function run(action: () => Promise<void>): Promise<void> {
     if (cause instanceof GatewayError && cause.status === 401) {
       authRequired.value = true;
     } else {
-      error.value = cause instanceof Error ? cause.message : String(cause);
+      error.value = humanizeReviewMessage(
+        cause instanceof Error ? cause.message : String(cause),
+      );
     }
   } finally {
     busy.value = false;
@@ -364,6 +367,8 @@ function enrollmentPlanCheckURL(rule: AdminCharterRuleSetRuleView): string {
     province: detail.value?.view.province ?? "",
     university_name: detail.value?.view.university_name ?? "",
     category: rule.category,
+    batch: rule.batch,
+    major_group: rule.matched_offers[0]?.major_group ?? "",
     major_names: rule.major_selectors.join("、"),
   });
   return `/admin/enrollment-plans.html?${query}`;
@@ -833,7 +838,7 @@ function formatTime(value: string | null): string {
               到招生计划中核对精确同名专业
             </a>
             <small class="rule-set-query-scope-note">
-              招生计划查询不限制批次，因此除了当前批次，还可能展示其他批次的同名专业行。
+              招生计划查询仅核对当前批次、当前专业组中的精确同名专业。
             </small>
             <small>
               质量：{{ qualityLabel(rule.quality_status) }} ·

@@ -13,6 +13,8 @@ type EnrollmentPlanQueryFilter struct {
 	Province        string
 	UniversityName  string
 	Category        string
+	Batch           string
+	MajorGroup      string
 	MajorNames      []string
 	Page            int
 	PageSize        int
@@ -61,6 +63,8 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 	filter.Province = strings.TrimSpace(filter.Province)
 	filter.UniversityName = strings.TrimSpace(filter.UniversityName)
 	filter.Category = strings.TrimSpace(filter.Category)
+	filter.Batch = strings.TrimSpace(filter.Batch)
+	filter.MajorGroup = strings.TrimSpace(filter.MajorGroup)
 	filter.MajorNames = normalizedEnrollmentPlanMajorNames(filter.MajorNames)
 	if filter.Page <= 0 {
 		filter.Page = 1
@@ -93,14 +97,21 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 		      ) = btrim($3)
 		  )
 		  AND ($4 = '' OR btrim(plan.category) = btrim($4))
+			  AND ($5 = '' OR btrim(plan.batch) = btrim($5))
+			  AND (
+			      $6 = ''
+			      OR btrim(COALESCE(plan.major_group, '')) = btrim($6)
+			  )
 		  AND (
-		      cardinality($5::text[]) = 0
-		      OR btrim(plan.major_name) = ANY($5::text[])
+			      cardinality($7::text[]) = 0
+			      OR btrim(plan.major_name) = ANY($7::text[])
 		  )`,
 		filter.ApplicationYear,
 		filter.Province,
 		filter.UniversityName,
 		filter.Category,
+		filter.Batch,
+		filter.MajorGroup,
 		filter.MajorNames,
 	).Scan(&total); err != nil {
 		return EnrollmentPlanQueryResult{}, err
@@ -139,18 +150,25 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 		      ) = btrim($3)
 		  )
 		  AND ($4 = '' OR btrim(plan.category) = btrim($4))
+			  AND ($5 = '' OR btrim(plan.batch) = btrim($5))
+			  AND (
+			      $6 = ''
+			      OR btrim(COALESCE(plan.major_group, '')) = btrim($6)
+			  )
 		  AND (
-		      cardinality($5::text[]) = 0
-		      OR btrim(plan.major_name) = ANY($5::text[])
+			      cardinality($7::text[]) = 0
+			      OR btrim(plan.major_name) = ANY($7::text[])
 		  )
 		ORDER BY plan.year DESC, plan.province, plan.university_name,
 		         plan.category, plan.batch, plan.major_group,
 		         plan.major_code, plan.id
-		LIMIT $6 OFFSET $7`,
+			LIMIT $8 OFFSET $9`,
 		filter.ApplicationYear,
 		filter.Province,
 		filter.UniversityName,
 		filter.Category,
+		filter.Batch,
+		filter.MajorGroup,
 		filter.MajorNames,
 		filter.PageSize,
 		offset,

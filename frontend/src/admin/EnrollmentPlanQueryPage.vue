@@ -23,6 +23,8 @@ const applicationYear = ref("");
 const province = ref("");
 const universityName = ref("");
 const category = ref("");
+const batch = ref("");
+const majorGroup = ref("");
 const majorNames = ref("");
 const page = ref(1);
 const pageSize = ref(20);
@@ -87,6 +89,8 @@ async function loadInitial(): Promise<void> {
     category.value = initial.options.categories.includes(requestedCategory)
       ? requestedCategory
       : "";
+    batch.value = params.get("batch") ?? "";
+    majorGroup.value = params.get("major_group") ?? "";
     majorNames.value = params.get("major_names") ?? "";
     await searchPage();
   });
@@ -101,6 +105,8 @@ async function searchPage(): Promise<void> {
       province: province.value.trim(),
       universityName: universityName.value.trim(),
       category: category.value,
+      batch: batch.value.trim(),
+      majorGroup: majorGroup.value.trim(),
       majorNames: majorNames.value.trim(),
       page: page.value,
       pageSize: pageSize.value,
@@ -123,6 +129,8 @@ async function resetSearch(): Promise<void> {
   province.value = "";
   universityName.value = "";
   category.value = "";
+  batch.value = "";
+  majorGroup.value = "";
   majorNames.value = "";
   applicationYear.value =
     options.value.application_years[0]?.toString() ?? "";
@@ -204,6 +212,24 @@ function formatTuition(value: number | null): string {
             {{ item }}
           </option>
         </select>
+      </label>
+      <label>
+        批次
+        <input
+          v-model="batch"
+          aria-label="批次"
+          placeholder="精确输入批次，例如 本科批"
+          @keydown.enter="submitSearch"
+        />
+      </label>
+      <label>
+        专业组
+        <input
+          v-model="majorGroup"
+          aria-label="专业组"
+          placeholder="精确输入专业组，例如 （315）"
+          @keydown.enter="submitSearch"
+        />
       </label>
       <label class="enrollment-plan-major-filter">
         专业名称

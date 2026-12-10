@@ -271,28 +271,36 @@ describe("charter rule review page", () => {
     expect(wrapper.text()).toContain("其他专业不限语种");
     expect(wrapper.text()).not.toContain("专业范围已唯一编译");
     expect(wrapper.text()).not.toContain("专业组 （01） / 代码 11 / 英语");
-    const conditionSummary = wrapper.get(".charter-rule-conditions");
-    expect(conditionSummary.text()).toContain("限制条件");
-    expect(conditionSummary.text()).toContain("高考外语语种 ≠ 英语");
-    expect(conditionSummary.text()).toContain(
-      "当高考外语语种不等于英语时，判定为不符合",
-    );
-    const explanationSummary = wrapper
-      .findAll(".charter-rule-card .technical-details > summary")
-      .find((summary) => summary.text() === "查看规则解释");
-    expect(explanationSummary).toBeTruthy();
-    await explanationSummary!.trigger("click");
+    expect(wrapper.find(".charter-rule-conditions").exists()).toBe(false);
+    expect(wrapper.find(".charter-rule-major-scope").exists()).toBe(false);
+    const evidence = wrapper.get(".charter-rule-evidence-disclosure");
+    expect(evidence.text()).toContain("查看原文证据");
+    expect(evidence.text()).toContain("报考英语专业的考生，");
+    expect(evidence.text()).toContain("外语语种要求为英语。");
+    expect(evidence.text()).not.toContain("定向就业生");
     expect(
-      explanationSummary!.element.parentElement?.textContent,
-    ).toContain("适用范围：仅限英语、翻译专业");
+      evidence.findAll("mark").map((mark) => mark.text()),
+    ).toContain("外语语种要求为英语。");
+    const statement = wrapper.get(".charter-rule-statement");
     expect(
-      explanationSummary!.element.parentElement?.textContent,
-    ).toContain(
-      "判定逻辑：当高考外语语种不等于英语时，判定为不符合",
-    );
-    expect(wrapper.get(".charter-rule-evidence").text()).toContain(
-      "报考英语专业的考生，外语语种要求为英语。",
-    );
+      statement
+        .findAll(".charter-rule-field > span")
+        .map((label) => label.text()),
+    ).toEqual(["适用范围", "判断逻辑"]);
+    expect(
+      statement.get('[data-kind="scope"] p').text(),
+    ).toBe("仅限英语、翻译专业");
+    expect(
+      statement.get('[data-kind="logic"] p').text(),
+    ).toBe("当高考外语语种不等于英语时，判定为不符合。");
+    expect(statement.find('[data-kind="detail"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("查看规则解释");
+    expect(
+      Boolean(
+        evidence.element.compareDocumentPosition(statement.element) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
     expect(wrapper.get(".charter-clause-text mark").text()).toContain(
       "报考英语专业的考生",
     );
@@ -324,7 +332,7 @@ describe("charter rule review page", () => {
     getElementSpy.mockRestore();
     const missing = wrapper
       .findAll("button")
-      .find((button) => button.text() === "这里漏掉了规则");
+      .find((button) => button.text() === "反馈漏抽");
     expect(missing).toBeTruthy();
     await missing!.trigger("click");
 
@@ -333,6 +341,84 @@ describe("charter rule review page", () => {
       "原文明确存在不得录取、限报或退档条件",
     );
     expect(wrapper.text()).not.toContain("MISSING_HARD_REQUIREMENT");
+    wrapper.unmount();
+  });
+
+  it("prioritizes the completion action and confirms the named sign-off", async () => {
+    const payload = reviewPayload() as any;
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.readiness.legacy = false;
+    payload.readiness.can_complete_review = true;
+    payload.readiness.blockers = [];
+    let completed = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+            "/v1/admin/charter-rule-reviews/batch-1:complete" &&
+          init?.method === "POST"
+        ) {
+          completed = true;
+          return jsonResponse({
+            ...payload,
+            document_review_status: "COMPLETED",
+            review_completed_by: "审核员",
+          });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.get(".charter-completion-hint").text()).toBe(
+      "审核问题已全部处理",
+    );
+    const action = wrapper.get(
+      ".charter-completion-action .charter-complete-review-button",
+    );
+    expect(action.classes()).not.toContain("secondary");
+    await action.trigger("click");
+
+    const dialog = wrapper.get(".charter-completion-confirm");
+    expect(dialog.text()).toContain("确认完成抽取审核？");
+    expect(dialog.text()).toContain("签署本次审核证据快照");
+    const confirm = dialog
+      .findAll("button")
+      .find((button) => button.text() === "确认并完成审核");
+    await confirm!.trigger("click");
+    await flushPromises();
+
+    expect(completed).toBe(true);
+    expect(wrapper.find(".charter-completion-confirm").exists()).toBe(false);
+    expect(wrapper.text()).toContain("进入章程审批");
     wrapper.unmount();
   });
 
@@ -378,7 +464,7 @@ describe("charter rule review page", () => {
 
     const missing = wrapper
       .findAll("button")
-      .find((button) => button.text() === "这里漏掉了规则");
+      .find((button) => button.text() === "反馈漏抽");
     expect(missing).toBeTruthy();
     await missing!.trigger("click");
 
@@ -412,7 +498,7 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
-  it("summarizes subject-table conditions and aggregates major names", async () => {
+  it("shows related source rows before one readable rule statement", async () => {
     const payload = reviewPayload() as any;
     const candidate = payload.candidates[0];
     candidate.rule_template_semantic = {
@@ -485,35 +571,34 @@ describe("charter rule review page", () => {
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
 
-    const conditions = wrapper.get(".charter-rule-conditions");
-    expect(conditions.text()).toContain("选考科目要求（改革省）");
-    expect(conditions.text()).toContain("物理");
-    expect(conditions.text()).toContain("科类（非改革省）");
-    expect(conditions.text()).toContain("理工");
-    expect(wrapper.get(".charter-rule-major-names").text()).toContain(
-      "风景园林、建筑学、城乡规划",
+    expect(wrapper.find(".charter-rule-conditions").exists()).toBe(false);
+    expect(wrapper.find(".charter-rule-major-scope").exists()).toBe(false);
+    const evidence = wrapper.get(".charter-rule-evidence-disclosure");
+    expect(
+      evidence.findAll("mark").map((mark) => mark.text()),
+    ).toEqual([
+      "| 18 | 风景园林学院 | 风景园林 | 4年 | 5900 | 物理 | 理工 |",
+      "| 20 | 风景园林学院 | 建筑学 | 5年 | 5900 | 物理 | 理工 |",
+      "| 21 | 风景园林学院 | 城乡规划 | 5年 | 5900 | 物理 | 理工 |",
+    ]);
+    const statement = wrapper.get(".charter-rule-statement");
+    expect(statement.get('[data-kind="scope"] p').text()).toBe(
+      "仅限风景园林、建筑学、城乡规划专业",
     );
-    expect(wrapper.get(".charter-rule-major-names").text()).not.toContain(
+    expect(statement.get('[data-kind="logic"] p').text()).toBe(
+      "当考生不满足选考要求“首选物理，再选不限”时，判定为不符合。",
+    );
+    expect(statement.find('[data-kind="detail"]').exists()).toBe(false);
+    expect(statement.text()).not.toContain(
       "不应展示的省份计划专业",
     );
-    expect(wrapper.get(".charter-rule-major-names").text()).not.toContain(
-      "4年",
-    );
-    expect(
-      wrapper.get(".charter-rule-evidence-disclosure").attributes("open"),
-    ).toBeUndefined();
+    expect(wrapper.find(".charter-rule-explanation").exists()).toBe(false);
     expect(wrapper.find(".charter-rule-scope-summary").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("查看专业映射明细");
     const ruleCard = wrapper.get(".charter-rule-card");
-    await wrapper
-      .get(".charter-rule-evidence-disclosure > summary")
-      .trigger("click");
+    await wrapper.get(".clause-evidence-disclosure header").trigger("click");
     expect(ruleCard.classes()).not.toContain("active");
-    const explanation = ruleCard
-      .findAll(".technical-details > summary")
-      .find((summary) => summary.text() === "查看规则解释");
-    expect(explanation).toBeTruthy();
-    await explanation!.trigger("click");
+    await wrapper.get(".charter-rule-field").trigger("click");
     expect(ruleCard.classes()).not.toContain("active");
     wrapper.unmount();
   });
@@ -566,7 +651,7 @@ describe("charter rule review page", () => {
 
     const missing = wrapper
       .findAll("button")
-      .find((button) => button.text() === "这里漏掉了规则");
+      .find((button) => button.text() === "反馈漏抽");
     await missing!.trigger("click");
     const modal = wrapper.get(".charter-feedback-modal");
     await modal.get('input[type="radio"]').setValue();
@@ -862,14 +947,16 @@ describe("charter rule review page", () => {
     expect(
       wrapper.findAll(".charter-clause-text mark").map((mark) => mark.text()),
     ).toEqual(["外语语种要求为英语。", "应届高中毕业考生。"]);
-    const cards = wrapper.findAll(
-      ".charter-rules-panel .charter-rule-evidence",
+    const excerpts = wrapper.findAll(
+      ".charter-rules-panel .clause-evidence-disclosure",
     );
-    expect(cards).toHaveLength(2);
-    expect(cards[0].text()).toContain("限制条件");
-    expect(cards[0].text()).toContain("外语语种要求为英语。");
-    expect(cards[1].text()).toContain("补充依据");
-    expect(cards[1].text()).toContain("应届高中毕业考生。");
+    expect(excerpts).toHaveLength(2);
+    expect(excerpts[0].text()).toContain("第十七条");
+    expect(excerpts[0].get("mark").text()).toBe("外语语种要求为英语。");
+    expect(excerpts[0].text()).not.toContain("限制条件");
+    expect(excerpts[1].text()).toContain("第十八条");
+    expect(excerpts[1].get("mark").text()).toBe("应届高中毕业考生。");
+    expect(excerpts[1].text()).not.toContain("补充依据");
     expect(
       wrapper.find(".charter-rules-panel").text(),
     ).not.toContain("已合并 2 条候选");
@@ -1024,7 +1111,10 @@ describe("charter rule review page", () => {
     expect(units).toHaveLength(1);
     expect(units[0].text()).toContain("第十八条 定向就业生");
     expect(units[0].findAll(".admin-chip")).toHaveLength(0);
-    expect(units[0].text()).toContain("这里漏掉了规则");
+    expect(units[0].text()).toContain("反馈漏抽");
+    expect(
+      units[0].get(".charter-missing-rule-button").classes(),
+    ).not.toContain("prominent");
 
     await wrapper
       .get('[data-unit-filter="exceptions"]')
@@ -1245,7 +1335,7 @@ describe("charter rule review page", () => {
     expect(
       wrapper
         .findAll(".charter-clause button")
-        .filter((button) => button.text() === "这里漏掉了规则").length,
+        .filter((button) => button.text() === "反馈漏抽").length,
     ).toBeGreaterThan(0);
     wrapper.unmount();
   });
@@ -1495,5 +1585,94 @@ describe("charter rule review page", () => {
       .find((button) => button.text() === "请先查看并确认");
     expect(publish?.attributes("disabled")).toBeDefined();
     wrapper.unmount();
+  });
+
+  it("retries readiness and clears a stale storage error after recovery", async () => {
+    vi.useFakeTimers();
+    let readinessCalls = 0;
+    const payload = reviewPayload() as any;
+    const ruleSet = {
+      rule_set_id: "rule-set-1",
+      batch_id: "batch-1",
+      doc_id: "charter:00000000-0000-0000-0000-000000000001",
+      revision: 1,
+      status: "PROJECTING",
+      selected_provinces: ["湖南"],
+      rule_count: 1,
+      rules_sha256: "a".repeat(64),
+      approved_by: "reviewer",
+      approved_at: "2026-12-04T10:00:00Z",
+      error_message: "",
+    };
+    const readiness = {
+      rule_set_id: "rule-set-1",
+      status: "PROJECTING",
+      publish_ready: false,
+      blocking_reasons: ["PROVINCE_PROJECTION_NOT_READY"],
+      view_confirmed: false,
+      view_confirmed_by: "",
+      view_confirmed_at: null,
+      provinces: [],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: ruleSet });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/rule-set-1/readiness"
+        ) {
+          readinessCalls += 1;
+          if (readinessCalls === 1) {
+            return new Response(
+              JSON.stringify({ message: "ADMIN_STORE_UNAVAILABLE" }),
+              {
+                status: 503,
+                headers: { "Content-Type": "application/json" },
+              },
+            );
+          }
+          return jsonResponse(readiness);
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    try {
+      await flushPromises();
+      expect(wrapper.find("p.admin-alert.error").exists()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await flushPromises();
+
+      expect(readinessCalls).toBeGreaterThan(1);
+      expect(wrapper.find("p.admin-alert.error").exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
   });
 });

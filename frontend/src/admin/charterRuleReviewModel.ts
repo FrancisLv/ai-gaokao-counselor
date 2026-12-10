@@ -268,7 +268,11 @@ export function groupReviewBlockers(
 }
 
 export function humanizeReviewMessage(message: string): string {
-  let result = message;
+  let result = message
+    .split("ADMIN_STORE_UNAVAILABLE")
+    .join("后台存储暂时不可用，请稍后重试")
+    .split("ADMIN_CONFLICT")
+    .join("当前规则集状态已变化，请刷新后重试");
   for (const code of [
     "EXTRACTION_LEGACY_READ_ONLY",
     "EXTRACTION_REVIEW_NOT_COMPLETED",

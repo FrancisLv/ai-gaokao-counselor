@@ -47,6 +47,10 @@ describe("enrollment plan query page", () => {
         encodeURIComponent("中国农业大学") +
         "&category=" +
         encodeURIComponent("物理类") +
+        "&batch=" +
+        encodeURIComponent("本科批") +
+        "&major_group=" +
+        encodeURIComponent("（315）") +
         "&major_names=" +
         encodeURIComponent("农学、园艺"),
     );
@@ -90,7 +94,17 @@ describe("enrollment plan query page", () => {
       "中国农业大学",
     );
     expect(linkedQuery.searchParams.get("category")).toBe("物理类");
+    expect(linkedQuery.searchParams.get("batch")).toBe("本科批");
+    expect(linkedQuery.searchParams.get("major_group")).toBe("（315）");
     expect(linkedQuery.searchParams.get("major_names")).toBe("农学、园艺");
+    expect(
+      (wrapper.get('input[aria-label="批次"]').element as HTMLInputElement)
+        .value,
+    ).toBe("本科批");
+    expect(
+      (wrapper.get('input[aria-label="专业组"]').element as HTMLInputElement)
+        .value,
+    ).toBe("（315）");
 
     const majorInput = wrapper.get(
       'input[placeholder="多个专业用顿号分隔，例如 农学、园艺"]',
@@ -104,6 +118,8 @@ describe("enrollment plan query page", () => {
 
     const exactSearch = requests.at(-1)!;
     expect(exactSearch.searchParams.get("major_names")).toBe("农学、园艺");
+    expect(exactSearch.searchParams.get("batch")).toBe("本科批");
+    expect(exactSearch.searchParams.get("major_group")).toBe("（315）");
     expect(exactSearch.searchParams.get("page")).toBe("1");
 
     const next = wrapper

@@ -50,6 +50,12 @@ describe("charter rule review model", () => {
     expect(humanizeReviewMessage(
       "EXTRACTION_REVIEW_NOT_COMPLETED、COVERAGE_UNSUPPORTED_UNITS",
     )).toBe("请先完成抽取审核、仍有条款无法转成规则");
+    expect(humanizeReviewMessage("ADMIN_STORE_UNAVAILABLE")).toBe(
+      "后台存储暂时不可用，请稍后重试",
+    );
+    expect(humanizeReviewMessage("ADMIN_CONFLICT")).toBe(
+      "当前规则集状态已变化，请刷新后重试",
+    );
     expect(parseDiagnosticLabel("TABLE_RELATION_LOST")).toBe(
       "表格结构可能丢失",
     );

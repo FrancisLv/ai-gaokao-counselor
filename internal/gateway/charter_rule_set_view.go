@@ -648,64 +648,73 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			Batch:            row.Batch,
 			MatchedOffers:    row.MatchedOffers,
 		}
-		scope, err := executableRuleScope(binding)
+		expandedBindings, err := expandCharterRuleSetViewBindings(binding)
 		if err != nil {
 			return CharterRuleSetProvinceDetail{}, err
 		}
-		var scopeValue struct {
-			MajorCodes []string `json:"major_codes"`
-		}
-		if err := json.Unmarshal(scope, &scopeValue); err != nil {
-			return CharterRuleSetProvinceDetail{}, err
-		}
-		offers, majorGroups, err := p.charterRuleSetViewOffers(
-			ctx,
-			binding,
-			scopeValue.MajorCodes,
-			row.MajorSelectors,
-		)
-		if err != nil {
-			return CharterRuleSetProvinceDetail{}, err
-		}
-		evidenceID := "evidence_" + ruleReviewHash(
-			binding.TemplateID + "\x00" + releaseID,
-		)[:24]
-		reviewStatus := "PREVIEW"
-		if ruleSet.Status == "PUBLISHED" {
-			reviewStatus = "PUBLISHED"
-		}
-		directOfferCount := 0
-		for _, offer := range offers {
-			if offer.MatchKind == "DIRECT" {
-				directOfferCount++
+		for _, expandedBinding := range expandedBindings {
+			scope, err := executableRuleScope(expandedBinding)
+			if err != nil {
+				return CharterRuleSetProvinceDetail{}, err
 			}
+			var scopeValue struct {
+				MajorCodes []string `json:"major_codes"`
+			}
+			if err := json.Unmarshal(scope, &scopeValue); err != nil {
+				return CharterRuleSetProvinceDetail{}, err
+			}
+			offers, majorGroups, err := p.charterRuleSetViewOffers(
+				ctx,
+				expandedBinding,
+				scopeValue.MajorCodes,
+				row.MajorSelectors,
+			)
+			if err != nil {
+				return CharterRuleSetProvinceDetail{}, err
+			}
+			evidenceID := "evidence_" + ruleReviewHash(
+				expandedBinding.TemplateID + "\x00" + releaseID,
+			)[:24]
+			reviewStatus := "PREVIEW"
+			if ruleSet.Status == "PUBLISHED" {
+				reviewStatus = "PUBLISHED"
+			}
+			directOfferCount := 0
+			for _, offer := range offers {
+				if offer.MatchKind == "DIRECT" {
+					directOfferCount++
+				}
+			}
+			detail.Rules = append(detail.Rules, CharterRuleSetRuleView{
+				RuleID: executableRuleID(
+					ruleSet.RuleSetID,
+					expandedBinding,
+				),
+				RuleKey:                   row.RuleKey,
+				RuleType:                  row.RuleType,
+				Category:                  row.Category,
+				Batch:                     row.Batch,
+				QualityStatus:             row.QualityStatus,
+				SourceSection:             row.SourceSection,
+				SourceText:                row.SourceText,
+				MajorSelectors:            row.MajorSelectors,
+				MajorCodes:                scopeValue.MajorCodes,
+				MatchedOffers:             offers,
+				MajorGroups:               majorGroups,
+				DirectOfferCount:          directOfferCount,
+				ContainedOfferCount:       len(offers) - directOfferCount,
+				MissingMajorNames:         row.MissingMajorNames,
+				AmbiguousMajorNames:       row.AmbiguousMajorNames,
+				ScopeJSON:                 string(scope),
+				RequiredProfileFieldsJSON: string(row.RequiredProfileFields),
+				ExpressionJSON:            string(row.Expression),
+				ReasonCode:                row.ReasonCode,
+				SourceChunkID:             row.SourceChunkID,
+				SourceSHA256:              row.SourceSHA256,
+				EvidenceID:                evidenceID,
+				ReviewStatus:              reviewStatus,
+			})
 		}
-		detail.Rules = append(detail.Rules, CharterRuleSetRuleView{
-			RuleID:                    executableRuleID(ruleSet.RuleSetID, binding),
-			RuleKey:                   row.RuleKey,
-			RuleType:                  row.RuleType,
-			Category:                  row.Category,
-			Batch:                     row.Batch,
-			QualityStatus:             row.QualityStatus,
-			SourceSection:             row.SourceSection,
-			SourceText:                row.SourceText,
-			MajorSelectors:            row.MajorSelectors,
-			MajorCodes:                scopeValue.MajorCodes,
-			MatchedOffers:             offers,
-			MajorGroups:               majorGroups,
-			DirectOfferCount:          directOfferCount,
-			ContainedOfferCount:       len(offers) - directOfferCount,
-			MissingMajorNames:         row.MissingMajorNames,
-			AmbiguousMajorNames:       row.AmbiguousMajorNames,
-			ScopeJSON:                 string(scope),
-			RequiredProfileFieldsJSON: string(row.RequiredProfileFields),
-			ExpressionJSON:            string(row.Expression),
-			ReasonCode:                row.ReasonCode,
-			SourceChunkID:             row.SourceChunkID,
-			SourceSHA256:              row.SourceSHA256,
-			EvidenceID:                evidenceID,
-			ReviewStatus:              reviewStatus,
-		})
 	}
 	if err := rows.Err(); err != nil {
 		return CharterRuleSetProvinceDetail{}, err
@@ -720,6 +729,14 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		return detail.Rules[i].RuleKey < detail.Rules[j].RuleKey
 	})
 	return detail, nil
+}
+
+func expandCharterRuleSetViewBindings(
+	binding charterExecutableBinding,
+) ([]charterExecutableBinding, error) {
+	return expandCharterExecutableBindings(
+		[]charterExecutableBinding{binding},
+	)
 }
 
 func (p *PostgresAdmin) charterRuleSetViewOffers(
