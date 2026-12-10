@@ -257,6 +257,7 @@ func loadCharterRuleReadinessCandidates(
 		       candidate.source_section, candidate.source_text,
 		       candidate.clause_classification,
 		       COALESCE(candidate.normalized_rule::text, ''),
+		       COALESCE(template_semantic.semantic::text, '{}'),
 		       COALESCE(scope_compilation.compilation::text, ''),
 		       COALESCE(scope_confirmation.confirmation::text, ''),
 		       candidate.compile_status, candidate.compile_reason,
@@ -268,6 +269,12 @@ func loadCharterRuleReadinessCandidates(
 		       COALESCE(semantic.representative_candidate_id::text, ''),
 		       COALESCE(semantic_members.candidate_ids, ARRAY[]::text[])
 		FROM rule_extraction_candidate candidate
+		LEFT JOIN LATERAL (
+		    SELECT to_jsonb(template) AS semantic
+		    FROM rule_template template
+		    WHERE template.template_id = candidate.rule_template_id
+		    LIMIT 1
+		) template_semantic ON TRUE
 		LEFT JOIN LATERAL (
 		    SELECT to_jsonb(scope) AS compilation
 		    FROM rule_major_scope_compilation scope
@@ -333,6 +340,7 @@ func loadCharterRuleReadinessCandidates(
 			&candidate.SourceText,
 			&candidate.ClauseClassification,
 			&candidate.NormalizedRuleJSON,
+			&candidate.RuleTemplateSemantic,
 			&candidate.ScopeCompilation,
 			&candidate.ScopeConfirmation,
 			&candidate.CompileStatus,

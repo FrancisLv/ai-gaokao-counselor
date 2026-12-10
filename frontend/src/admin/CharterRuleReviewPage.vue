@@ -41,19 +41,14 @@ import {
   groupReviewBlockers,
   humanizeReviewMessage,
   parseDiagnosticLabel,
-  scopeDiagnosticLabel,
   readinessBlockingLabel,
   ruleSetStatusLabel,
-  summarizeMajorScope,
   splitCharterClauses,
   selectRuleClauseExcerpt,
   visibleRuleCandidates,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
-  filterCandidatesByMajorScope,
-  majorScopeStatusLabel,
   type CharterClause,
-  type MajorScopeFilter,
   type RuleSourceUnitFilter,
 } from "./charterRuleReviewModel";
 import { explainRule } from "./ruleExplanation";
@@ -72,7 +67,6 @@ const selectedDocumentID = ref("");
 const selectedCandidateID = ref("");
 const selectedClauseID = ref("");
 const unitFilter = ref<RuleSourceUnitFilter>("all");
-const majorScopeFilter = ref<MajorScopeFilter>("all");
 const parseDiagnosticFilter = ref<"ALL" | "BLOCKER" | "WARNING" | "INFO">(
   "ALL",
 );
@@ -119,14 +113,6 @@ const sourceUnitFilters: Array<{
   { value: "hard_cue", label: "重点条款" },
   { value: "zero_candidate", label: "无规则且未说明" },
 ];
-const majorScopeFilters: Array<{
-  value: MajorScopeFilter;
-  label: string;
-}> = [
-  { value: "all", label: "全部范围" },
-  { value: "scope_exception", label: "范围异常" },
-  { value: "all_majors_unconfirmed", label: "全部专业待确认" },
-];
 const parseDiagnosticFilters = ["ALL", "BLOCKER", "WARNING", "INFO"] as const;
 
 const canReview = computed(() =>
@@ -137,10 +123,7 @@ const canPublish = computed(() =>
 );
 const candidates = computed(() =>
   visibleRuleCandidates(
-    filterCandidatesByMajorScope(
-      review.value?.candidates ?? [],
-      majorScopeFilter.value,
-    ),
+    review.value?.candidates ?? [],
   ),
 );
 const charterApprovalBlockers = computed(() => {
@@ -1050,6 +1033,17 @@ function candidateConditionSummary(
 function candidateMajorNames(
   candidate: CharterRuleReviewCandidate,
 ): string[] {
+  const templateMajorNames =
+    candidate.rule_template_semantic?.source_major_names ?? [];
+  if (templateMajorNames.length) {
+    return [
+      ...new Set(
+        templateMajorNames
+          .map((name) => name.trim())
+          .filter(Boolean),
+      ),
+    ];
+  }
   let ruleMajorNames: string[] = [];
   try {
     const rule = JSON.parse(candidate.normalized_rule_json) as {
@@ -1067,7 +1061,6 @@ function candidateMajorNames(
     ...new Set(
       [
         ...ruleMajorNames,
-        ...(candidate.scope_compilation?.source_major_names ?? []),
       ]
         .map((name) => name.trim())
         .filter(Boolean),
@@ -1082,6 +1075,18 @@ function candidateHasAbstractSummary(
     candidateConditionSummary(candidate).length > 0 ||
     candidateMajorNames(candidate).length > 0
   );
+}
+
+function candidateTemplateApplicability(
+  candidate: CharterRuleReviewCandidate,
+): string {
+  const semantic = candidate.rule_template_semantic;
+  if (!semantic) return "";
+  const included = (semantic.applicable_provinces ?? []).filter(Boolean);
+  const excluded = (semantic.excluded_provinces ?? []).filter(Boolean);
+  if (included.length) return `原文仅限：${included.join("、")}`;
+  if (excluded.length) return `原文不含：${excluded.join("、")}`;
+  return "";
 }
 
 function clauseEvidenceSegments(clause: CharterClause) {
@@ -1794,21 +1799,6 @@ function parseDiagnosticLocation(
             </a>
           </div>
         </header>
-        <details class="review-advanced-filter">
-          <summary>筛选专业范围</summary>
-          <div class="charter-unit-filters" aria-label="专业范围筛选">
-            <button
-              v-for="filter in majorScopeFilters"
-              :key="filter.value"
-              type="button"
-              class="secondary compact-button"
-              :class="{ active: majorScopeFilter === filter.value }"
-              @click="majorScopeFilter = filter.value"
-            >
-              {{ filter.label }}
-            </button>
-          </div>
-        </details>
         <div
           v-if="reviewBlockerGroups.length"
           class="charter-rule-evidence-missing"
@@ -1869,7 +1859,7 @@ function parseDiagnosticLocation(
                 class="charter-rule-major-scope"
               >
                 <header>
-                  <span>专业范围</span>
+                  <span>专业作用对象</span>
                   <strong>
                     {{ candidateMajorNames(candidate).length }} 个专业
                   </strong>
@@ -1878,6 +1868,13 @@ function parseDiagnosticLocation(
                   {{ candidateMajorNames(candidate).join("、") }}
                 </p>
               </div>
+              <p
+                v-if="candidateTemplateApplicability(candidate)"
+                class="charter-rule-template-applicability"
+              >
+                <strong>模板适用范围：</strong>
+                {{ candidateTemplateApplicability(candidate) }}
+              </p>
             </section>
             <details
               v-if="candidateEvidence(candidate).length"
@@ -1914,96 +1911,34 @@ function parseDiagnosticLocation(
             <p v-else class="charter-rule-evidence-missing">
               未能自动定位到可靠原文证据，请根据条款位置人工核对。
             </p>
-            <section
-              v-if="candidate.scope_compilation"
-              class="charter-rule-scope-summary"
+            <div
+              v-if="
+                candidate.scope_compilation?.scope_basis ===
+                  'ALL_MAJORS_EXPLICIT' &&
+                candidate.scope_compilation.compiled_scope_status ===
+                  'NEEDS_REVIEW' &&
+                !candidate.scope_confirmation
+              "
+              class="charter-rule-evidence-missing"
             >
-              <header>
-                <div>
-                  <span class="panel-kicker">专业范围</span>
-                  <strong>
-                    {{ summarizeMajorScope(candidate.scope_compilation).headline }}
-                  </strong>
-                </div>
-                <span
-                  v-if="
-                    candidate.scope_compilation.compiled_scope_status !==
-                    'COMPILED'
-                  "
-                  class="admin-chip"
-                  data-tone="warning"
-                >
-                  {{
-                    majorScopeStatusLabel(
-                      candidate.scope_compilation.compiled_scope_status,
-                    )
-                  }}
-                </span>
-              </header>
-              <p class="charter-rule-scope-result">
-                {{ summarizeMajorScope(candidate.scope_compilation).categoryBreakdown }}
-                ·
-                {{ summarizeMajorScope(candidate.scope_compilation).matchSummary }}
-              </p>
-              <p
-                v-for="diagnostic in
-                  candidate.scope_compilation.compiled_scope_status ===
-                  'COMPILED'
-                    ? []
-                    : candidate.scope_compilation.diagnostics.filter(
-                        (item) => item.code !== 'MAJOR_SCOPE_MATCHED',
-                      )"
-                :key="`${candidate.candidate_id}-${diagnostic.code}`"
-                :title="diagnostic.code"
+              模型未提供明确“全部专业”证据，必须由审核员具名确认。
+              <button
+                type="button"
+                class="secondary compact-button"
+                :disabled="busy"
+                @click.stop="confirmAllMajors(candidate)"
               >
-                {{ scopeDiagnosticLabel(diagnostic.code) }}
-                <template v-if="diagnostic.source_major_name">
-                  · {{ diagnostic.source_major_name }}
-                </template>
-              </p>
-              <p
-                v-if="
-                  candidate.scope_compilation.scope_basis ===
-                    'ALL_MAJORS_EXPLICIT' &&
-                  candidate.scope_compilation.compiled_scope_status ===
-                    'NEEDS_REVIEW' &&
-                  !candidate.scope_confirmation
-                "
-              >
-                模型未提供明确全部专业证据，必须由审核员具名确认。
-                <button
-                  type="button"
-                  class="secondary compact-button"
-                  :disabled="busy"
-                  @click.stop="confirmAllMajors(candidate)"
-                >
-                  确认全部专业
-                </button>
-              </p>
-              <p v-else-if="candidate.scope_confirmation">
-                已由 {{ candidate.scope_confirmation.confirmed_by }}
-                确认：{{ candidate.scope_confirmation.rationale }}
-              </p>
-              <details
-                v-if="candidate.scope_compilation.compiled_offers.length"
-                class="technical-details compact-details"
-                @click.stop
-              >
-                <summary>
-                  查看专业映射明细（{{
-                    candidate.scope_compilation.compiled_offers.length
-                  }} 条）
-                </summary>
-                <p
-                  v-for="offer in candidate.scope_compilation.compiled_offers"
-                  :key="`${candidate.candidate_id}-${offer.major_group}-${offer.major_code}-${offer.major_name}`"
-                >
-                  {{ offer.category }} / {{ offer.batch }} /
-                  专业组 {{ offer.major_group }} / 代码 {{ offer.major_code }} /
-                  {{ offer.major_name }}
-                </p>
-              </details>
-            </section>
+                确认全部专业
+              </button>
+            </div>
+            <p
+              v-else-if="candidate.scope_confirmation"
+              class="charter-rule-template-applicability"
+            >
+              全部专业范围已由
+              {{ candidate.scope_confirmation.confirmed_by }}
+              确认：{{ candidate.scope_confirmation.rationale }}
+            </p>
             <details
               class="technical-details compact-details"
               @click.stop

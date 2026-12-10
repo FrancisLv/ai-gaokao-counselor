@@ -96,6 +96,7 @@ type CharterRuleReviewCandidate struct {
 	SourceText             string                      `json:"source_text"`
 	ClauseClassification   string                      `json:"clause_classification"`
 	NormalizedRuleJSON     string                      `json:"normalized_rule_json"`
+	RuleTemplateSemantic   json.RawMessage             `json:"rule_template_semantic"`
 	ScopeCompilation       json.RawMessage             `json:"scope_compilation"`
 	ScopeConfirmation      json.RawMessage             `json:"scope_confirmation"`
 	CompileStatus          string                      `json:"compile_status"`

@@ -983,6 +983,15 @@ export interface CharterRuleReviewCandidate {
   source_text: string;
   clause_classification: string;
   normalized_rule_json: string;
+  rule_template_semantic?: {
+    template_id?: string;
+    applicability_mode?: string;
+    applicable_provinces?: string[];
+    excluded_provinces?: string[];
+    source_scope_basis?: string;
+    source_major_names?: string[];
+    all_majors_explicit?: boolean;
+  } | null;
   scope_compilation?: CharterMajorScopeCompilation | null;
   scope_confirmation?: CharterRuleScopeConfirmation | null;
   compile_status: string;

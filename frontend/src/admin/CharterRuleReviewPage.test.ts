@@ -96,6 +96,15 @@ function reviewPayload() {
         clause_classification: "HARD_REQUIREMENT",
         normalized_rule_json:
           '{"rule_key":"english","rule_type":"SUBJECT_REQUIREMENT","major_names":["英语","翻译"],"scope":{"province":"湖南","application_year":2025,"category":"历史类","batch":"本科批","university_id":1},"required_profile_fields":["foreign_language"],"expression":{"op":"NEQ","field":"foreign_language","value":"英语"},"reason_code":"ENGLISH_ONLY"}',
+        rule_template_semantic: {
+          template_id: "rule_template_english",
+          applicability_mode: "ALL_PLAN_PROVINCES",
+          applicable_provinces: [],
+          excluded_provinces: [],
+          source_scope_basis: "NAMED_MAJORS",
+          source_major_names: ["英语", "翻译"],
+          all_majors_explicit: false,
+        },
         scope_compilation: {
           scope_basis: "NAMED_MAJORS",
           source_major_names: ["英语"],
@@ -261,7 +270,7 @@ describe("charter rule review page", () => {
     expect(wrapper.text()).toContain("外语语种要求为英语");
     expect(wrapper.text()).toContain("其他专业不限语种");
     expect(wrapper.text()).not.toContain("专业范围已唯一编译");
-    expect(wrapper.text()).toContain("专业组 （01） / 代码 11 / 英语");
+    expect(wrapper.text()).not.toContain("专业组 （01） / 代码 11 / 英语");
     const conditionSummary = wrapper.get(".charter-rule-conditions");
     expect(conditionSummary.text()).toContain("限制条件");
     expect(conditionSummary.text()).toContain("高考外语语种 ≠ 英语");
@@ -389,6 +398,15 @@ describe("charter rule review page", () => {
   it("summarizes subject-table conditions and aggregates major names", async () => {
     const payload = reviewPayload() as any;
     const candidate = payload.candidates[0];
+    candidate.rule_template_semantic = {
+      template_id: "rule_template_test",
+      applicability_mode: "ALL_PLAN_PROVINCES",
+      applicable_provinces: [],
+      excluded_provinces: [],
+      source_scope_basis: "NAMED_MAJORS",
+      source_major_names: ["风景园林", "建筑学", "城乡规划"],
+      all_majors_explicit: false,
+    };
     candidate.normalized_rule_json = JSON.stringify({
       rule_key: "subject-requirement-physics",
       rule_type: "SUBJECT_REQUIREMENT",
@@ -401,9 +419,7 @@ describe("charter rule review page", () => {
       },
     });
     candidate.scope_compilation.source_major_names = [
-      "风景园林",
-      "建筑学",
-      "城乡规划",
+      "不应展示的省份计划专业",
     ];
     candidate.evidence = [
       "| 18 | 风景园林学院 | 风景园林 | 4年 | 5900 | 物理 | 理工 |",
@@ -461,11 +477,16 @@ describe("charter rule review page", () => {
       "风景园林、建筑学、城乡规划",
     );
     expect(wrapper.get(".charter-rule-major-names").text()).not.toContain(
+      "不应展示的省份计划专业",
+    );
+    expect(wrapper.get(".charter-rule-major-names").text()).not.toContain(
       "4年",
     );
     expect(
       wrapper.get(".charter-rule-evidence-disclosure").attributes("open"),
     ).toBeUndefined();
+    expect(wrapper.find(".charter-rule-scope-summary").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("查看专业映射明细");
     const ruleCard = wrapper.get(".charter-rule-card");
     await wrapper
       .get(".charter-rule-evidence-disclosure > summary")

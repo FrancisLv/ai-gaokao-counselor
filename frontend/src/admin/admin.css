@@ -3237,21 +3237,6 @@ pre {
   color: #24558c;
 }
 
-.review-advanced-filter {
-  padding: 8px 16px 0;
-}
-
-.review-advanced-filter > summary {
-  color: #64748a;
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.review-advanced-filter .charter-unit-filters {
-  padding: 9px 0 4px;
-}
-
 .charter-parse-quality-panel {
   padding: 0 0 16px;
 }
@@ -3675,49 +3660,6 @@ details[open] > .charter-details-summary::after {
 
 .charter-rules-panel > .charter-rule-evidence-missing {
   margin: 12px 16px 0;
-}
-
-.charter-rule-scope-summary {
-  margin-top: 12px;
-  padding: 12px;
-  border: 1px solid #dfe6ef;
-  border-radius: 9px;
-  background: #f7f9fc;
-}
-
-.charter-rule-scope-summary > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.charter-rule-scope-summary > header div {
-  display: grid;
-  gap: 3px;
-}
-
-.charter-rule-scope-summary > header strong {
-  color: #26384f;
-  font-size: 14px;
-  line-height: 1.55;
-}
-
-.charter-rule-scope-summary > p {
-  margin: 7px 0 0;
-  color: #657389;
-  font-size: 11px;
-  line-height: 1.65;
-}
-
-.charter-rule-scope-summary .charter-rule-scope-result {
-  color: #2f5f8d;
-  font-size: 12px;
-  font-weight: 650;
-}
-
-.charter-rule-scope-summary details {
-  margin-top: 10px;
 }
 
 .charter-feedback-modal blockquote {
