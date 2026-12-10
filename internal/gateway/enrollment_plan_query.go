@@ -15,6 +15,7 @@ type EnrollmentPlanQueryFilter struct {
 	Category        string
 	Batch           string
 	MajorGroup      string
+	ProgramType     string
 	MajorNames      []string
 	Page            int
 	PageSize        int
@@ -23,6 +24,7 @@ type EnrollmentPlanQueryFilter struct {
 type EnrollmentPlanQueryOptions struct {
 	ApplicationYears []int    `json:"application_years"`
 	Categories       []string `json:"categories"`
+	ProgramTypes     []string `json:"program_types"`
 }
 
 type EnrollmentPlanQueryItem struct {
@@ -37,6 +39,7 @@ type EnrollmentPlanQueryItem struct {
 	MajorGroup      string   `json:"major_group"`
 	MajorCode       string   `json:"major_code"`
 	MajorName       string   `json:"major_name"`
+	PlanProgramType string   `json:"plan_program_type"`
 	PlanCount       int      `json:"plan_count"`
 	SubjectReq      string   `json:"subject_req"`
 	Duration        string   `json:"duration"`
@@ -65,6 +68,7 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 	filter.Category = strings.TrimSpace(filter.Category)
 	filter.Batch = strings.TrimSpace(filter.Batch)
 	filter.MajorGroup = strings.TrimSpace(filter.MajorGroup)
+	filter.ProgramType = strings.TrimSpace(filter.ProgramType)
 	filter.MajorNames = normalizedEnrollmentPlanMajorNames(filter.MajorNames)
 	if filter.Page <= 0 {
 		filter.Page = 1
@@ -102,9 +106,13 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 			      $6 = ''
 			      OR btrim(COALESCE(plan.major_group, '')) = btrim($6)
 			  )
+			  AND (
+			      $7 = ''
+			      OR btrim(plan.plan_program_type) = btrim($7)
+			  )
 		  AND (
-			      cardinality($7::text[]) = 0
-			      OR btrim(plan.major_name) = ANY($7::text[])
+			      cardinality($8::text[]) = 0
+			      OR btrim(plan.major_name) = ANY($8::text[])
 		  )`,
 		filter.ApplicationYear,
 		filter.Province,
@@ -112,6 +120,7 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 		filter.Category,
 		filter.Batch,
 		filter.MajorGroup,
+		filter.ProgramType,
 		filter.MajorNames,
 	).Scan(&total); err != nil {
 		return EnrollmentPlanQueryResult{}, err
@@ -129,6 +138,7 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 		       COALESCE(plan.major_group, ''),
 		       COALESCE(plan.major_code, ''),
 		       COALESCE(plan.major_name, ''),
+			       plan.plan_program_type,
 		       plan.plan_count,
 		       COALESCE(plan.subject_req, ''),
 		       COALESCE(plan.duration, major.duration, ''),
@@ -155,20 +165,25 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 			      $6 = ''
 			      OR btrim(COALESCE(plan.major_group, '')) = btrim($6)
 			  )
+			  AND (
+			      $7 = ''
+			      OR btrim(plan.plan_program_type) = btrim($7)
+			  )
 		  AND (
-			      cardinality($7::text[]) = 0
-			      OR btrim(plan.major_name) = ANY($7::text[])
+			      cardinality($8::text[]) = 0
+			      OR btrim(plan.major_name) = ANY($8::text[])
 		  )
 		ORDER BY plan.year DESC, plan.province, plan.university_name,
 		         plan.category, plan.batch, plan.major_group,
 		         plan.major_code, plan.id
-			LIMIT $8 OFFSET $9`,
+			LIMIT $9 OFFSET $10`,
 		filter.ApplicationYear,
 		filter.Province,
 		filter.UniversityName,
 		filter.Category,
 		filter.Batch,
 		filter.MajorGroup,
+		filter.ProgramType,
 		filter.MajorNames,
 		filter.PageSize,
 		offset,
@@ -198,6 +213,7 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 			&item.MajorGroup,
 			&item.MajorCode,
 			&item.MajorName,
+			&item.PlanProgramType,
 			&item.PlanCount,
 			&item.SubjectReq,
 			&item.Duration,
@@ -220,6 +236,7 @@ func (p *PostgresAdmin) enrollmentPlanQueryOptions(
 	options := EnrollmentPlanQueryOptions{
 		ApplicationYears: []int{},
 		Categories:       []string{},
+		ProgramTypes:     []string{},
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT DISTINCT year
@@ -252,6 +269,23 @@ func (p *PostgresAdmin) enrollmentPlanQueryOptions(
 			return EnrollmentPlanQueryOptions{}, err
 		}
 		options.Categories = append(options.Categories, category)
+	}
+	rows.Close()
+	rows, err = p.pool.Query(ctx, `
+		SELECT DISTINCT plan_program_type
+		FROM enrollment_plan
+		WHERE btrim(plan_program_type) <> ''
+		ORDER BY plan_program_type`)
+	if err != nil {
+		return EnrollmentPlanQueryOptions{}, err
+	}
+	for rows.Next() {
+		var programType string
+		if err := rows.Scan(&programType); err != nil {
+			rows.Close()
+			return EnrollmentPlanQueryOptions{}, err
+		}
+		options.ProgramTypes = append(options.ProgramTypes, programType)
 	}
 	rows.Close()
 	return options, rows.Err()

@@ -113,10 +113,11 @@ type CharterRuleSetNonExecutableView struct {
 }
 
 type CharterRuleSetProvinceDetail struct {
-	View          CharterRuleSetProvinceView        `json:"view"`
-	Rules         []CharterRuleSetRuleView          `json:"rules"`
-	NotApplicable []CharterRuleSetNonExecutableView `json:"not_applicable"`
-	Blocked       []CharterRuleSetNonExecutableView `json:"blocked"`
+	View                    CharterRuleSetProvinceView        `json:"view"`
+	Rules                   []CharterRuleSetRuleView          `json:"rules"`
+	NotApplicable           []CharterRuleSetNonExecutableView `json:"not_applicable"`
+	UnsupportedSpecialPlans []CharterRuleSetNonExecutableView `json:"unsupported_special_plans"`
+	Blocked                 []CharterRuleSetNonExecutableView `json:"blocked"`
 }
 
 type CharterRuleSetViewConfirmation struct {
@@ -579,10 +580,11 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 	}
 	defer rows.Close()
 	detail := CharterRuleSetProvinceDetail{
-		View:          view,
-		Rules:         []CharterRuleSetRuleView{},
-		NotApplicable: []CharterRuleSetNonExecutableView{},
-		Blocked:       []CharterRuleSetNonExecutableView{},
+		View:                    view,
+		Rules:                   []CharterRuleSetRuleView{},
+		NotApplicable:           []CharterRuleSetNonExecutableView{},
+		UnsupportedSpecialPlans: []CharterRuleSetNonExecutableView{},
+		Blocked:                 []CharterRuleSetNonExecutableView{},
 	}
 	for rows.Next() {
 		var row charterRuleViewBindingRow
@@ -626,6 +628,11 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			}
 			if row.QualityStatus == "NOT_APPLICABLE" {
 				detail.NotApplicable = append(detail.NotApplicable, item)
+			} else if row.QualityStatus == "UNSUPPORTED_SPECIAL_PLAN" {
+				detail.UnsupportedSpecialPlans = append(
+					detail.UnsupportedSpecialPlans,
+					item,
+				)
 			} else {
 				detail.Blocked = append(detail.Blocked, item)
 			}
@@ -891,6 +898,8 @@ func charterRuleSetViewReason(quality string) string {
 	switch quality {
 	case "NOT_APPLICABLE":
 		return "本省计划不招生"
+	case "UNSUPPORTED_SPECIAL_PLAN":
+		return "仅命中当前版本不支持的专项计划"
 	case "EXCEPTION":
 		return "省份投影存在异常"
 	case "PENDING":

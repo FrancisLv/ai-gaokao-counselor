@@ -10,6 +10,7 @@ from app.run_lifecycle import (
     AnswerFields, ConfirmProfileAnswer, NaturalLanguageAnswer, NaturalLanguageInput,
     ResumeRunCommand, RunLifecycle, RunLifecycleError, SubmitRunCommand,
 )
+from app.run_lifecycle.service import _requests_unsupported_special_plan
 
 
 class Parser:
@@ -92,6 +93,39 @@ class NaturalLanguageLifecycleTests(RunLifecyclePostgresTest):
 
     async def view(self, lifecycle, run_id):
         return await lifecycle.GetRun(principal_id="principal-a", run_id=run_id)
+
+    async def test_special_plan_request_fails_before_run_creation(self):
+        self.assertTrue(
+            _requests_unsupported_special_plan("我只考虑国家专项计划")
+        )
+        self.assertFalse(
+            _requests_unsupported_special_plan("不用考虑专项计划")
+        )
+        lifecycle = RunLifecycle(self.dsn)
+
+        with self.assertRaises(RunLifecycleError) as raised:
+            await lifecycle.SubmitRun(
+                self.command(
+                    "我只考虑国家专项计划",
+                    key="unsupported-special-plan",
+                )
+            )
+        self.assertEqual(raised.exception.reason, "SPECIAL_PLAN_UNSUPPORTED")
+        with self.assertRaises(RunLifecycleError) as structured:
+            await lifecycle.SubmitRun(
+                SubmitRunCommand(
+                    principal_id="principal-a",
+                    session_id=None,
+                    task_kind="GENERATE_PLAN",
+                    input=self.command("湖南物理类 580 分，物化生").input,
+                    user_message="我只考虑地方专项计划",
+                    idempotency_key="unsupported-structured-special-plan",
+                )
+            )
+        self.assertEqual(
+            structured.exception.reason,
+            "SPECIAL_PLAN_UNSUPPORTED",
+        )
 
     async def test_durable_acceptance_restart_and_answer_replay_apply_once(self):
         await self.seed_release()

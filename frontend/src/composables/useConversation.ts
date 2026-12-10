@@ -1577,6 +1577,9 @@ function errorMessage(cause: unknown): string {
     if (cause.status === 401) {
       return "登录已失效，请重新登录。";
     }
+    if (cause.message.includes("SPECIAL_PLAN_UNSUPPORTED")) {
+      return "当前版本暂不支持国家专项、地方专项和高校专项计划，请确认是否改看普通本科计划后重新生成。";
+    }
     return `${cause.status}: ${cause.message}`;
   }
   return cause instanceof Error ? cause.message : String(cause);

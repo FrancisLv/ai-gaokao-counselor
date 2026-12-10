@@ -556,6 +556,27 @@ button {
   padding: 20px;
 }
 
+.profile-support-scope {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid #d9e4f2;
+  border-radius: 9px;
+  background: #f5f9ff;
+}
+
+.profile-support-scope strong {
+  color: #294d7d;
+  font-size: 13px;
+}
+
+.profile-support-scope p,
+.profile-support-scope small {
+  margin: 0;
+  color: #56687f;
+  line-height: 1.65;
+}
+
 .card-heading {
   display: flex;
   align-items: start;

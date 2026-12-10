@@ -9,6 +9,11 @@ from charter_rule_templates import (
     bind_rule_template,
     row_matches_exception_selector,
 )
+from enrollment_plan_support import (
+    PLAN_PROGRAM_NORMAL,
+    resolved_plan_program_type,
+    v1_supported_plan_rows,
+)
 from province_adapter import ProvinceAdapter, load_province_adapter
 
 
@@ -20,6 +25,7 @@ QUALITY_CLEAN = "CLEAN"
 QUALITY_EXCEPTION = "EXCEPTION"
 QUALITY_HIGH_RISK = "HIGH_RISK"
 QUALITY_NOT_APPLICABLE = "NOT_APPLICABLE"
+QUALITY_UNSUPPORTED_SPECIAL_PLAN = "UNSUPPORTED_SPECIAL_PLAN"
 
 SAMPLE_PENDING = "PENDING"
 SAMPLE_NOT_REQUIRED = "NOT_REQUIRED"
@@ -104,6 +110,7 @@ def plan_snapshot_sha256(plan_rows: list[dict[str, Any]]) -> str:
                 "major_code": str(row.get("major_code") or ""),
                 "major_name": str(row.get("major_name") or ""),
                 "major_note": str(row.get("major_note") or ""),
+                "plan_program_type": resolved_plan_program_type(row),
             }
             for row in plan_rows
         ),
@@ -115,6 +122,7 @@ def plan_snapshot_sha256(plan_rows: list[dict[str, Any]]) -> str:
             row["major_code"],
             row["major_name"],
             row["major_note"],
+            row["plan_program_type"],
         ),
     )
     return _sha256_json(normalized)
@@ -333,8 +341,13 @@ def project_rule_template(
     application_year = int(template.get("application_year") or 0)
     if application_year <= 0:
         raise ValueError("template application year is required")
+    supported_plan_rows = v1_supported_plan_rows(plan_rows)
     applicable = set(applicable_plan_provinces(template, plan_rows))
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    supported_grouped: dict[
+        tuple[str, str, str],
+        list[dict[str, Any]],
+    ] = {}
     for row in plan_rows:
         province = str(row.get("province") or "").strip()
         category = str(row.get("category") or "").strip()
@@ -342,11 +355,25 @@ def project_rule_template(
         if province not in applicable or not category or not batch:
             continue
         grouped.setdefault((province, category, batch), []).append(row)
+    for row in supported_plan_rows:
+        province = str(row.get("province") or "").strip()
+        category = str(row.get("category") or "").strip()
+        batch = str(row.get("batch") or "").strip()
+        if province not in applicable or not category or not batch:
+            continue
+        supported_grouped.setdefault(
+            (province, category, batch),
+            [],
+        ).append(row)
 
     bindings = []
     deferred = []
     for province, category, batch in sorted(grouped):
         rows = grouped[(province, category, batch)]
+        supported_rows = supported_grouped.get(
+            (province, category, batch),
+            [],
+        )
         try:
             adapter = adapter_loader(province, application_year)
         except ValueError as exc:
@@ -363,9 +390,10 @@ def project_rule_template(
                 )
                 continue
             raise
+        binding_rows = supported_rows or rows
         binding = bind_rule_template(
             template,
-            plan_rows=rows,
+            plan_rows=binding_rows,
             release_id=release_id,
             province=province,
             category=category,
@@ -381,10 +409,25 @@ def project_rule_template(
             plan_rows=rows,
             adapter=adapter,
         )
-        quality_status, sample_status = projection_quality(
-            binding=binding,
-            rule_type=str(template.get("rule_type") or ""),
+        unsupported_special_plan_only = (
+            not supported_rows
+            and any(
+                resolved_plan_program_type(row) != PLAN_PROGRAM_NORMAL
+                for row in rows
+            )
         )
+        if unsupported_special_plan_only:
+            binding["matched_offers"] = []
+            binding["missing_major_names"] = []
+            binding["ambiguous_major_names"] = []
+            binding["exception_clusters"] = []
+            quality_status = QUALITY_UNSUPPORTED_SPECIAL_PLAN
+            sample_status = SAMPLE_NOT_REQUIRED
+        else:
+            quality_status, sample_status = projection_quality(
+                binding=binding,
+                rule_type=str(template.get("rule_type") or ""),
+            )
         projection_sha256 = projection_sha256_for_binding(
             dependency_sha256,
             binding,
@@ -392,7 +435,9 @@ def project_rule_template(
         bindings.append(
             {
                 **binding,
-                "plan_snapshot_sha256": plan_snapshot_sha256(rows),
+                "plan_snapshot_sha256": plan_snapshot_sha256(
+                    supported_rows or rows
+                ),
                 "dependency_sha256": dependency_sha256,
                 "projection_sha256": projection_sha256,
                 "quality_status": quality_status,

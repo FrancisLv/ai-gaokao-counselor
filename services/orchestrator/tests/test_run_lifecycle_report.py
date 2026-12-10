@@ -11,6 +11,17 @@ from run_lifecycle_support import RunLifecyclePostgresTest
 from test_run_lifecycle_algorithm_preview import FakeAlgoClient
 
 
+class SpecialPlanReportNoticeTests(unittest.TestCase):
+    def test_report_scope_notice_excludes_all_official_special_plans(self):
+        from app.run_lifecycle.report import REQUIRED_NOTICE_TEXTS
+
+        notice = REQUIRED_NOTICE_TEXTS["RISK_NOTICE"]
+        self.assertIn("国家专项", notice)
+        self.assertIn("地方专项", notice)
+        self.assertIn("高校专项", notice)
+        self.assertIn("不代表考生不具备专项资格", notice)
+
+
 class FakeReportNarrativeWriter:
     def __init__(
         self,

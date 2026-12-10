@@ -12,6 +12,10 @@ func assembleCandidates(groups []dbgen.ListCandidateGroupsRow, majors []dbgen.Li
 	candidates := make([]biz.Candidate, 0, len(groups))
 	index := make(map[biz.GroupKey]int, len(groups))
 	for _, row := range groups {
+		if row.PlanProgramType != "NORMAL" &&
+			row.PlanProgramType != "OTHER" {
+			continue
+		}
 		key := biz.GroupKey{UniversityCode: row.UniversityCode, MajorGroup: row.MajorGroup}
 		index[key] = len(candidates)
 		candidates = append(candidates, candidateFromRow(row))
@@ -24,17 +28,18 @@ func assembleCandidates(groups []dbgen.ListCandidateGroupsRow, majors []dbgen.Li
 func candidateFromRow(row dbgen.ListCandidateGroupsRow) biz.Candidate {
 	return biz.Candidate{
 		// 表字段可空，但组查询的非空检查和 INNER JOIN 已保证这里有院校 ID。
-		UniversityID:   int(row.UniversityID),
-		UniversityCode: row.UniversityCode,
-		UniversityName: row.UniversityName,
-		MajorGroup:     row.MajorGroup,
-		GroupMinRank:   int(row.GroupMinRank),
-		SchoolTier:     biz.DeriveSchoolTier(row.Is985, row.Is211, row.IsDualClass),
-		Location:       row.City,
-		Province:       row.Province,
-		NumMaster:      int(row.NumMaster),
-		NumDoctor:      int(row.NumDoctor),
-		RuankeRank:     int(row.RuankeRank),
+		UniversityID:    int(row.UniversityID),
+		UniversityCode:  row.UniversityCode,
+		UniversityName:  row.UniversityName,
+		MajorGroup:      row.MajorGroup,
+		PlanProgramType: row.PlanProgramType,
+		GroupMinRank:    int(row.GroupMinRank),
+		SchoolTier:      biz.DeriveSchoolTier(row.Is985, row.Is211, row.IsDualClass),
+		Location:        row.City,
+		Province:        row.Province,
+		NumMaster:       int(row.NumMaster),
+		NumDoctor:       int(row.NumDoctor),
+		RuankeRank:      int(row.RuankeRank),
 	}
 }
 

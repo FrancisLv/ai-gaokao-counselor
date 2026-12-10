@@ -101,26 +101,27 @@ type CharterRuleSetApprovalInput struct {
 }
 
 type CharterRuleSetProvinceReadiness struct {
-	Province            string   `json:"province"`
-	ApplicationYear     int      `json:"application_year"`
-	ProjectionCount     int      `json:"projection_count"`
-	NotApplicableCount  int      `json:"not_applicable_count"`
-	CleanCount          int      `json:"clean_count"`
-	HighRiskCount       int      `json:"high_risk_count"`
-	HighRiskPassedCount int      `json:"high_risk_passed_count"`
-	ExceptionCount      int      `json:"exception_count"`
-	PendingCount        int      `json:"pending_count"`
-	StaleCount          int      `json:"stale_count"`
-	SamplePassedCount   int      `json:"sample_passed_count"`
-	SamplePendingCount  int      `json:"sample_pending_count"`
-	SampleFailedCount   int      `json:"sample_failed_count"`
-	ActivationStatus    string   `json:"activation_status"`
-	AdapterVersion      string   `json:"adapter_version"`
-	AdapterSHA256       string   `json:"adapter_sha256"`
-	PlanSnapshotSHA256  string   `json:"plan_snapshot_sha256"`
-	ReadyForPublish     bool     `json:"ready_for_publish"`
-	ReadyForActivation  bool     `json:"ready_for_activation"`
-	BlockingReasons     []string `json:"blocking_reasons"`
+	Province                    string   `json:"province"`
+	ApplicationYear             int      `json:"application_year"`
+	ProjectionCount             int      `json:"projection_count"`
+	NotApplicableCount          int      `json:"not_applicable_count"`
+	UnsupportedSpecialPlanCount int      `json:"unsupported_special_plan_count"`
+	CleanCount                  int      `json:"clean_count"`
+	HighRiskCount               int      `json:"high_risk_count"`
+	HighRiskPassedCount         int      `json:"high_risk_passed_count"`
+	ExceptionCount              int      `json:"exception_count"`
+	PendingCount                int      `json:"pending_count"`
+	StaleCount                  int      `json:"stale_count"`
+	SamplePassedCount           int      `json:"sample_passed_count"`
+	SamplePendingCount          int      `json:"sample_pending_count"`
+	SampleFailedCount           int      `json:"sample_failed_count"`
+	ActivationStatus            string   `json:"activation_status"`
+	AdapterVersion              string   `json:"adapter_version"`
+	AdapterSHA256               string   `json:"adapter_sha256"`
+	PlanSnapshotSHA256          string   `json:"plan_snapshot_sha256"`
+	ReadyForPublish             bool     `json:"ready_for_publish"`
+	ReadyForActivation          bool     `json:"ready_for_activation"`
+	BlockingReasons             []string `json:"blocking_reasons"`
 }
 
 type CharterRuleHighRiskReviewInput struct {
@@ -642,10 +643,17 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 	rows, err := p.pool.Query(ctx, `
 		SELECT selected.province,
 		       COUNT(binding.binding_id) FILTER (
-		           WHERE binding.quality_status <> 'NOT_APPLICABLE'
+		           WHERE binding.quality_status NOT IN (
+		               'NOT_APPLICABLE',
+		               'UNSUPPORTED_SPECIAL_PLAN'
+		           )
 		       )::int,
 		       COUNT(binding.binding_id) FILTER (
 		           WHERE binding.quality_status = 'NOT_APPLICABLE'
+		       )::int,
+		       COUNT(binding.binding_id) FILTER (
+		           WHERE binding.quality_status =
+		                 'UNSUPPORTED_SPECIAL_PLAN'
 		       )::int,
 		       COUNT(*) FILTER (
 		           WHERE binding.quality_status = 'CLEAN'
@@ -717,6 +725,7 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 			&item.Province,
 			&item.ProjectionCount,
 			&item.NotApplicableCount,
+			&item.UnsupportedSpecialPlanCount,
 			&item.CleanCount,
 			&item.HighRiskCount,
 			&item.ExceptionCount,
@@ -1220,6 +1229,7 @@ func loadCharterRuleSetExecutionSnapshot(
 		    WHERE member.rule_set_id = $2::uuid
 		)
 		  AND binding.province = ANY($3::text[])
+			  AND binding.quality_status IN ('CLEAN', 'HIGH_RISK')
 		ORDER BY binding.template_id, binding.province,
 		         binding.category, binding.batch`,
 		ruleSet.BatchID,

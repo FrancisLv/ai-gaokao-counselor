@@ -17,6 +17,7 @@ const session = ref<AdminSession>({ roles: [] });
 const options = ref<EnrollmentPlanQueryOptions>({
   application_years: [],
   categories: [],
+  program_types: [],
 });
 const items = ref<EnrollmentPlanQueryItem[]>([]);
 const applicationYear = ref("");
@@ -25,6 +26,7 @@ const universityName = ref("");
 const category = ref("");
 const batch = ref("");
 const majorGroup = ref("");
+const planProgramType = ref("");
 const majorNames = ref("");
 const page = ref(1);
 const pageSize = ref(20);
@@ -91,6 +93,7 @@ async function loadInitial(): Promise<void> {
       : "";
     batch.value = params.get("batch") ?? "";
     majorGroup.value = params.get("major_group") ?? "";
+    planProgramType.value = params.get("plan_program_type") ?? "";
     majorNames.value = params.get("major_names") ?? "";
     await searchPage();
   });
@@ -107,6 +110,7 @@ async function searchPage(): Promise<void> {
       category: category.value,
       batch: batch.value.trim(),
       majorGroup: majorGroup.value.trim(),
+      programType: planProgramType.value,
       majorNames: majorNames.value.trim(),
       page: page.value,
       pageSize: pageSize.value,
@@ -131,6 +135,7 @@ async function resetSearch(): Promise<void> {
   category.value = "";
   batch.value = "";
   majorGroup.value = "";
+  planProgramType.value = "";
   majorNames.value = "";
   applicationYear.value =
     options.value.application_years[0]?.toString() ?? "";
@@ -148,6 +153,19 @@ function formatTuition(value: number | null): string {
   return value === null
     ? "—"
     : `¥${Math.round(value).toLocaleString("zh-CN")}`;
+}
+
+function planProgramTypeLabel(value: string): string {
+  return (
+    {
+      NORMAL: "普通计划",
+      NATIONAL_SPECIAL: "国家专项",
+      LOCAL_SPECIAL: "地方专项",
+      UNIVERSITY_SPECIAL: "高校专项",
+      OTHER: "其他特殊类型",
+      UNKNOWN: "计划类型待确认",
+    }[value] ?? "计划类型待确认"
+  );
 }
 </script>
 
@@ -231,6 +249,19 @@ function formatTuition(value: number | null): string {
           @keydown.enter="submitSearch"
         />
       </label>
+      <label>
+        计划类型
+        <select v-model="planProgramType" aria-label="计划类型">
+          <option value="">全部计划类型</option>
+          <option
+            v-for="item in options.program_types"
+            :key="item"
+            :value="item"
+          >
+            {{ planProgramTypeLabel(item) }}
+          </option>
+        </select>
+      </label>
       <label class="enrollment-plan-major-filter">
         专业名称
         <input
@@ -279,6 +310,7 @@ function formatTuition(value: number | null): string {
               <th>专业组</th>
               <th>专业代码</th>
               <th>专业名称</th>
+              <th>计划类型</th>
               <th>计划数</th>
               <th>选科要求</th>
               <th>学制</th>
@@ -297,6 +329,7 @@ function formatTuition(value: number | null): string {
               <td>{{ item.major_group || "—" }}</td>
               <td>{{ item.major_code || "—" }}</td>
               <td class="enrollment-plan-major-name">{{ item.major_name }}</td>
+              <td>{{ planProgramTypeLabel(item.plan_program_type) }}</td>
               <td>{{ item.plan_count }}</td>
               <td>{{ item.subject_req || "—" }}</td>
               <td>{{ item.duration || "—" }}</td>
@@ -304,7 +337,7 @@ function formatTuition(value: number | null): string {
               <td class="enrollment-plan-note">{{ item.major_note || "—" }}</td>
             </tr>
             <tr v-if="!items.length">
-              <td colspan="14" class="enrollment-plan-empty">
+              <td colspan="15" class="enrollment-plan-empty">
                 {{ hasSearched ? "没有匹配的招生计划" : "正在加载招生计划…" }}
               </td>
             </tr>

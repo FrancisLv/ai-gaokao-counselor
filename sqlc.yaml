@@ -14,6 +14,7 @@ sql:
       - migrations/25_rule_coverage_contract.sql
       - migrations/26_release_bound_profile_fields.sql
       - migrations/43_admission_group_lineage.sql
+      - migrations/104_enrollment_plan_program_type.sql
     queries: internal/algo/data/queries
     gen:
       go:

@@ -7,6 +7,10 @@ from typing import Any
 
 import charter_physical_rules as physical
 from canonical_json import sha256_json
+from enrollment_plan_support import (
+    resolved_plan_program_type,
+    v1_supported_plan_rows,
+)
 from province_adapter import ProvinceAdapter
 
 
@@ -43,6 +47,7 @@ def plan_snapshot_sha256(rows: Sequence[Mapping[str, Any]]) -> str:
                     "major_code": str(row.get("major_code") or ""),
                     "major_name": str(row.get("major_name") or ""),
                     "major_note": str(row.get("major_note") or ""),
+                    "plan_program_type": resolved_plan_program_type(row),
                 }
                 for row in rows
             ),
@@ -55,6 +60,7 @@ def plan_snapshot_sha256(rows: Sequence[Mapping[str, Any]]) -> str:
                 "major_code",
                 "major_name",
                 "major_note",
+                "plan_program_type",
             )),
         )
     )
@@ -72,6 +78,7 @@ def _offer(row: Mapping[str, Any]) -> dict[str, Any]:
         "major_code": str(row.get("major_code") or ""),
         "major_name": str(row.get("major_name") or ""),
         "major_note": str(row.get("major_note") or ""),
+        "plan_program_type": resolved_plan_program_type(row),
     }
 
 
@@ -87,6 +94,7 @@ def _offers(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             offer["major_code"],
             offer["major_name"],
             offer["major_note"],
+            offer["plan_program_type"],
         ),
     )
 
@@ -270,6 +278,7 @@ def compile_major_scope(
     province_adapter: ProvinceAdapter,
 ) -> dict[str, Any]:
     basis = str(scope_basis or "").strip()
+    supported_plan_rows = v1_supported_plan_rows(plan_rows)
     names = tuple(
         dict.fromkeys(
             str(name).strip()
@@ -289,7 +298,7 @@ def compile_major_scope(
     )
     scoped_rows = tuple(
         row
-        for row in plan_rows
+        for row in supported_plan_rows
         if any(
             _row_in_context(row, context, province_adapter)
             for context in contexts

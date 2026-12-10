@@ -15,6 +15,7 @@ const readiness = {
   application_year: 2025,
   projection_count: 2,
   not_applicable_count: 1,
+  unsupported_special_plan_count: 1,
   clean_count: 1,
   high_risk_count: 1,
   high_risk_passed_count: 0,
@@ -178,6 +179,19 @@ describe("rule set view page", () => {
                 ambiguous_major_names: [],
               },
             ],
+            unsupported_special_plans: [
+              {
+                template_id: "rule_template_special_only",
+                rule_key: "special-only-rule",
+                rule_type: "OTHER_HARD",
+                category: "物理类",
+                batch: "本科批",
+                quality_status: "UNSUPPORTED_SPECIAL_PLAN",
+                reason: "仅命中当前版本不支持的专项计划",
+                missing_major_names: [],
+                ambiguous_major_names: [],
+              },
+            ],
             blocked: [],
           });
         }
@@ -208,6 +222,7 @@ describe("rule set view page", () => {
 
     expect(wrapper.text()).toContain("中国农业大学");
     expect(wrapper.text()).toContain("本省不招生 1");
+    expect(wrapper.text()).toContain("专项不支持 1");
     const universitySearch = wrapper.get('input[aria-label="搜索学校"]');
     await universitySearch.trigger("focus");
     const universityOption = wrapper
@@ -222,6 +237,8 @@ describe("rule set view page", () => {
     await wrapper.get(".rule-set-view-card").trigger("click");
     await flushPromises();
 
+    expect(wrapper.text()).toContain("专项计划不支持 1");
+    expect(wrapper.text()).toContain("当前版本不支持的专项计划");
     expect(wrapper.text()).toContain("色觉 = 色弱");
     expect(wrapper.text()).toContain("（103）组 16 农学");
     expect(wrapper.text()).toContain(
@@ -240,6 +257,7 @@ describe("rule set view page", () => {
     );
     expect(planQueryURL.searchParams.get("batch")).toBe("本科批");
     expect(planQueryURL.searchParams.get("major_group")).toBe("（103）");
+    expect(planQueryURL.searchParams.get("plan_program_type")).toBe("NORMAL");
     expect(wrapper.get(".rule-set-view-summary").text()).not.toContain(
       "rule-set-1",
     );

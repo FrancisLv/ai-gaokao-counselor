@@ -160,6 +160,19 @@ WITH current_majors AS (
       AND enrollment_plan.category = $3::text
       AND enrollment_plan.batch = $5::text
       AND enrollment_plan.year = $4::int
+      AND enrollment_plan.plan_program_type IN ('NORMAL', 'OTHER')
+      AND NOT EXISTS (
+          SELECT 1
+          FROM enrollment_plan peer
+          WHERE peer.release_id = enrollment_plan.release_id
+            AND peer.province = enrollment_plan.province
+            AND peer.year = enrollment_plan.year
+            AND peer.category = enrollment_plan.category
+            AND peer.batch = enrollment_plan.batch
+            AND peer.university_code = enrollment_plan.university_code
+            AND peer.major_group = enrollment_plan.major_group
+            AND peer.plan_program_type NOT IN ('NORMAL', 'OTHER')
+      )
       AND NULLIF(BTRIM(enrollment_plan.university_code), '') IS NOT NULL
       AND NULLIF(BTRIM(enrollment_plan.major_group), '') IS NOT NULL
       AND NULLIF(BTRIM(enrollment_plan.major_code), '') IS NOT NULL

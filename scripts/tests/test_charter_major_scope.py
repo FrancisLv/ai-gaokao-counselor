@@ -19,6 +19,7 @@ def plan_row(
     code: str = "11",
     name: str,
     note: str = "",
+    program_type: str = "NORMAL",
 ) -> dict:
     return {
         "province": "湖南",
@@ -29,10 +30,52 @@ def plan_row(
         "major_code": code,
         "major_name": name,
         "major_note": note,
+        "plan_program_type": program_type,
     }
 
 
 class CharterMajorScopeTests(unittest.TestCase):
+    def test_special_plan_rows_do_not_enter_rule_scope(self) -> None:
+        rows = (
+            plan_row(group="（105）", code="11", name="英语"),
+            plan_row(
+                group="（315）",
+                code="11",
+                name="英语",
+                note="（国家专项）",
+                program_type="NATIONAL_SPECIAL",
+            ),
+        )
+
+        result = compile_major_scope(
+            scope_basis="NAMED_MAJORS",
+            major_names=("英语",),
+            evidence=(
+                {
+                    "role": "MAJOR_SCOPE",
+                    "quote": "英语专业限招英语语种考生",
+                },
+            ),
+            allowed_contexts=(
+                {
+                    "province": "湖南",
+                    "application_year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            ),
+            plan_rows=rows,
+            province_adapter=load_province_adapter("湖南", 2025),
+        )
+
+        self.assertEqual(
+            [
+                (offer["major_group"], offer["major_code"])
+                for offer in result["offers"]
+            ],
+            [("（105）", "11")],
+        )
+
     def test_approved_alias_and_explicit_contained_major_are_matched(
         self,
     ) -> None:

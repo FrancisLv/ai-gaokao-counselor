@@ -63,16 +63,17 @@ type RankResult struct {
 
 // Candidate 候选（院校专业组）。
 type Candidate struct {
-	UniversityID   int
-	UniversityCode string
-	UniversityName string
-	MajorGroup     string        // 专业组代号，如"（109）"
-	GroupMinRank   int           // 组投档线位次（组内 MIN(min_rank)）
-	Majors         []MajorDetail // 组内专业详情（展示用）
-	SchoolTier     string        // 985/211/双一流/普通（由 deriveSchoolTier 派生，见 §3.2 Step1）
-	Location       string        // 城市
-	Province       string        // 省份（utility 地域"同省"判断用）
-	SubjectReq     []string      // 选科要求
+	UniversityID    int
+	UniversityCode  string
+	UniversityName  string
+	MajorGroup      string        // 专业组代号，如"（109）"
+	PlanProgramType string        // NORMAL 才允许进入 V1 推荐
+	GroupMinRank    int           // 组投档线位次（组内 MIN(min_rank)）
+	Majors          []MajorDetail // 组内专业详情（展示用）
+	SchoolTier      string        // 985/211/双一流/普通（由 deriveSchoolTier 派生，见 §3.2 Step1）
+	Location        string        // 城市
+	Province        string        // 省份（utility 地域"同省"判断用）
+	SubjectReq      []string      // 选科要求
 	// 学校实力/升学资源（来自 university 表，utility 打分用）
 	NumMaster              int  // 硕士点数量
 	NumDoctor              int  // 博士点数量

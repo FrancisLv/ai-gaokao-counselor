@@ -150,6 +150,27 @@ ALGO_BUSINESS_ERROR_REASONS = frozenset({
 })
 
 DRAFT_HIGH_SLIP_RATE = 0.35
+_UNSUPPORTED_SPECIAL_PLAN_PATTERN = re.compile(
+    r"(?:只|仅|只要|必须|限定|考虑|想报|想读|要看)"
+    r".{0,12}(?:国家专项|地方专项|高校专项|专项计划)"
+    r"|(?:国家专项|地方专项|高校专项|专项计划)"
+    r".{0,12}(?:志愿|方案|推荐|填报|可以|能报|是否|资格|怎么|吗)"
+)
+_ACCEPT_REGULAR_PLAN_PATTERN = re.compile(
+    r"(改看|只看|换成|改为).{0,6}普通(?:本科)?计划"
+    r"|普通(?:本科)?计划(?:也可以|可以|继续)"
+)
+_NEGATED_SPECIAL_PLAN_PATTERN = re.compile(
+    r"(不用|不需要|不要|排除|不考虑|不看|不报)"
+    r".{0,8}(?:国家专项|地方专项|高校专项|专项计划)"
+)
+
+
+def _requests_unsupported_special_plan(text: str) -> bool:
+    return (
+        _UNSUPPORTED_SPECIAL_PLAN_PATTERN.search(text) is not None
+        and _NEGATED_SPECIAL_PLAN_PATTERN.search(text) is None
+    )
 
 _CONVERSATION_CITIES = (
     "长沙", "武汉", "广州", "深圳", "北京", "上海", "南京",
@@ -311,6 +332,29 @@ class RunLifecycle:
             validate_text(command.input.text)
             if command.task_kind != "GENERATE_PLAN":
                 raise RunLifecycleError("PROFILE_UNSUPPORTED_INPUT")
+        special_plan_text = " ".join(
+            [
+                command.user_message,
+                *(
+                    message.content
+                    for message in command.messages
+                    if message.role == "USER"
+                ),
+                (
+                    command.input.text
+                    if isinstance(command.input, NaturalLanguageInput)
+                    else ""
+                ),
+            ]
+        )
+        if command.task_kind == "GENERATE_PLAN" and (
+            _requests_unsupported_special_plan(special_plan_text)
+        ):
+            raise RunLifecycleError(
+                "SPECIAL_PLAN_UNSUPPORTED",
+                "当前版本暂不支持国家专项、地方专项和高校专项计划；"
+                "请确认是否改看普通本科计划后再生成志愿方案。",
+            )
         if command.task_kind in {"GENERATE_PLAN", "REVISE_PLAN", "EXPLAIN_RESULT"} and not isinstance(
             command.input,
             (StructuredProfileInput, NaturalLanguageInput),
@@ -1765,6 +1809,32 @@ class RunLifecycle:
                 idempotency_key=idempotency_key,
                 status="safety_support",
                 assistant_message=safety_message,
+            )
+        if _requests_unsupported_special_plan(text):
+            return await self._conversation_only_response(
+                principal_id=principal_id,
+                session_id=session_id,
+                message_text=text,
+                idempotency_key=idempotency_key,
+                status="out_of_scope",
+                assistant_message=(
+                    "当前版本暂不支持国家专项、地方专项和高校专项计划，"
+                    "不会生成包含这些专项计划的志愿方案。"
+                    "这表示系统暂未覆盖，不代表你不具备专项报考资格。"
+                    "如果你愿意改看普通本科计划，请回复“改看普通本科计划”。"
+                ),
+            )
+        if _ACCEPT_REGULAR_PLAN_PATTERN.search(text):
+            return await self._conversation_only_response(
+                principal_id=principal_id,
+                session_id=session_id,
+                message_text=text,
+                idempotency_key=idempotency_key,
+                status="clarification_resolved",
+                assistant_message=(
+                    "可以按普通本科计划继续。请直接补充你希望保留的"
+                    "专业、城市、学校层次或冲稳保条件。"
+                ),
             )
         # 客户端画像仅作旧协议兼容占位；修订和解释始终从父结果的确认版本取基线。
         profile = await self._parent_result_profile(

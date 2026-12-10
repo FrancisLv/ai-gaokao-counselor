@@ -369,6 +369,7 @@ function enrollmentPlanCheckURL(rule: AdminCharterRuleSetRuleView): string {
     category: rule.category,
     batch: rule.batch,
     major_group: rule.matched_offers[0]?.major_group ?? "",
+    plan_program_type: "NORMAL",
     major_names: rule.major_selectors.join("、"),
   });
   return `/admin/enrollment-plans.html?${query}`;
@@ -551,6 +552,7 @@ function formatTime(value: string | null): string {
           <small>
             可执行 {{ item.readiness.clean_count + item.readiness.high_risk_count }} ·
             本省不招生 {{ item.readiness.not_applicable_count }} ·
+            专项不支持 {{ item.readiness.unsupported_special_plan_count }} ·
             {{ confirmationLabel(item) }}
           </small>
         </button>
@@ -610,6 +612,10 @@ function formatTime(value: string | null): string {
           <span>完整匹配 {{ detail.view.readiness.clean_count }}</span>
           <span>高风险 {{ detail.view.readiness.high_risk_count }}</span>
           <span>本省不招生 {{ detail.view.readiness.not_applicable_count }}</span>
+          <span>
+            专项计划不支持
+            {{ detail.view.readiness.unsupported_special_plan_count }}
+          </span>
           <span>映射异常 {{ detail.view.readiness.exception_count }}</span>
           <span>
             抽样 {{ sampleStatusLabel(
@@ -874,6 +880,23 @@ function formatTime(value: string | null): string {
           </p>
         </section>
 
+        <section
+          v-if="detail.unsupported_special_plans.length"
+          class="rule-set-view-group blocked"
+        >
+          <header>
+            <h3>当前版本不支持的专项计划</h3>
+            <span>{{ detail.unsupported_special_plans.length }} 项</span>
+          </header>
+          <p
+            v-for="item in detail.unsupported_special_plans"
+            :key="`${item.template_id}:${item.category}:${item.batch}`"
+          >
+            {{ item.category }} · {{ item.batch }} ·
+            {{ item.reason }}
+          </p>
+        </section>
+
         <p
           v-if="!detail.rules.length && detail.not_applicable.length"
           class="admin-empty-state compact"
@@ -881,7 +904,11 @@ function formatTime(value: string | null): string {
           当前省份没有可执行规则：本省招生计划未包含规则指定专业。
         </p>
         <p
-          v-else-if="!detail.rules.length && !detail.blocked.length"
+          v-else-if="
+            !detail.rules.length &&
+            !detail.blocked.length &&
+            !detail.unsupported_special_plans.length
+          "
           class="admin-empty-state compact"
         >
           当前省份没有可展示的执行规则。

@@ -17,6 +17,7 @@ def plan_row(
     group: str,
     code: str,
     name: str,
+    program_type: str = "NORMAL",
 ) -> dict:
     return {
         "province": province,
@@ -26,6 +27,7 @@ def plan_row(
         "major_code": code,
         "major_name": name,
         "major_note": "",
+        "plan_program_type": program_type,
     }
 
 
@@ -57,6 +59,59 @@ def template(**overrides):
 
 
 class RuleProjectionTests(unittest.TestCase):
+    def test_projection_keeps_normal_binding_and_drops_special_plan(
+        self,
+    ) -> None:
+        result = rule_projection.project_rule_template(
+            template(),
+            release_id="release-2025",
+            plan_rows=[
+                plan_row("湖南", "物理类", "105", "16", "农学"),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "315",
+                    "16",
+                    "农学",
+                    program_type="NATIONAL_SPECIAL",
+                ),
+            ],
+        )
+
+        self.assertEqual(len(result["bindings"]), 1)
+        self.assertEqual(
+            [
+                offer["major_group"]
+                for offer in result["bindings"][0]["matched_offers"]
+            ],
+            ["105"],
+        )
+
+    def test_special_plan_only_has_distinct_non_executable_reason(
+        self,
+    ) -> None:
+        result = rule_projection.project_rule_template(
+            template(),
+            release_id="release-2025",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "315",
+                    "16",
+                    "农学",
+                    program_type="NATIONAL_SPECIAL",
+                ),
+            ],
+        )
+
+        self.assertEqual(len(result["bindings"]), 1)
+        self.assertEqual(
+            result["bindings"][0]["quality_status"],
+            rule_projection.QUALITY_UNSUPPORTED_SPECIAL_PLAN,
+        )
+        self.assertEqual(result["bindings"][0]["matched_offers"], [])
+
     def test_applicability_modes_filter_plan_provinces(self) -> None:
         rows = [
             plan_row("湖南", "物理类", "01", "16", "农学"),

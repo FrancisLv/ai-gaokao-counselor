@@ -192,6 +192,7 @@ export function bindingQualityLabel(status: string): string {
       EXCEPTION: "存在映射异常",
       PENDING: "待处理",
       NOT_APPLICABLE: "本省计划不招生",
+      UNSUPPORTED_SPECIAL_PLAN: "仅命中当前版本不支持的专项计划",
       STALE: "已失效",
     }[status] ?? "状态未知"
   );

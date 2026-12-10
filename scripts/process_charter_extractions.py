@@ -516,6 +516,7 @@ def load_candidate_plan(
             SELECT plan.province, plan.year,
                    plan.category, plan.batch, plan.major_group,
                    plan.major_code, plan.major_name,
+                   plan.plan_program_type,
                    COALESCE(catalog.major_note, '') AS major_note
             FROM enrollment_plan plan
             LEFT JOIN major catalog ON catalog.id = plan.major_id
@@ -566,6 +567,7 @@ def load_template_plan_rows(
             SELECT plan.province, plan.year,
                    plan.category, plan.batch,
                    plan.major_group, plan.major_code, plan.major_name,
+                   plan.plan_program_type,
                    COALESCE(catalog.major_note, '') AS major_note
             FROM enrollment_plan plan
             LEFT JOIN major catalog ON catalog.id = plan.major_id

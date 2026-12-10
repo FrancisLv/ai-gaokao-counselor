@@ -564,6 +564,7 @@ export interface AdminCharterRuleSetProvinceReadiness {
   application_year: number;
   projection_count: number;
   not_applicable_count: number;
+  unsupported_special_plan_count: number;
   clean_count: number;
   high_risk_count: number;
   high_risk_passed_count: number;
@@ -691,6 +692,7 @@ export interface AdminCharterRuleSetProvinceDetail {
   view: AdminCharterRuleSetProvinceView;
   rules: AdminCharterRuleSetRuleView[];
   not_applicable: AdminCharterRuleSetNonExecutableView[];
+  unsupported_special_plans: AdminCharterRuleSetNonExecutableView[];
   blocked: AdminCharterRuleSetNonExecutableView[];
 }
 
@@ -721,6 +723,7 @@ export interface AdminCharterRuleHighRiskReview {
 export interface EnrollmentPlanQueryOptions {
   application_years: number[];
   categories: string[];
+  program_types: string[];
 }
 
 export interface EnrollmentPlanQueryItem {
@@ -735,6 +738,7 @@ export interface EnrollmentPlanQueryItem {
   major_group: string;
   major_code: string;
   major_name: string;
+  plan_program_type: string;
   plan_count: number;
   subject_req: string;
   duration: string;

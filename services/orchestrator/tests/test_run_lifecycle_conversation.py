@@ -715,6 +715,22 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             message_text="我想申请国外研究生",
             idempotency_key="scope-out-of-scope",
         )
+        special_plan = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-scope",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="我只考虑国家专项计划",
+            idempotency_key="scope-special-plan",
+        )
+        regular_plan = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-scope",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="改看普通本科计划",
+            idempotency_key="scope-regular-plan",
+        )
 
         self.assertIsNone(off_topic.run_id)
         self.assertEqual(off_topic.status, "off_topic")
@@ -722,6 +738,12 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertIsNone(out_of_scope.run_id)
         self.assertEqual(out_of_scope.status, "out_of_scope")
         self.assertIn("当前仅支持", out_of_scope.assistant_message)
+        self.assertIsNone(special_plan.run_id)
+        self.assertEqual(special_plan.status, "out_of_scope")
+        self.assertIn("不代表你不具备专项报考资格", special_plan.assistant_message)
+        self.assertIsNone(regular_plan.run_id)
+        self.assertEqual(regular_plan.status, "clarification_resolved")
+        self.assertIn("普通本科计划", regular_plan.assistant_message)
         self.assertEqual(
             classifier.messages,
             ["今天天气怎么样？", "我想申请国外研究生"],
@@ -731,12 +753,16 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             session_id=parent.session_id,
         )
         self.assertEqual(
-            [message.content for message in session.messages[-4:]],
+            [message.content for message in session.messages[-8:]],
             [
                 "今天天气怎么样？",
                 off_topic.assistant_message,
                 "我想申请国外研究生",
                 out_of_scope.assistant_message,
+                "我只考虑国家专项计划",
+                special_plan.assistant_message,
+                "改看普通本科计划",
+                regular_plan.assistant_message,
             ],
         )
 

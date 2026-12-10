@@ -12,12 +12,14 @@ func TestCandidateFromRow_AllFields(t *testing.T) {
 	row := dbgen.ListCandidateGroupsRow{
 		UniversityID:   123,
 		UniversityCode: "A", UniversityName: "示例大学", MajorGroup: "101",
-		GroupMinRank: 12000, Is985: true, Is211: true, IsDualClass: true,
+		PlanProgramType: "NORMAL",
+		GroupMinRank:    12000, Is985: true, Is211: true, IsDualClass: true,
 		City: "长沙", Province: "湖南", NumMaster: 10, NumDoctor: 8, RuankeRank: 20,
 	}
 	want := biz.Candidate{
 		UniversityID: 123, UniversityCode: "A", UniversityName: "示例大学", MajorGroup: "101",
-		GroupMinRank: 12000, SchoolTier: "985", Location: "长沙", Province: "湖南",
+		PlanProgramType: "NORMAL",
+		GroupMinRank:    12000, SchoolTier: "985", Location: "长沙", Province: "湖南",
 		NumMaster: 10, NumDoctor: 8, RuankeRank: 20,
 	}
 	if got := candidateFromRow(row); !reflect.DeepEqual(got, want) {
@@ -51,9 +53,9 @@ func TestMajorFromRow_AllFields(t *testing.T) {
 
 func TestAssembleCandidates_GroupKeyOrderAndSubjects(t *testing.T) {
 	groups := []dbgen.ListCandidateGroupsRow{
-		{UniversityCode: "A", UniversityName: "同名大学", MajorGroup: "101"},
-		{UniversityCode: "A", UniversityName: "同名大学", MajorGroup: "102"},
-		{UniversityCode: "B", UniversityName: "同名大学", MajorGroup: "101"},
+		{UniversityCode: "A", UniversityName: "同名大学", MajorGroup: "101", PlanProgramType: "NORMAL"},
+		{UniversityCode: "A", UniversityName: "同名大学", MajorGroup: "102", PlanProgramType: "NORMAL"},
+		{UniversityCode: "B", UniversityName: "同名大学", MajorGroup: "101", PlanProgramType: "NORMAL"},
 	}
 	majors := []dbgen.ListCandidateMajorsRow{
 		{UniversityCode: "A", MajorGroup: "101", MajorCode: "21", SubjectReq: "化学"},
@@ -87,6 +89,43 @@ func TestAssembleCandidates_GroupKeyOrderAndSubjects(t *testing.T) {
 	}
 	if empty := assembleCandidates(nil, majors); empty == nil || len(empty) != 0 {
 		t.Fatal("无组时应返回非 nil 空候选列表，不允许仅有明细的组混入")
+	}
+}
+
+func TestAssembleCandidates_ExcludesUnsupportedProgramTypes(t *testing.T) {
+	groups := []dbgen.ListCandidateGroupsRow{
+		{
+			UniversityCode:  "A",
+			UniversityName:  "专项测试大学",
+			MajorGroup:      "105",
+			PlanProgramType: "NORMAL",
+		},
+		{
+			UniversityCode:  "A",
+			UniversityName:  "专项测试大学",
+			MajorGroup:      "315",
+			PlanProgramType: "NATIONAL_SPECIAL",
+		},
+		{
+			UniversityCode:  "A",
+			UniversityName:  "专项测试大学",
+			MajorGroup:      "106",
+			PlanProgramType: "OTHER",
+		},
+		{
+			UniversityCode:  "A",
+			UniversityName:  "专项测试大学",
+			MajorGroup:      "421",
+			PlanProgramType: "UNKNOWN",
+		},
+	}
+
+	got := assembleCandidates(groups, nil)
+
+	if len(got) != 2 ||
+		got[0].MajorGroup != "105" ||
+		got[1].MajorGroup != "106" {
+		t.Fatalf("unsupported candidates leaked: %+v", got)
 	}
 }
 

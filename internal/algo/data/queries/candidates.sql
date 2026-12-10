@@ -6,7 +6,8 @@ WITH target_groups AS (
         MIN(university_code)::text AS university_code,
         MIN(major_group)::text AS major_group,
         MIN(university_id)::bigint AS university_id,
-        MIN(university_name)::text AS university_name
+        MIN(university_name)::text AS university_name,
+        MIN(plan_program_type)::text AS plan_program_type
     FROM enrollment_plan
     WHERE release_id = @release_id::text
       AND province = @province::text AND category = @category::text
@@ -15,7 +16,9 @@ WITH target_groups AS (
       AND NULLIF(BTRIM(university_code), '') IS NOT NULL
       AND NULLIF(BTRIM(major_group), '') IS NOT NULL
     GROUP BY university_code, major_group
-    HAVING COUNT(DISTINCT university_id) = 1 AND COUNT(DISTINCT university_name) = 1
+    HAVING COUNT(DISTINCT university_id) = 1
+       AND COUNT(DISTINCT university_name) = 1
+       AND bool_and(plan_program_type IN ('NORMAL', 'OTHER'))
 ),
 mapped_history AS (
     SELECT
@@ -55,6 +58,7 @@ SELECT
     target.university_code,
     target.university_name,
     target.major_group,
+    target.plan_program_type,
     history.min_rank::int AS group_min_rank,
     COALESCE(u.is_985, false) AS is_985,
     COALESCE(u.is_211, false) AS is_211,
@@ -80,6 +84,7 @@ SELECT
     COALESCE(ep.major_group, '') AS major_group,
     COALESCE(ep.major_code, '') AS major_code,
     COALESCE(ep.major_name, '') AS major_name,
+    COALESCE(ep.plan_program_type, 'UNKNOWN') AS plan_program_type,
     COALESCE(ep.subject_req, '') AS subject_req,
     COALESCE(m.major_note, '') AS major_note,
     COALESCE(history.min_score, 0)::int AS min_score,
@@ -131,5 +136,18 @@ WHERE ep.release_id = @release_id::text
   AND ep.category = @category::text
   AND ep.batch = @batch::text
   AND ep.year = @report_year::int
+  AND ep.plan_program_type IN ('NORMAL', 'OTHER')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM enrollment_plan peer
+      WHERE peer.release_id = ep.release_id
+        AND peer.province = ep.province
+        AND peer.year = ep.year
+        AND peer.category = ep.category
+        AND peer.batch = ep.batch
+        AND peer.university_code = ep.university_code
+        AND peer.major_group = ep.major_group
+        AND peer.plan_program_type NOT IN ('NORMAL', 'OTHER')
+  )
   AND NULLIF(BTRIM(ep.major_code), '') IS NOT NULL
 ORDER BY ep.university_code, ep.major_group, ep.major_code, ep.id;

@@ -74,6 +74,8 @@ MIGRATIONS = (
     "101_rule_province_activation_manifest.sql",
     "102_rule_worker_lease.sql",
     "103_manual_rule_exclusions.sql",
+    "104_enrollment_plan_program_type.sql",
+    "105_unsupported_special_plan_binding.sql",
 )
 
 

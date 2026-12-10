@@ -629,6 +629,16 @@ function showConfirmationField(
                 <span class="session-badge">待确认</span>
               </div>
               <HistoricalScope :demo="chat.currentInterrupt.historicalDemo" />
+              <div class="profile-support-scope" role="note">
+                <strong>当前支持范围</strong>
+                <p>
+                  当前版本暂不支持国家专项、地方专项和高校专项计划，
+                  因此不会推荐这些专项计划专业组。
+                </p>
+                <small>
+                  这表示系统暂未覆盖，不代表你不具备专项报考资格。
+                </small>
+              </div>
               <p v-if="chat.currentInterrupt.intakeParse?.unsupportedRequirements?.length">
                 以下要求尚未执行：{{ chat.currentInterrupt.intakeParse.unsupportedRequirements.join('、') }}
               </p>

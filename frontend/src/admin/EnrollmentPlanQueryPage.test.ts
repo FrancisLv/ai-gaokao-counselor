@@ -23,6 +23,7 @@ function planItem(id: number) {
     major_group: "（103）",
     major_code: "16",
     major_name: "农学",
+    plan_program_type: "NORMAL",
     plan_count: 8,
     subject_req: "首选物理，再选化学",
     duration: "四年",
@@ -51,6 +52,7 @@ describe("enrollment plan query page", () => {
         encodeURIComponent("本科批") +
         "&major_group=" +
         encodeURIComponent("（315）") +
+        "&plan_program_type=NORMAL" +
         "&major_names=" +
         encodeURIComponent("农学、园艺"),
     );
@@ -72,6 +74,7 @@ describe("enrollment plan query page", () => {
             options: {
               application_years: [2025, 2024],
               categories: ["历史类", "物理类"],
+              program_types: ["NORMAL", "NATIONAL_SPECIAL"],
             },
           });
         }
@@ -96,6 +99,7 @@ describe("enrollment plan query page", () => {
     expect(linkedQuery.searchParams.get("category")).toBe("物理类");
     expect(linkedQuery.searchParams.get("batch")).toBe("本科批");
     expect(linkedQuery.searchParams.get("major_group")).toBe("（315）");
+    expect(linkedQuery.searchParams.get("plan_program_type")).toBe("NORMAL");
     expect(linkedQuery.searchParams.get("major_names")).toBe("农学、园艺");
     expect(
       (wrapper.get('input[aria-label="批次"]').element as HTMLInputElement)
@@ -120,6 +124,7 @@ describe("enrollment plan query page", () => {
     expect(exactSearch.searchParams.get("major_names")).toBe("农学、园艺");
     expect(exactSearch.searchParams.get("batch")).toBe("本科批");
     expect(exactSearch.searchParams.get("major_group")).toBe("（315）");
+    expect(exactSearch.searchParams.get("plan_program_type")).toBe("NORMAL");
     expect(exactSearch.searchParams.get("page")).toBe("1");
 
     const next = wrapper

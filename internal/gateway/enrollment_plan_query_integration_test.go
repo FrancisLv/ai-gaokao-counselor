@@ -96,6 +96,7 @@ func TestEnrollmentPlanQueryFiltersByBatchAndMajorGroup(t *testing.T) {
 			Category:        "历史类",
 			Batch:           "本科批",
 			MajorGroup:      "（315）",
+			ProgramType:     "NORMAL",
 			MajorNames:      []string{"英语", "翻译"},
 		},
 	)

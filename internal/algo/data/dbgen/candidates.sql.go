@@ -15,7 +15,8 @@ WITH target_groups AS (
         MIN(university_code)::text AS university_code,
         MIN(major_group)::text AS major_group,
         MIN(university_id)::bigint AS university_id,
-        MIN(university_name)::text AS university_name
+        MIN(university_name)::text AS university_name,
+        MIN(plan_program_type)::text AS plan_program_type
     FROM enrollment_plan
     WHERE release_id = $1::text
       AND province = $2::text AND category = $3::text
@@ -24,7 +25,9 @@ WITH target_groups AS (
       AND NULLIF(BTRIM(university_code), '') IS NOT NULL
       AND NULLIF(BTRIM(major_group), '') IS NOT NULL
     GROUP BY university_code, major_group
-    HAVING COUNT(DISTINCT university_id) = 1 AND COUNT(DISTINCT university_name) = 1
+    HAVING COUNT(DISTINCT university_id) = 1
+       AND COUNT(DISTINCT university_name) = 1
+       AND bool_and(plan_program_type IN ('NORMAL', 'OTHER'))
 ),
 mapped_history AS (
     SELECT
@@ -64,6 +67,7 @@ SELECT
     target.university_code,
     target.university_name,
     target.major_group,
+    target.plan_program_type,
     history.min_rank::int AS group_min_rank,
     COALESCE(u.is_985, false) AS is_985,
     COALESCE(u.is_211, false) AS is_211,
@@ -92,19 +96,20 @@ type ListCandidateGroupsParams struct {
 }
 
 type ListCandidateGroupsRow struct {
-	UniversityID   int64
-	UniversityCode string
-	UniversityName string
-	MajorGroup     string
-	GroupMinRank   int32
-	Is985          bool
-	Is211          bool
-	IsDualClass    bool
-	City           string
-	Province       string
-	NumMaster      int32
-	NumDoctor      int32
-	RuankeRank     int32
+	UniversityID    int64
+	UniversityCode  string
+	UniversityName  string
+	MajorGroup      string
+	PlanProgramType string
+	GroupMinRank    int32
+	Is985           bool
+	Is211           bool
+	IsDualClass     bool
+	City            string
+	Province        string
+	NumMaster       int32
+	NumDoctor       int32
+	RuankeRank      int32
 }
 
 // 以报考年计划组为候选身份，经 release-bound lineage 映射到上一年录取组。
@@ -130,6 +135,7 @@ func (q *Queries) ListCandidateGroups(ctx context.Context, arg ListCandidateGrou
 			&i.UniversityCode,
 			&i.UniversityName,
 			&i.MajorGroup,
+			&i.PlanProgramType,
 			&i.GroupMinRank,
 			&i.Is985,
 			&i.Is211,
@@ -156,6 +162,7 @@ SELECT
     COALESCE(ep.major_group, '') AS major_group,
     COALESCE(ep.major_code, '') AS major_code,
     COALESCE(ep.major_name, '') AS major_name,
+    COALESCE(ep.plan_program_type, 'UNKNOWN') AS plan_program_type,
     COALESCE(ep.subject_req, '') AS subject_req,
     COALESCE(m.major_note, '') AS major_note,
     COALESCE(history.min_score, 0)::int AS min_score,
@@ -207,6 +214,19 @@ WHERE ep.release_id = $2::text
   AND ep.category = $4::text
   AND ep.batch = $5::text
   AND ep.year = $3::int
+  AND ep.plan_program_type IN ('NORMAL', 'OTHER')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM enrollment_plan peer
+      WHERE peer.release_id = ep.release_id
+        AND peer.province = ep.province
+        AND peer.year = ep.year
+        AND peer.category = ep.category
+        AND peer.batch = ep.batch
+        AND peer.university_code = ep.university_code
+        AND peer.major_group = ep.major_group
+        AND peer.plan_program_type NOT IN ('NORMAL', 'OTHER')
+  )
   AND NULLIF(BTRIM(ep.major_code), '') IS NOT NULL
 ORDER BY ep.university_code, ep.major_group, ep.major_code, ep.id
 `
@@ -221,20 +241,21 @@ type ListCandidateMajorsParams struct {
 }
 
 type ListCandidateMajorsRow struct {
-	UniversityCode string
-	MajorGroup     string
-	MajorCode      string
-	MajorName      string
-	SubjectReq     string
-	MajorNote      string
-	MinScore       int32
-	MinRank        int32
-	AdmitCount     int32
-	Duration       string
-	Tuition        float64
-	PlanCount      int32
-	ReferenceYear  int32
-	InCurrentPlan  bool
+	UniversityCode  string
+	MajorGroup      string
+	MajorCode       string
+	MajorName       string
+	PlanProgramType string
+	SubjectReq      string
+	MajorNote       string
+	MinScore        int32
+	MinRank         int32
+	AdmitCount      int32
+	Duration        string
+	Tuition         float64
+	PlanCount       int32
+	ReferenceYear   int32
+	InCurrentPlan   bool
 }
 
 // 读取报考年计划中的专业明细。历史录取数据只用于回填同代码专业参考，
@@ -260,6 +281,7 @@ func (q *Queries) ListCandidateMajors(ctx context.Context, arg ListCandidateMajo
 			&i.MajorGroup,
 			&i.MajorCode,
 			&i.MajorName,
+			&i.PlanProgramType,
 			&i.SubjectReq,
 			&i.MajorNote,
 			&i.MinScore,

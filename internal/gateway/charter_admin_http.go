@@ -171,6 +171,7 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			Category:       ctx.Query().Get("category"),
 			Batch:          ctx.Query().Get("batch"),
 			MajorGroup:     ctx.Query().Get("major_group"),
+			ProgramType:    ctx.Query().Get("plan_program_type"),
 			MajorNames:     parseEnrollmentPlanMajorNames(ctx.Query().Get("major_names")),
 			Page:           1,
 			PageSize:       defaultEnrollmentPlanPageSize,

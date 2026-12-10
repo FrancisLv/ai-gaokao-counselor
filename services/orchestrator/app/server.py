@@ -803,6 +803,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             "PROFILE_REQUIRED_MISSING": grpc.StatusCode.INVALID_ARGUMENT,
             "PROFILE_INVALID_VALUE": grpc.StatusCode.INVALID_ARGUMENT,
             "PROFILE_UNSUPPORTED_SCOPE": grpc.StatusCode.FAILED_PRECONDITION,
+            "SPECIAL_PLAN_UNSUPPORTED": grpc.StatusCode.FAILED_PRECONDITION,
             "PROFILE_UNSUPPORTED_INPUT": grpc.StatusCode.INVALID_ARGUMENT,
             "PROFILE_NOT_CONFIRMED": grpc.StatusCode.FAILED_PRECONDITION,
             "PARENT_RESULT_REQUIRED": grpc.StatusCode.INVALID_ARGUMENT,
