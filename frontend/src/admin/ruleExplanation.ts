@@ -126,14 +126,22 @@ function renderExpression(
   if (op === "NOT") {
     const child = renderExpression(asRecord(expression.child));
     if (!child) return null;
+    const childRecord = asRecord(expression.child);
+    if (
+      String(childRecord.op ?? "") === "SUBJECT_MATCH" &&
+      typeof childRecord.subject_req === "string"
+    ) {
+      const requirement = childRecord.subject_req;
+      return {
+        condition: `不满足选考要求“${requirement}”`,
+        summary: `当考生不满足选考要求“${requirement}”时，判定为不符合。`,
+      };
+    }
     return {
       condition: `非（${child.condition}）`,
       summary: `当“${child.condition}”不成立时，判定为不符合。`,
     };
   }
-  const field = String(expression.field ?? "");
-  const fieldLabel = fieldLabels[field] ?? field;
-  if (!fieldLabel) return null;
   if (op === "SUBJECT_MATCH") {
     const requirement = String(expression.subject_req ?? "");
     return {
@@ -141,6 +149,9 @@ function renderExpression(
       summary: `当选考科目满足“${requirement}”时，判定为不符合。`,
     };
   }
+  const field = String(expression.field ?? "");
+  const fieldLabel = fieldLabels[field] ?? field;
+  if (!fieldLabel) return null;
   if (op === "PRESENT") {
     return {
       condition: `${fieldLabel}已填写`,

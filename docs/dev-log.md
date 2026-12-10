@@ -7719,3 +7719,24 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 
 - 页面测试断言左侧 R1 点击目标为 `rule-candidate-1`，并验证右侧规则卡进入 active 状态。
 - 前端全量 117 项测试通过，TypeScript 检查与 Vite 生产构建通过。
+
+## 263. 选科规则解释器漏掉 SUBJECT_MATCH
+
+**日期与范围**：2026-12-10。修复 R8 等 `NOT(SUBJECT_MATCH(...))` 规则没有中文解释。
+
+### 根因
+
+- `SUBJECT_MATCH` 使用 `subject_req`，没有 `field`。
+- 解释器先检查 `fieldLabel`，为空时直接返回；位于其后的 `SUBJECT_MATCH` 分支永远无法执行。
+- 外层 `NOT` 因拿不到子解释而返回空，页面最终显示兜底文案“规则结构尚未生成中文解释”。
+
+### 修复
+
+- 将 `SUBJECT_MATCH` 分支移到 `field` 校验之前。
+- `NOT(SUBJECT_MATCH(...))` 生成直接语义：“不满足选考要求……时，判定为不符合”，避免嵌套引号。
+- 增加 R8 DSL 的规则解释回归测试。
+
+### 验证
+
+- 规则解释 3 项测试通过；前端全量 118 项测试通过。
+- TypeScript 检查与 Vite 生产构建通过。

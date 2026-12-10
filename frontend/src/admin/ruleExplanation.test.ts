@@ -46,4 +46,28 @@ describe("rule explanation", () => {
     expect(explanation?.condition).toContain("性别 = 男");
     expect(explanation?.summary).toContain("同时满足");
   });
+
+  it("explains a negated subject-match rejection", () => {
+    const explanation = explainRule(
+      JSON.stringify({
+        rule_key: "subject_requirement_08c3dbd9485415b7",
+        rule_type: "SUBJECT_REQUIREMENT",
+        expression: {
+          op: "NOT",
+          child: {
+            op: "SUBJECT_MATCH",
+            subject_req: "首选不限，再选生物",
+          },
+        },
+        reason_code: "SUBJECT_REQUIREMENT_MISMATCH",
+      }),
+    );
+    expect(explanation).not.toBeNull();
+    expect(explanation?.condition).toBe(
+      "不满足选考要求“首选不限，再选生物”",
+    );
+    expect(explanation?.summary).toContain(
+      "当考生不满足选考要求“首选不限，再选生物”时，判定为不符合",
+    );
+  });
 });
