@@ -920,11 +920,15 @@ function feedbackForClause(clause: CharterClause): CharterRuleReviewFeedback[] {
 }
 
 function ruleSummary(candidate: CharterRuleReviewCandidate): string {
-  return (
+  const logic =
     explainRule(candidate.normalized_rule_json)?.summary ||
     candidate.compile_reason ||
-    "规则结构尚未生成中文解释。"
-  );
+    "规则结构尚未生成中文解释。";
+  const names = candidateMajorNames(candidate);
+  const scope = names.length
+    ? `${names.join("、")}${names.at(-1)?.endsWith("专业") ? "" : "专业"}`
+    : "当前规则声明的专业范围";
+  return `适用范围：仅限${scope}。判定逻辑：${logic}`;
 }
 
 function candidateEvidence(
@@ -1046,9 +1050,25 @@ function candidateConditionSummary(
 function candidateMajorNames(
   candidate: CharterRuleReviewCandidate,
 ): string[] {
+  let ruleMajorNames: string[] = [];
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      major_names?: unknown;
+    };
+    if (Array.isArray(rule.major_names)) {
+      ruleMajorNames = rule.major_names
+        .map((name) => String(name).trim())
+        .filter(Boolean);
+    }
+  } catch {
+    // Legacy or malformed rules fall back to compiled scope names.
+  }
   return [
     ...new Set(
-      (candidate.scope_compilation?.source_major_names ?? [])
+      [
+        ...ruleMajorNames,
+        ...(candidate.scope_compilation?.source_major_names ?? []),
+      ]
         .map((name) => name.trim())
         .filter(Boolean),
     ),

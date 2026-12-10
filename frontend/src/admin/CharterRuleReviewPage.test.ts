@@ -95,7 +95,7 @@ function reviewPayload() {
           "第十七条 外语语种\n报考英语专业的考生，外语语种要求为英语。其他专业不限语种。\n第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。",
         clause_classification: "HARD_REQUIREMENT",
         normalized_rule_json:
-          '{"rule_key":"english","rule_type":"SUBJECT_REQUIREMENT","scope":{"province":"湖南","application_year":2025,"category":"历史类","batch":"本科批","university_id":1},"required_profile_fields":["foreign_language"],"expression":{"op":"NEQ","field":"foreign_language","value":"英语"},"reason_code":"ENGLISH_ONLY"}',
+          '{"rule_key":"english","rule_type":"SUBJECT_REQUIREMENT","major_names":["英语","翻译"],"scope":{"province":"湖南","application_year":2025,"category":"历史类","batch":"本科批","university_id":1},"required_profile_fields":["foreign_language"],"expression":{"op":"NEQ","field":"foreign_language","value":"英语"},"reason_code":"ENGLISH_ONLY"}',
         scope_compilation: {
           scope_basis: "NAMED_MAJORS",
           source_major_names: ["英语"],
@@ -267,6 +267,19 @@ describe("charter rule review page", () => {
     expect(conditionSummary.text()).toContain("高考外语语种 ≠ 英语");
     expect(conditionSummary.text()).toContain(
       "当高考外语语种不等于英语时，判定为不符合",
+    );
+    const explanationSummary = wrapper
+      .findAll(".charter-rule-card .technical-details > summary")
+      .find((summary) => summary.text() === "查看规则解释");
+    expect(explanationSummary).toBeTruthy();
+    await explanationSummary!.trigger("click");
+    expect(
+      explanationSummary!.element.parentElement?.textContent,
+    ).toContain("适用范围：仅限英语、翻译专业");
+    expect(
+      explanationSummary!.element.parentElement?.textContent,
+    ).toContain(
+      "判定逻辑：当高考外语语种不等于英语时，判定为不符合",
     );
     expect(wrapper.get(".charter-rule-evidence").text()).toContain(
       "报考英语专业的考生，外语语种要求为英语。",
