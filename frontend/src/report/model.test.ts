@@ -106,6 +106,60 @@ describe("candidate tier groups", () => {
       "candidate:1109|204",
     ]);
   });
+
+  it("preserves non-blocking advisory summaries and major warnings", () => {
+    const section: CandidateSection = {
+      sectionKey: "candidate:4305|01",
+      title: "1. 4305 01专业组",
+      body: "录取概率约 60%，策略分档：稳。",
+      citations: [],
+      probability: "60",
+      probabilityValue: 60,
+      tier: "稳",
+      planCount: "10",
+      history: [],
+      universityCode: "4305",
+      majorGroup: "01",
+      finalRank: 1,
+      advisorySummary: {
+        affectedMajorCount: 1,
+        advisoryCount: 1,
+      },
+      majors: [
+        {
+          majorCode: "11",
+          majorName: "农学",
+          subjectReq: "首选物理",
+          duration: "四年",
+          probabilityDataYears: 1,
+          recommended: true,
+          recommendationRank: 1,
+          selectable: true,
+          unavailableReason: "",
+          advisories: [
+            {
+              advisoryId: "advisory-1",
+              advisoryKey: "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+              kind: "HEALTH",
+              label: "体检提醒",
+              conditionText: "色盲、色弱",
+              message: "色盲、色弱考生请谨慎填报。",
+              severity: "CAUTION",
+              sourceUnitId: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+              evidenceQuote: "色盲、色弱谨慎填报。",
+              scopeBasis: "NAMED_MAJORS",
+              displayState: "MATCHED",
+              contentSha256: "a".repeat(64),
+            },
+          ],
+        },
+      ],
+    };
+    expect(section.advisorySummary?.affectedMajorCount).toBe(1);
+    expect(section.majors?.[0].advisories?.[0].displayState).toBe(
+      "MATCHED",
+    );
+  });
 });
 
 describe("PDF export", () => {

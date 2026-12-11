@@ -29,6 +29,48 @@ class SpecialPlanReportNoticeTests(unittest.TestCase):
         self.assertIn("考生自述", disclaimer)
         self.assertIn("最终录取仍以学校审核为准", disclaimer)
 
+    def test_advisory_display_state_matches_confirmed_profile(self):
+        from app.run_lifecycle.service import (
+            eligibility_advisory_display_state,
+        )
+
+        field = "physical_exam.color_vision"
+        values = ("COLOR_WEAK", "COLOR_BLIND")
+        self.assertEqual(
+            eligibility_advisory_display_state(
+                {
+                    field: {
+                        "state": "CONFIRMED",
+                        "value": "COLOR_BLIND",
+                    }
+                },
+                field,
+                values,
+            ),
+            "MATCHED",
+        )
+        self.assertEqual(
+            eligibility_advisory_display_state(
+                {
+                    field: {
+                        "state": "CONFIRMED",
+                        "value": "NORMAL",
+                    }
+                },
+                field,
+                values,
+            ),
+            "SUPPRESSED",
+        )
+        self.assertEqual(
+            eligibility_advisory_display_state(
+                {field: {"state": "UNKNOWN", "value": None}},
+                field,
+                values,
+            ),
+            "GENERIC",
+        )
+
 
 class FakeReportNarrativeWriter:
     def __init__(
@@ -111,6 +153,32 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
             algo_client=FakeAlgoClient(),
         )
         self.addAsyncCleanup(lifecycle.close)
+        async def sample_advisories(_conn, *, release_id, fields):
+            from app.run_lifecycle.report import (
+                ReportEligibilityAdvisory,
+            )
+
+            return (
+                ReportEligibilityAdvisory(
+                    advisory_id="advisory-1",
+                    advisory_key="advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+                    kind="HEALTH",
+                    label="体检提醒",
+                    condition_text="色盲、色弱",
+                    message="色盲、色弱考生请谨慎填报。",
+                    severity="CAUTION",
+                    source_unit_id="rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                    evidence_quote="色盲、色弱谨慎填报。",
+                    scope_basis="NAMED_MAJORS",
+                    major_group="01",
+                    major_code="M01",
+                    major_name="测试专业",
+                    display_state="MATCHED",
+                    content_sha256="a" * 64,
+                ),
+            )
+
+        lifecycle._load_report_eligibility_advisories = sample_advisories
         worker = RunLifecycleWorker(lifecycle, poll_interval=0.01)
         await worker.start()
         self.addAsyncCleanup(worker.stop)
@@ -173,6 +241,7 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                 "plan",
                 "candidate:U001|01",
                 "qualification",
+                "advisories",
                 "risk",
                 "data_gaps",
             ],
@@ -182,11 +251,28 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
         self.assertIn("测试专业（M01）", candidate_section["body"])
         self.assertIn("67%", candidate_section["body"])
         self.assertIn("策略分档：稳", candidate_section["body"])
+        self.assertEqual(
+            candidate_section["advisory_summary"],
+            {
+                "affected_major_count": 1,
+                "advisory_count": 1,
+            },
+        )
+        self.assertEqual(
+            candidate_section["majors"][0]["advisories"][0][
+                "display_state"
+            ],
+            "MATCHED",
+        )
+        self.assertEqual(
+            candidate_section["majors"][0]["advisories"][0]["message"],
+            "色盲、色弱考生请谨慎填报。",
+        )
         self.assertIn("招生计划数：120", candidate_section["body"])
         self.assertIn("2022、2023、2024", candidate_section["body"])
         self.assertTrue(candidate_section["citations"])
         self.assertEqual(candidate_section["university_code"], "U001")
-        risk_section = completed.formal_result.report["sections"][3]
+        risk_section = completed.formal_result.report["sections"][4]
         self.assertIn("绘画基础", risk_section["body"])
         self.assertIn("考生自述", risk_section["body"])
         self.assertIn("最终录取仍以学校审核为准", risk_section["body"])
@@ -271,9 +357,11 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(claims[major_plan_claim_id]["status"], "VERIFIED")
         self.assertEqual(claims[strategy_claim_id]["status"], "VERIFIED")
         self.assertIn("15860", completed.formal_result.report["sections"][0]["body"])
+        from app.run_lifecycle.report import REQUIRED_NOTICE_TEXTS
+
         self.assertEqual(
             completed.formal_result.disclaimer,
-            "本方案仅供志愿参考，不构成录取保证。",
+            REQUIRED_NOTICE_TEXTS["DISCLAIMER"],
         )
         self.assertEqual(
             completed.formal_result.no_admission_guarantee,
@@ -333,6 +421,7 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                 "plan",
                 "candidate:U001|01",
                 "qualification",
+                "advisories",
                 "risk",
                 "data_gaps",
             ],

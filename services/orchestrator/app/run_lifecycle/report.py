@@ -83,6 +83,25 @@ class ReportHistoryRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ReportEligibilityAdvisory:
+    advisory_id: str
+    advisory_key: str
+    kind: str
+    label: str
+    condition_text: str
+    message: str
+    severity: str
+    source_unit_id: str
+    evidence_quote: str
+    scope_basis: str
+    major_group: str
+    major_code: str
+    major_name: str
+    display_state: str
+    content_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReportCandidate:
     identity: str
     university_code: str
@@ -371,6 +390,7 @@ def build_formal_report(
     scope: VerificationScope,
     applicable_as_of: date,
     created_at: datetime,
+    eligibility_advisories: tuple[ReportEligibilityAdvisory, ...] = (),
 ) -> tuple[EvidencePackage, dict[str, Any]]:
     """从不可变算法结果生成报告、Claims、必需说明和证据注册表。"""
     qualification = _qualification_from_artifact(artifact)
@@ -427,6 +447,7 @@ def build_formal_report(
         qualification=qualification,
         notices=notices,
         claims=claims,
+        eligibility_advisories=eligibility_advisories,
     )
 
 
@@ -958,6 +979,7 @@ def _report_payload(
     qualification: QualificationSummary,
     notices: tuple[RequiredNotice, ...],
     claims: tuple[Claim, ...],
+    eligibility_advisories: tuple[ReportEligibilityAdvisory, ...] = (),
 ) -> dict[str, Any]:
     sample_years = "、".join(
         str(int(year))
@@ -968,6 +990,20 @@ def _report_payload(
     unverified_facts = []
     for candidate in candidates:
         identity = candidate.identity
+        candidate_advisories = [
+            advisory
+            for advisory in eligibility_advisories
+            if advisory.display_state != "SUPPRESSED"
+            and advisory.scope_basis == "NAMED_MAJORS"
+            and advisory.major_group == candidate.major_group
+        ]
+        advisory_by_major = {}
+        for advisory in candidate_advisories:
+            advisory_by_major.setdefault(
+                advisory.major_code,
+                [],
+            ).append(advisory)
+        affected_major_count = len(advisory_by_major)
         probability = candidate.probability
         majors = "、".join(
             (
@@ -1052,9 +1088,20 @@ def _report_payload(
                         "recommendation_rank": major.recommendation_rank,
                         "selectable": major.selectable,
                         "unavailable_reason": major.unavailable_reason,
+                        "advisories": [
+                            _advisory_payload(advisory)
+                            for advisory in advisory_by_major.get(
+                                major.major_code,
+                                (),
+                            )
+                        ],
                     }
                     for major in candidate.majors
                 ],
+                "advisory_summary": {
+                    "affected_major_count": affected_major_count,
+                    "advisory_count": len(candidate_advisories),
+                },
                 "plan_count": candidate.plan_count,
                 "previous_plan_count": candidate.previous_plan_count,
                 "plan_adjust_factor": candidate.plan_adjust_factor,
@@ -1082,6 +1129,12 @@ def _report_payload(
         f"{group.group_key}={group.status}"
         for group in qualification.groups
     )
+    school_advisories = [
+        advisory
+        for advisory in eligibility_advisories
+        if advisory.display_state != "SUPPRESSED"
+        and advisory.scope_basis == "ALL_MAJORS_EXPLICIT"
+    ]
     return {
         "report_version": REPORT_VERSION,
         "generation_mode": "DETERMINISTIC",
@@ -1111,6 +1164,26 @@ def _report_payload(
                 ),
             },
             {
+                "section_key": "advisories",
+                "title": "填报提醒",
+                "body": (
+                    "；".join(
+                        (
+                            f"{advisory.label}："
+                            f"{advisory.message}"
+                        )
+                        for advisory in school_advisories
+                    )
+                    if school_advisories
+                    else "无学校级填报提醒。"
+                ),
+                "advisories": [
+                    _advisory_payload(advisory)
+                    for advisory in school_advisories
+                ],
+                "citations": [],
+            },
+            {
                 "section_key": "risk",
                 "title": "风险提示",
                 "body": (
@@ -1134,6 +1207,25 @@ def _report_payload(
         ],
         "claim_ids": [claim.claim_id for claim in claims],
         "unverified_facts": unverified_facts,
+    }
+
+
+def _advisory_payload(
+    advisory: ReportEligibilityAdvisory,
+) -> dict[str, Any]:
+    return {
+        "advisory_id": advisory.advisory_id,
+        "advisory_key": advisory.advisory_key,
+        "kind": advisory.kind,
+        "label": advisory.label,
+        "condition_text": advisory.condition_text,
+        "message": advisory.message,
+        "severity": advisory.severity,
+        "source_unit_id": advisory.source_unit_id,
+        "evidence_quote": advisory.evidence_quote,
+        "scope_basis": advisory.scope_basis,
+        "display_state": advisory.display_state,
+        "content_sha256": advisory.content_sha256,
     }
 
 

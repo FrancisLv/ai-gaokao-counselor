@@ -1918,6 +1918,58 @@ button {
   color: #a04d43 !important;
 }
 
+.major-advisory {
+  display: inline-block;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.major-advisory-badge {
+  display: inline-flex;
+  padding: 3px 8px;
+  border: 1px solid #d7a83d;
+  border-radius: 999px;
+  background: #fff8e6;
+  color: #7a5600;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.major-advisory-body,
+.school-advisory {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-left: 3px solid #d7a83d;
+  border-radius: 8px;
+  background: #fffaf0;
+  color: #4c3b14;
+}
+
+.major-advisory-body p,
+.school-advisory p {
+  margin: 6px 0;
+}
+
+.major-advisory-body blockquote,
+.school-advisory blockquote {
+  margin: 8px 0;
+  padding-left: 10px;
+  border-left: 2px solid #ead6aa;
+  color: #685a3a;
+}
+
+.group-advisory-summary,
+.report-advisory-note {
+  color: #7a5600;
+  font-weight: 600;
+}
+
+.print-major-advisory {
+  margin-top: 6px;
+  color: #6b4d00;
+  font-size: 12px;
+}
+
 .major-actions {
   vertical-align: middle;
 }

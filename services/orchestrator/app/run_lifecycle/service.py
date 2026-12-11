@@ -111,6 +111,7 @@ from app.run_lifecycle.models import (
 from app.run_lifecycle.profile import ProfileRuntime, build_profile_fields
 from app.run_lifecycle.profile_graph import build_profile_graph
 from app.run_lifecycle.report import (
+    ReportEligibilityAdvisory,
     ReportNarrativeRequest,
     ReportNarrativeRewriteRequired,
     ReportNarrativeUnavailable,
@@ -243,6 +244,23 @@ class PolicyRetriever(Protocol):
 
 class FormalPublishGuard(Protocol):
     async def before_publish(self, run_id: UUID) -> None: ...
+
+
+def eligibility_advisory_display_state(
+    fields: dict[str, Any],
+    audience_field: str,
+    audience_values: tuple[str, ...],
+) -> str:
+    if not audience_field or not audience_values:
+        return "GENERIC"
+    fact = fields.get(audience_field)
+    if not isinstance(fact, dict):
+        return "GENERIC"
+    state = str(fact.get("state") or "")
+    value = fact.get("value")
+    if state in {"UNKNOWN", "DECLINED"} or value is None:
+        return "GENERIC"
+    return "MATCHED" if str(value) in audience_values else "SUPPRESSED"
 
 
 class RunLifecycle:
@@ -5310,6 +5328,124 @@ class RunLifecycle:
                 (row["session_id"],),
             )
 
+    async def _load_report_eligibility_advisories(
+        self,
+        conn,
+        *,
+        release_id: str,
+        fields: dict[str, Any],
+    ) -> tuple[ReportEligibilityAdvisory, ...]:
+        table_check = await (
+            await conn.execute(
+                """
+                SELECT to_regclass(
+                    'public.eligibility_advisory_binding'
+                ) IS NOT NULL AS present
+                """
+            )
+        ).fetchone()
+        if not table_check or not table_check["present"]:
+            return ()
+        rows = await (
+            await conn.execute(
+                """
+                SELECT advisory.advisory_id::text,
+                       advisory.advisory_key,
+                       advisory.kind,
+                       advisory.condition_text,
+                       advisory.message,
+                       advisory.severity,
+                       advisory.source_unit_id,
+                       advisory.scope_basis,
+                       advisory.audience_field,
+                       advisory.audience_values,
+                       advisory.content_sha256,
+                       COALESCE(binding.major_group, ''),
+                       COALESCE(binding.major_code, ''),
+                       COALESCE(binding.major_name, ''),
+                       COALESCE(evidence.quote, '')
+                FROM charter_rule_set ruleset
+                JOIN rule_extraction_batch batch
+                  ON batch.batch_id = ruleset.batch_id
+                 AND batch.release_id = %s
+                JOIN charter_rule_set_advisory member
+                  ON member.rule_set_id = ruleset.rule_set_id
+                JOIN eligibility_advisory advisory
+                  ON advisory.advisory_id = member.advisory_id
+                 AND advisory.review_status = 'APPROVED'
+                LEFT JOIN eligibility_advisory_binding binding
+                  ON binding.rule_set_id = ruleset.rule_set_id
+                 AND binding.advisory_id = advisory.advisory_id
+                 AND binding.release_id = %s
+                 AND binding.province = %s
+                 AND binding.application_year = %s
+                 AND binding.category = %s
+                 AND binding.batch = %s
+                LEFT JOIN LATERAL (
+                    SELECT quote
+                    FROM eligibility_advisory_evidence evidence
+                    WHERE evidence.batch_id = advisory.batch_id
+                      AND evidence.advisory_id = advisory.advisory_id
+                    ORDER BY evidence.ordinal
+                    LIMIT 1
+                ) evidence ON TRUE
+                WHERE ruleset.status = 'PUBLISHED'
+                  AND (
+                      advisory.scope_basis = 'ALL_MAJORS_EXPLICIT'
+                      OR binding.advisory_binding_id IS NOT NULL
+                  )
+                ORDER BY advisory.advisory_id, binding.major_group,
+                         binding.major_code
+                """,
+                (
+                    release_id,
+                    release_id,
+                    str(fields["province"]["value"]),
+                    int(fields["application_year"]["value"]),
+                    str(fields["category"]["value"]),
+                    str(fields["batch"]["value"]),
+                ),
+            )
+        ).fetchall()
+        result = []
+        seen = set()
+        for row in rows:
+            audience_field = str(row["audience_field"] or "")
+            audience_values = tuple(row["audience_values"] or ())
+            display_state = eligibility_advisory_display_state(
+                fields,
+                audience_field,
+                audience_values,
+            )
+            key = (
+                str(row["advisory_id"]),
+                str(row["major_group"]),
+                str(row["major_code"]),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(
+                ReportEligibilityAdvisory(
+                    advisory_id=str(row["advisory_id"]),
+                    advisory_key=str(row["advisory_key"]),
+                    kind=str(row["kind"]),
+                    label="体检提醒",
+                    condition_text=str(row["condition_text"]),
+                    message=str(row["message"]),
+                    severity=str(row["severity"]),
+                    source_unit_id=str(row["source_unit_id"]),
+                    evidence_quote=str(row["evidence_quote"] or ""),
+                    scope_basis=str(row["scope_basis"]),
+                    major_group=str(row["major_group"]),
+                    major_code=str(row["major_code"]),
+                    major_name=str(row["major_name"]),
+                    display_state=display_state,
+                    content_sha256=str(row["content_sha256"]),
+                )
+            )
+        return tuple(result)
+
     async def _process_algorithm_preview(self, conn, row: dict[str, Any]) -> None:
         config = {"configurable": {"thread_id": str(row["run_id"])}}
         snapshot = await self._profile_graph.aget_state(config)
@@ -5370,6 +5506,13 @@ class RunLifecycle:
         if profile is None or profile["lifecycle"] != "CONFIRMED":
             raise RunLifecycleError("PROFILE_NOT_CONFIRMED")
         fields = profile["fields"]
+        eligibility_advisories = (
+            await self._load_report_eligibility_advisories(
+                conn,
+                release_id=artifact["release_id"],
+                fields=fields,
+            )
+        )
         try:
             package, report_payload = build_formal_report(
                 preview=preview,
@@ -5383,6 +5526,7 @@ class RunLifecycle:
                 ),
                 applicable_as_of=row["created_at"].date(),
                 created_at=row["created_at"],
+                eligibility_advisories=eligibility_advisories,
             )
             if self._report_narrative_writer is not None:
                 narrative_request = ReportNarrativeRequest(

@@ -101,6 +101,11 @@ function renderSchool(
           <section class="detail-block">
             <h2>组内专业与计划</h2>
             <p>${escapeHtml(candidateIntroduction(section))}</p>
+            ${
+              candidate?.advisorySummary?.affectedMajorCount
+                ? `<p class="group-advisory-summary">本组 ${candidate.advisorySummary.affectedMajorCount} 个专业有体检提醒</p>`
+                : ""
+            }
             ${renderSelectedMajors(section, draftGroup)}
             <p class="muted">录取概率只是历史数据估算，不构成录取保证。</p>
           </section>
@@ -172,7 +177,38 @@ function renderSelectedMajors(
                 <tr>
                   <td>${index + 1}</td>
                   <td>${escapeHtml(major.majorCode)}</td>
-                  <td>${escapeHtml(major.majorName)}</td>
+                  <td>
+                    ${escapeHtml(major.majorName)}
+                    ${
+                      (major.advisories ?? []).some(
+                        (advisory) =>
+                          advisory.displayState !== "SUPPRESSED",
+                      )
+                        ? `<details class="major-advisory">
+                            <summary class="major-advisory-badge">
+                              ${
+                                (major.advisories ?? []).filter(
+                                  (advisory) =>
+                                    advisory.displayState !== "SUPPRESSED",
+                                ).length
+                              } 项体检提醒
+                            </summary>
+                            <div class="major-advisory-body">
+                              ${(major.advisories ?? [])
+                                .filter(
+                                  (advisory) =>
+                                    advisory.displayState !== "SUPPRESSED",
+                                )
+                                .map(
+                                  (advisory) => `<p><strong>${escapeHtml(advisory.conditionText)}</strong>：${escapeHtml(advisory.message)}</p>`,
+                                )
+                                .join("")}
+                              <small>该提醒不表示系统判定你不符合报考资格。</small>
+                            </div>
+                          </details>`
+                        : ""
+                    }
+                  </td>
                   <td>${escapeHtml(major.subjectReq || "暂无数据")}</td>
                   <td>${major.minScore ?? "暂无数据"}${major.referenceYear ? `<small>${major.referenceYear}年</small>` : ""}</td>
                   <td>${major.minRank ?? "暂无数据"}${major.referenceYear ? `<small>${major.referenceYear}年</small>` : ""}</td>
