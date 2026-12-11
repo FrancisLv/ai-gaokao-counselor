@@ -853,6 +853,146 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertTrue(advisory["advisory_key"].startswith("advisory_"))
         self.assertEqual(result.candidates, ())
 
+    def test_advisory_scope_inherits_previous_named_major_set(self) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 体检提醒\n"
+            "2、色盲、色弱谨慎填报的专业：农学、园艺。\n"
+            "3、不能准确识别指定颜色者谨慎填报的专业："
+            "除色盲、色弱列出专业外，还包括工商管理、会计学。\n"
+        )
+
+        def respond(request):
+            return {
+                "units": [
+                    (
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "章节标题。",
+                        }
+                        if "谨慎填报" not in unit.text
+                        else {
+                            "unit_id": unit.unit_id,
+                            "disposition": "ADVISORY",
+                            "rules": [],
+                            "advisories": [
+                                {
+                                    "kind": "HEALTH",
+                                    "condition_text": "不能准确识别指定颜色",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": ["工商管理", "会计学"],
+                                    "audience_field": (
+                                        "physical_exam.color_discrimination"
+                                    ),
+                                    "audience_values": ["IMPAIRED"],
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ],
+                            "review_note": "体检提醒。",
+                        }
+                        if "除色盲" in unit.text
+                        else {
+                            "unit_id": unit.unit_id,
+                            "disposition": "ADVISORY",
+                            "rules": [],
+                            "advisories": [
+                                {
+                                    "kind": "HEALTH",
+                                    "condition_text": "色盲、色弱",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": ["农学", "园艺"],
+                                    "audience_field": (
+                                        "physical_exam.color_vision"
+                                    ),
+                                    "audience_values": [
+                                        "COLOR_WEAK",
+                                        "COLOR_BLIND",
+                                    ],
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                    "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                    "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ],
+                            "review_note": "体检提醒。",
+                        }
+                    )
+                    for unit in request.units
+                ]
+            }
+
+        request = source_unit_request(text, ScriptedUnitModel(respond))
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                profile_fields={
+                    "physical_exam.color_vision": {
+                        "value_type": "STRING",
+                        "allowed_values": [
+                            "NORMAL",
+                            "COLOR_WEAK",
+                            "COLOR_BLIND",
+                        ],
+                    },
+                    "physical_exam.color_discrimination": {
+                        "value_type": "STRING",
+                        "allowed_values": ["NORMAL", "IMPAIRED"],
+                    },
+                },
+            ),
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory_units = [
+            unit
+            for unit in result.source_units.units
+            if "谨慎填报" in unit.text
+        ]
+        inherited = next(
+            outcome
+            for outcome in result.unit_outcomes
+            if outcome.unit_id == advisory_units[1].unit_id
+        ).advisories[0]
+        self.assertEqual(
+            inherited["major_names"],
+            ["农学", "园艺", "工商管理", "会计学"],
+        )
+        self.assertEqual(
+            {
+                evidence["source_unit_id"]
+                for evidence in inherited["evidence"]
+            },
+            {
+                advisory_units[0].unit_id,
+                advisory_units[1].unit_id,
+            },
+        )
+
     def test_missing_unit_triggers_ordered_binary_retry_and_recovers_all_units(
         self,
     ) -> None:
@@ -1110,6 +1250,70 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         ]
         self.assertEqual(len(requested_texts), 1)
         self.assertIn("英语专业限招英语语种考生", requested_texts[0])
+
+    def test_all_major_advisory_keeps_explicit_school_scope(self) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 体检提醒\n"
+            "患有《指导意见》第一条六大类疾病的考生，所有专业请谨慎填报。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": "六大类疾病",
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "患有《指导意见》第一条六大类"
+                                            "疾病的考生，所有专业请谨慎填报。"
+                                        ),
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "患有《指导意见》第一条六大类"
+                                            "疾病的考生，所有专业请谨慎填报。"
+                                        ),
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "校级体检提醒。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(
+            advisory["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
+        self.assertEqual(advisory["major_names"], [])
+        self.assertIsNone(advisory["audience_field"])
+        self.assertEqual(result.candidates, ())
 
     def test_schema_timeout_and_truncation_recover_by_smaller_requests(
         self,
