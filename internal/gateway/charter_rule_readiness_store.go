@@ -109,6 +109,19 @@ func loadCharterRuleReadiness(
 	if err != nil {
 		return charterRuleReadinessFacts{}, err
 	}
+	var advisoryBindingBlockers []CharterRuleReviewBlocker
+	if options.ApprovalRequested && len(options.SelectedProvinces) > 0 {
+		advisoryBindingBlockers, err = eligibilityAdvisoryBindingBlockers(
+			ctx,
+			querier,
+			revisionID,
+			options.SelectedProvinces,
+			facts.Advisories,
+		)
+		if err != nil {
+			return charterRuleReadinessFacts{}, err
+		}
+	}
 	facts.ParseQuality, err = loadCharterParseQuality(
 		ctx,
 		querier,
@@ -148,6 +161,10 @@ func loadCharterRuleReadiness(
 		persistedEvidence,
 	)
 	facts.EvidenceBlockers = assessment.Blockers
+	facts.EvidenceBlockers = append(
+		facts.EvidenceBlockers,
+		advisoryBindingBlockers...,
+	)
 	facts.EvidenceSetSHA256 = assessment.EvidenceSetSHA256
 
 	err = querier.QueryRow(ctx, `
@@ -252,6 +269,61 @@ func loadCharterRuleReadiness(
 		provinceRows.Close()
 	}
 	return facts, nil
+}
+
+func eligibilityAdvisoryBindingBlockers(
+	ctx context.Context,
+	q charterReadinessQuerier,
+	revisionID string,
+	selectedProvinces []string,
+	advisories []CharterEligibilityAdvisory,
+) ([]CharterRuleReviewBlocker, error) {
+	var universityID int64
+	var applicationYear int
+	if err := q.QueryRow(ctx, `
+		SELECT university_id, application_year
+		FROM charter_revision
+		WHERE revision_id = $1::uuid`,
+		revisionID,
+	).Scan(&universityID, &applicationYear); err != nil {
+		return nil, err
+	}
+	blockers := []CharterRuleReviewBlocker{}
+	for _, advisory := range advisories {
+		if advisory.ReviewStatus != "APPROVED" ||
+			advisory.ScopeBasis == "ALL_MAJORS_EXPLICIT" {
+			continue
+		}
+		var count int
+		if err := q.QueryRow(ctx, `
+			SELECT count(*)
+			FROM enrollment_plan
+			WHERE university_id = $1
+			  AND year = $2
+			  AND province = ANY($3::text[])
+			  AND major_name = ANY($4::text[])
+			  AND plan_program_type = 'NORMAL'`,
+			universityID,
+			applicationYear,
+			selectedProvinces,
+			advisory.MajorNames,
+		).Scan(&count); err != nil {
+			return nil, err
+		}
+		if count == 0 {
+			blockers = append(
+				blockers,
+				charterReadinessBlocker(
+					"ADVISORY_BINDING_UNRESOLVED",
+					"资格风险提醒的专业范围无法绑定当前省份招生计划，不能批准规则集。",
+					charterRuleReviewStageApproval,
+					"",
+					advisory.SourceUnitID,
+				),
+			)
+		}
+	}
+	return blockers, nil
 }
 
 func loadCharterRuleReadinessCandidates(

@@ -1635,6 +1635,10 @@ function parseDiagnosticLocation(
             <small>当前有效规则</small>
             <strong>{{ candidates.length }} 条</strong>
           </span>
+          <span>
+            <small>资格风险提醒</small>
+            <strong>{{ advisories.length }} 条</strong>
+          </span>
         </div>
         <button type="button" :disabled="!canApproveCharter" @click="approveCharter">
           {{

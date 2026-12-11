@@ -500,6 +500,7 @@ type canonicalApprovalSnapshot struct {
 	ParseQualitySHA256 string                    `json:"parse_quality_snapshot_sha256"`
 	ScopeDependencies  []string                  `json:"scope_dependency_sha256"`
 	RulesSHA256        string                    `json:"rules_sha256"`
+	AdvisoriesSHA256   string                    `json:"advisories_sha256"`
 	SelectedProvinces  []string                  `json:"selected_provinces"`
 }
 
@@ -507,6 +508,7 @@ func charterApprovalSnapshotHash(
 	facts charterRuleReadinessFacts,
 	scopeDependencies []string,
 	rulesSHA256 string,
+	advisoriesSHA256 string,
 	selectedProvinces []string,
 ) string {
 	coverage := CharterRuleReviewCoverage{}
@@ -532,6 +534,7 @@ func charterApprovalSnapshotHash(
 		),
 		ScopeDependencies: dependencies,
 		RulesSHA256:       rulesSHA256,
+		AdvisoriesSHA256:  advisoriesSHA256,
 		SelectedProvinces: normalizedRuleSetProvinces(selectedProvinces),
 	})
 	sum := sha256.Sum256(encoded)
