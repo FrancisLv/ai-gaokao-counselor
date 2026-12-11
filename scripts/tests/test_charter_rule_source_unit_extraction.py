@@ -1251,6 +1251,70 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(len(requested_texts), 1)
         self.assertIn("英语专业限招英语语种考生", requested_texts[0])
 
+    def test_all_major_advisory_keeps_explicit_school_scope(self) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 体检提醒\n"
+            "患有《指导意见》第一条六大类疾病的考生，所有专业请谨慎填报。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": "六大类疾病",
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "患有《指导意见》第一条六大类"
+                                            "疾病的考生，所有专业请谨慎填报。"
+                                        ),
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "患有《指导意见》第一条六大类"
+                                            "疾病的考生，所有专业请谨慎填报。"
+                                        ),
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "校级体检提醒。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(
+            advisory["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
+        self.assertEqual(advisory["major_names"], [])
+        self.assertIsNone(advisory["audience_field"])
+        self.assertEqual(result.candidates, ())
+
     def test_schema_timeout_and_truncation_recover_by_smaller_requests(
         self,
     ) -> None:
