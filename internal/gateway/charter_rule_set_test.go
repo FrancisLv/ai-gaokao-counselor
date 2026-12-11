@@ -54,6 +54,19 @@ func TestEligibilityAdvisoryApprovalHashIsContentSensitive(t *testing.T) {
 	}
 }
 
+func TestEligibilityAdvisoryCountExcludesRejectedRows(t *testing.T) {
+	got := approvedCharterEligibilityAdvisoryCount(
+		[]CharterEligibilityAdvisory{
+			{ReviewStatus: "APPROVED"},
+			{ReviewStatus: "REJECTED"},
+			{ReviewStatus: "PENDING"},
+		},
+	)
+	if got != 1 {
+		t.Fatalf("approved advisory count = %d", got)
+	}
+}
+
 func TestCharterRuleSetHashUsesSemanticIdentityNotCandidateUUID(t *testing.T) {
 	first := charterRuleCandidate{
 		CandidateID:            "candidate-random-a",

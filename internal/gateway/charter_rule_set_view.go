@@ -940,6 +940,9 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 	if err != nil {
 		return CharterRuleSetViewConfirmation{}, err
 	}
+	// Sampling and high-risk review can change the execution snapshot after
+	// publishing. Allow a fresh confirmation against that final snapshot
+	// until the province activation gate consumes it.
 	if !charterRuleSetViewConfirmationStatusAllowed(ruleSet.Status) ||
 		ruleSet.Revision != input.Revision ||
 		ruleSet.RulesSHA256 != input.RulesSHA256 ||

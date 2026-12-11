@@ -434,7 +434,7 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		currentRevision+1,
 		input.SelectedProvinces,
 		len(candidates),
-		len(readinessFacts.Advisories),
+		approvedCharterEligibilityAdvisoryCount(readinessFacts.Advisories),
 		rulesHash,
 		readinessFacts.Coverage.SourceSnapshotSHA256,
 		accountID,
@@ -2670,6 +2670,18 @@ func charterEligibilityAdvisoriesHash(
 	})
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
+}
+
+func approvedCharterEligibilityAdvisoryCount(
+	advisories []CharterEligibilityAdvisory,
+) int {
+	count := 0
+	for _, advisory := range advisories {
+		if advisory.ReviewStatus == "APPROVED" {
+			count++
+		}
+	}
+	return count
 }
 
 func createEligibilityAdvisoryPublications(

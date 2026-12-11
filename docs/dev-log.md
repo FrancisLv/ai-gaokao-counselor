@@ -8101,6 +8101,8 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
   `INSERT`，pgx 返回 `conn busy`；现先收齐计划绑定并关闭结果集，再在同一事务写入。
 - 修复已发布规则集无法对抽样后最终执行快照重新签署的问题：允许
   `REVIEW_READY` 与 `PUBLISHED` 状态追加新的查看确认，旧确认保留审计。
+- 规则集提醒数只统计 `APPROVED`；测试库重置命令显式删除提醒绑定、规则集提醒成员、
+  审核事件、证据和提醒主体，避免依赖级联和触发器禁用。
 - 规则集 `206e89ba-3e70-4c6b-8d0c-23d8087360d1` 完成批准、投影、高风险复核和
   2 个英语专业绑定抽样，发布为 `PUBLISHED` 并激活
   `rel_charter_import_90d42ad7b7af9d8480fa / 湖南 / 2025`。
@@ -8117,3 +8119,5 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
   `_load_report_eligibility_advisories`：读取 42 行提醒，其中 41 条专业级提醒为
   `MATCHED`、1 条全校提醒为 `GENERIC`，覆盖 24 个唯一专业；`数据科学与大数据技术`
   可正常返回，重叠专业保留两条提醒。
+- 最终验证：Python 201 项通过（5 项外部测试库用例按既有规则跳过）、Go
+  `make check test` 通过、前端 131 项测试通过、TypeScript 与 Vite 生产构建通过。
