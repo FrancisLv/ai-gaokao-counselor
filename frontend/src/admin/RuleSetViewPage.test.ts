@@ -251,6 +251,17 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain("精确同名计划 1 条");
     expect(wrapper.text()).toContain("大类包含后保守纳入 1 条");
     expect(wrapper.text()).toContain("查看对应专业组及组内全部专业");
+    expect(
+      wrapper.get(
+        '.rule-set-high-risk-review textarea[aria-label="高风险规则复核说明"]',
+      ).attributes("aria-label"),
+    ).toBe("高风险规则复核说明");
+    expect(wrapper.get(".rule-set-high-risk-review button").text()).toContain(
+      "提交复核结论",
+    );
+    expect(wrapper.get(".rule-set-plan-query-link").text()).toContain(
+      "核对招生计划",
+    );
     const planQueryURL = new URL(
       wrapper.get(".rule-set-plan-query-link").attributes("href")!,
       "http://localhost",

@@ -84,6 +84,12 @@ const canReviewHighRisk = computed(
     Boolean(highRiskRationale.value.trim()) &&
     !busy.value,
 );
+const highRiskReviewComplete = computed(
+  () =>
+    (selected.value?.readiness.high_risk_count ?? 0) > 0 &&
+    (selected.value?.readiness.high_risk_passed_count ?? 0) >=
+      (selected.value?.readiness.high_risk_count ?? 0),
+);
 const filteredUniversities = computed(() => {
   const keyword = universityQuery.value.trim().toLocaleLowerCase("zh-CN");
   if (!keyword) return options.value.universities;
@@ -381,7 +387,7 @@ function qualityLabel(quality: string): string {
 
 function confirmationLabel(item: AdminCharterRuleSetProvinceView): string {
   if (item.view_confirmed) {
-    return `已查看确认 · ${item.view_confirmed_by}`;
+    return "已查看确认";
   }
   return item.status === "PUBLISHED" ? "历史发布未记录查看确认" : "尚未确认";
 }
@@ -605,6 +611,8 @@ function formatTime(value: string | null): string {
             <div><dt>执行快照</dt><dd>{{ detail.view.execution_snapshot_sha256 }}</dd></div>
             <div><dt>批准人</dt><dd>{{ detail.view.approved_by }}</dd></div>
             <div><dt>批准时间</dt><dd>{{ formatTime(detail.view.approved_at) }}</dd></div>
+            <div><dt>查看确认人</dt><dd>{{ detail.view.view_confirmed_by || "—" }}</dd></div>
+            <div><dt>查看确认时间</dt><dd>{{ formatTime(detail.view.view_confirmed_at) }}</dd></div>
           </dl>
         </details>
 
@@ -635,34 +643,59 @@ function formatTime(value: string | null): string {
             ['REVIEW_READY', 'PUBLISHED'].includes(detail.view.status) &&
             detail.view.readiness.high_risk_count > 0
           "
-          class="rule-set-confirmation"
+          class="rule-set-confirmation rule-set-high-risk-review"
         >
-          <div>
-            <strong>高风险规则复核</strong>
-            <p>
-              已复核
-              {{ detail.view.readiness.high_risk_passed_count }}
-              /
-              {{ detail.view.readiness.high_risk_count }}
-              条投影。复核绑定当前执行快照，计划或投影变化后需要重新确认。
-            </p>
-            <textarea
-              v-model="highRiskRationale"
-              rows="3"
-              placeholder="填写已核对的范围、异常和放行依据"
-            />
-          </div>
-          <button
-            type="button"
-            :disabled="!canReviewHighRisk"
-            @click="reviewHighRisk"
+          <header class="rule-set-review-header">
+            <div>
+              <div class="rule-set-review-title">
+                <strong>高风险规则复核</strong>
+                <span
+                  class="admin-status"
+                  :data-tone="
+                    highRiskReviewComplete ? 'success' : 'warning'
+                  "
+                >
+                  已复核
+                  {{ detail.view.readiness.high_risk_passed_count }}
+                  /
+                  {{ detail.view.readiness.high_risk_count }}
+                </span>
+              </div>
+              <p>
+                复核绑定当前执行快照；计划或投影变化后需要重新确认。
+              </p>
+            </div>
+          </header>
+          <form
+            v-if="!highRiskReviewComplete"
+            class="rule-set-review-form"
+            @submit.prevent="reviewHighRisk"
           >
-            {{
-              canReview
-                ? "确认已完整复核高风险规则"
-                : "需要规则审核员复核"
-            }}
-          </button>
+            <label class="rule-set-review-field">
+              <span>复核说明</span>
+              <textarea
+                v-model="highRiskRationale"
+                rows="3"
+                aria-label="高风险规则复核说明"
+                placeholder="说明已核对的专业范围、异常和放行依据"
+              />
+              <small>请写明本次核对依据，便于后续追溯。</small>
+            </label>
+            <button type="submit" :disabled="!canReviewHighRisk">
+              {{
+                canReview
+                  ? "提交复核结论"
+                  : "需要规则审核员权限"
+              }}
+            </button>
+          </form>
+          <div v-else class="rule-set-review-complete">
+            <span aria-hidden="true">✓</span>
+            <div>
+              <strong>当前执行快照已完成高风险复核</strong>
+              <p>无需重复填写；计划或投影变化后会自动要求重新复核。</p>
+            </div>
+          </div>
         </article>
 
         <article
@@ -837,15 +870,18 @@ function formatTime(value: string | null): string {
               以下专业只出现在混合大类或试验班中，已按安全策略将对应计划行整行纳入规则：
               {{ rule.ambiguous_major_names.join("、") }}。
             </p>
-            <a
-              class="secondary button-link rule-set-plan-query-link"
-              :href="enrollmentPlanCheckURL(rule)"
-            >
-              到招生计划中核对精确同名专业
-            </a>
-            <small class="rule-set-query-scope-note">
-              招生计划查询仅核对当前批次、当前专业组中的精确同名专业。
-            </small>
+            <div class="rule-set-plan-query">
+              <a
+                class="rule-set-plan-query-link"
+                :href="enrollmentPlanCheckURL(rule)"
+              >
+                <span>核对招生计划</span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <small class="rule-set-query-scope-note">
+                仅核对当前批次、当前专业组中的精确同名专业。
+              </small>
+            </div>
             <small>
               质量：{{ qualityLabel(rule.quality_status) }} ·
               原文证据已绑定
