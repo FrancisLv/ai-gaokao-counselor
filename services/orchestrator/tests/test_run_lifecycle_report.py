@@ -176,6 +176,23 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                     display_state="MATCHED",
                     content_sha256="a" * 64,
                 ),
+                ReportEligibilityAdvisory(
+                    advisory_id="advisory-2",
+                    advisory_key="advisory_bbbbbbbbbbbbbbbbbbbbbbbb",
+                    kind="HEALTH",
+                    label="体检提醒",
+                    condition_text="不能准确识别指定颜色",
+                    message="不能准确识别指定颜色的考生请谨慎填报。",
+                    severity="CAUTION",
+                    source_unit_id="rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+                    evidence_quote="不能准确识别指定颜色者谨慎填报。",
+                    scope_basis="NAMED_MAJORS",
+                    major_group="01",
+                    major_code="M01",
+                    major_name="测试专业",
+                    display_state="GENERIC",
+                    content_sha256="b" * 64,
+                ),
             )
 
         lifecycle._load_report_eligibility_advisories = sample_advisories
@@ -255,7 +272,7 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
             candidate_section["advisory_summary"],
             {
                 "affected_major_count": 1,
-                "advisory_count": 1,
+                "advisory_count": 2,
             },
         )
         self.assertEqual(
@@ -263,6 +280,10 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                 "display_state"
             ],
             "MATCHED",
+        )
+        self.assertEqual(
+            len(candidate_section["majors"][0]["advisories"]),
+            2,
         )
         self.assertEqual(
             candidate_section["majors"][0]["advisories"][0]["message"],

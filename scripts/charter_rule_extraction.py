@@ -812,6 +812,102 @@ def _out_of_v1_scope_reason(text: str) -> str:
     return ""
 
 
+_ADVISORY_SCOPE_INHERITANCE = re.compile(
+    r"除[^。；;]{0,80}(?:列出)?专业外"
+)
+
+
+def _advisory_key(unit_id: str, advisory: Mapping[str, Any]) -> str:
+    identity = "|".join(
+        (
+            unit_id,
+            str(advisory.get("kind") or ""),
+            str(advisory.get("condition_text") or ""),
+            str(advisory.get("scope_basis") or ""),
+            ",".join(advisory.get("major_names") or ()),
+            str(advisory.get("audience_field") or ""),
+            ",".join(advisory.get("audience_values") or ()),
+        )
+    )
+    return "advisory_" + sha256_text(identity)[:24]
+
+
+def _inherit_advisory_major_scope(
+    units: tuple[RuleSourceUnit, ...],
+    outcomes: list[RuleUnitOutcome],
+) -> list[RuleUnitOutcome]:
+    outcome_by_unit = {
+        outcome.unit_id: outcome for outcome in outcomes
+    }
+    previous_by_group: dict[
+        tuple[str, str],
+        dict[str, Any],
+    ] = {}
+    for unit in units:
+        outcome = outcome_by_unit.get(unit.unit_id)
+        if outcome is None:
+            continue
+        revised_advisories = []
+        for advisory in outcome.advisories:
+            current = dict(advisory)
+            key = (unit.clause_group_id, str(current.get("kind") or ""))
+            previous = previous_by_group.get(key)
+            if (
+                previous is not None
+                and current.get("scope_basis") == "NAMED_MAJORS"
+                and _ADVISORY_SCOPE_INHERITANCE.search(unit.text)
+            ):
+                current["major_names"] = list(dict.fromkeys(
+                    [
+                        *(previous.get("major_names") or ()),
+                        *(current.get("major_names") or ()),
+                    ]
+                ))
+                evidence = list(current.get("evidence") or ())
+                seen_evidence = {
+                    (
+                        str(item.get("source_unit_id") or ""),
+                        str(item.get("quote") or ""),
+                        str(item.get("role") or ""),
+                    )
+                    for item in evidence
+                }
+                for item in previous.get("evidence") or ():
+                    if item.get("role") != "MAJOR_SCOPE":
+                        continue
+                    identity = (
+                        str(item.get("source_unit_id") or ""),
+                        str(item.get("quote") or ""),
+                        str(item.get("role") or ""),
+                    )
+                    if identity not in seen_evidence:
+                        evidence.append(dict(item))
+                        seen_evidence.add(identity)
+                current["evidence"] = evidence
+                current["advisory_key"] = _advisory_key(
+                    unit.unit_id,
+                    current,
+                )
+            revised_advisories.append(current)
+            previous_by_group[key] = current
+        outcome_by_unit[unit.unit_id] = RuleUnitOutcome(
+            unit_id=outcome.unit_id,
+            disposition=outcome.disposition,
+            rules=outcome.rules,
+            evidence=outcome.evidence,
+            review_note=outcome.review_note,
+            failure_code=outcome.failure_code,
+            failure_message=outcome.failure_message,
+            attempt_count=outcome.attempt_count,
+            split_depth=outcome.split_depth,
+            advisories=tuple(revised_advisories),
+        )
+    return [
+        outcome_by_unit[outcome.unit_id]
+        for outcome in outcomes
+    ]
+
+
 def _legacy_rule_semantic_key(candidate: dict[str, Any]) -> tuple[str, ...]:
     rule = candidate.get("normalized_rule")
     if not isinstance(rule, dict):
@@ -1259,6 +1355,10 @@ class SourceUnitCharterRuleExtraction:
                 outcomes,
                 candidates,
             )
+        )
+        outcomes = _inherit_advisory_major_scope(
+            tuple(units),
+            outcomes,
         )
         outcomes.extend(scoped_outcomes.values())
         order = {
