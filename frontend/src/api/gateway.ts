@@ -1098,6 +1098,32 @@ export async function completeAdminCharterRuleExtractionReview(input: {
   return parseResponse<CharterRuleReview>(response);
 }
 
+export async function reviewAdminCharterEligibilityAdvisory(input: {
+  batchId: string;
+  docId: string;
+  advisoryId: string;
+  decision: "APPROVED" | "REJECTED";
+  reviewNote: string;
+  idempotencyKey: string;
+}): Promise<CharterRuleReview> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(
+      input.batchId,
+    )}/advisories/${encodeURIComponent(input.advisoryId)}:review`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        doc_id: input.docId,
+        decision: input.decision,
+        review_note: input.reviewNote,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<CharterRuleReview>(response);
+}
+
 export async function confirmAdminCharterRuleAllMajors(input: {
   batchId: string;
   candidateId: string;

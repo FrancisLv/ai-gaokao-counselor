@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -281,6 +282,123 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 			updated_at = clock_timestamp()`,
 		input.BatchID,
 		input.DocID,
+	); err != nil {
+		return CharterRuleReview{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CharterRuleReview{}, err
+	}
+	return p.GetCharterRuleReview(
+		ctx,
+		accountID,
+		input.BatchID,
+		input.DocID,
+	)
+}
+
+func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
+	ctx context.Context,
+	accountID string,
+	input CharterEligibilityAdvisoryReviewInput,
+) (CharterRuleReview, error) {
+	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
+		return CharterRuleReview{}, err
+	}
+	input.BatchID = strings.TrimSpace(input.BatchID)
+	input.DocID = strings.TrimSpace(input.DocID)
+	input.AdvisoryID = strings.TrimSpace(input.AdvisoryID)
+	input.Decision = strings.ToUpper(strings.TrimSpace(input.Decision))
+	input.ReviewNote = strings.TrimSpace(input.ReviewNote)
+	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
+	if input.BatchID == "" || input.DocID == "" ||
+		input.AdvisoryID == "" || input.ReviewNote == "" ||
+		input.IdempotencyKey == "" ||
+		(input.Decision != "APPROVED" && input.Decision != "REJECTED") {
+		return CharterRuleReview{}, ErrAdminConflict
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var status, contentSHA256 string
+	if err := tx.QueryRow(ctx, `
+		SELECT review_status, content_sha256
+		FROM eligibility_advisory
+		WHERE advisory_id = $1::uuid
+		  AND batch_id = $2::uuid
+		  AND doc_id = $3
+		FOR UPDATE`,
+		input.AdvisoryID,
+		input.BatchID,
+		input.DocID,
+	).Scan(&status, &contentSHA256); errors.Is(err, pgx.ErrNoRows) {
+		return CharterRuleReview{}, ErrAdminNotFound
+	} else if err != nil {
+		return CharterRuleReview{}, err
+	}
+	var existingDecision, existingNote, existingSHA string
+	err = tx.QueryRow(ctx, `
+		SELECT decision, review_note, content_sha256
+		FROM eligibility_advisory_review_event
+		WHERE batch_id = $1::uuid
+		  AND advisory_id = $2::uuid
+		  AND idempotency_key = $3`,
+		input.BatchID,
+		input.AdvisoryID,
+		input.IdempotencyKey,
+	).Scan(&existingDecision, &existingNote, &existingSHA)
+	if err == nil {
+		if existingDecision != input.Decision ||
+			existingNote != input.ReviewNote ||
+			existingSHA != contentSHA256 {
+			return CharterRuleReview{}, ErrAdminConflict
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return CharterRuleReview{}, err
+		}
+		return p.GetCharterRuleReview(
+			ctx,
+			accountID,
+			input.BatchID,
+			input.DocID,
+		)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return CharterRuleReview{}, err
+	}
+	if status != "PENDING" {
+		return CharterRuleReview{}, ErrAdminConflict
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO eligibility_advisory_review_event (
+			review_event_id, batch_id, advisory_id, decision,
+			review_note, reviewed_by, content_sha256, idempotency_key
+		) VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8
+		)`,
+		uuid.NewString(),
+		input.BatchID,
+		input.AdvisoryID,
+		input.Decision,
+		input.ReviewNote,
+		accountID,
+		contentSHA256,
+		input.IdempotencyKey,
+	); err != nil {
+		return CharterRuleReview{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE eligibility_advisory
+		SET review_status = $2,
+		    reviewed_by = $3,
+		    reviewed_at = clock_timestamp(),
+		    review_note = $4
+		WHERE advisory_id = $1::uuid`,
+		input.AdvisoryID,
+		input.Decision,
+		accountID,
+		input.ReviewNote,
 	); err != nil {
 		return CharterRuleReview{}, err
 	}

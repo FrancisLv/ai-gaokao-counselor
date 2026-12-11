@@ -173,8 +173,8 @@ func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 	promptKey, promptVersion, schemaKey, schemaVersion :=
 		reextractionRetryVersions(ruleReextractionSourceUnit)
 	if promptKey != "m8_rule_reextract_units" ||
-		promptVersion != "v2" ||
-		schemaKey != "m8_rule_extract_units_v1" ||
+		promptVersion != "v3" ||
+		schemaKey != "m8_rule_extract_units_v2" ||
 		schemaVersion != "v1" {
 		t.Fatalf(
 			"versions = %s@%s %s@%s",

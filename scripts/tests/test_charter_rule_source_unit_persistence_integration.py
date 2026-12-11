@@ -30,8 +30,7 @@ class ScriptedUnitModel:
         self.response = response
 
     def extract_units(self, request):
-        first, second = request.units
-        response = self.response(first, second)
+        response = self.response(*request.units)
         return {"units": response}
 
 
@@ -50,12 +49,18 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             "考生婚姻状况须符合特殊要求。\n"
             "第三条 艺术类招生\n"
             "凡报考学校艺术类专业的考生，需参加生源省艺术类专业联考及高考。\n"
+            "第四条 体检提醒\n"
+            "色盲、色弱谨慎填报的专业：农学、园艺。\n"
         )
         first_text = "第一条 外语要求\n英语专业限招英语语种考生。"
         second_text = "第二条 特殊条件\n考生婚姻状况须符合特殊要求。"
         third_text = (
             "第三条 艺术类招生\n"
             "凡报考学校艺术类专业的考生，需参加生源省艺术类专业联考及高考。"
+        )
+        advisory_text = (
+            "第四条 体检提醒\n"
+            "色盲、色弱谨慎填报的专业：农学、园艺。"
         )
 
         def structure_block(
@@ -119,6 +124,12 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     third_text,
                     "第三条 艺术类招生",
                 ),
+                structure_block(
+                    "pblk_advisory_article",
+                    4,
+                    advisory_text,
+                    "第四条 体检提醒",
+                ),
             ],
             "furniture": [],
             "diagnostics": [],
@@ -130,7 +141,7 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
         university_id = 0
         charter_id = ""
 
-        def response(first, second):
+        def response(first, second, advisory):
             return [
                 {
                     "unit_id": first.unit_id,
@@ -170,6 +181,45 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     "rules": [],
                     "review_note": "画像字段目录无法表达婚姻状况。",
                 },
+                {
+                    "unit_id": advisory.unit_id,
+                    "disposition": "ADVISORY",
+                    "rules": [],
+                    "advisories": [
+                        {
+                            "kind": "HEALTH",
+                            "condition_text": "色盲、色弱",
+                            "scope_basis": "NAMED_MAJORS",
+                            "major_names": ["农学", "园艺"],
+                            "audience_field": (
+                                "physical_exam.color_vision"
+                            ),
+                            "audience_values": [
+                                "COLOR_WEAK",
+                                "COLOR_BLIND",
+                            ],
+                            "evidence": [
+                                {
+                                    "source_unit_id": advisory.unit_id,
+                                    "quote": (
+                                        "色盲、色弱谨慎填报的专业："
+                                        "农学、园艺。"
+                                    ),
+                                    "role": "CONDITION",
+                                },
+                                {
+                                    "source_unit_id": advisory.unit_id,
+                                    "quote": (
+                                        "色盲、色弱谨慎填报的专业："
+                                        "农学、园艺。"
+                                    ),
+                                    "role": "MAJOR_SCOPE",
+                                },
+                            ],
+                        }
+                    ],
+                    "review_note": "学校体检提醒。",
+                },
             ]
 
         result = resolve_extraction_version(
@@ -206,7 +256,21 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     province_adapter=load_province_adapter("湖南", 2025),
                 ),
                 policy=CharterRuleExtractionPolicy(
-                    version="source-unit-v1"
+                    version="source-unit-v1",
+                    profile_fields={
+                        "foreign_language": {
+                            "value_type": "STRING",
+                            "allowed_values": [],
+                        },
+                        "physical_exam.color_vision": {
+                            "value_type": "STRING",
+                            "allowed_values": [
+                                "NORMAL",
+                                "COLOR_WEAK",
+                                "COLOR_BLIND",
+                            ],
+                        },
+                    },
                 ),
                 rule_model=ScriptedUnitModel(response),
             )
@@ -344,13 +408,35 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 coverage = conn.execute(
                     """
                     SELECT total_units, disposed_units, unresolved_units,
-                           rule_units, out_of_v1_scope_units,
+                           rule_units, advisory_units, out_of_v1_scope_units,
                            unsupported_units, candidate_count
                     FROM rule_extraction_coverage
                     WHERE batch_id = %s::uuid
                     """,
                     (batch_id,),
                 ).fetchone()
+                advisories = conn.execute(
+                    """
+                    SELECT advisory_id::text, advisory_key, kind,
+                           condition_text, message, severity, scope_basis,
+                           major_names, audience_field, audience_values,
+                           review_status, content_sha256
+                    FROM eligibility_advisory
+                    WHERE batch_id = %s::uuid
+                    ORDER BY advisory_id
+                    """,
+                    (batch_id,),
+                ).fetchall()
+                advisory_evidence = conn.execute(
+                    """
+                    SELECT advisory_id::text, source_unit_id, quote,
+                           evidence_role, ordinal
+                    FROM eligibility_advisory_evidence
+                    WHERE batch_id = %s::uuid
+                    ORDER BY advisory_id, ordinal
+                    """,
+                    (batch_id,),
+                ).fetchall()
                 linked = conn.execute(
                     """
                     SELECT count(*) AS count
@@ -424,10 +510,10 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     (batch_id,),
                 ).fetchall()
 
-            self.assertEqual(len(dispositions), 3)
+            self.assertEqual(len(dispositions), 4)
             self.assertEqual(
                 {row["disposition"] for row in dispositions},
-                {"RULE", "OUT_OF_V1_SCOPE", "UNSUPPORTED"},
+                {"RULE", "ADVISORY", "OUT_OF_V1_SCOPE", "UNSUPPORTED"},
             )
             unsupported = next(
                 row
@@ -443,14 +529,39 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 coverage,
                 {
-                    "total_units": 3,
-                    "disposed_units": 3,
+                    "total_units": 4,
+                    "disposed_units": 4,
                     "unresolved_units": 0,
                     "rule_units": 1,
+                    "advisory_units": 1,
                     "out_of_v1_scope_units": 1,
                     "unsupported_units": 1,
                     "candidate_count": 2,
                 },
+            )
+            self.assertEqual(len(advisories), 1)
+            self.assertEqual(advisories[0]["kind"], "HEALTH")
+            self.assertEqual(
+                advisories[0]["condition_text"],
+                "色盲、色弱",
+            )
+            self.assertEqual(
+                advisories[0]["message"],
+                "色盲、色弱考生请谨慎填报。",
+            )
+            self.assertEqual(advisories[0]["severity"], "CAUTION")
+            self.assertEqual(
+                advisories[0]["major_names"],
+                ["农学", "园艺"],
+            )
+            self.assertEqual(advisories[0]["review_status"], "PENDING")
+            self.assertEqual(len(advisory_evidence), 2)
+            self.assertEqual(
+                {
+                    row["evidence_role"]
+                    for row in advisory_evidence
+                },
+                {"CONDITION", "MAJOR_SCOPE"},
             )
             self.assertEqual(linked, 2)
             self.assertEqual(
@@ -573,6 +684,11 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     },
                     {
                         "structure_block_id": "pblk_third_article",
+                        "parse_structure_sha256": "e" * 64,
+                        "quality_policy_version": "charter-parse-quality-v1",
+                    },
+                    {
+                        "structure_block_id": "pblk_advisory_article",
                         "parse_structure_sha256": "e" * 64,
                         "quality_policy_version": "charter-parse-quality-v1",
                     },

@@ -1126,6 +1126,36 @@ export interface CharterRuleReviewSourceUnit {
   candidate_ids: string[];
 }
 
+export interface CharterEligibilityAdvisory {
+  advisory_id: string;
+  advisory_key: string;
+  doc_id: string;
+  source_unit_id: string;
+  kind: "HEALTH";
+  condition_text: string;
+  message: string;
+  severity: "CAUTION";
+  scope_basis: "NAMED_MAJORS" | "ALL_MAJORS_EXPLICIT";
+  major_names: string[];
+  audience_field: string;
+  audience_values: string[];
+  review_status: "PENDING" | "APPROVED" | "REJECTED";
+  reviewed_by: string;
+  reviewed_at: string;
+  review_note: string;
+  content_sha256: string;
+  evidence: Array<{
+    evidence_id: string;
+    source_unit_id: string;
+    quote: string;
+    start: number;
+    end: number;
+    quote_sha256: string;
+    source_unit_sha256: string;
+    role: string;
+  }>;
+}
+
 export interface CharterRuleReviewCoverage {
   extraction_contract_version: string;
   unitization_version: string;
@@ -1163,6 +1193,7 @@ export interface CharterRuleReview {
   parse_quality: CharterParseQuality;
   readiness: CharterRuleExtractionReadiness;
   candidates: CharterRuleReviewCandidate[];
+  advisories?: CharterEligibilityAdvisory[];
   source_units: CharterRuleReviewSourceUnit[];
   coverage: CharterRuleReviewCoverage | null;
   feedbacks: CharterRuleReviewFeedback[];

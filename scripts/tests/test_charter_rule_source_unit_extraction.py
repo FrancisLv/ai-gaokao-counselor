@@ -238,11 +238,10 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 )
             return {"units": units}
 
+        request = source_unit_request(text, ScriptedUnitModel(respond))
         result = MODULE.resolve_extraction_version(
             "source-unit-v1"
-        ).extractor.extract(
-            source_unit_request(text, ScriptedUnitModel(respond))
-        )
+        ).extractor.extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
         self.assertEqual(len(result.candidates), 2)
@@ -767,6 +766,92 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertNotIn("chunk_id", result.candidates[0])
         self.assertFalse(hasattr(result, "chunk_count"))
+
+    def test_advisory_unit_returns_structured_risk_advisories(self) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 体检提醒\n"
+            "色盲、色弱谨慎填报的专业：农学、园艺。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": "色盲、色弱",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["农学", "园艺"],
+                                "audience_field": (
+                                    "physical_exam.color_vision"
+                                ),
+                                "audience_values": [
+                                    "COLOR_WEAK",
+                                    "COLOR_BLIND",
+                                ],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "色盲、色弱谨慎填报的专业："
+                                            "农学、园艺。"
+                                        ),
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "色盲、色弱谨慎填报的专业："
+                                            "农学、园艺。"
+                                        ),
+                                        "role": "MAJOR_SCOPE",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "学校体检提醒。",
+                    }
+                ]
+            }
+
+        request = source_unit_request(text, ScriptedUnitModel(respond))
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                profile_fields={
+                    "physical_exam.color_vision": {
+                        "value_type": "STRING",
+                        "allowed_values": [
+                            "NORMAL",
+                            "COLOR_WEAK",
+                            "COLOR_BLIND",
+                        ],
+                    },
+                },
+            ),
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(advisory["kind"], "HEALTH")
+        self.assertEqual(advisory["severity"], "CAUTION")
+        self.assertEqual(
+            advisory["message"],
+            "色盲、色弱考生请谨慎填报。",
+        )
+        self.assertEqual(advisory["major_names"], ["农学", "园艺"])
+        self.assertTrue(advisory["advisory_key"].startswith("advisory_"))
+        self.assertEqual(result.candidates, ())
 
     def test_missing_unit_triggers_ordered_binary_retry_and_recovers_all_units(
         self,

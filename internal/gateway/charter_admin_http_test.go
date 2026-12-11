@@ -779,6 +779,55 @@ func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing
 	}
 }
 
+func TestAdminHTTPReviewsEligibilityAdvisory(t *testing.T) {
+	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		admin,
+	))
+	service.SetCharterImports(&fakeCharterImportStore{})
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	body := []byte(`{
+		"doc_id":"charter:00000000-0000-0000-0000-000000000001",
+		"decision":"APPROVED",
+		"review_note":"条件和专业范围准确。",
+		"idempotency_key":"advisory-review-1"
+	}`)
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-rule-reviews/batch-1/advisories/"+
+			"advisory-1:review",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("review status = %d", response.StatusCode)
+	}
+	if admin.advisoryReview.BatchID != "batch-1" ||
+		admin.advisoryReview.AdvisoryID != "advisory-1" ||
+		admin.advisoryReview.Decision != "APPROVED" ||
+		admin.advisoryReview.ReviewNote == "" ||
+		admin.advisoryReview.IdempotencyKey == "" {
+		t.Fatalf("advisory review input = %#v", admin.advisoryReview)
+	}
+}
+
 func TestAdminHTTPRevisesCandidateAsNewVersion(t *testing.T) {
 	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
 	charters := &fakeCharterImportStore{}

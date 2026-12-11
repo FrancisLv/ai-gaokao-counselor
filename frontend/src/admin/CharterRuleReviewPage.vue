@@ -16,6 +16,7 @@ import {
   publishCharterRuleSet,
   publishAdminRuleExtractionSkill,
   retryAdminRuleReextractionJob,
+  reviewAdminCharterEligibilityAdvisory,
   setAdminCharterRuleSourceUnitDisposition,
   submitAdminRuleExtractionFeedback,
   suspendCharterRuleSetProvince,
@@ -27,6 +28,7 @@ import type {
   AdminCharterRuleSetReadiness,
   AdminSession,
   CharterParseDiagnostic,
+  CharterEligibilityAdvisory,
   CharterRuleReview,
   CharterRuleReviewCandidate,
   CharterRuleReviewEvidence,
@@ -134,6 +136,12 @@ const candidates = computed(() =>
     review.value?.candidates ?? [],
   ),
 );
+const advisories = computed(() => review.value?.advisories ?? []);
+const advisoryUnderReview = ref<CharterEligibilityAdvisory | null>(null);
+const advisoryDecision = ref<"APPROVED" | "REJECTED">("APPROVED");
+const advisoryReviewNote = ref("");
+const advisorySubmitting = ref(false);
+const advisoryError = ref("");
 const charterApprovalBlockers = computed(() => {
   if (!review.value?.readiness) return [];
   return groupReviewBlockers(
@@ -433,6 +441,59 @@ async function run(action: () => Promise<void>): Promise<void> {
     }
   } finally {
     busy.value = false;
+  }
+}
+
+function openAdvisoryReview(
+  advisory: CharterEligibilityAdvisory,
+  decision: "APPROVED" | "REJECTED",
+): void {
+  advisoryUnderReview.value = advisory;
+  advisoryDecision.value = decision;
+  advisoryReviewNote.value = "";
+  advisoryError.value = "";
+}
+
+function closeAdvisoryReview(): void {
+  if (advisorySubmitting.value) return;
+  advisoryUnderReview.value = null;
+  advisoryReviewNote.value = "";
+  advisoryError.value = "";
+}
+
+async function submitAdvisoryReview(): Promise<void> {
+  const advisory = advisoryUnderReview.value;
+  const current = review.value;
+  if (!advisory || !current) return;
+  const note = advisoryReviewNote.value.trim();
+  if (!note) {
+    advisoryError.value = "请填写审核说明。";
+    return;
+  }
+  advisorySubmitting.value = true;
+  advisoryError.value = "";
+  try {
+    review.value = await reviewAdminCharterEligibilityAdvisory({
+      batchId: current.batch.batch_id,
+      docId: current.selected_document.doc_id,
+      advisoryId: advisory.advisory_id,
+      decision: advisoryDecision.value,
+      reviewNote: note,
+      idempotencyKey: newKey("eligibility-advisory-review"),
+    });
+    notice.value = (
+      advisoryDecision.value === "APPROVED"
+        ? "资格风险提醒已确认。"
+        : "资格风险提醒已标记为错误。"
+    );
+    advisoryUnderReview.value = null;
+    advisoryReviewNote.value = "";
+  } catch (cause) {
+    advisoryError.value = humanizeReviewMessage(
+      cause instanceof Error ? cause.message : String(cause),
+    );
+  } finally {
+    advisorySubmitting.value = false;
   }
 }
 
@@ -2068,6 +2129,170 @@ function parseDiagnosticLocation(
         </div>
       </article>
     </section>
+
+    <article
+      v-if="advisories.length"
+      class="admin-panel charter-advisory-panel"
+    >
+      <header class="charter-panel-header">
+        <div>
+          <span class="panel-kicker">资格风险提醒</span>
+          <h2>{{ advisories.length }} 条待审核提醒</h2>
+          <p>
+            这些内容不构成硬性资格规则，不会过滤专业或改变推荐顺序。
+          </p>
+        </div>
+      </header>
+      <div class="charter-rule-list">
+        <article
+          v-for="advisory in advisories"
+          :key="advisory.advisory_id"
+          class="charter-rule-card"
+        >
+          <header>
+            <span class="rule-marker">提醒</span>
+            <span
+              class="admin-status"
+              :data-tone="
+                advisory.review_status === 'APPROVED'
+                  ? 'success'
+                  : advisory.review_status === 'REJECTED'
+                    ? 'danger'
+                    : 'warning'
+              "
+            >
+              {{
+                advisory.review_status === "APPROVED"
+                  ? "已确认"
+                  : advisory.review_status === "REJECTED"
+                    ? "已拒绝"
+                    : "待审核"
+              }}
+            </span>
+          </header>
+          <div class="charter-rule-statement">
+            <div class="charter-rule-field" data-kind="scope">
+              <span>提醒条件</span>
+              <p>{{ advisory.condition_text }}</p>
+            </div>
+            <div class="charter-rule-field" data-kind="logic">
+              <span>提醒文案</span>
+              <p>{{ advisory.message }}</p>
+            </div>
+          </div>
+          <p class="charter-rule-template-applicability">
+            {{
+              advisory.scope_basis === "ALL_MAJORS_EXPLICIT"
+                ? "适用范围：全部专业"
+                : `适用范围：${advisory.major_names.join("、")}`
+            }}
+          </p>
+          <details class="technical-details">
+            <summary>查看原文证据</summary>
+            <p
+              v-for="evidence in advisory.evidence"
+              :key="evidence.evidence_id"
+            >
+              {{ evidence.quote }}
+            </p>
+          </details>
+          <p v-if="advisory.review_note">
+            审核说明：{{ advisory.review_note }}
+          </p>
+          <div class="charter-rule-actions">
+            <button
+              type="button"
+              class="charter-complete-review-button"
+              :disabled="
+                busy || advisory.review_status !== 'PENDING'
+              "
+              @click="openAdvisoryReview(advisory, 'APPROVED')"
+            >
+              确认提醒
+            </button>
+            <button
+              type="button"
+              class="secondary compact-button"
+              :disabled="
+                busy || advisory.review_status !== 'PENDING'
+              "
+              @click="openAdvisoryReview(advisory, 'REJECTED')"
+            >
+              标记错误
+            </button>
+          </div>
+        </article>
+      </div>
+    </article>
+
+    <div
+      v-if="advisoryUnderReview"
+      class="coverage-modal-backdrop"
+      @click.self="closeAdvisoryReview"
+    >
+      <section
+        class="coverage-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="eligibility-advisory-review-title"
+      >
+        <header>
+          <div>
+            <span class="panel-kicker">资格风险提醒审核</span>
+            <h2 id="eligibility-advisory-review-title">
+              {{
+                advisoryDecision === "APPROVED"
+                  ? "确认这条提醒？"
+                  : "标记这条提醒为错误？"
+              }}
+            </h2>
+          </div>
+          <button
+            type="button"
+            class="secondary compact-button"
+            :disabled="advisorySubmitting"
+            @click="closeAdvisoryReview"
+          >
+            关闭
+          </button>
+        </header>
+        <p>
+          {{ advisoryUnderReview.condition_text }} ·
+          {{
+            advisoryUnderReview.scope_basis === "ALL_MAJORS_EXPLICIT"
+              ? "全部专业"
+              : advisoryUnderReview.major_names.join("、")
+          }}
+        </p>
+        <label class="admin-form-field">
+          <span>审核说明</span>
+          <textarea
+            v-model="advisoryReviewNote"
+            rows="4"
+            placeholder="请说明条件和专业范围是否准确。"
+          />
+        </label>
+        <p v-if="advisoryError" class="admin-alert error">
+          {{ advisoryError }}
+        </p>
+        <div class="coverage-modal-actions">
+          <button
+            type="button"
+            class="charter-complete-review-button"
+            :disabled="advisorySubmitting"
+            @click="submitAdvisoryReview"
+          >
+            {{
+              advisorySubmitting
+                ? "正在提交…"
+                : advisoryDecision === "APPROVED"
+                  ? "确认提醒"
+                  : "提交错误标记"
+            }}
+          </button>
+        </div>
+      </section>
+    </div>
 
     <div
       v-if="completeReviewConfirmOpen"

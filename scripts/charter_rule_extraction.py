@@ -44,11 +44,11 @@ from import_rule_extraction_candidates import validate_candidate
 LEGACY_EXTRACTION_VERSION = "legacy-v1"
 SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
 SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
-SOURCE_UNIT_PROMPT_VERSION = "v2"
-SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v1"
+SOURCE_UNIT_PROMPT_VERSION = "v3"
+SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v2"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
-SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v2"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v3"
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 
 
@@ -199,6 +199,7 @@ class RuleUnitOutcome:
     failure_message: str = ""
     attempt_count: int = 0
     split_depth: int = 0
+    advisories: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1384,6 +1385,7 @@ class SourceUnitCharterRuleExtraction:
                 failure_message="",
                 attempt_count=outcome.attempt_count,
                 split_depth=outcome.split_depth,
+                advisories=outcome.advisories,
             )
         order = {unit.unit_id: index for index, unit in enumerate(units)}
         merged.sort(
@@ -1443,6 +1445,7 @@ class SourceUnitCharterRuleExtraction:
                 failure_message=outcome.failure_message,
                 attempt_count=outcome.attempt_count,
                 split_depth=outcome.split_depth,
+                advisories=outcome.advisories,
             )
         return (
             [outcome_by_unit[outcome.unit_id] for outcome in outcomes],
@@ -1505,6 +1508,7 @@ class SourceUnitCharterRuleExtraction:
                 failure_message="" if rules else outcome.failure_message,
                 attempt_count=outcome.attempt_count,
                 split_depth=outcome.split_depth,
+                advisories=outcome.advisories,
             )
         order = {unit.unit_id: index for index, unit in enumerate(units)}
         merged.sort(
@@ -2069,6 +2073,27 @@ class SourceUnitCharterRuleExtraction:
             if disposition == "UNSUPPORTED":
                 failure_code = "RULE_MODEL_UNSUPPORTED"
                 failure_message = review_note
+            raw_advisories = raw_unit.get("advisories", [])
+            if not isinstance(raw_advisories, list):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: advisories must be an array"
+                )
+            advisories: list[dict[str, Any]] = []
+            if disposition == "ADVISORY":
+                advisories = [
+                    self._validated_advisory(
+                        request,
+                        unit,
+                        advisory,
+                        requested_by_id,
+                    )
+                    for advisory in raw_advisories
+                ]
+            elif raw_advisories:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "non-ADVISORY requires empty advisories"
+                )
             outcomes.append(
                 RuleUnitOutcome(
                     unit_id=unit.unit_id,
@@ -2080,9 +2105,161 @@ class SourceUnitCharterRuleExtraction:
                     failure_message=failure_message,
                     attempt_count=attempt_count,
                     split_depth=split_depth,
+                    advisories=tuple(advisories),
                 )
             )
         return outcomes, candidates
+
+    def _validated_advisory(
+        self,
+        request: CharterRuleExtractionRequest,
+        unit: RuleSourceUnit,
+        raw: Any,
+        units_by_id: Mapping[str, RuleSourceUnit],
+    ) -> dict[str, Any]:
+        if not isinstance(raw, Mapping):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: advisory must be an object"
+            )
+        kind = str(raw.get("kind") or "")
+        if kind != "HEALTH":
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: unsupported advisory kind"
+            )
+        condition_text = str(raw.get("condition_text") or "").strip()
+        if not condition_text or len(condition_text) > 500:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "advisory condition_text is invalid"
+            )
+        scope_basis = str(raw.get("scope_basis") or "")
+        if scope_basis not in {"NAMED_MAJORS", "ALL_MAJORS_EXPLICIT"}:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "advisory scope_basis is invalid"
+            )
+        raw_major_names = raw.get("major_names")
+        if not isinstance(raw_major_names, list) or any(
+            not isinstance(name, str) or not name.strip()
+            for name in raw_major_names
+        ):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "advisory major_names is invalid"
+            )
+        major_names = list(dict.fromkeys(
+            name.strip() for name in raw_major_names
+        ))
+        if scope_basis == "NAMED_MAJORS" and not major_names:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "named advisory requires major_names"
+            )
+        if scope_basis == "ALL_MAJORS_EXPLICIT" and major_names:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "all-major advisory cannot name majors"
+            )
+        evidence = list(
+            self._validated_evidence(raw.get("evidence"), units_by_id)
+        )
+        if not evidence:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "advisory evidence is required"
+            )
+        if any(item["source_unit_id"] != unit.unit_id for item in evidence):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "advisory evidence must come from its source unit"
+            )
+        if not any(item["role"] == "CONDITION" for item in evidence):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "advisory requires CONDITION evidence"
+            )
+        scope_quotes = [
+            item["quote"]
+            for item in evidence
+            if item["role"] == "MAJOR_SCOPE"
+        ]
+        if scope_basis == "NAMED_MAJORS":
+            if not scope_quotes or any(
+                not any(name in quote for quote in scope_quotes)
+                for name in major_names
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "advisory major scope evidence is invalid"
+                )
+        elif not any(
+            "所有专业" in quote
+            for quote in scope_quotes
+        ):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "all-major advisory requires explicit scope evidence"
+            )
+        audience_field = str(raw.get("audience_field") or "").strip()
+        raw_audience_values = raw.get("audience_values") or []
+        if not isinstance(raw_audience_values, list) or any(
+            not isinstance(value, str) or not value
+            for value in raw_audience_values
+        ):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "advisory audience_values is invalid"
+            )
+        audience_values = list(dict.fromkeys(raw_audience_values))
+        if bool(audience_field) != bool(audience_values):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "advisory audience field and values must be paired"
+            )
+        if audience_field:
+            definition = request.policy.profile_fields.get(
+                audience_field
+            )
+            if not isinstance(definition, Mapping):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "advisory audience field is not registered"
+                )
+            allowed = set(
+                str(value)
+                for value in definition.get("allowed_values", ())
+            )
+            if allowed and any(
+                value not in allowed for value in audience_values
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "advisory audience value is not allowed"
+                )
+        identity = "|".join(
+            (
+                unit.unit_id,
+                kind,
+                condition_text,
+                scope_basis,
+                ",".join(major_names),
+                audience_field,
+                ",".join(audience_values),
+            )
+        )
+        return {
+            "advisory_key": "advisory_" + sha256_text(identity)[:24],
+            "source_unit_id": unit.unit_id,
+            "kind": kind,
+            "condition_text": condition_text,
+            "message": f"{condition_text}考生请谨慎填报。",
+            "severity": "CAUTION",
+            "scope_basis": scope_basis,
+            "major_names": major_names,
+            "audience_field": audience_field or None,
+            "audience_values": audience_values,
+            "evidence": evidence,
+        }
 
     def _validated_evidence(
         self,

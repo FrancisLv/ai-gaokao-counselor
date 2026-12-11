@@ -71,6 +71,13 @@ type charterRuleReviewCompleteHTTPRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+type charterEligibilityAdvisoryReviewHTTPRequest struct {
+	DocID          string `json:"doc_id"`
+	Decision       string `json:"decision"`
+	ReviewNote     string `json:"review_note"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 type charterRuleScopeConfirmationHTTPRequest struct {
 	DependencySHA256   string `json:"dependency_sha256"`
 	PlanSnapshotSHA256 string `json:"plan_snapshot_sha256"`
@@ -956,6 +963,50 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 					Rationale:          payload.Rationale,
 					AffectedMajorNames: payload.AffectedMajorNames,
 					IdempotencyKey:     payload.IdempotencyKey,
+				},
+			)
+			if err != nil {
+				return adminStatusError(err)
+			}
+			return ctx.Result(http.StatusOK, review)
+		},
+	)
+	route.POST(
+		"/v1/admin/charter-rule-reviews/{batch_id}/advisories/{advisory_id}:review",
+		func(ctx khttp.Context) error {
+			principal, err := service.requireRuleReviewer(ctx)
+			if err != nil {
+				return err
+			}
+			if err := validateCSRF(ctx); err != nil {
+				return err
+			}
+			var payload charterEligibilityAdvisoryReviewHTTPRequest
+			if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"INVALID_REQUEST_BODY",
+				)
+			}
+			if strings.TrimSpace(payload.DocID) == "" ||
+				strings.TrimSpace(payload.Decision) == "" ||
+				strings.TrimSpace(payload.ReviewNote) == "" ||
+				strings.TrimSpace(payload.IdempotencyKey) == "" {
+				return status.Error(
+					codes.InvalidArgument,
+					"ADVISORY_REVIEW_FIELDS_REQUIRED",
+				)
+			}
+			review, err := service.admin.ReviewCharterEligibilityAdvisory(
+				ctx,
+				principal,
+				CharterEligibilityAdvisoryReviewInput{
+					BatchID:        ctx.Vars().Get("batch_id"),
+					DocID:          payload.DocID,
+					AdvisoryID:     ctx.Vars().Get("advisory_id"),
+					Decision:       payload.Decision,
+					ReviewNote:     payload.ReviewNote,
+					IdempotencyKey: payload.IdempotencyKey,
 				},
 			)
 			if err != nil {

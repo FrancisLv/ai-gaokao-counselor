@@ -31,6 +31,7 @@ type charterRuleReadinessFacts struct {
 	RevisionID           string
 	CurrentRevision      bool
 	Units                []CharterRuleReviewSourceUnit
+	Advisories           []CharterEligibilityAdvisory
 	Coverage             *CharterRuleReviewCoverage
 	Jobs                 []RuleReextractionJob
 	ParseQuality         CharterParseQuality
@@ -198,6 +199,37 @@ func evaluateCharterRuleReadiness(
 					),
 				)
 			}
+		}
+	}
+	advisoriesByUnit := map[string]int{}
+	for _, advisory := range facts.Advisories {
+		advisoriesByUnit[advisory.SourceUnitID]++
+		if advisory.ReviewStatus == "PENDING" {
+			readiness.Blockers = append(
+				readiness.Blockers,
+				charterReadinessBlocker(
+					"ADVISORY_REVIEW_PENDING",
+					"资格风险提醒尚未完成审核，不能完成抽取审核。",
+					charterRuleReviewStageCompletion,
+					"",
+					advisory.SourceUnitID,
+				),
+			)
+		}
+	}
+	for _, unit := range facts.Units {
+		if unit.Disposition == "ADVISORY" &&
+			advisoriesByUnit[unit.UnitID] == 0 {
+			readiness.Blockers = append(
+				readiness.Blockers,
+				charterReadinessBlocker(
+					"ADVISORY_EXTRACTION_MISSING",
+					"来源单元被判定为提醒，但没有形成可审核的资格风险提醒。",
+					charterRuleReviewStageCompletion,
+					"",
+					unit.UnitID,
+				),
+			)
 		}
 	}
 	if facts.Coverage != nil &&

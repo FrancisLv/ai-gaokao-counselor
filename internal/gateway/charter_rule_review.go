@@ -25,8 +25,8 @@ const (
 	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
 	sourceUnitExtractionVersion     = "source-unit-v1"
 	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer    = "v2"
-	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v1"
+	sourceUnitReextractPromptVer    = "v3"
+	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v2"
 	sourceUnitExtractionSchemaVer   = "v1"
 	sourceUnitFeedbackEvidenceLimit = 64
 )
@@ -87,6 +87,36 @@ type CharterRuleReviewEvidence struct {
 	QuoteSHA256      string `json:"quote_sha256"`
 	SourceUnitSHA256 string `json:"source_unit_sha256"`
 	Role             string `json:"role"`
+}
+
+type CharterEligibilityAdvisory struct {
+	AdvisoryID      string                      `json:"advisory_id"`
+	AdvisoryKey     string                      `json:"advisory_key"`
+	DocID           string                      `json:"doc_id"`
+	SourceUnitID    string                      `json:"source_unit_id"`
+	Kind            string                      `json:"kind"`
+	ConditionText   string                      `json:"condition_text"`
+	Message         string                      `json:"message"`
+	Severity        string                      `json:"severity"`
+	ScopeBasis      string                      `json:"scope_basis"`
+	MajorNames      []string                    `json:"major_names"`
+	AudienceField   string                      `json:"audience_field"`
+	AudienceValues  []string                    `json:"audience_values"`
+	ReviewStatus    string                      `json:"review_status"`
+	ReviewedBy      string                      `json:"reviewed_by"`
+	ReviewedAt      string                      `json:"reviewed_at"`
+	ReviewNote      string                      `json:"review_note"`
+	ContentSHA256   string                      `json:"content_sha256"`
+	Evidence        []CharterRuleReviewEvidence `json:"evidence"`
+}
+
+type CharterEligibilityAdvisoryReviewInput struct {
+	BatchID        string
+	DocID          string
+	AdvisoryID     string
+	Decision       string
+	ReviewNote     string
+	IdempotencyKey string
 }
 
 type CharterRuleReviewCandidate struct {
@@ -276,6 +306,7 @@ type CharterRuleReview struct {
 	FullText              string                         `json:"full_text"`
 	ParseQuality          CharterParseQuality            `json:"parse_quality"`
 	Candidates            []CharterRuleReviewCandidate   `json:"candidates"`
+	Advisories            []CharterEligibilityAdvisory   `json:"advisories"`
 	SourceUnits           []CharterRuleReviewSourceUnit  `json:"source_units"`
 	Coverage              *CharterRuleReviewCoverage     `json:"coverage"`
 	Feedbacks             []CharterRuleReviewFeedback    `json:"feedbacks"`
@@ -958,6 +989,116 @@ func charterReviewCandidateEvidenceHash(
 	return charterEvidenceHash(items)
 }
 
+func loadCharterEligibilityAdvisories(
+	ctx context.Context,
+	querier charterReadinessQuerier,
+	batchID string,
+	docID string,
+) ([]CharterEligibilityAdvisory, error) {
+	rows, err := querier.Query(ctx, `
+		SELECT advisory_id::text, advisory_key, doc_id, source_unit_id,
+		       kind, condition_text, message, severity, scope_basis,
+		       major_names, COALESCE(audience_field, ''),
+		       audience_values, review_status,
+		       COALESCE(reviewed_by, ''),
+		       COALESCE(to_char(reviewed_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS OF'), ''),
+		       review_note, content_sha256
+		FROM eligibility_advisory
+		WHERE batch_id = $1::uuid AND doc_id = $2
+		ORDER BY created_at, advisory_id`,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	advisories := []CharterEligibilityAdvisory{}
+	byID := map[string]int{}
+	for rows.Next() {
+		var advisory CharterEligibilityAdvisory
+		if err := rows.Scan(
+			&advisory.AdvisoryID,
+			&advisory.AdvisoryKey,
+			&advisory.DocID,
+			&advisory.SourceUnitID,
+			&advisory.Kind,
+			&advisory.ConditionText,
+			&advisory.Message,
+			&advisory.Severity,
+			&advisory.ScopeBasis,
+			&advisory.MajorNames,
+			&advisory.AudienceField,
+			&advisory.AudienceValues,
+			&advisory.ReviewStatus,
+			&advisory.ReviewedBy,
+			&advisory.ReviewedAt,
+			&advisory.ReviewNote,
+			&advisory.ContentSHA256,
+		); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		advisory.Evidence = []CharterRuleReviewEvidence{}
+		byID[advisory.AdvisoryID] = len(advisories)
+		advisories = append(advisories, advisory)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	evidenceRows, err := querier.Query(ctx, `
+		SELECT advisory_id::text, source_unit_id, quote,
+		       start_offset, end_offset, quote_sha256,
+		       source_unit_sha256, evidence_role, ordinal
+		FROM eligibility_advisory_evidence
+		WHERE batch_id = $1::uuid
+		ORDER BY advisory_id, ordinal`,
+		batchID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for evidenceRows.Next() {
+		var advisoryID string
+		var evidence CharterRuleReviewEvidence
+		var ordinal int
+		if err := evidenceRows.Scan(
+			&advisoryID,
+			&evidence.SourceUnitID,
+			&evidence.Quote,
+			&evidence.Start,
+			&evidence.End,
+			&evidence.QuoteSHA256,
+			&evidence.SourceUnitSHA256,
+			&evidence.Role,
+			&ordinal,
+		); err != nil {
+			evidenceRows.Close()
+			return nil, err
+		}
+		index, ok := byID[advisoryID]
+		if !ok {
+			continue
+		}
+		evidence.EvidenceID = fmt.Sprintf(
+			"advisory-evidence:%s:%d",
+			advisoryID,
+			ordinal,
+		)
+		advisories[index].Evidence = append(
+			advisories[index].Evidence,
+			evidence,
+		)
+	}
+	if err := evidenceRows.Err(); err != nil {
+		evidenceRows.Close()
+		return nil, err
+	}
+	evidenceRows.Close()
+	return advisories, nil
+}
+
 func (p *PostgresAdmin) GetCharterRuleReview(
 	ctx context.Context,
 	accountID string,
@@ -1050,6 +1191,15 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	)
 	sourceUnits, coverage, err := p.loadCharterRuleReviewSourceUnits(
 		ctx,
+		batchID,
+		selected.DocID,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	advisories, err := loadCharterEligibilityAdvisories(
+		ctx,
+		p.pool,
 		batchID,
 		selected.DocID,
 	)
@@ -1183,6 +1333,7 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		FullText:              fullText,
 		ParseQuality:          parseQuality,
 		Candidates:            selectedCandidates,
+		Advisories:            advisories,
 		SourceUnits:           sourceUnits,
 		Coverage:              coverage,
 		Feedbacks:             feedbacks,

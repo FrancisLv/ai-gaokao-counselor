@@ -26,7 +26,13 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         unit_schema = schema["properties"]["units"]["items"]
         self.assertEqual(
             set(unit_schema["required"]),
-            {"unit_id", "disposition", "rules", "review_note"},
+            {
+                "unit_id",
+                "disposition",
+                "rules",
+                "advisories",
+                "review_note",
+            },
         )
         self.assertFalse(unit_schema["additionalProperties"])
         self.assertEqual(
@@ -46,6 +52,19 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         self.assertIn(
             "scope_basis 为 NAMED_MAJORS",
             MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        advisory_schema = unit_schema["properties"]["advisories"]["items"]
+        self.assertEqual(
+            set(advisory_schema["required"]),
+            {
+                "kind",
+                "condition_text",
+                "scope_basis",
+                "major_names",
+                "audience_field",
+                "audience_values",
+                "evidence",
+            },
         )
 
 
