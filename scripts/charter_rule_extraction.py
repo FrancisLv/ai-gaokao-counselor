@@ -816,6 +816,10 @@ _ADVISORY_SCOPE_INHERITANCE = re.compile(
     r"除[^。；;]{0,80}(?:列出)?专业外"
 )
 
+_UNSCOPED_HEALTH_ENFORCEMENT = re.compile(
+    r"原则上不予录取.{0,40}健康状况不符合.{0,40}专业(?:录取)?要求"
+)
+
 
 def _advisory_key(unit_id: str, advisory: Mapping[str, Any]) -> str:
     identity = "|".join(
@@ -847,15 +851,17 @@ def _inherit_advisory_major_scope(
         outcome = outcome_by_unit.get(unit.unit_id)
         if outcome is None:
             continue
+        previous_before_unit = dict(previous_by_group)
         revised_advisories = []
         for advisory in outcome.advisories:
             current = dict(advisory)
             key = (unit.clause_group_id, str(current.get("kind") or ""))
-            previous = previous_by_group.get(key)
+            previous = previous_before_unit.get(key)
+            advisory_text = str(current.get("condition_text") or "")
             if (
                 previous is not None
                 and current.get("scope_basis") == "NAMED_MAJORS"
-                and _ADVISORY_SCOPE_INHERITANCE.search(unit.text)
+                and _ADVISORY_SCOPE_INHERITANCE.search(advisory_text)
             ):
                 current["major_names"] = list(dict.fromkeys(
                     [
@@ -2061,6 +2067,16 @@ class SourceUnitCharterRuleExtraction:
                     "RULE_MODEL_OUTPUT_MALFORMED: rules must be an array"
                 )
             review_note = str(raw_unit.get("review_note") or "")
+            forced_unscoped_health_exception = bool(
+                _UNSCOPED_HEALTH_ENFORCEMENT.search(unit.text)
+            )
+            if forced_unscoped_health_exception:
+                disposition = "UNSUPPORTED"
+                raw_rules = []
+                review_note = (
+                    "原文提出健康状况不符合相关专业要求可不予录取，"
+                    "但未明确可执行条件与专业范围，需要人工处理。"
+                )
             filtered_raw_rules = [
                 rule
                 for rule in raw_rules
@@ -2173,7 +2189,11 @@ class SourceUnitCharterRuleExtraction:
             if disposition == "UNSUPPORTED":
                 failure_code = "RULE_MODEL_UNSUPPORTED"
                 failure_message = review_note
-            raw_advisories = raw_unit.get("advisories", [])
+            raw_advisories = (
+                []
+                if forced_unscoped_health_exception
+                else raw_unit.get("advisories", [])
+            )
             if not isinstance(raw_advisories, list):
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: advisories must be an array"
@@ -2300,6 +2320,13 @@ class SourceUnitCharterRuleExtraction:
                 "RULE_MODEL_OUTPUT_MALFORMED: "
                 "all-major advisory requires explicit scope evidence"
             )
+        if scope_basis == "NAMED_MAJORS":
+            major_names = list(
+                dict.fromkeys(
+                    request.plan.province_adapter.alias_major_name(name)
+                    for name in major_names
+                )
+            )
         audience_field = str(raw.get("audience_field") or "").strip()
         raw_audience_values = raw.get("audience_values") or []
         if not isinstance(raw_audience_values, list) or any(
@@ -2311,6 +2338,14 @@ class SourceUnitCharterRuleExtraction:
                 "advisory audience_values is invalid"
             )
         audience_values = list(dict.fromkeys(raw_audience_values))
+        if (
+            re.search(r"不能准确.{0,12}识别", condition_text)
+            and "颜色" in condition_text
+            and "physical_exam.color_discrimination"
+            in request.policy.profile_fields
+        ):
+            audience_field = "physical_exam.color_discrimination"
+            audience_values = ["IMPAIRED"]
         if bool(audience_field) != bool(audience_values):
             raise RuleModelOutputMalformed(
                 "RULE_MODEL_OUTPUT_MALFORMED: "

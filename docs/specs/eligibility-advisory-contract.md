@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 设计已确认，尚未实现 |
+| 状态 | 已实现，湖南农业大学第十六条完成端到端验收 |
 | 上游 | [PRD FR-18](../prd.md)、[ADR-0072](../adr/0072-display-structured-eligibility-advisories.md) |
 | 关联 | [Eligibility Rules Contract](./eligibility-rules-contract.md)、[Charter Import Contract](./charter-import-contract.md)、[Evidence Contract](./evidence-contract.md) |
 
@@ -74,6 +74,9 @@ EligibilityAdvisoryBinding
 ```
 
 绑定失败、专业名称歧义或依赖哈希变化时阻断发布；不得静默扩大成通用专业警告。
+湖南 2025 计划适配器 `hunan-2025-v2` 对已审核的原文别名做确定性规范化：
+“数据与大数据技术”映射为计划名称“数据科学与大数据技术”，两处
+“（含中外合作办学）”在 V1 普通计划范围内映射到对应基础专业名称；原文证据保持不变。
 
 ### 2.3 原文引用继承
 

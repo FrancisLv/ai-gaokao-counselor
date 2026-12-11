@@ -39,6 +39,11 @@ class ProvinceAdapter:
         normalized = _normalized(value)
         return self.major_name_aliases.get(normalized, normalized)
 
+    def alias_major_name(self, value: str) -> str:
+        """Apply a reviewed alias while preserving unaliased source spelling."""
+        normalized = _normalized(value)
+        return self.major_name_aliases.get(normalized, value.strip())
+
     def with_major_aliases(
         self,
         aliases: dict[str, str],

@@ -880,7 +880,11 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                             "advisories": [
                                 {
                                     "kind": "HEALTH",
-                                    "condition_text": "不能准确识别指定颜色",
+                                    "condition_text": (
+                                        "不能准确识别指定颜色者谨慎填报的"
+                                        "专业：除色盲、色弱列出专业外，"
+                                        "还包括工商管理、会计学"
+                                    ),
                                     "scope_basis": "NAMED_MAJORS",
                                     "major_names": ["工商管理", "会计学"],
                                     "audience_field": (
@@ -992,6 +996,308 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 advisory_units[1].unit_id,
             },
         )
+
+    def test_advisory_inheritance_does_not_leak_between_same_unit_rules(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 体检提醒\n"
+            "2、色盲、色弱谨慎填报的专业：农学、园艺。\n"
+            "3、不能准确识别指定颜色者谨慎填报的专业："
+            "除色盲、色弱列出专业外，还包括工商管理、会计学。"
+            "不能准确在显示器上识别颜色数码者谨慎填报的专业："
+            "计算机科学与技术、智能科学与技术。\n"
+        )
+
+        def respond(request):
+            return {
+                "units": [
+                    (
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": (
+                            [
+                                {
+                                    "kind": "HEALTH",
+                                    "condition_text": "色盲、色弱",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": ["农学", "园艺"],
+                                    "audience_field": (
+                                        "physical_exam.color_vision"
+                                    ),
+                                    "audience_values": [
+                                        "COLOR_WEAK",
+                                        "COLOR_BLIND",
+                                    ],
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": "色盲、色弱谨慎填报的专业：农学、园艺。",
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": "色盲、色弱谨慎填报的专业：农学、园艺。",
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ]
+                            if "2、" in unit.text
+                            else [
+                                {
+                                    "kind": "HEALTH",
+                                    "condition_text": (
+                                        "不能准确识别指定颜色者谨慎填报的"
+                                        "专业：除色盲、色弱列出专业外，"
+                                        "还包括工商管理、会计学"
+                                    ),
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": [
+                                        "工商管理",
+                                        "会计学",
+                                    ],
+                                    "audience_field": (
+                                        "physical_exam.color_discrimination"
+                                    ),
+                                    "audience_values": ["IMPAIRED"],
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "kind": "HEALTH",
+                                    "condition_text": (
+                                        "不能准确在显示器上识别颜色数码"
+                                    ),
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": [
+                                        "计算机科学与技术",
+                                        "智能科学与技术",
+                                    ],
+                                    "audience_field": (
+                                        "physical_exam.color_vision"
+                                    ),
+                                    "audience_values": [
+                                        "COLOR_WEAK",
+                                        "COLOR_BLIND",
+                                    ],
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        }
+                                    ],
+                                },
+                            ]
+                        ),
+                        "review_note": "体检提醒。",
+                    }
+                    if "谨慎填报" in unit.text
+                    else {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "章节标题。",
+                    }
+                    )
+                    for unit in request.units
+                ]
+            }
+
+        request = source_unit_request(text, ScriptedUnitModel(respond))
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                profile_fields={
+                    "physical_exam.color_vision": {
+                        "value_type": "STRING",
+                        "allowed_values": [
+                            "NORMAL",
+                            "COLOR_WEAK",
+                            "COLOR_BLIND",
+                        ],
+                    },
+                    "physical_exam.color_discrimination": {
+                        "value_type": "STRING",
+                        "allowed_values": ["NORMAL", "IMPAIRED"],
+                    },
+                },
+            ),
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory_outcome = next(
+            outcome
+            for outcome in result.unit_outcomes
+            if len(outcome.advisories) == 2
+        )
+        inherited, independent = advisory_outcome.advisories
+        self.assertEqual(
+            inherited["major_names"],
+            ["农学", "园艺", "工商管理", "会计学"],
+        )
+        self.assertEqual(
+            independent["major_names"],
+            ["计算机科学与技术", "智能科学与技术"],
+        )
+        self.assertEqual(
+            independent["audience_field"],
+            "physical_exam.color_discrimination",
+        )
+
+    def test_advisory_major_aliases_are_canonicalized_after_source_validation(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 体检提醒\n"
+            "3、不能准确识别指定颜色者谨慎填报的专业："
+            "数据与大数据技术、食品科学与工程（含中外合作办学）。\n"
+        )
+
+        def respond(request):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": (
+                            "ADVISORY"
+                            if "谨慎填报" in unit.text
+                            else "NOT_RELEVANT"
+                        ),
+                        "rules": [],
+                        "advisories": (
+                            [
+                                {
+                                    "kind": "HEALTH",
+                                    "condition_text": "不能准确识别指定颜色",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": [
+                                        "数据与大数据技术",
+                                        "食品科学与工程（含中外合作办学）",
+                                    ],
+                                    "audience_field": (
+                                        "physical_exam.color_discrimination"
+                                    ),
+                                    "audience_values": ["IMPAIRED"],
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": unit.unit_id,
+                                            "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ]
+                            if "谨慎填报" in unit.text
+                            else []
+                        ),
+                        "review_note": "体检提醒。",
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        request = source_unit_request(text, ScriptedUnitModel(respond))
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                profile_fields={
+                    "physical_exam.color_discrimination": {
+                        "value_type": "STRING",
+                        "allowed_values": ["NORMAL", "IMPAIRED"],
+                    }
+                },
+            ),
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = next(
+            advisory
+            for outcome in result.unit_outcomes
+            for advisory in outcome.advisories
+        )
+        self.assertEqual(
+            advisory["major_names"],
+            ["数据科学与大数据技术", "食品科学与工程"],
+        )
+        self.assertIn(
+            "数据与大数据技术",
+            advisory["evidence"][1]["quote"],
+        )
+
+    def test_unscoped_health_enforcement_is_not_reclassified_as_irrelevant(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第十六条 体检要求\n"
+            "学校原则上不予录取健康状况不符合相关专业录取要求的考生。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型误判为无关。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        outcome = next(
+            outcome
+            for outcome in result.unit_outcomes
+            if "健康状况不符合" in next(
+                unit.text
+                for unit in result.source_units.units
+                if unit.unit_id == outcome.unit_id
+            )
+        )
+        self.assertEqual(outcome.disposition, "UNSUPPORTED")
+        self.assertEqual(outcome.failure_code, "RULE_MODEL_UNSUPPORTED")
+        self.assertIn("未明确可执行条件与专业范围", outcome.review_note)
+        self.assertEqual(outcome.advisories, ())
 
     def test_missing_unit_triggers_ordered_binary_retry_and_recovers_all_units(
         self,
