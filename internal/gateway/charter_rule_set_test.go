@@ -17,6 +17,31 @@ func TestNormalizedRuleSetProvincesDeduplicatesAndSorts(t *testing.T) {
 	}
 }
 
+func TestEligibilityAdvisoryApprovalHashIsContentSensitive(t *testing.T) {
+	advisory := CharterEligibilityAdvisory{
+		AdvisoryID:    "advisory-1",
+		AdvisoryKey:   "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+		ConditionText: "色盲、色弱",
+		Message:       "色盲、色弱考生请谨慎填报。",
+		ScopeBasis:    "NAMED_MAJORS",
+		MajorNames:    []string{"农学", "园艺"},
+		ContentSHA256: strings.Repeat("a", 64),
+		ReviewStatus:  "APPROVED",
+	}
+	first := charterEligibilityAdvisoriesHash(
+		[]CharterEligibilityAdvisory{advisory},
+		[]string{"湖南"},
+	)
+	advisory.MajorNames = []string{"农学"}
+	second := charterEligibilityAdvisoriesHash(
+		[]CharterEligibilityAdvisory{advisory},
+		[]string{"湖南"},
+	)
+	if first == "" || first == second {
+		t.Fatalf("hashes = %q, %q", first, second)
+	}
+}
+
 func TestCharterRuleSetHashUsesSemanticIdentityNotCandidateUUID(t *testing.T) {
 	first := charterRuleCandidate{
 		CandidateID:            "candidate-random-a",
@@ -303,6 +328,7 @@ func TestCharterExecutionSnapshotBindsProjectionDependencies(t *testing.T) {
 		candidates,
 		templates,
 		[]charterExecutionBindingIdentity{binding},
+		[]charterExecutionAdvisoryIdentity{},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -316,6 +342,7 @@ func TestCharterExecutionSnapshotBindsProjectionDependencies(t *testing.T) {
 		candidates,
 		templates,
 		[]charterExecutionBindingIdentity{binding},
+		[]charterExecutionAdvisoryIdentity{},
 	)
 	if err != nil {
 		t.Fatal(err)

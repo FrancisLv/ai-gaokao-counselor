@@ -553,6 +553,7 @@ export interface AdminCharterRuleSet {
   status: string;
   selected_provinces: string[];
   rule_count: number;
+  advisory_count?: number;
   rules_sha256: string;
   approved_by: string;
   approved_at: string;

@@ -88,6 +88,7 @@ type CharterRuleSet struct {
 	Status            string    `json:"status"`
 	SelectedProvinces []string  `json:"selected_provinces"`
 	RuleCount         int       `json:"rule_count"`
+	AdvisoryCount     int       `json:"advisory_count"`
 	RulesSHA256       string    `json:"rules_sha256"`
 	ApprovedBy        string    `json:"approved_by"`
 	ApprovedAt        time.Time `json:"approved_at"`
@@ -381,6 +382,10 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 	}
 	ruleSetID := uuid.NewString()
 	rulesHash := charterRuleSetHash(candidates, input.SelectedProvinces)
+	advisoriesHash := charterEligibilityAdvisoriesHash(
+		readinessFacts.Advisories,
+		input.SelectedProvinces,
+	)
 	scopeDependencies := []string{}
 	for _, candidate := range readinessFacts.Candidates {
 		if candidate.ClauseClassification != "HARD_REQUIREMENT" ||
@@ -399,6 +404,7 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		readinessFacts,
 		scopeDependencies,
 		rulesHash,
+		advisoriesHash,
 		input.SelectedProvinces,
 	)
 	if _, err := tx.Exec(ctx, `
@@ -416,11 +422,11 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO charter_rule_set (
 			rule_set_id, batch_id, doc_id, revision, status,
-			selected_provinces, rule_count, rules_sha256,
+			selected_provinces, rule_count, advisory_count, rules_sha256,
 			source_snapshot_sha256, approved_by
 		) VALUES (
 			$1::uuid, $2::uuid, $3, $4, 'PROJECTING',
-			$5, $6, $7, $8, $9
+			$5, $6, $7, $8, $9, $10
 		)`,
 		ruleSetID,
 		input.BatchID,
@@ -428,6 +434,7 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		currentRevision+1,
 		input.SelectedProvinces,
 		len(candidates),
+		len(readinessFacts.Advisories),
 		rulesHash,
 		readinessFacts.Coverage.SourceSnapshotSHA256,
 		accountID,
@@ -444,6 +451,17 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		); err != nil {
 			return CharterRuleSet{}, err
 		}
+	}
+	if err := createEligibilityAdvisoryPublications(
+		ctx,
+		tx,
+		ruleSetID,
+		input.BatchID,
+		input.DocID,
+		input.SelectedProvinces,
+		readinessFacts.Advisories,
+	); err != nil {
+		return CharterRuleSet{}, err
 	}
 	coverageStats, err := json.Marshal(readinessFacts.Coverage)
 	if err != nil {
@@ -463,12 +481,14 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 			unit_snapshot_sha256, coverage_ledger_sha256,
 			evidence_set_sha256, parse_quality_snapshot_sha256,
 			coverage_stats, scope_dependency_sha256,
-			rules_sha256, approval_snapshot_sha256,
+			rules_sha256, advisories_sha256,
+			approval_snapshot_sha256,
 			selected_provinces, approved_by
 		) VALUES (
 			$1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6,
 			$7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-			$17, $18, $19::jsonb, $20::jsonb, $21, $22, $23, $24
+			$17, $18, $19::jsonb, $20::jsonb, $21, $22, $23, $24,
+			$25
 		)`,
 		ruleSetID,
 		input.BatchID,
@@ -491,6 +511,7 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		string(coverageStats),
 		string(scopeDependencyJSON),
 		rulesHash,
+		advisoriesHash,
 		approvalSnapshot,
 		input.SelectedProvinces,
 		accountID,
@@ -558,7 +579,8 @@ func (p *PostgresAdmin) loadLatestCharterRuleSet(
 	var item CharterRuleSet
 	err := p.pool.QueryRow(ctx, `
 		SELECT rule_set_id::text, batch_id::text, doc_id, revision,
-		       status, selected_provinces, rule_count, rules_sha256,
+		       status, selected_provinces, rule_count, advisory_count,
+		       rules_sha256,
 		       approved_by, approved_at, error_message
 		FROM charter_rule_set
 		WHERE batch_id = $1::uuid AND doc_id = $2
@@ -574,6 +596,7 @@ func (p *PostgresAdmin) loadLatestCharterRuleSet(
 		&item.Status,
 		&item.SelectedProvinces,
 		&item.RuleCount,
+		&item.AdvisoryCount,
 		&item.RulesSHA256,
 		&item.ApprovedBy,
 		&item.ApprovedAt,
@@ -597,7 +620,8 @@ func loadCharterRuleSetByIDWithQuerier(
 	var item CharterRuleSet
 	err := q.QueryRow(ctx, `
 		SELECT rule_set_id::text, batch_id::text, doc_id, revision,
-		       status, selected_provinces, rule_count, rules_sha256,
+		       status, selected_provinces, rule_count, advisory_count,
+		       rules_sha256,
 		       approved_by, approved_at, error_message
 		FROM charter_rule_set
 		WHERE rule_set_id = $1::uuid`,
@@ -610,6 +634,7 @@ func loadCharterRuleSetByIDWithQuerier(
 		&item.Status,
 		&item.SelectedProvinces,
 		&item.RuleCount,
+		&item.AdvisoryCount,
 		&item.RulesSHA256,
 		&item.ApprovedBy,
 		&item.ApprovedAt,
@@ -910,21 +935,26 @@ func (p *PostgresAdmin) charterRuleSetApprovalState(
 		return false, false, "", err
 	}
 	readiness := evaluateCharterRuleReadiness(facts)
+	expectedAdvisoriesHash := charterEligibilityAdvisoriesHash(
+		facts.Advisories,
+		ruleSet.SelectedProvinces,
+	)
 	expectedSnapshot := charterApprovalSnapshotHash(
 		facts,
 		charterScopeDependencies(facts),
 		ruleSet.RulesSHA256,
+		expectedAdvisoriesHash,
 		ruleSet.SelectedProvinces,
 	)
-	var snapshot, rulesHash string
+	var snapshot, rulesHash, advisoriesHash string
 	var provinces []string
 	err = p.pool.QueryRow(ctx, `
-		SELECT approval_snapshot_sha256, rules_sha256,
+		SELECT approval_snapshot_sha256, rules_sha256, advisories_sha256,
 		       selected_provinces
 		FROM charter_rule_set_approval_attestation
 		WHERE rule_set_id = $1::uuid`,
 		ruleSet.RuleSetID,
-	).Scan(&snapshot, &rulesHash, &provinces)
+	).Scan(&snapshot, &rulesHash, &advisoriesHash, &provinces)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, "", nil
 	}
@@ -934,6 +964,7 @@ func (p *PostgresAdmin) charterRuleSetApprovalState(
 	valid := readiness.CanApproveRuleSet &&
 		snapshot == expectedSnapshot &&
 		rulesHash == ruleSet.RulesSHA256 &&
+		advisoriesHash == expectedAdvisoriesHash &&
 		strings.Join(
 			normalizedRuleSetProvinces(provinces),
 			"\x00",
@@ -1045,6 +1076,11 @@ type charterExecutionBindingIdentity struct {
 	MatchedOffers      json.RawMessage `json:"matched_offers"`
 }
 
+type charterExecutionAdvisoryIdentity struct {
+	charterEligibilityAdvisoryIdentity
+	Bindings []string `json:"bindings"`
+}
+
 func charterExecutionSnapshotIdentity(
 	ruleSet CharterRuleSet,
 	releaseID string,
@@ -1053,6 +1089,7 @@ func charterExecutionSnapshotIdentity(
 	candidates []charterExecutionCandidateIdentity,
 	templates []charterExecutionTemplateIdentity,
 	bindings []charterExecutionBindingIdentity,
+	advisories []charterExecutionAdvisoryIdentity,
 ) (charterExecutionSnapshot, error) {
 	dependencies := map[string]any{
 		"version":                     "rule-execution-snapshot-v1",
@@ -1068,6 +1105,7 @@ func charterExecutionSnapshotIdentity(
 		"candidate_identities":        candidates,
 		"template_identities":         templates,
 		"province_binding_identities": bindings,
+		"eligibility_advisories":      advisories,
 	}
 	encoded, err := json.Marshal(dependencies)
 	if err != nil {
@@ -1266,6 +1304,105 @@ func loadCharterRuleSetExecutionSnapshot(
 		return charterExecutionSnapshot{}, err
 	}
 	rows.Close()
+	advisoryRows, err := q.Query(ctx, `
+		SELECT advisory.advisory_id::text, advisory.advisory_key,
+		       advisory.condition_text, advisory.message,
+		       advisory.scope_basis, advisory.major_names,
+		       COALESCE(advisory.audience_field, ''),
+		       advisory.audience_values, advisory.content_sha256
+		FROM charter_rule_set_advisory member
+		JOIN eligibility_advisory advisory
+		  ON advisory.advisory_id = member.advisory_id
+		WHERE member.rule_set_id = $1::uuid
+		  AND advisory.review_status = 'APPROVED'
+		ORDER BY advisory.advisory_id`,
+		ruleSet.RuleSetID,
+	)
+	if err != nil {
+		return charterExecutionSnapshot{}, err
+	}
+	advisories := []charterExecutionAdvisoryIdentity{}
+	advisoryIndex := map[string]int{}
+	for advisoryRows.Next() {
+		var advisory charterExecutionAdvisoryIdentity
+		if err := advisoryRows.Scan(
+			&advisory.AdvisoryID,
+			&advisory.AdvisoryKey,
+			&advisory.ConditionText,
+			&advisory.Message,
+			&advisory.ScopeBasis,
+			&advisory.MajorNames,
+			&advisory.AudienceField,
+			&advisory.AudienceValues,
+			&advisory.ContentSHA256,
+		); err != nil {
+			advisoryRows.Close()
+			return charterExecutionSnapshot{}, err
+		}
+		advisory.Bindings = []string{}
+		advisoryIndex[advisory.AdvisoryID] = len(advisories)
+		advisories = append(advisories, advisory)
+	}
+	if err := advisoryRows.Err(); err != nil {
+		advisoryRows.Close()
+		return charterExecutionSnapshot{}, err
+	}
+	advisoryRows.Close()
+	bindingRows, err := q.Query(ctx, `
+		SELECT advisory_id::text, province, application_year, category,
+		       batch, major_group, major_code, major_name,
+		       dependency_sha256::text
+		FROM eligibility_advisory_binding
+		WHERE rule_set_id = $1::uuid
+		ORDER BY advisory_id, province, category, batch,
+		         major_group, major_code`,
+		ruleSet.RuleSetID,
+	)
+	if err != nil {
+		return charterExecutionSnapshot{}, err
+	}
+	for bindingRows.Next() {
+		var advisoryID, province, category, batch string
+		var majorGroup, majorCode, majorName, dependency string
+		var year int
+		if err := bindingRows.Scan(
+			&advisoryID,
+			&province,
+			&year,
+			&category,
+			&batch,
+			&majorGroup,
+			&majorCode,
+			&majorName,
+			&dependency,
+		); err != nil {
+			bindingRows.Close()
+			return charterExecutionSnapshot{}, err
+		}
+		index, ok := advisoryIndex[advisoryID]
+		if !ok {
+			continue
+		}
+		identity, _ := json.Marshal(map[string]any{
+			"province":         province,
+			"application_year": year,
+			"category":         category,
+			"batch":            batch,
+			"major_group":      majorGroup,
+			"major_code":       majorCode,
+			"major_name":       majorName,
+			"dependency":       dependency,
+		})
+		advisories[index].Bindings = append(
+			advisories[index].Bindings,
+			string(identity),
+		)
+	}
+	if err := bindingRows.Err(); err != nil {
+		bindingRows.Close()
+		return charterExecutionSnapshot{}, err
+	}
+	bindingRows.Close()
 	return charterExecutionSnapshotIdentity(
 		ruleSet,
 		releaseID,
@@ -1274,6 +1411,7 @@ func loadCharterRuleSetExecutionSnapshot(
 		candidates,
 		templates,
 		bindings,
+		advisories,
 	)
 }
 
@@ -2476,6 +2614,190 @@ func charterRuleSetHash(
 	}
 	digest := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(digest[:])
+}
+
+type charterEligibilityAdvisoryIdentity struct {
+	AdvisoryID     string   `json:"advisory_id"`
+	AdvisoryKey    string   `json:"advisory_key"`
+	ConditionText  string   `json:"condition_text"`
+	Message        string   `json:"message"`
+	ScopeBasis     string   `json:"scope_basis"`
+	MajorNames     []string `json:"major_names"`
+	AudienceField  string   `json:"audience_field"`
+	AudienceValues []string `json:"audience_values"`
+	ContentSHA256  string   `json:"content_sha256"`
+}
+
+func charterEligibilityAdvisoriesHash(
+	advisories []CharterEligibilityAdvisory,
+	selectedProvinces []string,
+) string {
+	items := []charterEligibilityAdvisoryIdentity{}
+	for _, advisory := range advisories {
+		if advisory.ReviewStatus != "APPROVED" {
+			continue
+		}
+		items = append(items, charterEligibilityAdvisoryIdentity{
+			AdvisoryID:     advisory.AdvisoryID,
+			AdvisoryKey:    advisory.AdvisoryKey,
+			ConditionText:  advisory.ConditionText,
+			Message:        advisory.Message,
+			ScopeBasis:     advisory.ScopeBasis,
+			MajorNames:     append([]string(nil), advisory.MajorNames...),
+			AudienceField:  advisory.AudienceField,
+			AudienceValues: append([]string(nil), advisory.AudienceValues...),
+			ContentSHA256:  advisory.ContentSHA256,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].AdvisoryID < items[j].AdvisoryID
+	})
+	encoded, _ := json.Marshal(map[string]any{
+		"version":            "eligibility-advisory-v1",
+		"selected_provinces": normalizedRuleSetProvinces(selectedProvinces),
+		"advisories":         items,
+	})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func createEligibilityAdvisoryPublications(
+	ctx context.Context,
+	tx pgx.Tx,
+	ruleSetID string,
+	batchID string,
+	docID string,
+	selectedProvinces []string,
+	advisories []CharterEligibilityAdvisory,
+) error {
+	var releaseID, revisionID string
+	var universityID int64
+	var applicationYear int
+	if err := tx.QueryRow(ctx, `
+		SELECT batch.release_id, revision.revision_id::text,
+		       revision.university_id, revision.application_year
+		FROM rule_extraction_batch batch
+		JOIN charter_revision revision
+		  ON revision.revision_id = $3::uuid
+		WHERE batch.batch_id = $1::uuid
+		  AND $2 = 'charter:' || revision.revision_id::text`,
+		batchID,
+		docID,
+		strings.TrimPrefix(docID, "charter:"),
+	).Scan(
+		&releaseID,
+		&revisionID,
+		&universityID,
+		&applicationYear,
+	); err != nil {
+		return ErrAdminConflict
+	}
+	for _, advisory := range advisories {
+		if advisory.ReviewStatus != "APPROVED" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO charter_rule_set_advisory (
+				rule_set_id, advisory_id, batch_id
+			) VALUES ($1::uuid, $2::uuid, $3::uuid)
+			ON CONFLICT DO NOTHING`,
+			ruleSetID,
+			advisory.AdvisoryID,
+			batchID,
+		); err != nil {
+			return err
+		}
+		if advisory.ScopeBasis == "ALL_MAJORS_EXPLICIT" {
+			continue
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT province, year, category, batch, major_group,
+			       major_code, major_name
+			FROM enrollment_plan
+			WHERE university_id = $1
+			  AND year = $2
+			  AND province = ANY($3::text[])
+			  AND major_name = ANY($4::text[])
+			  AND plan_program_type = 'NORMAL'
+			ORDER BY province, category, batch, major_group, major_code`,
+			universityID,
+			applicationYear,
+			selectedProvinces,
+			advisory.MajorNames,
+		)
+		if err != nil {
+			return err
+		}
+		found := 0
+		for rows.Next() {
+			var province, category, batch, majorGroup, majorCode, majorName string
+			var year int
+			if err := rows.Scan(
+				&province,
+				&year,
+				&category,
+				&batch,
+				&majorGroup,
+				&majorCode,
+				&majorName,
+			); err != nil {
+				rows.Close()
+				return err
+			}
+			dependency, err := json.Marshal(map[string]any{
+				"version":          "eligibility-advisory-binding-v1",
+				"advisory_sha256":  advisory.ContentSHA256,
+				"province":         province,
+				"application_year": year,
+				"category":         category,
+				"batch":            batch,
+				"major_group":      majorGroup,
+				"major_code":       majorCode,
+				"major_name":       majorName,
+			})
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			digest := sha256.Sum256(dependency)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO eligibility_advisory_binding (
+					advisory_binding_id, rule_set_id, advisory_id,
+					release_id, province, application_year, category,
+					batch, major_group, major_code, major_name,
+					dependency_sha256
+				) VALUES (
+					$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7,
+					$8, $9, $10, $11, $12
+				)`,
+				uuid.NewString(),
+				ruleSetID,
+				advisory.AdvisoryID,
+				releaseID,
+				province,
+				year,
+				category,
+				batch,
+				majorGroup,
+				majorCode,
+				majorName,
+				hex.EncodeToString(digest[:]),
+			); err != nil {
+				rows.Close()
+				return err
+			}
+			found++
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if found == 0 {
+			return ErrAdminConflict
+		}
+	}
+	return nil
 }
 
 func charterRuleSetRevisionID(docID string) (string, error) {
