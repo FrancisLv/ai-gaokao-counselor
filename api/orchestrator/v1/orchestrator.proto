@@ -494,6 +494,26 @@ message HistoricalAdmissionReference {
   double mapping_confidence = 6;
 }
 
+message ReportEligibilityAdvisory {
+  string advisory_id = 1;
+  string advisory_key = 2;
+  string kind = 3;
+  string label = 4;
+  string condition_text = 5;
+  string message = 6;
+  string severity = 7;
+  string source_unit_id = 8;
+  string evidence_quote = 9;
+  string scope_basis = 10;
+  string display_state = 11;
+  string content_sha256 = 12;
+}
+
+message ReportAdvisorySummary {
+  int32 affected_major_count = 1;
+  int32 advisory_count = 2;
+}
+
 message ReportMajor {
   string major_code = 1;
   string major_name = 2;
@@ -511,6 +531,7 @@ message ReportMajor {
   bool selectable = 14;
   string unavailable_reason = 15;
   repeated int32 probability_sample_years = 16;
+  repeated ReportEligibilityAdvisory advisories = 17;
 }
 
 message FormalReportSection {
@@ -530,6 +551,8 @@ message FormalReportSection {
   optional int32 previous_plan_count = 14;
   optional double plan_adjust_factor = 15; // Deprecated：兼容保留
   optional double utility_score = 16; // 草稿风险摘要的期望满意度输入；不直接作为用户主文案
+  repeated ReportEligibilityAdvisory advisories = 17;
+  optional ReportAdvisorySummary advisory_summary = 18;
 }
 
 message FormalEvidenceCitation {

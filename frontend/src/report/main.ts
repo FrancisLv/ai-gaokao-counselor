@@ -8,6 +8,7 @@ import {
   saveWishlistDraft,
 } from "../api/gateway";
 import type {
+  ReportEligibilityAdvisory,
   ReportMajor,
   RunView,
   WishlistDraft,
@@ -153,6 +154,10 @@ function paintReport(): void {
   const risk = formal.report.sections.find(
     (section) => section.sectionKey === "risk",
   );
+  const advisoriesSection = formal.report.sections.find(
+    (section) => section.sectionKey === "advisories",
+  );
+  const schoolAdvisories = advisoriesSection?.advisories ?? [];
   const rank = plan?.body.match(/位次\s*(\d+)\s*名/)?.[1] ?? "—";
   const percentileRatio = plan?.body.match(/百分位\s*([0-9.]+)/)?.[1];
   const userPercentileRatio = percentileRatio
@@ -220,6 +225,11 @@ function paintReport(): void {
         ${
           excludedCandidates.length
             ? '<a href="#excluded-groups">未纳入志愿表</a>'
+            : ""
+        }
+        ${
+          schoolAdvisories.length
+            ? '<a href="#advisories">填报提醒</a>'
             : ""
         }
         <a href="#risk">风险提示</a>
@@ -325,6 +335,31 @@ function paintReport(): void {
                     )
                     .join("")}
                 </div>
+              </section>
+            `
+            : ""
+        }
+        ${
+          schoolAdvisories.length
+            ? `
+              <section class="report-section" id="advisories">
+                <h2>填报提醒</h2>
+                <p class="report-advisory-note">
+                  以下是学校招生章程中的提醒，不表示系统判定你不符合资格。
+                </p>
+                ${schoolAdvisories
+                  .map(
+                    (advisory) => `<div class="school-advisory">
+                      <strong>${escapeHtml(advisory.label)}</strong>
+                      <p>${escapeHtml(advisory.conditionText)}：${escapeHtml(advisory.message)}</p>
+                      ${
+                        advisory.evidenceQuote
+                          ? `<blockquote>${escapeHtml(advisory.evidenceQuote)}</blockquote>`
+                          : ""
+                      }
+                    </div>`,
+                  )
+                  .join("")}
               </section>
             `
             : ""
@@ -620,6 +655,7 @@ function renderSchoolGroup(
             </span>
           </div>
           <p>${escapeHtml(candidateIntroduction(school))}</p>
+          ${renderGroupAdvisorySummary(school)}
           ${
             school.history.length
               ? `
@@ -693,6 +729,73 @@ function renderSchoolGroup(
   `;
 }
 
+function visibleMajorAdvisories(
+  major: ReportMajor,
+): ReportEligibilityAdvisory[] {
+  return (major.advisories ?? []).filter(
+    (advisory) => advisory.displayState !== "SUPPRESSED",
+  );
+}
+
+function renderMajorAdvisoryBadge(major: ReportMajor): string {
+  const advisories = visibleMajorAdvisories(major);
+  if (!advisories.length) return "";
+  const label =
+    advisories.length === 1
+      ? advisories[0].label
+      : `${advisories.length} 项体检提醒`;
+  return `<details class="major-advisory">
+    <summary class="major-advisory-badge">${escapeHtml(label)}</summary>
+    <div class="major-advisory-body">
+      ${advisories
+        .map(
+          (advisory) => `<p>
+            <strong>${escapeHtml(advisory.conditionText)}</strong>：
+            ${escapeHtml(advisory.message)}
+            ${
+              advisory.displayState === "MATCHED"
+                ? "<span>与你的信息相关</span>"
+                : ""
+            }
+          </p>
+          ${
+            advisory.evidenceQuote
+              ? `<blockquote>${escapeHtml(advisory.evidenceQuote)}</blockquote>`
+              : ""
+          }`,
+        )
+        .join("")}
+      <small>该提醒不表示系统判定你不符合报考资格，最终以学校审核为准。</small>
+    </div>
+  </details>`;
+}
+
+function renderPrintMajorAdvisory(major: ReportMajor): string {
+  const advisories = visibleMajorAdvisories(major);
+  if (!advisories.length) return "";
+  return `<div class="print-major-advisory">
+    ${advisories
+      .map(
+        (advisory) => `<p>
+          <strong>${escapeHtml(advisory.label)}</strong>：
+          ${escapeHtml(advisory.conditionText)}，
+          ${escapeHtml(advisory.message)}
+        </p>`,
+      )
+      .join("")}
+  </div>`;
+}
+
+function renderGroupAdvisorySummary(
+  school: ReturnType<typeof candidateSections>[number],
+): string {
+  const summary = school.advisorySummary;
+  if (!summary || summary.affectedMajorCount === 0) return "";
+  return `<p class="group-advisory-summary">
+    本组 ${summary.affectedMajorCount} 个专业有体检提醒
+  </p>`;
+}
+
 function renderMajorTable(
   groupIndex: number,
   majors: ReportMajor[],
@@ -733,6 +836,7 @@ function renderMajorTable(
                   <td data-label="专业名称">
                     ${escapeHtml(major.majorName)}
                     ${major.recommended ? '<span class="major-badge">默认</span>' : ""}
+                    ${renderMajorAdvisoryBadge(major)}
                     ${!major.selectable ? `<small class="major-reason">${escapeHtml(major.unavailableReason || "不可填报")}</small>` : ""}
                   </td>
                   <td data-label="选科要求">${escapeHtml(major.subjectReq || "暂无数据")}</td>
@@ -783,6 +887,7 @@ function renderPrintMajorList(majors: ReportMajor[]): string {
                     <span class="print-major-code">专业代码 ${escapeHtml(major.majorCode)}</span>
                   </div>
                   ${major.recommended ? '<span class="print-major-default">系统默认推荐</span>' : ""}
+                  ${renderPrintMajorAdvisory(major)}
                 </div>
                 <div class="print-major-probability">
                   <span>专业录取概率</span>

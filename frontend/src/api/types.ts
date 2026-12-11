@@ -266,6 +266,22 @@ export interface ReportMajor {
   recommendationRank: number;
   selectable: boolean;
   unavailableReason: string;
+  advisories?: ReportEligibilityAdvisory[];
+}
+
+export interface ReportEligibilityAdvisory {
+  advisoryId: string;
+  advisoryKey: string;
+  kind: string;
+  label: string;
+  conditionText: string;
+  message: string;
+  severity: string;
+  sourceUnitId: string;
+  evidenceQuote: string;
+  scopeBasis: string;
+  displayState: "MATCHED" | "GENERIC" | "SUPPRESSED";
+  contentSha256: string;
 }
 
 export interface FormalEvidenceCitation {
@@ -285,6 +301,11 @@ export interface FormalReportSection {
   citations: FormalEvidenceCitation[];
   history?: HistoricalAdmissionReference[];
   majors?: ReportMajor[];
+  advisories?: ReportEligibilityAdvisory[];
+  advisorySummary?: {
+    affectedMajorCount: number;
+    advisoryCount: number;
+  };
   planCount?: number;
   previousPlanCount?: number;
   planAdjustFactor?: number;
