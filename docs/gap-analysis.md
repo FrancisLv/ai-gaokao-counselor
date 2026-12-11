@@ -74,6 +74,9 @@
 > `DATA_HANDLED` 处置，后端按 finding 类型校验角色。按 ADR-0041 已增加模板级审核归并和
 > `auto-review-shadow-v1` 影子统计；按 ADR-0042 已增加跨校规则模式族，低风险选科规则可按
 > 语义族归并。按 ADR-0043 已增加版本化省份适配器和绑定来源记录，当前只配置湖南 2025。
+> 2026-12-11 按 ADR-0069 收口：3+1+2 选科约束以 `enrollment_plan.subject_req` 为唯一执行
+> 来源，章程选科表和叙述性选科要求不进入规则来源单元、候选、模板或覆盖账本；计划选科字段
+> 缺失或无法解析时相关专业组失败关闭。
 > 按 ADR-0044 已增加绑定异常簇持久化和计划统计；簇级处置传播仍未实现。真实 `AUTO` 任务
 > 仍未实现，影子候选不会自动批准。按 ADR-0045 已增加 CLI 簇处置和安全专业别名传播，
 > 按 ADR-0046 已接入管理 API 与审核页异常簇面板；历史绑定重算仍依赖重新抽取或重新绑定。
@@ -134,6 +137,8 @@
 > 类型/文档格式/高风险拆分指标。`NO_RULE_EXPLAINED` 改由审核员具名接口产生，页面区分
 > 机器判定的 `NOT_RELEVANT`。迁移 97 持久化不可变评测/真实影子证明，activation 只读取
 > 数据库证明并核对报告、数据集和版本身份。真实模型评测与真实影子人工 PASS 仍未完成。
+> 迁移 107 增加 `OUT_OF_V1_SCOPE` 来源单元处置与独立覆盖计数：艺术、体育等 V1 普通本科
+> 候选域之外的条款在模型调用前确定性关闭，不生成候选或异常门禁。
 | FR-04 多轮修正与协商探索（P1） | 🟡 报告后筛选修订已接 | 报告后消息由 orchestrator 路由：解释创建绑定父结果的 `EXPLAIN_RESULT`，省份/城市/专业/学校层次/院校排除/风险变化创建 `REVISE_PLAN`；省份与城市分别使用独立硬约束。专业“想学 / 喜欢”只写受控名称软兴趣，“只看 / 仅限”才写 `required_major_names` 精确硬限定，相关专业扩围必须用户明确接受。明确“增加冲档”由 deterministic 规则直接写入偏冲刺与 `MORE_RUSH`，即使风险偏好已是偏冲刺也执行目标档门禁；含义模糊时才进入受限 LLM，意图调用只携带当前风险偏好和冲稳保数量。若修订后目标档没有实际增加则以 `TARGET_ALLOCATION_UNSATISFIED` 保留旧报告。无关问题与范围外问题分别返回 `off_topic / out_of_scope`，安全危机输入优先 `safety_support`，三者均不创建 run。同一 session 记录 `parent_result_version`，重新确认画像并完整重算，旧结果不可变。大区表达使用 release 绑定的七区目录和结构化 `SELECT_PROVINCES` 澄清；未确认时不创建修订 run，确认后只固化具体省份，显式取消才可绕过该限制 | 任意自然语言约束抽取、Critic 协商与软偏好增量复用仍待增强；当前不支持的约束必须明确澄清 | P1-13 | M6 进行中 |
 | FR-05 SSE 流式输出（P0） | ✅ RunLifecycle 侧 | `WatchRun` 提供持久 `event_seq`、typed progress/interrupt/result/error、游标补发和断线重订；gateway 已接 RunLifecycle 命令 | HTTP SSE 已适配；自然语言采集接入逐帧游标去重、断流重连与快照轮询兜底，真实全栈故障验收待补 | P1-08 | M2 已接 |
 | FR-06 任务状态机与超时（P0） | ✅ RunLifecycle 侧 | `app/run_lifecycle` 实现 QUEUED / RUNNING / WAITING_HITL / 终态、interrupt、租约 epoch、执行/HITL 时限与取消竞态；gateway 旧入口转同一命令 | 生产容量与外部队列扩展不在 M2 最小底座 | P1-01(生命周期), P1-10, P2-01, §9.1 | M2 已接 |
@@ -153,7 +158,7 @@
 | FR | 现状 | 证据（文件:行） | 剩余工作 | 关联 | 里程碑 |
 | --- | --- | --- | --- | --- | --- |
 | FR-12 冲/稳/保方案生成（P0） | 🟡 确定性正式报告已接线 | `internal/algo/service/algo.go:54` `EstimateProb` 从分数生成整池；RunLifecycle 在确认画像后按 RankConvert → EstimateProb → EvaluateEligibility → OptimizeWishlist 执行，组内任一专业 FAIL 的整组被剔除，无 FAIL 的 PASS/PASS_PARTIAL 组才进入优化。M5b-01 将候选、概率、位次、样本年份、资格状态和必需说明构造成最终 Claims/EvidencePackage，经 `VerifyPackage` 后自动发布 `V1_FORMAL` | LLM 叙事、版本化 golden set、Eval/SLO 与删除安全门禁仍由 M5b 后续 tickets 完成；Strategy 仍不可替换候选身份或概率 | P1-14 | M3/M4b/M5b-01 已接 |
-| FR-13 硬约束校验（P0） | ✅ 结构化资格闭环 | `EvaluateEligibility` 已提供 release-bound 规则快照、FULL/PARTIAL/NONE 覆盖、证据引用和专业五态；组内任一 FAIL 使整组 FAIL，不能因其他专业可报而保留。迁移 21 建立 `rule_version / rule_coverage`。迁移 22 增加 DRAFT→REVIEWED→PUBLISHED→REVOKED、内容不可变、状态审计、发布覆盖/重叠冲突门禁和撤销失效；迁移 23 增加 AST v1、Kleene 三值逻辑与资源上限；迁移 24 增加 typed facts 字段目录；迁移 25 增加规范 scope、来源完整性与覆盖冻结；迁移 26 将字段目录冻结为 release-scoped 快照。所有 PARTIAL/NONE 覆盖都会阻止 V1_FORMAL，UNKNOWN/MISSING/BLOCKED 明确门禁。旧 `CheckConstraints` 保留兼容，正式路径不再使用 | 后续仍需真实规则内容发布和报告 Verifier；这些不计入本能力伪造通过 | P1-01, P1-15 | M4b 已接 |
+| FR-13 硬约束校验（P0） | ✅ 结构化资格闭环 | 3+1+2 选科由当年招生计划 `subject_req` 在概率前过滤，计划字段空值或未知格式失败关闭；章程规则只负责外语语种、单科、体检等计划外资格。`EvaluateEligibility` 已提供 release-bound 规则快照、FULL/PARTIAL/NONE 覆盖、证据引用和专业五态；组内任一 FAIL 使整组 FAIL。迁移 21~26 提供规则版本、覆盖、AST、typed facts、scope 和冻结字段目录。所有 PARTIAL/NONE 覆盖都会阻止 V1_FORMAL，UNKNOWN/MISSING/BLOCKED 明确门禁。旧 `CheckConstraints` 保留兼容，正式路径不再使用 | 后续仍需真实规则内容发布和报告 Verifier；这些不计入本能力伪造通过 | P1-01, P1-15 | M4b 已接；ADR-0069 已收口选科边界 |
 | FR-14 位次换算（P0） | ✅ 正向 | `algo.go:36` `RankConvert` score→rank；RunLifecycle 传入 run 绑定 `release_id` 并校验 reply rank 与 EstimateProb `AuditBasis` 一致 | 仅正向（符合 R7，rank-only 不反推）；**`RankConvertReply` 无控制线**，而 `score_rank_map.control_score` 在库（`00_schema.sql:223`）——可补透出 | §2(控制线未透出) | M3 已接 |
 | FR-15 录取概率估计（P0） | ✅ 正式事实闭环 | `algo.proto` `ProbEstimate` method=`weighted_hit`、clamp `[0.01,0.99]`；历史组线改为组内最低录取分同条记录的位次，不再使用 `MIN(min_rank)` 误取强专业位次。2022–2024 最低分/位次写入候选历史，并由正式报告生成可校验事实 | 置信区间仍为 P2；概率与滑档率仍只能作为近似估计，不能写成录取保证 | P1-05, P1-15 | M3/M5b-01 已接 |
 | FR-16 方案自我挑战 Critic（P1） | 🟡 有偏差 | `build.py:17-19` `MAX_ASK_ROUNDS=6` ✅、`MAX_VERIFY_RETRIES=2` ✅、`MAX_CRITIC_LOOPS=2` 已与 PRD v1.3 对齐；Critic 节点仍未实现 | 实现已优化方案上的结构化审查、无进展检测与 P1 发布门禁；硬错误不得由 Critic 豁免 | P1-02, P1-03 | M2/M6 |
@@ -176,7 +181,7 @@
 
 | FR | 现状 | 证据（文件:行） | 剩余工作 | 关联 | 里程碑 |
 | --- | --- | --- | --- | --- | --- |
-| FR-18 报告生成（P0） | 🟡 受控报告闭环 | M5b-01 在确认画像后由 worker 自动生成版本化 `m5b-report-v1` 报告：位次、候选院校专业组、专业、概率、最终排名、资格状态、样本年份、风险提示与免责声明由确定性模板渲染；M5b-02 接入 `role=report` 的 LLMGateway 叙事 adapter，只允许注册 schema 的概述与逐候选说明，拒绝数值、候选/证据身份、模板控制符和录取承诺；非关键未知叙事按 `stripped_claim_ids` 剥离，模型不可用时明确标记确定性降级，文本重写上限 2 次；报告经 RESULT/GetRun 返回。M5b-09 把最终报告 Claims 与必需说明的事实结果纳入聚合发布结论 | 正式 release 仍需发布对应 report route、prompt template、response schema 与价格配置；面向用户的报告编辑器不在范围 | P1-05 | M5b-01/M5b-02/M5b-09 已接 |
+| FR-18 报告生成（P0） | 🟡 受控报告闭环 | M5b-01 在确认画像后由 worker 自动生成版本化 `m5b-report-v1` 报告：位次、候选院校专业组、专业、概率、最终排名、资格状态、样本年份、风险提示与免责声明由确定性模板渲染；M5b-02 接入 `role=report` 的 LLMGateway 叙事 adapter，只允许注册 schema 的概述与逐候选说明，拒绝数值、候选/证据身份、模板控制符和录取承诺；非关键未知叙事按 `stripped_claim_ids` 剥离，模型不可用时明确标记确定性降级，文本重写上限 2 次；报告经 RESULT/GetRun 返回。M5b-09 把最终报告 Claims 与必需说明的事实结果纳入聚合发布结论 | 正式 release 仍需发布对应 report route、prompt template、response schema 与价格配置；ADR-0072 的资格风险提醒抽取、审核、计划绑定和报告/PDF 展示尚未实现 | P1-05 | M5b-01/M5b-02/M5b-09 已接 |
 | FR-19 事实校验 Verifier（P0） | 🟡 报告与正式发布闭环已接 | `services/orchestrator/evidence/verifier.py` 保留唯一 `VerifyPackage` seam；内部 `claims / formal_gate / normalization / models` 分离三类 Claim、正式门禁、规范值与运行时模型。M5b-01 从最终报告事实构造 `DERIVED` 证据与 release-bound 必需说明，`RunLifecycle.PublishFormalResult` 绑定 `run_formal_gate_artifact` 后原子发布不可变结果、已剥离证据包、完整报告与 ACTIVE 状态；GET/Watch 返回同一 `verification_report`、必需说明和报告正文；发布前复核主动执行额度。真实 PG 覆盖 PASS、PARTIAL、BLOCKED、伪造资格、重试冲突、release 撤销、发布/取消竞态和执行超时。M5b-09 将最终事实与必需说明独立作为 `CRITICAL_FACTS` gate，不能被质量或性能提升抵消 | LLM 驱动的受控叙事、非关键内容剥离策略细化由 M5b-02 完成；真实文档/结构化证据仍取决于检索与规则发布前置 | P1-05 | M4/M5b-01/M5b-09 |
 | FR-20 LLM 治理与成本闸门（P0） | ✅ M5a 治理 seam | `api/llmgw/v1/llmgw.proto` 保留 `ChatDelta.content=1/done=2`，新增 `event=3` 与 typed `ChatStreamEvent`；类型化字段覆盖流内 sequence、START/DELTA/USAGE/DONE/ERROR、logical/attempt/model、usage/cost、finish reason、schema 校验状态、structured output、ledger、route/price/release 身份和安全错误 metadata。`internal/llmgw/orchestration.go::executeGovernedCall` 是 `Chat/StreamChat` 共用的唯一治理用例；普通调用与 DONE 的最终内容、usage、cost、attempt 归属和稳定错误语义一致。usage 只有显式 `TRUSTED` 才结算；M5a 角色与调用方消息 role 均为封闭白名单，敏感扫描覆盖 role、模板渲染与 JSON 转义。`START` 在预占后发送失败时原子转换 `FAILED_NO_CHARGE`、释放预算/缓存并追加投影；生产 fail-closed provider 明确未受理；预算超限先于缓存并阻止新 logical call。`internal/llmgw/data/queries` → `internal/llmgw/dbgen` 独立 sqlc 包承载强结构化读写，pgx 只保留事务编排。`internal/llmgw/stream.go` 只在预算预占成功发送 START，缓存/幂等完成态按 DELTA/DONE 回放且不新增 attempt，预占前拒绝只发送 ERROR。客户端在可能受理后断开时，`markProviderUnknownWithReason` 使用独立持久化上下文记录 `STREAM_INTERRUPTED / PENDING_RECONCILIATION / PARTIAL_UNKNOWN` 并保留预占。`migrations/29` 至 `35` 提供全部权威账本与缓存对象。真实 PG 生成客户端测试覆盖正常/错误流、usage 状态、角色/JSON 转义、START 失败、生产 fail-closed、超限缓存、结构化 DONE、旧字段 wire 兼容和普通/流式最终语义等价；完整 LLM 集成回归与 `00/07→35` / `28→29…→35` 迁移通过 | 真实 provider/账单 adapter、orchestrator 入口接线与真实付费模型质量/费用核验；流式 DELTA 仍未实时转发供应商 token | P1-11, P1-12 | M5a seam 完成，生产接线待后续 |
 | FR-21 限流与并发保护（P0） | ⛔ | `internal/gateway/service.go:16` 注释「限流器」为 TODO(M2) | 令牌桶限流 + 并发闸门（超限排队非 500）；公网发布前置 | P1-08 | M2/M4 |

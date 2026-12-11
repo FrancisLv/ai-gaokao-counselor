@@ -72,6 +72,7 @@ export type RuleSourceUnitFilter =
   | "all"
   | "unresolved"
   | "exceptions"
+  | "out_of_v1_scope"
   | "evidence_invalid"
   | "hard_cue"
   | "zero_candidate";
@@ -136,6 +137,9 @@ export function filterRuleSourceUnits(
   return units.filter((unit) => {
     if (filter === "unresolved") return unit.disposition === "";
     if (filter === "exceptions") return unit.disposition === "UNSUPPORTED";
+    if (filter === "out_of_v1_scope") {
+      return unit.disposition === "OUT_OF_V1_SCOPE";
+    }
     if (filter === "evidence_invalid") {
       return blockers.some(
         (blocker) =>

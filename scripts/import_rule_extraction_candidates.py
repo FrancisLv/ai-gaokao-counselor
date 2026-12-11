@@ -43,6 +43,10 @@ SCOPE_KEYS = {
     "major_codes",
 }
 DEFAULT_PROFILE_FIELDS: dict[str, dict[str, Any]] = {
+    "aptitude.drawing_foundation": {
+        "value_type": "STRING",
+        "allowed_values": ["CONFIRMED", "NOT_CONFIRMED"],
+    },
     "application_year": {"value_type": "INT", "allowed_values": []},
     "batch": {"value_type": "STRING", "allowed_values": ["本科批"]},
     "category": {"value_type": "STRING", "allowed_values": ["物理类", "历史类"]},
@@ -127,6 +131,7 @@ REASON_CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{2,127}$")
 MAJOR_CODE_PATTERN = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
 MAJOR_GROUP_PATTERN = re.compile(r"^[（(]?[0-9A-Za-z]{1,16}[）)]?$")
 FIELD_SOURCE_PATTERNS = {
+    "aptitude.drawing_foundation": re.compile(r"绘画基础"),
     "foreign_language": re.compile(r"外语|语种|英语|日语|俄语|德语|法语"),
     "gender": re.compile(r"男性|女性|男生|女生|性别|男、女"),
     "graduate_status": re.compile(r"应届|往届|毕业"),

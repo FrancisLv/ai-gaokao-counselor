@@ -144,6 +144,45 @@ class RuleExtractionImportTests(unittest.TestCase):
         self.assertEqual(parsed["compile_status"], "PENDING")
         self.assertEqual(parsed["compile_reason"], "")
 
+    def test_subject_match_requires_subjects_and_category_fields(self):
+        value = candidate(
+            source_text=(
+                "选考科目要求："
+                "物理，化学（2门科目考生均须选考方可报考）"
+            ),
+        )
+        value["normalized_rule"].update(
+            {
+                "rule_type": "SUBJECT_REQUIREMENT",
+                "required_profile_fields": ["subjects"],
+                "expression": {
+                    "op": "NOT",
+                    "child": {
+                        "op": "SUBJECT_MATCH",
+                        "subject_req": "首选物理，再选化学",
+                    },
+                },
+            }
+        )
+
+        rejected = validate_candidate(value)
+
+        self.assertEqual(rejected["compile_status"], "NEEDS_REVIEW")
+        self.assertIn(
+            "required_profile_fields must exactly match",
+            rejected["compile_reason"],
+        )
+
+        value["normalized_rule"]["required_profile_fields"] = [
+            "subjects",
+            "category",
+        ]
+        accepted = validate_candidate(value)
+        self.assertIn(
+            accepted["compile_status"],
+            {"PENDING", "VALID"},
+        )
+
     def test_integral_float_from_protobuf_json_is_normalized(self):
         value = candidate(
             source_text="英语单科成绩不低于120分。"
@@ -343,6 +382,36 @@ class RuleExtractionImportTests(unittest.TestCase):
         self.assertIn(
             "source text does not contain this fact type",
             parsed["compile_reason"],
+        )
+
+    def test_drawing_foundation_requires_source_support(self):
+        value = candidate(
+            source_text="报考风景园林专业的考生，需要有绘画基础。",
+        )
+        value["normalized_rule"] = {
+            "rule_key": "drawing-foundation",
+            "rule_type": "OTHER_HARD",
+            "scope": {},
+            "required_profile_fields": ["aptitude.drawing_foundation"],
+            "expression": {
+                "op": "NEQ",
+                "field": "aptitude.drawing_foundation",
+                "value": "CONFIRMED",
+            },
+            "reason_code": "DRAWING_FOUNDATION_REQUIRED",
+        }
+        self.assertIn(
+            validate_candidate(value)["compile_status"],
+            {"PENDING", "VALID"},
+        )
+
+        value["source_text"] = "报考风景园林专业的考生，应慎重填报。"
+        rejected = validate_candidate(value)
+        self.assertEqual(rejected["compile_status"], "NEEDS_REVIEW")
+        self.assertIn(
+            "aptitude.drawing_foundation: "
+            "source text does not contain this fact type",
+            rejected["compile_reason"],
         )
 
     def test_single_colour_recognition_is_not_color_weak(self):

@@ -80,6 +80,15 @@ const OFF_TOPIC_PATTERN =
   /天气|新闻|股票|Python|编程|游戏|电影|笑话|菜谱|彩票/;
 
 const BACKFILL_FIELD_SPECS: Record<string, BackfillFieldSpec> = {
+  "aptitude.drawing_foundation": {
+    key: "aptitude.drawing_foundation",
+    label: "绘画基础（考生自述）",
+    valueType: "ENUM",
+    options: [
+      { value: "CONFIRMED", label: "具备" },
+      { value: "NOT_CONFIRMED", label: "不具备" },
+    ],
+  },
   "physical_exam.color_vision": {
     key: "physical_exam.color_vision",
     label: "色觉",

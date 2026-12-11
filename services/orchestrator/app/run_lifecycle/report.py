@@ -36,7 +36,11 @@ REPORT_VERSION = "m5b-report-v1"
 REPORT_PRODUCER_VERSION = "report-renderer-v1"
 REPORT_NARRATIVE_NOTE_CLAIM_ID = "claim:report-narrative-note"
 REQUIRED_NOTICE_TEXTS = {
-    "DISCLAIMER": "本方案仅供志愿参考，不构成录取保证。",
+    "DISCLAIMER": (
+        "本方案仅供志愿参考，不构成录取保证。"
+        "若专业适用绘画基础要求，判断依据为考生自述，"
+        "最终录取仍以学校审核为准。"
+    ),
     "RISK_NOTICE": (
         "录取概率为历史估计，存在滑档风险；"
         "含硬性资格不合格专业的院校专业组已整组排除，不进入本方案；"

@@ -29,6 +29,7 @@ const fieldLabels: Record<string, string> = {
   "physical_exam.uncorrected_vision_right_tenths": "右眼裸眼视力",
   "physical_exam.corrected_vision_left_tenths": "左眼矫正视力",
   "physical_exam.corrected_vision_right_tenths": "右眼矫正视力",
+  "aptitude.drawing_foundation": "绘画基础（考生自述）",
   subjects: "选考科目",
 };
 
@@ -42,6 +43,8 @@ const valueLabels: Record<string, string> = {
   PREVIOUS: "往届",
   IMPAIRED: "异常",
   STUTTER: "口吃",
+  CONFIRMED: "具备",
+  NOT_CONFIRMED: "不具备",
 };
 
 const operatorLabels: Record<string, string> = {
@@ -86,6 +89,18 @@ export function explainRule(value: string): RuleExplanation | null {
       `，等价于英语单科最低要求为${threshold + 1}分。`;
   }
   const warnings: string[] = [];
+  if (
+    field === "aptitude.drawing_foundation" &&
+    op === "NEQ" &&
+    threshold === "CONFIRMED"
+  ) {
+    summary =
+      "考生未确认具备章程要求的绘画基础时，判定为不符合。" +
+      "该判断依据考生自述，最终录取仍以学校审核为准。";
+    warnings.push(
+      "绘画基础属于考生自述资格事实，不替代学校最终审核。",
+    );
+  }
   const scope = rule.scope;
   if (scope && typeof scope === "object" && !Array.isArray(scope)) {
     const scopeRecord = scope as UnknownRecord;

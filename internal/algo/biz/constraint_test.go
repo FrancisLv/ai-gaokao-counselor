@@ -85,7 +85,7 @@ func TestNormalizeSubject(t *testing.T) {
 	}
 }
 
-// TestParseSubjectReq 覆盖真实 27 种 distinct 的代表格式 + 边界（空串、全角括号防御）。
+// TestParseSubjectReq 覆盖真实 27 种 distinct 的代表格式 + 全角括号防御。
 func TestParseSubjectReq(t *testing.T) {
 	cases := []struct {
 		name string
@@ -102,7 +102,6 @@ func TestParseSubjectReq(t *testing.T) {
 		{"历史+思想政治地理2科必选", "首选历史，再选思想政治、地理(2科必选)", SubjectReq{firstHistory, reselectAll, []string{"思想政治", "地理"}}},
 		{"物理+思想政治地理2选1", "首选物理，再选思想政治/地理(2选1)", SubjectReq{firstPhysics, reselectAtLeastOne, []string{"思想政治", "地理"}}},
 		{"物理+生物地理2科必选", "首选物理，再选生物、地理(2科必选)", SubjectReq{firstPhysics, reselectAll, []string{"生物", "地理"}}},
-		{"空串→不限", "", SubjectReq{firstAny, reselectNone, nil}},
 		{"全角括号防御归一", "首选物理，再选化学/生物（2选1）", SubjectReq{firstPhysics, reselectAtLeastOne, []string{"化学", "生物"}}},
 	}
 	for _, c := range cases {
@@ -122,6 +121,7 @@ func TestParseSubjectReq(t *testing.T) {
 // TestParseSubjectReq_Errors 未知格式必须返回 error（硬约束保守剔除）。
 func TestParseSubjectReq_Errors(t *testing.T) {
 	bad := []string{
+		"",     // 招生计划选科要求缺失
 		"物理化学", // 无全角逗号
 		"首选物理", // 只有一段
 		"首选物理，再选化学，再选生物",    // 3 段
@@ -175,26 +175,26 @@ func candCodes(cs []Candidate) []string {
 	return out
 }
 
-// TestCheckConstraints_MatchAny 验证组级 match-any + 空列表放过 + 无法解析剔除 + 保序。
+// TestCheckConstraints_MatchAny 验证组级 match-any + 缺失/无法解析剔除 + 保序。
 func TestCheckConstraints_MatchAny(t *testing.T) {
 	cands := []Candidate{
 		{UniversityCode: "A", MajorGroup: "(1)", SubjectReq: []string{"首选物理，再选化学"}},                      // 命中
 		{UniversityCode: "B", MajorGroup: "(1)", SubjectReq: []string{"首选物理，再选地理", "首选物理，再选化学/生物(2选1)"}}, // match-any：命中第二条
 		{UniversityCode: "C", MajorGroup: "(1)", SubjectReq: []string{"首选物理，再选思想政治"}},                    // 不命中
-		{UniversityCode: "D", MajorGroup: "(1)"}, // 空 SubjectReq → 不限放过
+		{UniversityCode: "D", MajorGroup: "(1)"}, // 空 SubjectReq → 计划数据缺失，剔除
 		{UniversityCode: "E", MajorGroup: "(1)", SubjectReq: []string{"首选物理，再选化学/生物"}}, // 无法解析 → 剔除
 	}
 	kept, rejected, err := CheckConstraints(UserQuery{Subjects: []string{"物理", "化学", "地理"}, Category: "物理类"}, cands)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	// kept 保序：A, B, D
-	if got := candCodes(kept); !reflect.DeepEqual(got, []string{"A", "B", "D"}) {
-		t.Errorf("kept = %v, want [A B D]", got)
+	// kept 保序：A, B
+	if got := candCodes(kept); !reflect.DeepEqual(got, []string{"A", "B"}) {
+		t.Errorf("kept = %v, want [A B]", got)
 	}
-	// rejected 保序：C(不匹配), E(无法解析)
-	if len(rejected) != 2 {
-		t.Fatalf("rejected len = %d, want 2", len(rejected))
+	// rejected 保序：C(不匹配), D(缺失), E(无法解析)
+	if len(rejected) != 3 {
+		t.Fatalf("rejected len = %d, want 3", len(rejected))
 	}
 	if rejected[0].UniversityCode != "C" || rejected[0].Rule != RuleSubjectReq {
 		t.Errorf("rejected[0] = %s/%s, want C/%s", rejected[0].UniversityCode, rejected[0].Rule, RuleSubjectReq)
@@ -202,8 +202,12 @@ func TestCheckConstraints_MatchAny(t *testing.T) {
 	if !strings.Contains(rejected[0].Reason, "选科不匹配") {
 		t.Errorf("rejected[0].Reason = %q, want 含'选科不匹配'", rejected[0].Reason)
 	}
-	if rejected[1].UniversityCode != "E" || !strings.Contains(rejected[1].Reason, "无法解析") {
-		t.Errorf("rejected[1] = %s/%q, want E/含'无法解析'", rejected[1].UniversityCode, rejected[1].Reason)
+	if rejected[1].UniversityCode != "D" ||
+		!strings.Contains(rejected[1].Reason, "选科要求无法解析") {
+		t.Errorf("rejected[1] = %s/%q, want D/含缺失", rejected[1].UniversityCode, rejected[1].Reason)
+	}
+	if rejected[2].UniversityCode != "E" || !strings.Contains(rejected[2].Reason, "无法解析") {
+		t.Errorf("rejected[2] = %s/%q, want E/含'无法解析'", rejected[2].UniversityCode, rejected[2].Reason)
 	}
 	// 纯函数处于概率前，rejected 的 ProbEstimate 应为零值
 	if rejected[0].Probability != 0 || rejected[0].Category != "" {

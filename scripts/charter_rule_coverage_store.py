@@ -281,11 +281,12 @@ def persist_rule_source_coverage(
                 total_units, hard_cue_units, disposed_units,
                 unresolved_units, unresolved_zero_candidate_units,
                 rule_units, advisory_units, not_relevant_units,
-                unsupported_units, no_rule_explained_units,
+                out_of_v1_scope_units, unsupported_units,
+                no_rule_explained_units,
                 candidate_count
             ) VALUES (
                 %s::uuid, %s, %s::uuid, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (batch_id, doc_id) DO NOTHING
             """,
@@ -307,6 +308,7 @@ def persist_rule_source_coverage(
                 disposition_counts["RULE"],
                 disposition_counts["ADVISORY"],
                 disposition_counts["NOT_RELEVANT"],
+                disposition_counts["OUT_OF_V1_SCOPE"],
                 disposition_counts["UNSUPPORTED"],
                 disposition_counts["NO_RULE_EXPLAINED"],
                 len(candidates),
@@ -598,11 +600,12 @@ def persist_source_unit_extraction(
                 total_units, hard_cue_units, disposed_units,
                 unresolved_units, unresolved_zero_candidate_units,
                 rule_units, advisory_units, not_relevant_units,
-                unsupported_units, no_rule_explained_units,
+                out_of_v1_scope_units, unsupported_units,
+                no_rule_explained_units,
                 candidate_count
             ) VALUES (
                 %s::uuid, %s, %s::uuid, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (batch_id, doc_id) DO NOTHING
             """,
@@ -624,6 +627,7 @@ def persist_source_unit_extraction(
                 disposition_counts["RULE"],
                 disposition_counts["ADVISORY"],
                 disposition_counts["NOT_RELEVANT"],
+                disposition_counts["OUT_OF_V1_SCOPE"],
                 disposition_counts["UNSUPPORTED"],
                 disposition_counts["NO_RULE_EXPLAINED"],
                 candidate_count,
@@ -938,6 +942,7 @@ def persist_source_unit_reextraction(
                 rule_units = %s,
                 advisory_units = %s,
                 not_relevant_units = %s,
+                out_of_v1_scope_units = %s,
                 unsupported_units = %s,
                 no_rule_explained_units = %s,
                 candidate_count = %s
@@ -958,6 +963,7 @@ def persist_source_unit_reextraction(
                 disposition_counts["RULE"],
                 disposition_counts["ADVISORY"],
                 disposition_counts["NOT_RELEVANT"],
+                disposition_counts["OUT_OF_V1_SCOPE"],
                 disposition_counts["UNSUPPORTED"],
                 disposition_counts["NO_RULE_EXPLAINED"],
                 candidate_count,

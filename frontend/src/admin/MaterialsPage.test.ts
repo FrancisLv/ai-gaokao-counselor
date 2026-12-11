@@ -565,6 +565,7 @@ describe("charter materials admin", () => {
         {
           item_index: 0,
           revision_id: "00000000-0000-0000-0000-000000000001",
+          rule_extraction_batch_id: "batch-target-1",
           charter_id: "00000000-0000-0000-0000-000000000002",
           file_name: "charter.txt",
           title: "测试大学2025年招生章程",
@@ -623,11 +624,18 @@ describe("charter materials admin", () => {
 
     expect(wrapper.text()).toContain("待审核");
     expect(wrapper.text()).toContain("规则抽取完成");
-    expect(
-      wrapper
-        .get('.material-actions a[href="/admin/charter-rule-review.html"]')
-        .text(),
-    ).toBe("前往规则审核");
+    const reviewLink = wrapper.get(
+      '.material-actions a[href^="/admin/charter-rule-review.html?"]',
+    );
+    expect(reviewLink.text()).toBe("前往规则审核");
+    const reviewURL = new URL(
+      reviewLink.attributes("href")!,
+      "http://localhost",
+    );
+    expect(reviewURL.searchParams.get("batch_id")).toBe("batch-target-1");
+    expect(reviewURL.searchParams.get("doc_id")).toBe(
+      "charter:00000000-0000-0000-0000-000000000001",
+    );
     wrapper.unmount();
   });
 });

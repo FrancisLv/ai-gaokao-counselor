@@ -78,7 +78,7 @@ func TestAssembleCandidates_GroupKeyOrderAndSubjects(t *testing.T) {
 	if !reflect.DeepEqual(codes, []string{"21", "24", "25", "26"}) {
 		t.Fatalf("专业顺序改变: %v", codes)
 	}
-	if !reflect.DeepEqual(got[0].SubjectReq, []string{"化学", "生物"}) {
+	if !reflect.DeepEqual(got[0].SubjectReq, []string{"化学", "生物", ""}) {
 		t.Fatalf("选科保序去重失败: %v", got[0].SubjectReq)
 	}
 	if len(got[1].Majors) != 1 || !reflect.DeepEqual(got[1].SubjectReq, []string{"化学"}) {

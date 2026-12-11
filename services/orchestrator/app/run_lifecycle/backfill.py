@@ -30,6 +30,14 @@ _SUBJECTS = (
 )
 
 BACKFILL_FIELD_SPECS: dict[str, BackfillFieldSpec] = {
+    "aptitude.drawing_foundation": BackfillFieldSpec(
+        "ENUM",
+        "绘画基础",
+        (
+            ("CONFIRMED", "具备"),
+            ("NOT_CONFIRMED", "不具备"),
+        ),
+    ),
     "physical_exam.color_vision": BackfillFieldSpec(
         "ENUM",
         "色觉",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import unittest
 from dataclasses import replace
@@ -901,6 +902,130 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(outcome.rules, ())
         self.assertEqual(result.candidates, ())
 
+    def test_special_admission_types_are_out_of_v1_scope(self) -> None:
+        text = (
+            "第一条 英语专业要求\n"
+            "英语专业限招英语语种考生。\n"
+            "第二条 艺术类招生\n"
+            "凡报考学校艺术类专业的考生，需参加生源省艺术类专业联考及高考。\n"
+            "第三条 体育类招生\n"
+            "凡报考学校体育类专业的考生，需参加生源省体育类专业联考及高考。\n"
+            "第四条 高水平运动员招生\n"
+            "凡报考学校高水平运动员的考生，应参加统一测试并在阳光高考平台公示。\n"
+        )
+
+        def respond(request):
+            return {
+                "units": [
+                    _rule_output(unit)
+                    for unit in request.units
+                ]
+            }
+
+        def _rule_output(unit):
+            english = "英语专业" in unit.text
+            major_name = "英语" if english else (
+                "艺术类专业" if "艺术类" in unit.text else "体育类专业"
+            )
+            expression = (
+                {
+                    "op": "NEQ",
+                    "field": "foreign_language",
+                    "value": "英语",
+                }
+                if english
+                else {
+                    "op": "NOT",
+                    "child": {
+                        "op": "CONTAINS_ALL",
+                        "field": "subjects",
+                        "values": [f"{major_name}联考"],
+                    },
+                }
+            )
+            return {
+                "unit_id": unit.unit_id,
+                "disposition": "RULE",
+                "rules": [
+                    {
+                        "rule_key": (
+                            "english-only"
+                            if english
+                            else "out-of-scope-must-not-survive"
+                        ),
+                        "rule_type": (
+                            "OTHER_HARD"
+                            if english
+                            else "SUBJECT_REQUIREMENT"
+                        ),
+                        "scope_basis": "NAMED_MAJORS",
+                        "major_names": [major_name],
+                        "required_profile_fields": (
+                            ["foreign_language"]
+                            if english
+                            else ["subjects", "category"]
+                        ),
+                        "expression": expression,
+                        "reason_code": (
+                            "FOREIGN_LANGUAGE_MISMATCH"
+                            if english
+                            else "SPECIAL_EXAM_REQUIRED"
+                        ),
+                        "evidence": [
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text.split("\n", 1)[1],
+                                "role": "CONDITION",
+                            },
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text.split("\n", 1)[1],
+                                "role": "MAJOR_SCOPE",
+                            },
+                        ],
+                    }
+                ],
+                "review_note": (
+                    "英语专业外语语种要求。"
+                    if english
+                    else "测试模型错误地把特殊类型招生写成规则。"
+                ),
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            [outcome.disposition for outcome in result.unit_outcomes],
+            [
+                "RULE",
+                "OUT_OF_V1_SCOPE",
+                "OUT_OF_V1_SCOPE",
+                "OUT_OF_V1_SCOPE",
+            ],
+        )
+        self.assertEqual(
+            [
+                outcome.failure_code
+                for outcome in result.unit_outcomes
+            ],
+            ["", "", "", ""],
+        )
+        self.assertEqual(
+            [candidate["normalized_rule"]["major_names"] for candidate in result.candidates],
+            [["英语"]],
+        )
+        requested_texts = [
+            unit.text
+            for request in model.requests
+            for unit in request.units
+        ]
+        self.assertEqual(len(requested_texts), 1)
+        self.assertIn("英语专业限招英语语种考生", requested_texts[0])
+
     def test_schema_timeout_and_truncation_recover_by_smaller_requests(
         self,
     ) -> None:
@@ -1491,7 +1616,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             {item["quote"] for item in evidence},
         )
 
-    def test_subject_table_rules_are_extracted_despite_model_miss(
+    def test_plan_backed_subject_table_generates_no_charter_rule(
         self,
     ) -> None:
         article = (
@@ -1634,42 +1759,431 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
 
         self.assertTrue(result.succeeded, result.failure)
-        subject_candidates = [
-            candidate
-            for candidate in result.candidates
-            if candidate.get("source_priority") == 0
-            and candidate["normalized_rule"].get("rule_type")
-            == "SUBJECT_REQUIREMENT"
-        ]
-        self.assertEqual(len(subject_candidates), 3)
-        self.assertEqual(
-            {
-                candidate["normalized_rule"]["expression"]["child"][
-                    "subject_req"
-                ]
-                for candidate in subject_candidates
-            },
-            {
-                "首选物理，再选化学",
-                "首选物理，再选不限",
-                "首选不限，再选生物",
-            },
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(result.source_unit_count, 0)
+        self.assertGreater(
+            result.source_units.excluded_plan_backed_subject_units,
+            0,
         )
-        self.assertTrue(
-            all(
-                candidate["compile_status"] == "VALID"
-                for candidate in subject_candidates
+        self.assertFalse(
+            any(
+                "SUBJECT_MATCH"
+                in json.dumps(
+                    candidate.get("normalized_rule") or {},
+                    ensure_ascii=False,
+                )
+                for candidate in result.candidates
             )
         )
-        self.assertEqual(result.unit_outcomes[0].disposition, "RULE")
+        self.assertFalse(
+            any(
+                unit.unit_type == "TABLE_ROW"
+                for unit in result.source_units.units
+            )
+        )
+
+    def test_standalone_plain_text_subject_table_is_delegated_to_plan(
+        self,
+    ) -> None:
+        text = (
+            "第七章 联系方式\n"
+            "第三十五条 学校招生联系方式\n"
+            "招生咨询电话：0000-00000000\n"
+            "湖南科技大学2025年普通本科招生专业一览表\n"
+            "序号\n"
+            "专业名称\n"
+            "学制（年）\n"
+            "学费标准（元/年）\n"
+            "高考改革省份选考科目要求\n"
+            "非改革省份文理科要求\n"
+            "1\n"
+            "采矿工程\n"
+            "4\n"
+            "3600\n"
+            "物理，化学（2门科目考生均须选考方可报考）\n"
+            "理工\n"
+            "2\n"
+            "安全工程\n"
+            "4\n"
+            "5900\n"
+            "物理，化学（2门科目考生均须选考方可报考）\n"
+            "理工\n"
+            "3\n"
+            "建筑学\n"
+            "5\n"
+            "5900\n"
+            "物理（1门科目考生必须选考方可报考）\n"
+            "理工\n"
+        )
+        article = "第三十五条 学校招生联系方式"
+        cursor = 0
+
+        def block(block_id: str, ordinal: int, value: str) -> dict:
+            nonlocal cursor
+            start = text.index(value, cursor)
+            cursor = start + len(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "section_path": ["第七章 联系方式", article],
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        parse_structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "2"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(f"pblk_{index}", index, value)
+                for index, value in enumerate(text.splitlines())
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型把单格选科文本判为无关。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                plan_rows=(
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "11",
+                        "major_name": "采矿工程",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "12",
+                        "major_name": "安全工程",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "13",
+                        "major_name": "建筑学",
+                        "major_note": "",
+                    },
+                ),
+                parse_structure=parse_structure,
+                parse_structure_sha256="f" * 64,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(result.candidates, ())
+        self.assertFalse(
+            any(
+                unit.unit_type == "TABLE_ROW"
+                or "采矿工程" in unit.text
+                or "选考科目要求" in unit.text
+                for unit in result.source_units.units
+            )
+        )
+
+    def test_subject_match_is_dropped_but_foreign_language_rule_is_kept(
+        self,
+    ) -> None:
+        text = (
+            "第十六条 资格要求\n"
+            "英语专业限招英语语种考生；物理类专业均须选考物理和化学。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "english-only",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": "LANGUAGE_MISMATCH",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "英语专业限招英语语种考生",
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "英语专业",
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            },
+                            {
+                                "rule_key": "physics-chemistry",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["物理学"],
+                                "required_profile_fields": [
+                                    "subjects",
+                                    "category",
+                                ],
+                                "expression": {
+                                    "op": "NOT",
+                                    "child": {
+                                        "op": "SUBJECT_MATCH",
+                                        "subject_req": "首选物理，再选化学",
+                                    },
+                                },
+                                "reason_code": (
+                                    "SUBJECT_REQUIREMENT_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "物理类专业均须选考物理和化学"
+                                        ),
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "物理学",
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            },
+                        ],
+                        "review_note": "模型提出两类要求。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                plan_rows=(
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "11",
+                        "major_name": "英语",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "12",
+                        "major_name": "物理学",
+                        "major_note": "",
+                    },
+                ),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        rule = result.candidates[0]["normalized_rule"]
+        self.assertEqual(rule["rule_key"], "english-only")
+        self.assertEqual(rule["expression"]["field"], "foreign_language")
         self.assertNotIn(
-            "会计学",
+            "SUBJECT_MATCH",
+            json.dumps(
+                [candidate["normalized_rule"] for candidate in result.candidates],
+                ensure_ascii=False,
+            ),
+        )
+
+    def test_drawing_foundation_requirement_becomes_other_hard_rule(
+        self,
+    ) -> None:
+        text = (
+            "第四章 招生专业及录取要求\n"
+            "第十三条 报考英语专业的考生，必须为英语语种；"
+            "报考风景园林专业的考生，需要有绘画基础；"
+            "非英语语种的考生应慎重填报。\n"
+        )
+        article = (
+            "第十三条 报考英语专业的考生，必须为英语语种；"
+            "报考风景园林专业的考生，需要有绘画基础；"
+            "非英语语种的考生应慎重填报。"
+        )
+        parse_structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "3"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                {
+                    "block_id": "pblk_chapter",
+                    "ordinal": 0,
+                    "kind": "PARAGRAPH",
+                    "role": "CONTEXT",
+                    "section_path": ["第四章 招生专业及录取要求"],
+                    "article_label": "",
+                    "text": "第四章 招生专业及录取要求",
+                    "start_utf8": 0,
+                    "end_utf8": len("第四章 招生专业及录取要求".encode()),
+                    "text_sha256": MODULE.sha256_text(
+                        "第四章 招生专业及录取要求"
+                    ),
+                    "locator": {},
+                },
+                {
+                    "block_id": "pblk_article",
+                    "ordinal": 1,
+                    "kind": "PARAGRAPH",
+                    "role": "BODY",
+                    "section_path": ["第四章 招生专业及录取要求", article],
+                    "article_label": article,
+                    "text": article,
+                    "start_utf8": len(
+                        "第四章 招生专业及录取要求\n".encode()
+                    ),
+                    "end_utf8": len(
+                        "第四章 招生专业及录取要求\n".encode()
+                    )
+                    + len(article.encode()),
+                    "text_sha256": MODULE.sha256_text(article),
+                    "locator": {},
+                },
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型漏抽绘画基础要求。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+        request = source_unit_request(
+            text,
+            model,
+            plan_rows=(
+                {
+                    "province": "湖南",
+                    "year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                    "major_group": "（01）",
+                    "major_code": "11",
+                    "major_name": "风景园林",
+                    "major_note": "",
+                },
+            ),
+            parse_structure=parse_structure,
+            parse_structure_sha256="b" * 64,
+        )
+        profile_fields = dict(request.policy.profile_fields)
+        profile_fields["aptitude.drawing_foundation"] = {
+            "value_type": "STRING",
+            "allowed_values": ["CONFIRMED", "NOT_CONFIRMED"],
+        }
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                profile_fields=profile_fields,
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidates = [
+            candidate
+            for candidate in result.candidates
+            if candidate["normalized_rule"].get("reason_code")
+            == "DRAWING_FOUNDATION_REQUIRED"
+        ]
+        self.assertEqual(len(candidates), 1)
+        candidate = candidates[0]
+        self.assertEqual(
+            candidate["normalized_rule"]["rule_type"],
+            "OTHER_HARD",
+        )
+        self.assertEqual(
+            candidate["normalized_rule"]["major_names"],
+            ["风景园林"],
+        )
+        self.assertEqual(
+            candidate["normalized_rule"]["expression"],
             {
-                major
-                for candidate in subject_candidates
-                for major in candidate["normalized_rule"]["major_names"]
+                "op": "NEQ",
+                "field": "aptitude.drawing_foundation",
+                "value": "CONFIRMED",
             },
         )
+        self.assertEqual(
+            candidate["normalized_rule"]["required_profile_fields"],
+            ["aptitude.drawing_foundation"],
+        )
+        self.assertEqual(candidate["compile_status"], "VALID")
 
     def test_major_group_rule_compiles_and_can_produce_template(self) -> None:
         text = "第五条 专业组要求\n第01专业组限招英语语种考生。\n"

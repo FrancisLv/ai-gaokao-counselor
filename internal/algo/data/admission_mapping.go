@@ -58,9 +58,6 @@ func attachMajors(candidates []biz.Candidate, index map[biz.GroupKey]int, rows [
 		}
 		candidate := &candidates[idx]
 		candidate.Majors = append(candidate.Majors, majorFromRow(row))
-		if row.SubjectReq == "" {
-			continue
-		}
 		if subjectsSeen[key] == nil {
 			subjectsSeen[key] = make(map[string]bool)
 		}

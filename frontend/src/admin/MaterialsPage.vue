@@ -117,6 +117,25 @@ const hasRetryableExtractionFailure = computed(
         item.error_code === "EXTRACTION_FAILED",
     ),
 );
+const reviewableItems = computed(
+  () =>
+    selected.value?.items.filter(
+      (item) =>
+        item.status === "REVIEW_READY" &&
+        Boolean(item.rule_extraction_batch_id),
+    ) ?? [],
+);
+const singleReviewableItem = computed(() =>
+  reviewableItems.value.length === 1 ? reviewableItems.value[0] : null,
+);
+const readyItemsWithoutBatch = computed(
+  () =>
+    selected.value?.items.filter(
+      (item) =>
+        item.status === "REVIEW_READY" &&
+        !item.rule_extraction_batch_id,
+    ) ?? [],
+);
 
 onMounted(loadInitial);
 onUnmounted(stopExtractionPolling);
@@ -175,6 +194,14 @@ function focusUploadPanel(): void {
   document
     .getElementById("upload-charter")
     ?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function reviewHref(item: CharterImportItem): string {
+  const query = new URLSearchParams({
+    batch_id: item.rule_extraction_batch_id,
+    doc_id: `charter:${item.revision_id}`,
+  });
+  return `/admin/charter-rule-review.html?${query.toString()}`;
 }
 
 async function uploadSingle(): Promise<void> {
@@ -758,12 +785,15 @@ function nextStepMessage(status: string): string {
           <div class="admin-detail-actions">
             <div class="material-actions">
               <a
-                v-if="selected.status === 'REVIEW_READY'"
+                v-if="singleReviewableItem"
                 class="admin-role"
-                href="/admin/charter-rule-review.html"
+                :href="reviewHref(singleReviewableItem)"
               >
                 前往规则审核
               </a>
+              <span v-else-if="reviewableItems.length > 1">
+                本批次包含多份待审核章程，请在下方逐份进入审核。
+              </span>
               <button
                 type="button"
                 :disabled="selectedBusy || !canReview || selected.status !== 'STAGED'"
@@ -807,6 +837,16 @@ function nextStepMessage(status: string): string {
                 {{ item.error_code }}：{{ item.error_message }}
               </p>
               <footer>
+                <a
+                  v-if="
+                    item.status === 'REVIEW_READY' &&
+                    item.rule_extraction_batch_id
+                  "
+                  class="admin-role"
+                  :href="reviewHref(item)"
+                >
+                  审核这份章程
+                </a>
                 <button
                   type="button"
                   class="secondary"
@@ -826,6 +866,10 @@ function nextStepMessage(status: string): string {
               </footer>
             </article>
           </div>
+          <p v-if="readyItemsWithoutBatch.length" class="admin-alert error">
+            有 {{ readyItemsWithoutBatch.length }} 份待审核章程尚未关联到有效的抽取批次，
+            暂时无法进入规则审核。请刷新材料状态；仍无法进入时请重试抽取。
+          </p>
         </article>
 
         <p

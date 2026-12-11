@@ -1141,6 +1141,7 @@ export interface CharterRuleReviewCoverage {
   rule_units: number;
   advisory_units: number;
   not_relevant_units: number;
+  out_of_v1_scope_units?: number;
   unsupported_units: number;
   no_rule_explained_units: number;
   manual_exclusion_units: number;
@@ -1288,6 +1289,7 @@ export interface CharterImportItem {
   provenance_status: string;
   error_code: string;
   error_message: string;
+  rule_extraction_batch_id: string;
   created_at: string;
 }
 

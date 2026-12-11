@@ -69,12 +69,12 @@ func splitSubjects(s, sep string) []string {
 //   - 再选四类：`不限`(none) / 单科如`化学`(all,1门) / `X/Y(2选1)`(atLeastOne,按"/"拆) / `X、Y(2科必选)`(all,按全角顿号"、"拆)
 //   - 括号为半角 `( )`；防御性把全角 `（ ）` 归一为半角
 //
-// 空串/NULL → 视为不限（FirstChoice=不限, ReselectMode=none），不因脏数据误杀。
-// 无法解析的未知格式 → 返回 error，调用方据此剔除该候选（硬约束保守）。
+// 空串/NULL 表示招生计划选科数据缺失，必须失败关闭；无法解析的未知格式同样返回 error，
+// 调用方据此剔除该候选（硬约束保守）。
 func parseSubjectReq(text string) (SubjectReq, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return SubjectReq{FirstChoice: firstAny, ReselectMode: reselectNone}, nil
+		return SubjectReq{}, fmt.Errorf("招生计划选科要求缺失")
 	}
 
 	// 全角括号防御性归一（实测数据为半角，此步仅兜底）
@@ -208,7 +208,7 @@ func matchCandidateSubjects(userSubjects []string, reqs []string) (matched bool,
 
 func (m *subjectMatcher) matchCandidate(userSubjects []string, reqs []string) (matched bool, reason string, parseErr error) {
 	if len(reqs) == 0 {
-		return true, "", nil
+		return false, "", fmt.Errorf("招生计划选科要求缺失")
 	}
 	for _, text := range reqs {
 		parsed, ok := m.parsed[text]

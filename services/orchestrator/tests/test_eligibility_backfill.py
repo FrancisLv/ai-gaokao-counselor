@@ -57,6 +57,24 @@ class EligibilityBackfillTests(unittest.TestCase):
         )
         self.assertEqual(prompt["affected_group_count"], 3)
 
+    def test_requests_drawing_foundation_only_when_rule_requires_it(self):
+        prompt = build_backfill_prompt(
+            missing_fields=("aptitude.drawing_foundation",),
+            profile_fields={},
+            ask_round=0,
+            affected_group_count=1,
+        )
+
+        self.assertIsNotNone(prompt)
+        self.assertEqual(
+            list(prompt["fields"]),
+            ["aptitude.drawing_foundation"],
+        )
+        self.assertEqual(
+            prompt["findings"][0]["field_keys"],
+            ["aptitude.drawing_foundation"],
+        )
+
     def test_declined_or_unknown_fields_are_not_asked_again(self):
         prompt = build_backfill_prompt(
             missing_fields=(
@@ -112,6 +130,22 @@ class EligibilityBackfillTests(unittest.TestCase):
         self.assertEqual(
             normalized["physical_exam.uncorrected_vision_left_tenths"]["value"],
             48,
+        )
+
+    def test_backfill_patch_accepts_drawing_foundation_enum(self):
+        normalized = RunLifecycle._normalize_user_profile_patch(
+            {
+                "aptitude.drawing_foundation": {
+                    "state": "PROVIDED",
+                    "source": "USER_FORM",
+                    "value": "CONFIRMED",
+                }
+            }
+        )
+
+        self.assertEqual(
+            normalized["aptitude.drawing_foundation"]["value"],
+            "CONFIRMED",
         )
 
 

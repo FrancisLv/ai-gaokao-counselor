@@ -1,0 +1,185 @@
+# Eligibility Advisory Contract
+
+| 项 | 内容 |
+| --- | --- |
+| 版本 | v1.0 |
+| 状态 | 设计已确认，尚未实现 |
+| 上游 | [PRD FR-18](../prd.md)、[ADR-0072](../adr/0072-display-structured-eligibility-advisories.md) |
+| 关联 | [Eligibility Rules Contract](./eligibility-rules-contract.md)、[Charter Import Contract](./charter-import-contract.md)、[Evidence Contract](./evidence-contract.md) |
+
+## 1. 目标与边界
+
+本规格定义招生章程中非硬性、但考生应在填报前知悉的**资格风险提醒**。典型原文包括
+“谨慎填报”“慎重报考”“不适宜”等。
+
+资格风险提醒：
+
+- 是用户可见的学校级提醒；
+- 引用章程原文和当前招生计划专业；
+- 不生成 `RuleVersion`；
+- 不产生 `PASS / FAIL / UNKNOWN`；
+- 不过滤、重排或阻断专业及院校专业组；
+- 不触发画像补问或强制确认；
+- 不改变录取概率、志愿表风险摘要或算法候选身份。
+
+## 2. 领域模型
+
+### 2.1 EligibilityAdvisory
+
+学校级、与具体省份专业代码无关的提醒模板。
+
+```text
+EligibilityAdvisory
+  advisory_id: stable string
+  advisory_key: stable ASCII string
+  revision_id: UUID
+  source_unit_id: string
+  kind: HEALTH
+  condition_text: string
+  message: string
+  severity: CAUTION
+  scope_basis: ALL_MAJORS_EXPLICIT | NAMED_MAJORS
+  major_names: string[]
+  audience_field: string | null
+  audience_values: string[]
+  evidence_refs: EvidenceRef[]
+  review_status: DRAFT | APPROVED | REJECTED
+```
+
+约束：
+
+- `severity` 在 V1 只有 `CAUTION`，不制造高中低精度。
+- `audience_field/audience_values` 仅用于展示个性化，不用于资格裁决。
+- `scope_basis=ALL_MAJORS_EXPLICIT` 时必须提供明确的全专业原文证据。
+- `scope_basis=NAMED_MAJORS` 时专业名称必须逐字来自原文或由原文引用关系确定性继承。
+- `message` 必须能从原文和结构化字段确定性渲染，不得添加诊断或录取结论。
+
+### 2.2 EligibilityAdvisoryBinding
+
+将学校级提醒确定性绑定到某个 release 的当年招生计划专业。
+
+```text
+EligibilityAdvisoryBinding
+  advisory_binding_id: UUID
+  advisory_id: string
+  release_id: string
+  province: string
+  application_year: int
+  category: string
+  batch: string
+  major_group: string
+  major_code: string
+  major_name: string
+  dependency_sha256: string
+```
+
+绑定失败、专业名称歧义或依赖哈希变化时阻断发布；不得静默扩大成通用专业警告。
+
+### 2.3 原文引用继承
+
+“除上述专业外，还包括……”必须解析为对前序提醒专业范围的明确引用。系统保存继承来源和
+两条原始证据，审核的是合并后的最终专业集合。
+
+## 3. 抽取与审核
+
+1. 来源单元仍先得到 `ADVISORY` 处置。
+2. 来源单元模型对 `ADVISORY` 返回零到多条提醒对象；具有两个独立条件时返回两条。
+3. 确定性校验器验证证据 span、专业名称、全专业依据和引用继承。
+4. 审核页使用独立的“资格风险提醒”任务卡，不进入硬规则任务或覆盖类型签字。
+5. 审核员确认提醒条件和最终专业范围；未审核提醒阻止章程规则集批准。
+6. 提醒文案错误或范围错误时使用重新抽取或不可变修订，不改写已发布提醒。
+7. 同一 `ADVISORY` 来源单元若没有生成任何可审核提醒，则抽取审核未完成。
+
+## 4. 个性化匹配
+
+画像匹配只决定“突出、一般、隐藏”三种展示状态，不决定资格状态。
+
+| 画像状态 | 展示 |
+| --- | --- |
+| 明确命中提醒条件 | 突出显示“与你的信息相关” |
+| 明确不命中且字段语义与条件完全一致 | 隐藏该提醒 |
+| 未知、拒绝回答或字段无法精确表达 | 展示一般提醒 |
+
+软提醒不得发起 `BACKFILL_ASK`。展示匹配由 orchestrator 读取已确认画像和 release 绑定后
+确定性计算。
+
+## 5. 页面与报告展示
+
+### 5.1 正式报告专业组
+
+- 汇总项按“命中提醒的唯一专业数”计算，而不是提醒条数。
+- 示例：`3 个专业有体检提醒`。
+- 组内专业行显示 `体检提醒` 或 `2 项体检提醒`。
+- 展开后分别展示条件、提醒文案和原文入口。
+- 所有专业级提醒都不得改变 `selectable`、`recommended` 或排序。
+
+### 5.2 全校提醒
+
+`ALL_MAJORS_EXPLICIT` 提醒只在报告的“填报提醒”区域展示一次，并在学校详情页保留入口；
+不在每个院校专业组或专业行重复。
+
+### 5.3 志愿草稿
+
+- 拟填专业行展示该专业的提醒。
+- 草稿摘要按已经选择的拟填专业计算唯一提醒专业数。
+- 提醒不影响草稿保存、专业组数量、冲稳保摘要或风险确认。
+
+### 5.4 PDF
+
+PDF 展示已保存草稿中拟填专业适用的提醒，并保留“依据学校招生章程提醒，最终以学校审核为准”
+的说明。
+
+### 5.5 文案与可访问性
+
+- 使用单一视觉级别 `CAUTION`，采用中性文字和图标，不只依赖颜色。
+- 专业行：`体检提醒`
+- 展开标题：`学校提醒：色盲、色弱考生谨慎填报`
+- 结尾：`该提醒不表示系统判定你不符合报考资格。`
+
+## 6. 报告载荷
+
+正式报告至少增加：
+
+```text
+section.advisories[]:
+  advisory_id
+  kind
+  label
+  message
+  condition_text
+  scope
+  evidence
+  personalization: MATCHED | GENERIC
+
+section.advisory_summary:
+  affected_major_count
+  advisory_count
+
+major.advisories[]:
+  advisory_id
+  label
+  condition_text
+  display_state: MATCHED | GENERIC | SUPPRESSED
+```
+
+提醒事实与原文证据进入正式证据包；模型叙事不得改写提醒条件、专业范围或个性化状态。
+
+## 7. 湖南农业大学第十六条映射
+
+| 原文 | 范围 | 个性化字段 | 展示 |
+| --- | --- | --- | --- |
+| 第 1 项：患有《指导意见》第一条六大类疾病，所有专业谨慎填报 | 全校专业 | 无匹配字段 | 报告级提醒一次，一般展示 |
+| 第 2 项：色盲、色弱谨慎填报的 18 个专业 | 18 个具名专业 | `physical_exam.color_vision` | 组级汇总 + 专业行 |
+| 第 3 项前段：不能识别指定颜色者，除第 2 项专业外另加 8 个专业 | 第 2 项 18 个专业 + 8 个专业，共 26 个 | `physical_exam.color_discrimination` | 组级汇总 + 专业行 |
+| 第 3 项后段：不能识别显示器颜色数码、字母者，3 个专业 | 计算机科学与技术、智能科学与技术、原文“数据与大数据技术” | `physical_exam.color_discrimination` | 组级汇总 + 专业行；原文名称与当年计划名称不能精确匹配时必须审核绑定 |
+| 末尾：原则上不予录取健康状况不符合相关专业要求者 | 条件与范围不明确 | — | 不生成提醒，保留 `UNSUPPORTED` 人工异常 |
+
+第 2 项与第 3 项前段存在专业重叠时，专业行显示两项提醒；专业组摘要只按唯一专业计数。
+
+## 8. 不变量
+
+1. 提醒不是规则，任何提醒都不得进入资格表达式求值。
+2. 提醒不得改变候选身份、专业可报状态、概率、排序或草稿风险摘要。
+3. 用户可见提醒必须绑定同 release 的专业和可验证原文证据。
+4. 未知画像只能得到一般提醒，不能推断用户命中风险。
+5. 所有提醒审核和发布记录必须具名、不可变、可追溯。

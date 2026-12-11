@@ -27,6 +27,7 @@ from charter_rule_semantics import (
     deduplicate_rule_semantics,
 )
 from charter_rule_source_units import (
+    UNITIZATION_VERSION,
     HardCueInventory,
     RuleSourceUnit,
     RuleSourceUnitSet,
@@ -95,8 +96,8 @@ class CharterRuleExtractionPolicy:
     prompt_version: str = SOURCE_UNIT_PROMPT_VERSION
     schema_key: str = SOURCE_UNIT_SCHEMA_KEY
     schema_version: str = SOURCE_UNIT_SCHEMA_VERSION
-    unitization_version: str = "source-units-v1"
-    hard_cue_inventory_version: str = "hard-cues-v1"
+    unitization_version: str = UNITIZATION_VERSION
+    hard_cue_inventory_version: str = "hard-cues-v3"
     source_snapshot_sha256: str = ""
     feedback_context: str = ""
 
@@ -765,113 +766,49 @@ def prefer_deterministic_physical_candidates(
     return kept
 
 
-SUBJECT_ALIASES = {
-    "政治": "思想政治",
-}
-FIRST_CHOICE_SUBJECTS = {"物理", "历史"}
-RESELECT_SUBJECTS = {"化学", "生物", "思想政治", "地理"}
-NO_SUBJECT_REQUIREMENT_VALUES = {
-    "不限",
-    "不提科目要求",
-    "无",
-}
+def _rule_has_subject_match(rule: Any) -> bool:
+    if not isinstance(rule, Mapping):
+        return False
 
-
-def normalize_subject_requirement(value: str) -> str:
-    normalized = re.sub(r"\s+", "", value)
-    normalized = normalized.replace("＋", "+")
-    if normalized in NO_SUBJECT_REQUIREMENT_VALUES:
-        return ""
-    parts = [
-        SUBJECT_ALIASES.get(part, part)
-        for part in re.split(r"[+、/]", normalized)
-        if part
-    ]
-    first = [part for part in parts if part in FIRST_CHOICE_SUBJECTS]
-    reselect = [part for part in parts if part in RESELECT_SUBJECTS]
-    if len(first) > 1 or len(first) + len(reselect) != len(parts):
-        return ""
-    if not first and len(reselect) != 1:
-        return ""
-    first_choice = first[0] if first else "不限"
-    if not reselect:
-        return f"首选{first_choice}，再选不限"
-    if len(reselect) == 1:
-        return f"首选{first_choice}，再选{reselect[0]}"
-    return f"首选{first_choice}，再选{reselect[0]}、{reselect[1]}(2科必选)"
-
-
-def markdown_subject_table(
-    text: str,
-    source_section: str = "",
-) -> tuple[list[dict[str, str]], str, str] | None:
-    mandatory_context = f"{source_section}\n{text}"
-    if "须符合" not in mandatory_context or "选考科目" not in mandatory_context:
-        return None
-    support_quote = next(
-        (
-            line.strip()
-            for line in text.splitlines()
-            if line.strip()
-            and "须符合" in line
-            and "选考科目" in line
-        ),
-        "",
-    )
-    lines = [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip().startswith("|")
-    ]
-    if len(lines) < 3:
-        return None
-    header_cells = [
-        cell.strip()
-        for cell in re.split(r"(?<!\\)\|", lines[0].strip().strip("|"))
-    ]
-    major_index = next(
-        (
-            index
-            for index, cell in enumerate(header_cells)
-            if "招生专业目录" in cell
-        ),
-        None,
-    )
-    subject_index = next(
-        (
-            index
-            for index, cell in enumerate(header_cells)
-            if "选考科目要求" in cell
-        ),
-        None,
-    )
-    if major_index is None or subject_index is None:
-        return None
-    condition_quote = lines[0]
-    rows = []
-    for line in lines[2:]:
-        cells = [
-            cell.strip()
-            for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))
-        ]
-        if max(major_index, subject_index) >= len(cells):
-            continue
-        major_name = cells[major_index]
-        subject_requirement = normalize_subject_requirement(
-            cells[subject_index]
+    def contains(expression: Any) -> bool:
+        if not isinstance(expression, Mapping):
+            return False
+        if expression.get("op") == "SUBJECT_MATCH":
+            return True
+        return any(
+            contains(expression.get(key))
+            for key in ("child", "left", "right")
         )
-        if not major_name or not subject_requirement:
-            continue
-        rows.append(
-            {
-                "major_name": major_name,
-                "subject_req": subject_requirement,
-                "quote": line,
-            }
+
+    return contains(rule.get("expression"))
+
+
+def _out_of_v1_scope_reason(text: str) -> str:
+    if re.search(
+        r"艺术类专业.{0,80}(?:联考|专业成绩|艺术类投档成绩)",
+        text,
+    ):
+        return (
+            "艺术类特殊类型招生不在 V1 普通本科招生范围内，"
+            "不形成资格规则。"
         )
-    if not rows:
-        return None
-    return rows, condition_quote, support_quote
+    if re.search(
+        r"体育类专业.{0,80}(?:联考|专业成绩|体育类投档成绩)",
+        text,
+    ):
+        return (
+            "体育类特殊类型招生不在 V1 普通本科招生范围内，"
+            "不形成资格规则。"
+        )
+    if re.search(
+        r"高水平运动员.{0,120}(?:统一测试|阳光高考平台|招生政策)",
+        text,
+    ):
+        return (
+            "高水平运动员特殊类型招生不在 V1 普通本科招生范围内，"
+            "不形成资格规则。"
+        )
+    return ""
 
 
 def _legacy_rule_semantic_key(candidate: dict[str, Any]) -> tuple[str, ...]:
@@ -949,6 +886,9 @@ def source_units_snapshot_sha256(unit_set: RuleSourceUnitSet) -> str:
             "parse_structure_sha256": unit_set.parse_structure_sha256,
             "quality_policy_version": unit_set.quality_policy_version,
             "quality_codes": list(unit_set.quality_codes),
+            "excluded_plan_backed_subject_units": (
+                unit_set.excluded_plan_backed_subject_units
+            ),
             "units": [
                 {
                     "unit_id": unit.unit_id,
@@ -1025,7 +965,10 @@ class SourceUnitCharterRuleExtraction:
             request.policy.source_snapshot_sha256
             or source_units_snapshot_sha256(source_units)
         )
-        if not source_units.units:
+        if (
+            not source_units.units
+            and source_units.excluded_plan_backed_subject_units == 0
+        ):
             return CharterRuleExtractionResult(
                 source_revision_id=request.charter.source_revision_id,
                 extraction_version=request.policy.version,
@@ -1262,12 +1205,26 @@ class SourceUnitCharterRuleExtraction:
         max_units = request.policy.max_units_per_request
         if max_units < 1:
             raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
+        scoped_outcomes: dict[str, RuleUnitOutcome] = {}
+        model_units = []
+        for unit in units:
+            reason = _out_of_v1_scope_reason(unit.text)
+            if reason:
+                scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
+                    unit_id=unit.unit_id,
+                    disposition="OUT_OF_V1_SCOPE",
+                    rules=(),
+                    evidence=(),
+                    review_note=reason,
+                )
+            else:
+                model_units.append(unit)
         outcomes: list[RuleUnitOutcome] = []
         candidates: list[dict[str, Any]] = []
         attempts = 0
         previous_context = ""
-        for start in range(0, len(units), max_units):
-            batch = units[start : start + max_units]
+        for start in range(0, len(model_units), max_units):
+            batch = tuple(model_units[start : start + max_units])
             batch_outcomes, batch_candidates, attempts = self._extract_batch(
                 request,
                 batch,
@@ -1282,43 +1239,55 @@ class SourceUnitCharterRuleExtraction:
                 previous_context = (
                     f"{batch[-1].source_section}\n{batch[-1].text}"
                 ).strip()[:600]
+        outcomes, candidates = self._merge_deterministic_physical_rules(
+            request,
+            tuple(model_units),
+            outcomes,
+            candidates,
+        )
+        outcomes, candidates = (
+            self._merge_deterministic_drawing_foundation_rules(
+                request,
+                tuple(model_units),
+                outcomes,
+                candidates,
+            )
+        )
+        outcomes, candidates = (
+            self._drop_plan_backed_subject_requirement_candidates(
+                outcomes,
+                candidates,
+            )
+        )
+        outcomes.extend(scoped_outcomes.values())
         order = {
             unit.unit_id: index
             for index, unit in enumerate(units)
         }
         outcomes.sort(key=lambda outcome: order[outcome.unit_id])
-        candidate_order = {
-            unit.unit_id: index
-            for index, unit in enumerate(units)
-        }
+        candidates = [
+            candidate
+            for candidate in candidates
+            if str(candidate.get("source_unit_id") or "")
+            not in scoped_outcomes
+        ]
         candidates.sort(
-            key=lambda candidate: candidate_order[
+            key=lambda candidate: order[
                 str(candidate["source_unit_id"])
             ]
         )
-        outcomes, candidates = self._merge_deterministic_physical_rules(
-            request,
-            units,
-            outcomes,
-            candidates,
-        )
-        outcomes, candidates = (
-            self._merge_deterministic_subject_requirement_rules(
-                request,
-                units,
-                outcomes,
-                candidates,
-            )
-        )
         return outcomes, candidates
 
-    def _merge_deterministic_subject_requirement_rules(
+    def _merge_deterministic_drawing_foundation_rules(
         self,
         request: CharterRuleExtractionRequest,
         units: tuple[RuleSourceUnit, ...],
         outcomes: list[RuleUnitOutcome],
         candidates: list[dict[str, Any]],
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        field_key = "aptitude.drawing_foundation"
+        if field_key not in request.policy.profile_fields:
+            return outcomes, candidates
         outcome_by_unit = {
             outcome.unit_id: outcome for outcome in outcomes
         }
@@ -1330,38 +1299,77 @@ class SourceUnitCharterRuleExtraction:
             ).append(candidate)
         merged: list[dict[str, Any]] = []
         for unit in units:
-            deterministic = (
-                self._deterministic_subject_requirement_candidates(
-                    request,
-                    unit,
-                )
+            match = re.search(
+                r"报考(?P<major>[^，。；;]{2,30}?)专业的考生"
+                r"[，,]?(?:需要|需|必须|须)(?:有|具备)?绘画基础",
+                unit.text,
             )
-            existing = candidates_by_unit.get(unit.unit_id, [])
-            if not deterministic:
-                merged.extend(existing)
+            if match is None:
+                merged.extend(candidates_by_unit.get(unit.unit_id, []))
                 continue
-            unit_candidates = [
-                candidate
-                for candidate in existing
+            major_name = match.group("major").strip()
+            if not major_name:
+                merged.extend(candidates_by_unit.get(unit.unit_id, []))
+                continue
+            rule = {
+                "rule_key": (
+                    "drawing_foundation_"
+                    + sha256_text(major_name)[:16]
+                ),
+                "rule_type": "OTHER_HARD",
+                "scope_basis": "NAMED_MAJORS",
+                "major_names": [major_name],
+                "required_profile_fields": [field_key],
+                "expression": {
+                    "op": "NEQ",
+                    "field": field_key,
+                    "value": "CONFIRMED",
+                },
+                "reason_code": "DRAWING_FOUNDATION_REQUIRED",
+                "evidence": [
+                    {
+                        "source_unit_id": unit.unit_id,
+                        "quote": match.group(0),
+                        "role": "CONDITION",
+                        "start_offset": match.start(),
+                        "end_offset": match.end(),
+                        "quote_sha256": sha256_text(match.group(0)),
+                        "source_unit_sha256": unit.text_sha256,
+                    },
+                    {
+                        "source_unit_id": unit.unit_id,
+                        "quote": match.group(0),
+                        "role": "MAJOR_SCOPE",
+                        "start_offset": match.start(),
+                        "end_offset": match.end(),
+                        "quote_sha256": sha256_text(match.group(0)),
+                        "source_unit_sha256": unit.text_sha256,
+                    },
+                ],
+            }
+            candidate = self._candidate_for_rule(request, unit, rule)
+            candidate["source_priority"] = SOURCE_PRIORITY_DETERMINISTIC
+            existing = [
+                item
+                for item in candidates_by_unit.get(unit.unit_id, [])
                 if (
-                    (candidate.get("normalized_rule") or {}).get(
-                        "rule_type"
-                    )
-                    != "SUBJECT_REQUIREMENT"
-                )
+                    (item.get("normalized_rule") or {}).get("expression")
+                    or {}
+                ).get("field")
+                != field_key
             ]
-            unit_candidates.extend(deterministic)
+            unit_candidates = [*existing, candidate]
             merged.extend(unit_candidates)
             outcome = outcome_by_unit[unit.unit_id]
             rules = tuple(
-                dict(candidate["normalized_rule"])
-                for candidate in unit_candidates
-                if isinstance(candidate.get("normalized_rule"), dict)
+                dict(item["normalized_rule"])
+                for item in unit_candidates
+                if isinstance(item.get("normalized_rule"), dict)
             )
             evidence = tuple(
                 dict(item)
-                for rule in rules
-                for item in rule.get("evidence") or ()
+                for rule_item in rules
+                for item in rule_item.get("evidence") or ()
                 if isinstance(item, Mapping)
             )
             outcome_by_unit[unit.unit_id] = RuleUnitOutcome(
@@ -1370,7 +1378,7 @@ class SourceUnitCharterRuleExtraction:
                 rules=rules,
                 evidence=evidence,
                 review_note=(
-                    "确定性选科表格规则命中，已覆盖模型处置。"
+                    "确定性绘画基础规则命中，已覆盖模型漏抽。"
                 ),
                 failure_code="",
                 failure_message="",
@@ -1390,93 +1398,56 @@ class SourceUnitCharterRuleExtraction:
             merged,
         )
 
-    def _deterministic_subject_requirement_candidates(
+    def _drop_plan_backed_subject_requirement_candidates(
         self,
-        request: CharterRuleExtractionRequest,
-        unit: RuleSourceUnit,
-    ) -> list[dict[str, Any]]:
-        parsed = markdown_subject_table(
-            unit.text,
-            unit.source_section,
+        outcomes: list[RuleUnitOutcome],
+        candidates: list[dict[str, Any]],
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        filtered_candidates = [
+            candidate
+            for candidate in candidates
+            if not _rule_has_subject_match(candidate.get("normalized_rule"))
+        ]
+        outcome_by_unit = {
+            outcome.unit_id: outcome for outcome in outcomes
+        }
+        for unit_id, outcome in list(outcome_by_unit.items()):
+            remaining_rules = tuple(
+                rule
+                for rule in outcome.rules
+                if not _rule_has_subject_match(rule)
+            )
+            if len(remaining_rules) == len(outcome.rules):
+                continue
+            evidence = tuple(
+                dict(item)
+                for rule in remaining_rules
+                for item in rule.get("evidence") or ()
+                if isinstance(item, Mapping)
+            )
+            disposition = outcome.disposition
+            review_note = outcome.review_note
+            if disposition == "RULE" and not remaining_rules:
+                disposition = "NOT_RELEVANT"
+                review_note = (
+                    "3+1+2 选科要求由招生计划执行，"
+                    "不属于章程规则抽取范围。"
+                )
+            outcome_by_unit[unit_id] = RuleUnitOutcome(
+                unit_id=outcome.unit_id,
+                disposition=disposition,
+                rules=remaining_rules,
+                evidence=evidence,
+                review_note=review_note,
+                failure_code=outcome.failure_code,
+                failure_message=outcome.failure_message,
+                attempt_count=outcome.attempt_count,
+                split_depth=outcome.split_depth,
+            )
+        return (
+            [outcome_by_unit[outcome.unit_id] for outcome in outcomes],
+            filtered_candidates,
         )
-        if parsed is None:
-            return []
-        rows, condition_quote, support_quote = parsed
-        grouped: dict[str, list[dict[str, str]]] = {}
-        for row in rows:
-            grouped.setdefault(row["subject_req"], []).append(row)
-        candidates = []
-        for subject_req, requirement_rows in grouped.items():
-            major_names = list(
-                dict.fromkeys(
-                    row["major_name"] for row in requirement_rows
-                )
-            )
-            evidence = []
-            for quote, role in (
-                (support_quote, "SUPPORT"),
-                (condition_quote, "CONDITION"),
-            ):
-                if not quote:
-                    continue
-                start = unit.text.index(quote)
-                evidence.append(
-                    {
-                        "source_unit_id": unit.unit_id,
-                        "quote": quote,
-                        "role": role,
-                        "start_offset": start,
-                        "end_offset": start + len(quote),
-                        "quote_sha256": sha256_text(quote),
-                        "source_unit_sha256": unit.text_sha256,
-                    }
-                )
-            for row in requirement_rows:
-                quote = row["quote"]
-                start = unit.text.index(quote)
-                evidence.append(
-                    {
-                        "source_unit_id": unit.unit_id,
-                        "quote": quote,
-                        "role": "MAJOR_SCOPE",
-                        "start_offset": start,
-                        "end_offset": start + len(quote),
-                        "quote_sha256": sha256_text(quote),
-                        "source_unit_sha256": unit.text_sha256,
-                    }
-                )
-            rule = {
-                "rule_key": (
-                    "subject_requirement_"
-                    + sha256_text(subject_req)[:16]
-                ),
-                "rule_type": "SUBJECT_REQUIREMENT",
-                "scope_basis": "NAMED_MAJORS",
-                "major_names": major_names,
-                "required_profile_fields": ["subjects", "category"],
-                "expression": {
-                    "op": "NOT",
-                    "child": {
-                        "op": "SUBJECT_MATCH",
-                        "subject_req": subject_req,
-                    },
-                },
-                "reason_code": "SUBJECT_REQUIREMENT_MISMATCH",
-                "evidence": evidence,
-                "semantic_compilation": {
-                    "version": "controlled-rule-families-v1",
-                    "family": "SUBJECT_REQUIREMENT",
-                    "direction": "REJECT_NOT_MATCHED",
-                },
-            }
-            candidate = self._candidate_for_rule(
-                request,
-                unit,
-                rule,
-            )
-            candidate["source_priority"] = SOURCE_PRIORITY_DETERMINISTIC
-            candidates.append(candidate)
-        return candidates
 
     def _merge_deterministic_physical_rules(
         self,
@@ -1985,6 +1956,28 @@ class SourceUnitCharterRuleExtraction:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: rules must be an array"
                 )
+            review_note = str(raw_unit.get("review_note") or "")
+            filtered_raw_rules = [
+                rule
+                for rule in raw_rules
+                if not (
+                    isinstance(rule, Mapping)
+                    and _rule_has_subject_match(rule)
+                )
+            ]
+            if len(filtered_raw_rules) != len(raw_rules):
+                raw_rules = filtered_raw_rules
+                if disposition == "RULE" and not raw_rules:
+                    disposition = "NOT_RELEVANT"
+                    review_note = (
+                        "3+1+2 选科要求由招生计划执行，"
+                        "不属于章程规则抽取范围。"
+                    )
+                else:
+                    review_note = (
+                        review_note
+                        or "已忽略由招生计划执行的选科要求。"
+                    )
             if disposition == "RULE" and not raw_rules:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: RULE requires rules"
@@ -1993,7 +1986,6 @@ class SourceUnitCharterRuleExtraction:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: non-RULE requires empty rules"
                 )
-            review_note = str(raw_unit.get("review_note") or "")
             rules: list[dict[str, Any]] = []
             evidence_items: list[dict[str, Any]] = []
             for raw_rule in raw_rules:

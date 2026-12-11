@@ -117,6 +117,23 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		batch.Items[0].Status != "PARSED" {
 		t.Fatalf("batch = %#v", batch)
 	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_processing_artifact (
+			revision_id, artifact_kind, artifact_id, content_sha256, payload
+		) VALUES ($1::uuid, 'RULE_EXTRACTION_BATCH', 'batch-target-1', $2, '{}')
+	`, batch.Items[0].RevisionID, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	targeted, err := store.GetCharterImport(ctx, batch.ImportID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if targeted.Items[0].RuleExtractionBatchID != "batch-target-1" {
+		t.Fatalf(
+			"rule extraction batch id = %q",
+			targeted.Items[0].RuleExtractionBatchID,
+		)
+	}
 	artifacts, err := store.GetCharterParsedArtifacts(
 		ctx,
 		batch.Items[0].RevisionID,

@@ -100,6 +100,47 @@ func TestCharterRuleReadinessRejectsUnsupportedHardCueUnits(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReadinessTreatsOutOfV1ScopeAsDisposed(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:               "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			HardCue:              true,
+			Disposition:          "OUT_OF_V1_SCOPE",
+			DispositionRationale: "艺术类特殊类型招生不在 V1 普通本科招生范围内。",
+			DecidedBy:            "rule-extraction-worker",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			HardCueUnits:              1,
+			DisposedUnits:             1,
+			OutOfV1ScopeUnits:         1,
+		},
+	})
+
+	if !readiness.CanCompleteReview {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if hasCharterReviewBlockerAtStage(
+		readiness.Blockers,
+		charterRuleReviewStageCompletion,
+	) {
+		t.Fatalf("completion blockers = %#v", readiness.Blockers)
+	}
+	if hasCharterReviewBlocker(
+		readiness.Blockers,
+		"COVERAGE_UNSUPPORTED_UNITS",
+	) || hasCharterReviewBlocker(
+		readiness.Blockers,
+		"COVERAGE_ACCOUNTING_MISMATCH",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
 func TestCharterRuleReadinessAllowsNamedManualExclusion(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
 		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",

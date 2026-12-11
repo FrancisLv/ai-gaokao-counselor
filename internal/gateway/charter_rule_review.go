@@ -190,6 +190,7 @@ type CharterRuleReviewCoverage struct {
 	RuleUnits                    int    `json:"rule_units"`
 	AdvisoryUnits                int    `json:"advisory_units"`
 	NotRelevantUnits             int    `json:"not_relevant_units"`
+	OutOfV1ScopeUnits            int    `json:"out_of_v1_scope_units"`
 	UnsupportedUnits             int    `json:"unsupported_units"`
 	NoRuleExplainedUnits         int    `json:"no_rule_explained_units"`
 	ManualExclusionUnits         int    `json:"manual_exclusion_units"`
@@ -2426,7 +2427,8 @@ func loadCharterRuleReviewSourceUnits(
 		       total_units, hard_cue_units, disposed_units,
 		       unresolved_units, unresolved_zero_candidate_units,
 		       rule_units, advisory_units, not_relevant_units,
-		       unsupported_units, no_rule_explained_units,
+		       out_of_v1_scope_units, unsupported_units,
+		       no_rule_explained_units,
 		       manual_exclusion_units,
 		       candidate_count
 		FROM rule_extraction_coverage
@@ -2448,6 +2450,7 @@ func loadCharterRuleReviewSourceUnits(
 		&coverage.RuleUnits,
 		&coverage.AdvisoryUnits,
 		&coverage.NotRelevantUnits,
+		&coverage.OutOfV1ScopeUnits,
 		&coverage.UnsupportedUnits,
 		&coverage.NoRuleExplainedUnits,
 		&coverage.ManualExclusionUnits,

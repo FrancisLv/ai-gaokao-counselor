@@ -477,6 +477,8 @@ func runResetCharterRules(flags *flag.FlagSet, dsn *string) {
 		fail(err)
 	}
 	statements := []string{
+		"DELETE FROM rule_manual_exclusion",
+		"DELETE FROM rule_source_unit_exception_resolution",
 		"DELETE FROM rule_extraction_feedback_evidence",
 		"DELETE FROM rule_reextraction_job_unit",
 		"DELETE FROM rule_reextraction_job",
@@ -507,6 +509,12 @@ func runResetCharterRules(flags *flag.FlagSet, dsn *string) {
 		"DELETE FROM rule_review_task",
 		"DELETE FROM rule_scope_confirmation",
 		"DELETE FROM rule_lifecycle_event",
+		"DELETE FROM charter_rule_execution_snapshot",
+		"DELETE FROM charter_rule_high_risk_review",
+		"DELETE FROM charter_rule_extraction_eval_attestation",
+		"DELETE FROM charter_rule_extraction_shadow_attestation",
+		"DELETE FROM charter_rule_set_approval_attestation",
+		"DELETE FROM charter_rule_set_view_confirmation",
 		"DELETE FROM charter_rule_projection_job",
 		"DELETE FROM charter_rule_set_candidate",
 		"DELETE FROM charter_rule_set",
@@ -832,6 +840,8 @@ func runResetCharterMaterials(flags *flag.FlagSet, dsn *string) {
 		fail(err)
 	}
 	statements := []string{
+		"DELETE FROM rule_manual_exclusion",
+		"DELETE FROM rule_source_unit_exception_resolution",
 		"DELETE FROM rule_extraction_feedback_evidence",
 		"DELETE FROM rule_reextraction_job_unit",
 		"DELETE FROM rule_reextraction_job",
@@ -862,6 +872,12 @@ func runResetCharterMaterials(flags *flag.FlagSet, dsn *string) {
 		"DELETE FROM rule_review_task",
 		"DELETE FROM rule_scope_confirmation",
 		"DELETE FROM rule_lifecycle_event",
+		"DELETE FROM charter_rule_execution_snapshot",
+		"DELETE FROM charter_rule_high_risk_review",
+		"DELETE FROM charter_rule_extraction_eval_attestation",
+		"DELETE FROM charter_rule_extraction_shadow_attestation",
+		"DELETE FROM charter_rule_set_approval_attestation",
+		"DELETE FROM charter_rule_set_view_confirmation",
 		"DELETE FROM charter_rule_projection_job",
 		"DELETE FROM charter_rule_set_candidate",
 		"DELETE FROM charter_rule_set",

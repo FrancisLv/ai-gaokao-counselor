@@ -764,6 +764,52 @@ describe("conversation-first plan flow", () => {
     });
     wrapper.unmount();
   });
+
+  it("asks for drawing foundation only after the rule requires it", async () => {
+    history.replaceState({}, "", "/?run=run-backfill");
+    const run = backfillRunView() as any;
+    run.currentInterrupt.affectedGroupCount = 1;
+    run.currentInterrupt.findings[0].fieldKeys = [
+      "aptitude.drawing_foundation",
+    ];
+    run.currentInterrupt.fields = {
+      "aptitude.drawing_foundation": {
+        state: "UNKNOWN",
+        source: "ELIGIBILITY_RULE",
+      },
+    };
+    const fetchMock = routeFetch({ run });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers();
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("绘画基础");
+    const drawing = wrapper
+      .findAll(".backfill-field")
+      .find((field) => field.text().includes("绘画基础"))!
+      .get("select");
+    const options = drawing.findAll("option");
+    expect(options.map((option) => option.text())).toContain("具备");
+    expect(options.map((option) => option.text())).toContain("不具备");
+    await drawing.setValue("CONFIRMED");
+    await wrapper.get(".backfill-card .primary-button").trigger("click");
+    await flushPromises();
+
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes("/profile:backfill"),
+    );
+    expect(call).toBeTruthy();
+    const body = JSON.parse(call![1]!.body as string);
+    expect(JSON.parse(body.backfill_json).answer.fields).toEqual({
+      "aptitude.drawing_foundation": {
+        state: "PROVIDED",
+        source: "USER_FORM",
+        value: "CONFIRMED",
+      },
+    });
+    wrapper.unmount();
+  });
 });
 
 function routeFetch({

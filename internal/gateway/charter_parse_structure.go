@@ -243,6 +243,7 @@ func buildCharterStructure(
 		)
 		offset = blocks[index].EndUTF8
 	}
+	annotateCharterTableCells(blocks)
 	qualityStatus := CharterParseQualityPass
 	for _, diagnostic := range diagnostics {
 		switch diagnostic.Severity {
@@ -353,6 +354,29 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 		}
 		block.ArticleLabel = articleLabel
 		block.Role = "BODY"
+	}
+}
+
+func annotateCharterTableCells(blocks []CharterStructureBlock) {
+	for index := range blocks {
+		table := blocks[index].Table
+		if table == nil {
+			continue
+		}
+		cursor := 0
+		for cellIndex := range table.Cells {
+			cell := &table.Cells[cellIndex]
+			if cell.Text == "" {
+				continue
+			}
+			relative := strings.Index(blocks[index].Text[cursor:], cell.Text)
+			if relative < 0 {
+				continue
+			}
+			cell.StartUTF8 = cursor + relative
+			cell.EndUTF8 = cell.StartUTF8 + len([]byte(cell.Text))
+			cursor = cell.EndUTF8
+		}
 	}
 }
 

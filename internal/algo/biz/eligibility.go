@@ -139,6 +139,7 @@ func BuiltinEligibilityProfileFields() []ProfileFieldDefinition {
 		{FieldKey: "rank", ValueType: ProfileFieldTypeInt},
 		{FieldKey: FieldColorVision, ValueType: ProfileFieldTypeString, AllowedValues: []string{"NORMAL", "COLOR_WEAK", "COLOR_BLIND"}},
 		{FieldKey: FieldColorDiscrimination, ValueType: ProfileFieldTypeString, AllowedValues: []string{"NORMAL", "IMPAIRED"}},
+		{FieldKey: FieldDrawingFoundation, ValueType: ProfileFieldTypeString, AllowedValues: []string{"CONFIRMED", "NOT_CONFIRMED"}},
 		{FieldKey: "physical_exam.height_cm", ValueType: ProfileFieldTypeInt},
 		{FieldKey: "physical_exam.uncorrected_vision_left_tenths", ValueType: ProfileFieldTypeInt},
 		{FieldKey: "physical_exam.uncorrected_vision_right_tenths", ValueType: ProfileFieldTypeInt},
@@ -277,6 +278,7 @@ const (
 	FieldApplicationYear            = "application_year"
 	FieldColorVision                = "physical_exam.color_vision"
 	FieldColorDiscrimination        = "physical_exam.color_discrimination"
+	FieldDrawingFoundation          = "aptitude.drawing_foundation"
 	FieldGender                     = "gender"
 	FieldHouseholdProvince          = "household_province"
 	FieldSchoolRegistrationProvince = "school_registration_province"

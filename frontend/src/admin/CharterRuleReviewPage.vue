@@ -116,6 +116,7 @@ const sourceUnitFilters: Array<{
   { value: "all", label: "全部条款" },
   { value: "unresolved", label: "未完成核对" },
   { value: "exceptions", label: "自动抽取失败" },
+  { value: "out_of_v1_scope", label: "超出 V1 范围" },
   { value: "evidence_invalid", label: "证据待核对" },
   { value: "hard_cue", label: "重点条款" },
   { value: "zero_candidate", label: "无规则且未说明" },
@@ -406,7 +407,7 @@ function sourceUnitClause(
   return {
     clauseId: units.length > 1 ? unit.clause_group_id : unit.unit_id,
     index,
-    label: article ?? `条款 ${index + 1}`,
+    label: article || section || `条款 ${index + 1}`,
     sectionPath: unit.source_section || "招生章程",
     start: Math.min(...units.map((item) => item.start)),
     end: Math.max(...units.map((item) => item.end)),
@@ -438,12 +439,28 @@ async function run(action: () => Promise<void>): Promise<void> {
 async function loadInitial(): Promise<void> {
   await run(async () => {
     session.value = await getAdminSession();
+    const query = new URLSearchParams(window.location.search);
+    const requestedBatchID = query.get("batch_id")?.trim() ?? "";
+    const requestedDocumentID = query.get("doc_id")?.trim() ?? "";
     const batchGroups = await Promise.all(
       reviewableBatchStatuses.map((status) => listAdminBatches(status)),
     );
-    const sortedBatches = batchGroups
+    let sortedBatches = batchGroups
       .flat()
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    if (requestedBatchID) {
+      const requestedBatch = sortedBatches.find(
+        (batch) => batch.batchId === requestedBatchID,
+      );
+      if (requestedBatch) {
+        sortedBatches = [
+          requestedBatch,
+          ...sortedBatches.filter(
+            (batch) => batch.batchId !== requestedBatchID,
+          ),
+        ];
+      }
+    }
     const seenSources = new Set<string>();
     batches.value = sortedBatches.filter((batch) => {
       const key = batch.sourceSnapshotSha256
@@ -453,16 +470,39 @@ async function loadInitial(): Promise<void> {
       seenSources.add(key);
       return true;
     });
+    if (requestedBatchID) {
+      const requestedBatch = batches.value.find(
+        (batch) => batch.batchId === requestedBatchID,
+      );
+      if (!requestedBatch) {
+        throw new Error(
+          "未找到这份章程对应的待审核抽取批次，可能已完成审核或批次状态已变化。请返回材料管理刷新后重试。",
+        );
+      }
+      await selectBatch(requestedBatch, requestedDocumentID);
+      return;
+    }
     if (batches.value[0]) await selectBatch(batches.value[0]);
   });
 }
 
-async function selectBatch(batch: AdminExtractionBatch): Promise<void> {
+async function selectBatch(
+  batch: AdminExtractionBatch,
+  preferredDocumentID = "",
+): Promise<void> {
   selectedBatch.value = batch;
-  selectedDocumentID.value = "";
+  selectedDocumentID.value = preferredDocumentID;
   selectedCandidateID.value = "";
   selectedClauseID.value = "";
   await loadReview();
+  if (
+    preferredDocumentID &&
+    review.value?.selected_document.doc_id !== preferredDocumentID
+  ) {
+    throw new Error(
+      "未找到这份章程对应的审核文档，可能已更换版本或状态已变化。请返回材料管理刷新后重试。",
+    );
+  }
 }
 
 async function selectBatchFromEvent(event: Event): Promise<void> {
@@ -681,6 +721,18 @@ function candidateNumber(candidateID: string): number {
   return candidates.value.findIndex(
     (candidate) => candidate.candidate_id === candidateID,
   ) + 1;
+}
+
+function formatBatchCreatedAt(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
 }
 
 function candidateClause(candidateID: string): CharterClause | null {
@@ -1319,6 +1371,7 @@ function parseDiagnosticLocation(
           <option v-for="batch in batches" :key="batch.batchId" :value="batch.batchId">
             {{ batch.schoolNames.join("、") || "未命名学校" }}
             · {{ batch.applicationYears.join("、") }} ·
+            {{ formatBatchCreatedAt(batch.createdAt) }} ·
             {{ batch.candidateCount }} 条候选
           </option>
         </select>
@@ -1357,6 +1410,9 @@ function parseDiagnosticLocation(
           {{ reviewValidityLabel(review.review_validity) }}
         </span>
         <small>{{ review.selected_document.university_name }}</small>
+        <small v-if="selectedBatch">
+          当前批次：{{ formatBatchCreatedAt(selectedBatch.createdAt) }}
+        </small>
         <span
           class="admin-chip charter-parse-quality-badge"
           :data-tone="parseQualityTone(review.parse_quality.status)"
@@ -1684,6 +1740,7 @@ function parseDiagnosticLocation(
         <span>已完成 <strong>{{ coverage.disposed_units }}</strong></span>
         <span>未完成 <strong>{{ coverage.unresolved_units }}</strong></span>
         <span>无规则且未说明 <strong>{{ coverage.unresolved_zero_candidate_units }}</strong></span>
+        <span>超出 V1 范围 <strong>{{ coverage.out_of_v1_scope_units ?? 0 }}</strong></span>
         <span>自动抽取失败 <strong>{{ coverage.unsupported_units }}</strong></span>
         <span>人工排除 <strong>{{ coverage.manual_exclusion_units ?? 0 }}</strong></span>
       </div>
@@ -1780,6 +1837,13 @@ function parseDiagnosticLocation(
                 处理异常
               </button>
               <span
+                v-if="clause.sourceUnit?.disposition === 'OUT_OF_V1_SCOPE'"
+                class="admin-status"
+                data-tone="info"
+              >
+                超出当前支持范围
+              </span>
+              <span
                 v-if="clause.sourceUnit?.disposition === 'MANUAL_EXCLUSION'"
                 class="feedback-status"
                 data-tone="SUCCEEDED"
@@ -1809,6 +1873,9 @@ function parseDiagnosticLocation(
                 重试任务
               </button>
               <button
+                v-if="
+                  clause.sourceUnit?.disposition !== 'OUT_OF_V1_SCOPE'
+                "
                 type="button"
                 class="secondary compact-button charter-missing-rule-button"
                 :disabled="busy"

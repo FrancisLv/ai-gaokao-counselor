@@ -21,6 +21,14 @@ class SpecialPlanReportNoticeTests(unittest.TestCase):
         self.assertIn("高校专项", notice)
         self.assertIn("不代表考生不具备专项资格", notice)
 
+    def test_report_declares_drawing_foundation_is_self_declared(self):
+        from app.run_lifecycle.report import REQUIRED_NOTICE_TEXTS
+
+        disclaimer = REQUIRED_NOTICE_TEXTS["DISCLAIMER"]
+        self.assertIn("绘画基础", disclaimer)
+        self.assertIn("考生自述", disclaimer)
+        self.assertIn("最终录取仍以学校审核为准", disclaimer)
+
 
 class FakeReportNarrativeWriter:
     def __init__(
@@ -178,6 +186,10 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
         self.assertIn("2022、2023、2024", candidate_section["body"])
         self.assertTrue(candidate_section["citations"])
         self.assertEqual(candidate_section["university_code"], "U001")
+        risk_section = completed.formal_result.report["sections"][3]
+        self.assertIn("绘画基础", risk_section["body"])
+        self.assertIn("考生自述", risk_section["body"])
+        self.assertIn("最终录取仍以学校审核为准", risk_section["body"])
         self.assertEqual(candidate_section["major_group"], "01")
         self.assertEqual(candidate_section["final_rank"], 1)
         self.assertEqual(candidate_section["probability"], 0.67)

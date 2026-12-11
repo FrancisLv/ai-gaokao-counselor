@@ -70,4 +70,30 @@ describe("rule explanation", () => {
       "当考生不满足选考要求“首选不限，再选生物”时，判定为不符合",
     );
   });
+
+  it("explains drawing foundation as a self-declared hard requirement", () => {
+    const explanation = explainRule(
+      JSON.stringify({
+        rule_key: "drawing-foundation",
+        rule_type: "OTHER_HARD",
+        expression: {
+          op: "NEQ",
+          field: "aptitude.drawing_foundation",
+          value: "CONFIRMED",
+        },
+        reason_code: "DRAWING_FOUNDATION_REQUIRED",
+      }),
+    );
+
+    expect(explanation?.condition).toBe(
+      "绘画基础（考生自述） ≠ 具备",
+    );
+    expect(explanation?.summary).toContain(
+      "考生未确认具备章程要求的绘画基础时，判定为不符合",
+    );
+    expect(explanation?.summary).toContain("依据考生自述");
+    expect(explanation?.warnings).toContain(
+      "绘画基础属于考生自述资格事实，不替代学校最终审核。",
+    );
+  });
 });

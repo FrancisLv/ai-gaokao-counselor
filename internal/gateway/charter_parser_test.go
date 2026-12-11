@@ -257,6 +257,161 @@ func TestDefaultCharterTextParserAnnotatesPlainTextArticles(t *testing.T) {
 	}
 }
 
+func TestDefaultCharterTextParserInfersPlainTextMajorTable(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"第七章 联系方式\n"+
+				"第三十五条 学校招生联系方式\n"+
+				"招生咨询电话：0000-00000000\n"+
+				"湖南科技大学2025年普通本科招生专业一览表\n"+
+				"序号\n"+
+				"专业名称\n"+
+				"学制（年）\n"+
+				"学费标准（元/年）\n"+
+				"高考改革省份选考科目要求\n"+
+				"非改革省份文理科要求\n"+
+				"1\n"+
+				"采矿工程\n"+
+				"4\n"+
+				"3600\n"+
+				"物理，化学（2门科目考生均须选考方可报考）\n"+
+				"理工\n"+
+				"2\n"+
+				"安全工程\n"+
+				"4\n"+
+				"5900\n"+
+				"物理，化学（2门科目考生均须选考方可报考）\n"+
+				"理工\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	rows := []CharterStructureBlock{}
+	hasTableHeading := false
+	for _, block := range result.Structure.Blocks {
+		if block.Kind == CharterBlockTableRow {
+			rows = append(rows, block)
+		}
+		if block.Kind == CharterBlockHeading &&
+			block.Text == "湖南科技大学2025年普通本科招生专业一览表" {
+			hasTableHeading = true
+		}
+	}
+	if !hasTableHeading {
+		t.Fatalf("blocks = %#v", result.Structure.Blocks)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("table rows = %#v", rows)
+	}
+	if !rows[0].Table.Header ||
+		rows[0].Text !=
+			"序号 | 专业名称 | 学制（年） | 学费标准（元/年） | 高考改革省份选考科目要求 | 非改革省份文理科要求" {
+		t.Fatalf("header row = %#v", rows[0])
+	}
+	if rows[1].Table.Header ||
+		rows[1].Text !=
+			"1 | 采矿工程 | 4 | 3600 | 物理，化学（2门科目考生均须选考方可报考） | 理工" ||
+		rows[1].Table.RowIndex != 1 {
+		t.Fatalf("first data row = %#v", rows[1])
+	}
+	if len(rows[1].Table.Cells) != 6 ||
+		rows[1].Table.Cells[1].Text != "采矿工程" ||
+		rows[1].Table.Cells[4].Text !=
+			"物理，化学（2门科目考生均须选考方可报考）" {
+		t.Fatalf("first data cells = %#v", rows[1].Table.Cells)
+	}
+	if strings.Contains(rows[1].SectionPath[len(rows[1].SectionPath)-1],
+		"第三十五条") {
+		t.Fatalf("table row section = %#v", rows[1].SectionPath)
+	}
+}
+
+func TestDefaultCharterTextParserInfersAttachmentTableWithoutNumberColumn(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"第七章 联系方式\n"+
+				"第三十三条 学校招生联系方式\n"+
+				"招生咨询电话：0000-00000000\n"+
+				"附件\n"+
+				"专业\n"+
+				"高考综合改革省市的选科要求\n"+
+				"非高考改革省市的文理科要求等\n"+
+				"学制（年）\n"+
+				"学费标准（元）\n"+
+				"备注\n"+
+				"动物科学\n"+
+				"物理+化学\n"+
+				"理科\n"+
+				"4\n"+
+				"3600\n"+
+				"\n"+
+				"动物科学\n"+
+				"职高对口\n"+
+				"养殖类\n"+
+				"4\n"+
+				"3600\n"+
+				"只招湖南考生\n"+
+				"职高对口\n"+
+				"电子电工类\n"+
+				"4\n"+
+				"3600\n"+
+				"只招湖南考生\n"+
+				"学校按照相关部门核定的标准收取学费。\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	rows := []CharterStructureBlock{}
+	hasAttachmentHeading := false
+	for _, block := range result.Structure.Blocks {
+		if block.Kind == CharterBlockTableRow {
+			rows = append(rows, block)
+		}
+		if block.Kind == CharterBlockHeading && block.Text == "附件" {
+			hasAttachmentHeading = true
+		}
+	}
+	if !hasAttachmentHeading {
+		t.Fatalf("blocks = %#v", result.Structure.Blocks)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("table rows = %#v", rows)
+	}
+	if !rows[0].Table.Header ||
+		rows[0].Text !=
+			"专业 | 高考综合改革省市的选科要求 | 非高考改革省市的文理科要求等 | 学制（年） | 学费标准（元） | 备注" {
+		t.Fatalf("header row = %#v", rows[0])
+	}
+	if rows[2].Text !=
+		"动物科学 | 职高对口 | 养殖类 | 4 | 3600 | 只招湖南考生" {
+		t.Fatalf("vocational row = %#v", rows[2])
+	}
+	if rows[3].Text !=
+		"职高对口 | 电子电工类 | 4 | 3600 | 只招湖南考生" {
+		t.Fatalf("vocational continuation row = %#v", rows[3])
+	}
+	if strings.Contains(rows[2].SectionPath[len(rows[2].SectionPath)-1],
+		"第三十三条") {
+		t.Fatalf("attachment row section = %#v", rows[2].SectionPath)
+	}
+}
+
 func TestDefaultCharterTextParserDiagnosesIncompleteHTMLTable(t *testing.T) {
 	parser := DefaultCharterTextParser{}
 	result, err := parser.Parse(

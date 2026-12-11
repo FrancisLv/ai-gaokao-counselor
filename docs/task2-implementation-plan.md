@@ -892,7 +892,9 @@ func matchSubjects(userSubjects []string, req SubjectReq) bool
    - **解析 `parseSubjectReq`**：按 `，` 切首选/再选；再选分派——含 `(2选1)`→按 `/` 拆、Mode=atLeastOne；含 `(2科必选)`→按 `、` 拆、Mode=all；`不限`→Mode=none；单科→Mode=all（1 门）。科目名经 `normalizeSubject`（政治→思想政治）。
    - **匹配 `matchSubjects`**：首选 req=不限→过，否则须 == 用户首选（候选 SQL 已按 category 过滤，此处冗余保险）；再选 none→过、atLeastOne→用户再选 ∩ req ≠ ∅、all→req ⊆ 用户再选。用户再选 = userSubjects 去掉首选（物理/历史）。
    - **组级 match-any**：`Candidate.SubjectReq` 是组内 distinct 列表（实测 99.76% 长度=1，仅 32 组为 2），满足**任一条**即通过。
-   - **边界**：空串/NULL subject_req → 当作"不限"放过（不因脏数据缩候选池）；无法解析的未知格式 → `parseSubjectReq` 返回 error → **剔除该候选并记 `RejectedCandidate.Reason="选科要求无法解析"`**（硬约束保守）。
+   - **边界**：空串/NULL subject_req 表示当年招生计划选科数据缺失，`parseSubjectReq` 返回
+     error，相关专业组失败关闭并进入数据治理；无法解析的未知格式同样剔除并记录
+     `RejectedCandidate.Reason="选科要求无法解析"`。不能按“不限”放行，也不回退到章程表格。
    - 例：组内要求 `首选物理，再选化学/生物(2选1)`，用户选 `["物理","化学","政治"]` → 再选{化学} ∩ {化学,生物} ≠ ∅ → ✅；用户选 `["物理","政治","地理"]` → 交集为空 → ❌。
    - 注：选科过滤**唯一落本节 CheckConstraints**（编排：LoadCandidates → CheckConstraints → batchEstimateProb → categorize）；§3.2 Step1 的 LoadCandidates 只组装 Candidate.SubjectReq、不做过滤（其签名无 userSubjects）。解析/匹配纯函数均在 constraint.go。
 

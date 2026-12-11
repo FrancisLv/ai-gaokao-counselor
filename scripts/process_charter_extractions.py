@@ -60,6 +60,7 @@ from charter_rule_coverage_store import (
 )
 from charter_rule_extraction_rollout import resolve_worker_policy
 from charter_rule_source_units import (
+    UNITIZATION_VERSION,
     RuleSourceUnit,
     RuleSourceUnitSet,
     build_outcome_coverage_plan,
@@ -1721,10 +1722,10 @@ def process_charter_batch(
                             or SOURCE_UNIT_SCHEMA_VERSION
                         ),
                         unitization_version=(
-                            unitization_version or "source-units-v1"
+                            unitization_version or UNITIZATION_VERSION
                         ),
                         hard_cue_inventory_version=(
-                            hard_cue_inventory_version or "hard-cues-v1"
+                            hard_cue_inventory_version or "hard-cues-v3"
                         ),
                         source_snapshot_sha256=(
                             snapshot
@@ -2704,7 +2705,8 @@ def build_skill_principle(
         )
     if rule_type == "SUBJECT_REQUIREMENT":
         return (
-            "原文明确限定选科要求时，必须生成选科硬规则。"
+            "3+1+2 选科要求由招生计划执行，"
+            "不得从招生章程重复生成选科规则。"
         )
     return (
         "审核员确认条款存在硬性资格要求时，"
@@ -2975,7 +2977,7 @@ def process_source_unit_reextraction(
     if requested_set - known_set:
         raise ValueError("REEXTRACTION_JOB_UNIT_SET_MISMATCH")
     hard_cue_inventory_version = str(
-        job.get("hard_cue_inventory_version") or "hard-cues-v1"
+        job.get("hard_cue_inventory_version") or "hard-cues-v3"
     )
     cue_inventory = inventory_hard_cues(
         unit_set.units,

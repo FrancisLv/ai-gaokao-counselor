@@ -15,12 +15,15 @@ function batchPayload(input: {
   status: string;
   createdAt?: string;
   schoolName?: string;
+  releaseId?: string;
+  sourceSnapshotSha256?: string;
 }) {
   return {
     batchId: input.batchId,
-    releaseId: "release-1",
+    releaseId: input.releaseId ?? "release-1",
     status: input.status,
-    sourceSnapshotSha256: "a".repeat(64),
+    sourceSnapshotSha256:
+      input.sourceSnapshotSha256 ?? "a".repeat(64),
     promptTemplateKey: "extract",
     promptTemplateVersion: "v8",
     responseSchemaKey: "schema",
@@ -228,6 +231,7 @@ function reviewPayload() {
 describe("charter rule review page", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    history.replaceState({}, "", "/admin/charter-rule-review.html");
   });
 
   it("renders the complete charter with rule markers and Chinese feedback reasons", async () => {
@@ -341,6 +345,128 @@ describe("charter rule review page", () => {
       "原文明确存在不得录取、限报或退档条件",
     );
     expect(wrapper.text()).not.toContain("MISSING_HARD_REQUIREMENT");
+    wrapper.unmount();
+  });
+
+  it("opens the batch and document requested by the materials page", async () => {
+    history.replaceState(
+      {},
+      "",
+      "/admin/charter-rule-review.html?batch_id=batch-2&doc_id=" +
+        encodeURIComponent(
+          "charter:00000000-0000-0000-0000-000000000002",
+        ),
+    );
+    const target = reviewPayload() as any;
+    target.batch.batch_id = "batch-2";
+    target.batch.release_id = "release-2";
+    target.documents[0].doc_id =
+      "charter:00000000-0000-0000-0000-000000000002";
+    target.documents[0].title = "目标大学2025年招生章程";
+    target.documents[0].university_name = "目标大学";
+    target.selected_document = target.documents[0];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-03T10:00:00Z",
+                schoolName: "其他大学",
+              }),
+              batchPayload({
+                batchId: "batch-2",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-03T09:00:00Z",
+                schoolName: "目标大学",
+                releaseId: "release-2",
+                sourceSnapshotSha256: "b".repeat(64),
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-2") {
+          return jsonResponse(target);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("目标大学2025年招生章程");
+    expect(wrapper.get("select").element.value).toBe("batch-2");
+    expect(wrapper.find(".charter-rule-review-shell").text()).not.toContain(
+      "其他大学2025年招生章程",
+    );
+    wrapper.unmount();
+  });
+
+  it("does not silently open another batch when the requested batch is unavailable", async () => {
+    history.replaceState(
+      {},
+      "",
+      "/admin/charter-rule-review.html?batch_id=batch-missing&doc_id=" +
+        encodeURIComponent(
+          "charter:00000000-0000-0000-0000-000000000002",
+        ),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+                schoolName: "其他大学",
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    expect(wrapper.get("select").element.value).toBe("");
+    expect(wrapper.text()).toContain(
+      "未找到这份章程对应的待审核抽取批次",
+    );
+    expect(wrapper.text()).not.toContain("其他大学2025年招生章程");
     wrapper.unmount();
   });
 
@@ -1154,6 +1280,101 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("shows out-of-scope admission types without rule feedback actions", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    payload.source_units = [
+      {
+        unit_id: "rsu_art_scope",
+        clause_group_id: "rsg_art_scope",
+        source_section: "第五章 录取规则 > 第二十一条 艺术类招生",
+        start: 0,
+        end: 55,
+        text:
+          "第二十一条 凡报考学校艺术类专业的考生，需参加生源省艺术类专业联考及高考。",
+        text_sha256: "a".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["SPECIAL_PLAN"],
+        disposition: "OUT_OF_V1_SCOPE",
+        disposition_rationale:
+          "艺术类特殊类型招生不在 V1 普通本科招生范围内，不形成资格规则。",
+        candidate_ids: [],
+      },
+    ];
+    payload.coverage = {
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v4",
+      hard_cue_inventory_version: "hard-cues-v3",
+      source_snapshot_sha256: "c".repeat(64),
+      unit_snapshot_sha256: "d".repeat(64),
+      ledger_sha256: "e".repeat(64),
+      total_units: 1,
+      hard_cue_units: 1,
+      disposed_units: 1,
+      unresolved_units: 0,
+      unresolved_zero_candidate_units: 0,
+      rule_units: 0,
+      advisory_units: 0,
+      not_relevant_units: 0,
+      out_of_v1_scope_units: 1,
+      unsupported_units: 0,
+      no_rule_explained_units: 0,
+      manual_exclusion_units: 0,
+      candidate_count: 0,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const clause = wrapper
+      .findAll(".charter-clause")
+      .find((item) => item.text().includes("第二十一条"));
+    expect(clause).toBeDefined();
+    expect(clause!.text()).toContain("超出当前支持范围");
+    expect(clause!.text()).not.toContain("反馈漏抽");
+    expect(clause!.text()).not.toContain("处理异常");
+    expect(clause!.text()).not.toContain("R0");
+    expect(wrapper.text()).toContain("超出 V1 范围");
+    wrapper.unmount();
+  });
+
   it("collapses repeated source units from the same clause group", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
@@ -1255,6 +1476,118 @@ describe("charter rule review page", () => {
     expect(sourceUnitClauses[0].text()).toContain("第十三条");
     expect(sourceUnitClauses[0].text()).toContain("序号");
     expect(sourceUnitClauses[0].text()).toContain("林学院");
+    wrapper.unmount();
+  });
+
+  it("labels a standalone major table and shows its aggregated subject rule", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.full_text =
+      "第七章 联系方式\n" +
+      "第三十五条 学校招生联系方式\n" +
+      "招生咨询电话：0000-00000000\n" +
+      "湖南科技大学2025年普通本科招生专业一览表\n" +
+      "序号\n专业名称\n选考科目要求\n" +
+      "1\n采矿工程\n物理，化学（2门科目考生均须选考方可报考）\n";
+    payload.candidates = [
+      {
+        ...payload.candidates[0],
+        candidate_id: "candidate-subject",
+        source_section: "湖南科技大学2025年普通本科招生专业一览表",
+        source_text: "1\n采矿工程\n物理，化学（2门科目考生均须选考方可报考）",
+        normalized_rule_json: JSON.stringify({
+          rule_key: "subject_requirement_physics_chemistry",
+          rule_type: "SUBJECT_REQUIREMENT",
+          scope_basis: "NAMED_MAJORS",
+          major_names: ["采矿工程"],
+          required_profile_fields: ["subjects", "category"],
+          expression: {
+            op: "NOT",
+            child: {
+              op: "SUBJECT_MATCH",
+              subject_req: "首选物理，再选化学",
+            },
+          },
+          reason_code: "SUBJECT_REQUIREMENT_MISMATCH",
+        }),
+        evidence: [],
+      },
+    ];
+    payload.source_units = [
+      {
+        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "湖南科技大学2025年普通本科招生专业一览表",
+        start: 60,
+        end: 90,
+        text: "序号\n专业名称\n选考科目要求",
+        text_sha256: "a".repeat(64),
+        unit_type: "TABLE_ROW",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["SUBJECT_REQUIREMENT"],
+        disposition: "RULE",
+        candidate_ids: ["candidate-subject"],
+      },
+      {
+        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "湖南科技大学2025年普通本科招生专业一览表",
+        start: 91,
+        end: 150,
+        text: "1\n采矿工程\n物理，化学（2门科目考生均须选考方可报考）",
+        text_sha256: "b".repeat(64),
+        unit_type: "TABLE_ROW",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["SUBJECT_REQUIREMENT"],
+        disposition: "RULE",
+        candidate_ids: ["candidate-subject"],
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const tableClause = wrapper.get(".charter-clause.source-unit");
+    expect(tableClause.get(".clause-label").text()).toBe(
+      "湖南科技大学2025年普通本科招生专业一览表",
+    );
+    expect(tableClause.text()).toContain("R1");
+    const rules = wrapper.get(".charter-rules-panel");
+    expect(rules.text()).toContain("首选物理，再选化学");
+    expect(rules.text()).toContain("采矿工程");
     wrapper.unmount();
   });
 

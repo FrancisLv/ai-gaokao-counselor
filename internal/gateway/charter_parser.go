@@ -786,20 +786,306 @@ func charterParseStructuredText(value string, format string) CharterParseResult 
 			Text: line,
 		})
 	}
+	blocks, diagnostics := inferCharterPlainTextMajorTables(blocks)
 	structure := buildCharterStructure(
 		format,
 		CharterParserIdentity{
 			Name:    "charter-" + strings.ToLower(format),
-			Version: "2",
+			Version: "3",
 		},
 		blocks,
 		nil,
-		nil,
+		diagnostics,
 	)
 	return CharterParseResult{
 		Text:      structure.CanonicalText,
 		Metadata:  parsed.Metadata,
 		Structure: structure,
+	}
+}
+
+func inferCharterPlainTextMajorTables(
+	blocks []CharterStructureBlock,
+) ([]CharterStructureBlock, []CharterParseDiagnostic) {
+	result := make([]CharterStructureBlock, 0, len(blocks))
+	diagnostics := []CharterParseDiagnostic{}
+	for index := 0; index < len(blocks); {
+		width, dataStart, ok :=
+			charterPlainTextMajorTableHeader(blocks, index)
+		if !ok || len(result) == 0 ||
+			!charterPlainTextMajorTableTitle(result[len(result)-1].Text) {
+			result = append(result, blocks[index])
+			index++
+			continue
+		}
+		next := dataStart
+		rowCells := [][]CharterStructureBlock{}
+		for next < len(blocks) {
+			span := charterPlainTextTableRowSpan(blocks, next, width)
+			if span < 3 ||
+				next+span > len(blocks) ||
+				!charterPlainTextTableRowCells(blocks[next:next+span]) {
+				break
+			}
+			row := append(
+				[]CharterStructureBlock(nil),
+				blocks[next:next+span]...,
+			)
+			rowCells = append(rowCells, row)
+			next += span
+		}
+		tableID := fmt.Sprintf(
+			"table_plain_%s",
+			charterTextSHA256(
+				result[len(result)-1].Text + "\x00" +
+					charterPlainTextTableCellsText(
+						blocks[index:index+width],
+					),
+			)[:24],
+		)
+		if len(rowCells) == 0 {
+			diagnostics = append(diagnostics, newCharterParseDiagnostic(
+				CharterDiagnosticTableRelationLost,
+				"WARNING",
+				map[string]any{
+					"reason":   "PLAIN_TEXT_ROWS_MISSING",
+					"table_id": tableID,
+				},
+				nil,
+				result[len(result)-1].Text,
+			))
+			result = append(result, blocks[index])
+			index++
+			continue
+		}
+		title := result[len(result)-1]
+		result = result[:len(result)-1]
+		title.Kind = CharterBlockHeading
+		title.Role = ""
+		title.ArticleLabel = ""
+		title.SectionPath = nil
+		title.Table = nil
+		result = append(result, title)
+		result = append(
+			result,
+			charterPlainTextTableRow(
+				tableID,
+				0,
+				true,
+				blocks[index:index+width],
+			),
+		)
+		for rowIndex, cells := range rowCells {
+			result = append(
+				result,
+				charterPlainTextTableRow(
+					tableID,
+					rowIndex+1,
+					false,
+					cells,
+				),
+			)
+		}
+		index = next
+	}
+	return result, diagnostics
+}
+
+func charterPlainTextMajorTableHeader(
+	blocks []CharterStructureBlock,
+	start int,
+) (int, int, bool) {
+	if start >= len(blocks) {
+		return 0, 0, false
+	}
+	firstText := normalizeCharterBlockText(blocks[start].Text)
+	dataStart := -1
+	switch {
+	case firstText == "序号":
+		limit := min(start+13, len(blocks))
+		for index := start + 1; index < limit; index++ {
+			if charterPlainTextTableIndex(blocks[index].Text) {
+				dataStart = index
+				break
+			}
+		}
+	case firstText == "专业",
+		strings.Contains(firstText, "专业名称"),
+		strings.Contains(firstText, "招生专业目录"):
+		limit := min(start+13, len(blocks))
+		for index := start + 1; index < limit; index++ {
+			if strings.Contains(
+				normalizeCharterBlockText(blocks[index].Text),
+				"备注",
+			) {
+				dataStart = index + 1
+				break
+			}
+		}
+	}
+	if dataStart < 0 {
+		return 0, 0, false
+	}
+	width := dataStart - start
+	if width < 3 || width > 12 {
+		return 0, 0, false
+	}
+	majorIndex := -1
+	subjectIndex := -1
+	for index := start; index < dataStart; index++ {
+		text := normalizeCharterBlockText(blocks[index].Text)
+		switch {
+		case text == "专业",
+			strings.Contains(text, "招生专业目录"),
+			strings.Contains(text, "专业名称"),
+			strings.Contains(text, "专业（类）"):
+			majorIndex = index - start
+		case strings.Contains(text, "选考科目要求"),
+			strings.Contains(text, "选科要求"):
+			subjectIndex = index - start
+		}
+	}
+	if majorIndex < 0 || subjectIndex < 0 {
+		return 0, 0, false
+	}
+	return width, dataStart, true
+}
+
+func charterPlainTextMajorTableTitle(value string) bool {
+	text := normalizeCharterBlockText(value)
+	if text == "附件" || text == "附表" ||
+		strings.HasPrefix(text, "附件：") ||
+		strings.HasPrefix(text, "附表：") {
+		return true
+	}
+	return len([]rune(text)) <= 120 &&
+		strings.Contains(text, "专业") &&
+		(strings.Contains(text, "一览表") ||
+			strings.HasSuffix(text, "表"))
+}
+
+func charterPlainTextTableRowCells(
+	cells []CharterStructureBlock,
+) bool {
+	if len(cells) == 0 {
+		return false
+	}
+	first := normalizeCharterBlockText(cells[0].Text)
+	if first == "" {
+		return false
+	}
+	if len([]rune(first)) > 80 ||
+		strings.ContainsAny(first, "。；;") {
+		return false
+	}
+	return true
+}
+
+func charterPlainTextTableRowSpan(
+	blocks []CharterStructureBlock,
+	start int,
+	width int,
+) int {
+	if width <= 3 || start+width-1 >= len(blocks) {
+		return min(width, len(blocks)-start)
+	}
+	if normalizeCharterBlockText(blocks[start].Text) == "职高对口" {
+		return width - 1
+	}
+	candidateNote := blocks[start+width-1].Text
+	if charterPlainTextTableNote(candidateNote) {
+		return width
+	}
+	if start+width < len(blocks) &&
+		!charterPlainTextTableSubjectValue(candidateNote) &&
+		charterPlainTextTableSubjectValue(blocks[start+width].Text) {
+		return width - 1
+	}
+	return width
+}
+
+func charterPlainTextTableNote(value string) bool {
+	text := normalizeCharterBlockText(value)
+	return strings.Contains(text, "只招") ||
+		strings.Contains(text, "仅招") ||
+		strings.Contains(text, "限招") ||
+		strings.Contains(text, "面向") ||
+		strings.Contains(text, "备注") ||
+		strings.Contains(text, "须") ||
+		strings.Contains(text, "需") ||
+		strings.Contains(text, "要求")
+}
+
+func charterPlainTextTableSubjectValue(value string) bool {
+	text := normalizeCharterBlockText(value)
+	if text == "物理" || text == "历史" ||
+		text == "化学" || text == "生物" ||
+		text == "政治" || text == "思想政治" ||
+		text == "地理" || text == "职高对口" {
+		return true
+	}
+	return strings.Contains(text, "选考") ||
+		strings.Contains(text, "选科") ||
+		strings.Contains(text, "不提科目") ||
+		strings.HasPrefix(text, "物理+") ||
+		strings.HasPrefix(text, "历史+") ||
+		strings.HasPrefix(text, "化学+") ||
+		strings.HasPrefix(text, "生物+") ||
+		strings.HasPrefix(text, "政治+") ||
+		strings.HasPrefix(text, "思想政治+") ||
+		strings.HasPrefix(text, "地理+")
+}
+
+func charterPlainTextTableIndex(value string) bool {
+	text := normalizeCharterBlockText(value)
+	if text == "" {
+		return false
+	}
+	for _, character := range text {
+		if character < '0' || character > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func charterPlainTextTableCellsText(
+	cells []CharterStructureBlock,
+) string {
+	values := make([]string, 0, len(cells))
+	for _, cell := range cells {
+		values = append(values, normalizeCharterBlockText(cell.Text))
+	}
+	return strings.Join(values, " | ")
+}
+
+func charterPlainTextTableRow(
+	tableID string,
+	rowIndex int,
+	header bool,
+	cells []CharterStructureBlock,
+) CharterStructureBlock {
+	tableCells := make([]CharterTableCell, 0, len(cells))
+	values := make([]string, 0, len(cells))
+	for index, cell := range cells {
+		text := normalizeCharterBlockText(cell.Text)
+		values = append(values, text)
+		tableCells = append(tableCells, CharterTableCell{
+			ColumnIndex: index,
+			RowSpan:     1,
+			ColumnSpan:  1,
+			Text:        text,
+		})
+	}
+	return CharterStructureBlock{
+		Kind: CharterBlockTableRow,
+		Text: strings.Join(values, " | "),
+		Table: &CharterBlockTable{
+			TableID:  tableID,
+			RowIndex: rowIndex,
+			Header:   header,
+			Cells:    tableCells,
+		},
 	}
 }
 

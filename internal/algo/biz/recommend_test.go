@@ -63,9 +63,9 @@ func TestRecommendUsecase_EstimateProb_HappyPath(t *testing.T) {
 	rank := NewRankUsecase(&fakeRankRepo{table: fakeTable(), control: fakeControl})
 	admission := &fakeAdmissionRepo{
 		candidates: []Candidate{
-			{UniversityCode: "SAFE", MajorGroup: "(1)"},
-			{UniversityCode: "STABLE", MajorGroup: "(2)"},
-			{UniversityCode: "RUSH", MajorGroup: "(3)"},
+			{UniversityCode: "SAFE", MajorGroup: "(1)", SubjectReq: []string{"首选物理，再选不限"}},
+			{UniversityCode: "STABLE", MajorGroup: "(2)", SubjectReq: []string{"首选物理，再选不限"}},
+			{UniversityCode: "RUSH", MajorGroup: "(3)", SubjectReq: []string{"首选物理，再选不限"}},
 		},
 		historyMap: map[GroupKey][]AdmissionRecord{
 			// 保：3 年 MinPercentile=200000/313685≈0.6376 均 ≥ 用户 0.4896 → 全命中 → 0.99
@@ -144,7 +144,11 @@ func TestRecommendUsecase_EstimateProb_LoadError(t *testing.T) {
 func TestRecommendUsecase_EstimateProb_NoHistory(t *testing.T) {
 	rank := NewRankUsecase(&fakeRankRepo{table: fakeTable(), control: fakeControl})
 	admission := &fakeAdmissionRepo{
-		candidates: []Candidate{{UniversityCode: "U1", MajorGroup: "(1)"}},
+		candidates: []Candidate{{
+			UniversityCode: "U1",
+			MajorGroup:     "(1)",
+			SubjectReq:     []string{"首选物理，再选不限"},
+		}},
 		historyMap: map[GroupKey][]AdmissionRecord{}, // 空历史
 	}
 	uc := NewRecommendUsecase(admission, rank, &conf.Bootstrap{})

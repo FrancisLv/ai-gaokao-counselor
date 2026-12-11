@@ -48,9 +48,15 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             "英语专业限招英语语种考生。\n"
             "第二条 特殊条件\n"
             "考生婚姻状况须符合特殊要求。\n"
+            "第三条 艺术类招生\n"
+            "凡报考学校艺术类专业的考生，需参加生源省艺术类专业联考及高考。\n"
         )
         first_text = "第一条 外语要求\n英语专业限招英语语种考生。"
         second_text = "第二条 特殊条件\n考生婚姻状况须符合特殊要求。"
+        third_text = (
+            "第三条 艺术类招生\n"
+            "凡报考学校艺术类专业的考生，需参加生源省艺术类专业联考及高考。"
+        )
 
         def structure_block(
             block_id: str,
@@ -106,6 +112,12 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     2,
                     second_text,
                     "第二条 特殊条件",
+                ),
+                structure_block(
+                    "pblk_third_article",
+                    3,
+                    third_text,
+                    "第三条 艺术类招生",
                 ),
             ],
             "furniture": [],
@@ -332,7 +344,8 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 coverage = conn.execute(
                     """
                     SELECT total_units, disposed_units, unresolved_units,
-                           rule_units, unsupported_units, candidate_count
+                           rule_units, out_of_v1_scope_units,
+                           unsupported_units, candidate_count
                     FROM rule_extraction_coverage
                     WHERE batch_id = %s::uuid
                     """,
@@ -411,10 +424,10 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     (batch_id,),
                 ).fetchall()
 
-            self.assertEqual(len(dispositions), 2)
+            self.assertEqual(len(dispositions), 3)
             self.assertEqual(
                 {row["disposition"] for row in dispositions},
-                {"RULE", "UNSUPPORTED"},
+                {"RULE", "OUT_OF_V1_SCOPE", "UNSUPPORTED"},
             )
             unsupported = next(
                 row
@@ -430,10 +443,11 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 coverage,
                 {
-                    "total_units": 2,
-                    "disposed_units": 2,
+                    "total_units": 3,
+                    "disposed_units": 3,
                     "unresolved_units": 0,
                     "rule_units": 1,
+                    "out_of_v1_scope_units": 1,
                     "unsupported_units": 1,
                     "candidate_count": 2,
                 },
@@ -554,6 +568,11 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     },
                     {
                         "structure_block_id": "pblk_second_article",
+                        "parse_structure_sha256": "e" * 64,
+                        "quality_policy_version": "charter-parse-quality-v1",
+                    },
+                    {
+                        "structure_block_id": "pblk_third_article",
                         "parse_structure_sha256": "e" * 64,
                         "quality_policy_version": "charter-parse-quality-v1",
                     },

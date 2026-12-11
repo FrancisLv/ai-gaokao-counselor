@@ -40,29 +40,30 @@ type CharterImportBatchSummary struct {
 }
 
 type CharterImportItem struct {
-	ItemIndex       int       `json:"item_index"`
-	RevisionID      string    `json:"revision_id"`
-	CharterID       string    `json:"charter_id"`
-	FileName        string    `json:"file_name"`
-	Title           string    `json:"title"`
-	UniversityID    int64     `json:"university_id"`
-	SchoolID        string    `json:"school_id"`
-	ApplicationYear int       `json:"application_year"`
-	SourceURI       string    `json:"source_uri"`
-	AcquiredFromURI string    `json:"acquired_from_uri"`
-	SourceURIType   string    `json:"source_uri_type"`
-	Provinces       []string  `json:"provinces"`
-	Categories      []string  `json:"categories"`
-	Batches         []string  `json:"batches"`
-	EffectiveFrom   string    `json:"effective_from"`
-	EffectiveTo     string    `json:"effective_to"`
-	AcquiredMethod  string    `json:"acquired_method"`
-	FileSHA256      string    `json:"file_sha256"`
-	Status          string    `json:"status"`
-	Provenance      string    `json:"provenance_status"`
-	ErrorCode       string    `json:"error_code"`
-	ErrorMessage    string    `json:"error_message"`
-	CreatedAt       time.Time `json:"created_at"`
+	ItemIndex             int       `json:"item_index"`
+	RevisionID            string    `json:"revision_id"`
+	CharterID             string    `json:"charter_id"`
+	FileName              string    `json:"file_name"`
+	Title                 string    `json:"title"`
+	UniversityID          int64     `json:"university_id"`
+	SchoolID              string    `json:"school_id"`
+	ApplicationYear       int       `json:"application_year"`
+	SourceURI             string    `json:"source_uri"`
+	AcquiredFromURI       string    `json:"acquired_from_uri"`
+	SourceURIType         string    `json:"source_uri_type"`
+	Provinces             []string  `json:"provinces"`
+	Categories            []string  `json:"categories"`
+	Batches               []string  `json:"batches"`
+	EffectiveFrom         string    `json:"effective_from"`
+	EffectiveTo           string    `json:"effective_to"`
+	AcquiredMethod        string    `json:"acquired_method"`
+	FileSHA256            string    `json:"file_sha256"`
+	Status                string    `json:"status"`
+	Provenance            string    `json:"provenance_status"`
+	ErrorCode             string    `json:"error_code"`
+	ErrorMessage          string    `json:"error_message"`
+	RuleExtractionBatchID string    `json:"rule_extraction_batch_id"`
+	CreatedAt             time.Time `json:"created_at"`
 }
 
 type CharterUniversity struct {
@@ -692,6 +693,14 @@ func (p *PostgresCharterImports) GetCharterImport(
 		       COALESCE(revision.file_sha256, ''),
 		       item.status, COALESCE(revision.provenance_status, 'UNVERIFIED_SOURCE'),
 		       item.error_code, item.error_message,
+		       COALESCE((
+		           SELECT artifact.artifact_id
+		           FROM charter_processing_artifact artifact
+		           WHERE artifact.revision_id = item.revision_id
+		             AND artifact.artifact_kind = 'RULE_EXTRACTION_BATCH'
+		           ORDER BY artifact.created_at DESC, artifact.artifact_id DESC
+		           LIMIT 1
+		       ), ''),
 		       COALESCE(revision.created_at, batch.created_at)
 		FROM charter_import_item item
 		JOIN charter_import_batch batch
@@ -731,6 +740,7 @@ func (p *PostgresCharterImports) GetCharterImport(
 			&item.Provenance,
 			&item.ErrorCode,
 			&item.ErrorMessage,
+			&item.RuleExtractionBatchID,
 			&item.CreatedAt,
 		); err != nil {
 			return CharterImportBatch{}, err

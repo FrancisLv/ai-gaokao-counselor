@@ -510,7 +510,7 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
         for hit in inventory.hits:
             hits_by_unit.setdefault(hit.unit_id, set()).add(hit.cue_kind)
 
-        self.assertEqual(inventory.version, "hard-cues-v1")
+        self.assertEqual(inventory.version, "hard-cues-v3")
         self.assertIn("LIMITED_ENROLLMENT", hits_by_unit[units.units[0].unit_id])
         self.assertIn("PHYSICAL_EXAM", hits_by_unit[units.units[2].unit_id])
         self.assertNotIn(units.units[1].unit_id, hits_by_unit)
@@ -669,21 +669,283 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
             structure=structure,
             structure_sha256="d" * 64,
         )
-        article_units = [
+        self.assertFalse(
+            any(
+                unit.source_section.endswith(article)
+                for unit in result.units
+            )
+        )
+        self.assertGreater(
+            result.excluded_plan_backed_subject_units,
+            0,
+        )
+
+    def test_standalone_plain_text_subject_table_is_not_a_rule_source(self) -> None:
+        text = (
+            "第七章 联系方式\n"
+            "第三十五条 学校招生联系方式\n"
+            "招生咨询电话：0000-00000000\n"
+            "湖南科技大学2025年普通本科招生专业一览表\n"
+            "序号\n"
+            "专业名称\n"
+            "学制（年）\n"
+            "学费标准（元/年）\n"
+            "高考改革省份选考科目要求\n"
+            "非改革省份文理科要求\n"
+            "1\n"
+            "采矿工程\n"
+            "4\n"
+            "3600\n"
+            "物理，化学（2门科目考生均须选考方可报考）\n"
+            "理工\n"
+            "2\n"
+            "安全工程\n"
+            "4\n"
+            "5900\n"
+            "物理，化学（2门科目考生均须选考方可报考）\n"
+            "理工\n"
+        )
+        article = "第三十五条 学校招生联系方式"
+        cursor = 0
+
+        def block(block_id: str, ordinal: int, value: str) -> dict:
+            nonlocal cursor
+            start = text.index(value, cursor)
+            cursor = start + len(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "section_path": ["第七章 联系方式", article],
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        values = text.splitlines()
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "2"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(f"pblk_{index}", index, value)
+                for index, value in enumerate(values)
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-standalone-table",
+            text=text,
+            structure=structure,
+            structure_sha256="e" * 64,
+        )
+        self.assertFalse(
+            any(unit.unit_type == "TABLE_ROW" for unit in result.units)
+        )
+        self.assertFalse(
+            any("采矿工程" in unit.text for unit in result.units)
+        )
+        self.assertFalse(
+            any("选考科目要求" in unit.text for unit in result.units)
+        )
+
+    def test_attachment_table_keeps_supported_note_and_drops_vocational_rows(self) -> None:
+        text = (
+            "第七章 联系方式\n"
+            "第三十三条 学校招生联系方式\n"
+            "招生咨询电话：0000-00000000\n"
+            "附件\n"
+            "专业\n"
+            "高考综合改革省市的选科要求\n"
+            "非高考改革省市的文理科要求等\n"
+            "学制（年）\n"
+            "学费标准（元）\n"
+            "备注\n"
+            "动物科学\n"
+            "物理+化学\n"
+            "理科\n"
+            "4\n"
+            "3600\n"
+            "\n"
+            "动物科学\n"
+            "职高对口\n"
+            "养殖类\n"
+            "4\n"
+            "3600\n"
+            "只招湖南考生\n"
+            "职高对口\n"
+            "电子电工类\n"
+            "4\n"
+            "3600\n"
+            "只招湖南考生\n"
+            "教育学\n"
+            "不提科目要求\n"
+            "文/理科\n"
+            "4\n"
+            "4000\n"
+            "只招湖南考生\n"
+        )
+        article = "第三十三条 学校招生联系方式"
+        cursor = 0
+
+        def block(block_id: str, ordinal: int, value: str) -> dict:
+            nonlocal cursor
+            start = text.index(value, cursor)
+            cursor = start + len(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "section_path": ["第七章 联系方式", article],
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "3"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(f"pblk_{index}", index, value)
+                for index, value in enumerate(text.splitlines())
+                if value
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-attachment-table",
+            text=text,
+            structure=structure,
+            structure_sha256="f" * 64,
+        )
+        table_rows = [
             unit
             for unit in result.units
-            if unit.source_section.endswith(article)
+            if unit.unit_type == "TABLE_ROW"
         ]
 
-        self.assertEqual(len(article_units), 1)
-        self.assertTrue(article_units[0].text.startswith(article))
-        self.assertIn("须符合专业选考科目要求", article_units[0].text)
-        self.assertIn("序号", article_units[0].text)
-        self.assertIn(
-            "林学类（含林学、森林保护、经济林）",
-            article_units[0].text,
+        self.assertEqual(len(table_rows), 1)
+        self.assertIn("教育学", table_rows[0].text)
+        self.assertIn("只招湖南考生", table_rows[0].text)
+        self.assertNotIn("职高对口", table_rows[0].text)
+        self.assertNotIn("动物科学", table_rows[0].text)
+
+    def test_semicolon_scoped_requirements_become_separate_units(self) -> None:
+        text = (
+            "第四章 招生专业及录取要求\n"
+            "第十三条 报考英语专业的考生，必须为英语语种；"
+            "报考风景园林专业的考生，需要有绘画基础；"
+            "非英语语种的考生应慎重填报。\n"
         )
-        self.assertIn("智慧林业", article_units[0].text)
+        article = (
+            "第十三条 报考英语专业的考生，必须为英语语种；"
+            "报考风景园林专业的考生，需要有绘画基础；"
+            "非英语语种的考生应慎重填报。"
+        )
+        blocks = [
+            {
+                "block_id": "pblk_chapter",
+                "ordinal": 0,
+                "kind": "PARAGRAPH",
+                "role": "CONTEXT",
+                "section_path": ["第四章 招生专业及录取要求"],
+                "article_label": "",
+                "text": "第四章 招生专业及录取要求",
+                "start_utf8": 0,
+                "end_utf8": len("第四章 招生专业及录取要求".encode()),
+                "text_sha256": MODULE.sha256_text(
+                    "第四章 招生专业及录取要求"
+                ),
+                "locator": {},
+            },
+            {
+                "block_id": "pblk_article",
+                "ordinal": 1,
+                "kind": "PARAGRAPH",
+                "role": "CONTEXT",
+                "section_path": ["第四章 招生专业及录取要求", article],
+                "article_label": article,
+                "text": article,
+                "start_utf8": len("第四章 招生专业及录取要求\n".encode()),
+                "end_utf8": len("第四章 招生专业及录取要求\n".encode())
+                + len(article.encode()),
+                "text_sha256": MODULE.sha256_text(article),
+                "locator": {},
+            },
+        ]
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "3"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": blocks,
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-semicolon-requirements",
+            text=text,
+            structure=structure,
+            structure_sha256="a" * 64,
+        )
+
+        self.assertEqual(result.unitization_version, "source-units-v4")
+        self.assertEqual(len(result.units), 3)
+        self.assertIn("英语语种", result.units[0].text)
+        self.assertIn("绘画基础", result.units[1].text)
+        self.assertIn("慎重填报", result.units[2].text)
+        self.assertEqual(
+            len({unit.clause_group_id for unit in result.units}),
+            1,
+        )
+        for unit in result.units:
+            self.assertEqual(text[unit.start : unit.end], unit.text)
+
+    def test_plan_backed_subject_requirement_is_not_a_hard_cue(self) -> None:
+        text = (
+            "第一条 选科要求\n"
+            "专业名称：采矿工程\n"
+            "选考科目要求：物理，化学（2门科目考生均须选考方可报考）\n"
+        )
+        units = MODULE.enumerate_rule_source_units(
+            revision_id="revision-subject-cue",
+            text=text,
+        )
+
+        inventory = MODULE.inventory_hard_cues(units.units)
+        self.assertFalse(units.units)
+        self.assertFalse(
+            any(
+                hit.cue_kind == "SUBJECT_REQUIREMENT"
+                for hit in inventory.hits
+            )
+        )
 
 
 if __name__ == "__main__":
