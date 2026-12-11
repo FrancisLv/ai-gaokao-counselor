@@ -1081,6 +1081,17 @@ type charterExecutionAdvisoryIdentity struct {
 	Bindings []string `json:"bindings"`
 }
 
+type eligibilityAdvisoryPlanBinding struct {
+	Province         string
+	Year             int
+	Category         string
+	Batch            string
+	MajorGroup       string
+	MajorCode        string
+	MajorName        string
+	DependencySHA256 string
+}
+
 func charterExecutionSnapshotIdentity(
 	ruleSet CharterRuleSet,
 	releaseID string,
@@ -2728,7 +2739,7 @@ func createEligibilityAdvisoryPublications(
 		if err != nil {
 			return err
 		}
-		found := 0
+		planBindings := []eligibilityAdvisoryPlanBinding{}
 		for rows.Next() {
 			var province, category, batch, majorGroup, majorCode, majorName string
 			var year int
@@ -2760,6 +2771,29 @@ func createEligibilityAdvisoryPublications(
 				return err
 			}
 			digest := sha256.Sum256(dependency)
+			planBindings = append(
+				planBindings,
+				eligibilityAdvisoryPlanBinding{
+					Province:         province,
+					Year:             year,
+					Category:         category,
+					Batch:            batch,
+					MajorGroup:       majorGroup,
+					MajorCode:        majorCode,
+					MajorName:        majorName,
+					DependencySHA256: hex.EncodeToString(digest[:]),
+				},
+			)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if len(planBindings) == 0 {
+			return ErrAdminConflict
+		}
+		for _, binding := range planBindings {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO eligibility_advisory_binding (
 					advisory_binding_id, rule_set_id, advisory_id,
@@ -2774,27 +2808,17 @@ func createEligibilityAdvisoryPublications(
 				ruleSetID,
 				advisory.AdvisoryID,
 				releaseID,
-				province,
-				year,
-				category,
-				batch,
-				majorGroup,
-				majorCode,
-				majorName,
-				hex.EncodeToString(digest[:]),
+				binding.Province,
+				binding.Year,
+				binding.Category,
+				binding.Batch,
+				binding.MajorGroup,
+				binding.MajorCode,
+				binding.MajorName,
+				binding.DependencySHA256,
 			); err != nil {
-				rows.Close()
 				return err
 			}
-			found++
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		if found == 0 {
-			return ErrAdminConflict
 		}
 	}
 	return nil

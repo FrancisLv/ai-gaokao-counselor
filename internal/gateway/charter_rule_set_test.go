@@ -17,6 +17,18 @@ func TestNormalizedRuleSetProvincesDeduplicatesAndSorts(t *testing.T) {
 	}
 }
 
+func TestPublishedRuleSetCanBeReconfirmedForActivation(t *testing.T) {
+	if !charterRuleSetViewConfirmationStatusAllowed("REVIEW_READY") ||
+		!charterRuleSetViewConfirmationStatusAllowed("PUBLISHED") {
+		t.Fatal("expected review-ready and published rule sets to allow confirmation")
+	}
+	for _, status := range []string{"PROJECTING", "FAILED", "STALE", ""} {
+		if charterRuleSetViewConfirmationStatusAllowed(status) {
+			t.Fatalf("unexpected confirmation allowance for %q", status)
+		}
+	}
+}
+
 func TestEligibilityAdvisoryApprovalHashIsContentSensitive(t *testing.T) {
 	advisory := CharterEligibilityAdvisory{
 		AdvisoryID:    "advisory-1",

@@ -940,7 +940,7 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 	if err != nil {
 		return CharterRuleSetViewConfirmation{}, err
 	}
-	if ruleSet.Status != "REVIEW_READY" ||
+	if !charterRuleSetViewConfirmationStatusAllowed(ruleSet.Status) ||
 		ruleSet.Revision != input.Revision ||
 		ruleSet.RulesSHA256 != input.RulesSHA256 ||
 		!slices.Equal(ruleSet.SelectedProvinces, input.SelectedProvinces) {
@@ -1067,6 +1067,10 @@ func (p *PostgresAdmin) ConfirmCharterRuleSetView(
 		return CharterRuleSetViewConfirmation{}, err
 	}
 	return confirmation, nil
+}
+
+func charterRuleSetViewConfirmationStatusAllowed(status string) bool {
+	return status == "REVIEW_READY" || status == "PUBLISHED"
 }
 
 func (p *PostgresAdmin) latestCharterRuleSetViewConfirmation(

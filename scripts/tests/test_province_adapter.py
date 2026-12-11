@@ -16,12 +16,21 @@ class ProvinceAdapterTests(unittest.TestCase):
     def test_loads_hunan_3_plus_1_plus_2_adapter(self) -> None:
         adapter = province_adapter.load_province_adapter("湖南", 2025)
 
-        self.assertEqual(adapter.adapter_version, "hunan-2025-v1")
+        self.assertEqual(adapter.adapter_version, "hunan-2025-v2")
         self.assertEqual(adapter.exam_model, "3+1+2")
         self.assertEqual(adapter.plan_unit, "MAJOR_GROUP")
         self.assertEqual(len(adapter.adapter_sha256), 64)
         self.assertEqual(adapter.normalize_category("物理"), "物理类")
         self.assertEqual(adapter.normalize_batch("普通本科批"), "本科批")
+        self.assertEqual(
+            adapter.alias_major_name("数据与大数据技术"),
+            "数据科学与大数据技术",
+        )
+        self.assertEqual(
+            adapter.alias_major_name("食品科学与工程（含中外合作办学）"),
+            "食品科学与工程",
+        )
+        self.assertEqual(adapter.alias_major_name("计算机科学与技术"), "计算机科学与技术")
 
     def test_adapter_checksum_is_content_sensitive(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -85,7 +94,7 @@ class ProvinceAdapterTests(unittest.TestCase):
         self.assertEqual(binding["category"], "物理类")
         self.assertEqual(binding["batch"], "本科批")
         self.assertEqual(binding["matched_major_codes"], ["16"])
-        self.assertEqual(binding["adapter_version"], "hunan-2025-v1")
+        self.assertEqual(binding["adapter_version"], "hunan-2025-v2")
         self.assertEqual(
             binding["adapter_sha256"],
             adapter.adapter_sha256,

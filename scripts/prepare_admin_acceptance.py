@@ -76,6 +76,10 @@ MIGRATIONS = (
     "103_manual_rule_exclusions.sql",
     "104_enrollment_plan_program_type.sql",
     "105_unsupported_special_plan_binding.sql",
+    "106_drawing_foundation_profile_field.sql",
+    "107_out_of_v1_scope_disposition.sql",
+    "108_eligibility_advisory.sql",
+    "109_eligibility_advisory_publication.sql",
 )
 
 

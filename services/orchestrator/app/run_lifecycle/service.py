@@ -5360,10 +5360,10 @@ class RunLifecycle:
                        advisory.audience_field,
                        advisory.audience_values,
                        advisory.content_sha256,
-                       COALESCE(binding.major_group, ''),
-                       COALESCE(binding.major_code, ''),
-                       COALESCE(binding.major_name, ''),
-                       COALESCE(evidence.quote, '')
+                       COALESCE(binding.major_group, '') AS major_group,
+                       COALESCE(binding.major_code, '') AS major_code,
+                       COALESCE(binding.major_name, '') AS major_name,
+                       COALESCE(evidence.quote, '') AS evidence_quote
                 FROM charter_rule_set ruleset
                 JOIN rule_extraction_batch batch
                   ON batch.batch_id = ruleset.batch_id
