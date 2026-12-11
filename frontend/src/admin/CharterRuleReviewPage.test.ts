@@ -430,9 +430,19 @@ describe("charter rule review page", () => {
     await flushPromises();
 
     const panel = wrapper.get(".charter-advisory-panel");
+    const rulesPanel = wrapper.get(".charter-rules-panel");
+    expect(rulesPanel.find("#charter-advisories").exists()).toBe(true);
+    expect(
+      wrapper.find(".charter-review-columns > .charter-advisory-panel").exists(),
+    ).toBe(false);
+    const advisoryJump = wrapper.get(
+      '.charter-rule-set-summary a[href="#charter-advisories"]',
+    );
+    expect(advisoryJump.text()).toContain("资格风险提醒");
+    expect(advisoryJump.text()).toContain("1 条");
     expect(panel.text()).toContain("色盲、色弱");
-    expect(panel.text()).toContain("农学、园艺");
-    expect(panel.text()).toContain("不会过滤专业");
+    expect(panel.text()).toContain("适用于 2 个专业");
+    expect(panel.text()).toContain("不参与资格判定");
     await panel
       .findAll("button")
       .find((button) => button.text() === "确认提醒")!

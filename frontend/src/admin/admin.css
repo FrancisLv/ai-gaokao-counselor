@@ -597,7 +597,8 @@ button:disabled {
   gap: 10px;
 }
 
-.charter-rule-set-summary > span {
+.charter-rule-set-summary > span,
+.charter-rule-set-summary > a {
   display: grid;
   min-width: 116px;
   gap: 4px;
@@ -605,6 +606,8 @@ button:disabled {
   border: 1px solid #dce5ef;
   border-radius: 10px;
   background: #f8fafc;
+  color: inherit;
+  text-decoration: none;
 }
 
 .charter-rule-set-summary small,
@@ -617,6 +620,17 @@ button:disabled {
 .charter-rule-set-summary strong {
   color: #253850;
   font-size: 16px;
+}
+
+.charter-rule-set-summary > a {
+  cursor: pointer;
+}
+
+.charter-rule-set-summary > a:hover,
+.charter-rule-set-summary > a:focus-visible {
+  border-color: #9db8d8;
+  background: #f2f7fd;
+  outline: none;
 }
 
 .charter-rule-set-release {
@@ -3410,6 +3424,123 @@ details[open] > .charter-details-summary::after {
   display: grid;
   gap: 8px;
   padding: 12px 16px 16px;
+}
+
+.charter-advisory-panel {
+  scroll-margin-top: 92px;
+  margin: 0 16px 16px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e9f2;
+}
+
+.charter-advisory-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.charter-advisory-header h3 {
+  margin: 3px 0;
+  color: #26384f;
+  font-size: 15px;
+}
+
+.charter-advisory-header p {
+  margin: 0;
+  color: #718097;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.charter-advisory-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 11px;
+}
+
+.charter-advisory-card {
+  border: 1px solid #e1e7ef;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.charter-advisory-card[data-status="pending"] {
+  border-color: #ead39e;
+  background: #fffdf7;
+}
+
+.charter-advisory-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 46px;
+  padding: 9px 10px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.charter-advisory-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.charter-advisory-card > summary::after {
+  color: #7b899b;
+  content: "展开";
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.charter-advisory-card[open] > summary::after {
+  content: "收起";
+}
+
+.charter-advisory-title {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+}
+
+.charter-advisory-title strong {
+  overflow: hidden;
+  color: #2c3d55;
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.charter-advisory-title small {
+  color: #7b899b;
+  font-size: 10px;
+}
+
+.charter-advisory-body {
+  display: grid;
+  gap: 10px;
+  padding: 0 10px 10px;
+}
+
+.charter-advisory-body > .charter-rule-field {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.charter-advisory-scope,
+.charter-advisory-note {
+  margin: 0;
+  color: #5f6f84;
+  font-size: 11px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.charter-advisory-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f5f8fc;
 }
 
 .charter-clause {

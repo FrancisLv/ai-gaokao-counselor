@@ -137,6 +137,12 @@ const candidates = computed(() =>
   ),
 );
 const advisories = computed(() => review.value?.advisories ?? []);
+const pendingAdvisoryCount = computed(
+  () =>
+    advisories.value.filter(
+      (advisory) => advisory.review_status === "PENDING",
+    ).length,
+);
 const advisoryUnderReview = ref<CharterEligibilityAdvisory | null>(null);
 const advisoryDecision = ref<"APPROVED" | "REJECTED">("APPROVED");
 const advisoryReviewNote = ref("");
@@ -459,6 +465,21 @@ function closeAdvisoryReview(): void {
   advisoryUnderReview.value = null;
   advisoryReviewNote.value = "";
   advisoryError.value = "";
+}
+
+function advisoryTitle(advisory: CharterEligibilityAdvisory): string {
+  let title = advisory.condition_text.split(/[：:]/, 1)[0].trim();
+  title = title.replace(/[，,]?所有专业请谨慎填报[。.]?$/, "");
+  title = title.replace(/谨慎填报的?专业$/, "").replace(/者$/, "");
+  return title.trim() || "体检提醒";
+}
+
+function advisoryScopeLabel(
+  advisory: CharterEligibilityAdvisory,
+): string {
+  return advisory.scope_basis === "ALL_MAJORS_EXPLICIT"
+    ? "适用于全部专业"
+    : `适用于 ${advisory.major_names.length} 个专业`;
 }
 
 async function submitAdvisoryReview(): Promise<void> {
@@ -1635,9 +1656,17 @@ function parseDiagnosticLocation(
             <small>当前有效规则</small>
             <strong>{{ candidates.length }} 条</strong>
           </span>
-          <span>
+          <a
+            v-if="advisories.length"
+            href="#charter-advisories"
+            class="charter-rule-set-jump"
+          >
             <small>资格风险提醒</small>
             <strong>{{ advisories.length }} 条</strong>
+          </a>
+          <span v-else>
+            <small>资格风险提醒</small>
+            <strong>0 条</strong>
           </span>
         </div>
         <button type="button" :disabled="!canApproveCharter" @click="approveCharter">
@@ -2131,103 +2160,115 @@ function parseDiagnosticLocation(
             </p>
           </div>
         </div>
-      </article>
-    </section>
-
-    <article
-      v-if="advisories.length"
-      class="admin-panel charter-advisory-panel"
-    >
-      <header class="charter-panel-header">
-        <div>
-          <span class="panel-kicker">资格风险提醒</span>
-          <h2>{{ advisories.length }} 条待审核提醒</h2>
-          <p>
-            这些内容不构成硬性资格规则，不会过滤专业或改变推荐顺序。
-          </p>
-        </div>
-      </header>
-      <div class="charter-rule-list">
-        <article
-          v-for="advisory in advisories"
-          :key="advisory.advisory_id"
-          class="charter-rule-card"
+        <section
+          v-if="advisories.length"
+          id="charter-advisories"
+          class="charter-advisory-panel"
         >
-          <header>
-            <span class="rule-marker">提醒</span>
+          <header class="charter-advisory-header">
+            <div>
+              <span class="panel-kicker">资格风险提醒</span>
+              <h3>{{ advisories.length }} 条资格风险提醒</h3>
+              <p>不参与资格判定，不会过滤专业或改变推荐顺序。</p>
+            </div>
             <span
               class="admin-status"
               :data-tone="
-                advisory.review_status === 'APPROVED'
-                  ? 'success'
-                  : advisory.review_status === 'REJECTED'
-                    ? 'danger'
-                    : 'warning'
+                pendingAdvisoryCount ? 'warning' : 'success'
               "
             >
               {{
-                advisory.review_status === "APPROVED"
-                  ? "已确认"
-                  : advisory.review_status === "REJECTED"
-                    ? "已拒绝"
-                    : "待审核"
+                pendingAdvisoryCount
+                  ? `${pendingAdvisoryCount} 条待审核`
+                  : "全部已确认"
               }}
             </span>
           </header>
-          <div class="charter-rule-statement">
-            <div class="charter-rule-field" data-kind="scope">
-              <span>提醒条件</span>
-              <p>{{ advisory.condition_text }}</p>
-            </div>
-            <div class="charter-rule-field" data-kind="logic">
-              <span>提醒文案</span>
-              <p>{{ advisory.message }}</p>
-            </div>
+          <div class="charter-advisory-list">
+            <details
+              v-for="advisory in advisories"
+              :key="advisory.advisory_id"
+              class="charter-advisory-card"
+              :data-status="advisory.review_status.toLowerCase()"
+              :open="advisory.review_status === 'PENDING'"
+            >
+              <summary>
+                <span class="rule-marker">提醒</span>
+                <span class="charter-advisory-title">
+                  <strong>{{ advisoryTitle(advisory) }}</strong>
+                  <small>{{ advisoryScopeLabel(advisory) }}</small>
+                </span>
+                <span
+                  class="admin-status"
+                  :data-tone="
+                    advisory.review_status === 'APPROVED'
+                      ? 'success'
+                      : advisory.review_status === 'REJECTED'
+                        ? 'danger'
+                        : 'warning'
+                  "
+                >
+                  {{
+                    advisory.review_status === "APPROVED"
+                      ? "已确认"
+                      : advisory.review_status === "REJECTED"
+                        ? "已拒绝"
+                        : "待审核"
+                  }}
+                </span>
+              </summary>
+              <div class="charter-advisory-body">
+                <div class="charter-rule-field" data-kind="scope">
+                  <span>提醒条件</span>
+                  <p>{{ advisory.condition_text }}</p>
+                </div>
+                <p class="charter-advisory-scope">
+                  {{
+                    advisory.scope_basis === "ALL_MAJORS_EXPLICIT"
+                      ? "适用范围：全部专业"
+                      : `适用范围：${advisory.major_names.join("、")}`
+                  }}
+                </p>
+                <details class="technical-details">
+                  <summary>查看原文证据</summary>
+                  <p
+                    v-for="evidence in advisory.evidence"
+                    :key="evidence.evidence_id"
+                  >
+                    {{ evidence.quote }}
+                  </p>
+                </details>
+                <p v-if="advisory.review_note" class="charter-advisory-note">
+                  审核说明：{{ advisory.review_note }}
+                </p>
+                <div class="charter-rule-actions">
+                  <button
+                    type="button"
+                    class="charter-complete-review-button"
+                    :disabled="
+                      busy || advisory.review_status !== 'PENDING'
+                    "
+                    @click="openAdvisoryReview(advisory, 'APPROVED')"
+                  >
+                    确认提醒
+                  </button>
+                  <button
+                    type="button"
+                    class="secondary compact-button"
+                    :disabled="
+                      busy || advisory.review_status !== 'PENDING'
+                    "
+                    @click="openAdvisoryReview(advisory, 'REJECTED')"
+                  >
+                    标记错误
+                  </button>
+                </div>
+              </div>
+            </details>
           </div>
-          <p class="charter-rule-template-applicability">
-            {{
-              advisory.scope_basis === "ALL_MAJORS_EXPLICIT"
-                ? "适用范围：全部专业"
-                : `适用范围：${advisory.major_names.join("、")}`
-            }}
-          </p>
-          <details class="technical-details">
-            <summary>查看原文证据</summary>
-            <p
-              v-for="evidence in advisory.evidence"
-              :key="evidence.evidence_id"
-            >
-              {{ evidence.quote }}
-            </p>
-          </details>
-          <p v-if="advisory.review_note">
-            审核说明：{{ advisory.review_note }}
-          </p>
-          <div class="charter-rule-actions">
-            <button
-              type="button"
-              class="charter-complete-review-button"
-              :disabled="
-                busy || advisory.review_status !== 'PENDING'
-              "
-              @click="openAdvisoryReview(advisory, 'APPROVED')"
-            >
-              确认提醒
-            </button>
-            <button
-              type="button"
-              class="secondary compact-button"
-              :disabled="
-                busy || advisory.review_status !== 'PENDING'
-              "
-              @click="openAdvisoryReview(advisory, 'REJECTED')"
-            >
-              标记错误
-            </button>
-          </div>
-        </article>
-      </div>
-    </article>
+        </section>
+      </article>
+    </section>
 
     <div
       v-if="advisoryUnderReview"
