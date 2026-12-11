@@ -181,6 +181,7 @@ type AdminStore interface {
 	CompleteCharterRuleExtractionReview(context.Context, string, string, string) (CharterRuleReview, error)
 	ConfirmCharterRuleAllMajors(context.Context, string, CharterRuleScopeConfirmationInput) (CharterRuleReview, error)
 	SetCharterRuleSourceUnitDisposition(context.Context, string, CharterRuleSourceUnitDispositionInput) (CharterRuleReview, error)
+	ReviewCharterEligibilityAdvisory(context.Context, string, CharterEligibilityAdvisoryReviewInput) (CharterRuleReview, error)
 	PublishRuleExtractionSkill(context.Context, string, string) (RuleExtractionSkill, error)
 	PromoteCandidate(context.Context, string, string) (string, int, error)
 	AttestCoverage(context.Context, string, string, string, map[string]any, string) error

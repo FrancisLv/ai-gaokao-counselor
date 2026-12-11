@@ -348,6 +348,112 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("reviews eligibility advisories without treating them as rules", async () => {
+    const payload = reviewPayload() as any;
+    payload.advisories = [
+      {
+        advisory_id: "advisory-1",
+        advisory_key: "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+        doc_id: "charter:00000000-0000-0000-0000-000000000001",
+        source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        kind: "HEALTH",
+        condition_text: "色盲、色弱",
+        message: "色盲、色弱考生请谨慎填报。",
+        severity: "CAUTION",
+        scope_basis: "NAMED_MAJORS",
+        major_names: ["农学", "园艺"],
+        audience_field: "physical_exam.color_vision",
+        audience_values: ["COLOR_WEAK", "COLOR_BLIND"],
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        review_note: "",
+        content_sha256: "a".repeat(64),
+        evidence: [
+          {
+            evidence_id: "advisory-evidence-1",
+            source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+            quote: "色盲、色弱谨慎填报的专业：农学、园艺。",
+            start: 0,
+            end: 22,
+            quote_sha256: "b".repeat(64),
+            source_unit_sha256: "c".repeat(64),
+            role: "CONDITION",
+          },
+        ],
+      },
+    ];
+    let submitted: Record<string, unknown> = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1:review"
+        ) {
+          submitted = JSON.parse(String(init?.body ?? "{}"));
+          payload.advisories[0].review_status = "APPROVED";
+          payload.advisories[0].review_note = submitted.review_note;
+          return jsonResponse(payload);
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const panel = wrapper.get(".charter-advisory-panel");
+    expect(panel.text()).toContain("色盲、色弱");
+    expect(panel.text()).toContain("农学、园艺");
+    expect(panel.text()).toContain("不会过滤专业");
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "确认提醒")!
+      .trigger("click");
+    const modal = wrapper.get(".coverage-modal");
+    await modal.get("textarea").setValue("提醒条件和专业范围准确。");
+    await modal
+      .findAll("button")
+      .find((button) => button.text() === "确认提醒")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(submitted).toMatchObject({
+      doc_id: "charter:00000000-0000-0000-0000-000000000001",
+      decision: "APPROVED",
+      review_note: "提醒条件和专业范围准确。",
+    });
+    expect(wrapper.text()).toContain("资格风险提醒已确认");
+    wrapper.unmount();
+  });
+
   it("opens the batch and document requested by the materials page", async () => {
     history.replaceState(
       {},

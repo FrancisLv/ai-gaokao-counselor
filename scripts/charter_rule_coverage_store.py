@@ -9,6 +9,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from canonical_json import sha256_json
 from charter_rule_source_units import (
     HardCueInventory,
     RuleSourceUnit,
@@ -147,6 +148,106 @@ def _insert_current_mapping(
         """,
         (batch_id, unit_id, candidate_id, generation),
     )
+
+
+def _persist_eligibility_advisory(
+    conn,
+    *,
+    batch_id: str,
+    doc_id: str,
+    revision_id: str,
+    unit: RuleSourceUnit,
+    advisory: dict[str, Any],
+) -> None:
+    advisory_key = str(advisory["advisory_key"])
+    advisory_id = uuid5(
+        NAMESPACE_URL,
+        f"{batch_id}:{unit.unit_id}:{advisory_key}",
+    )
+    content_sha256 = sha256_json(
+        {
+            "advisory_key": advisory_key,
+            "source_unit_id": unit.unit_id,
+            "kind": advisory["kind"],
+            "condition_text": advisory["condition_text"],
+            "message": advisory["message"],
+            "severity": advisory["severity"],
+            "scope_basis": advisory["scope_basis"],
+            "major_names": list(advisory["major_names"]),
+            "audience_field": advisory.get("audience_field") or None,
+            "audience_values": list(advisory.get("audience_values") or ()),
+            "evidence": [
+                {
+                    "source_unit_id": evidence["source_unit_id"],
+                    "quote": evidence["quote"],
+                    "start_offset": evidence["start_offset"],
+                    "end_offset": evidence["end_offset"],
+                    "quote_sha256": evidence["quote_sha256"],
+                    "source_unit_sha256": evidence[
+                        "source_unit_sha256"
+                    ],
+                    "role": evidence["role"],
+                }
+                for evidence in advisory["evidence"]
+            ],
+        }
+    )
+    conn.execute(
+        """
+        INSERT INTO eligibility_advisory (
+            advisory_id, batch_id, doc_id, revision_id, source_unit_id,
+            advisory_key, kind, condition_text, message, severity,
+            scope_basis, major_names, audience_field, audience_values,
+            content_sha256
+        ) VALUES (
+            %s::uuid, %s::uuid, %s, %s::uuid, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s
+        )
+        ON CONFLICT (batch_id, source_unit_id, advisory_key) DO NOTHING
+        """,
+        (
+            str(advisory_id),
+            batch_id,
+            doc_id,
+            revision_id,
+            unit.unit_id,
+            advisory_key,
+            advisory["kind"],
+            advisory["condition_text"],
+            advisory["message"],
+            advisory["severity"],
+            advisory["scope_basis"],
+            list(advisory["major_names"]),
+            advisory.get("audience_field") or None,
+            list(advisory.get("audience_values") or ()),
+            content_sha256,
+        ),
+    )
+    for ordinal, evidence in enumerate(advisory["evidence"]):
+        conn.execute(
+            """
+            INSERT INTO eligibility_advisory_evidence (
+                batch_id, advisory_id, ordinal, source_unit_id, quote,
+                start_offset, end_offset, quote_sha256,
+                source_unit_sha256, evidence_role
+            ) VALUES (
+                %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s
+            )
+            ON CONFLICT (batch_id, advisory_id, ordinal) DO NOTHING
+            """,
+            (
+                batch_id,
+                str(advisory_id),
+                ordinal,
+                evidence["source_unit_id"],
+                evidence["quote"],
+                evidence["start_offset"],
+                evidence["end_offset"],
+                evidence["quote_sha256"],
+                evidence["source_unit_sha256"],
+                evidence["role"],
+            ),
+        )
 
 
 def persist_rule_source_coverage(
@@ -527,6 +628,16 @@ def persist_source_unit_extraction(
                 decided_by="rule-extraction-worker",
                 extraction_version=result.extraction_version,
             )
+            if outcome.disposition == "ADVISORY":
+                for advisory in outcome.advisories:
+                    _persist_eligibility_advisory(
+                        conn,
+                        batch_id=batch_id,
+                        doc_id=doc_id,
+                        revision_id=result.source_units.revision_id,
+                        unit=unit,
+                        advisory=dict(advisory),
+                    )
             unit_candidates = candidates_by_unit.get(unit.unit_id, [])
             if not unit_candidates and outcome.disposition == "UNSUPPORTED":
                 unit_candidates = [

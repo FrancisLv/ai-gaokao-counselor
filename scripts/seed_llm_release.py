@@ -34,8 +34,8 @@ RULE_EXTRACT_PROMPT_VERSION = "v9"
 RULE_EXTRACT_SCHEMA_KEY = "m8_rule_extract_v1"
 RULE_EXTRACT_SCHEMA_VERSION = "v7"
 RULE_EXTRACT_UNITS_PROMPT_KEY = "m8_rule_extract_units"
-RULE_EXTRACT_UNITS_PROMPT_VERSION = "v2"
-RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v1"
+RULE_EXTRACT_UNITS_PROMPT_VERSION = "v3"
+RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v2"
 RULE_EXTRACT_UNITS_SCHEMA_VERSION = "v1"
 RULE_REEXTRACT_UNITS_PROMPT_KEY = "m8_rule_reextract_units"
 RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v2"
@@ -152,6 +152,9 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "必须为请求中的每个 unit_id 返回且只返回一条处置，不得遗漏、重复或新增单元。"
     "RULE 仅用于明确禁止、限报、不得录取或不符合者退档的硬性资格要求；"
     "ADVISORY 用于建议、慎重、不适宜等不产生 FAIL 的提醒；"
+    "ADVISORY 必须为每个独立条件生成 advisories 项，其他处置的 advisories 必须为空。"
+    "advisories 只记录 HEALTH 提醒的 condition_text、scope_basis、major_names、"
+    "audience_field、audience_values 和逐字 evidence；不能输出专业计划代码。"
     "NOT_RELEVANT 用于与报考录取资格无关的内容；"
     "无法由允许画像字段准确表达时返回 UNSUPPORTED 并说明原因。"
     "RULE 必须至少包含一条规则；其他处置的 rules 必须为空。"
@@ -664,6 +667,56 @@ def rule_extract_units_schema() -> dict:
         "uniqueItems": True,
         "items": {"type": "string", "minLength": 1, "maxLength": 128},
     }
+    advisory_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "kind",
+            "condition_text",
+            "scope_basis",
+            "major_names",
+            "audience_field",
+            "audience_values",
+            "evidence",
+        ],
+        "properties": {
+            "kind": {"type": "string", "enum": ["HEALTH"]},
+            "condition_text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+            },
+            "scope_basis": {
+                "type": "string",
+                "enum": ["NAMED_MAJORS", "ALL_MAJORS_EXPLICIT"],
+            },
+            "major_names": {
+                "type": "array",
+                "maxItems": 64,
+                "uniqueItems": True,
+                "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                },
+            },
+            "audience_field": {
+                "type": ["string", "null"],
+                "enum": [
+                    None,
+                    "physical_exam.color_vision",
+                    "physical_exam.color_discrimination",
+                ],
+            },
+            "audience_values": {
+                "type": "array",
+                "maxItems": 8,
+                "uniqueItems": True,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "evidence": rule_schema["properties"]["evidence"],
+        },
+    }
     return {
         "type": "object",
         "additionalProperties": False,
@@ -680,6 +733,7 @@ def rule_extract_units_schema() -> dict:
                         "unit_id",
                         "disposition",
                         "rules",
+                        "advisories",
                         "review_note",
                     ],
                     "properties": {
@@ -700,6 +754,11 @@ def rule_extract_units_schema() -> dict:
                             "type": "array",
                             "maxItems": 20,
                             "items": rule_schema,
+                        },
+                        "advisories": {
+                            "type": "array",
+                            "maxItems": 20,
+                            "items": advisory_schema,
                         },
                         "review_note": {
                             "type": "string",

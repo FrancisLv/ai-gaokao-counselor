@@ -100,6 +100,15 @@ func loadCharterRuleReadiness(
 	}
 	facts.Units = units
 	facts.Coverage = coverage
+	facts.Advisories, err = loadCharterEligibilityAdvisories(
+		ctx,
+		querier,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		return charterRuleReadinessFacts{}, err
+	}
 	facts.ParseQuality, err = loadCharterParseQuality(
 		ctx,
 		querier,
