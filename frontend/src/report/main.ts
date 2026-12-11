@@ -8,7 +8,6 @@ import {
   saveWishlistDraft,
 } from "../api/gateway";
 import type {
-  ReportEligibilityAdvisory,
   ReportMajor,
   RunView,
   WishlistDraft,
@@ -17,6 +16,7 @@ import type {
 } from "../api/types";
 import {
   canExportPdf,
+  advisoryAffectedMajorCount,
   candidateSections,
   candidateIntroduction,
   candidateTierGroups,
@@ -26,6 +26,7 @@ import {
   reportVerificationLabel,
   renderHistoricalScope,
   schoolDisplayTitle,
+  visibleMajorAdvisories,
 } from "./model";
 import {
   canSaveDraft,
@@ -655,7 +656,7 @@ function renderSchoolGroup(
             </span>
           </div>
           <p>${escapeHtml(candidateIntroduction(school))}</p>
-          ${renderGroupAdvisorySummary(school)}
+          ${renderGroupAdvisorySummary(school, selected, included)}
           ${
             school.history.length
               ? `
@@ -729,14 +730,6 @@ function renderSchoolGroup(
   `;
 }
 
-function visibleMajorAdvisories(
-  major: ReportMajor,
-): ReportEligibilityAdvisory[] {
-  return (major.advisories ?? []).filter(
-    (advisory) => advisory.displayState !== "SUPPRESSED",
-  );
-}
-
 function renderMajorAdvisoryBadge(major: ReportMajor): string {
   const advisories = visibleMajorAdvisories(major);
   if (!advisories.length) return "";
@@ -788,11 +781,19 @@ function renderPrintMajorAdvisory(major: ReportMajor): string {
 
 function renderGroupAdvisorySummary(
   school: ReturnType<typeof candidateSections>[number],
+  selected: ReportMajor[],
+  included: boolean,
 ): string {
-  const summary = school.advisorySummary;
-  if (!summary || summary.affectedMajorCount === 0) return "";
+  const affectedMajorCount = included
+    ? advisoryAffectedMajorCount(selected)
+    : school.advisorySummary?.affectedMajorCount ?? 0;
+  if (affectedMajorCount === 0) return "";
   return `<p class="group-advisory-summary">
-    本组 ${summary.affectedMajorCount} 个专业有体检提醒
+    ${
+      included
+        ? `已选专业中 ${affectedMajorCount} 个有体检提醒`
+        : `本组 ${affectedMajorCount} 个专业有体检提醒`
+    }
   </p>`;
 }
 
