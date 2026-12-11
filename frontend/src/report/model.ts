@@ -55,6 +55,24 @@ export type CandidateTierGroup = {
   schools: CandidateSection[];
 };
 
+export function visibleMajorAdvisories(
+  major: NonNullable<FormalReportSection["majors"]>[number],
+): NonNullable<
+  NonNullable<FormalReportSection["majors"]>[number]["advisories"]
+> {
+  return (major.advisories ?? []).filter(
+    (advisory) => advisory.displayState !== "SUPPRESSED",
+  );
+}
+
+export function advisoryAffectedMajorCount(
+  majors: NonNullable<FormalReportSection["majors"]>,
+): number {
+  return majors.filter(
+    (major) => visibleMajorAdvisories(major).length > 0,
+  ).length;
+}
+
 export function reportMajorRows(
   section: FormalReportSection,
 ): NonNullable<FormalReportSection["majors"]> {

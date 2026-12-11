@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  advisoryAffectedMajorCount,
   canExportPdf,
   candidateTierGroups,
   candidateIntroduction,
@@ -9,6 +10,7 @@ import {
   rankPercentile,
   reportVerificationLabel,
   renderHistoricalScope,
+  visibleMajorAdvisories,
 } from "./model";
 import type { CandidateSection } from "./model";
 
@@ -159,6 +161,55 @@ describe("candidate tier groups", () => {
     expect(section.majors?.[0].advisories?.[0].displayState).toBe(
       "MATCHED",
     );
+  });
+});
+
+describe("draft advisory counts", () => {
+  it("counts only selected majors with visible advisories", () => {
+    const advisory = {
+      advisoryId: "advisory-1",
+      advisoryKey: "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+      kind: "HEALTH",
+      label: "体检提醒",
+      conditionText: "色盲、色弱",
+      message: "色盲、色弱考生请谨慎填报。",
+      severity: "CAUTION",
+      sourceUnitId: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+      evidenceQuote: "色盲、色弱谨慎填报。",
+      scopeBasis: "NAMED_MAJORS",
+      displayState: "MATCHED" as const,
+      contentSha256: "a".repeat(64),
+    };
+    const majors = [
+      {
+        majorCode: "11",
+        majorName: "农学",
+        subjectReq: "",
+        duration: "四年",
+        probabilityDataYears: 1,
+        recommended: true,
+        recommendationRank: 1,
+        selectable: true,
+        unavailableReason: "",
+        advisories: [advisory],
+      },
+      {
+        majorCode: "12",
+        majorName: "计算机",
+        subjectReq: "",
+        duration: "四年",
+        probabilityDataYears: 1,
+        recommended: true,
+        recommendationRank: 2,
+        selectable: true,
+        unavailableReason: "",
+        advisories: [{ ...advisory, displayState: "SUPPRESSED" as const }],
+      },
+    ];
+
+    expect(advisoryAffectedMajorCount(majors)).toBe(1);
+    expect(visibleMajorAdvisories(majors[0])).toHaveLength(1);
+    expect(visibleMajorAdvisories(majors[1])).toEqual([]);
   });
 });
 
