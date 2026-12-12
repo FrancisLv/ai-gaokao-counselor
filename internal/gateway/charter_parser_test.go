@@ -412,6 +412,64 @@ func TestDefaultCharterTextParserInfersAttachmentTableWithoutNumberColumn(t *tes
 	}
 }
 
+func TestDefaultCharterTextParserKeepsNarrativeAttachmentRulesAsBody(t *testing.T) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"第七章 联系方式\n"+
+				"第三十一条 学校招生联系方式\n"+
+				"招生咨询电话：0000-00000000\n"+
+				"附件2：\n"+
+				"因患部分疾病学校可不予录取、有关专业可不予录取和不宜就读的专业一览表\n"+
+				"二、患有下列疾病者，学校以下专业可不予录取\n"+
+				"1.轻度色觉异常（俗称色弱）不能录取的专业：化学、应用化学。\n"+
+				"2.色觉异常Ⅱ度（俗称色盲）不能录取的专业：除色弱专业外，还包括动画。\n"+
+				"3.不能准确识别红、黄、绿、蓝、紫各种颜色者不能录取的专业：除上述专业外，还包括会计学。\n"+
+				"三、患有下列疾病不宜就读的专业\n"+
+				"1.任何一眼矫正到4.8镜片度数大于400度的，不宜就读测控技术与仪器专业。\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	var weak, blind, discrimination, advisory *CharterStructureBlock
+	for index := range result.Structure.Blocks {
+		block := &result.Structure.Blocks[index]
+		switch {
+		case strings.Contains(block.Text, "俗称色弱"):
+			weak = block
+		case strings.Contains(block.Text, "俗称色盲"):
+			blind = block
+		case strings.Contains(block.Text, "不能准确识别红、黄、绿、蓝、紫"):
+			discrimination = block
+		case strings.Contains(block.Text, "不宜就读测控技术与仪器"):
+			advisory = block
+		}
+	}
+	for name, block := range map[string]*CharterStructureBlock{
+		"color weak":           weak,
+		"color blind":          blind,
+		"color discrimination": discrimination,
+		"advisory":             advisory,
+	} {
+		if block == nil {
+			t.Fatalf("%s block not found: %#v", name, result.Structure.Blocks)
+		}
+		if block.Role != "BODY" {
+			t.Fatalf("%s role = %q block = %#v", name, block.Role, block)
+		}
+		if !strings.Contains(strings.Join(block.SectionPath, " > "), "附件2") {
+			t.Fatalf("%s section = %#v", name, block.SectionPath)
+		}
+	}
+}
+
 func TestDefaultCharterTextParserDiagnosesIncompleteHTMLTable(t *testing.T) {
 	parser := DefaultCharterTextParser{}
 	result, err := parser.Parse(

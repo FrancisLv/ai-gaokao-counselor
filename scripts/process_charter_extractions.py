@@ -60,6 +60,7 @@ from charter_rule_coverage_store import (
 )
 from charter_rule_extraction_rollout import resolve_worker_policy
 from charter_rule_source_units import (
+    HARD_CUE_INVENTORY_VERSION,
     UNITIZATION_VERSION,
     RuleSourceUnit,
     RuleSourceUnitSet,
@@ -1725,7 +1726,8 @@ def process_charter_batch(
                             unitization_version or UNITIZATION_VERSION
                         ),
                         hard_cue_inventory_version=(
-                            hard_cue_inventory_version or "hard-cues-v3"
+                            hard_cue_inventory_version
+                            or HARD_CUE_INVENTORY_VERSION
                         ),
                         source_snapshot_sha256=(
                             snapshot
@@ -2977,7 +2979,8 @@ def process_source_unit_reextraction(
     if requested_set - known_set:
         raise ValueError("REEXTRACTION_JOB_UNIT_SET_MISMATCH")
     hard_cue_inventory_version = str(
-        job.get("hard_cue_inventory_version") or "hard-cues-v3"
+        job.get("hard_cue_inventory_version")
+        or HARD_CUE_INVENTORY_VERSION
     )
     cue_inventory = inventory_hard_cues(
         unit_set.units,

@@ -272,8 +272,9 @@ def derive_physical_restriction_candidates(
     chunk: dict[str, Any],
     plan_rows: list[dict[str, Any]],
     province_adapter: ProvinceAdapter | None = None,
+    analysis_text: str = "",
 ) -> list[dict[str, Any]]:
-    text = str(chunk["text"])
+    text = analysis_text or str(chunk["text"])
     color_identification_exclusions = ("不能准确识别", "显示器")
     weak_names = _line_major_names(
         text,

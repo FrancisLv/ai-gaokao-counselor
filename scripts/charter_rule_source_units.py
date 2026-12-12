@@ -10,8 +10,8 @@ from typing import Any
 from canonical_json import sha256_json
 
 
-UNITIZATION_VERSION = "source-units-v4"
-HARD_CUE_INVENTORY_VERSION = "hard-cues-v3"
+UNITIZATION_VERSION = "source-units-v5"
+HARD_CUE_INVENTORY_VERSION = "hard-cues-v4"
 
 _ARTICLE_RE = re.compile(
     r"(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+条"
@@ -40,7 +40,7 @@ _HARD_CUE_PATTERNS = (
     ),
     (
         "PHYSICAL_EXAM",
-        re.compile(r"色弱|色盲|色觉|视力|听力|身高|体检"),
+        re.compile(r"色弱|色盲|色觉|视力|听力|身高|体检|不宜就读"),
     ),
     ("GENDER", re.compile(r"性别|男生|女生|男性|女性")),
     ("GRADUATE_STATUS", re.compile(r"应届|往届|毕业")),
@@ -127,6 +127,10 @@ def inventory_hard_cues(
         version=version,
         hits=tuple(hits),
     )
+
+
+def _text_has_hard_cue(value: str) -> bool:
+    return any(pattern.search(value) for _kind, pattern in _HARD_CUE_PATTERNS)
 
 
 @dataclass(frozen=True)
@@ -515,25 +519,35 @@ def _structure_rule_source_units(
     }
     units: list[RuleSourceUnit] = []
     excluded_plan_backed_subject_units = 0
+    in_attachment_rule_block = False
     for block in blocks:
         role = str(block.get("role") or "BODY")
         kind = str(block.get("kind") or "")
         if kind == "HEADING":
             continue
         article_label = str(block.get("article_label") or "").strip()
-        if role != "BODY":
-            if (
-                role != "CONTEXT"
-                or not article_label
-                or article_label in body_article_labels
-                or not str(block.get("text") or "").startswith(
-                    article_label
-                )
-            ):
-                continue
         value = str(block.get("text") or "")
         if not value:
             continue
+        if (
+            role == "CONTEXT"
+            and not article_label
+            and _text_has_hard_cue(value)
+        ):
+            in_attachment_rule_block = True
+        if role != "BODY":
+            article_context = (
+                role == "CONTEXT"
+                and article_label
+                and article_label not in body_article_labels
+                and value.startswith(article_label)
+            )
+            if not article_context and not (
+                role == "CONTEXT" and in_attachment_rule_block
+            ):
+                continue
+        elif in_attachment_rule_block:
+            in_attachment_rule_block = False
         table = block.get("table")
         table_id = (
             str(table.get("table_id") or "")

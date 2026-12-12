@@ -27,6 +27,7 @@ from charter_rule_semantics import (
     deduplicate_rule_semantics,
 )
 from charter_rule_source_units import (
+    HARD_CUE_INVENTORY_VERSION,
     UNITIZATION_VERSION,
     HardCueInventory,
     RuleSourceUnit,
@@ -97,7 +98,7 @@ class CharterRuleExtractionPolicy:
     schema_key: str = SOURCE_UNIT_SCHEMA_KEY
     schema_version: str = SOURCE_UNIT_SCHEMA_VERSION
     unitization_version: str = UNITIZATION_VERSION
-    hard_cue_inventory_version: str = "hard-cues-v3"
+    hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION
     source_snapshot_sha256: str = ""
     feedback_context: str = ""
 
@@ -1621,6 +1622,7 @@ class SourceUnitCharterRuleExtraction:
             deterministic = self._deterministic_physical_candidates(
                 request,
                 unit,
+                units,
             )
             model_candidates = candidates_by_unit.get(unit.unit_id, [])
             if not deterministic:
@@ -1675,6 +1677,7 @@ class SourceUnitCharterRuleExtraction:
         self,
         request: CharterRuleExtractionRequest,
         unit: RuleSourceUnit,
+        all_units: tuple[RuleSourceUnit, ...] = (),
     ) -> list[dict[str, Any]]:
         province = (
             request.charter.provinces[0]
@@ -1686,6 +1689,36 @@ class SourceUnitCharterRuleExtraction:
             if len(request.charter.batches) == 1
             else ""
         )
+        units = list(
+            all_units
+            or (
+                request.source_units.units
+                if request.source_units is not None
+                else ()
+            )
+        )
+        unit_index = next(
+            (
+                index
+                for index, candidate in enumerate(units)
+                if candidate.unit_id == unit.unit_id
+            ),
+            -1,
+        )
+        physical_context = [unit.text]
+        if unit_index > 0 and re.search(
+            r"色弱|色盲|色觉|不能准确识别|显示器",
+            unit.text,
+        ):
+            for previous in reversed(units[:unit_index]):
+                if previous.source_section != unit.source_section:
+                    break
+                if not re.search(
+                    r"色弱|色盲|色觉|不能准确识别|显示器",
+                    previous.text,
+                ):
+                    break
+                physical_context.insert(0, previous.text)
         chunk = {
             "doc_id": request.charter.document_id,
             "source_unit_id": unit.unit_id,
@@ -1703,7 +1736,59 @@ class SourceUnitCharterRuleExtraction:
             chunk=chunk,
             plan_rows=[dict(row) for row in request.plan.rows],
             province_adapter=request.plan.province_adapter,
+            analysis_text="\n".join(physical_context),
         )
+        current_text = unit.text
+        has_weak = bool(re.search(r"色弱|轻度色觉异常", current_text))
+        has_blind = bool(
+            re.search(r"色盲|色觉异常II度|色觉异常Ⅱ度", current_text)
+        )
+        has_discrimination = bool(
+            re.search(r"不能准确识别|显示器", current_text)
+        )
+        multiple_conditions = (
+            len([line for line in current_text.splitlines() if line.strip()])
+            > 1
+            or len(re.findall(r"(?m)^\s*[0-9]{1,3}[.、]", current_text))
+            > 1
+        )
+        if multiple_conditions:
+            allowed_reasons = [
+                prefix
+                for enabled, prefix in (
+                    (has_weak, "COLOR_WEAK_"),
+                    (has_blind, "COLOR_BLIND_"),
+                    (has_discrimination, "COLOR_DISCRIMINATION_"),
+                )
+                if enabled
+            ]
+        elif has_discrimination:
+            allowed_reasons = ["COLOR_DISCRIMINATION_"]
+        elif has_blind:
+            allowed_reasons = ["COLOR_BLIND_"]
+        elif has_weak:
+            allowed_reasons = ["COLOR_WEAK_"]
+        else:
+            allowed_reasons = []
+        if allowed_reasons:
+            candidates = [
+                candidate
+                for candidate in candidates
+                if any(
+                    str(
+                        (
+                            candidate.get("normalized_rule")
+                            if isinstance(
+                                candidate.get("normalized_rule"),
+                                Mapping,
+                            )
+                            else {}
+                        ).get("reason_code")
+                        or ""
+                    ).startswith(reason)
+                    for reason in allowed_reasons
+                )
+            ]
         for candidate in candidates:
             normalized_rule = candidate.get("normalized_rule")
             if not isinstance(normalized_rule, dict):

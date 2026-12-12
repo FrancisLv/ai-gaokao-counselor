@@ -3551,6 +3551,84 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(scopes["COLOR_WEAK"], ["61"])
         self.assertEqual(scopes["COLOR_BLIND"], ["61", "62"])
 
+    def test_attachment_color_rules_inherit_across_separate_units(self) -> None:
+        text = (
+            "第七章 联系方式\n"
+            "第三十一条 学校招生联系方式\n"
+            "附件2：\n"
+            "二、患有下列疾病者，学校以下专业可不予录取\n"
+            "1.轻度色觉异常（俗称色弱）不能录取的专业：化学等专业。\n"
+            "2.色觉异常Ⅱ度（俗称色盲）不能录取的专业：除同轻度色觉异常外，还包括动画等专业。\n"
+            "3.不能准确识别红、黄、绿、蓝、紫各种颜色者不能录取的专业："
+            "除同轻度色觉异常、色觉异常Ⅱ度两类列出专业外，还包括会计学等专业。\n"
+        )
+        plan_rows = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "71",
+                "major_name": "化学",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（02）",
+                "major_code": "72",
+                "major_name": "动画",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（03）",
+                "major_code": "73",
+                "major_name": "会计学",
+                "major_note": "",
+            },
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型漏抽，由确定性体检规则兜底。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, model, plan_rows=plan_rows)
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        scopes = {
+            candidate["normalized_rule"]["expression"]["value"]: candidate[
+                "normalized_rule"
+            ]["scope"]["major_codes"]
+            for candidate in result.candidates
+            if candidate.get("source_priority") == 0
+        }
+        self.assertEqual(scopes["COLOR_WEAK"], ["71"])
+        self.assertEqual(scopes["COLOR_BLIND"], ["71", "72"])
+        self.assertEqual(
+            scopes["IMPAIRED"],
+            ["71", "72", "73"],
+        )
+
     def test_all_majors_exception_survives_template_reprojection(
         self,
     ) -> None:

@@ -510,7 +510,7 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
         for hit in inventory.hits:
             hits_by_unit.setdefault(hit.unit_id, set()).add(hit.cue_kind)
 
-        self.assertEqual(inventory.version, "hard-cues-v3")
+        self.assertEqual(inventory.version, "hard-cues-v4")
         self.assertIn("LIMITED_ENROLLMENT", hits_by_unit[units.units[0].unit_id])
         self.assertIn("PHYSICAL_EXAM", hits_by_unit[units.units[2].unit_id])
         self.assertNotIn(units.units[1].unit_id, hits_by_unit)
@@ -853,6 +853,82 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
         self.assertNotIn("职高对口", table_rows[0].text)
         self.assertNotIn("动物科学", table_rows[0].text)
 
+    def test_narrative_attachment_hard_cues_are_not_dropped_as_context(self) -> None:
+        text = (
+            "第七章 联系方式\n"
+            "第三十一条 学校招生联系方式\n"
+            "招生咨询电话：0000-00000000\n"
+            "附件2：\n"
+            "二、患有下列疾病者，学校以下专业可不予录取\n"
+            "1.轻度色觉异常（俗称色弱）不能录取的专业：化学、应用化学。\n"
+            "2.色觉异常Ⅱ度（俗称色盲）不能录取的专业：除色弱专业外，还包括动画。\n"
+            "3.不能准确识别红、黄、绿、蓝、紫各种颜色者不能录取的专业：除上述专业外，还包括会计学。\n"
+            "三、患有下列疾病不宜就读的专业\n"
+            "1.任何一眼矫正到4.8镜片度数大于400度的，不宜就读测控技术与仪器专业。\n"
+        )
+        cursor = 0
+
+        def block(block_id: str, ordinal: int, value: str, role: str) -> dict:
+            nonlocal cursor
+            start = text.index(value, cursor)
+            cursor = start + len(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": role,
+                "section_path": [
+                    "第七章 联系方式",
+                    "第三十一条 学校招生联系方式",
+                ],
+                "article_label": (
+                    "第三十一条 学校招生联系方式"
+                    if role == "BODY"
+                    else ""
+                ),
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        values = text.rstrip("\n").splitlines()
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "4"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(
+                    f"pblk_{index}",
+                    index,
+                    value,
+                    "BODY" if index == 1 else "CONTEXT",
+                )
+                for index, value in enumerate(values)
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-narrative-attachment",
+            text=text,
+            structure=structure,
+            structure_sha256="a" * 64,
+        )
+
+        unit_text = "\n".join(unit.text for unit in result.units)
+        self.assertIn("俗称色弱", unit_text)
+        self.assertIn("俗称色盲", unit_text)
+        self.assertIn("不能准确识别红、黄、绿、蓝、紫", unit_text)
+        self.assertIn("不宜就读测控技术与仪器", unit_text)
+
     def test_semicolon_scoped_requirements_become_separate_units(self) -> None:
         text = (
             "第四章 招生专业及录取要求\n"
@@ -915,7 +991,7 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
             structure_sha256="a" * 64,
         )
 
-        self.assertEqual(result.unitization_version, "source-units-v4")
+        self.assertEqual(result.unitization_version, "source-units-v5")
         self.assertEqual(len(result.units), 3)
         self.assertIn("英语语种", result.units[0].text)
         self.assertIn("绘画基础", result.units[1].text)

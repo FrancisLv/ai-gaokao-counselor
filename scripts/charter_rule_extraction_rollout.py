@@ -11,7 +11,10 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from charter_rule_source_units import UNITIZATION_VERSION
+from charter_rule_source_units import (
+    HARD_CUE_INVENTORY_VERSION,
+    UNITIZATION_VERSION,
+)
 
 
 ROLLOUT_MODES = ("LEGACY", "SHADOW", "SOURCE_UNIT")
@@ -514,7 +517,7 @@ def _policy_payload(
     prompt_version: str = "v1",
     schema_version: str = "v1",
     unitization_version: str = UNITIZATION_VERSION,
-    hard_cue_inventory_version: str = "hard-cues-v3",
+    hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
 ) -> dict[str, Any]:
     if mode not in ROLLOUT_MODES:
         raise ValueError(
@@ -558,7 +561,7 @@ def activate_rollout_policy(
     prompt_version: str = "v1",
     schema_version: str = "v1",
     unitization_version: str = UNITIZATION_VERSION,
-    hard_cue_inventory_version: str = "hard-cues-v3",
+    hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
 ) -> dict[str, Any]:
     normalized_mode = str(mode or "").strip().upper()
     decision = evaluate_activation(mode=mode, evidence=evidence)

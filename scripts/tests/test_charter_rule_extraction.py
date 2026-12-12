@@ -133,7 +133,7 @@ class CharterRuleExtractionTests(unittest.TestCase):
         self.assertGreater(len(result.source_units.units), 0)
         self.assertEqual(
             result.hard_cue_inventory.version,
-            "hard-cues-v3",
+            "hard-cues-v4",
         )
         self.assertTrue(
             all(

@@ -47,6 +47,10 @@ var charterArticleHeadingPattern = regexp.MustCompile(
 	`(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+条[^\r\n]*)$`,
 )
 
+var charterAppendixHeadingPattern = regexp.MustCompile(
+	`^[ \t]*((?:附件|附表)(?:[一二三四五六七八九十百千万0-9]+)?[：:]?)[ \t]*(.*)$`,
+)
+
 type CharterParsedStructure struct {
 	SchemaVersion        string                      `json:"schema_version"`
 	Format               string                      `json:"format"`
@@ -273,6 +277,7 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 	sectionPath := []string{}
 	articleLabel := ""
 	hasArticles := false
+	inAppendix := false
 	for _, block := range blocks {
 		if block.Kind != CharterBlockHeading &&
 			charterArticleHeadingPattern.MatchString(
@@ -288,10 +293,21 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 		if text == "" {
 			continue
 		}
+		appendixLabel, isAppendix := charterAppendixHeading(text)
+		if isAppendix {
+			inAppendix = true
+			articleLabel = ""
+			sectionPath = []string{appendixLabel}
+			block.SectionPath = append([]string(nil), sectionPath...)
+			block.ArticleLabel = ""
+			block.Role = "CONTEXT"
+			continue
+		}
 		if block.Kind == CharterBlockHeading {
 			if match := charterChapterHeadingPattern.FindStringSubmatch(text); match != nil {
 				sectionPath = []string{match[1]}
 				articleLabel = ""
+				inAppendix = false
 				block.SectionPath = append([]string(nil), sectionPath...)
 				block.ArticleLabel = ""
 				block.Role = "CONTEXT"
@@ -299,6 +315,7 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 			}
 			if match := charterArticleHeadingPattern.FindStringSubmatch(text); match != nil {
 				articleLabel = match[1]
+				inAppendix = false
 				block.SectionPath = append(
 					append([]string(nil), sectionPath...),
 					articleLabel,
@@ -317,6 +334,7 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 		if match := charterChapterHeadingPattern.FindStringSubmatch(text); match != nil {
 			sectionPath = []string{match[1]}
 			articleLabel = ""
+			inAppendix = false
 			block.SectionPath = append([]string(nil), sectionPath...)
 			block.ArticleLabel = ""
 			block.Role = "CONTEXT"
@@ -327,6 +345,7 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 			label := text[matches[2]:matches[3]]
 			remainder := strings.TrimSpace(text[matches[1]:])
 			articleLabel = label
+			inAppendix = false
 			block.SectionPath = append(
 				append([]string(nil), sectionPath...),
 				articleLabel,
@@ -339,7 +358,7 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 			}
 			continue
 		}
-		if articleLabel == "" && hasArticles {
+		if articleLabel == "" && hasArticles && !inAppendix {
 			block.SectionPath = append([]string(nil), sectionPath...)
 			block.ArticleLabel = ""
 			block.Role = "CONTEXT"
@@ -355,6 +374,23 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 		block.ArticleLabel = articleLabel
 		block.Role = "BODY"
 	}
+}
+
+func charterAppendixHeading(value string) (string, bool) {
+	text := strings.TrimSpace(value)
+	match := charterAppendixHeadingPattern.FindStringSubmatch(text)
+	if match == nil {
+		return "", false
+	}
+	label := strings.TrimSpace(match[1])
+	remainder := strings.TrimSpace(match[2])
+	if remainder != "" {
+		if label == "附件" || label == "附表" {
+			return remainder, true
+		}
+		label += " " + remainder
+	}
+	return label, true
 }
 
 func annotateCharterTableCells(blocks []CharterStructureBlock) {
