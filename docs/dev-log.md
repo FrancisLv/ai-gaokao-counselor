@@ -2,6 +2,25 @@
 
 项目开发过程中遇到的决策、踩坑与解决方案。
 
+## 2026-12-12 政策范围健康提醒与多条款复用
+
+- 湖南科技大学第三十条第一项使用“谨慎填报相关专业”，既没有列出具体专业，也没有明确
+  适用于所有专业。模型误报 `ALL_MAJORS_EXPLICIT` 后被证据门禁拒绝，错误为
+  `RULE_MODEL_OUTPUT_MALFORMED: all-major advisory requires explicit scope evidence`。
+- 新增 `POLICY_SCOPED` 提醒范围。该范围必须绑定一个或多个已审核共享政策条款，不生成
+  招生计划专业绑定，只在报告级“填报提醒”展示一次；审核页显示“按相关政策条款核对拟报
+  专业”，不再冒充全部专业。
+- 模型仍误报 `ALL_MAJORS_EXPLICIT` 时，确定性后处理在满足“官方政策引用 + 相关专业 +
+  无专业名称”时规范为 `POLICY_SCOPED`，并只把错误的 `MAJOR_SCOPE` 降为 `SUPPORT`
+  证据；普通“所有专业”提醒不受影响。
+- 共享政策匹配器升级为一条提醒可同时绑定多个明确条款。第三十条第一项现在可解析为
+  `article-1` 与 `article-3/item-1` 至 `article-3/item-8`，不再因多个条款误判歧义。
+- 新增迁移 112，允许 `POLICY_SCOPED` 且要求 `major_names` 为空；提醒发布与 readiness
+  不再要求该类提醒绑定招生计划专业，但提醒确认仍要求有效政策引用。
+- 配置 release `rel_charter_extract_2025_v17` 已注册更新后的 Prompt/Schema 并发布；
+  抽取 worker 已切换 v17。验证通过：Python 210 项、Go 全量 check/test、前端 142 项及
+  Vite 生产构建；专用库端到端报告测试通过。
+
 ## 2026-12-12 材料管理页来源信息与修订操作优化
 
 - 材料列表底部原样展示 `ADMISSIONS_SITE`、`SOURCE_DECLARED` 和内部 `school_id`，审核员
