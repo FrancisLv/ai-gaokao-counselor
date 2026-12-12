@@ -265,7 +265,9 @@ describe("charter rule review page", () => {
         throw new Error(`unexpected request: ${url}`);
       }),
     );
-    const wrapper = mount(CharterRuleReviewPage);
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
     await flushPromises();
 
     expect(wrapper.text()).toContain("第一章 总则");
@@ -350,6 +352,48 @@ describe("charter rule review page", () => {
 
   it("reviews eligibility advisories without treating them as rules", async () => {
     const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version =
+      "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    const advisorySourceText =
+      "第十七条 体检提醒\n色盲、色弱谨慎填报的专业：农学、园艺。";
+    const advisoryRelatedText =
+      "第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。";
+    payload.source_units = [
+      {
+        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "第二章 录取规则 > 第十七条 外语语种",
+        start: 0,
+        end: advisorySourceText.length,
+        text: advisorySourceText,
+        text_sha256: "f".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["PHYSICAL_EXAM"],
+        disposition: "ADVISORY",
+        candidate_ids: [],
+      },
+      {
+        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        clause_group_id: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+        source_section: "第二章 录取规则 > 第十八条 定向就业生",
+        start: payload.full_text.indexOf("第十八条"),
+        end:
+          payload.full_text.indexOf("第十八条") +
+          advisoryRelatedText.length,
+        text: advisoryRelatedText,
+        text_sha256: "e".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["PHYSICAL_EXAM"],
+        disposition: "ADVISORY",
+        candidate_ids: [],
+      },
+    ];
     payload.advisories = [
       {
         advisory_id: "advisory-1",
@@ -379,6 +423,17 @@ describe("charter rule review page", () => {
             quote_sha256: "b".repeat(64),
             source_unit_sha256: "c".repeat(64),
             role: "CONDITION",
+          },
+          {
+            evidence_id: "advisory-evidence-2",
+            source_unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+            quote:
+              "学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+            start: 0,
+            end: 26,
+            quote_sha256: "f".repeat(64),
+            source_unit_sha256: "e".repeat(64),
+            role: "SUPPORT",
           },
         ],
         policy_references: [
@@ -453,7 +508,9 @@ describe("charter rule review page", () => {
       }),
     );
 
-    const wrapper = mount(CharterRuleReviewPage);
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
     await flushPromises();
 
     const panel = wrapper.get(".charter-advisory-panel");
@@ -484,6 +541,17 @@ describe("charter rule review page", () => {
               "https://yz.chsi.com.cn/example",
         ),
     ).toBe(true);
+    const sourceClause = wrapper
+      .findAll(".charter-clause.source-unit")
+      .find((clause) => clause.text().includes("外语语种"))!;
+    const scrollSpy = vi.fn();
+    sourceClause.element.scrollIntoView = scrollSpy;
+    await panel.get(".advisory-locate-button").trigger("click");
+    expect(scrollSpy).toHaveBeenCalled();
+    expect(sourceClause.classes()).toContain("advisory-target");
+    expect(wrapper.findAll(".charter-clause.advisory-target")).toHaveLength(
+      2,
+    );
     const confirmButton = panel
       .findAll("button")
       .find((button) => button.text() === "确认提醒")!;

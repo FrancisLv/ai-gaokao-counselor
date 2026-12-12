@@ -4012,6 +4012,34 @@ details[open] > .charter-details-summary::after {
   border-top: 1px solid #edf0f4;
 }
 
+.charter-advisory-locate-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.advisory-locate-button {
+  width: auto;
+  min-height: 32px;
+  margin: 0;
+  padding: 6px 11px;
+  border: 1px solid #cfdceb;
+  border-radius: 8px;
+  background: #f7faff;
+  color: #355f91;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.advisory-locate-button:hover {
+  border-color: #aec6e3;
+  background: #edf5ff;
+}
+
+.advisory-locate-button:focus-visible {
+  outline: 2px solid rgb(70 113 174 / 24%);
+  outline-offset: 2px;
+}
+
 .advisory-confirm-button,
 .advisory-reject-button {
   width: auto;
@@ -4177,6 +4205,12 @@ details[open] > .charter-details-summary::after {
   border-color: #7ea6d8;
   background: #f2f7ff;
   box-shadow: 0 0 0 2px rgb(55 119 196 / 8%);
+}
+
+.charter-clause.advisory-target {
+  border-color: #d7a83d;
+  background: #fffaf0;
+  box-shadow: 0 0 0 2px rgb(215 168 61 / 14%);
 }
 
 .charter-clause > header,

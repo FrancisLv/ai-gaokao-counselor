@@ -74,6 +74,7 @@ const selectedProvinces = ref<string[]>([]);
 const selectedDocumentID = ref("");
 const selectedCandidateID = ref("");
 const selectedClauseID = ref("");
+const selectedAdvisoryClauseIDs = ref<string[]>([]);
 const unitFilter = ref<RuleSourceUnitFilter>("all");
 const parseDiagnosticFilter = ref<"ALL" | "BLOCKER" | "WARNING" | "INFO">(
   "ALL",
@@ -570,6 +571,7 @@ async function selectBatch(
   selectedDocumentID.value = preferredDocumentID;
   selectedCandidateID.value = "";
   selectedClauseID.value = "";
+  selectedAdvisoryClauseIDs.value = [];
   await loadReview();
   if (
     preferredDocumentID &&
@@ -751,6 +753,7 @@ async function selectDocument(event: Event): Promise<void> {
   selectedDocumentID.value = value;
   selectedCandidateID.value = "";
   selectedClauseID.value = "";
+  selectedAdvisoryClauseIDs.value = [];
   await run(loadReview);
 }
 
@@ -821,6 +824,7 @@ function candidateClause(candidateID: string): CharterClause | null {
 
 function focusCandidate(candidate: CharterRuleReviewCandidate): void {
   selectedCandidateID.value = candidate.candidate_id;
+  selectedAdvisoryClauseIDs.value = [];
   const clause = candidateClause(candidate.candidate_id);
   selectedClauseID.value = clause?.clauseId ?? "";
   document
@@ -830,6 +834,7 @@ function focusCandidate(candidate: CharterRuleReviewCandidate): void {
 
 function focusRuleCard(candidateID: string): void {
   selectedCandidateID.value = candidateID;
+  selectedAdvisoryClauseIDs.value = [];
   const clause = candidateClause(candidateID);
   selectedClauseID.value = clause?.clauseId ?? "";
   document
@@ -840,6 +845,33 @@ function focusRuleCard(candidateID: string): void {
 function focusClause(clause: CharterClause): void {
   selectedClauseID.value = clause.clauseId;
   selectedCandidateID.value = "";
+  selectedAdvisoryClauseIDs.value = [];
+}
+
+function focusAdvisory(advisory: CharterEligibilityAdvisory): void {
+  const sourceUnitIDs = new Set(
+    [
+      advisory.source_unit_id,
+      ...advisory.evidence.map((evidence) => evidence.source_unit_id),
+    ].filter(Boolean),
+  );
+  const targets = clauses.value.filter((clause) =>
+    (clause.sourceUnitIDs ?? [clause.clauseId]).some((unitID) =>
+      sourceUnitIDs.has(unitID),
+    ),
+  );
+  if (!targets.length) {
+    notice.value = "这条提醒没有匹配到左侧章程条款，请检查原文证据。";
+    return;
+  }
+  selectedCandidateID.value = "";
+  selectedClauseID.value = "";
+  selectedAdvisoryClauseIDs.value = targets.map(
+    (clause) => clause.clauseId,
+  );
+  document
+    .getElementById(`clause-${targets[0].clauseId}`)
+    ?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 function openWrongFeedback(candidate: CharterRuleReviewCandidate): void {
@@ -1866,6 +1898,9 @@ function parseDiagnosticLocation(
               active: selectedClauseID === clause.clauseId,
               'has-rules': clause.candidateIDs.length,
               'source-unit': Boolean(clause.sourceUnit),
+              'advisory-target': selectedAdvisoryClauseIDs.includes(
+                clause.clauseId,
+              ),
               unresolved: clause.sourceUnit?.disposition === '',
               'hard-cue': clause.sourceUnit?.hard_cue,
             }"
@@ -2226,6 +2261,15 @@ function parseDiagnosticLocation(
                 </span>
               </summary>
               <div class="charter-advisory-body">
+                <div class="charter-advisory-locate-row">
+                  <button
+                    type="button"
+                    class="advisory-locate-button"
+                    @click.stop="focusAdvisory(advisory)"
+                  >
+                    定位原文
+                  </button>
+                </div>
                 <div class="charter-rule-field" data-kind="scope">
                   <span>提醒条件</span>
                   <p>{{ advisory.condition_text }}</p>
