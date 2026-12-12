@@ -130,15 +130,29 @@ func matchSharedPolicyReference(
 	hasPotentialMention := sharedPolicyMentionPattern.MatchString(compact)
 
 	identityIDs := []string{}
+	aliasOwners := map[string][]string{}
 	for _, item := range catalog {
 		aliases := append([]string{item.PolicyTitle}, item.Aliases...)
 		for _, alias := range aliases {
-			if alias != "" && strings.Contains(
+			compactAlias := compactPolicyText(alias)
+			if compactAlias != "" && strings.Contains(
 				compact,
-				compactPolicyText(alias),
+				compactAlias,
 			) {
+				aliasOwners[compactAlias] = append(
+					aliasOwners[compactAlias],
+					item.PolicyIdentityID,
+				)
 				identityIDs = append(identityIDs, item.PolicyIdentityID)
 				break
+			}
+		}
+	}
+	for _, owners := range aliasOwners {
+		if len(uniqueSortedStrings(owners)) > 1 {
+			return sharedPolicyMatch{
+				ErrorCode: sharedPolicyReferenceAmbiguousCode,
+				ErrorText: "该提醒匹配到多份共享政策文件，无法唯一确定政策依据。",
 			}
 		}
 	}
@@ -152,52 +166,59 @@ func matchSharedPolicyReference(
 			ErrorText: "该提醒引用了外部政策，但系统尚未收录对应共享政策文件。",
 		}
 	}
-	if len(identityIDs) > 1 {
-		return sharedPolicyMatch{
-			ErrorCode: sharedPolicyReferenceAmbiguousCode,
-			ErrorText: "该提醒匹配到多份共享政策文件，无法唯一确定政策依据。",
-		}
-	}
-
-	identityAliases := []string{}
-	for _, item := range catalog {
-		if item.PolicyIdentityID == identityIDs[0] {
-			identityAliases = append(
-				identityAliases,
-				item.PolicyTitle,
-			)
-			identityAliases = append(identityAliases, item.Aliases...)
-		}
-	}
-	identityAliases = uniqueSortedStrings(identityAliases)
-	clausePaths := policyAdjacentClausePaths(
-		compact,
-		identityAliases,
-	)
-	if len(clausePaths) == 0 {
-		return sharedPolicyMatch{
-			ErrorCode: sharedPolicyClauseMissingCode,
-			ErrorText: "该提醒引用了共享政策文件，但没有明确可识别的政策条款。",
-		}
-	}
 	matches := []sharedPolicyClauseCatalogItem{}
-	for _, clausePath := range clausePaths {
-		pathMatches := []sharedPolicyClauseCatalogItem{}
+	for _, identityID := range identityIDs {
+		identityAliases := []string{}
 		for _, item := range catalog {
-			if item.PolicyIdentityID == identityIDs[0] &&
-				item.ClausePath == clausePath {
-				pathMatches = append(pathMatches, item)
+			if item.PolicyIdentityID == identityID {
+				identityAliases = append(
+					identityAliases,
+					item.PolicyTitle,
+				)
+				identityAliases = append(identityAliases, item.Aliases...)
 			}
 		}
-		if len(pathMatches) != 1 {
+		identityAliases = uniqueSortedStrings(identityAliases)
+		clausePaths := policyAdjacentClausePaths(
+			compact,
+			identityAliases,
+		)
+		if len(clausePaths) == 0 {
+			for _, item := range catalog {
+				if item.PolicyIdentityID == identityID &&
+					!strings.Contains(item.ClausePath, "/") {
+					clausePaths = append(clausePaths, item.ClausePath)
+				}
+			}
+			clausePaths = uniqueSortedStrings(clausePaths)
+		}
+		if len(clausePaths) == 0 {
 			return sharedPolicyMatch{
 				ErrorCode: sharedPolicyClauseMissingCode,
-				ErrorText: "该提醒引用的政策条款尚未收录或不唯一，需补充政策资料。",
+				ErrorText: "该提醒引用了共享政策文件，但没有明确可识别的政策条款。",
 			}
 		}
-		matches = append(matches, pathMatches[0])
+		for _, clausePath := range clausePaths {
+			pathMatches := []sharedPolicyClauseCatalogItem{}
+			for _, item := range catalog {
+				if item.PolicyIdentityID == identityID &&
+					item.ClausePath == clausePath {
+					pathMatches = append(pathMatches, item)
+				}
+			}
+			if len(pathMatches) != 1 {
+				return sharedPolicyMatch{
+					ErrorCode: sharedPolicyClauseMissingCode,
+					ErrorText: "该提醒引用的政策条款尚未收录或不唯一，需补充政策资料。",
+				}
+			}
+			matches = append(matches, pathMatches[0])
+		}
 	}
 	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].PolicyIdentityID != matches[j].PolicyIdentityID {
+			return matches[i].PolicyIdentityID < matches[j].PolicyIdentityID
+		}
 		return matches[i].ClausePath < matches[j].ClausePath
 	})
 	references := make(

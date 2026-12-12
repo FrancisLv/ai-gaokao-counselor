@@ -17,9 +17,39 @@ ASSET = (
     / "policies"
     / "national-physical-exam-guidance-2003.json"
 )
+HEPATITIS_NOTICE_ASSET = (
+    ROOT
+    / "data"
+    / "policies"
+    / "national-hepatitis-b-test-notice-2010.json"
+)
 
 
 class SharedPolicyAssetTests(unittest.TestCase):
+    def test_builds_whole_hepatitis_notice_policy(self) -> None:
+        draft = seed_shared_policy_asset.build_policy_draft(
+            seed_shared_policy_asset.load_asset(HEPATITIS_NOTICE_ASSET)
+        )
+
+        self.assertEqual(
+            draft.policy_key,
+            "national_hepatitis_b_test_notice_2010",
+        )
+        self.assertEqual(draft.document_number, "教学厅〔2010〕2号")
+        self.assertEqual(
+            [clause.clause_path for clause in draft.clauses],
+            [
+                "article-1",
+                "article-2",
+                "article-3",
+                "article-1/item-1",
+                "article-2/item-1",
+                "article-3/item-1",
+            ],
+        )
+        self.assertIn("取消普通高等学校招生学生入学身体检查乙肝项目检测", draft.full_text)
+        self.assertIn("ALT，简称转氨酶", draft.full_text)
+
     def test_asset_builds_complete_hierarchical_clause_index(self) -> None:
         draft = seed_shared_policy_asset.build_policy_draft(
             seed_shared_policy_asset.load_asset(ASSET)

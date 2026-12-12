@@ -244,7 +244,23 @@ def build_policy_draft(
             }
         )
 
-    if "article-1" not in seen_keys or "article-3/item-5" not in seen_keys:
+    required_clauses = raw.get("required_clause_paths", ["article-1"])
+    if (
+        not isinstance(required_clauses, list)
+        or not required_clauses
+        or any(
+            not isinstance(path, str)
+            or not re.fullmatch(
+                r"article-[0-9]+(?:/item-[0-9]+)*",
+                path,
+            )
+            for path in required_clauses
+        )
+    ):
+        raise SharedPolicyAssetError(
+            "SHARED_POLICY_REQUIRED_CLAUSE_PATHS_INVALID"
+        )
+    if any(path not in seen_keys for path in required_clauses):
         raise SharedPolicyAssetError(
             "SHARED_POLICY_REQUIRED_CLAUSES_MISSING"
         )

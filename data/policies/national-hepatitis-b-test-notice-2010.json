@@ -1,0 +1,63 @@
+{
+  "policy_key": "national_hepatitis_b_test_notice_2010",
+  "title": "关于普通高等学校招生学生入学身体检查取消乙肝项目检测有关问题的通知",
+  "document_number": "教学厅〔2010〕2号",
+  "issuers": [
+    "教育部办公厅",
+    "卫生部办公厅"
+  ],
+  "jurisdiction": "全国",
+  "aliases": [
+    "取消乙肝项目检测有关问题的通知",
+    "关于普通高等学校招生学生入学身体检查取消乙肝项目检测有关问题的通知",
+    "教学厅〔2010〕2号"
+  ],
+  "official_url": "http://www.moe.gov.cn/srcsite/A15/moe_776/s3258/",
+  "user_facing_url": "https://yz.chsi.com.cn/",
+  "backup_url": "https://www.sceea.cn/",
+  "promulgated_on": "2010-02-20",
+  "published_on": "2010-02-20",
+  "retrieved_at": "2026-12-12T00:00:00+08:00",
+  "validity_note": "截至 2026-12-12 核验，通知文号、发布机关和正文内容已作为受控资产保存；主管机构稳定详情页后续补录时需创建新修订版。",
+  "revision_label": "moe-2026-12-12",
+  "required_clause_paths": [
+    "article-1",
+    "article-2",
+    "article-3"
+  ],
+  "document": {
+    "heading": "关于普通高等学校招生学生入学身体检查取消乙肝项目检测有关问题的通知",
+    "sections": [
+      {
+        "key": "article-1",
+        "heading": "一、取消普通高等学校招生学生入学身体检查乙肝项目检测",
+        "items": [
+          {
+            "key": "item-1",
+            "text": "取消普通高等学校招生学生入学身体检查乙肝项目检测。乙肝项目检测是指乙肝病毒感染标志物检测，包括乙肝病毒表面抗原、乙肝病毒表面抗体、乙肝病毒e抗原、乙肝病毒e抗体、乙肝病毒核心抗体和乙肝病毒脱氧核糖核酸检测等。"
+          }
+        ]
+      },
+      {
+        "key": "article-2",
+        "heading": "二、继续保留丙氨酸氨基转移酶检测",
+        "items": [
+          {
+            "key": "item-1",
+            "text": "继续保留丙氨酸氨基转移酶（ALT，简称转氨酶）检测作为体检项目。如果受检者转氨酶正常，不得进行乙肝项目检测；如果转氨酶异常，可进一步明确诊断。"
+          }
+        ]
+      },
+      {
+        "key": "article-3",
+        "heading": "三、其他体检要求仍按原规定执行",
+        "items": [
+          {
+            "key": "item-1",
+            "text": "普通高等学校招生学生入学身体检查的其他要求，仍按照《普通高等学校招生体检工作指导意见》（教学〔2003〕3号）执行。"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -179,6 +179,52 @@ func TestSharedPolicyReferenceRejectsMultiplePolicyIdentities(t *testing.T) {
 	}
 }
 
+func TestSharedPolicyReferenceMatchesMultipleWholePolicies(t *testing.T) {
+	catalog := sharedPolicyTestCatalog()
+	notice := sharedPolicyClauseCatalogItem{
+		PolicyIdentityID: "hepatitis_b_test_notice_2010",
+		PolicyTitle:      "关于普通高等学校招生学生入学身体检查取消乙肝项目检测有关问题的通知",
+		DocumentNumber:   "教学厅〔2010〕2号",
+		Issuers:          []string{"教育部办公厅", "卫生部办公厅"},
+		Aliases:          []string{"取消乙肝项目检测有关问题的通知", "教学厅〔2010〕2号"},
+		RevisionID:       "policy_revision_hepatitis_b_test_notice",
+		RevisionLabel:    "moe-2026-12-12",
+		OfficialURL:      "https://www.moe.gov.cn/example",
+		UserFacingURL:    "https://yz.chsi.com.cn/example",
+		BackupURL:        "https://www.sceea.cn/example",
+		RevisionSHA256:   strings.Repeat("d", 64),
+		ClauseID:         "policy_clause_notice_article_1",
+		ClausePath:       "article-1",
+		ClauseHeading:    "一、取消普通高等学校招生学生入学身体检查乙肝项目检测",
+		ClauseText:       "一、取消普通高等学校招生学生入学身体检查乙肝项目检测。",
+		ClauseSHA256:     strings.Repeat("e", 64),
+	}
+	catalog = append(catalog, notice)
+
+	match := matchSharedPolicyReference(
+		"专业体检要求按照《普通高等学校招生体检工作指导意见》"+
+			"（教学〔2003〕3号）和《关于普通高等学校招生学生入学"+
+			"身体检查取消乙肝项目检测有关问题的通知》"+
+			"（教学厅〔2010〕2号）规定执行。",
+		catalog,
+	)
+
+	if match.ErrorCode != "" {
+		t.Fatalf("match = %#v", match)
+	}
+	if len(match.References) != 2 {
+		t.Fatalf("references = %#v", match.References)
+	}
+	identities := map[string]bool{}
+	for _, reference := range match.References {
+		identities[reference.PolicyIdentityID] = true
+	}
+	if !identities["national_physical_exam_guidance_2003"] ||
+		!identities["hepatitis_b_test_notice_2010"] {
+		t.Fatalf("references = %#v", match.References)
+	}
+}
+
 func TestSharedPolicyClauseNumberParsesChineseNumbers(t *testing.T) {
 	for value, expected := range map[string]int{
 		"一":    1,
