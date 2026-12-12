@@ -235,9 +235,111 @@ function mergeSourceUnitsWithFullCharter(
       ]),
     ];
   }
-  return [...clauses, ...unmatched]
+  const attachmentClauses = unmatched.filter((clause) =>
+    Boolean(attachmentLabelAt(fullText, clause.start)),
+  );
+  const otherClauses = unmatched.filter(
+    (clause) => !attachmentLabelAt(fullText, clause.start),
+  );
+  if (attachmentClauses.length) {
+    const attachmentStart = Math.min(
+      ...attachmentClauses.map((clause) => clause.start),
+    );
+    const containing = clauses.find(
+      (clause) =>
+        clause.start < attachmentStart && clause.end > attachmentStart,
+    );
+    if (containing) {
+      const text = fullText.slice(containing.start, attachmentStart).trim();
+      containing.text = text;
+      containing.end = containing.start + text.length;
+    }
+  }
+  return [
+    ...clauses,
+    ...otherClauses,
+    ...mergeAttachmentClauses(fullText, attachmentClauses),
+  ]
     .sort((left, right) => left.start - right.start)
     .map((clause, index) => ({ ...clause, index }));
+}
+
+function mergeAttachmentClauses(
+  fullText: string,
+  unmatched: CharterClause[],
+): CharterClause[] {
+  const grouped = new Map<string, CharterClause[]>();
+  for (const clause of unmatched) {
+    const label = attachmentLabelAt(fullText, clause.start);
+    grouped.set(label, [...(grouped.get(label) ?? []), clause]);
+  }
+  return Array.from(grouped.entries()).map(([label, group]) => {
+    const start = Math.min(...group.map((clause) => clause.start));
+    const end = Math.max(...group.map((clause) => clause.end));
+    const text = fullText.slice(start, end).trim();
+    const sourceUnits = group
+      .map((clause) => clause.sourceUnit)
+      .filter((unit): unit is CharterRuleReviewSourceUnit => Boolean(unit));
+    const first = sourceUnits[0];
+    const candidateIDs = [
+      ...new Set(group.flatMap((clause) => clause.candidateIDs)),
+    ];
+    const sourceUnitIDs = [
+      ...new Set(group.flatMap((clause) => clause.sourceUnitIDs ?? [])),
+    ];
+    const dispositions = new Set(
+      sourceUnits.map((unit) => unit.disposition),
+    );
+    const failure = sourceUnits.find((unit) => unit.failure_code);
+    const sourceUnit: CharterRuleReviewSourceUnit | undefined = first
+      ? {
+          ...first,
+          text,
+          candidate_ids: candidateIDs,
+          hard_cue: sourceUnits.some((unit) => unit.hard_cue),
+          hard_cue_kinds: [
+            ...new Set(
+              sourceUnits.flatMap((unit) => unit.hard_cue_kinds),
+            ),
+          ],
+          disposition:
+            dispositions.size === 1 ? first.disposition : "",
+          failure_code: failure?.failure_code,
+          failure_message: failure?.failure_message,
+          attempt_count: Math.max(
+            0,
+            ...sourceUnits.map((unit) => unit.attempt_count ?? 0),
+          ),
+          split_depth: Math.max(
+            0,
+            ...sourceUnits.map((unit) => unit.split_depth ?? 0),
+          ),
+        }
+      : undefined;
+    return {
+      clauseId: `attachment_${label}_${start}`,
+      index: 0,
+      label,
+      sectionPath: label,
+      start,
+      end,
+      text,
+      candidateIDs,
+      sourceUnitIDs,
+      sourceUnit,
+    };
+  });
+}
+
+function attachmentLabelAt(fullText: string, start: number): string {
+  const pattern = /附件\s*([一二三四五六七八九十百千万0-9]+)?\s*[：:]/g;
+  let label = "";
+  for (const match of fullText
+    .slice(0, Math.min(fullText.length, start + 32))
+    .matchAll(pattern)) {
+    label = `附件${match[1] ?? ""}`;
+  }
+  return label;
 }
 
 function articleLabelFromSection(sectionPath: string): string {

@@ -616,6 +616,127 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("keeps charter attachments separate from numbered articles", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    const article =
+      "第三十一条 学校招生联系方式\n通信地址：湖南省湘潭市湘潭大学。";
+    const attachment =
+      "附件2：\n" +
+      "二、患有下列疾病者，学校以下专业可不予录取\n" +
+      "1.轻度色觉异常（俗称色弱）不能录取的专业：化学、应用化学。\n" +
+      "2.色觉异常Ⅱ度（俗称色盲）不能录取的专业：动画。\n" +
+      "3.不能准确识别颜色者不能录取的专业：会计学。";
+    payload.full_text = `第七章 联系方式\n${article}\n${attachment}`;
+    const articleStart = payload.full_text.indexOf(article);
+    const attachmentStart = payload.full_text.indexOf(attachment);
+    const unit = (
+      unitID: string,
+      groupID: string,
+      start: number,
+      text: string,
+      disposition: string,
+    ) => ({
+      unit_id: unitID,
+      clause_group_id: groupID,
+      source_section:
+        disposition === "RULE"
+          ? "第七章 联系方式 > 湘潭大学2025年普通本科招生专业一览表"
+          : "第七章 联系方式 > 第三十一条 学校招生联系方式",
+      start,
+      end: start + text.length,
+      text,
+      text_sha256: "a".repeat(64),
+      unit_type: "ARTICLE",
+      unit_role: "BODY",
+      hard_cue: disposition === "RULE",
+      hard_cue_kinds:
+        disposition === "RULE" ? ["PROHIBITION", "PHYSICAL_EXAM"] : [],
+      disposition,
+      candidate_ids: [],
+    });
+    payload.source_units = [
+      unit(
+        "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        articleStart,
+        article,
+        "NOT_RELEVANT",
+      ),
+      unit(
+        "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+        attachmentStart,
+        attachment,
+        "RULE",
+      ),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const clauseLabels = wrapper
+      .findAll(".charter-clause .clause-label")
+      .map((label) => label.text());
+    expect(
+      clauseLabels.filter((label) => label.includes("普通本科招生专业一览表")),
+    ).toHaveLength(0);
+    expect(
+      clauseLabels.filter((label) => label === "附件2"),
+    ).toHaveLength(1);
+    const articleClause = wrapper
+      .findAll(".charter-clause")
+      .find(
+        (clause) =>
+          clause.get(".clause-label").text() === "第三十一条",
+      )!;
+    expect(articleClause.text()).toContain("通信地址");
+    expect(articleClause.text()).not.toContain("俗称色弱");
+    const attachmentClause = wrapper
+      .findAll(".charter-clause")
+      .find(
+        (clause) => clause.get(".clause-label").text() === "附件2",
+      )!;
+    expect(attachmentClause.text()).toContain("俗称色弱");
+    expect(attachmentClause.text()).toContain("不能准确识别颜色");
+    wrapper.unmount();
+  });
+
   it("restores advisory review controls when the review request times out", async () => {
     const payload = eligibilityAdvisoryReviewPayload();
     let reviewAttempt = 0;
