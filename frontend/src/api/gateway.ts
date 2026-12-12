@@ -76,16 +76,20 @@ async function parseResponse<T>(response: Response): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function fetchAdminReview(
+async function fetchAdminReview<T>(
   input: RequestInfo | URL,
   init: RequestInit,
-): Promise<Response> {
+): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => {
     controller.abort();
   }, adminReviewRequestTimeoutMS);
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
+    const response = await fetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+    return await parseResponse<T>(response);
   } catch (cause) {
     if (controller.signal.aborted) {
       throw new GatewayError(
@@ -1131,7 +1135,7 @@ export async function reviewAdminCharterEligibilityAdvisory(input: {
   reviewNote: string;
   idempotencyKey: string;
 }): Promise<CharterRuleReview> {
-  const response = await fetchAdminReview(
+  return fetchAdminReview<CharterRuleReview>(
     `/v1/admin/charter-rule-reviews/${encodeURIComponent(
       input.batchId,
     )}/advisories/${encodeURIComponent(input.advisoryId)}:review`,
@@ -1146,7 +1150,6 @@ export async function reviewAdminCharterEligibilityAdvisory(input: {
       }),
     },
   );
-  return parseResponse<CharterRuleReview>(response);
 }
 
 export async function confirmAdminCharterRuleAllMajors(input: {
