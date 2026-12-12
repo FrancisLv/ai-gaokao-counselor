@@ -508,6 +508,25 @@ function stateTone(status: string): string {
   return "neutral";
 }
 
+function sourceUriTypeLabel(value: string): string {
+  return (
+    {
+      DOCUMENT_PAGE: "官方文件页",
+      ADMISSIONS_SITE: "招生信息网",
+      SCHOOL_SITE: "学校官网",
+    }[value] ?? "来源类型未标注"
+  );
+}
+
+function provenanceStatusLabel(value: string): string {
+  return (
+    {
+      SOURCE_DECLARED: "已声明官方来源",
+      UNVERIFIED_SOURCE: "来源尚未核实",
+    }[value] ?? "来源状态未标注"
+  );
+}
+
 function nextStepMessage(status: string): string {
   return (
     {
@@ -824,19 +843,56 @@ function nextStepMessage(status: string): string {
                 <strong>{{ item.file_name }}</strong>
                 <span class="admin-chip">{{ stateLabel(item.status) }}</span>
               </header>
-              <p>{{ item.title }} · {{ item.application_year }} · 学校 {{ item.school_id }}</p>
-              <p>
-                官方来源：{{ item.source_uri || "未提供" }}
-                · {{ item.source_uri_type || "未分类" }}
-                · {{ item.provenance_status }}
-              </p>
-              <p v-if="item.acquired_from_uri">
-                取得页：{{ item.acquired_from_uri }}
-              </p>
+              <div class="material-revision-title">
+                <strong>{{ item.title }}</strong>
+                <span>{{ item.application_year }} 年</span>
+              </div>
+              <div class="material-source-meta">
+                <div class="material-source-line">
+                  <span>官方来源</span>
+                  <a
+                    v-if="item.source_uri"
+                    :href="item.source_uri"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {{ item.source_uri }}
+                  </a>
+                  <em v-else>未提供</em>
+                </div>
+                <div class="material-source-tags">
+                  <span class="admin-chip">
+                    {{ sourceUriTypeLabel(item.source_uri_type) }}
+                  </span>
+                  <span
+                    class="admin-chip"
+                    :data-tone="
+                      item.provenance_status === 'SOURCE_DECLARED'
+                        ? 'success'
+                        : 'warning'
+                    "
+                  >
+                    {{ provenanceStatusLabel(item.provenance_status) }}
+                  </span>
+                </div>
+                <div
+                  v-if="item.acquired_from_uri"
+                  class="material-source-line is-secondary"
+                >
+                  <span>取得页</span>
+                  <a
+                    :href="item.acquired_from_uri"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {{ item.acquired_from_uri }}
+                  </a>
+                </div>
+              </div>
               <p v-if="item.error_message" class="admin-alert error">
                 {{ item.error_code }}：{{ item.error_message }}
               </p>
-              <footer>
+              <footer class="material-revision-footer">
                 <a
                   v-if="
                     item.status === 'REVIEW_READY' &&
@@ -847,22 +903,24 @@ function nextStepMessage(status: string): string {
                 >
                   审核这份章程
                 </a>
-                <button
-                  type="button"
-                  class="secondary"
-                  :disabled="!canReview || item.status === 'VOIDED'"
-                  @click="prepareCorrection(item)"
-                >
-                  上传更正版本
-                </button>
-                <button
-                  type="button"
-                  class="danger"
-                  :disabled="!canReview || item.status === 'VOIDED'"
-                  @click="openAction('void', item)"
-                >
-                  作废错误章程
-                </button>
+                <div class="material-revision-actions">
+                  <button
+                    type="button"
+                    class="material-correction-action"
+                    :disabled="!canReview || item.status === 'VOIDED'"
+                    @click="prepareCorrection(item)"
+                  >
+                    上传更正版本
+                  </button>
+                  <button
+                    type="button"
+                    class="material-void-action"
+                    :disabled="!canReview || item.status === 'VOIDED'"
+                    @click="openAction('void', item)"
+                  >
+                    作废错误章程
+                  </button>
+                </div>
               </footer>
             </article>
           </div>
@@ -919,10 +977,19 @@ function nextStepMessage(status: string): string {
             <button
               type="button"
               class="material-confirm"
+              :class="{
+                'material-danger-confirm': dialogAction === 'void',
+              }"
               :disabled="busy || (dialogAction === 'void' && !voidReason.trim())"
               @click="confirmAction"
             >
-              确认执行
+              {{
+                dialogAction === "void"
+                  ? "确认作废章程"
+                  : dialogAction === "parse"
+                    ? "确认解析"
+                    : "确认开始抽取"
+              }}
             </button>
           </footer>
         </template>

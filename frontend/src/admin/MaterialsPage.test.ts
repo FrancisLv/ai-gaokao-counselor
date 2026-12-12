@@ -170,6 +170,81 @@ describe("charter materials admin", () => {
     wrapper.unmount();
   });
 
+  it("shows reviewer-facing source labels without internal school or enum noise", async () => {
+    const batch = {
+      import_id: "charter_import_cccccccccccccccc",
+      source_channel: "MANUAL_UPLOAD",
+      manifest_sha256: "c".repeat(64),
+      status: "REVIEW_READY",
+      created_by: "reviewer",
+      created_at: "2026-12-12T10:00:00Z",
+      file_count: 1,
+      items: [
+        {
+          item_index: 0,
+          revision_id: "00000000-0000-0000-0000-000000000010",
+          charter_id: "00000000-0000-0000-0000-000000000011",
+          file_name: "湖南科技大学2025年招生章程.txt",
+          title: "湖南科技大学2025年全日制普通本科招生章程",
+          university_id: 2353,
+          school_id: "388",
+          application_year: 2025,
+          source_uri: "https://zs.hnust.edu.cn/charter",
+          source_uri_type: "ADMISSIONS_SITE",
+          status: "REVIEW_READY",
+          provenance_status: "SOURCE_DECLARED",
+          error_code: "",
+          error_message: "",
+          created_at: "2026-12-12T10:00:00Z",
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({ imports: [batch] });
+        }
+        if (
+          url ===
+          "/v1/admin/charter-imports/charter_import_cccccccccccccccc"
+        ) {
+          return jsonResponse(batch);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.find(".material-batch-card").trigger("click");
+    await flushPromises();
+
+    const card = wrapper.get(".task-card");
+    expect(card.text()).toContain("招生信息网");
+    expect(card.text()).toContain("已声明官方来源");
+    expect(card.text()).not.toContain("ADMISSIONS_SITE");
+    expect(card.text()).not.toContain("SOURCE_DECLARED");
+    expect(card.text()).not.toContain("学校 388");
+
+    const correction = card
+      .findAll("button")
+      .find((button) => button.text() === "上传更正版本");
+    const voidAction = card
+      .findAll("button")
+      .find((button) => button.text() === "作废错误章程");
+    expect(correction?.classes()).toContain("material-correction-action");
+    expect(voidAction?.classes()).toContain("material-void-action");
+    await voidAction!.trigger("click");
+    const confirm = wrapper.get(".material-confirm");
+    expect(confirm.text()).toBe("确认作废章程");
+    expect(confirm.classes()).toContain("material-danger-confirm");
+    wrapper.unmount();
+  });
+
   it("imports one file after inferring all metadata on the server", async () => {
     let importedManifest:
       | { documents?: Array<Record<string, unknown>> }
