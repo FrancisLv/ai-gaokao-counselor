@@ -121,6 +121,7 @@ class ReportEligibilityAdvisory:
     display_state: str
     content_sha256: str
     policy_references: tuple[ReportPolicyReference, ...] = ()
+    university_code: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1008,6 +1009,10 @@ def _report_payload(
         for year in preview["audit_basis"].get("sample_years", ())
     )
     candidates = _normalize_report_candidates(preview)
+    eligibility_advisories = _applicable_report_advisories(
+        eligibility_advisories,
+        candidates,
+    )
     candidate_sections = []
     unverified_facts = []
     for candidate in candidates:
@@ -1278,6 +1283,31 @@ def _advisory_payload(
             for reference in advisory.policy_references
         ]
     return payload
+
+
+def _applicable_report_advisories(
+    advisories: tuple[ReportEligibilityAdvisory, ...],
+    candidates: tuple[ReportCandidate, ...],
+) -> tuple[ReportEligibilityAdvisory, ...]:
+    applicable = []
+    for advisory in advisories:
+        for candidate in candidates:
+            if advisory.university_code != candidate.university_code:
+                continue
+            if advisory.scope_basis == "ALL_MAJORS_EXPLICIT":
+                applicable.append(advisory)
+                break
+            if (
+                advisory.scope_basis == "NAMED_MAJORS"
+                and advisory.major_group == candidate.major_group
+                and any(
+                    major.major_code == advisory.major_code
+                    for major in candidate.majors
+                )
+            ):
+                applicable.append(advisory)
+                break
+    return tuple(applicable)
 
 
 def _normalize_report_candidates(

@@ -5365,6 +5365,7 @@ class RunLifecycle:
                        COALESCE(binding.major_code, '') AS major_code,
                        COALESCE(binding.major_name, '') AS major_name,
                        COALESCE(evidence.quote, '') AS evidence_quote,
+                       school.enrollment_code AS university_code,
                        COALESCE(policy.references, '[]'::jsonb)
                            AS policy_references
                 FROM charter_rule_set ruleset
@@ -5376,6 +5377,10 @@ class RunLifecycle:
                 JOIN eligibility_advisory advisory
                   ON advisory.advisory_id = member.advisory_id
                  AND advisory.review_status = 'APPROVED'
+                JOIN charter_revision charter
+                  ON ruleset.doc_id = 'charter:' || charter.revision_id::text
+                JOIN university school
+                  ON school.id = charter.university_id
                 LEFT JOIN eligibility_advisory_binding binding
                   ON binding.rule_set_id = ruleset.rule_set_id
                  AND binding.advisory_id = advisory.advisory_id
@@ -5535,6 +5540,7 @@ class RunLifecycle:
                     display_state=display_state,
                     content_sha256=str(row["content_sha256"]),
                     policy_references=tuple(policy_references),
+                    university_code=str(row["university_code"] or ""),
                 )
             )
         return tuple(result)

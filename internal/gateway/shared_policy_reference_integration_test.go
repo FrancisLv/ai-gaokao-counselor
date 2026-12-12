@@ -28,6 +28,13 @@ func TestActiveSharedPolicyCatalogLoadsNestedClause(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		UPDATE policy_doc
+		SET review_status = 'PENDING_REVIEW'
+		WHERE review_status = 'ACTIVE'
+		  AND policy_identity_id IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
 
 	identityID := "test_physical_exam_" + uuid.NewString()[:8]
 	revisionID := "policy_revision_" + uuid.NewString()

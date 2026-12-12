@@ -155,6 +155,81 @@ func TestExecutionSnapshotIncludesEligibilityPolicyReference(t *testing.T) {
 	}
 }
 
+func TestExecutionSnapshotReusesOnePolicyRevisionForDifferentClauses(
+	t *testing.T,
+) {
+	ruleSet := CharterRuleSet{
+		RuleSetID:         "rule-set-policy-reuse",
+		BatchID:           "batch-policy-reuse",
+		DocID:             "charter:revision-policy-reuse",
+		Revision:          1,
+		RulesSHA256:       strings.Repeat("a", 64),
+		SelectedProvinces: []string{"湖南"},
+	}
+	policyReferences := []charterEligibilityPolicyReferenceIdentity{
+		{
+			PolicyIdentityID: "physical-exam",
+			RevisionID:       "revision-2026-12-12",
+			ClauseID:         "clause-article-1",
+			ClausePath:       "article-1",
+			RevisionSHA256:   strings.Repeat("b", 64),
+			ClauseSHA256:     strings.Repeat("c", 64),
+		},
+		{
+			PolicyIdentityID: "physical-exam",
+			RevisionID:       "revision-2026-12-12",
+			ClauseID:         "clause-article-3-item-5",
+			ClausePath:       "article-3/item-5",
+			RevisionSHA256:   strings.Repeat("b", 64),
+			ClauseSHA256:     strings.Repeat("d", 64),
+		},
+	}
+	advisories := []charterExecutionAdvisoryIdentity{
+		{
+			charterEligibilityAdvisoryIdentity: charterEligibilityAdvisoryIdentity{
+				AdvisoryID:       "advisory-1",
+				AdvisoryKey:      "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+				ContentSHA256:    strings.Repeat("e", 64),
+				PolicyReferences: policyReferences[:1],
+			},
+		},
+		{
+			charterEligibilityAdvisoryIdentity: charterEligibilityAdvisoryIdentity{
+				AdvisoryID:       "advisory-2",
+				AdvisoryKey:      "advisory_bbbbbbbbbbbbbbbbbbbbbbbb",
+				ContentSHA256:    strings.Repeat("f", 64),
+				PolicyReferences: policyReferences[1:],
+			},
+		},
+	}
+	snapshot, err := charterExecutionSnapshotIdentity(
+		ruleSet,
+		"release-policy-reuse",
+		strings.Repeat("1", 64),
+		json.RawMessage(`[]`),
+		nil,
+		nil,
+		nil,
+		advisories,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dependencies map[string]any
+	if err := json.Unmarshal(snapshot.Dependencies, &dependencies); err != nil {
+		t.Fatal(err)
+	}
+	items := dependencies["eligibility_advisories"].([]any)
+	first := items[0].(map[string]any)["policy_references"].([]any)[0].(map[string]any)
+	second := items[1].(map[string]any)["policy_references"].([]any)[0].(map[string]any)
+	if first["revision_id"] != second["revision_id"] {
+		t.Fatalf("policy revision was not reused: %#v / %#v", first, second)
+	}
+	if first["clause_path"] == second["clause_path"] {
+		t.Fatalf("distinct clauses collapsed: %#v / %#v", first, second)
+	}
+}
+
 func TestCharterRuleSetHashUsesSemanticIdentityNotCandidateUUID(t *testing.T) {
 	first := charterRuleCandidate{
 		CandidateID:            "candidate-random-a",

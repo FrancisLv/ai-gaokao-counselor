@@ -176,6 +176,7 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                     major_name="测试专业",
                     display_state="MATCHED",
                     content_sha256="a" * 64,
+                    university_code="U001",
                 ),
                 ReportEligibilityAdvisory(
                     advisory_id="advisory-2",
@@ -193,6 +194,7 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                     major_name="测试专业",
                     display_state="GENERIC",
                     content_sha256="b" * 64,
+                    university_code="U001",
                 ),
                 ReportEligibilityAdvisory(
                     advisory_id="advisory-school",
@@ -210,6 +212,7 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                     major_name="",
                     display_state="GENERIC",
                     content_sha256="c" * 64,
+                    university_code="U001",
                     policy_references=(
                         ReportPolicyReference(
                             policy_reference_id=(
@@ -247,6 +250,42 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                             clause_sha256="e" * 64,
                         ),
                     ),
+                ),
+                ReportEligibilityAdvisory(
+                    advisory_id="advisory-other-school",
+                    advisory_key="advisory_dddddddddddddddddddddddd",
+                    kind="HEALTH",
+                    label="体检提醒",
+                    condition_text="其他学校全体专业提醒",
+                    message="这条提醒不属于本报告推荐的学校。",
+                    severity="CAUTION",
+                    source_unit_id="rsu_dddddddddddddddddddddddd",
+                    evidence_quote="其他学校提醒。",
+                    scope_basis="ALL_MAJORS_EXPLICIT",
+                    major_group="",
+                    major_code="",
+                    major_name="",
+                    display_state="GENERIC",
+                    content_sha256="d" * 64,
+                    university_code="U999",
+                ),
+                ReportEligibilityAdvisory(
+                    advisory_id="advisory-other-school-major",
+                    advisory_key="advisory_eeeeeeeeeeeeeeeeeeeeeeee",
+                    kind="HEALTH",
+                    label="体检提醒",
+                    condition_text="其他学校同组专业提醒",
+                    message="院校代码不同，不能串入当前学校的专业行。",
+                    severity="CAUTION",
+                    source_unit_id="rsu_eeeeeeeeeeeeeeeeeeeeeeee",
+                    evidence_quote="其他学校专业提醒。",
+                    scope_basis="NAMED_MAJORS",
+                    major_group="01",
+                    major_code="M01",
+                    major_name="测试专业",
+                    display_state="GENERIC",
+                    content_sha256="e" * 64,
+                    university_code="U999",
                 ),
             )
 
@@ -368,6 +407,10 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
             policy_reference["official_view_url"].startswith("https://")
         )
         self.assertIn("六大类疾病", advisory_section["body"])
+        self.assertEqual(
+            len(advisory_section["advisories"]),
+            1,
+        )
         self.assertIn("招生计划数：120", candidate_section["body"])
         self.assertIn("2022、2023、2024", candidate_section["body"])
         self.assertTrue(candidate_section["citations"])
