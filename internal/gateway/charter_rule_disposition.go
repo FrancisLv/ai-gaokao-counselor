@@ -300,9 +300,9 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 	ctx context.Context,
 	accountID string,
 	input CharterEligibilityAdvisoryReviewInput,
-) (CharterRuleReview, error) {
+) (CharterEligibilityAdvisoryReviewResult, error) {
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
-		return CharterRuleReview{}, err
+		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
 	input.BatchID = strings.TrimSpace(input.BatchID)
 	input.DocID = strings.TrimSpace(input.DocID)
@@ -314,16 +314,23 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 		input.AdvisoryID == "" || input.ReviewNote == "" ||
 		input.IdempotencyKey == "" ||
 		(input.Decision != "APPROVED" && input.Decision != "REJECTED") {
-		return CharterRuleReview{}, ErrAdminConflict
+		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return CharterRuleReview{}, err
+		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var status, contentSHA256 string
+	var reviewedBy, reviewedAt, reviewNote string
 	if err := tx.QueryRow(ctx, `
-		SELECT review_status, content_sha256
+		SELECT review_status, content_sha256,
+		       COALESCE(reviewed_by, ''),
+		       COALESCE(
+		           to_char(reviewed_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS OF'),
+		           ''
+		       ),
+		       review_note
 		FROM eligibility_advisory
 		WHERE advisory_id = $1::uuid
 		  AND batch_id = $2::uuid
@@ -332,10 +339,16 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 		input.AdvisoryID,
 		input.BatchID,
 		input.DocID,
-	).Scan(&status, &contentSHA256); errors.Is(err, pgx.ErrNoRows) {
-		return CharterRuleReview{}, ErrAdminNotFound
+	).Scan(
+		&status,
+		&contentSHA256,
+		&reviewedBy,
+		&reviewedAt,
+		&reviewNote,
+	); errors.Is(err, pgx.ErrNoRows) {
+		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminNotFound
 	} else if err != nil {
-		return CharterRuleReview{}, err
+		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
 	var existingDecision, existingNote, existingSHA string
 	err = tx.QueryRow(ctx, `
@@ -352,23 +365,24 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 		if existingDecision != input.Decision ||
 			existingNote != input.ReviewNote ||
 			existingSHA != contentSHA256 {
-			return CharterRuleReview{}, ErrAdminConflict
+			return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return CharterRuleReview{}, err
+			return CharterEligibilityAdvisoryReviewResult{}, err
 		}
-		return p.GetCharterRuleReview(
-			ctx,
-			accountID,
-			input.BatchID,
-			input.DocID,
-		)
+		return CharterEligibilityAdvisoryReviewResult{
+			AdvisoryID:   input.AdvisoryID,
+			ReviewStatus: status,
+			ReviewedBy:   reviewedBy,
+			ReviewedAt:   reviewedAt,
+			ReviewNote:   reviewNote,
+		}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return CharterRuleReview{}, err
+		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
 	if status != "PENDING" {
-		return CharterRuleReview{}, ErrAdminConflict
+		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
 	}
 	var policyReferences []CharterEligibilityPolicyReference
 	if input.Decision == "APPROVED" {
@@ -379,7 +393,7 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 			input.DocID,
 		)
 		if err != nil {
-			return CharterRuleReview{}, err
+			return CharterEligibilityAdvisoryReviewResult{}, err
 		}
 		var advisory *CharterEligibilityAdvisory
 		for index := range advisories {
@@ -389,10 +403,10 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 			}
 		}
 		if advisory == nil {
-			return CharterRuleReview{}, ErrAdminNotFound
+			return CharterEligibilityAdvisoryReviewResult{}, ErrAdminNotFound
 		}
 		if advisory.PolicyReferenceError != "" {
-			return CharterRuleReview{}, ErrAdminPolicyReferenceUnresolved
+			return CharterEligibilityAdvisoryReviewResult{}, ErrAdminPolicyReferenceUnresolved
 		}
 		policyReferences = advisory.PolicyReferences
 	}
@@ -412,7 +426,7 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 		contentSHA256,
 		input.IdempotencyKey,
 	); err != nil {
-		return CharterRuleReview{}, err
+		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
 	if input.Decision == "APPROVED" {
 		for _, reference := range policyReferences {
@@ -446,33 +460,38 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 				reference.RevisionSHA256,
 				reference.ClauseSHA256,
 			); err != nil {
-				return CharterRuleReview{}, err
+				return CharterEligibilityAdvisoryReviewResult{}, err
 			}
 		}
 	}
-	if _, err := tx.Exec(ctx, `
+	if err := tx.QueryRow(ctx, `
 		UPDATE eligibility_advisory
 		SET review_status = $2,
 		    reviewed_by = $3,
 		    reviewed_at = clock_timestamp(),
 		    review_note = $4
-		WHERE advisory_id = $1::uuid`,
+		WHERE advisory_id = $1::uuid
+		RETURNING COALESCE(
+		    to_char(reviewed_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS OF'),
+		    ''
+		)`,
 		input.AdvisoryID,
 		input.Decision,
 		accountID,
 		input.ReviewNote,
-	); err != nil {
-		return CharterRuleReview{}, err
+	).Scan(&reviewedAt); err != nil {
+		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return CharterRuleReview{}, err
+		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
-	return p.GetCharterRuleReview(
-		ctx,
-		accountID,
-		input.BatchID,
-		input.DocID,
-	)
+	return CharterEligibilityAdvisoryReviewResult{
+		AdvisoryID:   input.AdvisoryID,
+		ReviewStatus: input.Decision,
+		ReviewedBy:   accountID,
+		ReviewedAt:   reviewedAt,
+		ReviewNote:   input.ReviewNote,
+	}, nil
 }
 
 func compileManualExclusionOffers(

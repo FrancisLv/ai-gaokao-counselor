@@ -1229,6 +1229,14 @@ export interface CharterEligibilityPolicyReference {
   clause_sha256: string;
 }
 
+export interface CharterEligibilityAdvisoryReviewResult {
+  advisory_id: string;
+  review_status: "APPROVED" | "REJECTED";
+  reviewed_by: string;
+  reviewed_at: string;
+  review_note: string;
+}
+
 export interface CharterRuleReviewCoverage {
   extraction_contract_version: string;
   unitization_version: string;

@@ -843,9 +843,17 @@ func TestAdminHTTPReviewsEligibilityAdvisory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
+	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("review status = %d", response.StatusCode)
+	}
+	var result CharterEligibilityAdvisoryReviewResult
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result.AdvisoryID != "advisory-1" ||
+		result.ReviewStatus != "APPROVED" {
+		t.Fatalf("review result = %#v", result)
 	}
 	if admin.advisoryReview.BatchID != "batch-1" ||
 		admin.advisoryReview.AdvisoryID != "advisory-1" ||

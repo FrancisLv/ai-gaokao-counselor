@@ -16,23 +16,23 @@ import (
 )
 
 type fakeAdminStore struct {
-	roles             []string
-	forbidden         bool
-	reviewDecision    string
-	reviewedID        string
-	preparedBatch     string
-	preparedPolicy    string
-	submittedPlan     string
-	decisions         []RuleReviewDecision
-	auditDispositions []RuleAuditDisposition
-	signoffs          []RuleCoverageSignoff
-	revisedID         string
-	revisedRule       json.RawMessage
-	revisedReason     string
-	bindingResolution BindingExceptionResolutionInput
-	charterRuleReview CharterRuleReview
-	feedbackInput     RuleExtractionFeedbackInput
-	scopeConfirmation CharterRuleScopeConfirmationInput
+	roles                 []string
+	forbidden             bool
+	reviewDecision        string
+	reviewedID            string
+	preparedBatch         string
+	preparedPolicy        string
+	submittedPlan         string
+	decisions             []RuleReviewDecision
+	auditDispositions     []RuleAuditDisposition
+	signoffs              []RuleCoverageSignoff
+	revisedID             string
+	revisedRule           json.RawMessage
+	revisedReason         string
+	bindingResolution     BindingExceptionResolutionInput
+	charterRuleReview     CharterRuleReview
+	feedbackInput         RuleExtractionFeedbackInput
+	scopeConfirmation     CharterRuleScopeConfirmationInput
 	sourceUnitDisposition CharterRuleSourceUnitDispositionInput
 	advisoryReview        CharterEligibilityAdvisoryReviewInput
 }
@@ -146,9 +146,14 @@ func (f *fakeAdminStore) ReviewCharterEligibilityAdvisory(
 	_ context.Context,
 	_ string,
 	input CharterEligibilityAdvisoryReviewInput,
-) (CharterRuleReview, error) {
+) (CharterEligibilityAdvisoryReviewResult, error) {
 	f.advisoryReview = input
-	return f.charterRuleReview, nil
+	return CharterEligibilityAdvisoryReviewResult{
+		AdvisoryID:   input.AdvisoryID,
+		ReviewStatus: input.Decision,
+		ReviewedBy:   "account-1",
+		ReviewNote:   input.ReviewNote,
+	}, nil
 }
 
 func (f *fakeAdminStore) RetryRuleReextractionJob(

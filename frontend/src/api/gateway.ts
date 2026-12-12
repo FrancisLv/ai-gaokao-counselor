@@ -16,6 +16,7 @@ import type {
   CancelReceipt,
   ChatMessageView,
   ChatSessionDetail,
+  CharterEligibilityAdvisoryReviewResult,
   CharterImportBatch,
   CharterMetadataInference,
   CharterImportSummary,
@@ -1159,8 +1160,8 @@ export async function reviewAdminCharterEligibilityAdvisory(input: {
   decision: "APPROVED" | "REJECTED";
   reviewNote: string;
   idempotencyKey: string;
-}): Promise<CharterRuleReview> {
-  return fetchAdminReview<CharterRuleReview>(
+}): Promise<CharterEligibilityAdvisoryReviewResult> {
+  return fetchAdminReview<CharterEligibilityAdvisoryReviewResult>(
     `/v1/admin/charter-rule-reviews/${encodeURIComponent(
       input.batchId,
     )}/advisories/${encodeURIComponent(input.advisoryId)}:review`,

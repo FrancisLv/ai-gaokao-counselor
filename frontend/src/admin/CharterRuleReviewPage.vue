@@ -639,7 +639,7 @@ async function submitAdvisoryReview(): Promise<void> {
   advisorySubmitting.value = true;
   advisoryError.value = "";
   try {
-    review.value = await reviewAdminCharterEligibilityAdvisory({
+    const saved = await reviewAdminCharterEligibilityAdvisory({
       batchId: current.batch.batch_id,
       docId: current.selected_document.doc_id,
       advisoryId: advisory.advisory_id,
@@ -647,7 +647,22 @@ async function submitAdvisoryReview(): Promise<void> {
       reviewNote: note,
       idempotencyKey: advisoryReviewKey.value,
     });
+    const index = review.value?.advisories?.findIndex(
+      (item) => item.advisory_id === saved.advisory_id,
+    ) ?? -1;
+    if (index >= 0 && review.value?.advisories) {
+      review.value.advisories[index] = {
+        ...review.value.advisories[index],
+        review_status: saved.review_status,
+        reviewed_by: saved.reviewed_by,
+        reviewed_at: saved.reviewed_at,
+        review_note: saved.review_note,
+      };
+    }
     completeAdvisoryReviewSuccess(decision);
+    void loadReview().catch(() => {
+      // The committed review is already reflected locally.
+    });
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 408) {
       try {

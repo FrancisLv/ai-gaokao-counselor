@@ -498,7 +498,13 @@ describe("charter rule review page", () => {
           submitted = JSON.parse(String(init?.body ?? "{}"));
           payload.advisories[0].review_status = "APPROVED";
           payload.advisories[0].review_note = submitted.review_note;
-          return jsonResponse(payload);
+          return jsonResponse({
+            advisory_id: "advisory-1",
+            review_status: "APPROVED",
+            reviewed_by: "reviewer",
+            reviewed_at: "2026-12-12T10:05:00Z",
+            review_note: submitted.review_note,
+          });
         }
         if (
           url.pathname ===
@@ -613,6 +619,10 @@ describe("charter rule review page", () => {
       .find((button) => button.text() === "知道了")!
       .trigger("click");
     expect(wrapper.find(".advisory-result-dialog").exists()).toBe(false);
+    expect(wrapper.get(".charter-advisory-card").attributes("data-status")).toBe(
+      "approved",
+    );
+    expect(wrapper.get(".charter-advisory-card").text()).toContain("已确认");
     wrapper.unmount();
   });
 

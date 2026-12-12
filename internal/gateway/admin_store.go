@@ -184,7 +184,7 @@ type AdminStore interface {
 	CompleteCharterRuleExtractionReview(context.Context, string, string, string) (CharterRuleReview, error)
 	ConfirmCharterRuleAllMajors(context.Context, string, CharterRuleScopeConfirmationInput) (CharterRuleReview, error)
 	SetCharterRuleSourceUnitDisposition(context.Context, string, CharterRuleSourceUnitDispositionInput) (CharterRuleReview, error)
-	ReviewCharterEligibilityAdvisory(context.Context, string, CharterEligibilityAdvisoryReviewInput) (CharterRuleReview, error)
+	ReviewCharterEligibilityAdvisory(context.Context, string, CharterEligibilityAdvisoryReviewInput) (CharterEligibilityAdvisoryReviewResult, error)
 	PublishRuleExtractionSkill(context.Context, string, string) (RuleExtractionSkill, error)
 	PromoteCandidate(context.Context, string, string) (string, int, error)
 	AttestCoverage(context.Context, string, string, string, map[string]any, string) error
@@ -199,6 +199,14 @@ type AdminStore interface {
 	ListRules(context.Context, string, int, int) ([]AdminRule, error)
 	TransitionRule(context.Context, string, string, int, string, string, string) error
 	QueryEnrollmentPlans(context.Context, string, EnrollmentPlanQueryFilter) (EnrollmentPlanQueryResult, error)
+}
+
+type CharterEligibilityAdvisoryReviewResult struct {
+	AdvisoryID   string `json:"advisory_id"`
+	ReviewStatus string `json:"review_status"`
+	ReviewedBy   string `json:"reviewed_by"`
+	ReviewedAt   string `json:"reviewed_at"`
+	ReviewNote   string `json:"review_note"`
 }
 
 type PostgresAdmin struct {
