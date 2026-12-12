@@ -16,7 +16,8 @@ afterEach(() => {
 });
 
 describe("charter materials admin", () => {
-  it("labels a superseded import as replaced instead of waiting for source", async () => {
+  it("shows one current material and keeps replaced revisions in history", async () => {
+    const charterID = "00000000-0000-0000-0000-000000000020";
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -27,6 +28,34 @@ describe("charter materials admin", () => {
         if (url.startsWith("/v1/admin/charter-imports?")) {
           return jsonResponse({
             imports: [
+              {
+                import_id: "charter_import_bbbbbbbbbbbbbbbb",
+                source_channel: "MANUAL_UPLOAD",
+                manifest_sha256: "a".repeat(64),
+                status: "REVIEW_READY",
+                created_by: "reviewer",
+                created_at: "2026-12-12T14:47:47Z",
+                file_count: 1,
+                university_names: ["中南林业科技大学"],
+                document_titles: [
+                  "中南林业科技大学2025年普通本科招生章程",
+                ],
+                materials: [
+                  {
+                    charter_id: charterID,
+                    revision_id:
+                      "00000000-0000-0000-0000-000000000022",
+                    file_name: "中南林业科技大学2025年普通本科招生章程.txt",
+                    title: "中南林业科技大学2025年普通本科招生章程",
+                    university_id: 2353,
+                    university_name: "中南林业科技大学",
+                    application_year: 2025,
+                    status: "REVIEW_READY",
+                    created_at: "2026-12-12T14:47:47Z",
+                    is_current: true,
+                  },
+                ],
+              },
               {
                 import_id: "charter_import_aaaaaaaaaaaaaaaa",
                 source_channel: "MANUAL_UPLOAD",
@@ -39,6 +68,21 @@ describe("charter materials admin", () => {
                 document_titles: [
                   "中南林业科技大学2025年普通本科招生章程",
                 ],
+                materials: [
+                  {
+                    charter_id: charterID,
+                    revision_id:
+                      "00000000-0000-0000-0000-000000000021",
+                    file_name: "中南林业科技大学2025年普通本科招生章程.txt",
+                    title: "中南林业科技大学2025年普通本科招生章程",
+                    university_id: 2353,
+                    university_name: "中南林业科技大学",
+                    application_year: 2025,
+                    status: "SUPERSEDED",
+                    created_at: "2026-11-26T14:47:47Z",
+                    is_current: false,
+                  },
+                ],
               },
             ],
           });
@@ -50,17 +94,22 @@ describe("charter materials admin", () => {
     await flushPromises();
 
     expect(wrapper.find("#upload-charter").exists()).toBe(true);
-    expect(wrapper.find(".material-batch-card").text()).toContain("已被替代");
+    expect(wrapper.findAll(".material-batch-card")).toHaveLength(1);
+    expect(wrapper.find(".material-batch-card").text()).toContain("待审核");
     expect(wrapper.find(".material-batch-card").text()).toContain(
       "中南林业科技大学2025年普通本科招生章程",
-    );
-    expect(wrapper.find(".material-batch-card").text()).toContain(
-      "charter_import_aaaaaaaaaaaaaaaa",
     );
     expect(wrapper.find(".material-batch-card").text()).not.toContain(
       "待补充来源",
     );
-    const search = wrapper.get('input[aria-label="搜索导入批次"]');
+    expect(wrapper.get(".material-version-history").text()).toContain(
+      "历史版本 1",
+    );
+    await wrapper.get(".material-version-history summary").trigger("click");
+    expect(wrapper.get(".material-version-history").text()).toContain(
+      "已被替代",
+    );
+    const search = wrapper.get('input[aria-label="搜索当前章程"]');
     await search.setValue("中南林业科技大学");
     expect(wrapper.findAll(".material-batch-card")).toHaveLength(1);
     await search.setValue("不存在的大学");

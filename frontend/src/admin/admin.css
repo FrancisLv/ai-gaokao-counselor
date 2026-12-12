@@ -2182,6 +2182,61 @@ button:disabled {
   background: #f4f8ff;
 }
 
+.material-current-item {
+  margin-top: 10px;
+  border: 1px solid #e1e7ef;
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.material-current-item .batch-card {
+  margin-top: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.material-current-item .batch-card.active {
+  border: 0;
+}
+
+.material-version-history {
+  border-top: 1px solid #edf0f4;
+  background: #fafbfc;
+}
+
+.material-version-history summary {
+  padding: 9px 12px;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.material-version-history button {
+  display: grid;
+  gap: 3px;
+  width: calc(100% - 16px);
+  margin: 0 8px 8px;
+  padding: 8px 9px;
+  border: 1px solid #e5eaf1;
+  border-radius: 8px;
+  background: #fff;
+  color: #536176;
+  text-align: left;
+}
+
+.material-version-history button:hover {
+  border-color: #b9c9df;
+  background: #f7faff;
+}
+
+.material-version-history small {
+  color: #8792a4;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
 .batch-state {
   color: #55739b;
   font-size: 11px;

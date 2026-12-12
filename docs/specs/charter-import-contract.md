@@ -296,6 +296,7 @@ GetCharterImportStatus(
 建议管理路由：
 
 ```text
+GET  /v1/admin/charter-imports?limit=100
 POST /v1/admin/charter-imports
 POST /v1/admin/charter-imports:infer-metadata
 GET  /v1/admin/charter-imports/{import_id}
@@ -304,6 +305,10 @@ POST /v1/admin/charter-imports/{import_id}:start-extraction
 POST /v1/admin/charter-revisions/{revision_id}:correct
 POST /v1/admin/charter-revisions/{revision_id}:void
 ```
+
+列表摘要中的 `materials` 给出批次内每个**章程修订版**的章程身份、学校、报考年、状态和
+`is_current`。材料管理默认按 `is_current=true` 聚合为**当前招生章程材料**；同一章程身份的
+非当前修订版只通过该材料的历史版本入口展示。导入批次本身仍作为不可变审计记录保留。
 
 所有写操作要求员工会话、CSRF、权限和幂等键。文件上传可由 multipart adapter 接收，但 CLI
 和页面都必须先形成同一 manifest；页面不能直接调用解析器或规则抽取器。

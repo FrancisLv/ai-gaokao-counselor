@@ -1407,6 +1407,19 @@ export interface CharterImportBatch {
   items: CharterImportItem[];
 }
 
+export interface CharterImportMaterial {
+  charter_id: string;
+  revision_id: string;
+  file_name: string;
+  title: string;
+  university_id: number;
+  university_name: string;
+  application_year: number;
+  status: string;
+  created_at: string;
+  is_current: boolean;
+}
+
 export interface CharterImportSummary {
   import_id: string;
   source_channel: string;
@@ -1417,6 +1430,7 @@ export interface CharterImportSummary {
   file_count: number;
   university_names?: string[];
   document_titles?: string[];
+  materials?: CharterImportMaterial[];
 }
 
 export interface AdminRuleVersion {

@@ -16,16 +16,21 @@ import type {
   AdminSession,
   CharterImportBatch,
   CharterImportItem,
+  CharterImportMaterial,
   CharterImportSummary,
 } from "../api/types";
 import AdminHeader from "./AdminHeader.vue";
 
 type MaterialDialogAction = "parse" | "extract" | "void" | "";
+type CurrentMaterial = CharterImportMaterial & {
+  import_id: string;
+};
 const extractionPollIntervalMs = 3000;
 
 const session = ref<AdminSession>({ roles: [] });
 const imports = ref<CharterImportSummary[]>([]);
 const selected = ref<CharterImportBatch | null>(null);
+const selectedMaterial = ref<CurrentMaterial | null>(null);
 const selectedFile = ref<File | null>(null);
 const packageFile = ref<File | null>(null);
 const sourceURI = ref("");
@@ -47,15 +52,51 @@ let extractionPollFailures = 0;
 const canReview = computed(() =>
   session.value.roles.includes("RULE_REVIEWER"),
 );
-const filteredImports = computed(() => {
+const currentMaterials = computed<CurrentMaterial[]>(() => {
+  const materials = new Map<string, CurrentMaterial>();
+  for (const item of imports.value) {
+    if (item.materials?.length) {
+      for (const material of item.materials) {
+        if (material.is_current) {
+          materials.set(material.charter_id, {
+            ...material,
+            import_id: item.import_id,
+          });
+        }
+      }
+      continue;
+    }
+    if (["SUPERSEDED", "VOIDED"].includes(item.status)) continue;
+    const title =
+      item.document_titles?.[0] ??
+      item.university_names?.[0] ??
+      item.import_id;
+    materials.set(`legacy:${item.import_id}`, {
+      charter_id: `legacy:${item.import_id}`,
+      revision_id: "",
+      file_name: title,
+      title,
+      university_id: 0,
+      university_name: item.university_names?.join("、") ?? "",
+      application_year: 0,
+      status: item.status,
+      created_at: item.created_at,
+      is_current: true,
+      import_id: item.import_id,
+    });
+  }
+  return [...materials.values()].sort((left, right) =>
+    right.created_at.localeCompare(left.created_at),
+  );
+});
+const filteredMaterials = computed(() => {
   const query = batchQuery.value.trim().toLowerCase();
-  if (!query) return imports.value;
-  return imports.value.filter((item) =>
+  if (!query) return currentMaterials.value;
+  return currentMaterials.value.filter((item) =>
     [
       item.import_id,
-      item.source_channel,
-      ...(item.university_names ?? []),
-      ...(item.document_titles ?? []),
+      item.university_name,
+      item.title,
       stateLabel(item.status),
       item.status,
     ]
@@ -65,53 +106,75 @@ const filteredImports = computed(() => {
   );
 });
 const totalFileCount = computed(() =>
-  imports.value.reduce((total, item) => total + item.file_count, 0),
+  currentMaterials.value.length,
 );
 const attentionCount = computed(
   () =>
-    imports.value.filter((item) =>
-      ["UNVERIFIED_SOURCE", "PARTIAL", "FAILED"].includes(item.status),
+    currentMaterials.value.filter((item) =>
+      ["UNVERIFIED_SOURCE", "OCR_PENDING", "PARTIAL", "FAILED"].includes(
+        item.status,
+      ),
     ).length,
 );
 const readyForReviewCount = computed(
-  () => imports.value.filter((item) => item.status === "REVIEW_READY").length,
+  () =>
+    currentMaterials.value.filter((item) => item.status === "REVIEW_READY")
+      .length,
 );
+const selectedItems = computed(() => {
+  const items = selected.value?.items ?? [];
+  const material = selectedMaterial.value;
+  if (!material || material.charter_id.startsWith("legacy:")) return items;
+  const exact = items.filter(
+    (item) => item.revision_id === material.revision_id,
+  );
+  return exact.length ? exact : items;
+});
 
-function importDisplayTitle(item: CharterImportSummary): string {
-  const titles = item.document_titles ?? [];
-  const universities = item.university_names ?? [];
-  if (titles.length === 1) return titles[0];
-  if (universities.length === 1) {
-    return `${universities[0]} · ${item.file_count} 份章程`;
+function materialHistory(material: CurrentMaterial): CurrentMaterial[] {
+  if (material.charter_id.startsWith("legacy:")) return [];
+  const history: CurrentMaterial[] = [];
+  for (const item of imports.value) {
+    for (const candidate of item.materials ?? []) {
+      if (
+        candidate.charter_id === material.charter_id &&
+        !candidate.is_current
+      ) {
+        history.push({
+          ...candidate,
+          import_id: item.import_id,
+        });
+      }
+    }
   }
-  if (universities.length > 1) {
-    const preview = universities.slice(0, 2).join("、");
-    const suffix = universities.length > 2 ? " 等" : "";
-    return `${preview}${suffix} · ${item.file_count} 份章程`;
-  }
-  if (titles.length > 1) return `${titles[0]} 等 ${titles.length} 份章程`;
-  return item.import_id;
+  return history.sort((left, right) =>
+    right.created_at.localeCompare(left.created_at),
+  );
 }
 
-function importDisplayMeta(item: CharterImportSummary): string {
-  const titles = item.document_titles ?? [];
-  const channel =
-    item.source_channel === "BULK_IMPORT" ? "批量导入" : "单文件导入";
-  const titleContext =
-    titles.length > 1 ? ` · ${titles.slice(0, 2).join("、")}` : "";
-  return `${channel} · ${item.file_count} 个文件${titleContext} · 批次 ${item.import_id}`;
+function materialDisplayTitle(material: CurrentMaterial): string {
+  return material.title || material.file_name || material.university_name;
+}
+
+function materialDisplayMeta(material: CurrentMaterial): string {
+  const parts = [
+    material.university_name,
+    material.application_year ? `${material.application_year} 年` : "",
+    `批次 ${material.import_id}`,
+  ].filter(Boolean);
+  return parts.join(" · ");
 }
 const selectedAttentionCount = computed(
   () =>
-    selected.value?.items.filter((item) =>
+    selectedItems.value.filter((item) =>
       ["FAILED", "UNVERIFIED_SOURCE", "OCR_PENDING"].includes(item.status),
-    ).length ?? 0,
+    ).length,
 );
 const selectedBusy = computed(() => busy.value);
 const hasRetryableExtractionFailure = computed(
   () =>
     selected.value?.status === "PARTIAL" &&
-    selected.value.items.some(
+    selectedItems.value.some(
       (item) =>
         item.status === "FAILED" &&
         item.error_code === "EXTRACTION_FAILED",
@@ -119,7 +182,7 @@ const hasRetryableExtractionFailure = computed(
 );
 const reviewableItems = computed(
   () =>
-    selected.value?.items.filter(
+    selectedItems.value.filter(
       (item) =>
         item.status === "REVIEW_READY" &&
         Boolean(item.rule_extraction_batch_id),
@@ -127,7 +190,7 @@ const reviewableItems = computed(
 );
 const readyItemsWithoutBatch = computed(
   () =>
-    selected.value?.items.filter(
+    selectedItems.value.filter(
       (item) =>
         item.status === "REVIEW_READY" &&
         !item.rule_extraction_batch_id,
@@ -158,13 +221,26 @@ async function refreshImports(): Promise<void> {
     !imports.value.some((item) => item.import_id === selected.value?.import_id)
   ) {
     selected.value = null;
+    selectedMaterial.value = null;
+  }
+  if (
+    selectedMaterial.value &&
+    !selectedMaterial.value.charter_id.startsWith("legacy:")
+  ) {
+    const refreshed = currentMaterials.value.find(
+      (item) => item.charter_id === selectedMaterial.value?.charter_id,
+    );
+    if (refreshed) {
+      selectedMaterial.value = refreshed;
+    }
   }
 }
 
-async function selectImport(item: CharterImportSummary): Promise<void> {
+async function selectMaterial(item: CurrentMaterial): Promise<void> {
   stopExtractionPolling();
   await run(async () => {
     selected.value = await getCharterImport(item.import_id);
+    selectedMaterial.value = item;
     syncExtractionPolling();
   });
 }
@@ -264,6 +340,13 @@ async function uploadSingle(): Promise<void> {
             manifestDocument.title,
           )}。确认后即可开始规则抽取。`;
     await refreshImports();
+    const importedItem = batch.items[0];
+    if (importedItem) {
+      selectedMaterial.value =
+        currentMaterials.value.find(
+          (item) => item.charter_id === importedItem.charter_id,
+        ) ?? null;
+    }
   });
 }
 
@@ -582,14 +665,14 @@ function nextStepMessage(status: string): string {
 
     <section class="admin-metric-grid" aria-label="材料概览">
       <article class="admin-metric-card">
-        <span>导入批次</span>
-        <strong>{{ imports.length }}</strong>
-        <small>当前材料库全部批次</small>
+        <span>当前章程</span>
+        <strong>{{ currentMaterials.length }}</strong>
+        <small>每所学校、报考年一份有效材料</small>
       </article>
       <article class="admin-metric-card">
-        <span>材料文件</span>
+        <span>当前文件</span>
         <strong>{{ totalFileCount }}</strong>
-        <small>已进入材料处理链路</small>
+        <small>不含已替代和已作废版本</small>
       </article>
       <article class="admin-metric-card" :class="{ attention: attentionCount > 0 }">
         <span>需要处理</span>
@@ -607,14 +690,14 @@ function nextStepMessage(status: string): string {
       <aside class="admin-batches admin-queue-panel">
         <div class="admin-queue-heading">
           <div>
-            <span class="admin-section-kicker">批次队列</span>
-            <h2>导入记录</h2>
+            <span class="admin-section-kicker">当前材料</span>
+            <h2>招生章程列表</h2>
           </div>
           <button
             type="button"
             class="admin-icon-button"
             :disabled="busy"
-            aria-label="刷新批次"
+            aria-label="刷新当前章程"
             @click="run(refreshImports)"
           >
             刷新
@@ -625,38 +708,66 @@ function nextStepMessage(status: string): string {
           class="admin-search-input"
           type="search"
           placeholder="搜索大学、章程名称、批次 ID 或状态"
-          aria-label="搜索导入批次"
+          aria-label="搜索当前章程"
         />
-        <button
-          v-for="item in filteredImports"
-          :key="item.import_id"
-          type="button"
-          class="batch-card material-batch-card"
-          :class="{ active: selected?.import_id === item.import_id }"
-          @click="selectImport(item)"
+        <article
+          v-for="material in filteredMaterials"
+          :key="material.charter_id"
+          class="material-current-item"
         >
-          <span
-            class="admin-status"
-            :data-tone="stateTone(item.status)"
+          <button
+            type="button"
+            class="batch-card material-batch-card"
+            :class="{
+              active:
+                selectedMaterial?.charter_id === material.charter_id &&
+                selectedMaterial?.revision_id === material.revision_id,
+            }"
+            @click="selectMaterial(material)"
           >
-            {{ stateLabel(item.status) }}
-          </span>
-          <strong>{{ importDisplayTitle(item) }}</strong>
-          <small>{{ importDisplayMeta(item) }}</small>
-        </button>
-        <div v-if="!imports.length" class="admin-empty-state compact">
+            <span
+              class="admin-status"
+              :data-tone="stateTone(material.status)"
+            >
+              {{ stateLabel(material.status) }}
+            </span>
+            <strong>{{ materialDisplayTitle(material) }}</strong>
+            <small>{{ materialDisplayMeta(material) }}</small>
+          </button>
+          <details
+            v-if="materialHistory(material).length"
+            class="material-version-history"
+          >
+            <summary>
+              历史版本 {{ materialHistory(material).length }}
+            </summary>
+            <button
+              v-for="version in materialHistory(material)"
+              :key="version.revision_id"
+              type="button"
+              @click="selectMaterial(version)"
+            >
+              <strong>{{ stateLabel(version.status) }}</strong>
+              <small>
+                {{ version.revision_id.slice(0, 8) }} ·
+                {{ version.import_id }}
+              </small>
+            </button>
+          </details>
+        </article>
+        <div v-if="!currentMaterials.length" class="admin-empty-state compact">
           <span class="admin-empty-icon">档</span>
-          <strong>还没有导入批次</strong>
+          <strong>还没有当前招生章程</strong>
           <p>先导入第一份招生章程，系统会自动识别元数据并解析。</p>
           <button type="button" :disabled="!canReview" @click="focusUploadPanel">
             导入第一份章程
           </button>
         </div>
         <div
-          v-else-if="!filteredImports.length"
+          v-else-if="!filteredMaterials.length"
           class="admin-empty-state compact"
         >
-          <strong>没有匹配的批次</strong>
+          <strong>没有匹配的章程</strong>
           <p>换一个大学、章程名称、批次 ID 或状态关键词试试。</p>
         </div>
       </aside>
@@ -773,10 +884,18 @@ function nextStepMessage(status: string): string {
         <article v-if="selected" class="admin-panel admin-material-detail">
           <div class="panel-heading">
             <div>
-              <span class="admin-section-kicker">批次详情</span>
-              <h2>招生章程材料批次</h2>
+              <span class="admin-section-kicker">章程材料详情</span>
+              <h2>
+                {{
+                  selectedMaterial
+                    ? materialDisplayTitle(selectedMaterial)
+                    : "招生章程材料批次"
+                }}
+              </h2>
               <p>
-                {{ selected.import_id }} ·
+                <template v-if="selectedMaterial">
+                  {{ materialDisplayMeta(selectedMaterial) }} ·
+                </template>
                 {{
                   selected.source_channel === "BULK_IMPORT"
                     ? "ZIP 批量导入"
@@ -794,7 +913,7 @@ function nextStepMessage(status: string): string {
           <div class="admin-detail-strip">
             <div>
               <span>文件数量</span>
-              <strong>{{ selected.items.length }}</strong>
+              <strong>{{ selectedItems.length }}</strong>
             </div>
             <div>
               <span>异常文件</span>
@@ -835,7 +954,7 @@ function nextStepMessage(status: string): string {
             </div>
           </div>
           <div class="task-list">
-            <article v-for="item in selected.items" :key="item.revision_id" class="task-card">
+            <article v-for="item in selectedItems" :key="item.revision_id" class="task-card">
               <header>
                 <strong>{{ item.file_name }}</strong>
                 <span class="admin-chip">{{ stateLabel(item.status) }}</span>

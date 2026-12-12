@@ -117,6 +117,28 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		batch.Items[0].Status != "PARSED" {
 		t.Fatalf("batch = %#v", batch)
 	}
+	initialSummaries, err := store.ListCharterImports(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var currentMaterialFound bool
+	for _, summary := range initialSummaries {
+		if summary.ImportID != batch.ImportID {
+			continue
+		}
+		if len(summary.Materials) != 1 {
+			t.Fatalf("batch materials = %#v", summary.Materials)
+		}
+		material := summary.Materials[0]
+		currentMaterialFound = material.IsCurrent &&
+			material.CharterID == batch.Items[0].CharterID &&
+			material.RevisionID == batch.Items[0].RevisionID &&
+			material.UniversityName == "测试大学" &&
+			material.ApplicationYear == 2025
+	}
+	if !currentMaterialFound {
+		t.Fatalf("current material not found: %#v", initialSummaries)
+	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO charter_processing_artifact (
 			revision_id, artifact_kind, artifact_id, content_sha256, payload
@@ -228,6 +250,7 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 	}
 	foundSuperseded := false
 	foundCorrected := false
+	var correctedCurrent, previousHistorical bool
 	for _, summary := range summaries {
 		if summary.ImportID == batch.ImportID {
 			foundSuperseded = summary.Status == "SUPERSEDED"
@@ -235,9 +258,25 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		if summary.ImportID == corrected.ImportID {
 			foundCorrected = summary.Status == "PARSED"
 		}
+		for _, material := range summary.Materials {
+			if material.CharterID != corrected.Items[0].CharterID {
+				continue
+			}
+			if material.RevisionID == corrected.Items[0].RevisionID &&
+				material.IsCurrent {
+				correctedCurrent = true
+			}
+			if material.RevisionID == batch.Items[0].RevisionID &&
+				!material.IsCurrent {
+				previousHistorical = true
+			}
+		}
 	}
 	if !foundSuperseded || !foundCorrected {
 		t.Fatalf("summaries = %#v", summaries)
+	}
+	if !correctedCurrent || !previousHistorical {
+		t.Fatalf("material history = %#v", summaries)
 	}
 	metadataCorrection := correction
 	metadataCorrection.Manifest.Documents[0].SupersedesRevisionID =

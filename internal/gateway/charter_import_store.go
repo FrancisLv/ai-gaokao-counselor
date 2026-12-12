@@ -28,15 +28,29 @@ type CharterImportBatch struct {
 }
 
 type CharterImportBatchSummary struct {
-	ImportID        string    `json:"import_id"`
-	SourceChannel   string    `json:"source_channel"`
-	ManifestSHA     string    `json:"manifest_sha256"`
+	ImportID        string                  `json:"import_id"`
+	SourceChannel   string                  `json:"source_channel"`
+	ManifestSHA     string                  `json:"manifest_sha256"`
+	Status          string                  `json:"status"`
+	CreatedBy       string                  `json:"created_by"`
+	CreatedAt       time.Time               `json:"created_at"`
+	FileCount       int                     `json:"file_count"`
+	UniversityNames []string                `json:"university_names"`
+	DocumentTitles  []string                `json:"document_titles"`
+	Materials       []CharterImportMaterial `json:"materials"`
+}
+
+type CharterImportMaterial struct {
+	CharterID       string    `json:"charter_id"`
+	RevisionID      string    `json:"revision_id"`
+	FileName        string    `json:"file_name"`
+	Title           string    `json:"title"`
+	UniversityID    int64     `json:"university_id"`
+	UniversityName  string    `json:"university_name"`
+	ApplicationYear int       `json:"application_year"`
 	Status          string    `json:"status"`
-	CreatedBy       string    `json:"created_by"`
 	CreatedAt       time.Time `json:"created_at"`
-	FileCount       int       `json:"file_count"`
-	UniversityNames []string  `json:"university_names"`
-	DocumentTitles  []string  `json:"document_titles"`
+	IsCurrent       bool      `json:"is_current"`
 }
 
 type CharterImportItem struct {
@@ -909,6 +923,25 @@ func (p *PostgresCharterImports) ListCharterImports(
 		           array_agg(item.status ORDER BY item.item_index)
 		               FILTER (WHERE item.item_index IS NOT NULL),
 		           ARRAY[]::text[]
+		       ),
+		       COALESCE(
+		           jsonb_agg(
+		               jsonb_build_object(
+		                   'charter_id', revision.charter_id::text,
+		                   'revision_id', revision.revision_id::text,
+		                   'file_name', item.file_name,
+		                   'title', revision.title,
+		                   'university_id', revision.university_id,
+		                   'university_name', university.name,
+		                   'application_year', revision.application_year,
+		                   'status', item.status,
+		                   'created_at', revision.created_at,
+		                   'is_current',
+		                       identity.current_revision_id = revision.revision_id
+		               )
+		               ORDER BY item.item_index
+		           ) FILTER (WHERE item.item_index IS NOT NULL),
+		           '[]'::jsonb
 		       )
 		FROM charter_import_batch batch
 		JOIN visible_batches visible
@@ -919,6 +952,8 @@ func (p *PostgresCharterImports) ListCharterImports(
 		  ON revision.revision_id = item.revision_id
 		LEFT JOIN university
 		  ON university.id = revision.university_id
+		LEFT JOIN charter_identity identity
+		  ON identity.charter_id = revision.charter_id
 		GROUP BY batch.import_id
 		ORDER BY batch.created_at DESC, batch.import_id
 		LIMIT $1`,
@@ -932,6 +967,7 @@ func (p *PostgresCharterImports) ListCharterImports(
 	for rows.Next() {
 		var item CharterImportBatchSummary
 		var itemStatuses []string
+		var materialsJSON []byte
 		if err := rows.Scan(
 			&item.ImportID,
 			&item.SourceChannel,
@@ -943,7 +979,11 @@ func (p *PostgresCharterImports) ListCharterImports(
 			&item.UniversityNames,
 			&item.DocumentTitles,
 			&itemStatuses,
+			&materialsJSON,
 		); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(materialsJSON, &item.Materials); err != nil {
 			return nil, err
 		}
 		item.Status = effectiveCharterImportStatus(item.Status, itemStatuses)
