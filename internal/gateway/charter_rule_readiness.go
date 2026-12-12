@@ -204,6 +204,19 @@ func evaluateCharterRuleReadiness(
 	advisoriesByUnit := map[string]int{}
 	for _, advisory := range facts.Advisories {
 		advisoriesByUnit[advisory.SourceUnitID]++
+		if advisory.PolicyReferenceErrorCode ==
+			sharedPolicyRevisionStaleCode {
+			readiness.Blockers = append(
+				readiness.Blockers,
+				charterReadinessBlocker(
+					"ADVISORY_POLICY_REFERENCE_STALE",
+					advisory.PolicyReferenceError,
+					charterRuleReviewStageApproval,
+					"",
+					advisory.SourceUnitID,
+				),
+			)
+		}
 		if advisory.ReviewStatus == "PENDING" {
 			readiness.Blockers = append(
 				readiness.Blockers,
@@ -215,7 +228,9 @@ func evaluateCharterRuleReadiness(
 					advisory.SourceUnitID,
 				),
 			)
-			if advisory.PolicyReferenceError != "" {
+			if advisory.PolicyReferenceError != "" &&
+				advisory.PolicyReferenceErrorCode !=
+					sharedPolicyRevisionStaleCode {
 				readiness.Blockers = append(
 					readiness.Blockers,
 					charterReadinessBlocker(

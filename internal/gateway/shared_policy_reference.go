@@ -13,6 +13,7 @@ const (
 	sharedPolicyReferenceRequiredCode  = "POLICY_REFERENCE_REQUIRED"
 	sharedPolicyClauseMissingCode      = "POLICY_CLAUSE_MISSING"
 	sharedPolicyReferenceAmbiguousCode = "POLICY_REFERENCE_AMBIGUOUS"
+	sharedPolicyRevisionStaleCode      = "POLICY_REVISION_STALE"
 )
 
 type sharedPolicyClauseCatalogItem struct {
@@ -227,6 +228,7 @@ func matchSharedPolicyReference(
 			Issuers:          append([]string(nil), item.Issuers...),
 			RevisionID:       item.RevisionID,
 			RevisionLabel:    item.RevisionLabel,
+			RevisionStatus:   "ACTIVE",
 			ClauseID:         item.ClauseID,
 			ClausePath:       item.ClausePath,
 			ClauseHeading:    item.ClauseHeading,
