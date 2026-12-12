@@ -219,6 +219,8 @@ export function readinessBlockingLabel(reason: string): string {
       ADVISORY_BINDING_UNRESOLVED: "提醒专业范围无法绑定当前招生计划",
       ADVISORY_POLICY_REFERENCE_UNRESOLVED:
         "提醒引用的政策条款尚未完成绑定",
+      ADVISORY_POLICY_REFERENCE_STALE:
+        "共享政策文件已更新，提醒依据需要重新审核",
       COVERAGE_NO_RULE_RATIONALE_MISSING: "无需规则的理由尚未填写",
       COVERAGE_ACCOUNTING_MISMATCH: "覆盖统计与条款明细不一致",
       RULE_SET_SOURCE_SNAPSHOT_MISMATCH: "规则集与原文快照不一致",
@@ -297,6 +299,7 @@ export function humanizeReviewMessage(message: string): string {
     "ADVISORY_EXTRACTION_MISSING",
     "ADVISORY_BINDING_UNRESOLVED",
     "ADVISORY_POLICY_REFERENCE_UNRESOLVED",
+    "ADVISORY_POLICY_REFERENCE_STALE",
     "COVERAGE_NO_RULE_RATIONALE_MISSING",
     "COVERAGE_ACCOUNTING_MISMATCH",
     "RULE_SET_SOURCE_SNAPSHOT_MISMATCH",

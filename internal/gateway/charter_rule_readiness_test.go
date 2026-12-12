@@ -239,6 +239,41 @@ func TestCharterRuleReadinessBlocksUnresolvedPolicyReference(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReadinessBlocksStalePolicyRevision(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "ADVISORY",
+		}},
+		Advisories: []CharterEligibilityAdvisory{{
+			AdvisoryID:               "advisory-1",
+			SourceUnitID:             "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			ReviewStatus:             "APPROVED",
+			PolicyReferenceErrorCode: sharedPolicyRevisionStaleCode,
+			PolicyReferenceError:     "共享政策文件已更新。",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			AdvisoryUnits:             1,
+		},
+	})
+
+	if readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"ADVISORY_POLICY_REFERENCE_STALE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
 func TestCharterRuleReadinessAllowsNamedManualExclusion(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
 		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",

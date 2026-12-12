@@ -67,6 +67,94 @@ func TestEligibilityAdvisoryCountExcludesRejectedRows(t *testing.T) {
 	}
 }
 
+func TestEligibilityAdvisoryApprovalHashIncludesPolicyReference(t *testing.T) {
+	advisory := CharterEligibilityAdvisory{
+		AdvisoryID:    "advisory-1",
+		AdvisoryKey:   "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+		ReviewStatus:  "APPROVED",
+		ContentSHA256: strings.Repeat("a", 64),
+		PolicyReferences: []CharterEligibilityPolicyReference{{
+			PolicyReferenceID: "reference-1",
+			PolicyIdentityID:  "physical-exam",
+			RevisionID:        "revision-1",
+			ClauseID:          "clause-1",
+			ClausePath:        "article-1",
+			ReviewStatus:      "APPROVED",
+			RevisionSHA256:    strings.Repeat("b", 64),
+			ClauseSHA256:      strings.Repeat("c", 64),
+		}},
+	}
+	first := charterEligibilityAdvisoriesHash(
+		[]CharterEligibilityAdvisory{advisory},
+		[]string{"湖南"},
+	)
+	advisory.PolicyReferences[0].ClauseSHA256 = strings.Repeat("d", 64)
+	second := charterEligibilityAdvisoriesHash(
+		[]CharterEligibilityAdvisory{advisory},
+		[]string{"湖南"},
+	)
+	if first == second {
+		t.Fatal("policy reference clause hash did not change advisory hash")
+	}
+}
+
+func TestExecutionSnapshotIncludesEligibilityPolicyReference(t *testing.T) {
+	ruleSet := CharterRuleSet{
+		RuleSetID:         "rule-set-1",
+		BatchID:           "batch-1",
+		DocID:             "charter:revision-1",
+		Revision:          1,
+		RulesSHA256:       strings.Repeat("a", 64),
+		SelectedProvinces: []string{"湖南"},
+	}
+	advisories := []charterExecutionAdvisoryIdentity{{
+		charterEligibilityAdvisoryIdentity: charterEligibilityAdvisoryIdentity{
+			AdvisoryID:    "advisory-1",
+			AdvisoryKey:   "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+			ContentSHA256: strings.Repeat("b", 64),
+			PolicyReferences: []charterEligibilityPolicyReferenceIdentity{{
+				PolicyIdentityID: "physical-exam",
+				RevisionID:       "revision-1",
+				ClauseID:         "clause-1",
+				ClausePath:       "article-1",
+				RevisionSHA256:   strings.Repeat("c", 64),
+				ClauseSHA256:     strings.Repeat("d", 64),
+			}},
+		},
+	}}
+	first, err := charterExecutionSnapshotIdentity(
+		ruleSet,
+		"release-1",
+		strings.Repeat("e", 64),
+		json.RawMessage(`[]`),
+		nil,
+		nil,
+		nil,
+		advisories,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advisories[0].PolicyReferences[0].ClauseSHA256 =
+		strings.Repeat("f", 64)
+	second, err := charterExecutionSnapshotIdentity(
+		ruleSet,
+		"release-1",
+		strings.Repeat("e", 64),
+		json.RawMessage(`[]`),
+		nil,
+		nil,
+		nil,
+		advisories,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SnapshotSHA256 == second.SnapshotSHA256 {
+		t.Fatal("execution snapshot ignored policy reference identity")
+	}
+}
+
 func TestCharterRuleSetHashUsesSemanticIdentityNotCandidateUUID(t *testing.T) {
 	first := charterRuleCandidate{
 		CandidateID:            "candidate-random-a",

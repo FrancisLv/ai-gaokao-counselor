@@ -1189,6 +1189,7 @@ export interface CharterEligibilityPolicyReference {
   issuers: string[];
   revision_id: string;
   revision_label: string;
+  revision_status: "PENDING_REVIEW" | "ACTIVE" | "SUPERSEDED" | "RETIRED";
   clause_id: string;
   clause_path: string;
   clause_heading: string;

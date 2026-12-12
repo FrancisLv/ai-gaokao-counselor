@@ -2313,7 +2313,10 @@ function parseDiagnosticLocation(
                     @click="openAdvisoryReview(advisory, 'APPROVED')"
                   >
                   {{
-                    advisory.policy_reference_error
+                    advisory.policy_reference_error_code ===
+                    "POLICY_REVISION_STALE"
+                      ? "政策依据需重新审核"
+                      : advisory.policy_reference_error
                       ? "需先补充政策资料"
                       : "确认提醒"
                   }}

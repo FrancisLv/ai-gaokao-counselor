@@ -121,6 +121,7 @@ type CharterEligibilityPolicyReference struct {
 	Issuers           []string `json:"issuers"`
 	RevisionID        string   `json:"revision_id"`
 	RevisionLabel     string   `json:"revision_label"`
+	RevisionStatus    string   `json:"revision_status"`
 	ClauseID          string   `json:"clause_id"`
 	ClausePath        string   `json:"clause_path"`
 	ClauseHeading     string   `json:"clause_heading"`
@@ -1132,6 +1133,7 @@ func loadCharterEligibilityAdvisories(
 		       document.issuers,
 		       revision.id,
 		       COALESCE(revision.revision_label, ''),
+		       revision.review_status,
 		       clause.policy_clause_id,
 		       clause.clause_path,
 		       clause.heading,
@@ -1179,6 +1181,7 @@ func loadCharterEligibilityAdvisories(
 			&reference.Issuers,
 			&reference.RevisionID,
 			&reference.RevisionLabel,
+			&reference.RevisionStatus,
 			&reference.ClauseID,
 			&reference.ClausePath,
 			&reference.ClauseHeading,
@@ -1217,6 +1220,14 @@ func loadCharterEligibilityAdvisories(
 	for index := range advisories {
 		advisory := &advisories[index]
 		if hasApprovedPolicyReference(advisory.PolicyReferences) {
+			if hasStaleApprovedPolicyReference(
+				advisory.PolicyReferences,
+			) {
+				advisory.PolicyReferenceErrorCode =
+					sharedPolicyRevisionStaleCode
+				advisory.PolicyReferenceError =
+					"共享政策文件已更新，当前提醒的政策依据需要重新审核。"
+			}
 			continue
 		}
 		textParts := []string{advisory.ConditionText}
@@ -1245,6 +1256,18 @@ func hasApprovedPolicyReference(
 ) bool {
 	for _, reference := range references {
 		if reference.ReviewStatus == "APPROVED" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStaleApprovedPolicyReference(
+	references []CharterEligibilityPolicyReference,
+) bool {
+	for _, reference := range references {
+		if reference.ReviewStatus == "APPROVED" &&
+			reference.RevisionStatus != "ACTIVE" {
 			return true
 		}
 	}

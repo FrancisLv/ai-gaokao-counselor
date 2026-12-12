@@ -133,3 +133,17 @@ func TestSharedPolicyClauseNumberParsesChineseNumbers(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovedPolicyReferenceBecomesStaleAfterRevisionChanges(t *testing.T) {
+	references := []CharterEligibilityPolicyReference{{
+		ReviewStatus:   "APPROVED",
+		RevisionStatus: "SUPERSEDED",
+	}}
+	if !hasStaleApprovedPolicyReference(references) {
+		t.Fatal("expected approved policy reference to be stale")
+	}
+	references[0].RevisionStatus = "ACTIVE"
+	if hasStaleApprovedPolicyReference(references) {
+		t.Fatal("active policy reference must not be stale")
+	}
+}

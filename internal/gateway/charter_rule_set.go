@@ -1351,6 +1351,7 @@ func loadCharterRuleSetExecutionSnapshot(
 			return charterExecutionSnapshot{}, err
 		}
 		advisory.Bindings = []string{}
+		advisory.PolicyReferences = []charterEligibilityPolicyReferenceIdentity{}
 		advisoryIndex[advisory.AdvisoryID] = len(advisories)
 		advisories = append(advisories, advisory)
 	}
@@ -1414,6 +1415,57 @@ func loadCharterRuleSetExecutionSnapshot(
 		return charterExecutionSnapshot{}, err
 	}
 	bindingRows.Close()
+	policyRows, err := q.Query(ctx, `
+		SELECT reference.advisory_id::text,
+		       reference.policy_identity_id,
+		       reference.policy_revision_id,
+		       reference.policy_clause_id,
+		       clause.clause_path,
+		       reference.revision_sha256::text,
+		       reference.clause_sha256::text
+		FROM charter_rule_set_advisory member
+		JOIN eligibility_advisory_policy_reference reference
+		  ON reference.advisory_id = member.advisory_id
+		JOIN shared_policy_clause clause
+		  ON clause.policy_clause_id = reference.policy_clause_id
+		WHERE member.rule_set_id = $1::uuid
+		  AND reference.review_status = 'APPROVED'
+		ORDER BY reference.advisory_id, reference.policy_identity_id,
+		         reference.policy_revision_id, clause.clause_path`,
+		ruleSet.RuleSetID,
+	)
+	if err != nil {
+		return charterExecutionSnapshot{}, err
+	}
+	for policyRows.Next() {
+		var advisoryID string
+		var reference charterEligibilityPolicyReferenceIdentity
+		if err := policyRows.Scan(
+			&advisoryID,
+			&reference.PolicyIdentityID,
+			&reference.RevisionID,
+			&reference.ClauseID,
+			&reference.ClausePath,
+			&reference.RevisionSHA256,
+			&reference.ClauseSHA256,
+		); err != nil {
+			policyRows.Close()
+			return charterExecutionSnapshot{}, err
+		}
+		index, ok := advisoryIndex[advisoryID]
+		if !ok {
+			continue
+		}
+		advisories[index].PolicyReferences = append(
+			advisories[index].PolicyReferences,
+			reference,
+		)
+	}
+	if err := policyRows.Err(); err != nil {
+		policyRows.Close()
+		return charterExecutionSnapshot{}, err
+	}
+	policyRows.Close()
 	return charterExecutionSnapshotIdentity(
 		ruleSet,
 		releaseID,
@@ -2628,15 +2680,25 @@ func charterRuleSetHash(
 }
 
 type charterEligibilityAdvisoryIdentity struct {
-	AdvisoryID     string   `json:"advisory_id"`
-	AdvisoryKey    string   `json:"advisory_key"`
-	ConditionText  string   `json:"condition_text"`
-	Message        string   `json:"message"`
-	ScopeBasis     string   `json:"scope_basis"`
-	MajorNames     []string `json:"major_names"`
-	AudienceField  string   `json:"audience_field"`
-	AudienceValues []string `json:"audience_values"`
-	ContentSHA256  string   `json:"content_sha256"`
+	AdvisoryID       string                                      `json:"advisory_id"`
+	AdvisoryKey      string                                      `json:"advisory_key"`
+	ConditionText    string                                      `json:"condition_text"`
+	Message          string                                      `json:"message"`
+	ScopeBasis       string                                      `json:"scope_basis"`
+	MajorNames       []string                                    `json:"major_names"`
+	AudienceField    string                                      `json:"audience_field"`
+	AudienceValues   []string                                    `json:"audience_values"`
+	ContentSHA256    string                                      `json:"content_sha256"`
+	PolicyReferences []charterEligibilityPolicyReferenceIdentity `json:"policy_references,omitempty"`
+}
+
+type charterEligibilityPolicyReferenceIdentity struct {
+	PolicyIdentityID string `json:"policy_identity_id"`
+	RevisionID       string `json:"revision_id"`
+	ClauseID         string `json:"clause_id"`
+	ClausePath       string `json:"clause_path"`
+	RevisionSHA256   string `json:"revision_sha256"`
+	ClauseSHA256     string `json:"clause_sha256"`
 }
 
 func charterEligibilityAdvisoriesHash(
@@ -2658,6 +2720,9 @@ func charterEligibilityAdvisoriesHash(
 			AudienceField:  advisory.AudienceField,
 			AudienceValues: append([]string(nil), advisory.AudienceValues...),
 			ContentSHA256:  advisory.ContentSHA256,
+			PolicyReferences: approvedCharterPolicyReferenceIdentities(
+				advisory.PolicyReferences,
+			),
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -2670,6 +2735,35 @@ func charterEligibilityAdvisoriesHash(
 	})
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
+}
+
+func approvedCharterPolicyReferenceIdentities(
+	references []CharterEligibilityPolicyReference,
+) []charterEligibilityPolicyReferenceIdentity {
+	items := []charterEligibilityPolicyReferenceIdentity{}
+	for _, reference := range references {
+		if reference.ReviewStatus != "APPROVED" {
+			continue
+		}
+		items = append(items, charterEligibilityPolicyReferenceIdentity{
+			PolicyIdentityID: reference.PolicyIdentityID,
+			RevisionID:       reference.RevisionID,
+			ClauseID:         reference.ClauseID,
+			ClausePath:       reference.ClausePath,
+			RevisionSHA256:   reference.RevisionSHA256,
+			ClauseSHA256:     reference.ClauseSHA256,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].PolicyIdentityID != items[j].PolicyIdentityID {
+			return items[i].PolicyIdentityID < items[j].PolicyIdentityID
+		}
+		if items[i].RevisionID != items[j].RevisionID {
+			return items[i].RevisionID < items[j].RevisionID
+		}
+		return items[i].ClausePath < items[j].ClausePath
+	})
+	return items
 }
 
 func approvedCharterEligibilityAdvisoryCount(
