@@ -151,6 +151,7 @@ const advisoryDecision = ref<"APPROVED" | "REJECTED">("APPROVED");
 const advisoryReviewNote = ref("");
 const advisorySubmitting = ref(false);
 const advisoryError = ref("");
+const advisoryReviewKey = ref("");
 const charterApprovalBlockers = computed(() => {
   if (!review.value?.readiness) return [];
   return groupReviewBlockers(
@@ -461,6 +462,7 @@ function openAdvisoryReview(
   advisoryDecision.value = decision;
   advisoryReviewNote.value = "";
   advisoryError.value = "";
+  advisoryReviewKey.value = newKey("eligibility-advisory-review");
 }
 
 function closeAdvisoryReview(): void {
@@ -468,6 +470,7 @@ function closeAdvisoryReview(): void {
   advisoryUnderReview.value = null;
   advisoryReviewNote.value = "";
   advisoryError.value = "";
+  advisoryReviewKey.value = "";
 }
 
 function advisoryTitle(advisory: CharterEligibilityAdvisory): string {
@@ -495,7 +498,7 @@ async function submitAdvisoryReview(): Promise<void> {
       advisoryId: advisory.advisory_id,
       decision: advisoryDecision.value,
       reviewNote: note,
-      idempotencyKey: newKey("eligibility-advisory-review"),
+      idempotencyKey: advisoryReviewKey.value,
     });
     notice.value = (
       advisoryDecision.value === "APPROVED"
@@ -504,6 +507,7 @@ async function submitAdvisoryReview(): Promise<void> {
     );
     advisoryUnderReview.value = null;
     advisoryReviewNote.value = "";
+    advisoryReviewKey.value = "";
   } catch (cause) {
     advisoryError.value = humanizeReviewMessage(
       cause instanceof Error ? cause.message : String(cause),

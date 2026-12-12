@@ -45,6 +45,8 @@ export class GatewayError extends Error {
   }
 }
 
+const adminReviewRequestTimeoutMS = 15_000;
+
 function headers(contentType = true, admin = false): Record<string, string> {
   const result: Record<string, string> = {};
   if (contentType) result["Content-Type"] = "application/json";
@@ -72,6 +74,29 @@ async function parseResponse<T>(response: Response): Promise<T> {
     throw new GatewayError(message, response.status);
   }
   return response.json() as Promise<T>;
+}
+
+async function fetchAdminReview(
+  input: RequestInfo | URL,
+  init: RequestInit,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => {
+    controller.abort();
+  }, adminReviewRequestTimeoutMS);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (cause) {
+    if (controller.signal.aborted) {
+      throw new GatewayError(
+        "提交审核超时，审核说明已保留，请检查网络后重试。",
+        408,
+      );
+    }
+    throw cause;
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
 
 export type Account = {
@@ -1106,7 +1131,7 @@ export async function reviewAdminCharterEligibilityAdvisory(input: {
   reviewNote: string;
   idempotencyKey: string;
 }): Promise<CharterRuleReview> {
-  const response = await fetch(
+  const response = await fetchAdminReview(
     `/v1/admin/charter-rule-reviews/${encodeURIComponent(
       input.batchId,
     )}/advisories/${encodeURIComponent(input.advisoryId)}:review`,

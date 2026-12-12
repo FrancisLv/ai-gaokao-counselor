@@ -228,8 +228,123 @@ function reviewPayload() {
   };
 }
 
+function eligibilityAdvisoryReviewPayload() {
+  const payload = reviewPayload() as any;
+  payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+  payload.review_validity = "VALID";
+  payload.review_blockers = [];
+  const advisorySourceText =
+    "第十七条 体检提醒\n色盲、色弱谨慎填报的专业：农学、园艺。";
+  const advisoryRelatedText =
+    "第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。";
+  payload.source_units = [
+    {
+      unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+      clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+      source_section: "第二章 录取规则 > 第十七条 外语语种",
+      start: 0,
+      end: advisorySourceText.length,
+      text: advisorySourceText,
+      text_sha256: "f".repeat(64),
+      unit_type: "ARTICLE",
+      unit_role: "BODY",
+      hard_cue: true,
+      hard_cue_kinds: ["PHYSICAL_EXAM"],
+      disposition: "ADVISORY",
+      candidate_ids: [],
+    },
+    {
+      unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+      clause_group_id: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+      source_section: "第二章 录取规则 > 第十八条 定向就业生",
+      start: payload.full_text.indexOf("第十八条"),
+      end:
+        payload.full_text.indexOf("第十八条") +
+        advisoryRelatedText.length,
+      text: advisoryRelatedText,
+      text_sha256: "e".repeat(64),
+      unit_type: "ARTICLE",
+      unit_role: "BODY",
+      hard_cue: true,
+      hard_cue_kinds: ["PHYSICAL_EXAM"],
+      disposition: "ADVISORY",
+      candidate_ids: [],
+    },
+  ];
+  payload.advisories = [
+    {
+      advisory_id: "advisory-1",
+      advisory_key: "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+      doc_id: "charter:00000000-0000-0000-0000-000000000001",
+      source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+      kind: "HEALTH",
+      condition_text: "色盲、色弱",
+      message: "色盲、色弱考生请谨慎填报。",
+      severity: "CAUTION",
+      scope_basis: "NAMED_MAJORS",
+      major_names: ["农学", "园艺"],
+      audience_field: "physical_exam.color_vision",
+      audience_values: ["COLOR_WEAK", "COLOR_BLIND"],
+      review_status: "PENDING",
+      reviewed_by: "",
+      reviewed_at: "",
+      review_note: "",
+      content_sha256: "a".repeat(64),
+      evidence: [
+        {
+          evidence_id: "advisory-evidence-1",
+          source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+          quote: "色盲、色弱谨慎填报的专业：农学、园艺。",
+          start: 0,
+          end: 22,
+          quote_sha256: "b".repeat(64),
+          source_unit_sha256: "c".repeat(64),
+          role: "CONDITION",
+        },
+        {
+          evidence_id: "advisory-evidence-2",
+          source_unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+          quote: "学校只录取填报定向就业专业志愿的应届高中毕业考生。",
+          start: 0,
+          end: 26,
+          quote_sha256: "f".repeat(64),
+          source_unit_sha256: "e".repeat(64),
+          role: "SUPPORT",
+        },
+      ],
+      policy_references: [
+        {
+          policy_reference_id: "00000000-0000-0000-0000-000000000010",
+          policy_identity_id: "national_physical_exam_guidance_2003",
+          policy_title: "普通高等学校招生体检工作指导意见",
+          document_number: "教学〔2003〕3号",
+          issuers: ["教育部", "卫生部", "中国残疾人联合会"],
+          revision_id: "policy_revision_physical_exam",
+          revision_label: "moe-2026-12-12",
+          clause_id: "policy_clause_article_1",
+          clause_path: "article-1",
+          clause_heading: "一、患有下列疾病者，学校可以不予录取",
+          clause_text:
+            "1、严重心脏病（规定例外除外）、心肌病、高血压病。",
+          official_url: "http://www.moe.gov.cn/example",
+          user_facing_url: "https://yz.chsi.com.cn/example",
+          backup_url: "https://www.sceea.cn/example",
+          match_method: "DETERMINISTIC_ALIAS",
+          review_status: "APPROVED",
+          reviewed_by: "reviewer",
+          reviewed_at: "2026-12-12T10:00:00Z",
+          revision_sha256: "d".repeat(64),
+          clause_sha256: "e".repeat(64),
+        },
+      ],
+    },
+  ];
+  return payload;
+}
+
 describe("charter rule review page", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     history.replaceState({}, "", "/admin/charter-rule-review.html");
   });
@@ -351,120 +466,7 @@ describe("charter rule review page", () => {
   });
 
   it("reviews eligibility advisories without treating them as rules", async () => {
-    const payload = reviewPayload() as any;
-    payload.batch.extraction_contract_version =
-      "SOURCE_UNIT_COVERAGE_V1";
-    payload.review_validity = "VALID";
-    payload.review_blockers = [];
-    const advisorySourceText =
-      "第十七条 体检提醒\n色盲、色弱谨慎填报的专业：农学、园艺。";
-    const advisoryRelatedText =
-      "第十八条 定向就业生\n学校只录取填报定向就业专业志愿的应届高中毕业考生。";
-    payload.source_units = [
-      {
-        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
-        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
-        source_section: "第二章 录取规则 > 第十七条 外语语种",
-        start: 0,
-        end: advisorySourceText.length,
-        text: advisorySourceText,
-        text_sha256: "f".repeat(64),
-        unit_type: "ARTICLE",
-        unit_role: "BODY",
-        hard_cue: true,
-        hard_cue_kinds: ["PHYSICAL_EXAM"],
-        disposition: "ADVISORY",
-        candidate_ids: [],
-      },
-      {
-        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
-        clause_group_id: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
-        source_section: "第二章 录取规则 > 第十八条 定向就业生",
-        start: payload.full_text.indexOf("第十八条"),
-        end:
-          payload.full_text.indexOf("第十八条") +
-          advisoryRelatedText.length,
-        text: advisoryRelatedText,
-        text_sha256: "e".repeat(64),
-        unit_type: "ARTICLE",
-        unit_role: "BODY",
-        hard_cue: true,
-        hard_cue_kinds: ["PHYSICAL_EXAM"],
-        disposition: "ADVISORY",
-        candidate_ids: [],
-      },
-    ];
-    payload.advisories = [
-      {
-        advisory_id: "advisory-1",
-        advisory_key: "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
-        doc_id: "charter:00000000-0000-0000-0000-000000000001",
-        source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
-        kind: "HEALTH",
-        condition_text: "色盲、色弱",
-        message: "色盲、色弱考生请谨慎填报。",
-        severity: "CAUTION",
-        scope_basis: "NAMED_MAJORS",
-        major_names: ["农学", "园艺"],
-        audience_field: "physical_exam.color_vision",
-        audience_values: ["COLOR_WEAK", "COLOR_BLIND"],
-        review_status: "PENDING",
-        reviewed_by: "",
-        reviewed_at: "",
-        review_note: "",
-        content_sha256: "a".repeat(64),
-        evidence: [
-          {
-            evidence_id: "advisory-evidence-1",
-            source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
-            quote: "色盲、色弱谨慎填报的专业：农学、园艺。",
-            start: 0,
-            end: 22,
-            quote_sha256: "b".repeat(64),
-            source_unit_sha256: "c".repeat(64),
-            role: "CONDITION",
-          },
-          {
-            evidence_id: "advisory-evidence-2",
-            source_unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
-            quote:
-              "学校只录取填报定向就业专业志愿的应届高中毕业考生。",
-            start: 0,
-            end: 26,
-            quote_sha256: "f".repeat(64),
-            source_unit_sha256: "e".repeat(64),
-            role: "SUPPORT",
-          },
-        ],
-        policy_references: [
-          {
-            policy_reference_id:
-              "00000000-0000-0000-0000-000000000010",
-            policy_identity_id:
-              "national_physical_exam_guidance_2003",
-            policy_title: "普通高等学校招生体检工作指导意见",
-            document_number: "教学〔2003〕3号",
-            issuers: ["教育部", "卫生部", "中国残疾人联合会"],
-            revision_id: "policy_revision_physical_exam",
-            revision_label: "moe-2026-12-12",
-            clause_id: "policy_clause_article_1",
-            clause_path: "article-1",
-            clause_heading: "一、患有下列疾病者，学校可以不予录取",
-            clause_text:
-              "1、严重心脏病（规定例外除外）、心肌病、高血压病。",
-            official_url: "http://www.moe.gov.cn/example",
-            user_facing_url: "https://yz.chsi.com.cn/example",
-            backup_url: "https://www.sceea.cn/example",
-            match_method: "DETERMINISTIC_ALIAS",
-            review_status: "APPROVED",
-            reviewed_by: "reviewer",
-            reviewed_at: "2026-12-12T10:00:00Z",
-            revision_sha256: "d".repeat(64),
-            clause_sha256: "e".repeat(64),
-          },
-        ],
-      },
-    ];
+    const payload = eligibilityAdvisoryReviewPayload();
     let submitted: Record<string, unknown> = {};
     vi.stubGlobal(
       "fetch",
@@ -603,6 +605,119 @@ describe("charter rule review page", () => {
       review_note: "提醒条件和专业范围准确。",
     });
     expect(wrapper.text()).toContain("资格风险提醒已确认");
+    wrapper.unmount();
+  });
+
+  it("restores advisory review controls when the review request times out", async () => {
+    const payload = eligibilityAdvisoryReviewPayload();
+    let reviewAttempt = 0;
+    const reviewKeys: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return Promise.resolve(jsonResponse({ roles: ["RULE_REVIEWER"] }));
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return Promise.resolve(
+            jsonResponse({
+              batches: [
+                batchPayload({
+                  batchId: "batch-1",
+                  status: "REVIEW_READY",
+                }),
+              ],
+            }),
+          );
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return Promise.resolve(jsonResponse({ provinces: ["湖南"] }));
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return Promise.resolve(jsonResponse({ rule_set: null }));
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1:review"
+        ) {
+          reviewAttempt += 1;
+          const submitted = JSON.parse(String(init?.body ?? "{}"));
+          reviewKeys.push(submitted.idempotency_key);
+          if (reviewAttempt > 1) {
+            payload.advisories[0].review_status = "APPROVED";
+            payload.advisories[0].review_note = submitted.review_note;
+            return Promise.resolve(jsonResponse(payload));
+          }
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(
+                new DOMException("The operation was aborted.", "AbortError"),
+              );
+            });
+          });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return Promise.resolve(jsonResponse(payload));
+        }
+        return Promise.reject(new Error(`unexpected request: ${url}`));
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const panel = wrapper.get(".charter-advisory-panel");
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "确认提醒")!
+      .trigger("click");
+    const modal = wrapper.get(".advisory-review-dialog");
+    await modal
+      .get(".advisory-review-note textarea")
+      .setValue("提醒条件和专业范围准确。");
+
+    vi.useFakeTimers();
+    await modal
+      .findAll("button")
+      .find((button) => button.text() === "确认提醒")!
+      .trigger("click");
+    expect(modal.text()).toContain("正在提交");
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flushPromises();
+
+    expect(wrapper.find(".advisory-review-dialog").exists()).toBe(true);
+    expect(modal.text()).toContain(
+      "提交审核超时，审核说明已保留，请检查网络后重试。",
+    );
+    expect(
+      modal
+        .findAll("button")
+        .find((button) => button.text() === "确认提醒")!
+        .attributes("disabled"),
+    ).toBeUndefined();
+    expect(
+      (modal.get(".advisory-review-note textarea")
+        .element as HTMLTextAreaElement).value,
+    ).toBe("提醒条件和专业范围准确。");
+
+    vi.useRealTimers();
+    await modal
+      .findAll("button")
+      .find((button) => button.text() === "确认提醒")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(reviewKeys).toHaveLength(2);
+    expect(reviewKeys[1]).toBe(reviewKeys[0]);
+    expect(wrapper.find(".advisory-review-dialog").exists()).toBe(false);
+    expect(wrapper.text()).toContain("资格风险提醒已确认。");
     wrapper.unmount();
   });
 
