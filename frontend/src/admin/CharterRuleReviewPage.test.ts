@@ -381,6 +381,33 @@ describe("charter rule review page", () => {
             role: "CONDITION",
           },
         ],
+        policy_references: [
+          {
+            policy_reference_id:
+              "00000000-0000-0000-0000-000000000010",
+            policy_identity_id:
+              "national_physical_exam_guidance_2003",
+            policy_title: "普通高等学校招生体检工作指导意见",
+            document_number: "教学〔2003〕3号",
+            issuers: ["教育部", "卫生部", "中国残疾人联合会"],
+            revision_id: "policy_revision_physical_exam",
+            revision_label: "moe-2026-12-12",
+            clause_id: "policy_clause_article_1",
+            clause_path: "article-1",
+            clause_heading: "一、患有下列疾病者，学校可以不予录取",
+            clause_text:
+              "1、严重心脏病（规定例外除外）、心肌病、高血压病。",
+            official_url: "http://www.moe.gov.cn/example",
+            user_facing_url: "https://yz.chsi.com.cn/example",
+            backup_url: "https://www.sceea.cn/example",
+            match_method: "DETERMINISTIC_ALIAS",
+            review_status: "APPROVED",
+            reviewed_by: "reviewer",
+            reviewed_at: "2026-12-12T10:00:00Z",
+            revision_sha256: "d".repeat(64),
+            clause_sha256: "e".repeat(64),
+          },
+        ],
       },
     ];
     let submitted: Record<string, unknown> = {};
@@ -443,6 +470,20 @@ describe("charter rule review page", () => {
     expect(panel.text()).toContain("色盲、色弱");
     expect(panel.text()).toContain("适用于 2 个专业");
     expect(panel.text()).toContain("不参与资格判定");
+    expect(panel.text()).toContain("政策依据");
+    expect(panel.text()).toContain("教学〔2003〕3号");
+    expect(panel.text()).toContain("article-1");
+    expect(panel.text()).toContain("一、患有下列疾病者");
+    expect(
+      panel
+        .findAll("a")
+        .some(
+          (link) =>
+            link.text() === "查看官方全文" &&
+            link.attributes("href") ===
+              "https://yz.chsi.com.cn/example",
+        ),
+    ).toBe(true);
     await panel
       .findAll("button")
       .find((button) => button.text() === "确认提醒")!

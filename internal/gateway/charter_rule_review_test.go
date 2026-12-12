@@ -59,6 +59,40 @@ func TestCharterRuleReviewSerializesEvidenceAndValidity(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReviewSerializesEligibilityPolicyReference(t *testing.T) {
+	review := CharterRuleReview{
+		Advisories: []CharterEligibilityAdvisory{{
+			AdvisoryID: "advisory-1",
+			PolicyReferences: []CharterEligibilityPolicyReference{{
+				PolicyReferenceID: "policy-reference-1",
+				PolicyTitle:       "普通高等学校招生体检工作指导意见",
+				DocumentNumber:    "教学〔2003〕3号",
+				ClausePath:        "article-1",
+				ClauseText:        "一、患有下列疾病者，学校可以不予录取",
+				UserFacingURL:     "https://yz.chsi.com.cn/example",
+			}},
+		}},
+	}
+
+	payload, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(payload, &body); err != nil {
+		t.Fatal(err)
+	}
+	advisory := body["advisories"].([]any)[0].(map[string]any)
+	references := advisory["policy_references"].([]any)
+	reference := references[0].(map[string]any)
+	if reference["document_number"] != "教学〔2003〕3号" ||
+		reference["clause_path"] != "article-1" ||
+		reference["user_facing_url"] !=
+			"https://yz.chsi.com.cn/example" {
+		t.Fatalf("policy reference = %#v", reference)
+	}
+}
+
 func TestSemanticRepresentativeAggregatesMemberEvidence(t *testing.T) {
 	representative := CharterRuleReviewCandidate{
 		CandidateID:            "candidate-representative",

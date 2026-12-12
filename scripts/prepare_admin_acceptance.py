@@ -14,10 +14,12 @@ RELEASE_ID = "rel_admin_acceptance_2025"
 USER_INVITE = "USER-ACCEPTANCE-2026"
 MIGRATIONS = (
     "00_schema.sql",
+    "07_policy_chunk_trgm.sql",
     "08_release_and_run_foundation.sql",
     "09_profile_run_lifecycle.sql",
     "11_algorithm_preview_results.sql",
     "13_release_data_dimensions.sql",
+    "15_policy_retrieval_release_scope.sql",
     "21_eligibility_rules.sql",
     "22_rule_lifecycle.sql",
     "23_rule_expression_contract.sql",
@@ -80,6 +82,7 @@ MIGRATIONS = (
     "107_out_of_v1_scope_disposition.sql",
     "108_eligibility_advisory.sql",
     "109_eligibility_advisory_publication.sql",
+    "110_shared_policy_reference.sql",
 )
 
 

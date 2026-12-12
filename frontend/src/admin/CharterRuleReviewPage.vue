@@ -2229,6 +2229,59 @@ function parseDiagnosticLocation(
                       : `适用范围：${advisory.major_names.join("、")}`
                   }}
                 </p>
+                <section
+                  v-if="advisory.policy_references?.length"
+                  class="charter-advisory-policy-basis"
+                  aria-label="政策依据"
+                >
+                  <span class="charter-advisory-policy-label">政策依据</span>
+                  <article
+                    v-for="reference in advisory.policy_references"
+                    :key="reference.policy_reference_id"
+                  >
+                    <header>
+                      <strong>{{ reference.policy_title }}</strong>
+                      <span class="admin-chip">
+                        {{ reference.document_number }} ·
+                        {{ reference.clause_path }}
+                      </span>
+                    </header>
+                    <p>
+                      {{ reference.issuers.join("、") }} ·
+                      {{ reference.revision_label || "未标注修订版" }}
+                    </p>
+                    <details class="technical-details">
+                      <summary>查看政策条款</summary>
+                      <p
+                        v-if="reference.clause_heading"
+                        class="charter-advisory-policy-heading"
+                      >
+                        {{ reference.clause_heading }}
+                      </p>
+                      <p class="charter-advisory-policy-text">
+                        {{ reference.clause_text }}
+                      </p>
+                      <div class="charter-advisory-policy-links">
+                        <a
+                          v-if="reference.user_facing_url"
+                          :href="reference.user_facing_url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          查看官方全文
+                        </a>
+                        <a
+                          v-if="reference.official_url"
+                          :href="reference.official_url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          教育部来源
+                        </a>
+                      </div>
+                    </details>
+                  </article>
+                </section>
                 <details class="technical-details">
                   <summary>查看原文证据</summary>
                   <p

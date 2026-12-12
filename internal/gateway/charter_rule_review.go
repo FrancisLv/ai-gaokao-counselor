@@ -90,24 +90,48 @@ type CharterRuleReviewEvidence struct {
 }
 
 type CharterEligibilityAdvisory struct {
-	AdvisoryID      string                      `json:"advisory_id"`
-	AdvisoryKey     string                      `json:"advisory_key"`
-	DocID           string                      `json:"doc_id"`
-	SourceUnitID    string                      `json:"source_unit_id"`
-	Kind            string                      `json:"kind"`
-	ConditionText   string                      `json:"condition_text"`
-	Message         string                      `json:"message"`
-	Severity        string                      `json:"severity"`
-	ScopeBasis      string                      `json:"scope_basis"`
-	MajorNames      []string                    `json:"major_names"`
-	AudienceField   string                      `json:"audience_field"`
-	AudienceValues  []string                    `json:"audience_values"`
-	ReviewStatus    string                      `json:"review_status"`
-	ReviewedBy      string                      `json:"reviewed_by"`
-	ReviewedAt      string                      `json:"reviewed_at"`
-	ReviewNote      string                      `json:"review_note"`
-	ContentSHA256   string                      `json:"content_sha256"`
-	Evidence        []CharterRuleReviewEvidence `json:"evidence"`
+	AdvisoryID       string                              `json:"advisory_id"`
+	AdvisoryKey      string                              `json:"advisory_key"`
+	DocID            string                              `json:"doc_id"`
+	SourceUnitID     string                              `json:"source_unit_id"`
+	Kind             string                              `json:"kind"`
+	ConditionText    string                              `json:"condition_text"`
+	Message          string                              `json:"message"`
+	Severity         string                              `json:"severity"`
+	ScopeBasis       string                              `json:"scope_basis"`
+	MajorNames       []string                            `json:"major_names"`
+	AudienceField    string                              `json:"audience_field"`
+	AudienceValues   []string                            `json:"audience_values"`
+	ReviewStatus     string                              `json:"review_status"`
+	ReviewedBy       string                              `json:"reviewed_by"`
+	ReviewedAt       string                              `json:"reviewed_at"`
+	ReviewNote       string                              `json:"review_note"`
+	ContentSHA256    string                              `json:"content_sha256"`
+	Evidence         []CharterRuleReviewEvidence         `json:"evidence"`
+	PolicyReferences []CharterEligibilityPolicyReference `json:"policy_references"`
+}
+
+type CharterEligibilityPolicyReference struct {
+	PolicyReferenceID string   `json:"policy_reference_id"`
+	PolicyIdentityID  string   `json:"policy_identity_id"`
+	PolicyTitle       string   `json:"policy_title"`
+	DocumentNumber    string   `json:"document_number"`
+	Issuers           []string `json:"issuers"`
+	RevisionID        string   `json:"revision_id"`
+	RevisionLabel     string   `json:"revision_label"`
+	ClauseID          string   `json:"clause_id"`
+	ClausePath        string   `json:"clause_path"`
+	ClauseHeading     string   `json:"clause_heading"`
+	ClauseText        string   `json:"clause_text"`
+	OfficialURL       string   `json:"official_url"`
+	UserFacingURL     string   `json:"user_facing_url"`
+	BackupURL         string   `json:"backup_url"`
+	MatchMethod       string   `json:"match_method"`
+	ReviewStatus      string   `json:"review_status"`
+	ReviewedBy        string   `json:"reviewed_by"`
+	ReviewedAt        string   `json:"reviewed_at"`
+	RevisionSHA256    string   `json:"revision_sha256"`
+	ClauseSHA256      string   `json:"clause_sha256"`
 }
 
 type CharterEligibilityAdvisoryReviewInput struct {
@@ -1039,6 +1063,7 @@ func loadCharterEligibilityAdvisories(
 			return nil, err
 		}
 		advisory.Evidence = []CharterRuleReviewEvidence{}
+		advisory.PolicyReferences = []CharterEligibilityPolicyReference{}
 		byID[advisory.AdvisoryID] = len(advisories)
 		advisories = append(advisories, advisory)
 	}
@@ -1096,6 +1121,93 @@ func loadCharterEligibilityAdvisories(
 		return nil, err
 	}
 	evidenceRows.Close()
+	referenceRows, err := querier.Query(ctx, `
+		SELECT reference.advisory_id::text,
+		       reference.policy_reference_id::text,
+		       reference.policy_identity_id,
+		       document.canonical_title,
+		       document.document_number,
+		       document.issuers,
+		       revision.id,
+		       COALESCE(revision.revision_label, ''),
+		       clause.policy_clause_id,
+		       clause.clause_path,
+		       clause.heading,
+		       clause.text,
+		       COALESCE(revision.official_url, ''),
+		       COALESCE(revision.user_facing_url, ''),
+		       COALESCE(revision.backup_url, ''),
+		       reference.match_method,
+		       reference.review_status,
+		       COALESCE(reference.reviewed_by, ''),
+		       COALESCE(
+		           to_char(reference.reviewed_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS OF'),
+		           ''
+		       ),
+		       reference.revision_sha256::text,
+		       reference.clause_sha256::text
+		FROM eligibility_advisory_policy_reference reference
+		JOIN shared_policy_document document
+		  ON document.policy_identity_id = reference.policy_identity_id
+		JOIN policy_doc revision
+		  ON revision.id = reference.policy_revision_id
+		JOIN shared_policy_clause clause
+		  ON clause.policy_clause_id = reference.policy_clause_id
+		WHERE reference.advisory_id IN (
+		    SELECT advisory_id
+		    FROM eligibility_advisory
+		    WHERE batch_id = $1::uuid AND doc_id = $2
+		)
+		ORDER BY reference.advisory_id, reference.policy_reference_id`,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for referenceRows.Next() {
+		var advisoryID string
+		var reference CharterEligibilityPolicyReference
+		if err := referenceRows.Scan(
+			&advisoryID,
+			&reference.PolicyReferenceID,
+			&reference.PolicyIdentityID,
+			&reference.PolicyTitle,
+			&reference.DocumentNumber,
+			&reference.Issuers,
+			&reference.RevisionID,
+			&reference.RevisionLabel,
+			&reference.ClauseID,
+			&reference.ClausePath,
+			&reference.ClauseHeading,
+			&reference.ClauseText,
+			&reference.OfficialURL,
+			&reference.UserFacingURL,
+			&reference.BackupURL,
+			&reference.MatchMethod,
+			&reference.ReviewStatus,
+			&reference.ReviewedBy,
+			&reference.ReviewedAt,
+			&reference.RevisionSHA256,
+			&reference.ClauseSHA256,
+		); err != nil {
+			referenceRows.Close()
+			return nil, err
+		}
+		index, ok := byID[advisoryID]
+		if !ok {
+			continue
+		}
+		advisories[index].PolicyReferences = append(
+			advisories[index].PolicyReferences,
+			reference,
+		)
+	}
+	if err := referenceRows.Err(); err != nil {
+		referenceRows.Close()
+		return nil, err
+	}
+	referenceRows.Close()
 	return advisories, nil
 }
 
