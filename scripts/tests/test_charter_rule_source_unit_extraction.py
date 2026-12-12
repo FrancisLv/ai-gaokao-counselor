@@ -1557,6 +1557,76 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(len(requested_texts), 1)
         self.assertIn("英语专业限招英语语种考生", requested_texts[0])
 
+    def test_special_admission_pointer_clause_skips_the_model(self) -> None:
+        text = (
+            "第四章 招生专业及录取要求\n"
+            "第二十条 国家专项计划、地方专项计划、湖南省内公费定向师范生、"
+            "运动训练、足球运动、保送录取优秀运动员、港澳台考生及台湾学测"
+            "招生相关事宜以当年教育部相关文件要求及相关招生简章为准。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "UNSUPPORTED",
+                        "rules": [],
+                        "review_note": "该条没有具体资格要求。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertEqual(result.unit_outcomes[0].failure_code, "")
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(model.requests, [])
+
+    def test_special_admission_pointer_does_not_hide_an_ordinary_rule(
+        self,
+    ) -> None:
+        text = (
+            "第五章 录取规则\n"
+            "第二十一条 国家专项计划相关事宜以当年教育部文件为准。"
+            "报考英语专业的考生，外语成绩不低于100分。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "UNSUPPORTED",
+                        "rules": [],
+                        "review_note": "由测试替身确认模型仍会收到普通规则。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "UNSUPPORTED",
+        )
+
     def test_all_major_advisory_keeps_explicit_school_scope(self) -> None:
         text = (
             "第一章 录取规则\n"

@@ -1915,7 +1915,14 @@ function parseDiagnosticLocation(
               v-if="clause.sourceUnit?.failure_code"
               class="charter-source-unit-failure"
             >
-              这条内容尚未完成自动抽取，请提交漏抽反馈或重试任务。
+              <template
+                v-if="clause.sourceUnit?.disposition === 'UNSUPPORTED'"
+              >
+                自动抽取已执行，但这条内容无法结构化，请处理异常或重试任务。
+              </template>
+              <template v-else>
+                这条内容尚未完成自动抽取，请提交漏抽反馈或重试任务。
+              </template>
               <details class="technical-details compact-details">
                 <summary>查看技术原因</summary>
                 <p>{{ clause.sourceUnit.failure_message }}</p>

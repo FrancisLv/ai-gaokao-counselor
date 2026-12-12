@@ -1480,6 +1480,12 @@ describe("charter rule review page", () => {
     expect(exceptionUnits[0].text()).toContain("第十九条 特殊条件");
     expect(exceptionUnits[0].findAll(".admin-chip")).toHaveLength(0);
     expect(exceptionUnits[0].text()).toContain(
+      "自动抽取已执行，但这条内容无法结构化",
+    );
+    expect(exceptionUnits[0].text()).not.toContain(
+      "尚未完成自动抽取",
+    );
+    expect(exceptionUnits[0].text()).toContain(
       "供应商输出不符合已注册 response schema",
     );
     expect(exceptionUnits[0].text()).not.toContain("第 3 次尝试");

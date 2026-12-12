@@ -784,7 +784,20 @@ def _rule_has_subject_match(rule: Any) -> bool:
     return contains(rule.get("expression"))
 
 
-def _out_of_v1_scope_reason(text: str) -> str:
+_SPECIAL_ADMISSION_TYPE = re.compile(
+    r"国家专项计划|地方专项计划|高校专项计划|公费定向师范生|"
+    r"运动训练|足球运动|保送录取优秀运动员|港澳台考生|台湾学测"
+)
+_SPECIAL_ADMISSION_REFERRAL = re.compile(
+    r"(?:相关事宜|招生事宜|有关事项).{0,120}"
+    r"(?:以|按|参照).{0,120}(?:为准|执行|规定)"
+)
+
+
+def _out_of_v1_scope_reason(
+    text: str,
+    hard_cue_kinds: tuple[str, ...] = (),
+) -> str:
     if re.search(
         r"艺术类专业.{0,80}(?:联考|专业成绩|艺术类投档成绩)",
         text,
@@ -808,6 +821,20 @@ def _out_of_v1_scope_reason(text: str) -> str:
         return (
             "高水平运动员特殊类型招生不在 V1 普通本科招生范围内，"
             "不形成资格规则。"
+        )
+    special_types = set(_SPECIAL_ADMISSION_TYPE.findall(text))
+    if (
+        len(special_types) >= 2
+        and _SPECIAL_ADMISSION_REFERRAL.search(text)
+        and (
+            not hard_cue_kinds
+            or set(hard_cue_kinds) == {"SPECIAL_PLAN"}
+        )
+    ):
+        return (
+            "该条款仅转引国家专项、地方专项、公费定向师范生、"
+            "运动训练、港澳台等特殊类型招生文件，不属于 V1 "
+            "普通本科批规则范围，不形成资格规则。"
         )
     return ""
 
@@ -1119,6 +1146,7 @@ class SourceUnitCharterRuleExtraction:
                 request,
                 requested_units,
                 snapshot,
+                cue_inventory,
             )
         except Exception as exc:
             return self._failed_result(
@@ -1304,14 +1332,23 @@ class SourceUnitCharterRuleExtraction:
         request: CharterRuleExtractionRequest,
         units: tuple[RuleSourceUnit, ...],
         snapshot: str,
+        cue_inventory: HardCueInventory,
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         max_units = request.policy.max_units_per_request
         if max_units < 1:
             raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
         scoped_outcomes: dict[str, RuleUnitOutcome] = {}
         model_units = []
+        cue_kinds_by_unit: dict[str, list[str]] = {}
+        for hit in cue_inventory.hits:
+            cue_kinds_by_unit.setdefault(hit.unit_id, []).append(
+                hit.cue_kind
+            )
         for unit in units:
-            reason = _out_of_v1_scope_reason(unit.text)
+            reason = _out_of_v1_scope_reason(
+                unit.text,
+                tuple(cue_kinds_by_unit.get(unit.unit_id, ())),
+            )
             if reason:
                 scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
                     unit_id=unit.unit_id,
