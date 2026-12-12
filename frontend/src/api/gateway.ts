@@ -46,7 +46,7 @@ export class GatewayError extends Error {
   }
 }
 
-const adminReviewRequestTimeoutMS = 15_000;
+const adminReviewRequestTimeoutMS = 5_000;
 
 function headers(contentType = true, admin = false): Record<string, string> {
   const result: Record<string, string> = {};

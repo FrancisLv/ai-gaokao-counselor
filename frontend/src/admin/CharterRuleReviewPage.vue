@@ -152,6 +152,10 @@ const advisoryReviewNote = ref("");
 const advisorySubmitting = ref(false);
 const advisoryError = ref("");
 const advisoryReviewKey = ref("");
+const advisoryResult = ref<{
+  title: string;
+  message: string;
+} | null>(null);
 const charterApprovalBlockers = computed(() => {
   if (!review.value?.readiness) return [];
   return groupReviewBlockers(
@@ -473,11 +477,51 @@ function closeAdvisoryReview(): void {
   advisoryReviewKey.value = "";
 }
 
+function closeAdvisoryResult(): void {
+  advisoryResult.value = null;
+}
+
 function advisoryTitle(advisory: CharterEligibilityAdvisory): string {
   let title = advisory.condition_text.split(/[：:]/, 1)[0].trim();
   title = title.replace(/[，,]?所有专业请谨慎填报[。.]?$/, "");
   title = title.replace(/谨慎填报的?专业$/, "").replace(/者$/, "");
   return title.trim() || "体检提醒";
+}
+
+function completeAdvisoryReviewSuccess(
+  decision: "APPROVED" | "REJECTED",
+): void {
+  notice.value = "";
+  advisoryResult.value = {
+    title:
+      decision === "APPROVED"
+        ? "资格风险提醒已确认"
+        : "资格风险提醒已标记为错误",
+    message: "审核结果已保存，可以继续处理其他规则或资格风险提醒。",
+  };
+  advisoryUnderReview.value = null;
+  advisoryReviewNote.value = "";
+  advisoryReviewKey.value = "";
+}
+
+async function reviewWithReconciliationTimeout<T>(
+  request: Promise<T>,
+): Promise<T> {
+  let timeout: number | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_resolve, reject) => {
+        timeout = window.setTimeout(() => {
+          reject(new Error("ADVISORY_RECONCILIATION_TIMEOUT"));
+        }, 5_000);
+      }),
+    ]);
+  } finally {
+    if (timeout !== undefined) {
+      window.clearTimeout(timeout);
+    }
+  }
 }
 
 async function submitAdvisoryReview(): Promise<void> {
@@ -489,6 +533,7 @@ async function submitAdvisoryReview(): Promise<void> {
     advisoryError.value = "请填写审核说明。";
     return;
   }
+  const decision = advisoryDecision.value;
   advisorySubmitting.value = true;
   advisoryError.value = "";
   try {
@@ -496,19 +541,32 @@ async function submitAdvisoryReview(): Promise<void> {
       batchId: current.batch.batch_id,
       docId: current.selected_document.doc_id,
       advisoryId: advisory.advisory_id,
-      decision: advisoryDecision.value,
+      decision,
       reviewNote: note,
       idempotencyKey: advisoryReviewKey.value,
     });
-    notice.value = (
-      advisoryDecision.value === "APPROVED"
-        ? "资格风险提醒已确认。"
-        : "资格风险提醒已标记为错误。"
-    );
-    advisoryUnderReview.value = null;
-    advisoryReviewNote.value = "";
-    advisoryReviewKey.value = "";
+    completeAdvisoryReviewSuccess(decision);
   } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 408) {
+      try {
+        const refreshed = await reviewWithReconciliationTimeout(
+          getAdminCharterRuleReview(
+            current.batch.batch_id,
+            current.selected_document.doc_id,
+          ),
+        );
+        const saved = refreshed.advisories?.find(
+          (item) => item.advisory_id === advisory.advisory_id,
+        );
+        if (saved?.review_status === decision) {
+          review.value = refreshed;
+          completeAdvisoryReviewSuccess(decision);
+          return;
+        }
+      } catch {
+        // Keep the original timeout error when reconciliation is unavailable.
+      }
+    }
     advisoryError.value = humanizeReviewMessage(
       cause instanceof Error ? cause.message : String(cause),
     );
@@ -2502,6 +2560,35 @@ function parseDiagnosticLocation(
             }}
           </button>
         </div>
+      </section>
+    </div>
+
+    <div
+      v-if="advisoryResult"
+      class="coverage-modal-backdrop"
+      @click.self="closeAdvisoryResult"
+    >
+      <section
+        class="coverage-modal advisory-result-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="advisory-result-title"
+      >
+        <div
+          class="charter-feedback-result"
+          data-status="success"
+          aria-live="polite"
+        >
+          <span class="feedback-result-icon" aria-hidden="true">✓</span>
+          <div>
+            <span class="panel-kicker">操作完成</span>
+            <h2 id="advisory-result-title">{{ advisoryResult.title }}</h2>
+            <p>{{ advisoryResult.message }}</p>
+          </div>
+        </div>
+        <footer>
+          <button type="button" @click="closeAdvisoryResult">知道了</button>
+        </footer>
       </section>
     </div>
 

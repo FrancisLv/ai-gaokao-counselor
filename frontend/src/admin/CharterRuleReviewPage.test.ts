@@ -604,7 +604,15 @@ describe("charter rule review page", () => {
       decision: "APPROVED",
       review_note: "提醒条件和专业范围准确。",
     });
-    expect(wrapper.text()).toContain("资格风险提醒已确认");
+    expect(wrapper.find(".advisory-review-dialog").exists()).toBe(false);
+    const result = wrapper.get(".advisory-result-dialog");
+    expect(result.get("h2").text()).toBe("资格风险提醒已确认");
+    expect(result.text()).toContain("审核结果已保存");
+    await result
+      .findAll("button")
+      .find((button) => button.text() === "知道了")!
+      .trigger("click");
+    expect(wrapper.find(".advisory-result-dialog").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -647,11 +655,8 @@ describe("charter rule review page", () => {
           reviewAttempt += 1;
           const submitted = JSON.parse(String(init?.body ?? "{}"));
           reviewKeys.push(submitted.idempotency_key);
-          if (reviewAttempt > 1) {
-            payload.advisories[0].review_status = "APPROVED";
-            payload.advisories[0].review_note = submitted.review_note;
-            return Promise.resolve(jsonResponse(payload));
-          }
+          payload.advisories[0].review_status = "APPROVED";
+          payload.advisories[0].review_note = submitted.review_note;
           return new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener("abort", () => {
               reject(
@@ -692,32 +697,15 @@ describe("charter rule review page", () => {
     await vi.advanceTimersByTimeAsync(15_000);
     await flushPromises();
 
-    expect(wrapper.find(".advisory-review-dialog").exists()).toBe(true);
-    expect(modal.text()).toContain(
-      "提交审核超时，审核说明已保留，请检查网络后重试。",
-    );
-    expect(
-      modal
-        .findAll("button")
-        .find((button) => button.text() === "确认提醒")!
-        .attributes("disabled"),
-    ).toBeUndefined();
-    expect(
-      (modal.get(".advisory-review-note textarea")
-        .element as HTMLTextAreaElement).value,
-    ).toBe("提醒条件和专业范围准确。");
-
-    vi.useRealTimers();
-    await modal
-      .findAll("button")
-      .find((button) => button.text() === "确认提醒")!
-      .trigger("click");
-    await flushPromises();
-
-    expect(reviewKeys).toHaveLength(2);
-    expect(reviewKeys[1]).toBe(reviewKeys[0]);
+    expect(reviewKeys).toHaveLength(1);
     expect(wrapper.find(".advisory-review-dialog").exists()).toBe(false);
-    expect(wrapper.text()).toContain("资格风险提醒已确认。");
+    const result = wrapper.get(".advisory-result-dialog");
+    expect(result.get("h2").text()).toBe("资格风险提醒已确认");
+    expect(result.text()).toContain("审核结果已保存");
+    await result
+      .findAll("button")
+      .find((button) => button.text() === "知道了")!
+      .trigger("click");
     wrapper.unmount();
   });
 
