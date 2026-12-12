@@ -16,9 +16,12 @@ import (
 )
 
 var (
-	ErrAdminForbidden       = errors.New("ADMIN_FORBIDDEN")
-	ErrAdminNotFound        = errors.New("ADMIN_NOT_FOUND")
-	ErrAdminConflict        = errors.New("ADMIN_CONFLICT")
+	ErrAdminForbidden                 = errors.New("ADMIN_FORBIDDEN")
+	ErrAdminNotFound                  = errors.New("ADMIN_NOT_FOUND")
+	ErrAdminConflict                  = errors.New("ADMIN_CONFLICT")
+	ErrAdminPolicyReferenceUnresolved = errors.New(
+		"ADVISORY_POLICY_REFERENCE_UNRESOLVED",
+	)
 	ErrAdminDeprecated      = errors.New("ADMIN_WORKFLOW_DEPRECATED")
 	ErrAdminRevisionInvalid = errors.New("ADMIN_REVISION_INVALID")
 )

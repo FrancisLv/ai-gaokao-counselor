@@ -1,0 +1,135 @@
+package gateway
+
+import (
+	"strings"
+	"testing"
+)
+
+func sharedPolicyTestCatalog() []sharedPolicyClauseCatalogItem {
+	base := sharedPolicyClauseCatalogItem{
+		PolicyIdentityID: "national_physical_exam_guidance_2003",
+		PolicyTitle:      "普通高等学校招生体检工作指导意见",
+		DocumentNumber:   "教学〔2003〕3号",
+		Issuers:          []string{"教育部", "卫生部", "中国残疾人联合会"},
+		Aliases:          []string{"指导意见", "教学〔2003〕3号"},
+		RevisionID:       "policy_revision_physical_exam",
+		RevisionLabel:    "moe-2026-12-12",
+		OfficialURL:      "http://www.moe.gov.cn/example",
+		UserFacingURL:    "https://yz.chsi.com.cn/example",
+		BackupURL:        "https://www.sceea.cn/example",
+		RevisionSHA256:   strings.Repeat("a", 64),
+	}
+	first := base
+	first.ClauseID = "policy_clause_article_1"
+	first.ClausePath = "article-1"
+	first.ClauseHeading = "一、患有下列疾病者，学校可以不予录取"
+	first.ClauseText = first.ClauseHeading + "\n1、严重心脏病。"
+	first.ClauseSHA256 = strings.Repeat("b", 64)
+	thirdItem := base
+	thirdItem.ClauseID = "policy_clause_article_3_item_5"
+	thirdItem.ClausePath = "article-3/item-5"
+	thirdItem.ClauseText = "5、任何一眼矫正到4.8镜片度数大于800度的。"
+	thirdItem.ClauseSHA256 = strings.Repeat("c", 64)
+	return []sharedPolicyClauseCatalogItem{first, thirdItem}
+}
+
+func TestSharedPolicyReferenceMatchesFirstArticle(t *testing.T) {
+	match := matchSharedPolicyReference(
+		"考生患有《指导意见》第一条中列出的六大类疾病。",
+		sharedPolicyTestCatalog(),
+	)
+
+	if match.ErrorCode != "" || match.Reference == nil {
+		t.Fatalf("match = %#v", match)
+	}
+	if match.Reference.ClausePath != "article-1" ||
+		match.Reference.MatchMethod != "DETERMINISTIC_ALIAS" ||
+		match.Reference.UserFacingURL !=
+			"https://yz.chsi.com.cn/example" {
+		t.Fatalf("reference = %#v", match.Reference)
+	}
+}
+
+func TestSharedPolicyReferenceMatchesNestedClauseNumber(t *testing.T) {
+	match := matchSharedPolicyReference(
+		"按教学〔2003〕3号第三条第5项执行。",
+		sharedPolicyTestCatalog(),
+	)
+
+	if match.ErrorCode != "" || match.Reference == nil {
+		t.Fatalf("match = %#v", match)
+	}
+	if match.Reference.ClausePath != "article-3/item-5" {
+		t.Fatalf("reference = %#v", match.Reference)
+	}
+}
+
+func TestSharedPolicyReferenceRequiresKnownPolicy(t *testing.T) {
+	match := matchSharedPolicyReference(
+		"考生患有《指导意见》第一条中列出的疾病。",
+		nil,
+	)
+
+	if match.Reference != nil ||
+		match.ErrorCode != sharedPolicyReferenceRequiredCode {
+		t.Fatalf("match = %#v", match)
+	}
+}
+
+func TestSharedPolicyReferenceIgnoresReminderWithoutExternalPolicy(t *testing.T) {
+	match := matchSharedPolicyReference(
+		"色盲、色弱考生请谨慎填报。",
+		sharedPolicyTestCatalog(),
+	)
+
+	if match.Reference != nil || match.ErrorCode != "" {
+		t.Fatalf("match = %#v", match)
+	}
+}
+
+func TestSharedPolicyReferenceRejectsMissingClause(t *testing.T) {
+	match := matchSharedPolicyReference(
+		"按《指导意见》第八条执行。",
+		sharedPolicyTestCatalog(),
+	)
+
+	if match.Reference != nil ||
+		match.ErrorCode != sharedPolicyClauseMissingCode {
+		t.Fatalf("match = %#v", match)
+	}
+}
+
+func TestSharedPolicyReferenceRejectsMultiplePolicyIdentities(t *testing.T) {
+	catalog := sharedPolicyTestCatalog()
+	other := catalog[0]
+	other.PolicyIdentityID = "other_guidance"
+	other.PolicyTitle = "另一份指导意见"
+	other.Aliases = []string{"指导意见"}
+	catalog = append(catalog, other)
+
+	match := matchSharedPolicyReference(
+		"按《指导意见》第一条执行。",
+		catalog,
+	)
+
+	if match.Reference != nil ||
+		match.ErrorCode != sharedPolicyReferenceAmbiguousCode {
+		t.Fatalf("match = %#v", match)
+	}
+}
+
+func TestSharedPolicyClauseNumberParsesChineseNumbers(t *testing.T) {
+	for value, expected := range map[string]int{
+		"一":    1,
+		"十":    10,
+		"十二":   12,
+		"二十":   20,
+		"三十五":  35,
+		"一百零五": 105,
+	} {
+		actual, ok := parsePolicyClauseNumber(value)
+		if !ok || actual != expected {
+			t.Fatalf("%s = %d, %v", value, actual, ok)
+		}
+	}
+}

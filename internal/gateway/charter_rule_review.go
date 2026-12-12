@@ -90,25 +90,27 @@ type CharterRuleReviewEvidence struct {
 }
 
 type CharterEligibilityAdvisory struct {
-	AdvisoryID       string                              `json:"advisory_id"`
-	AdvisoryKey      string                              `json:"advisory_key"`
-	DocID            string                              `json:"doc_id"`
-	SourceUnitID     string                              `json:"source_unit_id"`
-	Kind             string                              `json:"kind"`
-	ConditionText    string                              `json:"condition_text"`
-	Message          string                              `json:"message"`
-	Severity         string                              `json:"severity"`
-	ScopeBasis       string                              `json:"scope_basis"`
-	MajorNames       []string                            `json:"major_names"`
-	AudienceField    string                              `json:"audience_field"`
-	AudienceValues   []string                            `json:"audience_values"`
-	ReviewStatus     string                              `json:"review_status"`
-	ReviewedBy       string                              `json:"reviewed_by"`
-	ReviewedAt       string                              `json:"reviewed_at"`
-	ReviewNote       string                              `json:"review_note"`
-	ContentSHA256    string                              `json:"content_sha256"`
-	Evidence         []CharterRuleReviewEvidence         `json:"evidence"`
-	PolicyReferences []CharterEligibilityPolicyReference `json:"policy_references"`
+	AdvisoryID               string                              `json:"advisory_id"`
+	AdvisoryKey              string                              `json:"advisory_key"`
+	DocID                    string                              `json:"doc_id"`
+	SourceUnitID             string                              `json:"source_unit_id"`
+	Kind                     string                              `json:"kind"`
+	ConditionText            string                              `json:"condition_text"`
+	Message                  string                              `json:"message"`
+	Severity                 string                              `json:"severity"`
+	ScopeBasis               string                              `json:"scope_basis"`
+	MajorNames               []string                            `json:"major_names"`
+	AudienceField            string                              `json:"audience_field"`
+	AudienceValues           []string                            `json:"audience_values"`
+	ReviewStatus             string                              `json:"review_status"`
+	ReviewedBy               string                              `json:"reviewed_by"`
+	ReviewedAt               string                              `json:"reviewed_at"`
+	ReviewNote               string                              `json:"review_note"`
+	ContentSHA256            string                              `json:"content_sha256"`
+	Evidence                 []CharterRuleReviewEvidence         `json:"evidence"`
+	PolicyReferences         []CharterEligibilityPolicyReference `json:"policy_references"`
+	PolicyReferenceErrorCode string                              `json:"policy_reference_error_code"`
+	PolicyReferenceError     string                              `json:"policy_reference_error"`
 }
 
 type CharterEligibilityPolicyReference struct {
@@ -1208,7 +1210,45 @@ func loadCharterEligibilityAdvisories(
 		return nil, err
 	}
 	referenceRows.Close()
+	catalog, err := loadActiveSharedPolicyCatalog(ctx, querier)
+	if err != nil {
+		return nil, err
+	}
+	for index := range advisories {
+		advisory := &advisories[index]
+		if hasApprovedPolicyReference(advisory.PolicyReferences) {
+			continue
+		}
+		textParts := []string{advisory.ConditionText}
+		for _, evidence := range advisory.Evidence {
+			textParts = append(textParts, evidence.Quote)
+		}
+		match := matchSharedPolicyReference(
+			strings.Join(textParts, "\n"),
+			catalog,
+		)
+		if match.Reference != nil {
+			advisory.PolicyReferences = append(
+				advisory.PolicyReferences,
+				*match.Reference,
+			)
+			continue
+		}
+		advisory.PolicyReferenceErrorCode = match.ErrorCode
+		advisory.PolicyReferenceError = match.ErrorText
+	}
 	return advisories, nil
+}
+
+func hasApprovedPolicyReference(
+	references []CharterEligibilityPolicyReference,
+) bool {
+	for _, reference := range references {
+		if reference.ReviewStatus == "APPROVED" {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *PostgresAdmin) GetCharterRuleReview(

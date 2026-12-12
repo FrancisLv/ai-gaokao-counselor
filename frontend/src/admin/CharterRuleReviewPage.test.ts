@@ -505,6 +505,79 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("blocks advisory approval when its external policy clause is unresolved", async () => {
+    const payload = reviewPayload() as any;
+    payload.advisories = [
+      {
+        advisory_id: "advisory-policy-missing",
+        advisory_key: "advisory_bbbbbbbbbbbbbbbbbbbbbbbb",
+        doc_id: "charter:00000000-0000-0000-0000-000000000001",
+        source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        kind: "HEALTH",
+        condition_text:
+          "考生患有《指导意见》第八条中列出的疾病。",
+        message: "请谨慎填报。",
+        severity: "CAUTION",
+        scope_basis: "ALL_MAJORS_EXPLICIT",
+        major_names: [],
+        audience_field: "",
+        audience_values: [],
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        review_note: "",
+        content_sha256: "a".repeat(64),
+        evidence: [],
+        policy_references: [],
+        policy_reference_error_code: "POLICY_CLAUSE_MISSING",
+        policy_reference_error:
+          "该提醒引用的政策条款尚未收录或不唯一，需补充政策资料。",
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const panel = wrapper.get(".charter-advisory-panel");
+    expect(panel.text()).toContain("政策条款尚未收录");
+    expect(panel.text()).toContain("请联系数据治理补充政策资料");
+    const approve = panel
+      .findAll("button")
+      .find((button) => button.text() === "需先补充政策资料");
+    expect(approve).toBeTruthy();
+    expect(approve!.attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  });
+
   it("opens the batch and document requested by the materials page", async () => {
     history.replaceState(
       {},

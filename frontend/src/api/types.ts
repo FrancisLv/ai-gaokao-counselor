@@ -1177,6 +1177,8 @@ export interface CharterEligibilityAdvisory {
     role: string;
   }>;
   policy_references?: CharterEligibilityPolicyReference[];
+  policy_reference_error_code?: string;
+  policy_reference_error?: string;
 }
 
 export interface CharterEligibilityPolicyReference {
