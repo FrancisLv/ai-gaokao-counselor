@@ -44,6 +44,9 @@
   Go、前端测试和生产构建。实际结果：Python 207 项通过、6 项因未设置真实库 DSN 跳过；
   专用库多章程端到端 1 项通过；Go `make check test` 与 `make build` 通过；前端 140 项
   测试、TypeScript 检查和 Vite 生产构建通过。
+- 验收环境 `ai_gaokao_migration_2025` 已应用迁移 110/111，并显式激活同一受控政策修订；
+  gateway、orchestrator 与 frontend launchd 服务已重启。`/`、`/report.html`、
+  `/admin/login.html`、`/admin/charter-rule-review.html` 均返回 200。
 
 ## 2026-12-07 规则抽取 golden set、影子对比与版本化切换
 
