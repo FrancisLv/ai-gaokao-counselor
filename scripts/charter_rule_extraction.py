@@ -749,6 +749,7 @@ def prefer_deterministic_physical_candidates(
     deterministic: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     deterministic_keys = set()
+    deterministic_expressions = set()
     for candidate in deterministic:
         if (
             candidate.get("compile_status", "PENDING")
@@ -759,11 +760,39 @@ def prefer_deterministic_physical_candidates(
         rule = candidate.get("normalized_rule")
         if not isinstance(rule, dict):
             continue
+        expression = rule.get("expression")
+        if isinstance(expression, Mapping):
+            deterministic_expressions.add(
+                json.dumps(
+                    expression,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
         deterministic_keys.add(_legacy_rule_semantic_key(candidate))
     kept = []
     for candidate in rows:
-        if _legacy_rule_semantic_key(candidate) not in deterministic_keys:
-            kept.append(candidate)
+        if _legacy_rule_semantic_key(candidate) in deterministic_keys:
+            continue
+        rule = candidate.get("normalized_rule")
+        if isinstance(rule, Mapping):
+            expression = rule.get("expression")
+            scope = rule.get("scope")
+            if (
+                isinstance(expression, Mapping)
+                and json.dumps(
+                    expression,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                in deterministic_expressions
+                and (
+                    not isinstance(scope, Mapping)
+                    or not scope.get("major_codes")
+                )
+            ):
+                continue
+        kept.append(candidate)
     kept.extend(deterministic)
     return kept
 

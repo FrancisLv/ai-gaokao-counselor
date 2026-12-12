@@ -764,6 +764,17 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             },
         }
         info = {"clause_classification": "NOT_RELEVANT", "normalized_rule": None}
+        llm_duplicate_without_scope = {
+            "clause_classification": "HARD_REQUIREMENT",
+            "normalized_rule": {
+                "rule_type": "PHYSICAL_RESTRICTION",
+                "expression": {
+                    "field": "physical_exam.color_vision",
+                    "value": "COLOR_WEAK",
+                },
+                "scope": {"province": "湖南"},
+            },
+        }
         deterministic = {
             "clause_classification": "HARD_REQUIREMENT",
             "normalized_rule": {
@@ -776,7 +787,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             },
         }
         got = MODULE.prefer_deterministic_physical_candidates(
-            [llm_rule, info],
+            [llm_duplicate_without_scope, llm_rule, info],
             [deterministic],
         )
         self.assertEqual(len(got), 2)
