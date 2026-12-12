@@ -1573,6 +1573,39 @@ button {
   border-radius: 10px;
 }
 
+.draft-advisory-entry {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  border: 1px solid #ecd59d;
+  border-radius: 12px;
+  background: #fffaf0;
+  color: #5f4612;
+  text-decoration: none;
+}
+
+.draft-advisory-entry:hover {
+  border-color: #d7a83d;
+  background: #fff6df;
+}
+
+.draft-advisory-entry > span:first-child {
+  display: grid;
+  gap: 3px;
+}
+
+.draft-advisory-entry small {
+  color: #806b3f;
+}
+
+.draft-advisory-entry > span:last-child {
+  flex: 0 0 auto;
+  font-weight: 800;
+}
+
 .draft-risk-card {
   margin-top: 12px;
   padding: 14px 16px;
@@ -1950,6 +1983,87 @@ button {
   margin: 6px 0;
 }
 
+.school-advisory-source {
+  display: block;
+  margin-bottom: 4px;
+  color: #8a6a22;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.school-policy-reference {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #ead6aa;
+}
+
+.school-policy-reference > summary {
+  width: fit-content;
+  color: #76520b;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.school-policy-reference[open] > summary {
+  margin-bottom: 10px;
+}
+
+.policy-reference-body {
+  color: #4c3b14;
+}
+
+.policy-reference-title {
+  font-weight: 800;
+}
+
+.policy-reference-title span {
+  margin-left: 6px;
+  color: #806b3f;
+  font-weight: 600;
+}
+
+.policy-clause-label {
+  margin-top: 10px !important;
+  color: #76520b;
+  font-weight: 800;
+}
+
+.policy-clause-text {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff;
+  line-height: 1.75;
+  white-space: pre-line;
+}
+
+.policy-authority-source {
+  font-size: 12px;
+}
+
+.policy-authority-source span {
+  display: block;
+  color: #8a806d;
+  overflow-wrap: anywhere;
+}
+
+.policy-reference-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.policy-official-link {
+  color: #76520b;
+  font-weight: 800;
+}
+
+.policy-link-notice,
+.policy-reference-note {
+  color: #73633e;
+  font-size: 12px;
+}
+
 .major-advisory-body blockquote,
 .school-advisory blockquote {
   margin: 8px 0;
@@ -2291,6 +2405,11 @@ button {
     flex: 1;
   }
 
+  .draft-advisory-entry {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
 }
 
 .historical-scope {
@@ -2339,9 +2458,11 @@ button {
   .report-topbar,
   .report-toc,
   .draft-toolbar,
+  .draft-advisory-entry,
   .draft-feedback,
   .risk-preview-backdrop,
   .screen-draft-risk,
+  #advisories,
   .wishlist-tiers,
   .excluded-groups-section,
   .major-actions,
@@ -2353,6 +2474,42 @@ button {
 
   .print-selected-wishlist {
     display: block !important;
+  }
+
+  .print-school-advisories {
+    margin: 0 0 5mm;
+    padding: 3mm;
+    border: 1px solid #ead6aa;
+    border-radius: 2mm;
+    background: #fffaf0;
+    break-inside: avoid;
+  }
+
+  .print-school-advisories h3 {
+    margin: 0 0 2mm;
+    font-size: 12pt;
+  }
+
+  .print-school-advisories p {
+    margin: 1.5mm 0;
+    font-size: 8pt;
+  }
+
+  .print-school-advisories .policy-reference-body {
+    margin-top: 2mm;
+    padding-top: 2mm;
+    border-top: 1px solid #ead6aa;
+  }
+
+  .print-school-advisories .policy-clause-text {
+    padding: 2mm;
+    font-size: 7.5pt;
+  }
+
+  .print-school-advisories .policy-reference-note,
+  .print-school-advisories .policy-authority-source,
+  .print-school-advisories .policy-link-notice {
+    font-size: 7pt;
   }
 
   .print-selected-wishlist .draft-risk-card {

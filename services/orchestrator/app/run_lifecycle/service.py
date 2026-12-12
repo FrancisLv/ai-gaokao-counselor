@@ -112,6 +112,7 @@ from app.run_lifecycle.profile import ProfileRuntime, build_profile_fields
 from app.run_lifecycle.profile_graph import build_profile_graph
 from app.run_lifecycle.report import (
     ReportEligibilityAdvisory,
+    ReportPolicyReference,
     ReportNarrativeRequest,
     ReportNarrativeRewriteRequired,
     ReportNarrativeUnavailable,
@@ -5363,7 +5364,9 @@ class RunLifecycle:
                        COALESCE(binding.major_group, '') AS major_group,
                        COALESCE(binding.major_code, '') AS major_code,
                        COALESCE(binding.major_name, '') AS major_name,
-                       COALESCE(evidence.quote, '') AS evidence_quote
+                       COALESCE(evidence.quote, '') AS evidence_quote,
+                       COALESCE(policy.references, '[]'::jsonb)
+                           AS policy_references
                 FROM charter_rule_set ruleset
                 JOIN rule_extraction_batch batch
                   ON batch.batch_id = ruleset.batch_id
@@ -5389,6 +5392,55 @@ class RunLifecycle:
                     ORDER BY evidence.ordinal
                     LIMIT 1
                 ) evidence ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT jsonb_agg(
+                               jsonb_build_object(
+                                   'policy_reference_id',
+                                       reference.policy_reference_id::text,
+                                   'policy_identity_id',
+                                       reference.policy_identity_id,
+                                   'policy_title',
+                                       document.canonical_title,
+                                   'document_number',
+                                       document.document_number,
+                                   'issuers', document.issuers,
+                                   'revision_id',
+                                       reference.policy_revision_id,
+                                   'revision_label',
+                                       revision.revision_label,
+                                   'clause_id',
+                                       reference.policy_clause_id,
+                                   'clause_path', clause.clause_path,
+                                   'clause_heading', clause.heading,
+                                   'clause_text', clause.text,
+                                   'official_url', revision.official_url,
+                                   'user_facing_url',
+                                       revision.user_facing_url,
+                                   'backup_url', revision.backup_url,
+                                   'revision_sha256',
+                                       reference.revision_sha256::text,
+                                   'clause_sha256',
+                                       reference.clause_sha256::text
+                               )
+                               ORDER BY document.canonical_title,
+                                        clause.clause_path
+                           ) AS references
+                    FROM eligibility_advisory_policy_reference reference
+                    JOIN shared_policy_document document
+                      ON document.policy_identity_id =
+                         reference.policy_identity_id
+                    JOIN policy_doc revision
+                      ON revision.id = reference.policy_revision_id
+                     AND revision.policy_identity_id =
+                         reference.policy_identity_id
+                    JOIN shared_policy_clause clause
+                      ON clause.policy_clause_id =
+                         reference.policy_clause_id
+                     AND clause.policy_revision_id =
+                         reference.policy_revision_id
+                    WHERE reference.advisory_id = advisory.advisory_id
+                      AND reference.review_status = 'APPROVED'
+                ) policy ON TRUE
                 WHERE ruleset.status = 'PUBLISHED'
                   AND (
                       advisory.scope_basis = 'ALL_MAJORS_EXPLICIT'
@@ -5425,6 +5477,46 @@ class RunLifecycle:
             if key in seen:
                 continue
             seen.add(key)
+            policy_references = []
+            for item in row["policy_references"] or ():
+                user_facing_url = str(item.get("user_facing_url") or "")
+                backup_url = str(item.get("backup_url") or "")
+                if user_facing_url.startswith("https://"):
+                    official_view_url = user_facing_url
+                    link_state = "PRIMARY"
+                elif backup_url.startswith("https://"):
+                    official_view_url = backup_url
+                    link_state = "BACKUP"
+                else:
+                    official_view_url = ""
+                    link_state = "UNAVAILABLE"
+                policy_references.append(
+                    ReportPolicyReference(
+                        policy_reference_id=str(
+                            item["policy_reference_id"]
+                        ),
+                        policy_identity_id=str(item["policy_identity_id"]),
+                        policy_title=str(item["policy_title"]),
+                        document_number=str(item["document_number"]),
+                        issuers=tuple(
+                            str(issuer) for issuer in item.get("issuers") or ()
+                        ),
+                        revision_id=str(item["revision_id"]),
+                        revision_label=str(item.get("revision_label") or ""),
+                        clause_id=str(item["clause_id"]),
+                        clause_path=str(item["clause_path"]),
+                        clause_heading=str(
+                            item.get("clause_heading") or ""
+                        ),
+                        clause_text=str(item["clause_text"]),
+                        official_url=str(item.get("official_url") or ""),
+                        official_view_url=official_view_url,
+                        backup_url=backup_url,
+                        link_state=link_state,
+                        revision_sha256=str(item["revision_sha256"]),
+                        clause_sha256=str(item["clause_sha256"]),
+                    )
+                )
             result.append(
                 ReportEligibilityAdvisory(
                     advisory_id=str(row["advisory_id"]),
@@ -5442,6 +5534,7 @@ class RunLifecycle:
                     major_name=str(row["major_name"]),
                     display_state=display_state,
                     content_sha256=str(row["content_sha256"]),
+                    policy_references=tuple(policy_references),
                 )
             )
         return tuple(result)

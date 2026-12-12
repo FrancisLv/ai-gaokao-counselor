@@ -83,6 +83,27 @@ class ReportHistoryRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ReportPolicyReference:
+    policy_reference_id: str
+    policy_identity_id: str
+    policy_title: str
+    document_number: str
+    issuers: tuple[str, ...]
+    revision_id: str
+    revision_label: str
+    clause_id: str
+    clause_path: str
+    clause_heading: str
+    clause_text: str
+    official_url: str
+    official_view_url: str
+    backup_url: str
+    link_state: str
+    revision_sha256: str
+    clause_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReportEligibilityAdvisory:
     advisory_id: str
     advisory_key: str
@@ -99,6 +120,7 @@ class ReportEligibilityAdvisory:
     major_name: str
     display_state: str
     content_sha256: str
+    policy_references: tuple[ReportPolicyReference, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1178,7 +1200,10 @@ def _report_payload(
                     else "无学校级填报提醒。"
                 ),
                 "advisories": [
-                    _advisory_payload(advisory)
+                    _advisory_payload(
+                        advisory,
+                        include_policy_references=True,
+                    )
                     for advisory in school_advisories
                 ],
                 "citations": [],
@@ -1212,8 +1237,10 @@ def _report_payload(
 
 def _advisory_payload(
     advisory: ReportEligibilityAdvisory,
+    *,
+    include_policy_references: bool = False,
 ) -> dict[str, Any]:
-    return {
+    payload = {
         "advisory_id": advisory.advisory_id,
         "advisory_key": advisory.advisory_key,
         "kind": advisory.kind,
@@ -1227,6 +1254,30 @@ def _advisory_payload(
         "display_state": advisory.display_state,
         "content_sha256": advisory.content_sha256,
     }
+    if include_policy_references:
+        payload["policy_references"] = [
+            {
+                "policy_reference_id": reference.policy_reference_id,
+                "policy_identity_id": reference.policy_identity_id,
+                "policy_title": reference.policy_title,
+                "document_number": reference.document_number,
+                "issuers": list(reference.issuers),
+                "revision_id": reference.revision_id,
+                "revision_label": reference.revision_label,
+                "clause_id": reference.clause_id,
+                "clause_path": reference.clause_path,
+                "clause_heading": reference.clause_heading,
+                "clause_text": reference.clause_text,
+                "official_url": reference.official_url,
+                "official_view_url": reference.official_view_url,
+                "backup_url": reference.backup_url,
+                "link_state": reference.link_state,
+                "revision_sha256": reference.revision_sha256,
+                "clause_sha256": reference.clause_sha256,
+            }
+            for reference in advisory.policy_references
+        ]
+    return payload
 
 
 def _normalize_report_candidates(

@@ -507,6 +507,27 @@ message ReportEligibilityAdvisory {
   string scope_basis = 10;
   string display_state = 11;
   string content_sha256 = 12;
+  repeated ReportPolicyReference policy_references = 13;
+}
+
+message ReportPolicyReference {
+  string policy_reference_id = 1;
+  string policy_identity_id = 2;
+  string policy_title = 3;
+  string document_number = 4;
+  repeated string issuers = 5;
+  string revision_id = 6;
+  string revision_label = 7;
+  string clause_id = 8;
+  string clause_path = 9;
+  string clause_heading = 10;
+  string clause_text = 11;
+  string official_url = 12;
+  string official_view_url = 13;
+  string backup_url = 14;
+  string link_state = 15;
+  string revision_sha256 = 16;
+  string clause_sha256 = 17;
 }
 
 message ReportAdvisorySummary {

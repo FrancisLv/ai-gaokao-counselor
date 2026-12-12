@@ -8,6 +8,7 @@ import {
   saveWishlistDraft,
 } from "../api/gateway";
 import type {
+  ReportEligibilityAdvisory,
   ReportMajor,
   RunView,
   WishlistDraft,
@@ -36,6 +37,11 @@ import {
   mergeDraftWithDefaults,
   savedDraftFeedback,
 } from "./draft";
+import {
+  renderDraftAdvisoryEntry,
+  renderPolicyReferences,
+  renderPrintAdvisories,
+} from "./policy";
 
 const rootElement = document.querySelector<HTMLDivElement>("#report");
 if (!rootElement) throw new Error("REPORT_ROOT_MISSING");
@@ -178,6 +184,7 @@ function paintReport(): void {
   const printWishlist = renderPrintWishlist(
     candidates,
     userPercentileRatio,
+    schoolAdvisories,
   );
   const exportAllowed = canExportPdf(formal);
   const hasSavedDraft = Boolean(currentDraft);
@@ -260,6 +267,7 @@ function paintReport(): void {
             <button class="primary-button" id="export-pdf" ${canSaveDraft(currentGroups) && exportAllowed ? "" : "disabled"}>${exportAllowed ? pdfExportLabel(hasSavedDraft, dirty) : "结果已失效，无法导出"}</button>
           </div>
         </div>
+        ${renderDraftAdvisoryEntry(schoolAdvisories)}
         ${renderDraftFeedback()}
         ${renderRiskPreviewDialog()}
         <div class="screen-draft-risk">${draftRisk}</div>
@@ -351,6 +359,7 @@ function paintReport(): void {
                 ${schoolAdvisories
                   .map(
                     (advisory) => `<div class="school-advisory">
+                      <span class="school-advisory-source">学校提醒</span>
                       <strong>${escapeHtml(advisory.label)}</strong>
                       <p>${escapeHtml(advisory.conditionText)}：${escapeHtml(advisory.message)}</p>
                       ${
@@ -358,6 +367,10 @@ function paintReport(): void {
                           ? `<blockquote>${escapeHtml(advisory.evidenceQuote)}</blockquote>`
                           : ""
                       }
+                      ${renderPolicyReferences(
+                        advisory.policyReferences ?? [],
+                        "screen",
+                      )}
                     </div>`,
                   )
                   .join("")}
@@ -527,6 +540,7 @@ function formatSlipRate(value: number): string {
 function renderPrintWishlist(
   candidates: ReturnType<typeof candidateSections>,
   userPercentile: number | undefined,
+  schoolAdvisories: ReportEligibilityAdvisory[],
 ): string {
   const byIdentity = new Map(
     candidates.map((school) => [
@@ -537,6 +551,7 @@ function renderPrintWishlist(
   return `
     <section class="print-selected-wishlist">
       <h2>已保存拟填志愿</h2>
+      ${renderPrintAdvisories(schoolAdvisories)}
       ${renderDraftRiskSummary(false)}
       ${
         currentGroups.length

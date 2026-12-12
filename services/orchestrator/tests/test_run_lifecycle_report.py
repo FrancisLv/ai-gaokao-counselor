@@ -156,6 +156,7 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
         async def sample_advisories(_conn, *, release_id, fields):
             from app.run_lifecycle.report import (
                 ReportEligibilityAdvisory,
+                ReportPolicyReference,
             )
 
             return (
@@ -209,6 +210,43 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                     major_name="",
                     display_state="GENERIC",
                     content_sha256="c" * 64,
+                    policy_references=(
+                        ReportPolicyReference(
+                            policy_reference_id=(
+                                "00000000-0000-0000-0000-000000000084"
+                            ),
+                            policy_identity_id=(
+                                "national_physical_exam_guidance_2003"
+                            ),
+                            policy_title="普通高等学校招生体检工作指导意见",
+                            document_number="教学〔2003〕3号",
+                            issuers=("教育部", "卫生部", "中国残疾人联合会"),
+                            revision_id="policy_revision_physical_exam",
+                            revision_label="moe-2026-12-12",
+                            clause_id="article-1",
+                            clause_path="article-1",
+                            clause_heading="一、患有下列疾病者，学校可以不予录取",
+                            clause_text=(
+                                "1、严重心脏病……；2、重症支气管扩张、"
+                                "哮喘……；6、结核病除下列情况外可以不予录取。"
+                            ),
+                            official_url=(
+                                "http://www.moe.gov.cn/srcsite/A15/moe_776/"
+                                "s3258/200303/t20030303_79883.html"
+                            ),
+                            official_view_url=(
+                                "https://yz.chsi.com.cn/kyzx/zcdh/"
+                                "200809/20080903/8145649.html"
+                            ),
+                            backup_url=(
+                                "https://www.sceea.cn/Html/202306/"
+                                "Newsdetail_3238.html"
+                            ),
+                            link_state="PRIMARY",
+                            revision_sha256="d" * 64,
+                            clause_sha256="e" * 64,
+                        ),
+                    ),
                 ),
             )
 
@@ -306,10 +344,28 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
             candidate_section["majors"][0]["advisories"][0]["message"],
             "色盲、色弱考生请谨慎填报。",
         )
+        self.assertNotIn(
+            "policy_references",
+            candidate_section["majors"][0]["advisories"][0],
+        )
         advisory_section = completed.formal_result.report["sections"][3]
         self.assertEqual(
             [item["advisory_id"] for item in advisory_section["advisories"]],
             ["advisory-school"],
+        )
+        policy_reference = advisory_section["advisories"][0][
+            "policy_references"
+        ][0]
+        self.assertEqual(
+            policy_reference["policy_title"],
+            "普通高等学校招生体检工作指导意见",
+        )
+        self.assertEqual(policy_reference["document_number"], "教学〔2003〕3号")
+        self.assertEqual(policy_reference["clause_path"], "article-1")
+        self.assertIn("严重心脏病", policy_reference["clause_text"])
+        self.assertEqual(policy_reference["link_state"], "PRIMARY")
+        self.assertTrue(
+            policy_reference["official_view_url"].startswith("https://")
         )
         self.assertIn("六大类疾病", advisory_section["body"])
         self.assertIn("招生计划数：120", candidate_section["body"])

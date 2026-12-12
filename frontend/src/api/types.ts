@@ -282,6 +282,27 @@ export interface ReportEligibilityAdvisory {
   scopeBasis: string;
   displayState: "MATCHED" | "GENERIC" | "SUPPRESSED";
   contentSha256: string;
+  policyReferences?: ReportPolicyReference[];
+}
+
+export interface ReportPolicyReference {
+  policyReferenceId: string;
+  policyIdentityId: string;
+  policyTitle: string;
+  documentNumber: string;
+  issuers: string[];
+  revisionId: string;
+  revisionLabel: string;
+  clauseId: string;
+  clausePath: string;
+  clauseHeading: string;
+  clauseText: string;
+  officialUrl: string;
+  officialViewUrl: string;
+  backupUrl: string;
+  linkState: "PRIMARY" | "BACKUP" | "UNAVAILABLE";
+  revisionSha256: string;
+  clauseSha256: string;
 }
 
 export interface FormalEvidenceCitation {
