@@ -291,7 +291,7 @@ func eligibilityAdvisoryBindingBlockers(
 	blockers := []CharterRuleReviewBlocker{}
 	for _, advisory := range advisories {
 		if advisory.ReviewStatus != "APPROVED" ||
-			advisory.ScopeBasis == "ALL_MAJORS_EXPLICIT" {
+			!eligibilityAdvisoryRequiresPlanBinding(advisory.ScopeBasis) {
 			continue
 		}
 		var count int

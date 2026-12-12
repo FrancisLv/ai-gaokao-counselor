@@ -6,6 +6,7 @@ import type {
 } from "../api/types";
 import {
   activationStatusLabel,
+  advisoryScopeLabel,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
   filterCandidatesByMajorScope,
@@ -26,6 +27,18 @@ import {
 } from "./charterRuleReviewModel";
 
 describe("charter rule review model", () => {
+  it("labels policy-scoped advisories without claiming all majors", () => {
+    expect(advisoryScopeLabel("POLICY_SCOPED", [])).toBe(
+      "适用范围：按相关政策条款核对拟报专业",
+    );
+    expect(advisoryScopeLabel("ALL_MAJORS_EXPLICIT", [])).toBe(
+      "适用范围：全部专业",
+    );
+    expect(advisoryScopeLabel("NAMED_MAJORS", ["农学", "园艺"])).toBe(
+      "适用范围：农学、园艺",
+    );
+  });
+
   it("shows policy clause paths in reviewer-facing Chinese", () => {
     expect(policyClausePathLabel("article-1")).toBe("第一条");
     expect(policyClausePathLabel("article-3/item-5")).toBe("第三条第5项");

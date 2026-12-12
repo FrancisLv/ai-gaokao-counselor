@@ -1238,11 +1238,21 @@ func loadCharterEligibilityAdvisories(
 			strings.Join(textParts, "\n"),
 			catalog,
 		)
-		if match.Reference != nil {
+		if len(match.References) > 0 {
 			advisory.PolicyReferences = append(
 				advisory.PolicyReferences,
-				*match.Reference,
+				match.References...,
 			)
+			continue
+		}
+		if advisory.ScopeBasis == "POLICY_SCOPED" {
+			advisory.PolicyReferenceErrorCode =
+				sharedPolicyReferenceRequiredCode
+			if match.ErrorCode != "" {
+				advisory.PolicyReferenceErrorCode = match.ErrorCode
+			}
+			advisory.PolicyReferenceError =
+				"该提醒的专业范围来自官方政策，必须绑定已收录的政策条款。"
 			continue
 		}
 		advisory.PolicyReferenceErrorCode = match.ErrorCode

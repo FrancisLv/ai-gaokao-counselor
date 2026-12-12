@@ -1169,7 +1169,10 @@ def _report_payload(
         advisory
         for advisory in eligibility_advisories
         if advisory.display_state != "SUPPRESSED"
-        and advisory.scope_basis == "ALL_MAJORS_EXPLICIT"
+        and advisory.scope_basis in {
+            "ALL_MAJORS_EXPLICIT",
+            "POLICY_SCOPED",
+        }
     ]
     return {
         "report_version": REPORT_VERSION,
@@ -1334,7 +1337,10 @@ def _applicable_report_advisories(
         for candidate in candidates:
             if advisory.university_code != candidate.university_code:
                 continue
-            if advisory.scope_basis == "ALL_MAJORS_EXPLICIT":
+            if advisory.scope_basis in {
+                "ALL_MAJORS_EXPLICIT",
+                "POLICY_SCOPED",
+            }:
                 applicable.append(advisory)
                 break
             if (

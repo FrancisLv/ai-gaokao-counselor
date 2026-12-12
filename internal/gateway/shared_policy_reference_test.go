@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -75,6 +77,51 @@ func TestSharedPolicyReferenceMatchesKnownBareAlias(t *testing.T) {
 	}
 	if match.Reference.ClausePath != "article-3/item-5" {
 		t.Fatalf("reference = %#v", match.Reference)
+	}
+}
+
+func TestSharedPolicyReferenceMatchesMultipleExplicitClauses(t *testing.T) {
+	catalog := sharedPolicyTestCatalog()[0:1]
+	base := catalog[0]
+	for item := 1; item <= 8; item++ {
+		reference := base
+		reference.ClauseID = fmt.Sprintf("policy_clause_article_3_item_%d", item)
+		reference.ClausePath = fmt.Sprintf("article-3/item-%d", item)
+		reference.ClauseText = fmt.Sprintf("%d、相关疾病。", item)
+		reference.ClauseSHA256 = strings.Repeat(
+			fmt.Sprintf("%d", item),
+			64,
+		)
+		catalog = append(catalog, reference)
+	}
+
+	match := matchSharedPolicyReference(
+		"第三十条 考生患有《指导意见》第一条中列出的六大类疾病、"+
+			"第三条第1、2、3、4、5、6、7、8中列出相关疾病或问题，"+
+			"谨慎填报相关专业。",
+		catalog,
+	)
+
+	if match.ErrorCode != "" || len(match.References) != 9 {
+		t.Fatalf("match = %#v", match)
+	}
+	paths := make([]string, 0, len(match.References))
+	for _, reference := range match.References {
+		paths = append(paths, reference.ClausePath)
+	}
+	want := []string{
+		"article-1",
+		"article-3/item-1",
+		"article-3/item-2",
+		"article-3/item-3",
+		"article-3/item-4",
+		"article-3/item-5",
+		"article-3/item-6",
+		"article-3/item-7",
+		"article-3/item-8",
+	}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("paths = %#v", paths)
 	}
 }
 

@@ -847,6 +847,11 @@ _UNSCOPED_HEALTH_ENFORCEMENT = re.compile(
     r"原则上不予录取.{0,40}健康状况不符合.{0,40}专业(?:录取)?要求"
 )
 
+_POLICY_REFERENCE_MENTION = re.compile(
+    r"《[^》]{0,100}(?:指导意见|通知|规定|办法)[^》]{0,100}》"
+    r"|[^，。；\s]{0,20}〔\d{4}〕\d+号"
+)
+
 
 def _advisory_key(unit_id: str, advisory: Mapping[str, Any]) -> str:
     identity = "|".join(
@@ -2290,7 +2295,11 @@ class SourceUnitCharterRuleExtraction:
                 "advisory condition_text is invalid"
             )
         scope_basis = str(raw.get("scope_basis") or "")
-        if scope_basis not in {"NAMED_MAJORS", "ALL_MAJORS_EXPLICIT"}:
+        if scope_basis not in {
+            "NAMED_MAJORS",
+            "ALL_MAJORS_EXPLICIT",
+            "POLICY_SCOPED",
+        }:
             raise RuleModelOutputMalformed(
                 "RULE_MODEL_OUTPUT_MALFORMED: "
                 "advisory scope_basis is invalid"
@@ -2307,19 +2316,42 @@ class SourceUnitCharterRuleExtraction:
         major_names = list(dict.fromkeys(
             name.strip() for name in raw_major_names
         ))
+        normalized_policy_scope = bool(
+            scope_basis == "ALL_MAJORS_EXPLICIT"
+            and not major_names
+            and "相关专业" in unit.text
+            and _POLICY_REFERENCE_MENTION.search(unit.text)
+        )
+        if normalized_policy_scope:
+            scope_basis = "POLICY_SCOPED"
         if scope_basis == "NAMED_MAJORS" and not major_names:
             raise RuleModelOutputMalformed(
                 "RULE_MODEL_OUTPUT_MALFORMED: "
                 "named advisory requires major_names"
             )
-        if scope_basis == "ALL_MAJORS_EXPLICIT" and major_names:
+        if (
+            scope_basis in {"ALL_MAJORS_EXPLICIT", "POLICY_SCOPED"}
+            and major_names
+        ):
             raise RuleModelOutputMalformed(
                 "RULE_MODEL_OUTPUT_MALFORMED: "
-                "all-major advisory cannot name majors"
+                "non-major advisory cannot name majors"
             )
         evidence = list(
             self._validated_evidence(raw.get("evidence"), units_by_id)
         )
+        if normalized_policy_scope:
+            evidence = [
+                {
+                    **item,
+                    "role": (
+                        "SUPPORT"
+                        if item["role"] == "MAJOR_SCOPE"
+                        else item["role"]
+                    ),
+                }
+                for item in evidence
+            ]
         if not evidence:
             raise RuleModelOutputMalformed(
                 "RULE_MODEL_OUTPUT_MALFORMED: "
@@ -2349,9 +2381,9 @@ class SourceUnitCharterRuleExtraction:
                     "RULE_MODEL_OUTPUT_MALFORMED: "
                     "advisory major scope evidence is invalid"
                 )
-        elif not any(
-            "所有专业" in quote
-            for quote in scope_quotes
+        elif (
+            scope_basis == "ALL_MAJORS_EXPLICIT"
+            and not any("所有专业" in quote for quote in scope_quotes)
         ):
             raise RuleModelOutputMalformed(
                 "RULE_MODEL_OUTPUT_MALFORMED: "
@@ -2424,7 +2456,11 @@ class SourceUnitCharterRuleExtraction:
             "source_unit_id": unit.unit_id,
             "kind": kind,
             "condition_text": condition_text,
-            "message": f"{condition_text}考生请谨慎填报。",
+            "message": (
+                f"{condition_text}考生请按相关政策条款核对拟报专业。"
+                if scope_basis == "POLICY_SCOPED"
+                else f"{condition_text}考生请谨慎填报。"
+            ),
             "severity": "CAUTION",
             "scope_basis": scope_basis,
             "major_names": major_names,

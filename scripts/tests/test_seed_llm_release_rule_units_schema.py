@@ -55,6 +55,15 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         )
         advisory_schema = unit_schema["properties"]["advisories"]["items"]
         self.assertEqual(
+            set(advisory_schema["properties"]["scope_basis"]["enum"]),
+            {
+                "NAMED_MAJORS",
+                "ALL_MAJORS_EXPLICIT",
+                "POLICY_SCOPED",
+            },
+        )
+        self.assertIn("POLICY_SCOPED", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertEqual(
             set(advisory_schema["required"]),
             {
                 "kind",

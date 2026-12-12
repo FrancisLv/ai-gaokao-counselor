@@ -166,6 +166,10 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "包含对应的专业名称、专业组或特殊计划表述，不能只引用条件句。"
     "scope_basis 为 ALL_MAJORS_EXPLICIT 时，也必须提供明确“所有专业/全校专业/"
     "不限专业”等全专业范围的 MAJOR_SCOPE 证据。"
+    "若健康提醒通过“相关专业”等表述转引已收录的官方政策，且原文既未列出"
+    "具体专业，也未明确适用于所有专业，必须使用 POLICY_SCOPED；"
+    "此时 major_names 必须为空，不得伪造 MAJOR_SCOPE 证据，"
+    "只记录准确的 CONDITION 原文，由服务端确定性绑定政策条款。"
     "不得补造原文没有的学校、专业、数值或条件。"
     "scope_basis 和 major_names 只记录原文专业范围语义；专业代码绑定由确定性代码完成。"
     "规则不得输出 scope、major_group、major_code 或 major_codes；"
@@ -688,7 +692,11 @@ def rule_extract_units_schema() -> dict:
             },
             "scope_basis": {
                 "type": "string",
-                "enum": ["NAMED_MAJORS", "ALL_MAJORS_EXPLICIT"],
+                "enum": [
+                    "NAMED_MAJORS",
+                    "ALL_MAJORS_EXPLICIT",
+                    "POLICY_SCOPED",
+                ],
             },
             "major_names": {
                 "type": "array",

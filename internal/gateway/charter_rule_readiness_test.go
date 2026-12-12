@@ -40,6 +40,18 @@ func TestCharterRuleReadinessBlocksUnresolvedSourceUnits(t *testing.T) {
 	}
 }
 
+func TestEligibilityAdvisoryPlanBindingRequirementByScope(t *testing.T) {
+	if eligibilityAdvisoryRequiresPlanBinding("ALL_MAJORS_EXPLICIT") {
+		t.Fatal("all-major advisory must not require a plan-major binding")
+	}
+	if eligibilityAdvisoryRequiresPlanBinding("POLICY_SCOPED") {
+		t.Fatal("policy-scoped advisory must not require a plan-major binding")
+	}
+	if !eligibilityAdvisoryRequiresPlanBinding("NAMED_MAJORS") {
+		t.Fatal("named-major advisory must require a plan-major binding")
+	}
+}
+
 func TestCharterRuleReadinessRecomputesCoverageAccounting(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
 		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",

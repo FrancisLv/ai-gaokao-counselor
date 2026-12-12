@@ -102,6 +102,7 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
         advisory_key: str,
         source_text: str,
         message: str,
+        scope_basis: str,
     ) -> None:
         university = await (
             await self.conn.execute(
@@ -209,7 +210,7 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
             ) VALUES (
                 %s, %s, %s, %s, %s,
                 %s, 'HEALTH', '患有《指导意见》第一条列出的疾病',
-                %s, 'CAUTION', 'ALL_MAJORS_EXPLICIT', ARRAY[]::TEXT[],
+                %s, 'CAUTION', %s, ARRAY[]::TEXT[],
                 'APPROVED', 'integration-reviewer', NOW(),
                 '集成测试已核对学校提醒', %s
             )
@@ -222,6 +223,7 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
                 unit_id,
                 advisory_key,
                 message,
+                scope_basis,
                 _sha(message),
             ),
         )
@@ -437,6 +439,7 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
             advisory_key="advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
             source_text=hunan_agri_text,
             message="患有六大类疾病的考生请谨慎填报。",
+            scope_basis="ALL_MAJORS_EXPLICIT",
         )
 
         second_revision = uuid4()
@@ -459,6 +462,7 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
             advisory_key="advisory_bbbbbbbbbbbbbbbbbbbbbbbb",
             source_text=second_text,
             message="学校要求按体检指导意见相关条款审慎填报。",
+            scope_basis="POLICY_SCOPED",
         )
 
         for advisory_id, clause in (
@@ -522,6 +526,10 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
         )["advisories"]
         self.assertEqual(len(first_advisories), 1)
         self.assertEqual(
+            first_advisories[0]["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
+        self.assertEqual(
             first_advisories[0]["policy_references"][0]["clause_path"],
             "article-1",
         )
@@ -560,6 +568,10 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
             if section["section_key"] == "advisories"
         )["advisories"]
         self.assertEqual(len(second_advisories), 1)
+        self.assertEqual(
+            second_advisories[0]["scope_basis"],
+            "POLICY_SCOPED",
+        )
         second_reference = second_advisories[0]["policy_references"][0]
         first_reference = first_advisories[0]["policy_references"][0]
         self.assertEqual(

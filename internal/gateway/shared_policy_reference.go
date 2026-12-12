@@ -36,9 +36,10 @@ type sharedPolicyClauseCatalogItem struct {
 }
 
 type sharedPolicyMatch struct {
-	Reference *CharterEligibilityPolicyReference
-	ErrorCode string
-	ErrorText string
+	Reference  *CharterEligibilityPolicyReference
+	References []CharterEligibilityPolicyReference
+	ErrorCode  string
+	ErrorText  string
 }
 
 var (
@@ -49,8 +50,10 @@ var (
 	sharedPolicyArticlePattern = regexp.MustCompile(
 		`第\s*([零〇一二三四五六七八九十百千两0-9]+)\s*条`,
 	)
-	sharedPolicyItemPattern = regexp.MustCompile(
-		`第\s*([零〇一二三四五六七八九十百千两0-9]+)\s*项`,
+	sharedPolicyItemListPattern = regexp.MustCompile(
+		`^第\s*([零〇一二三四五六七八九十百千两0-9]+` +
+			`(?:[、,，]\s*[零〇一二三四五六七八九十百千两0-9]+)*)` +
+			`\s*项?`,
 	)
 )
 
@@ -167,100 +170,83 @@ func matchSharedPolicyReference(
 		}
 	}
 	identityAliases = uniqueSortedStrings(identityAliases)
-	adjacentReferences := policyAdjacentClauseReferences(
+	clausePaths := policyAdjacentClausePaths(
 		compact,
 		identityAliases,
 	)
-	articleNumbers := []int{}
-	for _, reference := range adjacentReferences {
-		articleNumbers = append(articleNumbers, reference.article)
-	}
-	articleNumbers = uniqueSortedInts(articleNumbers)
-	if len(articleNumbers) == 0 {
+	if len(clausePaths) == 0 {
 		return sharedPolicyMatch{
 			ErrorCode: sharedPolicyClauseMissingCode,
 			ErrorText: "该提醒引用了共享政策文件，但没有明确可识别的政策条款。",
 		}
 	}
-	if len(articleNumbers) > 1 {
-		return sharedPolicyMatch{
-			ErrorCode: sharedPolicyReferenceAmbiguousCode,
-			ErrorText: "该提醒引用了多个政策条款，无法唯一确定展示内容。",
+	matches := []sharedPolicyClauseCatalogItem{}
+	for _, clausePath := range clausePaths {
+		pathMatches := []sharedPolicyClauseCatalogItem{}
+		for _, item := range catalog {
+			if item.PolicyIdentityID == identityIDs[0] &&
+				item.ClausePath == clausePath {
+				pathMatches = append(pathMatches, item)
+			}
 		}
-	}
-
-	clausePath := fmt.Sprintf("article-%d", articleNumbers[0])
-	itemNumbers := []int{}
-	for _, reference := range adjacentReferences {
-		if reference.item != nil {
-			itemNumbers = append(itemNumbers, *reference.item)
+		if len(pathMatches) != 1 {
+			return sharedPolicyMatch{
+				ErrorCode: sharedPolicyClauseMissingCode,
+				ErrorText: "该提醒引用的政策条款尚未收录或不唯一，需补充政策资料。",
+			}
 		}
+		matches = append(matches, pathMatches[0])
 	}
-	itemNumbers = uniqueSortedInts(itemNumbers)
-	if len(itemNumbers) > 1 {
-		return sharedPolicyMatch{
-			ErrorCode: sharedPolicyReferenceAmbiguousCode,
-			ErrorText: "该提醒引用了多个政策编号子项，无法唯一确定展示内容。",
-		}
-	}
-	if len(itemNumbers) == 1 {
-		clausePath = fmt.Sprintf(
-			"%s/item-%d",
-			clausePath,
-			itemNumbers[0],
+	sort.Slice(matches, func(i, j int) bool {
+		return matches[i].ClausePath < matches[j].ClausePath
+	})
+	references := make(
+		[]CharterEligibilityPolicyReference,
+		0,
+		len(matches),
+	)
+	for _, item := range matches {
+		references = append(
+			references,
+			CharterEligibilityPolicyReference{
+				PolicyIdentityID: item.PolicyIdentityID,
+				PolicyTitle:      item.PolicyTitle,
+				DocumentNumber:   item.DocumentNumber,
+				Issuers:          append([]string(nil), item.Issuers...),
+				RevisionID:       item.RevisionID,
+				RevisionLabel:    item.RevisionLabel,
+				RevisionStatus:   "ACTIVE",
+				ClauseID:         item.ClauseID,
+				ClausePath:       item.ClausePath,
+				ClauseHeading:    item.ClauseHeading,
+				ClauseText:       item.ClauseText,
+				OfficialURL:      item.OfficialURL,
+				UserFacingURL:    item.UserFacingURL,
+				BackupURL:        item.BackupURL,
+				MatchMethod:      "DETERMINISTIC_ALIAS",
+				ReviewStatus:     "PENDING",
+				RevisionSHA256:   item.RevisionSHA256,
+				ClauseSHA256:     item.ClauseSHA256,
+			},
 		)
 	}
-
-	matches := []sharedPolicyClauseCatalogItem{}
-	for _, item := range catalog {
-		if item.PolicyIdentityID != identityIDs[0] {
-			continue
-		}
-		if item.ClausePath == clausePath {
-			matches = append(matches, item)
-		}
-	}
-	if len(matches) != 1 {
+	if len(references) == 0 {
 		return sharedPolicyMatch{
 			ErrorCode: sharedPolicyClauseMissingCode,
 			ErrorText: "该提醒引用的政策条款尚未收录或不唯一，需补充政策资料。",
 		}
 	}
-	item := matches[0]
 	return sharedPolicyMatch{
-		Reference: &CharterEligibilityPolicyReference{
-			PolicyIdentityID: item.PolicyIdentityID,
-			PolicyTitle:      item.PolicyTitle,
-			DocumentNumber:   item.DocumentNumber,
-			Issuers:          append([]string(nil), item.Issuers...),
-			RevisionID:       item.RevisionID,
-			RevisionLabel:    item.RevisionLabel,
-			RevisionStatus:   "ACTIVE",
-			ClauseID:         item.ClauseID,
-			ClausePath:       item.ClausePath,
-			ClauseHeading:    item.ClauseHeading,
-			ClauseText:       item.ClauseText,
-			OfficialURL:      item.OfficialURL,
-			UserFacingURL:    item.UserFacingURL,
-			BackupURL:        item.BackupURL,
-			MatchMethod:      "DETERMINISTIC_ALIAS",
-			ReviewStatus:     "PENDING",
-			RevisionSHA256:   item.RevisionSHA256,
-			ClauseSHA256:     item.ClauseSHA256,
-		},
+		Reference:  &references[0],
+		References: references,
 	}
 }
 
-type policyClauseReference struct {
-	article int
-	item    *int
-}
-
-func policyAdjacentClauseReferences(
+func policyAdjacentClausePaths(
 	text string,
 	aliases []string,
-) []policyClauseReference {
-	references := []policyClauseReference{}
+) []string {
+	paths := []string{}
 	mentionEnds := map[int]bool{}
 	for _, alias := range aliases {
 		compactAlias := compactPolicyText(alias)
@@ -287,33 +273,54 @@ func policyAdjacentClauseReferences(
 		if end := strings.IndexAny(window, "。；"); end >= 0 {
 			window = window[:end]
 		}
-		article := sharedPolicyArticlePattern.FindStringSubmatchIndex(window)
-		if len(article) == 0 {
-			continue
-		}
-		articleNumber, ok := parsePolicyClauseNumber(
-			window[article[2]:article[3]],
+		articles := sharedPolicyArticlePattern.FindAllStringSubmatchIndex(
+			window,
+			-1,
 		)
-		if !ok {
-			continue
-		}
-		itemWindow := window[article[1]:]
-		if end := strings.IndexAny(itemWindow, "。；，,"); end >= 0 {
-			itemWindow = itemWindow[:end]
-		}
-		reference := policyClauseReference{article: articleNumber}
-		if item := sharedPolicyItemPattern.FindStringSubmatchIndex(
-			itemWindow,
-		); len(item) > 0 {
-			if itemNumber, ok := parsePolicyClauseNumber(
-				itemWindow[item[2]:item[3]],
-			); ok {
-				reference.item = &itemNumber
+		for index, article := range articles {
+			articleNumber, ok := parsePolicyClauseNumber(
+				window[article[2]:article[3]],
+			)
+			if !ok {
+				continue
+			}
+			segmentEnd := len(window)
+			if index+1 < len(articles) {
+				segmentEnd = articles[index+1][0]
+			}
+			itemWindow := window[article[1]:segmentEnd]
+			itemList := sharedPolicyItemListPattern.FindStringSubmatch(
+				itemWindow,
+			)
+			if len(itemList) == 0 {
+				paths = append(
+					paths,
+					fmt.Sprintf("article-%d", articleNumber),
+				)
+				continue
+			}
+			for _, value := range strings.FieldsFunc(
+				itemList[1],
+				func(r rune) bool {
+					return r == '、' || r == ',' || r == '，'
+				},
+			) {
+				itemNumber, ok := parsePolicyClauseNumber(value)
+				if !ok {
+					continue
+				}
+				paths = append(
+					paths,
+					fmt.Sprintf(
+						"article-%d/item-%d",
+						articleNumber,
+						itemNumber,
+					),
+				)
 			}
 		}
-		references = append(references, reference)
 	}
-	return references
+	return uniqueSortedStrings(paths)
 }
 
 func compactPolicyText(value string) string {

@@ -1178,7 +1178,10 @@ export interface CharterEligibilityAdvisory {
   condition_text: string;
   message: string;
   severity: "CAUTION";
-  scope_basis: "NAMED_MAJORS" | "ALL_MAJORS_EXPLICIT";
+  scope_basis:
+    | "NAMED_MAJORS"
+    | "ALL_MAJORS_EXPLICIT"
+    | "POLICY_SCOPED";
   major_names: string[];
   audience_field: string;
   audience_values: string[];

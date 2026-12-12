@@ -2824,7 +2824,7 @@ func createEligibilityAdvisoryPublications(
 		); err != nil {
 			return err
 		}
-		if advisory.ScopeBasis == "ALL_MAJORS_EXPLICIT" {
+		if !eligibilityAdvisoryRequiresPlanBinding(advisory.ScopeBasis) {
 			continue
 		}
 		rows, err := tx.Query(ctx, `

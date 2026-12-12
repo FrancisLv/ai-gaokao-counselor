@@ -5448,7 +5448,10 @@ class RunLifecycle:
                 ) policy ON TRUE
                 WHERE ruleset.status = 'PUBLISHED'
                   AND (
-                      advisory.scope_basis = 'ALL_MAJORS_EXPLICIT'
+                      advisory.scope_basis IN (
+                          'ALL_MAJORS_EXPLICIT',
+                          'POLICY_SCOPED'
+                      )
                       OR binding.advisory_binding_id IS NOT NULL
                   )
                 ORDER BY advisory.advisory_id, binding.major_group,

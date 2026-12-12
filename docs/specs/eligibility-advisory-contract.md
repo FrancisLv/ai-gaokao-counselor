@@ -38,7 +38,7 @@ EligibilityAdvisory
   condition_text: string
   message: string
   severity: CAUTION
-  scope_basis: ALL_MAJORS_EXPLICIT | NAMED_MAJORS
+  scope_basis: ALL_MAJORS_EXPLICIT | NAMED_MAJORS | POLICY_SCOPED
   major_names: string[]
   audience_field: string | null
   audience_values: string[]
@@ -52,6 +52,8 @@ EligibilityAdvisory
 - `audience_field/audience_values` 仅用于展示个性化，不用于资格裁决。
 - `scope_basis=ALL_MAJORS_EXPLICIT` 时必须提供明确的全专业原文证据。
 - `scope_basis=NAMED_MAJORS` 时专业名称必须逐字来自原文或由原文引用关系确定性继承。
+- `scope_basis=POLICY_SCOPED` 时原文使用“相关专业”等政策转引表述，必须绑定一个或多个
+  已审核共享政策条款，`major_names` 为空，不生成招生计划专业绑定。
 - `message` 必须能从原文和结构化字段确定性渲染，不得添加诊断或录取结论。
 
 ### 2.2 EligibilityAdvisoryBinding
@@ -88,6 +90,7 @@ EligibilityAdvisoryBinding
 1. 来源单元仍先得到 `ADVISORY` 处置。
 2. 来源单元模型对 `ADVISORY` 返回零到多条提醒对象；具有两个独立条件时返回两条。
 3. 确定性校验器验证证据 span、专业名称、全专业依据和引用继承。
+   `POLICY_SCOPED` 还需验证政策身份唯一，并确认每个明确引用的政策条款都存在。
 4. 审核页使用独立的“资格风险提醒”任务卡，不进入硬规则任务或覆盖类型签字。
 5. 审核员确认提醒条件和最终专业范围；未审核提醒阻止章程规则集批准。
 6. 提醒文案错误或范围错误时使用重新抽取或不可变修订，不改写已发布提醒。
@@ -120,6 +123,9 @@ EligibilityAdvisoryBinding
 
 `ALL_MAJORS_EXPLICIT` 提醒只在报告的“填报提醒”区域展示一次，并在学校详情页保留入口；
 不在每个院校专业组或专业行重复。
+
+`POLICY_SCOPED` 提醒同样只在报告级展示一次，范围文案为“按相关政策条款核对拟报专业”；
+不得展示成“全部专业”，也不进入专业级摘要或组级标签。
 
 ### 5.3 志愿草稿
 

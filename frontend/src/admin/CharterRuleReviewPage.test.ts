@@ -468,7 +468,7 @@ describe("charter rule review page", () => {
     expect(advisoryJump.text()).toContain("资格风险提醒");
     expect(advisoryJump.text()).toContain("1 条");
     expect(panel.text()).toContain("色盲、色弱");
-    expect(panel.text()).toContain("适用于 2 个专业");
+    expect(panel.text()).toContain("适用范围：农学、园艺");
     expect(panel.text()).toContain("不参与资格判定");
     expect(panel.text()).toContain("政策依据");
     expect(panel.text()).toContain("教学〔2003〕3号");
@@ -518,7 +518,7 @@ describe("charter rule review page", () => {
           "考生患有《指导意见》第八条中列出的疾病。",
         message: "请谨慎填报。",
         severity: "CAUTION",
-        scope_basis: "ALL_MAJORS_EXPLICIT",
+        scope_basis: "POLICY_SCOPED",
         major_names: [],
         audience_field: "",
         audience_values: [],
@@ -568,6 +568,9 @@ describe("charter rule review page", () => {
     await flushPromises();
 
     const panel = wrapper.get(".charter-advisory-panel");
+    expect(panel.text()).toContain(
+      "适用范围：按相关政策条款核对拟报专业",
+    );
     expect(panel.text()).toContain("政策条款尚未收录");
     expect(panel.text()).toContain("请联系数据治理补充政策资料");
     const approve = panel

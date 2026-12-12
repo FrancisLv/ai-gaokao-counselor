@@ -1691,6 +1691,94 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertIsNone(advisory["audience_field"])
         self.assertEqual(result.candidates, ())
 
+    def test_policy_scoped_health_advisory_requires_no_major_scope(
+        self,
+    ) -> None:
+        text = (
+            "第六章 附则\n"
+            "第三十条 考生的身体健康状况以高考招生体检表记载的信息为准，"
+            "录取考生的体检标准按照《普通高等学校招生体检工作指导意见》"
+            "及有关补充规定执行。\n"
+            "1.考生患有《指导意见》第一条中列出的六大类疾病、"
+            "第三条第1、2、3、4、5、6、7、8中列出相关疾病或问题，"
+            "谨慎填报相关专业。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "谨慎填报相关专业" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "章节上下文。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": (
+                                    "患有《指导意见》第一条六大类疾病或"
+                                    "第三条第1—8项相关疾病"
+                                ),
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "考生患有《指导意见》第一条中"
+                                            "列出的六大类疾病、第三条第1、2、"
+                                            "3、4、5、6、7、8中列出相关疾病"
+                                            "或问题"
+                                        ),
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "谨慎填报相关专业",
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "政策条款范围内的体检提醒。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = next(
+            advisory
+            for outcome in result.unit_outcomes
+            for advisory in outcome.advisories
+        )
+        self.assertEqual(advisory["scope_basis"], "POLICY_SCOPED")
+        self.assertEqual(advisory["major_names"], [])
+        self.assertEqual(
+            [
+                evidence["role"]
+                for evidence in advisory["evidence"]
+            ],
+            ["CONDITION", "SUPPORT"],
+        )
+
     def test_schema_timeout_and_truncation_recover_by_smaller_requests(
         self,
     ) -> None:

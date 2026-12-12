@@ -39,6 +39,7 @@ import AdminHeader from "./AdminHeader.vue";
 import ClauseEvidenceDisclosure from "./ClauseEvidenceDisclosure.vue";
 import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
 import {
+  advisoryScopeLabel,
   mapCandidatesToClauses,
   activationStatusLabel,
   groupReviewBlockers,
@@ -473,14 +474,6 @@ function advisoryTitle(advisory: CharterEligibilityAdvisory): string {
   title = title.replace(/[，,]?所有专业请谨慎填报[。.]?$/, "");
   title = title.replace(/谨慎填报的?专业$/, "").replace(/者$/, "");
   return title.trim() || "体检提醒";
-}
-
-function advisoryScopeLabel(
-  advisory: CharterEligibilityAdvisory,
-): string {
-  return advisory.scope_basis === "ALL_MAJORS_EXPLICIT"
-    ? "适用于全部专业"
-    : `适用于 ${advisory.major_names.length} 个专业`;
 }
 
 async function submitAdvisoryReview(): Promise<void> {
@@ -2204,7 +2197,14 @@ function parseDiagnosticLocation(
                 <span class="rule-marker">提醒</span>
                 <span class="charter-advisory-title">
                   <strong>{{ advisoryTitle(advisory) }}</strong>
-                  <small>{{ advisoryScopeLabel(advisory) }}</small>
+                  <small>
+                    {{
+                      advisoryScopeLabel(
+                        advisory.scope_basis,
+                        advisory.major_names,
+                      )
+                    }}
+                  </small>
                 </span>
                 <span
                   class="admin-status"
@@ -2232,9 +2232,10 @@ function parseDiagnosticLocation(
                 </div>
                 <p class="charter-advisory-scope">
                   {{
-                    advisory.scope_basis === "ALL_MAJORS_EXPLICIT"
-                      ? "适用范围：全部专业"
-                      : `适用范围：${advisory.major_names.join("、")}`
+                    advisoryScopeLabel(
+                      advisory.scope_basis,
+                      advisory.major_names,
+                    )
                   }}
                 </p>
                 <section
@@ -2384,9 +2385,10 @@ function parseDiagnosticLocation(
         <p>
           {{ advisoryUnderReview.condition_text }} ·
           {{
-            advisoryUnderReview.scope_basis === "ALL_MAJORS_EXPLICIT"
-              ? "全部专业"
-              : advisoryUnderReview.major_names.join("、")
+            advisoryScopeLabel(
+              advisoryUnderReview.scope_basis,
+              advisoryUnderReview.major_names,
+            )
           }}
         </p>
         <label class="admin-form-field">

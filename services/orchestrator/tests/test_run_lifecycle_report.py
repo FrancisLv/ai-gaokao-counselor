@@ -201,12 +201,12 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
                     advisory_key="advisory_cccccccccccccccccccccccc",
                     kind="HEALTH",
                     label="体检提醒",
-                    condition_text="六大类疾病",
-                    message="患有六大类疾病的考生请谨慎填报所有专业。",
+                    condition_text="指导意见第一条和第三条相关疾病",
+                    message="请按相关政策条款核对拟报专业。",
                     severity="CAUTION",
                     source_unit_id="rsu_cccccccccccccccccccccccc",
-                    evidence_quote="所有专业请谨慎填报。",
-                    scope_basis="ALL_MAJORS_EXPLICIT",
+                    evidence_quote="谨慎填报相关专业。",
+                    scope_basis="POLICY_SCOPED",
                     major_group="",
                     major_code="",
                     major_name="",
@@ -406,7 +406,7 @@ class FormalReportLifecycleTests(RunLifecyclePostgresTest):
         self.assertTrue(
             policy_reference["official_view_url"].startswith("https://")
         )
-        self.assertIn("六大类疾病", advisory_section["body"])
+        self.assertIn("指导意见第一条和第三条相关疾病", advisory_section["body"])
         self.assertEqual(
             len(advisory_section["advisories"]),
             1,

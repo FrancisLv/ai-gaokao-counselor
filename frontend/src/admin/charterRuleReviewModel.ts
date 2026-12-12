@@ -167,6 +167,19 @@ export function ruleSetStatusLabel(status: string): string {
   );
 }
 
+export function advisoryScopeLabel(
+  scopeBasis: string,
+  majorNames: string[],
+): string {
+  if (scopeBasis === "POLICY_SCOPED") {
+    return "适用范围：按相关政策条款核对拟报专业";
+  }
+  if (scopeBasis === "ALL_MAJORS_EXPLICIT") {
+    return "适用范围：全部专业";
+  }
+  return `适用范围：${majorNames.join("、")}`;
+}
+
 export function activationStatusLabel(status: string): string {
   return (
     {
