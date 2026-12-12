@@ -468,6 +468,7 @@ describe("charter rule review page", () => {
   it("reviews eligibility advisories without treating them as rules", async () => {
     const payload = eligibilityAdvisoryReviewPayload();
     let submitted: Record<string, unknown> = {};
+    let reviewLoads = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -510,6 +511,7 @@ describe("charter rule review page", () => {
           url.pathname ===
           "/v1/admin/charter-rule-reviews/batch-1"
         ) {
+          reviewLoads += 1;
           return jsonResponse(payload);
         }
         throw new Error(`unexpected request: ${url}`);
@@ -614,11 +616,14 @@ describe("charter rule review page", () => {
     const result = wrapper.get(".advisory-result-dialog");
     expect(result.get("h2").text()).toBe("资格风险提醒已确认");
     expect(result.text()).toContain("审核结果已保存");
+    expect(reviewLoads).toBe(1);
     await result
       .findAll("button")
       .find((button) => button.text() === "知道了")!
       .trigger("click");
+    await flushPromises();
     expect(wrapper.find(".advisory-result-dialog").exists()).toBe(false);
+    expect(reviewLoads).toBe(2);
     expect(wrapper.get(".charter-advisory-card").attributes("data-status")).toBe(
       "approved",
     );

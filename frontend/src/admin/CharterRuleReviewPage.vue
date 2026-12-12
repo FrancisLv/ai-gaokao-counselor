@@ -156,6 +156,7 @@ const advisoryResult = ref<{
   title: string;
   message: string;
 } | null>(null);
+const refreshAfterAdvisoryResult = ref(false);
 const charterApprovalBlockers = computed(() => {
   if (!review.value?.readiness) return [];
   return groupReviewBlockers(
@@ -580,7 +581,14 @@ function closeAdvisoryReview(): void {
 }
 
 function closeAdvisoryResult(): void {
+  const shouldRefresh = refreshAfterAdvisoryResult.value;
   advisoryResult.value = null;
+  refreshAfterAdvisoryResult.value = false;
+  if (shouldRefresh) {
+    void loadReview().catch(() => {
+      // The committed review is already reflected locally.
+    });
+  }
 }
 
 function advisoryTitle(advisory: CharterEligibilityAdvisory): string {
@@ -594,6 +602,7 @@ function completeAdvisoryReviewSuccess(
   decision: "APPROVED" | "REJECTED",
 ): void {
   notice.value = "";
+  refreshAfterAdvisoryResult.value = true;
   advisoryResult.value = {
     title:
       decision === "APPROVED"
@@ -660,9 +669,6 @@ async function submitAdvisoryReview(): Promise<void> {
       };
     }
     completeAdvisoryReviewSuccess(decision);
-    void loadReview().catch(() => {
-      // The committed review is already reflected locally.
-    });
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 408) {
       try {
@@ -2704,7 +2710,12 @@ function parseDiagnosticLocation(
           </div>
         </div>
         <footer>
-          <button type="button" @click="closeAdvisoryResult">知道了</button>
+          <button
+            type="button"
+            @click.stop="closeAdvisoryResult"
+          >
+            知道了
+          </button>
         </footer>
       </section>
     </div>

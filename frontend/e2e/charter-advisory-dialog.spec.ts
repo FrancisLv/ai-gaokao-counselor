@@ -1,0 +1,236 @@
+import { expect, test } from "@playwright/test";
+
+const docId = "charter:00000000-0000-0000-0000-000000000001";
+const sourceText =
+  "第十七条 体检提醒\n色盲、色弱谨慎填报的专业：农学、园艺。";
+
+function reviewPayload() {
+  return {
+    batch: {
+      batch_id: "batch-1",
+      release_id: "release-1",
+      status: "REVIEW_READY",
+      candidate_count: 0,
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+    },
+    documents: [
+      {
+        doc_id: docId,
+        title: "测试大学2025年招生章程",
+        university_name: "测试大学",
+        application_year: 2025,
+        candidate_count: 0,
+        parse_quality_status: "VALID",
+        parse_quality_warning_count: 0,
+        parse_quality_blocker_count: 0,
+        artifact_version: "parsed-text-v1",
+      },
+    ],
+    selected_document: {
+      doc_id: docId,
+      title: "测试大学2025年招生章程",
+      university_name: "测试大学",
+      application_year: 2025,
+      candidate_count: 0,
+      parse_quality_status: "VALID",
+      parse_quality_warning_count: 0,
+      parse_quality_blocker_count: 0,
+      artifact_version: "parsed-text-v1",
+    },
+    revision_id: "00000000-0000-0000-0000-000000000001",
+    full_text: sourceText,
+    parse_quality: {
+      artifact_id: "parsed-text-v1",
+      artifact_sha256: "a".repeat(64),
+      schema_version: "v1",
+      parser_name: "parser",
+      parser_version: "v1",
+      quality_policy_version: "v1",
+      status: "VALID",
+      blocking_for_extraction: false,
+      blocking_for_completion: false,
+      counts: { blocker: 0, warning: 0, info: 0 },
+      diagnostics: [],
+    },
+    candidates: [],
+    source_units: [
+      {
+        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: "第十七条 体检提醒",
+        start: 0,
+        end: sourceText.length,
+        text: sourceText,
+        text_sha256: "f".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["PHYSICAL_EXAM"],
+        disposition: "ADVISORY",
+        candidate_ids: [],
+        failure_code: "",
+        failure_message: "",
+        attempt_count: 1,
+        split_depth: 0,
+      },
+    ],
+    advisories: [
+      {
+        advisory_id: "advisory-1",
+        advisory_key: "advisory_aaaaaaaaaaaaaaaaaaaaaaaa",
+        doc_id: docId,
+        source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        kind: "HEALTH",
+        condition_text: "色盲、色弱",
+        message: "色盲、色弱考生请谨慎填报。",
+        severity: "CAUTION",
+        scope_basis: "NAMED_MAJORS",
+        major_names: ["农学", "园艺"],
+        audience_field: "physical_exam.color_vision",
+        audience_values: ["COLOR_WEAK", "COLOR_BLIND"],
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        review_note: "",
+        content_sha256: "a".repeat(64),
+        evidence: [],
+        policy_references: [],
+        policy_reference_error: "",
+        policy_reference_error_code: "",
+      },
+    ],
+    coverage: null,
+    feedbacks: [],
+    jobs: [],
+    experiences: [],
+    published_skill: {
+      skill_version_id: "rule_skill_1",
+      parent_version_id: "",
+      status: "PUBLISHED",
+      content: "Skill v1",
+      content_sha256: "a".repeat(64),
+      created_by: "system",
+      created_at: "",
+      published_by: "system",
+      published_at: "",
+    },
+    latest_draft_skill: null,
+    document_review_status: "IN_REVIEW",
+    review_completed_by: "",
+    review_completed_at: "",
+    review_validity: "VALID",
+    review_blockers: [],
+    readiness: {
+      contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      legacy: false,
+      revision_id: "00000000-0000-0000-0000-000000000001",
+      can_complete_review: false,
+      can_approve_rule_set: false,
+      review_snapshot: "snapshot",
+      coverage: null,
+      blockers: [],
+    },
+    feedback_reason_options: [],
+  };
+}
+
+test("closes the eligibility advisory success dialog from the visible button", async ({
+  page,
+}) => {
+  let payload = reviewPayload();
+  let reviewLoads = 0;
+  await page.route("**/v1/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const json = (body: unknown) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(body),
+      });
+
+    if (url.pathname === "/v1/admin/auth/session") {
+      return json({ roles: ["RULE_REVIEWER"] });
+    }
+    if (url.pathname === "/v1/admin/rule-extraction-batches") {
+      return json({
+        batches:
+          url.searchParams.get("status") === "REVIEW_READY"
+            ? [
+                {
+                  batchId: "batch-1",
+                  releaseId: "release-1",
+                  status: "REVIEW_READY",
+                  sourceSnapshotSha256: "b".repeat(64),
+                  promptTemplateKey: "extract",
+                  promptTemplateVersion: "v8",
+                  responseSchemaKey: "schema",
+                  responseSchemaVersion: "v7",
+                  modelId: "model",
+                  createdBy: "reviewer",
+                  createdAt: "2026-12-03T10:00:00Z",
+                  candidateCount: 0,
+                  pendingCount: 0,
+                  approvedCount: 0,
+                  rejectedCount: 0,
+                  schoolNames: ["测试大学"],
+                  applicationYears: [2025],
+                },
+              ]
+            : [],
+      });
+    }
+    if (url.pathname === "/v1/admin/charter-rule-sets/available-provinces") {
+      return json({ provinces: ["湖南"] });
+    }
+    if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+      return json({ rule_set: null });
+    }
+    if (
+      url.pathname ===
+      "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1:review"
+    ) {
+      payload = {
+        ...payload,
+        advisories: payload.advisories.map((advisory) => ({
+          ...advisory,
+          review_status: "APPROVED",
+          reviewed_by: "reviewer",
+          reviewed_at: "2026-12-12T10:05:00Z",
+          review_note: "提醒条件和专业范围准确。",
+        })),
+      };
+      return json({
+        advisory_id: "advisory-1",
+        review_status: "APPROVED",
+        reviewed_by: "reviewer",
+        reviewed_at: "2026-12-12T10:05:00Z",
+        review_note: "提醒条件和专业范围准确。",
+      });
+    }
+    if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+      reviewLoads += 1;
+      return json(payload);
+    }
+    return route.fulfill({ status: 404, body: url.pathname });
+  });
+
+  await page.goto("/admin/charter-rule-review.html");
+  await page.getByRole("button", { name: "确认提醒" }).click();
+  await page
+    .getByRole("textbox", { name: "审核说明" })
+    .fill("提醒条件和专业范围准确。");
+  await page
+    .getByRole("dialog", { name: "确认这条提醒？" })
+    .getByRole("button", { name: "确认提醒" })
+    .click();
+
+  const result = page.getByRole("dialog", {
+    name: "资格风险提醒已确认",
+  });
+  await expect(result).toBeVisible();
+  expect(reviewLoads).toBe(1);
+  await result.getByRole("button", { name: "知道了" }).click();
+  await expect(result).toBeHidden();
+  await expect.poll(() => reviewLoads).toBe(2);
+});
