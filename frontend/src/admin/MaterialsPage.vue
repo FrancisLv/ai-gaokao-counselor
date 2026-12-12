@@ -42,7 +42,11 @@ const authRequired = ref(false);
 const uploadMode = ref<"single" | "batch">("single");
 const batchQuery = ref("");
 const dialogAction = ref<MaterialDialogAction>("");
-const dialogResult = ref<{ success: boolean; message: string } | null>(null);
+const dialogResult = ref<{
+  success: boolean;
+  title?: string;
+  message: string;
+} | null>(null);
 const voidReason = ref("");
 const voidRevisionID = ref("");
 let extractionPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -332,13 +336,23 @@ async function uploadSingle(): Promise<void> {
     sourceURI.value = "";
     correctionRevisionID.value = "";
     stopExtractionPolling();
-    notice.value = unchangedCorrection
-      ? "文件内容与原章程相同，无需创建新的更正版本。"
-      : batch.status === "UNVERIFIED_SOURCE"
-        ? `已导入 ${String(manifestDocument.title)}，但未识别到官方来源 URL；当前仅暂存，补充官方来源 URL 后重新上传才能解析。`
-        : `已完成元数据识别和章程解析：${String(
-            manifestDocument.title,
-          )}。确认后即可开始规则抽取。`;
+    if (unchangedCorrection) {
+      notice.value = "";
+      dialogAction.value = "";
+      dialogResult.value = {
+        success: true,
+        title: "无需更正",
+        message:
+          "上传文件与原章程内容完全一致，系统没有创建新的修订版本。",
+      };
+    } else {
+      notice.value =
+        batch.status === "UNVERIFIED_SOURCE"
+          ? `已导入 ${String(manifestDocument.title)}，但未识别到官方来源 URL；当前仅暂存，补充官方来源 URL 后重新上传才能解析。`
+          : `已完成元数据识别和章程解析：${String(
+              manifestDocument.title,
+            )}。确认后即可开始规则抽取。`;
+    }
     await refreshImports();
     const importedItem = batch.items[0];
     if (importedItem) {
@@ -1110,7 +1124,12 @@ function nextStepMessage(status: string): string {
           </footer>
         </template>
         <template v-else>
-          <h2>{{ dialogResult?.success ? "操作成功" : "操作失败" }}</h2>
+          <h2>
+            {{
+              dialogResult?.title ??
+                (dialogResult?.success ? "操作成功" : "操作失败")
+            }}
+          </h2>
           <p>{{ dialogResult?.message }}</p>
           <footer>
             <button type="button" @click="closeDialog">知道了</button>

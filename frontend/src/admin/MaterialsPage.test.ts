@@ -500,10 +500,22 @@ describe("charter materials admin", () => {
       .find((button) => button.text() === "自动识别并导入")!
       .trigger("click");
     await vi.waitFor(() => {
-      expect(wrapper.text()).toContain(
-        "文件内容与原章程相同，无需创建新的更正版本。",
+      const resultDialog = wrapper.get('[role="dialog"]');
+      expect(resultDialog.get("h2").text()).toBe("无需更正");
+      expect(resultDialog.text()).toContain(
+        "上传文件与原章程内容完全一致，系统没有创建新的修订版本。",
       );
     });
+    expect(wrapper.find(".admin-alert.success").exists()).toBe(false);
+    await wrapper
+      .findAll('[role="dialog"] button')
+      .find((button) => button.text() === "知道了")!
+      .trigger("click");
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("更正模式");
+    expect(wrapper.text()).toContain(
+      "拖拽招生章程到这里，或点击选择文件",
+    );
     wrapper.unmount();
   });
 
