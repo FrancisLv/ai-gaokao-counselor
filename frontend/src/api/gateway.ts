@@ -82,16 +82,33 @@ async function fetchAdminReview<T>(
   init: RequestInit,
 ): Promise<T> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => {
-    controller.abort();
-  }, adminReviewRequestTimeoutMS);
+  let timeout: number | undefined;
+  const timeoutRejection = new Promise<never>((_resolve, reject) => {
+    timeout = window.setTimeout(() => {
+      controller.abort();
+      reject(
+        new GatewayError(
+          "提交审核超时，审核说明已保留，请检查网络后重试。",
+          408,
+        ),
+      );
+    }, adminReviewRequestTimeoutMS);
+  });
   try {
-    const response = await fetch(input, {
-      ...init,
-      signal: controller.signal,
-    });
-    return await parseResponse<T>(response);
+    return await Promise.race([
+      (async () => {
+        const response = await fetch(input, {
+          ...init,
+          signal: controller.signal,
+        });
+        return parseResponse<T>(response);
+      })(),
+      timeoutRejection,
+    ]);
   } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 408) {
+      throw cause;
+    }
     if (controller.signal.aborted) {
       throw new GatewayError(
         "提交审核超时，审核说明已保留，请检查网络后重试。",
@@ -100,7 +117,9 @@ async function fetchAdminReview<T>(
     }
     throw cause;
   } finally {
-    window.clearTimeout(timeout);
+    if (timeout !== undefined) {
+      window.clearTimeout(timeout);
+    }
   }
 }
 

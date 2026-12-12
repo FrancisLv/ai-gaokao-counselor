@@ -46,4 +46,27 @@ describe("admin charter eligibility advisory review", () => {
     await rejection;
     expect(signal?.aborted).toBe(true);
   });
+
+  it("times out even when the transport ignores abort signals", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+
+    const request = reviewAdminCharterEligibilityAdvisory({
+      batchId: "batch-1",
+      docId: "charter:1",
+      advisoryId: "advisory-1",
+      decision: "APPROVED",
+      reviewNote: "提醒条件和专业范围准确。",
+      idempotencyKey: "review-1",
+    });
+    const rejection = expect(request).rejects.toEqual(
+      new GatewayError(
+        "提交审核超时，审核说明已保留，请检查网络后重试。",
+        408,
+      ),
+    );
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await rejection;
+  });
 });
