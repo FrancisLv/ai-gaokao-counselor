@@ -577,6 +577,11 @@ func adminStatusError(err error) error {
 		return status.Error(codes.NotFound, "ADMIN_NOT_FOUND")
 	case errors.Is(err, ErrAdminConflict):
 		return status.Error(codes.FailedPrecondition, "ADMIN_CONFLICT")
+	case errors.Is(err, ErrAdminPolicyReferenceUnresolved):
+		return status.Error(
+			codes.FailedPrecondition,
+			"ADVISORY_POLICY_REFERENCE_UNRESOLVED",
+		)
 	case errors.Is(err, ErrCharterRuleSetViewConfirmationRequired):
 		return status.Error(
 			codes.FailedPrecondition,

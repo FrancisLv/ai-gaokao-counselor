@@ -3787,6 +3787,13 @@ details[open] > .charter-details-summary::after {
   text-decoration: underline;
 }
 
+.charter-advisory-policy-error {
+  width: auto;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 .charter-clause {
   padding: 12px;
   border: 1px solid #e1e7ef;

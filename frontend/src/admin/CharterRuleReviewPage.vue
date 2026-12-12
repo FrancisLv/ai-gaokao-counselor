@@ -2282,6 +2282,13 @@ function parseDiagnosticLocation(
                     </details>
                   </article>
                 </section>
+                <p
+                  v-if="advisory.policy_reference_error"
+                  class="admin-alert warning charter-advisory-policy-error"
+                >
+                  {{ advisory.policy_reference_error }}
+                  请联系数据治理补充政策资料后再确认这条提醒。
+                </p>
                 <details class="technical-details">
                   <summary>查看原文证据</summary>
                   <p
@@ -2299,11 +2306,17 @@ function parseDiagnosticLocation(
                     type="button"
                     class="charter-complete-review-button"
                     :disabled="
-                      busy || advisory.review_status !== 'PENDING'
+                    busy ||
+                    advisory.review_status !== 'PENDING' ||
+                    Boolean(advisory.policy_reference_error)
                     "
                     @click="openAdvisoryReview(advisory, 'APPROVED')"
                   >
-                    确认提醒
+                  {{
+                    advisory.policy_reference_error
+                      ? "需先补充政策资料"
+                      : "确认提醒"
+                  }}
                   </button>
                   <button
                     type="button"
@@ -2377,7 +2390,13 @@ function parseDiagnosticLocation(
           <button
             type="button"
             class="charter-complete-review-button"
-            :disabled="advisorySubmitting"
+            :disabled="
+              advisorySubmitting ||
+              Boolean(
+                advisoryDecision === 'APPROVED' &&
+                advisoryUnderReview.policy_reference_error,
+              )
+            "
             @click="submitAdvisoryReview"
           >
             {{

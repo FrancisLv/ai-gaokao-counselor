@@ -370,6 +370,32 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 	if status != "PENDING" {
 		return CharterRuleReview{}, ErrAdminConflict
 	}
+	var policyReferences []CharterEligibilityPolicyReference
+	if input.Decision == "APPROVED" {
+		advisories, err := loadCharterEligibilityAdvisories(
+			ctx,
+			tx,
+			input.BatchID,
+			input.DocID,
+		)
+		if err != nil {
+			return CharterRuleReview{}, err
+		}
+		var advisory *CharterEligibilityAdvisory
+		for index := range advisories {
+			if advisories[index].AdvisoryID == input.AdvisoryID {
+				advisory = &advisories[index]
+				break
+			}
+		}
+		if advisory == nil {
+			return CharterRuleReview{}, ErrAdminNotFound
+		}
+		if advisory.PolicyReferenceError != "" {
+			return CharterRuleReview{}, ErrAdminPolicyReferenceUnresolved
+		}
+		policyReferences = advisory.PolicyReferences
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO eligibility_advisory_review_event (
 			review_event_id, batch_id, advisory_id, decision,
@@ -387,6 +413,42 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 		input.IdempotencyKey,
 	); err != nil {
 		return CharterRuleReview{}, err
+	}
+	if input.Decision == "APPROVED" {
+		for _, reference := range policyReferences {
+			if reference.ReviewStatus == "APPROVED" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO eligibility_advisory_policy_reference (
+					policy_reference_id, advisory_id, policy_identity_id,
+					policy_revision_id, policy_clause_id, match_method,
+					review_status, reviewed_by, reviewed_at,
+					revision_sha256, clause_sha256
+				) VALUES (
+					$1::uuid, $2::uuid, $3, $4, $5, $6,
+					'APPROVED', $7, clock_timestamp(), $8, $9
+				)
+				ON CONFLICT (advisory_id, policy_clause_id) DO UPDATE SET
+					match_method = EXCLUDED.match_method,
+					review_status = EXCLUDED.review_status,
+					reviewed_by = EXCLUDED.reviewed_by,
+					reviewed_at = EXCLUDED.reviewed_at,
+					revision_sha256 = EXCLUDED.revision_sha256,
+					clause_sha256 = EXCLUDED.clause_sha256`,
+				uuid.NewString(),
+				input.AdvisoryID,
+				reference.PolicyIdentityID,
+				reference.RevisionID,
+				reference.ClauseID,
+				reference.MatchMethod,
+				accountID,
+				reference.RevisionSHA256,
+				reference.ClauseSHA256,
+			); err != nil {
+				return CharterRuleReview{}, err
+			}
+		}
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE eligibility_advisory

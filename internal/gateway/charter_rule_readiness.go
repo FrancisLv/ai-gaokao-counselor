@@ -215,6 +215,18 @@ func evaluateCharterRuleReadiness(
 					advisory.SourceUnitID,
 				),
 			)
+			if advisory.PolicyReferenceError != "" {
+				readiness.Blockers = append(
+					readiness.Blockers,
+					charterReadinessBlocker(
+						"ADVISORY_POLICY_REFERENCE_UNRESOLVED",
+						advisory.PolicyReferenceError,
+						charterRuleReviewStageCompletion,
+						"",
+						advisory.SourceUnitID,
+					),
+				)
+			}
 		}
 	}
 	for _, unit := range facts.Units {

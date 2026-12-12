@@ -56,6 +56,9 @@ describe("charter rule review model", () => {
     expect(humanizeReviewMessage("ADMIN_CONFLICT")).toBe(
       "当前规则集状态已变化，请刷新后重试",
     );
+    expect(
+      humanizeReviewMessage("ADVISORY_POLICY_REFERENCE_UNRESOLVED"),
+    ).toBe("提醒引用的政策条款尚未完成绑定");
     expect(parseDiagnosticLabel("TABLE_RELATION_LOST")).toBe(
       "表格结构可能丢失",
     );
