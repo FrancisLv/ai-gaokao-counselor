@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -527,11 +528,13 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 			template_id, university_id, application_year,
 			source_revision_id, source_chunk_id, source_sha256,
 			rule_key, rule_type, expression, required_profile_fields,
-			reason_code, major_selectors, created_by
+			reason_code, major_selectors, source_major_names,
+			source_scope_basis, created_by
 		) VALUES (
 			$1, $2, 2025, $3::uuid, 'chunk-1', $4,
 			'english-only', 'OTHER_HARD', '{"any":true}'::jsonb,
-			'[]'::jsonb, 'ENGLISH_ONLY', ARRAY[]::text[], 'test'
+			'[]'::jsonb, 'ENGLISH_ONLY', ARRAY[]::text[],
+			ARRAY['英语','翻译'], 'NAMED_MAJORS', 'test'
 		)`,
 		ruleTemplateID,
 		universityID,
@@ -550,6 +553,40 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		candidateID,
 	); err != nil {
 		t.Fatal(err)
+	}
+	templateReview, err := admin.GetCharterRuleReview(
+		ctx,
+		reviewerID,
+		batchID,
+		docID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var templateCandidate *CharterRuleReviewCandidate
+	for index := range templateReview.Candidates {
+		if templateReview.Candidates[index].CandidateID == candidateID {
+			templateCandidate = &templateReview.Candidates[index]
+			break
+		}
+	}
+	if templateCandidate == nil {
+		t.Fatal("template candidate not found")
+	}
+	var templateSemantic struct {
+		SourceMajorNames []string `json:"source_major_names"`
+	}
+	if err := json.Unmarshal(
+		templateCandidate.RuleTemplateSemantic,
+		&templateSemantic,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(templateSemantic.SourceMajorNames, ",") != "英语,翻译" {
+		t.Fatalf(
+			"rule template semantic = %#v",
+			templateCandidate.RuleTemplateSemantic,
+		)
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO rule_major_scope_compilation (

@@ -1371,6 +1371,17 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 			)
 		}
 	}
+	templateSemantics, err := p.loadCharterRuleReviewTemplates(
+		ctx,
+		documentCandidates,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	for index := range documentCandidates {
+		documentCandidates[index].RuleTemplateSemantic =
+			templateSemantics[documentCandidates[index].RuleTemplateID]
+	}
 	selectedCandidates := semanticRepresentativeReviewCandidates(
 		documentCandidates,
 	)
@@ -1534,6 +1545,74 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		ReviewValidity:        reviewValidity,
 		ReviewBlockers:        reviewBlockers,
 	}, nil
+}
+
+func (p *PostgresAdmin) loadCharterRuleReviewTemplates(
+	ctx context.Context,
+	candidates []CharterRuleReviewCandidate,
+) (map[string]json.RawMessage, error) {
+	templateIDs := []string{}
+	seen := map[string]bool{}
+	for _, candidate := range candidates {
+		if candidate.RuleTemplateID == "" || seen[candidate.RuleTemplateID] {
+			continue
+		}
+		seen[candidate.RuleTemplateID] = true
+		templateIDs = append(templateIDs, candidate.RuleTemplateID)
+	}
+	result := map[string]json.RawMessage{}
+	if len(templateIDs) == 0 {
+		return result, nil
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT template.template_id,
+		       jsonb_build_object(
+		           'template_id', template.template_id,
+		           'university_id', template.university_id,
+		           'application_year', template.application_year,
+		           'source_revision_id',
+		               COALESCE(template.source_revision_id::text, ''),
+		           'source_chunk_id', template.source_chunk_id,
+		           'source_sha256', template.source_sha256::text,
+		           'rule_key', template.rule_key,
+		           'rule_type', template.rule_type,
+		           'expression', template.expression,
+		           'required_profile_fields',
+		               template.required_profile_fields,
+		           'reason_code', template.reason_code,
+		           'scope_basis', template.source_scope_basis,
+		           'source_scope_basis', template.source_scope_basis,
+		           'major_names', to_jsonb(template.source_major_names),
+		           'source_major_names', to_jsonb(template.source_major_names),
+		           'major_selectors', to_jsonb(template.major_selectors),
+		           'excluded_major_selectors',
+		               to_jsonb(template.excluded_major_selectors),
+		           'all_majors_explicit', template.all_majors_explicit,
+		           'source_scope_evidence',
+		               template.source_scope_evidence,
+		           'applicability_mode', template.applicability_mode,
+		           'applicable_provinces',
+		               to_jsonb(template.applicable_provinces),
+		           'excluded_provinces',
+		               to_jsonb(template.excluded_provinces)
+		       )::text
+		FROM rule_template template
+		WHERE template.template_id = ANY($1::text[])`,
+		templateIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var templateID string
+		var payload []byte
+		if err := rows.Scan(&templateID, &payload); err != nil {
+			return nil, err
+		}
+		result[templateID] = json.RawMessage(payload)
+	}
+	return result, rows.Err()
 }
 
 func semanticRepresentativeReviewCandidates(
