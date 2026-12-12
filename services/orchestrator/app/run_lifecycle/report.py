@@ -1329,6 +1329,8 @@ def _applicable_report_advisories(
 ) -> tuple[ReportEligibilityAdvisory, ...]:
     applicable = []
     for advisory in advisories:
+        if advisory.display_state == "SUPPRESSED":
+            continue
         for candidate in candidates:
             if advisory.university_code != candidate.university_code:
                 continue

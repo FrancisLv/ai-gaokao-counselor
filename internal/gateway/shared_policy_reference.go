@@ -166,6 +166,7 @@ func matchSharedPolicyReference(
 			identityAliases = append(identityAliases, item.Aliases...)
 		}
 	}
+	identityAliases = uniqueSortedStrings(identityAliases)
 	adjacentReferences := policyAdjacentClauseReferences(
 		compact,
 		identityAliases,
