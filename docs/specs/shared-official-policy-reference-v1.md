@@ -3,6 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 状态 | 设计已确认 |
+| Issue | [#80](https://github.com/FrancisLv/ai-gaokao-counselor/issues/80) |
 | 上游 | [ADR-0073](../adr/0073-shared-official-policy-reference.md)、[Eligibility Advisory Contract](./eligibility-advisory-contract.md) |
 | 首要场景 | 《普通高等学校招生体检工作指导意见》第一条被多份招生章程引用 |
 
