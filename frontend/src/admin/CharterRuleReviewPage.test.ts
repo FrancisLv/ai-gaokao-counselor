@@ -484,12 +484,45 @@ describe("charter rule review page", () => {
               "https://yz.chsi.com.cn/example",
         ),
     ).toBe(true);
-    await panel
+    const confirmButton = panel
       .findAll("button")
-      .find((button) => button.text() === "确认提醒")!
-      .trigger("click");
-    const modal = wrapper.get(".coverage-modal");
-    await modal.get("textarea").setValue("提醒条件和专业范围准确。");
+      .find((button) => button.text() === "确认提醒")!;
+    const rejectButton = panel
+      .findAll("button")
+      .find((button) => button.text() === "标记错误")!;
+    expect(confirmButton.classes()).toContain(
+      "advisory-confirm-button",
+    );
+    expect(rejectButton.classes()).toContain(
+      "advisory-reject-button",
+    );
+    await confirmButton.trigger("click");
+    let modal = wrapper.get(".advisory-review-dialog");
+    const close = modal.get("header .advisory-review-close");
+    expect(close.attributes("aria-label")).toBe("关闭审核弹窗");
+    const note = modal.get(".advisory-review-note textarea");
+    expect(note.attributes("maxlength")).toBe("500");
+    expect(modal.get(".advisory-review-note").text()).toContain(
+      "0 / 500",
+    );
+    await modal.get(".advisory-review-close").trigger("click");
+    expect(wrapper.find(".advisory-review-dialog").exists()).toBe(false);
+    await rejectButton.trigger("click");
+    modal = wrapper.get(".advisory-review-dialog");
+    expect(modal.text()).toContain("标记这条提醒为错误？");
+    const rejectSubmit = modal
+      .findAll("button")
+      .find((button) => button.text() === "确认标记错误")!;
+    expect(rejectSubmit.classes()).toContain("is-reject");
+    await modal.get(".advisory-review-close").trigger("click");
+    await confirmButton.trigger("click");
+    modal = wrapper.get(".advisory-review-dialog");
+    await modal
+      .get(".advisory-review-note textarea")
+      .setValue("提醒条件和专业范围准确。");
+    expect(modal.get(".advisory-review-note").text()).toContain(
+      "12 / 500",
+    );
     await modal
       .findAll("button")
       .find((button) => button.text() === "确认提醒")!

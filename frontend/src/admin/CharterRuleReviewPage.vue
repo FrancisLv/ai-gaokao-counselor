@@ -2313,10 +2313,10 @@ function parseDiagnosticLocation(
                 <p v-if="advisory.review_note" class="charter-advisory-note">
                   审核说明：{{ advisory.review_note }}
                 </p>
-                <div class="charter-rule-actions">
+                <div class="charter-rule-actions advisory-review-actions">
                   <button
                     type="button"
-                    class="charter-complete-review-button"
+                    class="charter-complete-review-button advisory-confirm-button"
                     :disabled="
                     busy ||
                     advisory.review_status !== 'PENDING' ||
@@ -2335,7 +2335,7 @@ function parseDiagnosticLocation(
                   </button>
                   <button
                     type="button"
-                    class="secondary compact-button"
+                    class="charter-rule-reject-button advisory-reject-button"
                     :disabled="
                       busy || advisory.review_status !== 'PENDING'
                     "
@@ -2357,12 +2357,12 @@ function parseDiagnosticLocation(
       @click.self="closeAdvisoryReview"
     >
       <section
-        class="coverage-modal"
+        class="coverage-modal advisory-review-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="eligibility-advisory-review-title"
       >
-        <header>
+        <header class="advisory-review-dialog-header">
           <div>
             <span class="panel-kicker">资格风险提醒审核</span>
             <h2 id="eligibility-advisory-review-title">
@@ -2375,37 +2375,67 @@ function parseDiagnosticLocation(
           </div>
           <button
             type="button"
-            class="secondary compact-button"
+            class="advisory-review-close"
+            aria-label="关闭审核弹窗"
             :disabled="advisorySubmitting"
             @click="closeAdvisoryReview"
           >
-            关闭
+            ×
           </button>
         </header>
-        <p>
-          {{ advisoryUnderReview.condition_text }} ·
-          {{
-            advisoryScopeLabel(
-              advisoryUnderReview.scope_basis,
-              advisoryUnderReview.major_names,
-            )
-          }}
-        </p>
-        <label class="admin-form-field">
-          <span>审核说明</span>
+        <div class="advisory-review-summary">
+          <span>本次审核</span>
+          <p>{{ advisoryUnderReview.condition_text }}</p>
+          <small>
+            {{
+              advisoryScopeLabel(
+                advisoryUnderReview.scope_basis,
+                advisoryUnderReview.major_names,
+              )
+            }}
+          </small>
+        </div>
+        <label class="feedback-note-field advisory-review-note">
+          <span class="feedback-note-heading">
+            <strong>审核说明</strong>
+            <small>必填，将随审核人和当前证据快照保存</small>
+          </span>
           <textarea
             v-model="advisoryReviewNote"
-            rows="4"
-            placeholder="请说明条件和专业范围是否准确。"
+            rows="5"
+            maxlength="500"
+            aria-describedby="advisory-review-note-help"
+            :placeholder="
+              advisoryDecision === 'APPROVED'
+                ? '请说明提醒条件、专业范围和政策依据是否准确。'
+                : '请说明为什么这条提醒不应保留。'
+            "
           />
+          <span class="feedback-note-meta">
+            <span id="advisory-review-note-help">
+              建议写明核对结论和需要复核的范围
+            </span>
+            <span>{{ advisoryReviewNote.length }} / 500</span>
+          </span>
         </label>
         <p v-if="advisoryError" class="admin-alert error">
           {{ advisoryError }}
         </p>
-        <div class="coverage-modal-actions">
+        <div class="advisory-review-dialog-actions">
           <button
             type="button"
-            class="charter-complete-review-button"
+            class="secondary"
+            :disabled="advisorySubmitting"
+            @click="closeAdvisoryReview"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="charter-complete-review-button advisory-review-submit"
+            :class="{
+              'is-reject': advisoryDecision === 'REJECTED',
+            }"
             :disabled="
               advisorySubmitting ||
               Boolean(
@@ -2420,7 +2450,7 @@ function parseDiagnosticLocation(
                 ? "正在提交…"
                 : advisoryDecision === "APPROVED"
                   ? "确认提醒"
-                  : "提交错误标记"
+                  : "确认标记错误"
             }}
           </button>
         </div>
