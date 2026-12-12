@@ -208,6 +208,7 @@ async function uploadSingle(): Promise<void> {
   }
   await run(async () => {
     const file = selectedFile.value!;
+    const correctedRevisionID = correctionRevisionID.value;
     const contentBase64 = await fileToBase64(file);
     const manifestDocument = await inferCharterMetadata({
       fileName: file.name,
@@ -245,13 +246,19 @@ async function uploadSingle(): Promise<void> {
       ],
       idempotencyKey: newKey("charter-upload"),
     });
+    const unchangedCorrection =
+      Boolean(correctedRevisionID) &&
+      batch.items.some(
+        (item) => item.revision_id === correctedRevisionID,
+      );
     selected.value = batch;
     selectedFile.value = null;
     sourceURI.value = "";
     correctionRevisionID.value = "";
     stopExtractionPolling();
-    notice.value =
-      batch.status === "UNVERIFIED_SOURCE"
+    notice.value = unchangedCorrection
+      ? "文件内容与原章程相同，无需创建新的更正版本。"
+      : batch.status === "UNVERIFIED_SOURCE"
         ? `已导入 ${String(manifestDocument.title)}，但未识别到官方来源 URL；当前仅暂存，补充官方来源 URL 后重新上传才能解析。`
         : `已完成元数据识别和章程解析：${String(
             manifestDocument.title,

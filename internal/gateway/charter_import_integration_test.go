@@ -193,6 +193,27 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 	if currentRevisionID != corrected.Items[0].RevisionID {
 		t.Fatalf("current revision = %q", currentRevisionID)
 	}
+	unchangedCorrection := correction
+	unchangedCorrection.Manifest.Documents[0].SupersedesRevisionID =
+		corrected.Items[0].RevisionID
+	unchanged, err := store.ImportCharterBatch(
+		ctx,
+		"reviewer-1",
+		unchangedCorrection,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.ImportID != corrected.ImportID {
+		t.Fatalf(
+			"unchanged correction created import %q instead of reusing %q",
+			unchanged.ImportID,
+			corrected.ImportID,
+		)
+	}
+	if unchanged.Items[0].RevisionID != corrected.Items[0].RevisionID {
+		t.Fatalf("unchanged correction changed revision: %#v", unchanged)
+	}
 	superseded, err := store.GetCharterImport(ctx, batch.ImportID)
 	if err != nil {
 		t.Fatal(err)
@@ -386,5 +407,46 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		retried.Items[0].ErrorMessage != "" ||
 		retried.Items[1].Status != "REVIEW_READY" {
 		t.Fatalf("retried batch = %#v", retried)
+	}
+
+	legacyDuplicateImportID := "charter_import_ffffffffffffffff"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_import_batch (
+			import_id, source_channel, manifest_sha256,
+			status, created_by, created_at
+		) VALUES (
+			$1, 'MANUAL_UPLOAD', $2, 'PARSED', 'reviewer-1',
+			NOW() + INTERVAL '1 day'
+		)`,
+		legacyDuplicateImportID,
+		strings.Repeat("f", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_import_item (
+			import_id, item_index, revision_id, file_name, status
+		) VALUES ($1, 0, $2::uuid, 'charter.txt', 'PARSED')`,
+		legacyDuplicateImportID,
+		corrected.Items[0].RevisionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	summaries, err = store.ListCharterImports(ctx, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var correctedVisible, legacyVisible bool
+	for _, summary := range summaries {
+		correctedVisible = correctedVisible ||
+			summary.ImportID == corrected.ImportID
+		legacyVisible = legacyVisible ||
+			summary.ImportID == legacyDuplicateImportID
+	}
+	if correctedVisible || !legacyVisible {
+		t.Fatalf(
+			"duplicate revision should show only latest import: %#v",
+			summaries,
+		)
 	}
 }

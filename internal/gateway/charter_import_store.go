@@ -113,6 +113,13 @@ func (p *PostgresCharterImports) ImportCharterBatch(
 	} else if !errors.Is(err, ErrAdminNotFound) {
 		return CharterImportBatch{}, err
 	}
+	unchangedImportID, err := p.findUnchangedCorrectionImport(ctx, plan)
+	if err != nil {
+		return CharterImportBatch{}, err
+	}
+	if unchangedImportID != "" {
+		return p.GetCharterImport(ctx, unchangedImportID)
+	}
 	storedURIs := make(map[string]string, len(plan.Items))
 	for _, item := range plan.Items {
 		if item.Status == "FAILED" {
@@ -277,6 +284,92 @@ func (p *PostgresCharterImports) ImportCharterBatch(
 		}
 	}
 	return batch, nil
+}
+
+func (p *PostgresCharterImports) findUnchangedCorrectionImport(
+	ctx context.Context,
+	plan CharterImportPlan,
+) (string, error) {
+	if len(plan.Items) != 1 ||
+		plan.Items[0].Status == "FAILED" ||
+		plan.Items[0].Revision.SupersedesRevisionID == "" {
+		return "", nil
+	}
+	revision := plan.Items[0].Revision
+	var currentRevisionID, currentHash, currentTitle, currentSourceURI string
+	var currentProvinces, currentCategories, currentBatches []string
+	err := p.pool.QueryRow(ctx, `
+		SELECT current_revision_id::text,
+		       revision.file_sha256, revision.title,
+		       COALESCE(revision.source_uri, ''),
+		       revision.provinces, revision.categories, revision.batches
+		FROM charter_identity identity
+		JOIN charter_revision revision
+		  ON revision.revision_id = identity.current_revision_id
+		WHERE identity.university_id = $1
+		  AND identity.application_year = $2
+		  AND identity.document_type = 'charter'`,
+		revision.UniversityID,
+		revision.ApplicationYear,
+	).Scan(
+		&currentRevisionID,
+		&currentHash,
+		&currentTitle,
+		&currentSourceURI,
+		&currentProvinces,
+		&currentCategories,
+		&currentBatches,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !charterRevisionMatchesPlan(
+		currentHash,
+		currentTitle,
+		currentSourceURI,
+		currentProvinces,
+		currentCategories,
+		currentBatches,
+		revision,
+	) {
+		return "", nil
+	}
+	var importID string
+	err = p.pool.QueryRow(ctx, `
+		SELECT item.import_id
+		FROM charter_import_item item
+		JOIN charter_import_batch batch
+		  ON batch.import_id = item.import_id
+		WHERE item.revision_id = $1::uuid
+		  AND batch.status <> 'VOIDED'
+		ORDER BY batch.created_at DESC, batch.import_id DESC
+		LIMIT 1`,
+		currentRevisionID,
+	).Scan(&importID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return importID, err
+}
+
+func charterRevisionMatchesPlan(
+	currentHash string,
+	currentTitle string,
+	currentSourceURI string,
+	currentProvinces []string,
+	currentCategories []string,
+	currentBatches []string,
+	revision CharterRevisionPlan,
+) bool {
+	return currentHash == revision.FileSHA256 &&
+		currentTitle == revision.Title &&
+		currentSourceURI == revision.SourceURI &&
+		stringSlicesEqual(currentProvinces, revision.Provinces) &&
+		stringSlicesEqual(currentCategories, revision.Categories) &&
+		stringSlicesEqual(currentBatches, revision.Batches)
 }
 
 func retryableFailedCharterImport(batch CharterImportBatch) bool {
@@ -508,12 +601,15 @@ func (p *PostgresCharterImports) persistCharterRevision(
 		if err != nil {
 			return "", "", err
 		}
-		if currentHash == revision.FileSHA256 &&
-			currentTitle == revision.Title &&
-			currentSourceURI == revision.SourceURI &&
-			stringSlicesEqual(currentProvinces, revision.Provinces) &&
-			stringSlicesEqual(currentCategories, revision.Categories) &&
-			stringSlicesEqual(currentBatches, revision.Batches) {
+		if charterRevisionMatchesPlan(
+			currentHash,
+			currentTitle,
+			currentSourceURI,
+			currentProvinces,
+			currentCategories,
+			currentBatches,
+			revision,
+		) {
 			return *currentRevisionID, revision.Status, nil
 		}
 		if revision.SupersedesRevisionID != *currentRevisionID {
@@ -766,6 +862,30 @@ func (p *PostgresCharterImports) ListCharterImports(
 		limit = 100
 	}
 	rows, err := p.pool.Query(ctx, `
+		WITH ranked_revisions AS (
+			SELECT item.import_id, item.item_index, item.revision_id,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY item.revision_id
+			           ORDER BY batch.created_at DESC, batch.import_id DESC
+			       ) AS revision_rank
+			FROM charter_import_item item
+			JOIN charter_import_batch batch
+			  ON batch.import_id = item.import_id
+			WHERE item.revision_id IS NOT NULL
+		),
+		visible_batches AS (
+			SELECT batch.import_id
+			FROM charter_import_batch batch
+			LEFT JOIN charter_import_item item
+			  ON item.import_id = batch.import_id
+			LEFT JOIN ranked_revisions ranked
+			  ON ranked.import_id = item.import_id
+			 AND ranked.item_index = item.item_index
+			GROUP BY batch.import_id
+			HAVING bool_and(
+			    item.item_index IS NULL OR ranked.revision_rank = 1
+			)
+		)
 		SELECT batch.import_id, batch.source_channel, batch.manifest_sha256,
 		       batch.status, batch.created_by, batch.created_at,
 		       COUNT(item.item_index)::int,
@@ -791,6 +911,8 @@ func (p *PostgresCharterImports) ListCharterImports(
 		           ARRAY[]::text[]
 		       )
 		FROM charter_import_batch batch
+		JOIN visible_batches visible
+		  ON visible.import_id = batch.import_id
 		LEFT JOIN charter_import_item item
 		  ON item.import_id = batch.import_id
 		LEFT JOIN charter_revision revision

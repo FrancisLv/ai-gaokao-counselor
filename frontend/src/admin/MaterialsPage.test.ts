@@ -349,6 +349,115 @@ describe("charter materials admin", () => {
     wrapper.unmount();
   });
 
+  it("explains when a correction file is unchanged", async () => {
+    const revisionID = "00000000-0000-0000-0000-000000000010";
+    const batch = {
+      import_id: "charter_import_cccccccccccccccc",
+      source_channel: "MANUAL_UPLOAD",
+      manifest_sha256: "c".repeat(64),
+      status: "REVIEW_READY",
+      created_by: "reviewer",
+      created_at: "2026-12-12T10:00:00Z",
+      file_count: 1,
+      items: [
+        {
+          item_index: 0,
+          revision_id: revisionID,
+          charter_id: "00000000-0000-0000-0000-000000000011",
+          file_name: "湖南科技大学.txt",
+          title: "湖南科技大学2025年全日制普通本科招生章程",
+          university_id: 2353,
+          school_id: "388",
+          application_year: 2025,
+          source_uri: "https://zs.hnust.edu.cn",
+          source_uri_type: "ADMISSIONS_SITE",
+          status: "REVIEW_READY",
+          provenance_status: "SOURCE_DECLARED",
+          error_code: "",
+          error_message: "",
+          created_at: "2026-12-12T10:00:00Z",
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({ imports: [batch] });
+        }
+        if (
+          url ===
+          "/v1/admin/charter-imports/charter_import_cccccccccccccccc"
+        ) {
+          return jsonResponse(batch);
+        }
+        if (
+          url === "/v1/admin/charter-imports:infer-metadata" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse({
+            document: {
+              university_id: 2353,
+              school_id: "388",
+              application_year: 2025,
+              title: "湖南科技大学2025年全日制普通本科招生章程",
+              provinces: ["湖南"],
+              categories: ["物理类", "历史类"],
+              batches: ["本科批"],
+              source_uri: "https://zs.hnust.edu.cn",
+              acquired_at: "2026-12-12T10:10:00Z",
+              acquired_method: "MANUAL_FILE_UPLOAD",
+              effective_from: "2025-01-01",
+              file_name: "湖南科技大学.txt",
+            },
+          });
+        }
+        if (
+          url === "/v1/admin/charter-imports" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse(batch);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.find(".material-batch-card").trigger("click");
+    await flushPromises();
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "上传更正版本")!
+      .trigger("click");
+    expect(wrapper.text()).toContain("正在更正 湖南科技大学.txt");
+
+    const file = new File(["湖南科技大学招生章程"], "湖南科技大学.txt", {
+      type: "text/plain",
+    });
+    const fileInput = wrapper.find(
+      'input[type="file"][accept=".pdf,.html,.htm,.txt,.json"]',
+    );
+    Object.defineProperty(fileInput.element, "files", {
+      configurable: true,
+      value: [file],
+    });
+    await fileInput.trigger("change");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自动识别并导入")!
+      .trigger("click");
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain(
+        "文件内容与原章程相同，无需创建新的更正版本。",
+      );
+    });
+    wrapper.unmount();
+  });
+
   it("explains how to recover an upload without an official source", async () => {
     const batch = {
       import_id: "charter_import_bbbbbbbbbbbbbbbb",
