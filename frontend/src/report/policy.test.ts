@@ -64,6 +64,22 @@ describe("shared policy report disclosure", () => {
     expect(html).not.toContain("学校可以不予录取，因此你不符合资格");
   });
 
+  it("uses a generic label for another policy's first article", () => {
+    const html = renderPolicyReferences(
+      [
+        {
+          ...policy,
+          policyIdentityId: "another_policy",
+          clausePath: "article-1",
+        },
+      ],
+      "screen",
+    );
+
+    expect(html).toContain("查看政策条款");
+    expect(html).not.toContain("查看六大类疾病范围");
+  });
+
   it("uses the official backup when the preferred HTTPS link is unavailable", () => {
     const link = policyReferenceLink({
       ...policy,

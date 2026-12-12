@@ -83,6 +83,7 @@ MIGRATIONS = (
     "108_eligibility_advisory.sql",
     "109_eligibility_advisory_publication.sql",
     "110_shared_policy_reference.sql",
+    "111_shared_policy_immutability.sql",
 )
 
 

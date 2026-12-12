@@ -14,6 +14,7 @@ import {
   majorScopeStatusLabel,
   mapCandidatesToClauses,
   parseDiagnosticLabel,
+  policyClausePathLabel,
   readinessBlockingLabel,
   scopeDiagnosticLabel,
   ruleSetStatusLabel,
@@ -25,6 +26,12 @@ import {
 } from "./charterRuleReviewModel";
 
 describe("charter rule review model", () => {
+  it("shows policy clause paths in reviewer-facing Chinese", () => {
+    expect(policyClausePathLabel("article-1")).toBe("第一条");
+    expect(policyClausePathLabel("article-3/item-5")).toBe("第三条第5项");
+    expect(policyClausePathLabel("unexpected-path")).toBe("政策条款");
+  });
+
   it("groups repeated blockers into one business-facing issue", () => {
     const blockers = ["u1", "u2", "u3"].map((unitID) => ({
       code: "COVERAGE_UNSUPPORTED_UNITS",

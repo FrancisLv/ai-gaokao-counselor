@@ -483,9 +483,18 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
                     draft.policy_key,
                     draft.revision_id,
                     clause.clause_id,
-                    draft.content_sha256,
+                    draft.revision_sha256,
                     clause.content_sha256,
                 ),
+            )
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            await self.conn.execute(
+                """
+                UPDATE eligibility_advisory_policy_reference
+                SET clause_sha256 = %s
+                WHERE advisory_id = %s
+                """,
+                (_sha("tampered-policy-reference"), hunan_agri_advisory),
             )
 
         fake = FakeAlgoClient()
@@ -519,6 +528,22 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "严重心脏病",
             first_advisories[0]["policy_references"][0]["clause_text"],
+        )
+        first_package = await (
+            await self.conn.execute(
+                """
+                SELECT package_json
+                FROM run_evidence_package
+                WHERE result_version = %s
+                """,
+                (first.formal_result.result_version,),
+            )
+        ).fetchone()
+        self.assertEqual(
+            first_package["package_json"]["policy_references"][0][
+                "clause_path"
+            ],
+            "article-1",
         )
 
         fake.candidate.candidate.university_code = "U002"

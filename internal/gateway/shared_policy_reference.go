@@ -124,9 +124,7 @@ func matchSharedPolicyReference(
 	catalog []sharedPolicyClauseCatalogItem,
 ) sharedPolicyMatch {
 	compact := compactPolicyText(text)
-	if !sharedPolicyMentionPattern.MatchString(compact) {
-		return sharedPolicyMatch{}
-	}
+	hasPotentialMention := sharedPolicyMentionPattern.MatchString(compact)
 
 	identityIDs := []string{}
 	for _, item := range catalog {
@@ -143,6 +141,9 @@ func matchSharedPolicyReference(
 	}
 	identityIDs = uniqueSortedStrings(identityIDs)
 	if len(identityIDs) == 0 {
+		if !hasPotentialMention {
+			return sharedPolicyMatch{}
+		}
 		return sharedPolicyMatch{
 			ErrorCode: sharedPolicyReferenceRequiredCode,
 			ErrorText: "该提醒引用了外部政策，但系统尚未收录对应共享政策文件。",
@@ -155,16 +156,23 @@ func matchSharedPolicyReference(
 		}
 	}
 
-	articleMatches := sharedPolicyArticlePattern.FindAllStringSubmatch(
+	identityAliases := []string{}
+	for _, item := range catalog {
+		if item.PolicyIdentityID == identityIDs[0] {
+			identityAliases = append(
+				identityAliases,
+				item.PolicyTitle,
+			)
+			identityAliases = append(identityAliases, item.Aliases...)
+		}
+	}
+	adjacentReferences := policyAdjacentClauseReferences(
 		compact,
-		-1,
+		identityAliases,
 	)
 	articleNumbers := []int{}
-	for _, match := range articleMatches {
-		number, ok := parsePolicyClauseNumber(match[1])
-		if ok {
-			articleNumbers = append(articleNumbers, number)
-		}
+	for _, reference := range adjacentReferences {
+		articleNumbers = append(articleNumbers, reference.article)
 	}
 	articleNumbers = uniqueSortedInts(articleNumbers)
 	if len(articleNumbers) == 0 {
@@ -181,12 +189,10 @@ func matchSharedPolicyReference(
 	}
 
 	clausePath := fmt.Sprintf("article-%d", articleNumbers[0])
-	itemMatches := sharedPolicyItemPattern.FindAllStringSubmatch(compact, -1)
 	itemNumbers := []int{}
-	for _, match := range itemMatches {
-		number, ok := parsePolicyClauseNumber(match[1])
-		if ok {
-			itemNumbers = append(itemNumbers, number)
+	for _, reference := range adjacentReferences {
+		if reference.item != nil {
+			itemNumbers = append(itemNumbers, *reference.item)
 		}
 	}
 	itemNumbers = uniqueSortedInts(itemNumbers)
@@ -242,6 +248,71 @@ func matchSharedPolicyReference(
 			ClauseSHA256:     item.ClauseSHA256,
 		},
 	}
+}
+
+type policyClauseReference struct {
+	article int
+	item    *int
+}
+
+func policyAdjacentClauseReferences(
+	text string,
+	aliases []string,
+) []policyClauseReference {
+	references := []policyClauseReference{}
+	mentionEnds := map[int]bool{}
+	for _, alias := range aliases {
+		compactAlias := compactPolicyText(alias)
+		if compactAlias == "" {
+			continue
+		}
+		for offset := 0; offset < len(text); {
+			index := strings.Index(text[offset:], compactAlias)
+			if index < 0 {
+				break
+			}
+			start := offset + index
+			mentionEnds[start+len(compactAlias)] = true
+			offset = start + len(compactAlias)
+		}
+	}
+	ends := make([]int, 0, len(mentionEnds))
+	for end := range mentionEnds {
+		ends = append(ends, end)
+	}
+	sort.Ints(ends)
+	for _, mentionEnd := range ends {
+		window := text[mentionEnd:]
+		if end := strings.IndexAny(window, "。；"); end >= 0 {
+			window = window[:end]
+		}
+		article := sharedPolicyArticlePattern.FindStringSubmatchIndex(window)
+		if len(article) == 0 {
+			continue
+		}
+		articleNumber, ok := parsePolicyClauseNumber(
+			window[article[2]:article[3]],
+		)
+		if !ok {
+			continue
+		}
+		itemWindow := window[article[1]:]
+		if end := strings.IndexAny(itemWindow, "。；，,"); end >= 0 {
+			itemWindow = itemWindow[:end]
+		}
+		reference := policyClauseReference{article: articleNumber}
+		if item := sharedPolicyItemPattern.FindStringSubmatchIndex(
+			itemWindow,
+		); len(item) > 0 {
+			if itemNumber, ok := parsePolicyClauseNumber(
+				itemWindow[item[2]:item[3]],
+			); ok {
+				reference.item = &itemNumber
+			}
+		}
+		references = append(references, reference)
+	}
+	return references
 }
 
 func compactPolicyText(value string) string {

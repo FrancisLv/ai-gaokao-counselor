@@ -13,6 +13,7 @@ from evidence import (
     EvidenceRef,
     FormalGateContext,
     NormalizedFact,
+    PolicyReferenceEvidence,
     QualificationCoverage,
     QualificationGroup,
     QualificationMajor,
@@ -428,6 +429,13 @@ def build_formal_report(
         scope=scope,
         created_at=created_at,
     )
+    applicable_advisories = _applicable_report_advisories(
+        eligibility_advisories,
+        _normalize_report_candidates(preview),
+    )
+    policy_references = _policy_reference_evidence(
+        applicable_advisories,
+    )
     registry = tuple(
         sorted(
             (
@@ -463,6 +471,7 @@ def build_formal_report(
         evidence_registry=registry,
         applicable_as_of=gate_context.applicable_as_of,
         gate_context=gate_context,
+        policy_references=policy_references,
     )
     return package, _report_payload(
         preview=preview,
@@ -470,7 +479,7 @@ def build_formal_report(
         qualification=qualification,
         notices=notices,
         claims=claims,
-        eligibility_advisories=eligibility_advisories,
+        eligibility_advisories=applicable_advisories,
     )
 
 
@@ -1283,6 +1292,35 @@ def _advisory_payload(
             for reference in advisory.policy_references
         ]
     return payload
+
+
+def _policy_reference_evidence(
+    advisories: tuple[ReportEligibilityAdvisory, ...],
+) -> tuple[PolicyReferenceEvidence, ...]:
+    references = {}
+    for advisory in advisories:
+        for reference in advisory.policy_references:
+            references[reference.policy_reference_id] = (
+                PolicyReferenceEvidence(
+                    advisory_id=advisory.advisory_id,
+                    policy_reference_id=reference.policy_reference_id,
+                    policy_identity_id=reference.policy_identity_id,
+                    revision_id=reference.revision_id,
+                    clause_id=reference.clause_id,
+                    clause_path=reference.clause_path,
+                    revision_sha256=reference.revision_sha256,
+                    clause_sha256=reference.clause_sha256,
+                )
+            )
+    return tuple(
+        sorted(
+            references.values(),
+            key=lambda reference: (
+                reference.advisory_id,
+                reference.policy_reference_id,
+            ),
+        )
+    )
 
 
 def _applicable_report_advisories(

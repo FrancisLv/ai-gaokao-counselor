@@ -47,7 +47,7 @@ class PolicyDraft:
     validity_note: str
     revision_label: str
     revision_id: str
-    content_sha256: str
+    revision_sha256: str
     full_text: str
     clauses: tuple[ClauseDraft, ...]
 
@@ -102,6 +102,20 @@ def _required_datetime(raw: Mapping[str, Any], field: str) -> datetime:
         raise SharedPolicyAssetError(
             f"SHARED_POLICY_DATETIME_INVALID:{field}"
         ) from exc
+
+
+def _required_url(
+    raw: Mapping[str, Any],
+    field: str,
+    *,
+    schemes: tuple[str, ...],
+) -> str:
+    value = _required_string(raw, field)
+    if not value.startswith(schemes):
+        raise SharedPolicyAssetError(
+            f"SHARED_POLICY_URL_SCHEME_INVALID:{field}"
+        )
+    return value
 
 
 def load_asset(path: Path) -> Mapping[str, Any]:
@@ -244,7 +258,54 @@ def build_policy_draft(
     )
     for ordinal, span in enumerate(ordered_spans, start=1):
         span["ordinal"] = ordinal
-    revision_sha256 = _sha256(full_text)
+    promulgated_on = _required_date(raw, "promulgated_on")
+    published_on = _required_date(raw, "published_on")
+    retrieved_at = _required_datetime(raw, "retrieved_at")
+    official_url = _required_url(
+        raw,
+        "official_url",
+        schemes=("http://", "https://"),
+    )
+    user_facing_url = _required_url(
+        raw,
+        "user_facing_url",
+        schemes=("https://",),
+    )
+    backup_url = _required_url(
+        raw,
+        "backup_url",
+        schemes=("https://",),
+    )
+    revision_sha256 = _sha256(
+        json.dumps(
+            {
+                "policy_key": policy_key,
+                "title": _required_string(raw, "title"),
+                "document_number": _required_string(
+                    raw,
+                    "document_number",
+                ),
+                "issuers": list(_required_string_list(raw, "issuers")),
+                "jurisdiction": _required_string(raw, "jurisdiction"),
+                "aliases": list(_required_string_list(raw, "aliases")),
+                "official_url": official_url,
+                "user_facing_url": user_facing_url,
+                "backup_url": backup_url,
+                "promulgated_on": promulgated_on.isoformat(),
+                "published_on": published_on.isoformat(),
+                "retrieved_at": retrieved_at.isoformat(),
+                "validity_note": _required_string(raw, "validity_note"),
+                "revision_label": _required_string(
+                    raw,
+                    "revision_label",
+                ),
+                "full_text": full_text,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    )
     revision_id = (
         f"policy_revision_{policy_key}_{revision_sha256[:16]}"
     )
@@ -297,16 +358,16 @@ def build_policy_draft(
         issuers=_required_string_list(raw, "issuers"),
         jurisdiction=_required_string(raw, "jurisdiction"),
         aliases=_required_string_list(raw, "aliases"),
-        official_url=_required_string(raw, "official_url"),
-        user_facing_url=_required_string(raw, "user_facing_url"),
-        backup_url=_required_string(raw, "backup_url"),
-        promulgated_on=_required_date(raw, "promulgated_on"),
-        published_on=_required_date(raw, "published_on"),
-        retrieved_at=_required_datetime(raw, "retrieved_at"),
+        official_url=official_url,
+        user_facing_url=user_facing_url,
+        backup_url=backup_url,
+        promulgated_on=promulgated_on,
+        published_on=published_on,
+        retrieved_at=retrieved_at,
         validity_note=_required_string(raw, "validity_note"),
         revision_label=_required_string(raw, "revision_label"),
         revision_id=revision_id,
-        content_sha256=revision_sha256,
+        revision_sha256=revision_sha256,
         full_text=full_text,
         clauses=tuple(clauses),
     )
@@ -326,6 +387,22 @@ def seed_policy(
         )
     with psycopg.connect(dsn, autocommit=False) as conn:
         with conn.transaction():
+            existing_identity = conn.execute(
+                """
+                SELECT document_number, issuers, jurisdiction
+                FROM shared_policy_document
+                WHERE policy_identity_id = %s
+                """,
+                (draft.policy_key,),
+            ).fetchone()
+            if existing_identity is not None and (
+                existing_identity[0] != draft.document_number
+                or set(existing_identity[1]) != set(draft.issuers)
+                or existing_identity[2] != draft.jurisdiction
+            ):
+                raise SharedPolicyAssetError(
+                    "SHARED_POLICY_IDENTITY_CONFLICT"
+                )
             conn.execute(
                 """
                 INSERT INTO shared_policy_document (
@@ -334,9 +411,6 @@ def seed_policy(
                 ) VALUES (%s, %s, %s, %s, %s, %s)
                 ON CONFLICT (policy_identity_id) DO UPDATE SET
                     canonical_title = EXCLUDED.canonical_title,
-                    document_number = EXCLUDED.document_number,
-                    issuers = EXCLUDED.issuers,
-                    jurisdiction = EXCLUDED.jurisdiction,
                     aliases = EXCLUDED.aliases
                 """,
                 (
@@ -356,7 +430,7 @@ def seed_policy(
                 """,
                 (draft.revision_id,),
             ).fetchone()
-            if existing is not None and existing[0] != draft.content_sha256:
+            if existing is not None and existing[0] != draft.revision_sha256:
                 raise SharedPolicyAssetError(
                     "SHARED_POLICY_REVISION_IDENTITY_CONFLICT"
                 )
@@ -391,7 +465,7 @@ def seed_policy(
                     draft.policy_key,
                     draft.policy_key,
                     draft.retrieved_at,
-                    draft.content_sha256,
+                    draft.revision_sha256,
                     draft.revision_id,
                     draft.policy_key,
                     draft.revision_label,
@@ -456,7 +530,7 @@ def seed_policy(
     return {
         "policy_identity_id": draft.policy_key,
         "policy_revision_id": draft.revision_id,
-        "content_sha256": draft.content_sha256,
+        "revision_sha256": draft.revision_sha256,
         "clause_count": len(draft.clauses),
         "activated": activate,
     }

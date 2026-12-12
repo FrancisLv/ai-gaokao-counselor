@@ -44,6 +44,7 @@ import {
   groupReviewBlockers,
   humanizeReviewMessage,
   parseDiagnosticLabel,
+  policyClausePathLabel,
   readinessBlockingLabel,
   ruleSetStatusLabel,
   splitCharterClauses,
@@ -2243,7 +2244,10 @@ function parseDiagnosticLocation(
                       <strong>{{ reference.policy_title }}</strong>
                       <span class="admin-chip">
                         {{ reference.document_number }} ·
-                        {{ reference.clause_path }}
+                        {{
+                          reference.clause_heading ||
+                          policyClausePathLabel(reference.clause_path)
+                        }}
                       </span>
                     </header>
                     <p>

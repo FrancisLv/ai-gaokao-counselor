@@ -58,7 +58,9 @@ function authorityLabel(value: string): string {
 }
 
 function disclosureLabel(reference: ReportPolicyReference): string {
-  return reference.clausePath === "article-1"
+  return reference.policyIdentityId ===
+      "national_physical_exam_guidance_2003" &&
+    reference.clausePath === "article-1"
     ? "查看六大类疾病范围"
     : "查看政策条款";
 }

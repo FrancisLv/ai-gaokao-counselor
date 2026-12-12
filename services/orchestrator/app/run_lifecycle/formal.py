@@ -207,6 +207,15 @@ def canonical_source_package(package: EvidencePackage) -> EvidencePackage:
         claims=claims,
         evidence_registry=registry,
         gate_context=gate_context,
+        policy_references=tuple(
+            sorted(
+                package.policy_references,
+                key=lambda reference: (
+                    reference.advisory_id,
+                    reference.policy_reference_id,
+                ),
+            )
+        ),
     )
 
 

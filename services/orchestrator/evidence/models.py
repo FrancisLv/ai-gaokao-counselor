@@ -105,6 +105,18 @@ class RequiredNotice:
 
 
 @dataclass(frozen=True, slots=True)
+class PolicyReferenceEvidence:
+    advisory_id: str
+    policy_reference_id: str
+    policy_identity_id: str
+    revision_id: str
+    clause_id: str
+    clause_path: str
+    revision_sha256: str
+    clause_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class FormalGateContext:
     context_version: str
     release_id: str
@@ -167,6 +179,7 @@ class EvidencePackage:
     evidence_registry: tuple[EvidenceRef, ...]
     applicable_as_of: date
     gate_context: FormalGateContext | None = None
+    policy_references: tuple[PolicyReferenceEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

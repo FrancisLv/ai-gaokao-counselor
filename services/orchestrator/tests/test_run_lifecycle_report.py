@@ -1450,6 +1450,20 @@ class FormalReportWireCompatibilityTests(unittest.TestCase):
         self.assertEqual(major_fields["plan_count"], 9)
         self.assertEqual(major_fields["selectable"], 14)
         self.assertEqual(major_fields["probability_sample_years"], 16)
+        advisory_fields = {
+            field.name: field.number
+            for field in pb.ReportEligibilityAdvisory.DESCRIPTOR.fields
+        }
+        self.assertEqual(advisory_fields["content_sha256"], 12)
+        self.assertEqual(advisory_fields["policy_references"], 13)
+        policy_fields = {
+            field.name: field.number
+            for field in pb.ReportPolicyReference.DESCRIPTOR.fields
+        }
+        self.assertEqual(policy_fields["policy_reference_id"], 1)
+        self.assertEqual(policy_fields["clause_path"], 9)
+        self.assertEqual(policy_fields["official_view_url"], 13)
+        self.assertEqual(policy_fields["clause_sha256"], 17)
         history_fields = {
             field.name: field.number
             for field in pb.HistoricalAdmissionReference.DESCRIPTOR.fields

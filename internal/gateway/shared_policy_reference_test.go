@@ -35,7 +35,7 @@ func sharedPolicyTestCatalog() []sharedPolicyClauseCatalogItem {
 
 func TestSharedPolicyReferenceMatchesFirstArticle(t *testing.T) {
 	match := matchSharedPolicyReference(
-		"考生患有《指导意见》第一条中列出的六大类疾病。",
+		"第十六条 考生患有《指导意见》第一条中列出的六大类疾病。",
 		sharedPolicyTestCatalog(),
 	)
 
@@ -52,7 +52,21 @@ func TestSharedPolicyReferenceMatchesFirstArticle(t *testing.T) {
 
 func TestSharedPolicyReferenceMatchesNestedClauseNumber(t *testing.T) {
 	match := matchSharedPolicyReference(
-		"按教学〔2003〕3号第三条第5项执行。",
+		"第三十条 按教学〔2003〕3号第三条第5项执行。",
+		sharedPolicyTestCatalog(),
+	)
+
+	if match.ErrorCode != "" || match.Reference == nil {
+		t.Fatalf("match = %#v", match)
+	}
+	if match.Reference.ClausePath != "article-3/item-5" {
+		t.Fatalf("reference = %#v", match.Reference)
+	}
+}
+
+func TestSharedPolicyReferenceMatchesKnownBareAlias(t *testing.T) {
+	match := matchSharedPolicyReference(
+		"第三十条 按指导意见第三条第5项执行。",
 		sharedPolicyTestCatalog(),
 	)
 

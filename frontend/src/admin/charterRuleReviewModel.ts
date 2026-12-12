@@ -177,6 +177,28 @@ export function activationStatusLabel(status: string): string {
   );
 }
 
+function chinesePolicyNumber(value: number): string {
+  const digits = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+  if (value < 10) return digits[value] ?? String(value);
+  if (value === 10) return "十";
+  if (value < 20) return `十${digits[value - 10]}`;
+  if (value < 100) {
+    const tens = Math.floor(value / 10);
+    const ones = value % 10;
+    return `${digits[tens]}十${ones ? digits[ones] : ""}`;
+  }
+  return String(value);
+}
+
+export function policyClausePathLabel(path: string): string {
+  const match = path.trim().match(/^article-(\d+)(?:\/item-(\d+))?$/);
+  if (!match) return "政策条款";
+  const article = chinesePolicyNumber(Number(match[1]));
+  return match[2]
+    ? `第${article}条第${match[2]}项`
+    : `第${article}条`;
+}
+
 export function sampleStatusLabel(status: string): string {
   return (
     {

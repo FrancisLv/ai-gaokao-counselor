@@ -102,8 +102,31 @@ class SharedPolicyAssetTests(unittest.TestCase):
         changed["document"]["sections"][3]["items"][2]["text"] += "更新。"
         second = seed_shared_policy_asset.build_policy_draft(changed)
 
-        self.assertNotEqual(first.content_sha256, second.content_sha256)
+        self.assertNotEqual(first.revision_sha256, second.revision_sha256)
         self.assertNotEqual(first.revision_id, second.revision_id)
+
+    def test_revision_identity_includes_controlled_source_metadata(
+        self,
+    ) -> None:
+        raw = seed_shared_policy_asset.load_asset(ASSET)
+        first = seed_shared_policy_asset.build_policy_draft(raw)
+        changed = copy.deepcopy(raw)
+        changed["user_facing_url"] = "https://example.gov.cn/updated"
+        second = seed_shared_policy_asset.build_policy_draft(changed)
+
+        self.assertEqual(first.full_text, second.full_text)
+        self.assertNotEqual(first.revision_sha256, second.revision_sha256)
+        self.assertNotEqual(first.revision_id, second.revision_id)
+
+    def test_user_facing_source_must_use_https(self) -> None:
+        raw = copy.deepcopy(seed_shared_policy_asset.load_asset(ASSET))
+        raw["user_facing_url"] = "http://example.gov.cn/guidance"
+
+        with self.assertRaisesRegex(
+            seed_shared_policy_asset.SharedPolicyAssetError,
+            "SHARED_POLICY_URL_SCHEME_INVALID:user_facing_url",
+        ):
+            seed_shared_policy_asset.build_policy_draft(raw)
 
 
 if __name__ == "__main__":

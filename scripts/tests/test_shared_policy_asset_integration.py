@@ -14,6 +14,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from seed_shared_policy_asset import (
+    SharedPolicyAssetError,
     build_policy_draft,
     load_asset,
     seed_policy,
@@ -64,6 +65,19 @@ class SharedPolicyAssetIntegrationTests(unittest.TestCase):
                 reviewed_by="shared-policy-test",
             )
             self.assertEqual(first, second)
+            rebound = copy.deepcopy(raw)
+            rebound["document_number"] = "教学〔2004〕4号"
+            rebound["revision_label"] = "identity-rebind-rejected"
+            with self.assertRaisesRegex(
+                SharedPolicyAssetError,
+                "SHARED_POLICY_IDENTITY_CONFLICT",
+            ):
+                seed_policy(
+                    dsn,
+                    build_policy_draft(rebound),
+                    activate=False,
+                    reviewed_by="",
+                )
             with psycopg.connect(dsn) as conn:
                 revision = conn.execute(
                     """
@@ -76,7 +90,7 @@ class SharedPolicyAssetIntegrationTests(unittest.TestCase):
                 ).fetchone()
                 self.assertEqual(revision[0], "ACTIVE")
                 self.assertEqual(revision[1], draft.full_text)
-                self.assertEqual(revision[2], draft.content_sha256)
+                self.assertEqual(revision[2], draft.revision_sha256)
                 clause_count = conn.execute(
                     """
                     SELECT count(*)
@@ -96,8 +110,39 @@ class SharedPolicyAssetIntegrationTests(unittest.TestCase):
                     (draft.revision_id,),
                 ).fetchone()
                 self.assertIn("镜片度数大于800度", article[0])
+            mutation_conn = psycopg.connect(dsn)
+            try:
+                with self.assertRaises(psycopg.errors.CheckViolation):
+                    mutation_conn.execute(
+                        """
+                        UPDATE policy_doc
+                        SET full_text = full_text || '篡改'
+                        WHERE id = %s
+                        """,
+                        (draft.revision_id,),
+                    )
+                mutation_conn.rollback()
+            finally:
+                mutation_conn.close()
+            identity_conn = psycopg.connect(dsn)
+            try:
+                with self.assertRaises(psycopg.errors.CheckViolation):
+                    identity_conn.execute(
+                        """
+                        UPDATE shared_policy_document
+                        SET document_number = '教学〔2004〕4号'
+                        WHERE policy_identity_id = %s
+                        """,
+                        (draft.policy_key,),
+                    )
+                identity_conn.rollback()
+            finally:
+                identity_conn.close()
         finally:
             with psycopg.connect(dsn) as conn:
+                conn.execute(
+                    "SET session_replication_role = replica"
+                )
                 conn.execute(
                     """
                     DELETE FROM eligibility_advisory_policy_reference
@@ -122,6 +167,9 @@ class SharedPolicyAssetIntegrationTests(unittest.TestCase):
                     WHERE policy_identity_id = %s
                     """,
                     (draft.policy_key,),
+                )
+                conn.execute(
+                    "SET session_replication_role = origin"
                 )
 
 

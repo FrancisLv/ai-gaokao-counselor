@@ -472,7 +472,7 @@ describe("charter rule review page", () => {
     expect(panel.text()).toContain("不参与资格判定");
     expect(panel.text()).toContain("政策依据");
     expect(panel.text()).toContain("教学〔2003〕3号");
-    expect(panel.text()).toContain("article-1");
+    expect(panel.text()).not.toContain("article-1");
     expect(panel.text()).toContain("一、患有下列疾病者");
     expect(
       panel
