@@ -1176,6 +1176,30 @@ export interface CharterEligibilityAdvisory {
     source_unit_sha256: string;
     role: string;
   }>;
+  policy_references?: CharterEligibilityPolicyReference[];
+}
+
+export interface CharterEligibilityPolicyReference {
+  policy_reference_id: string;
+  policy_identity_id: string;
+  policy_title: string;
+  document_number: string;
+  issuers: string[];
+  revision_id: string;
+  revision_label: string;
+  clause_id: string;
+  clause_path: string;
+  clause_heading: string;
+  clause_text: string;
+  official_url: string;
+  user_facing_url: string;
+  backup_url: string;
+  match_method: "DETERMINISTIC_ALIAS" | "MANUAL";
+  review_status: "PENDING" | "APPROVED" | "REJECTED";
+  reviewed_by: string;
+  reviewed_at: string;
+  revision_sha256: string;
+  clause_sha256: string;
 }
 
 export interface CharterRuleReviewCoverage {
