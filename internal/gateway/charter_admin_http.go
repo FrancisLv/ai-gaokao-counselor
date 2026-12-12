@@ -33,6 +33,7 @@ type charterHTTPFile struct {
 	FileName      string `json:"file_name"`
 	MediaType     string `json:"media_type"`
 	ContentBase64 string `json:"content_base64"`
+	SourceURI     string `json:"source_uri,omitempty"`
 }
 
 type charterActionHTTPRequest struct {
@@ -224,19 +225,32 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		if err != nil {
 			return status.Error(codes.InvalidArgument, "FILE_BASE64_INVALID")
 		}
+		sourceFile := CharterSourceFile{
+			MediaType: request.MediaType,
+			Content:   content,
+		}
 		document, err := service.charters.InferCharterMetadata(
 			ctx,
 			request.FileName,
-			CharterSourceFile{
-				MediaType: request.MediaType,
-				Content:   content,
-			},
+			sourceFile,
+		)
+		if err != nil {
+			return charterImportStatusError(err)
+		}
+		if sourceURI := strings.TrimSpace(request.SourceURI); sourceURI != "" {
+			document.SourceURI = sourceURI
+		}
+		duplicate, err := service.charters.InspectCharterDuplicate(
+			ctx,
+			document,
+			sourceFile,
 		)
 		if err != nil {
 			return charterImportStatusError(err)
 		}
 		return ctx.Result(http.StatusOK, map[string]any{
-			"document": document,
+			"document":  document,
+			"duplicate": duplicate,
 		})
 	})
 	route.POST("/v1/admin/charter-imports", func(ctx khttp.Context) error {

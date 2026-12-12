@@ -1420,6 +1420,21 @@ export interface CharterImportMaterial {
   is_current: boolean;
 }
 
+export interface CharterDuplicateInspection {
+  exists: boolean;
+  exact: boolean;
+  charter_id: string;
+  revision_id: string;
+  import_id: string;
+  title: string;
+  status: string;
+}
+
+export interface CharterMetadataInference {
+  document: Record<string, unknown>;
+  duplicate?: CharterDuplicateInspection;
+}
+
 export interface CharterImportSummary {
   import_id: string;
   source_channel: string;

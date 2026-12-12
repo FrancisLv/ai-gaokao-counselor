@@ -20,6 +20,7 @@ type fakeCharterImportStore struct {
 	metadataErr       error
 	metadataFileName  string
 	metadataMediaType string
+	duplicate         CharterDuplicateInspection
 }
 
 type fakeRuleBindingSamplingStore struct {
@@ -236,6 +237,14 @@ func (f *fakeCharterImportStore) InferCharterMetadata(
 	f.metadataFileName = fileName
 	f.metadataMediaType = file.MediaType
 	return f.metadataDocument, f.metadataErr
+}
+
+func (f *fakeCharterImportStore) InspectCharterDuplicate(
+	context.Context,
+	CharterManifestDocument,
+	CharterSourceFile,
+) (CharterDuplicateInspection, error) {
+	return f.duplicate, nil
 }
 
 func (f *fakeCharterImportStore) GetCharterImport(
@@ -515,6 +524,15 @@ func TestCharterAdminHTTPInfersMetadataBeforeImport(t *testing.T) {
 			"charter.txt",
 			"https://example.edu.cn/charter",
 		),
+		duplicate: CharterDuplicateInspection{
+			Exists:     true,
+			Exact:      true,
+			CharterID:  "charter-1",
+			RevisionID: "revision-1",
+			ImportID:   "charter_import_aaaaaaaaaaaaaaaa",
+			Title:      "测试大学2025年普通本科招生章程",
+			Status:     "PARSED",
+		},
 	}
 	service := attachTestEmployeeIdentity(newServiceWithIdentity(
 		&fakeRunClient{},
@@ -564,6 +582,16 @@ func TestCharterAdminHTTPInfersMetadataBeforeImport(t *testing.T) {
 			charters.metadataFileName,
 			charters.metadataMediaType,
 		)
+	}
+	var payload struct {
+		Duplicate CharterDuplicateInspection `json:"duplicate"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.Duplicate.Exists || !payload.Duplicate.Exact ||
+		payload.Duplicate.RevisionID != "revision-1" {
+		t.Fatalf("duplicate = %#v", payload.Duplicate)
 	}
 }
 

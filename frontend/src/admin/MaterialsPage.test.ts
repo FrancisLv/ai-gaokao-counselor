@@ -10,6 +10,64 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function currentHunanScienceMaterial() {
+  const revisionID = "00000000-0000-0000-0000-000000000031";
+  const batch = {
+    import_id: "charter_import_dddddddddddddddd",
+    source_channel: "MANUAL_UPLOAD",
+    manifest_sha256: "d".repeat(64),
+    status: "REVIEW_READY",
+    created_by: "reviewer",
+    created_at: "2026-12-12T10:00:00Z",
+    file_count: 1,
+    items: [
+      {
+        item_index: 0,
+        revision_id: revisionID,
+        charter_id: "00000000-0000-0000-0000-000000000032",
+        file_name: "湖南科技大学.txt",
+        title: "湖南科技大学2025年全日制普通本科招生章程",
+        university_id: 2353,
+        school_id: "388",
+        application_year: 2025,
+        source_uri: "https://zs.hnust.edu.cn",
+        source_uri_type: "ADMISSIONS_SITE",
+        status: "REVIEW_READY",
+        provenance_status: "SOURCE_DECLARED",
+        error_code: "",
+        error_message: "",
+        created_at: "2026-12-12T10:00:00Z",
+      },
+    ],
+  };
+  const summary = {
+    import_id: batch.import_id,
+    source_channel: "MANUAL_UPLOAD",
+    manifest_sha256: batch.manifest_sha256,
+    status: "REVIEW_READY",
+    created_by: "reviewer",
+    created_at: "2026-12-12T10:00:00Z",
+    file_count: 1,
+    university_names: ["湖南科技大学"],
+    document_titles: ["湖南科技大学2025年全日制普通本科招生章程"],
+    materials: [
+      {
+        charter_id: "00000000-0000-0000-0000-000000000032",
+        revision_id: revisionID,
+        file_name: "湖南科技大学.txt",
+        title: "湖南科技大学2025年全日制普通本科招生章程",
+        university_id: 2353,
+        university_name: "湖南科技大学",
+        application_year: 2025,
+        status: "REVIEW_READY",
+        created_at: "2026-12-12T10:00:00Z",
+        is_current: true,
+      },
+    ],
+  };
+  return { batch, summary, revisionID };
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -516,6 +574,211 @@ describe("charter materials admin", () => {
     expect(wrapper.text()).toContain(
       "拖拽招生章程到这里，或点击选择文件",
     );
+    wrapper.unmount();
+  });
+
+  it("blocks a direct upload when the same charter already exists", async () => {
+    const fixture = currentHunanScienceMaterial();
+    let importCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({ imports: [fixture.summary] });
+        }
+        if (
+          url ===
+          `/v1/admin/charter-imports/${fixture.batch.import_id}`
+        ) {
+          return jsonResponse(fixture.batch);
+        }
+        if (
+          url === "/v1/admin/charter-imports:infer-metadata" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse({
+            document: {
+              university_id: 2353,
+              school_id: "388",
+              application_year: 2025,
+              title: "湖南科技大学2025年全日制普通本科招生章程",
+              provinces: ["湖南"],
+              categories: ["物理类", "历史类"],
+              batches: ["本科批"],
+              source_uri: "https://zs.hnust.edu.cn",
+              acquired_at: "2026-12-12T10:10:00Z",
+              acquired_method: "MANUAL_FILE_UPLOAD",
+              effective_from: "2025-01-01",
+              file_name: "湖南科技大学.txt",
+            },
+            duplicate: {
+              exists: true,
+              exact: true,
+              charter_id:
+                "00000000-0000-0000-0000-000000000032",
+              revision_id: fixture.revisionID,
+              import_id: fixture.batch.import_id,
+              title: "湖南科技大学2025年全日制普通本科招生章程",
+              status: "REVIEW_READY",
+            },
+          });
+        }
+        if (
+          url === "/v1/admin/charter-imports" &&
+          init?.method === "POST"
+        ) {
+          importCalls += 1;
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    const file = new File(["湖南科技大学招生章程"], "湖南科技大学.txt", {
+      type: "text/plain",
+    });
+    const fileInput = wrapper.find(
+      'input[type="file"][accept=".pdf,.html,.htm,.txt,.json"]',
+    );
+    Object.defineProperty(fileInput.element, "files", {
+      configurable: true,
+      value: [file],
+    });
+    await fileInput.trigger("change");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自动识别并导入")!
+      .trigger("click");
+    await vi.waitFor(() => {
+      expect(wrapper.get('[role="dialog"]').text()).toContain(
+        "已存在相同章程",
+      );
+    });
+    expect(importCalls).toBe(0);
+    expect(wrapper.get('[role="dialog"]').text()).toContain(
+      "无需重复导入",
+    );
+    await wrapper
+      .findAll('[role="dialog"] button')
+      .find((button) => button.text() === "查看现有章程")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.get(".task-card").text()).toContain(
+      "湖南科技大学2025年全日制普通本科招生章程",
+    );
+    wrapper.unmount();
+  });
+
+  it("requires explicit correction confirmation for a changed duplicate charter", async () => {
+    const fixture = currentHunanScienceMaterial();
+    let submitted: Record<string, any> | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({ imports: [fixture.summary] });
+        }
+        if (
+          url ===
+          `/v1/admin/charter-imports/${fixture.batch.import_id}`
+        ) {
+          return jsonResponse(fixture.batch);
+        }
+        if (
+          url === "/v1/admin/charter-imports:infer-metadata" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse({
+            document: {
+              university_id: 2353,
+              school_id: "388",
+              application_year: 2025,
+              title: "湖南科技大学2025年全日制普通本科招生章程",
+              provinces: ["湖南"],
+              categories: ["物理类", "历史类"],
+              batches: ["本科批"],
+              source_uri: "https://zs.hnust.edu.cn",
+              acquired_at: "2026-12-12T10:10:00Z",
+              acquired_method: "MANUAL_FILE_UPLOAD",
+              effective_from: "2025-01-01",
+              file_name: "湖南科技大学.txt",
+            },
+            duplicate: {
+              exists: true,
+              exact: false,
+              charter_id:
+                "00000000-0000-0000-0000-000000000032",
+              revision_id: fixture.revisionID,
+              import_id: fixture.batch.import_id,
+              title: "湖南科技大学2025年全日制普通本科招生章程",
+              status: "REVIEW_READY",
+            },
+          });
+        }
+        if (
+          url === "/v1/admin/charter-imports" &&
+          init?.method === "POST"
+        ) {
+          submitted = JSON.parse(String(init.body));
+          return jsonResponse({
+            ...fixture.batch,
+            items: [
+              {
+                ...fixture.batch.items[0],
+                revision_id:
+                  "00000000-0000-0000-0000-000000000033",
+              },
+            ],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    const file = new File(["更新后的湖南科技大学招生章程"], "湖南科技大学.txt", {
+      type: "text/plain",
+    });
+    const fileInput = wrapper.find(
+      'input[type="file"][accept=".pdf,.html,.htm,.txt,.json"]',
+    );
+    Object.defineProperty(fileInput.element, "files", {
+      configurable: true,
+      value: [file],
+    });
+    await fileInput.trigger("change");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自动识别并导入")!
+      .trigger("click");
+    await vi.waitFor(() => {
+      expect(wrapper.get('[role="dialog"]').text()).toContain(
+        "该校章程已存在",
+      );
+    });
+    expect(submitted).toBeUndefined();
+    await wrapper
+      .findAll('[role="dialog"] button')
+      .find((button) => button.text() === "作为更正版本继续")!
+      .trigger("click");
+    await vi.waitFor(() => {
+      expect(submitted).toBeDefined();
+    });
+    expect(
+      submitted?.manifest.documents[0].supersedes_revision_id,
+    ).toBe(fixture.revisionID);
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain("已完成元数据识别和章程解析");
+    });
     wrapper.unmount();
   });
 

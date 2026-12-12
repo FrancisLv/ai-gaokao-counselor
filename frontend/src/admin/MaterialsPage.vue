@@ -18,12 +18,19 @@ import type {
   CharterImportItem,
   CharterImportMaterial,
   CharterImportSummary,
+  CharterDuplicateInspection,
 } from "../api/types";
 import AdminHeader from "./AdminHeader.vue";
 
 type MaterialDialogAction = "parse" | "extract" | "void" | "";
 type CurrentMaterial = CharterImportMaterial & {
   import_id: string;
+};
+type PendingDuplicateUpload = {
+  file: File;
+  contentBase64: string;
+  manifestDocument: Record<string, unknown>;
+  duplicate: CharterDuplicateInspection;
 };
 const extractionPollIntervalMs = 3000;
 
@@ -47,6 +54,7 @@ const dialogResult = ref<{
   title?: string;
   message: string;
 } | null>(null);
+const duplicateUpload = ref<PendingDuplicateUpload | null>(null);
 const voidReason = ref("");
 const voidRevisionID = ref("");
 let extractionPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -281,40 +289,15 @@ function reviewHref(item: CharterImportItem): string {
   return `/admin/charter-rule-review.html?${query.toString()}`;
 }
 
-async function uploadSingle(): Promise<void> {
-  if (!selectedFile.value) {
-    notice.value = "请先选择章程文件。";
-    return;
-  }
-  await run(async () => {
-    const file = selectedFile.value!;
-    const correctedRevisionID = correctionRevisionID.value;
-    const contentBase64 = await fileToBase64(file);
-    const manifestDocument = await inferCharterMetadata({
-      fileName: file.name,
-      mediaType: file.type || mediaTypeFor(file.name),
-      contentBase64,
-    });
-    if (sourceURI.value.trim()) {
-      manifestDocument.source_uri = sourceURI.value.trim();
-    }
-    if (correctionRevisionID.value) {
-      const current = selected.value?.items.find(
-        (item) => item.revision_id === correctionRevisionID.value,
-      );
-      if (
-        current &&
-        (Number(manifestDocument.university_id) !== current.university_id ||
-          Number(manifestDocument.application_year) !==
-            current.application_year)
-      ) {
-        throw new Error(
-          "更正文件的学校或报考年与原章程不一致，已拒绝导入。",
-        );
-      }
-      manifestDocument.supersedes_revision_id = correctionRevisionID.value;
-    }
-    const batch = await importCharterBatch({
+async function importSingleFile(
+  file: File,
+  contentBase64: string,
+  manifestDocument: Record<string, unknown>,
+  correctedRevisionID: string,
+): Promise<void> {
+  let batch: CharterImportBatch;
+  try {
+    batch = await importCharterBatch({
       sourceChannel: "MANUAL_UPLOAD",
       manifest: { schema_version: 1, documents: [manifestDocument] },
       files: [
@@ -326,41 +309,137 @@ async function uploadSingle(): Promise<void> {
       ],
       idempotencyKey: newKey("charter-upload"),
     });
-    const unchangedCorrection =
-      Boolean(correctedRevisionID) &&
-      batch.items.some(
+  } catch (cause) {
+    if (
+      cause instanceof Error &&
+      cause.message.includes("CHARTER_ALREADY_EXISTS")
+    ) {
+      throw new Error(
+        "该学校该年度的招生章程已经存在。如果这是新版本，请返回当前章程并选择“上传更正版本”。",
+      );
+    }
+    throw cause;
+  }
+  const unchangedCorrection =
+    Boolean(correctedRevisionID) &&
+    batch.items.some((item) => item.revision_id === correctedRevisionID);
+  selected.value = batch;
+  selectedFile.value = null;
+  sourceURI.value = "";
+  correctionRevisionID.value = "";
+  stopExtractionPolling();
+  if (unchangedCorrection) {
+    notice.value = "";
+    dialogAction.value = "";
+    dialogResult.value = {
+      success: true,
+      title: "无需更正",
+      message:
+        "上传文件与原章程内容完全一致，系统没有创建新的修订版本。",
+    };
+  } else {
+    notice.value =
+      batch.status === "UNVERIFIED_SOURCE"
+        ? `已导入 ${String(manifestDocument.title)}，但未识别到官方来源 URL；当前仅暂存，补充官方来源 URL 后重新上传才能解析。`
+        : `已完成元数据识别和章程解析：${String(
+            manifestDocument.title,
+          )}。确认后即可开始规则抽取。`;
+  }
+  await refreshImports();
+  const importedItem = batch.items[0];
+  if (importedItem) {
+    selectedMaterial.value =
+      currentMaterials.value.find(
+        (item) => item.charter_id === importedItem.charter_id,
+      ) ?? null;
+  }
+}
+
+async function uploadSingle(): Promise<void> {
+  if (!selectedFile.value) {
+    notice.value = "请先选择章程文件。";
+    return;
+  }
+  await run(async () => {
+    const file = selectedFile.value!;
+    const correctedRevisionID = correctionRevisionID.value;
+    const contentBase64 = await fileToBase64(file);
+    const inference = await inferCharterMetadata({
+      fileName: file.name,
+      mediaType: file.type || mediaTypeFor(file.name),
+      contentBase64,
+      sourceURI: sourceURI.value.trim() || undefined,
+    });
+    const manifestDocument = inference.document;
+    if (sourceURI.value.trim()) {
+      manifestDocument.source_uri = sourceURI.value.trim();
+    }
+    if (correctedRevisionID) {
+      const current = selected.value?.items.find(
         (item) => item.revision_id === correctedRevisionID,
       );
-    selected.value = batch;
-    selectedFile.value = null;
-    sourceURI.value = "";
-    correctionRevisionID.value = "";
-    stopExtractionPolling();
-    if (unchangedCorrection) {
-      notice.value = "";
-      dialogAction.value = "";
-      dialogResult.value = {
-        success: true,
-        title: "无需更正",
-        message:
-          "上传文件与原章程内容完全一致，系统没有创建新的修订版本。",
+      if (
+        current &&
+        (Number(manifestDocument.university_id) !== current.university_id ||
+          Number(manifestDocument.application_year) !==
+            current.application_year)
+      ) {
+        throw new Error(
+          "更正文件的学校或报考年与原章程不一致，已拒绝导入。",
+        );
+      }
+      manifestDocument.supersedes_revision_id = correctedRevisionID;
+    }
+    if (!correctedRevisionID && inference.duplicate?.exists) {
+      duplicateUpload.value = {
+        file,
+        contentBase64,
+        manifestDocument,
+        duplicate: inference.duplicate,
       };
-    } else {
-      notice.value =
-        batch.status === "UNVERIFIED_SOURCE"
-          ? `已导入 ${String(manifestDocument.title)}，但未识别到官方来源 URL；当前仅暂存，补充官方来源 URL 后重新上传才能解析。`
-          : `已完成元数据识别和章程解析：${String(
-              manifestDocument.title,
-            )}。确认后即可开始规则抽取。`;
+      return;
     }
-    await refreshImports();
-    const importedItem = batch.items[0];
-    if (importedItem) {
-      selectedMaterial.value =
-        currentMaterials.value.find(
-          (item) => item.charter_id === importedItem.charter_id,
-        ) ?? null;
-    }
+    await importSingleFile(
+      file,
+      contentBase64,
+      manifestDocument,
+      correctedRevisionID,
+    );
+  });
+}
+
+function closeDuplicateUpload(): void {
+  duplicateUpload.value = null;
+  selectedFile.value = null;
+  sourceURI.value = "";
+  correctionRevisionID.value = "";
+}
+
+async function viewDuplicateMaterial(): Promise<void> {
+  const duplicate = duplicateUpload.value?.duplicate;
+  closeDuplicateUpload();
+  const material = currentMaterials.value.find(
+    (item) => item.charter_id === duplicate?.charter_id,
+  );
+  if (material) {
+    await selectMaterial(material);
+  }
+}
+
+async function continueDuplicateAsCorrection(): Promise<void> {
+  const pending = duplicateUpload.value;
+  if (!pending) return;
+  duplicateUpload.value = null;
+  correctionRevisionID.value = pending.duplicate.revision_id;
+  pending.manifestDocument.supersedes_revision_id =
+    pending.duplicate.revision_id;
+  await run(async () => {
+    await importSingleFile(
+      pending.file,
+      pending.contentBase64,
+      pending.manifestDocument,
+      pending.duplicate.revision_id,
+    );
   });
 }
 
@@ -1071,7 +1150,7 @@ function nextStepMessage(status: string): string {
     </div>
 
     <div
-      v-if="dialogAction || dialogResult"
+      v-if="dialogAction || dialogResult || duplicateUpload"
       class="coverage-modal-backdrop"
       @click.self="closeDialog"
     >
@@ -1120,6 +1199,46 @@ function nextStepMessage(status: string): string {
                     ? "确认解析"
                     : "确认开始抽取"
               }}
+            </button>
+          </footer>
+        </template>
+        <template v-else-if="duplicateUpload">
+          <h2>
+            {{
+              duplicateUpload.duplicate.exact
+                ? "已存在相同章程"
+                : "该校章程已存在"
+            }}
+          </h2>
+          <p v-if="duplicateUpload.duplicate.exact">
+            系统已找到《{{ duplicateUpload.duplicate.title }}》，上传文件与当前章程完全一致，无需重复导入。
+          </p>
+          <p v-else>
+            系统已找到《{{ duplicateUpload.duplicate.title }}》。如果上传的是新版本，请明确选择“作为更正版本继续”；普通上传不会覆盖现有章程。
+          </p>
+          <footer>
+            <button
+              type="button"
+              class="secondary"
+              @click="closeDuplicateUpload"
+            >
+              {{ duplicateUpload.duplicate.exact ? "知道了" : "取消" }}
+            </button>
+            <button
+              type="button"
+              class="secondary"
+              @click="viewDuplicateMaterial"
+            >
+              查看现有章程
+            </button>
+            <button
+              v-if="!duplicateUpload.duplicate.exact"
+              type="button"
+              class="material-confirm"
+              :disabled="busy"
+              @click="continueDuplicateAsCorrection"
+            >
+              作为更正版本继续
             </button>
           </footer>
         </template>

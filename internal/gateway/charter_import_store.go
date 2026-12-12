@@ -53,6 +53,16 @@ type CharterImportMaterial struct {
 	IsCurrent       bool      `json:"is_current"`
 }
 
+type CharterDuplicateInspection struct {
+	Exists     bool   `json:"exists"`
+	Exact      bool   `json:"exact"`
+	CharterID  string `json:"charter_id"`
+	RevisionID string `json:"revision_id"`
+	ImportID   string `json:"import_id"`
+	Title      string `json:"title"`
+	Status     string `json:"status"`
+}
+
 type CharterImportItem struct {
 	ItemIndex             int       `json:"item_index"`
 	RevisionID            string    `json:"revision_id"`
@@ -502,6 +512,86 @@ func (p *PostgresCharterImports) InferCharterMetadata(
 		),
 		FileName: fileName,
 	}, nil
+}
+
+func (p *PostgresCharterImports) InspectCharterDuplicate(
+	ctx context.Context,
+	document CharterManifestDocument,
+	file CharterSourceFile,
+) (CharterDuplicateInspection, error) {
+	fileHash := sha256.Sum256(file.Content)
+	revision := CharterRevisionPlan{
+		UniversityID:    document.UniversityID,
+		ApplicationYear: document.ApplicationYear,
+		Title:           strings.TrimSpace(document.Title),
+		Provinces:       normalizedStrings(document.Provinces),
+		Categories:      normalizedStrings(document.Categories),
+		Batches:         normalizedStrings(document.Batches),
+		SourceURI:       strings.TrimSpace(document.SourceURI),
+		FileSHA256:      hex.EncodeToString(fileHash[:]),
+	}
+	var inspection CharterDuplicateInspection
+	var currentHash, currentTitle, currentSourceURI string
+	var currentProvinces, currentCategories, currentBatches []string
+	err := p.pool.QueryRow(ctx, `
+		SELECT identity.charter_id::text,
+		       revision.revision_id::text,
+		       COALESCE(owner.import_id, ''),
+		       revision.title,
+		       revision.status,
+		       revision.file_sha256,
+		       COALESCE(revision.source_uri, ''),
+		       revision.provinces,
+		       revision.categories,
+		       revision.batches
+		FROM charter_identity identity
+		JOIN charter_revision revision
+		  ON revision.revision_id = identity.current_revision_id
+		LEFT JOIN LATERAL (
+		    SELECT item.import_id
+		    FROM charter_import_item item
+		    JOIN charter_import_batch batch
+		      ON batch.import_id = item.import_id
+		    WHERE item.revision_id = revision.revision_id
+		      AND batch.status <> 'VOIDED'
+		    ORDER BY batch.created_at DESC, batch.import_id DESC
+		    LIMIT 1
+		) owner ON TRUE
+		WHERE identity.university_id = $1
+		  AND identity.application_year = $2
+		  AND identity.document_type = 'charter'`,
+		document.UniversityID,
+		document.ApplicationYear,
+	).Scan(
+		&inspection.CharterID,
+		&inspection.RevisionID,
+		&inspection.ImportID,
+		&currentTitle,
+		&inspection.Status,
+		&currentHash,
+		&currentSourceURI,
+		&currentProvinces,
+		&currentCategories,
+		&currentBatches,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CharterDuplicateInspection{}, nil
+	}
+	if err != nil {
+		return CharterDuplicateInspection{}, err
+	}
+	inspection.Exists = true
+	inspection.Title = currentTitle
+	inspection.Exact = charterRevisionMatchesPlan(
+		currentHash,
+		currentTitle,
+		currentSourceURI,
+		currentProvinces,
+		currentCategories,
+		currentBatches,
+		revision,
+	)
+	return inspection, nil
 }
 
 func (p *PostgresCharterImports) resolveCharterUniversity(

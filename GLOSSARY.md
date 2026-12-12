@@ -301,3 +301,4 @@
 | [0073](docs/adr/0073-shared-official-policy-reference.md) | 完整保存共享官方政策正文和条款索引，以受控资产维护并被规则与提醒引用 |
 | [0074](docs/adr/0074-policy-scoped-health-advisory.md) | 官方政策范围提醒使用独立范围语义，不扩大为全部专业 |
 | [0075](docs/adr/0075-materials-list-shows-current-charters.md) | 材料管理默认按当前招生章程材料展示，历史修订版收进版本历史 |
+| [0076](docs/adr/0076-direct-duplicate-charter-needs-explicit-correction.md) | 重复章程的普通上传必须显式转为更正，不能自动替代当前修订版 |

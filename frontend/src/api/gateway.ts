@@ -17,6 +17,7 @@ import type {
   ChatMessageView,
   ChatSessionDetail,
   CharterImportBatch,
+  CharterMetadataInference,
   CharterImportSummary,
   CharterRuleReview,
   CharterUniversity,
@@ -374,7 +375,8 @@ export async function inferCharterMetadata(input: {
   fileName: string;
   mediaType: string;
   contentBase64: string;
-}): Promise<Record<string, unknown>> {
+  sourceURI?: string;
+}): Promise<CharterMetadataInference> {
   const response = await fetch("/v1/admin/charter-imports:infer-metadata", {
     method: "POST",
     headers: headers(true, true),
@@ -382,15 +384,19 @@ export async function inferCharterMetadata(input: {
       file_name: input.fileName,
       media_type: input.mediaType,
       content_base64: input.contentBase64,
+      source_uri: input.sourceURI,
     }),
   });
-  const payload = await parseResponse<{
-    document?: Record<string, unknown>;
-  }>(response);
+  const payload = await parseResponse<Partial<CharterMetadataInference>>(
+    response,
+  );
   if (!payload.document) {
     throw new GatewayError("METADATA_DOCUMENT_MISSING", 500);
   }
-  return payload.document;
+  return {
+    document: payload.document,
+    duplicate: payload.duplicate,
+  };
 }
 
 export async function importCharterBatch(input: {

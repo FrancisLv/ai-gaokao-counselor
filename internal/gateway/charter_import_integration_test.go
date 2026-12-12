@@ -139,6 +139,34 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 	if !currentMaterialFound {
 		t.Fatalf("current material not found: %#v", initialSummaries)
 	}
+	duplicate, err := store.InspectCharterDuplicate(
+		ctx,
+		request.Manifest.Documents[0],
+		request.Files["charter.txt"],
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !duplicate.Exists || !duplicate.Exact ||
+		duplicate.RevisionID != batch.Items[0].RevisionID ||
+		duplicate.ImportID != batch.ImportID {
+		t.Fatalf("exact duplicate = %#v", duplicate)
+	}
+	changedDuplicate, err := store.InspectCharterDuplicate(
+		ctx,
+		request.Manifest.Documents[0],
+		CharterSourceFile{
+			MediaType: "text/plain",
+			Content:   []byte("第一章 总则\n数学单科成绩不得低于120分。"),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changedDuplicate.Exists || changedDuplicate.Exact ||
+		changedDuplicate.RevisionID != batch.Items[0].RevisionID {
+		t.Fatalf("changed duplicate = %#v", changedDuplicate)
+	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO charter_processing_artifact (
 			revision_id, artifact_kind, artifact_id, content_sha256, payload

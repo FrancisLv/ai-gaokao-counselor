@@ -71,6 +71,7 @@ type Service struct {
 type CharterImportStore interface {
 	ImportCharterBatch(context.Context, string, CharterImportRequest) (CharterImportBatch, error)
 	InferCharterMetadata(context.Context, string, CharterSourceFile) (CharterManifestDocument, error)
+	InspectCharterDuplicate(context.Context, CharterManifestDocument, CharterSourceFile) (CharterDuplicateInspection, error)
 	GetCharterImport(context.Context, string) (CharterImportBatch, error)
 	ListCharterImports(context.Context, int) ([]CharterImportBatchSummary, error)
 	SearchUniversities(context.Context, string) ([]CharterUniversity, error)
