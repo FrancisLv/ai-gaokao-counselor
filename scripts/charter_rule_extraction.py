@@ -1315,6 +1315,30 @@ class SourceUnitCharterRuleExtraction:
         *,
         semantic_rule: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
+        prebuilt = candidate.get("rule_template_semantic")
+        if isinstance(prebuilt, Mapping):
+            template = dict(prebuilt)
+            if semantic_rule:
+                template.update(
+                    {
+                        "semantic_rule_id": str(
+                            semantic_rule.get("semantic_rule_id") or ""
+                        ),
+                        "semantic_identity_sha256": str(
+                            semantic_rule.get(
+                                "semantic_identity_sha256"
+                            )
+                            or ""
+                        ),
+                        "canonical_expression": semantic_rule.get(
+                            "canonical_expression"
+                        ),
+                        "canonical_major_scope": semantic_rule.get(
+                            "canonical_major_scope"
+                        ),
+                    }
+                )
+            return template
         compilation = candidate.get("scope_compilation")
         confirmation_pending = (
             isinstance(compilation, dict)
@@ -1767,6 +1791,13 @@ class SourceUnitCharterRuleExtraction:
             province_adapter=request.plan.province_adapter,
             analysis_text="\n".join(physical_context),
         )
+        physical_templates = derive_physical_rule_templates(
+            {
+                **chunk,
+                "chunk_id": unit.unit_id,
+                "text": "\n".join(physical_context),
+            }
+        )
         current_text = unit.text
         has_weak = bool(re.search(r"色弱|轻度色觉异常", current_text))
         has_blind = bool(
@@ -1852,6 +1883,17 @@ class SourceUnitCharterRuleExtraction:
                     or ()
                 }
             ]
+            template = next(
+                (
+                    item
+                    for item in physical_templates
+                    if item.get("expression")
+                    == normalized_rule.get("expression")
+                ),
+                None,
+            )
+            if template is not None:
+                candidate["rule_template_semantic"] = dict(template)
             candidate["source_unit_id"] = unit.unit_id
             candidate.pop("chunk_id", None)
             candidate["source_priority"] = SOURCE_PRIORITY_DETERMINISTIC

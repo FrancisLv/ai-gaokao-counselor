@@ -98,6 +98,29 @@ def canonical_expression(value: Any) -> Any:
 def canonical_major_scope(
     candidate: Mapping[str, Any],
 ) -> dict[str, Any]:
+    template = candidate.get("rule_template_semantic")
+    if isinstance(template, Mapping):
+        return {
+            "scope_basis": str(template.get("scope_basis") or ""),
+            "major_names": _sorted_normalized_strings(
+                template.get("major_names")
+            ),
+            "excluded_major_selectors": _sorted_normalized_strings(
+                template.get("excluded_major_selectors")
+            ),
+            "all_majors_explicit": bool(
+                template.get("all_majors_explicit")
+            ),
+            "applicability_mode": str(
+                template.get("applicability_mode") or ""
+            ),
+            "applicable_provinces": _sorted_normalized_strings(
+                template.get("applicable_provinces")
+            ),
+            "excluded_provinces": _sorted_normalized_strings(
+                template.get("excluded_provinces")
+            ),
+        }
     compilation = candidate.get("scope_compilation")
     if not isinstance(compilation, Mapping):
         raise ValueError("SEMANTIC_SCOPE_COMPILATION_MISSING")

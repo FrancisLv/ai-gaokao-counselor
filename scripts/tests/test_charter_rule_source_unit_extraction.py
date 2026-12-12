@@ -3629,6 +3629,73 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             ["71", "72", "73"],
         )
 
+    def test_one_school_physical_rule_covers_multiple_categories(self) -> None:
+        text = (
+            "第二十四条 体检要求\n"
+            "不能准确识别红、黄、绿、蓝、紫各种颜色者不能录取的专业："
+            "化学、会计学等专业。\n"
+        )
+        plan_rows = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "81",
+                "major_name": "化学",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "历史类",
+                "batch": "本科批",
+                "major_group": "（02）",
+                "major_code": "82",
+                "major_name": "会计学",
+                "major_note": "",
+            },
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型漏抽，由确定性体检规则兜底。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, model, plan_rows=plan_rows)
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        representatives = [
+            candidate
+            for candidate in result.candidates
+            if candidate.get("semantic_representative")
+            and candidate.get("normalized_rule", {})
+            .get("expression", {})
+            .get("value")
+            == "IMPAIRED"
+        ]
+        self.assertEqual(len(representatives), 1)
+        template = next(
+            item
+            for item in result.rule_templates
+            if item["template_id"]
+            == representatives[0]["rule_template_id"]
+        )
+        self.assertEqual(set(template["major_names"]), {"化学", "会计学"})
+
     def test_all_majors_exception_survives_template_reprojection(
         self,
     ) -> None:
