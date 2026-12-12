@@ -699,10 +699,17 @@ describe("charter materials admin", () => {
 
     expect(wrapper.text()).toContain("待审核");
     expect(wrapper.text()).toContain("规则抽取完成");
-    const reviewLink = wrapper.get(
-      '.material-actions a[href^="/admin/charter-rule-review.html?"]',
+    const detailActions = wrapper.get(
+      ".admin-detail-actions .material-actions",
     );
-    expect(reviewLink.text()).toBe("前往规则审核");
+    expect(detailActions.text()).toContain(
+      "本批次有 1 份章程待审核，请在下方对应材料中进入审核。",
+    );
+    expect(detailActions.find("a").exists()).toBe(false);
+    const reviewLink = wrapper.get(
+      '.task-card .material-review-action[href^="/admin/charter-rule-review.html?"]',
+    );
+    expect(reviewLink.text()).toBe("审核这份章程");
     const reviewURL = new URL(
       reviewLink.attributes("href")!,
       "http://localhost",

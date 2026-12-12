@@ -125,9 +125,6 @@ const reviewableItems = computed(
         Boolean(item.rule_extraction_batch_id),
     ) ?? [],
 );
-const singleReviewableItem = computed(() =>
-  reviewableItems.value.length === 1 ? reviewableItems.value[0] : null,
-);
 const readyItemsWithoutBatch = computed(
   () =>
     selected.value?.items.filter(
@@ -803,15 +800,8 @@ function nextStepMessage(status: string): string {
           </div>
           <div class="admin-detail-actions">
             <div class="material-actions">
-              <a
-                v-if="singleReviewableItem"
-                class="admin-role"
-                :href="reviewHref(singleReviewableItem)"
-              >
-                前往规则审核
-              </a>
-              <span v-else-if="reviewableItems.length > 1">
-                本批次包含多份待审核章程，请在下方逐份进入审核。
+              <span v-if="reviewableItems.length">
+                本批次有 {{ reviewableItems.length }} 份章程待审核，请在下方对应材料中进入审核。
               </span>
               <button
                 type="button"
@@ -898,7 +888,7 @@ function nextStepMessage(status: string): string {
                     item.status === 'REVIEW_READY' &&
                     item.rule_extraction_batch_id
                   "
-                  class="admin-role"
+                  class="admin-role material-review-action"
                   :href="reviewHref(item)"
                 >
                   审核这份章程

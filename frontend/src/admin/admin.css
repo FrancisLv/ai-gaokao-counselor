@@ -2573,6 +2573,19 @@ button:disabled {
   margin-left: auto;
 }
 
+.material-review-action {
+  padding: 9px 14px;
+  border-radius: 9px;
+  background: #2457a7;
+  color: white;
+  font-size: 12px;
+  font-weight: 760;
+}
+
+.material-review-action:hover {
+  background: #1d4a91;
+}
+
 .material-correction-action,
 .material-void-action {
   width: auto;
