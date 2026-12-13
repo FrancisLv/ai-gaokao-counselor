@@ -27,7 +27,7 @@ TORCH_INDEX_URL ?= https://download.pytorch.org/whl/cpu
 SQLC_VERSION := v1.30.0
 SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
-.PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-algo build-charter-import charter-urls charter-manifest charter-import charter-extract charter-extract-worker \
+.PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import charter-urls charter-manifest charter-import charter-extract charter-extract-worker \
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
 
 help:
@@ -66,12 +66,14 @@ sqlc-check: $(SQLC) ## 校验 SQL 与已保存的生成代码一致，不改生�
 tidy: ## 拉取/整理 Go 依赖
 	go mod tidy
 
-build: build-gateway build-llm-gateway build-algo build-charter-import ## 编译服务与内部工具
+build: build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import ## 编译服务与内部工具
 
 build-gateway: ## 编译 svc-gateway
 	go build -o bin/gateway ./cmd/gateway
 build-llm-gateway: ## 编译 svc-llm-gateway
 	go build -o bin/llm-gateway ./cmd/llm-gateway
+build-llm-reconcile: ## 编译模型调用对账工具
+	go build -o bin/llm-reconcile ./cmd/llm-reconcile
 build-algo: ## 编译 svc-algo
 	go build -o bin/algo ./cmd/algo
 

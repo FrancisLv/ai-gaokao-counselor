@@ -1255,6 +1255,21 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             with self.assertRaises(MODULE.RuleModelOutputTruncated):
                 adapter.extract_units(request)
 
+        class UnavailableRpcError(MODULE.grpc.RpcError):
+            def code(self):
+                return MODULE.grpc.StatusCode.UNAVAILABLE
+
+            def details(self):
+                return "供应商请求中断"
+
+        with patch.object(
+            MODULE,
+            "extract_source_units",
+            side_effect=UnavailableRpcError(),
+        ):
+            with self.assertRaises(MODULE.RuleModelUnavailable):
+                adapter.extract_units(request)
+
 
 if __name__ == "__main__":
     unittest.main()

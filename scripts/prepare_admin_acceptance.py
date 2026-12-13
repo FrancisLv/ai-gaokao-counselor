@@ -86,6 +86,7 @@ MIGRATIONS = (
     "111_shared_policy_immutability.sql",
     "112_policy_scoped_advisory.sql",
     "113_advisory_resolution_closed_loop.sql",
+    "114_llm_transport_error_detail.sql",
 )
 
 

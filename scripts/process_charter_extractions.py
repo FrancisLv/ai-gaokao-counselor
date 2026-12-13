@@ -45,6 +45,7 @@ from charter_rule_extraction import (
     RuleModelRequest,
     RuleModelSchemaRejected,
     RuleModelTimeout,
+    RuleModelUnavailable,
     apply_explicit_major_scope,
     charter_chunks,
     extraction_chunks as build_extraction_chunks,
@@ -1496,6 +1497,8 @@ class GatewayRuleModelAdapter:
         except grpc.RpcError as error:
             if error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
                 raise RuleModelTimeout(str(error.details())) from error
+            if error.code() == grpc.StatusCode.UNAVAILABLE:
+                raise RuleModelUnavailable(str(error.details())) from error
             if is_rule_extract_schema_rejection(error):
                 raise RuleModelSchemaRejected(str(error.details())) from error
             raise

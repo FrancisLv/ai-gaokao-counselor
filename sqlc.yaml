@@ -54,6 +54,7 @@ sql:
       - migrations/33_llm_attempt_reconciliation.sql
       - migrations/34_llm_data_classification.sql
       - migrations/35_llm_result_cache.sql
+      - migrations/114_llm_transport_error_detail.sql
     queries: internal/llmgw/data/queries
     gen:
       go:

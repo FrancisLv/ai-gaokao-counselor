@@ -171,6 +171,10 @@ class RuleModelTimeout(RuleModelRecoverableError):
     code = "RULE_MODEL_TIMEOUT"
 
 
+class RuleModelUnavailable(Exception):
+    code = "RULE_MODEL_UNAVAILABLE"
+
+
 class RuleModelOutputTruncated(RuleModelRecoverableError):
     code = "RULE_MODEL_OUTPUT_TRUNCATED"
 
@@ -1424,14 +1428,41 @@ class SourceUnitCharterRuleExtraction:
         previous_context = ""
         for start in range(0, len(model_units), max_units):
             batch = tuple(model_units[start : start + max_units])
-            batch_outcomes, batch_candidates, attempts = self._extract_batch(
-                request,
-                batch,
-                snapshot,
-                depth=0,
-                attempts=attempts,
-                previous_context=previous_context,
-            )
+            try:
+                batch_outcomes, batch_candidates, attempts = (
+                    self._extract_batch(
+                        request,
+                        batch,
+                        snapshot,
+                        depth=0,
+                        attempts=attempts,
+                        previous_context=previous_context,
+                    )
+                )
+            except Exception as exc:
+                failure_code = (
+                    getattr(exc, "code", "")
+                    or "RULE_MODEL_PROVIDER_FAILED"
+                )
+                failure_message = str(exc)[:1000]
+                for unit in model_units[start:]:
+                    outcomes.append(
+                        RuleUnitOutcome(
+                            unit_id=unit.unit_id,
+                            disposition="UNSUPPORTED",
+                            rules=(),
+                            evidence=(),
+                            review_note=(
+                                "模型供应商调用中断；已保留此前完成的"
+                                "来源单元，可单独重新抽取本单元。"
+                            ),
+                            failure_code=failure_code,
+                            failure_message=failure_message,
+                            attempt_count=attempts,
+                            split_depth=0,
+                        )
+                    )
+                break
             outcomes.extend(batch_outcomes)
             candidates.extend(batch_candidates)
             if batch:

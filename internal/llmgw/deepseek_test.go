@@ -121,3 +121,29 @@ func TestDeepSeekProviderClassifiesHTTPFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestDeepSeekHTTPClientTimeoutIsClassifiedAsProviderTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(
+		_ http.ResponseWriter,
+		_ *http.Request,
+	) {
+		time.Sleep(200 * time.Millisecond)
+	}))
+	defer server.Close()
+	provider, err := NewDeepSeekProvider(
+		server.URL,
+		"test-key",
+		&http.Client{Timeout: 20 * time.Millisecond},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = provider.Chat(context.Background(), ProviderRequest{
+		Model:    "deepseek-v4-pro",
+		Provider: "deepseek",
+		Timeout:  100 * time.Millisecond,
+	})
+	if err == nil || !isProviderTimeout(err) {
+		t.Fatalf("timeout error = %T %v", err, err)
+	}
+}

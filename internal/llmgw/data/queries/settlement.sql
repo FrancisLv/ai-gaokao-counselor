@@ -116,8 +116,9 @@ WHERE budget_scope_id = (
 UPDATE llm_provider_attempt
 SET status = 'PENDING_RECONCILIATION',
     error_code = $1,
-    finished_at = $2
-WHERE attempt_id = $3::uuid
+    error_detail = $2,
+    finished_at = $3
+WHERE attempt_id = $4::uuid
   AND status IN ('RESERVED', 'IN_PROGRESS');
 
 -- name: MarkAttemptBudgetOverrun :execrows

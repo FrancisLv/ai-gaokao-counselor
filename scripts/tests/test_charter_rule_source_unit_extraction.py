@@ -470,6 +470,56 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             [1, 1, 1],
         )
 
+    def test_provider_interruption_preserves_completed_units(
+        self,
+    ) -> None:
+        text = (
+            "第一条 学校地址\n长沙市。\n"
+            "第二条 招生电话\n联系电话：12345678。\n"
+        )
+        call_count = 0
+
+        def respond(request):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return {
+                    "units": [
+                        {
+                            "unit_id": request.units[0].unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "已完成。",
+                        }
+                    ]
+                }
+            raise MODULE.RuleModelUnavailable("供应商请求中断")
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                max_units_per_request=1,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            [outcome.disposition for outcome in result.unit_outcomes],
+            ["NOT_RELEVANT", "UNSUPPORTED"],
+        )
+        self.assertEqual(
+            result.unit_outcomes[1].failure_code,
+            "RULE_MODEL_UNAVAILABLE",
+        )
+        self.assertIn(
+            "已保留此前完成的来源单元",
+            result.unit_outcomes[1].review_note,
+        )
+
     def test_model_plan_context_is_limited_to_relevant_offers(self) -> None:
         text = "第一条 外语要求\n商务英语专业限招英语语种考生。\n"
 

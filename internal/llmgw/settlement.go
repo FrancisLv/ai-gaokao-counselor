@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -344,7 +346,7 @@ func (s *Service) markBudgetOverrun(
 
 func (s *Service) markProviderUnknown(ctx context.Context, prepared *preparedCall, cause error) error {
 	errorCode := ReasonReconciliation
-	if errors.Is(cause, context.DeadlineExceeded) {
+	if isProviderTimeout(cause) {
 		errorCode = ReasonProviderTimeout
 	}
 	return s.markProviderUnknownWithReason(ctx, prepared, cause, errorCode)
@@ -353,7 +355,7 @@ func (s *Service) markProviderUnknown(ctx context.Context, prepared *preparedCal
 func (s *Service) markProviderUnknownWithReason(
 	ctx context.Context,
 	prepared *preparedCall,
-	_ error,
+	cause error,
 	errorCode string,
 ) error {
 	persistenceCtx, cancel := persistenceContext(ctx)
@@ -368,9 +370,10 @@ func (s *Service) markProviderUnknownWithReason(
 	affected, err := queries.MarkAttemptPendingReconciliation(
 		persistenceCtx,
 		llmgwdb.MarkAttemptPendingReconciliationParams{
-			ErrorCode:  databaseText(errorCode),
-			FinishedAt: databaseTimestamp(finishedAt),
-			Column3:    databaseUUID(prepared.attemptID),
+			ErrorCode:   databaseText(errorCode),
+			ErrorDetail: providerErrorDetail(cause),
+			FinishedAt:  databaseTimestamp(finishedAt),
+			Column4:     databaseUUID(prepared.attemptID),
 		},
 	)
 	if err != nil {
@@ -406,6 +409,27 @@ func (s *Service) markProviderUnknownWithReason(
 		codes.Unavailable, 503, errorCode, message,
 		reconciliationMetadata(prepared.logicalCallID, prepared.attemptID, prepared.ledgerEntryID),
 	)
+}
+
+func isProviderTimeout(cause error) bool {
+	if errors.Is(cause, context.DeadlineExceeded) {
+		return true
+	}
+	var timeout net.Error
+	return errors.As(cause, &timeout) && timeout.Timeout()
+}
+
+func providerErrorDetail(cause error) string {
+	if cause == nil {
+		return ""
+	}
+	detail := strings.Join(strings.Fields(cause.Error()), " ")
+	detail = fmt.Sprintf("%T: %s", cause, detail)
+	runes := []rune(detail)
+	if len(runes) > 1000 {
+		detail = string(runes[:1000])
+	}
+	return detail
 }
 
 func persistenceContext(ctx context.Context) (context.Context, context.CancelFunc) {
