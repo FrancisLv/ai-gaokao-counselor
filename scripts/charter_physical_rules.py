@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from import_rule_extraction_candidates import validate_candidate
@@ -11,6 +13,33 @@ from province_adapter import ProvinceAdapter
 
 def _normalized_name(value: str) -> str:
     return re.sub(r"\s+", "", value).replace("（", "(").replace("）", ")")
+
+
+def _exact_source_substring(text: str, expected: str) -> str:
+    if expected and expected in text:
+        return expected
+    positions = [
+        (index, character)
+        for index, character in enumerate(text)
+        if not character.isspace()
+    ]
+    expected_characters = [
+        character for character in expected if not character.isspace()
+    ]
+    if not expected_characters:
+        return ""
+    last_start = len(positions) - len(expected_characters)
+    for start in range(last_start + 1):
+        if all(
+            positions[start + offset][1] == character
+            for offset, character in enumerate(expected_characters)
+        ):
+            start_index = positions[start][0]
+            end_index = positions[
+                start + len(expected_characters) - 1
+            ][0] + 1
+            return text[start_index:end_index]
+    return ""
 
 
 def _split_major_names(value: str) -> list[str]:
@@ -145,6 +174,56 @@ def _starts_separate_clause(line: str) -> bool:
     )
 
 
+def _condition_line(text: str, markers: tuple[str, ...]) -> str:
+    for line in _logical_rule_lines(text):
+        if any(marker in line for marker in markers):
+            return line
+    return ""
+
+
+def _inheritance_reference(
+    line: str,
+    inherited_markers: tuple[str, ...],
+) -> str:
+    if not line:
+        return ""
+    for match in re.finditer(
+        r"除(?P<reference>[^。；;]{1,120}?)(?:外|，还包括|,还包括)",
+        line,
+    ):
+        reference = match.group("reference").strip()
+        if any(marker in reference for marker in inherited_markers):
+            return reference
+    return ""
+
+
+def _color_scope_inheritance(
+    text: str,
+) -> tuple[str, str, str]:
+    blind_line = _condition_line(
+        text,
+        ("色盲", "色觉异常II度", "色觉异常Ⅱ度"),
+    )
+    discrimination_line = _condition_line(
+        text,
+        ("不能准确识别", "不能准确在显示器上识别"),
+    )
+    return (
+        _inheritance_reference(
+            blind_line,
+            ("色弱", "轻度色觉异常"),
+        ),
+        _inheritance_reference(
+            discrimination_line,
+            ("色弱", "轻度色觉异常"),
+        ),
+        _inheritance_reference(
+            discrimination_line,
+            ("色盲", "色觉异常II度", "色觉异常Ⅱ度"),
+        ),
+    )
+
+
 def _plan_aliases(row: dict[str, Any]) -> set[str]:
     name = _normalized_name(str(row.get("major_name") or ""))
     note = _normalized_name(str(row.get("major_note") or ""))
@@ -220,6 +299,8 @@ def _candidates_for_condition(
     field_key: str,
     field_value: str,
     names: list[str],
+    inherited_names: list[str] = (),
+    inheritance_reference: str = "",
     reason_code: str,
     province_adapter: ProvinceAdapter | None = None,
 ) -> list[dict[str, Any]]:
@@ -277,6 +358,25 @@ def _candidates_for_condition(
                 "value": field_value,
             },
             "reason_code": reason_code,
+            "major_names": list(dict.fromkeys(names)),
+            "major_scope_items": [
+                {
+                    "relation": (
+                        "INHERITED"
+                        if name in inherited_names
+                        else "DIRECT"
+                    ),
+                    "source_name": name,
+                    "proposer": "DETERMINISTIC",
+                    **(
+                        {"inherits_from": inheritance_reference}
+                        if name in inherited_names
+                        and inheritance_reference
+                        else {}
+                    ),
+                }
+                for name in dict.fromkeys(names)
+            ],
         }
         rows.append(
             validate_candidate(
@@ -295,6 +395,562 @@ def _candidates_for_condition(
         )
         rows[-1]["source_priority"] = 0
     return rows
+
+
+def hybridize_physical_scope_candidates(
+    rows: list[dict[str, Any]],
+    deterministic: list[dict[str, Any]],
+    plan_rows: list[dict[str, Any]] | None = None,
+    province_adapter: ProvinceAdapter | None = None,
+    inheritance_targets: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    def expression_key(candidate: Mapping[str, Any]) -> str:
+        rule = candidate.get("normalized_rule")
+        if not isinstance(rule, Mapping):
+            return ""
+        expression = rule.get("expression")
+        if not isinstance(expression, Mapping):
+            return ""
+        return json.dumps(
+            expression,
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+
+    def scope_items(candidate: Mapping[str, Any]) -> list[dict[str, Any]]:
+        rule = candidate.get("normalized_rule")
+        if not isinstance(rule, Mapping):
+            return []
+        raw_items = rule.get("major_scope_items")
+        if not isinstance(raw_items, list) or not raw_items:
+            raw_items = [
+                {
+                    "relation": "DIRECT",
+                    "source_name": name,
+                    "proposer": "LLM",
+                    "evidence": [
+                        item
+                        for item in rule.get("evidence") or ()
+                        if isinstance(item, Mapping)
+                        and item.get("role") == "MAJOR_SCOPE"
+                        and _normalized_name(str(name))
+                        .rstrip("专业")
+                        in _normalized_name(
+                            str(item.get("quote") or "")
+                        )
+                    ],
+                }
+                for name in rule.get("major_names") or ()
+            ]
+        result: list[dict[str, Any]] = []
+        for item in raw_items:
+            if not isinstance(item, Mapping):
+                continue
+            relation = str(item.get("relation") or "DIRECT")
+            source_name = str(item.get("source_name") or "").strip()
+            if relation not in {
+                "DIRECT",
+                "INHERITED",
+                "EXCLUDED",
+                "ALL_MAJORS",
+            } or not source_name:
+                continue
+            result.append(
+                {
+                    "relation": relation,
+                    "source_name": source_name,
+                    "inherits_from": str(
+                        item.get("inherits_from") or ""
+                    ).strip(),
+                    "proposer": str(
+                        item.get("proposer") or "LLM"
+                    ),
+                    "evidence": [
+                        dict(evidence)
+                        for evidence in item.get("evidence") or ()
+                        if isinstance(evidence, Mapping)
+                    ],
+                }
+            )
+        return result
+
+    def candidate_evidence(
+        candidate: Mapping[str, Any],
+    ) -> list[dict[str, Any]]:
+        rule = candidate.get("normalized_rule")
+        if not isinstance(rule, Mapping):
+            return []
+        return [
+            dict(item)
+            for item in rule.get("evidence") or ()
+            if isinstance(item, Mapping)
+        ]
+
+    def item_identity(item: Mapping[str, Any]) -> tuple[str, str]:
+        return (
+            str(item.get("relation") or ""),
+            _normalized_name(str(item.get("source_name") or "")),
+        )
+
+    def item_is_source_supported(
+        item: Mapping[str, Any],
+        *,
+        fallback_evidence: list[dict[str, Any]],
+    ) -> bool:
+        relation = str(item.get("relation") or "")
+        source_name = str(item.get("source_name") or "")
+        if relation == "INHERITED":
+            if not str(item.get("inherits_from") or "").strip():
+                return False
+            return True
+        evidence = list(item.get("evidence") or []) or fallback_evidence
+        quotes = [
+            _normalized_name(str(value.get("quote") or ""))
+            for value in evidence
+            if isinstance(value, Mapping)
+        ]
+        if relation == "ALL_MAJORS":
+            return any(
+                re.search(r"(?:所有|全部)(?:当年)?(?:招生)?专业", quote)
+                for quote in quotes
+            )
+        normalized_name = _normalized_name(source_name).rstrip("专业")
+        if not any(normalized_name in quote for quote in quotes):
+            return False
+        if relation == "EXCLUDED" and not any(
+            re.search(r"除|不含|不包括|除外|排除", quote)
+            for quote in quotes
+        ):
+            return False
+        return True
+
+    llm_by_expression: dict[str, list[dict[str, Any]]] = {}
+    for candidate in rows:
+        key = expression_key(candidate)
+        if key:
+            llm_by_expression.setdefault(key, []).append(candidate)
+    deterministic_by_expression: dict[str, list[dict[str, Any]]] = {}
+    for candidate in deterministic:
+        key = expression_key(candidate)
+        if key:
+            deterministic_by_expression.setdefault(key, []).append(
+                candidate
+            )
+
+    direct_rule_keys_by_name: dict[str, set[str]] = {}
+    for candidate in [
+        *deterministic,
+        *(inheritance_targets or []),
+    ]:
+        rule = candidate.get("normalized_rule")
+        if not isinstance(rule, Mapping):
+            continue
+        rule_key = str(rule.get("rule_key") or "")
+        for item in scope_items(candidate):
+            if item["relation"] not in {"DIRECT", "INHERITED"}:
+                continue
+            name = _normalized_name(str(item["source_name"]))
+            if rule_key and item["relation"] == "DIRECT":
+                direct_rule_keys_by_name.setdefault(name, set()).add(
+                    rule_key
+                )
+
+    used_llm_ids: set[int] = set()
+    result: list[dict[str, Any]] = []
+    for key, deterministic_candidates in sorted(
+        deterministic_by_expression.items()
+    ):
+        related = llm_by_expression.get(key, [])
+        for candidate in related:
+            used_llm_ids.add(id(candidate))
+        deterministic_items = [
+            item
+            for candidate in deterministic_candidates
+            for item in scope_items(candidate)
+        ]
+        llm_evidence = [
+            evidence
+            for candidate in related
+            for evidence in candidate_evidence(candidate)
+        ]
+        llm_scope_items = [
+            item
+            for candidate in related
+            for item in scope_items(candidate)
+        ]
+        invalid_llm_items: list[dict[str, Any]] = []
+        valid_llm_items: list[dict[str, Any]] = []
+        for item in llm_scope_items:
+            if item_is_source_supported(
+                item,
+                fallback_evidence=llm_evidence,
+            ):
+                valid_llm_items.append(item)
+            else:
+                invalid_llm_items.append(item)
+
+        deterministic_by_identity = {
+            item_identity(item): item for item in deterministic_items
+        }
+        llm_by_identity = {
+            item_identity(item): item for item in valid_llm_items
+        }
+        relation_conflicts = {
+            _normalized_name(str(item["source_name"]))
+            for identity, item in llm_by_identity.items()
+            if identity[0] != "ALL_MAJORS"
+            and any(
+                other_name
+                == _normalized_name(str(item["source_name"]))
+                and other_relation
+                in {"DIRECT", "INHERITED", "ALL_MAJORS"}
+                and identity[0]
+                in {"DIRECT", "INHERITED", "ALL_MAJORS"}
+                and other_relation != identity[0]
+                for (other_relation, other_name), _ in (
+                    deterministic_by_identity.items()
+                )
+            )
+        }
+
+        all_names_by_identity = {
+            *deterministic_by_identity,
+            *llm_by_identity,
+        }
+        unresolved_inherited: list[str] = []
+        for item in [
+            *deterministic_items,
+            *valid_llm_items,
+        ]:
+            if item["relation"] != "INHERITED":
+                continue
+            normalized_name = _normalized_name(
+                str(item["source_name"])
+            )
+            direct_keys = direct_rule_keys_by_name.get(
+                normalized_name,
+                set(),
+            )
+            direct_key_count = sum(
+                1
+                for identity in all_names_by_identity
+                if identity[0] == "DIRECT"
+                and identity[1] == normalized_name
+            )
+            if len(direct_keys) != 1 and direct_key_count != 1:
+                unresolved_inherited.append(
+                    str(item["source_name"])
+                )
+
+        if invalid_llm_items or relation_conflicts or unresolved_inherited:
+            status = "NEEDS_REVIEW"
+        elif not related:
+            status = "DETERMINISTIC_ONLY"
+        elif set(deterministic_by_identity) == set(llm_by_identity):
+            status = "EXACT_MATCH"
+        elif set(llm_by_identity) - set(deterministic_by_identity):
+            status = "HYBRID_ADDED_LLM"
+        elif set(deterministic_by_identity) - set(llm_by_identity):
+            status = "HYBRID_ADDED_DETERMINISTIC"
+        else:
+            status = "NEEDS_REVIEW"
+
+        identities = [
+            *deterministic_by_identity,
+            *llm_by_identity,
+        ]
+        merged_items: list[dict[str, Any]] = []
+        seen_identities: set[tuple[str, str]] = set()
+        for identity in identities:
+            if identity in seen_identities:
+                continue
+            seen_identities.add(identity)
+            deterministic_item = deterministic_by_identity.get(identity)
+            llm_item = llm_by_identity.get(identity)
+            item = dict(deterministic_item or llm_item or {})
+            item["proposer"] = (
+                "HYBRID"
+                if deterministic_item and llm_item
+                else "DETERMINISTIC"
+                if deterministic_item
+                else "LLM"
+            )
+            evidence = [
+                *(
+                    deterministic_item.get("evidence") or []
+                    if deterministic_item
+                    else []
+                ),
+                *(llm_item.get("evidence") or [] if llm_item else []),
+            ]
+            item["evidence"] = [
+                value
+                for value in {
+                    (
+                        str(item.get("source_unit_id") or ""),
+                        str(item.get("quote") or ""),
+                        str(item.get("role") or ""),
+                    ): dict(item)
+                    for item in evidence
+                    if isinstance(item, Mapping)
+                }.values()
+            ]
+            if item["relation"] == "INHERITED":
+                resolved_keys = sorted(
+                    direct_rule_keys_by_name.get(
+                        _normalized_name(str(item["source_name"])),
+                        set(),
+                    )
+                )
+                if resolved_keys:
+                    item["resolved_rule_keys"] = resolved_keys
+            merged_items.append(item)
+
+        excluded_names = {
+            _normalized_name(str(item["source_name"]))
+            for item in merged_items
+            if item["relation"] == "EXCLUDED"
+        }
+        merged_names = list(
+            dict.fromkeys(
+                str(item["source_name"])
+                for item in merged_items
+                if item["relation"] in {"DIRECT", "INHERITED"}
+                and _normalized_name(str(item["source_name"]))
+                not in excluded_names
+            )
+        )
+
+        codes_by_category: dict[str, list[str]] = {}
+        missing_names: list[str] = []
+        if plan_rows is not None:
+            matched_rows = _matched_plan_rows(
+                merged_names,
+                plan_rows,
+                province_adapter,
+            )
+            excluded_rows = _matched_plan_rows(
+                [
+                    str(item["source_name"])
+                    for item in merged_items
+                    if item["relation"] == "EXCLUDED"
+                ],
+                plan_rows,
+                province_adapter,
+            )
+            excluded_row_ids = {
+                (
+                    str(row.get("category") or ""),
+                    str(row.get("major_code") or ""),
+                )
+                for row in excluded_rows
+            }
+            missing_names = [
+                name
+                for name in merged_names
+                if not _matched_plan_rows(
+                    [name],
+                    plan_rows,
+                    province_adapter,
+                )
+            ]
+            for row in matched_rows:
+                category = str(row.get("category") or "")
+                if province_adapter:
+                    category = (
+                        province_adapter.normalize_category(category)
+                        or ""
+                    )
+                code = str(row.get("major_code") or "")
+                if (
+                    not category
+                    or not code
+                    or (category, code) in excluded_row_ids
+                ):
+                    continue
+                codes_by_category.setdefault(category, []).append(code)
+            for category, codes in codes_by_category.items():
+                codes_by_category[category] = sorted(
+                    set(codes),
+                    key=lambda value: (
+                        (0, int(value))
+                        if value.isdigit()
+                        else (1, value)
+                    ),
+                )
+
+        related_codes: dict[str, list[str]] = {}
+        for candidate in related:
+            rule = candidate.get("normalized_rule")
+            if not isinstance(rule, Mapping):
+                continue
+            scope = rule.get("scope")
+            if not isinstance(scope, Mapping):
+                continue
+            category = str(scope.get("category") or "")
+            codes = [
+                str(code)
+                for code in scope.get("major_codes") or ()
+                if str(code)
+            ]
+            if category and codes:
+                related_codes.setdefault(category, []).extend(codes)
+            else:
+                related_codes.setdefault("", []).extend(codes)
+
+        canonical = deterministic_candidates[0]
+        final_candidates: list[dict[str, Any]] = []
+        existing_categories = {
+            str(
+                (
+                    candidate.get("normalized_rule") or {}
+                ).get("scope", {}).get("category")
+                or ""
+            )
+            for candidate in deterministic_candidates
+            if isinstance(candidate.get("normalized_rule"), Mapping)
+        }
+        for candidate in deterministic_candidates:
+            final_candidates.append(candidate)
+        for category in sorted(set(codes_by_category) - existing_categories):
+            clone = json.loads(json.dumps(canonical))
+            rule = clone.get("normalized_rule")
+            if not isinstance(rule, dict):
+                continue
+            scope = rule.setdefault("scope", {})
+            scope["category"] = category
+            rule["rule_key"] = (
+                "physical_hybrid_"
+                + hashlib.sha256(
+                    f"{key}\0{category}".encode("utf-8")
+                ).hexdigest()[:24]
+            )
+            final_candidates.append(clone)
+
+        for candidate in final_candidates:
+            rule = candidate.get("normalized_rule")
+            if not isinstance(rule, dict):
+                continue
+            scope = rule.get("scope")
+            category = (
+                str(scope.get("category") or "")
+                if isinstance(scope, dict)
+                else ""
+            )
+            if plan_rows is not None:
+                codes = codes_by_category.get(category, [])
+                if codes and isinstance(scope, dict):
+                    scope["major_codes"] = codes
+            elif not invalid_llm_items:
+                existing_codes = [
+                    str(code)
+                    for code in (
+                        scope.get("major_codes")
+                        if isinstance(scope, dict)
+                        else ()
+                    )
+                    or ()
+                ]
+                added_codes = [
+                    code
+                    for values in related_codes.values()
+                    for code in values
+                ]
+                if isinstance(scope, dict):
+                    scope["major_codes"] = sorted(
+                        set([*existing_codes, *added_codes]),
+                        key=lambda value: (
+                            (0, int(value))
+                            if value.isdigit()
+                            else (1, value)
+                        ),
+                    )
+            rule["major_names"] = merged_names
+            rule["excluded_major_names"] = sorted(
+                {
+                    str(item["source_name"])
+                    for item in merged_items
+                    if item["relation"] == "EXCLUDED"
+                }
+            )
+            rule["major_scope_items"] = [
+                json.loads(json.dumps(item)) for item in merged_items
+            ]
+            rule["major_scope_status"] = status
+            rule["evidence"] = [
+                value
+                for value in {
+                    (
+                        str(item.get("source_unit_id") or ""),
+                        str(item.get("quote") or ""),
+                        str(item.get("role") or ""),
+                    ): dict(item)
+                    for item in [
+                        *candidate_evidence(candidate),
+                        *llm_evidence,
+                        *[
+                            evidence
+                            for scope_item in merged_items
+                            for evidence in scope_item.get("evidence") or ()
+                        ],
+                    ]
+                    if isinstance(item, Mapping)
+                }.values()
+            ]
+            candidate.pop("rule_template_semantic", None)
+            scope_has_codes = bool(
+                isinstance(scope, dict) and scope.get("major_codes")
+            )
+            if (
+                status == "NEEDS_REVIEW"
+                or missing_names
+                or (plan_rows is not None and not scope_has_codes)
+            ):
+                candidate["compile_status"] = "NEEDS_REVIEW"
+                candidate["requires_manual_review"] = True
+                reasons = ["HYBRID_MAJOR_SCOPE_NEEDS_REVIEW"]
+                if invalid_llm_items:
+                    reasons.append(
+                        "UNVERIFIED_LLM_SCOPE:"
+                        + "、".join(
+                            str(item["source_name"])
+                            for item in invalid_llm_items
+                        )
+                    )
+                if relation_conflicts:
+                    reasons.append(
+                        "SCOPE_RELATION_CONFLICT:"
+                        + "、".join(sorted(relation_conflicts))
+                    )
+                if unresolved_inherited:
+                    reasons.append(
+                        "INHERITANCE_UNRESOLVED:"
+                        + "、".join(dict.fromkeys(unresolved_inherited))
+                    )
+                if missing_names:
+                    reasons.append(
+                        "MAJOR_SCOPE_PLAN_MISSING:"
+                        + "、".join(missing_names)
+                    )
+                candidate["compile_reason"] = "; ".join(reasons)
+            else:
+                candidate["compile_status"] = "VALID"
+                candidate["requires_manual_review"] = False
+                candidate["compile_reason"] = ""
+        result.extend(final_candidates)
+
+    result.extend(
+        candidate
+        for candidate in rows
+        if id(candidate) not in used_llm_ids
+    )
+    result.extend(
+        candidate
+        for candidate in deterministic
+        if expression_key(candidate)
+        not in deterministic_by_expression
+    )
+    return result
 
 
 def derive_physical_restriction_candidates(
@@ -324,14 +980,38 @@ def derive_physical_restriction_candidates(
             "俗称色弱",
         ),
     )
-    blind_names = list(dict.fromkeys([*weak_names, *blind_extra]))
     discrimination_extra = _line_major_names(
         text,
         ("不能准确识别", "不能准确在显示器上识别"),
     )
+    (
+        blind_inherits_weak,
+        discrimination_inherits_weak,
+        discrimination_inherits_blind,
+    ) = _color_scope_inheritance(text)
+    blind_names = list(
+        dict.fromkeys(
+            [
+                *(weak_names if blind_inherits_weak else ()),
+                *blind_extra,
+            ]
+        )
+    )
     discrimination_names = list(
         dict.fromkeys(
-            [*weak_names, *blind_names, *discrimination_extra]
+            [
+                *(
+                    weak_names
+                    if discrimination_inherits_weak
+                    else ()
+                ),
+                *(
+                    blind_names
+                    if discrimination_inherits_blind
+                    else ()
+                ),
+                *discrimination_extra,
+            ]
         )
     )
     candidates = []
@@ -356,6 +1036,10 @@ def derive_physical_restriction_candidates(
                 field_key="physical_exam.color_vision",
                 field_value="COLOR_BLIND",
                 names=blind_names,
+                inherited_names=(
+                    weak_names if blind_inherits_weak else ()
+                ),
+                inheritance_reference=blind_inherits_weak,
                 reason_code="COLOR_BLIND_RESTRICTED_MAJOR",
                 province_adapter=province_adapter,
             )
@@ -369,6 +1053,26 @@ def derive_physical_restriction_candidates(
                 field_key="physical_exam.color_discrimination",
                 field_value="IMPAIRED",
                 names=discrimination_names,
+                inherited_names=list(
+                    dict.fromkeys(
+                        [
+                            *(
+                                weak_names
+                                if discrimination_inherits_weak
+                                else ()
+                            ),
+                            *(
+                                blind_names
+                                if discrimination_inherits_blind
+                                else ()
+                            ),
+                        ]
+                    )
+                ),
+                inheritance_reference=(
+                    discrimination_inherits_weak
+                    or discrimination_inherits_blind
+                ),
                 reason_code="COLOR_DISCRIMINATION_RESTRICTED_MAJOR",
                 province_adapter=province_adapter,
             )

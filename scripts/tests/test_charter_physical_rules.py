@@ -35,6 +35,232 @@ def plan_row(
 
 
 class CharterPhysicalRuleTests(unittest.TestCase):
+    def test_hybrid_scope_merges_only_source_supported_llm_names(self) -> None:
+        expression = {
+            "op": "EQ",
+            "field": "physical_exam.color_vision",
+            "value": "COLOR_WEAK",
+        }
+        deterministic = [
+            {
+                "normalized_rule": {
+                    "expression": expression,
+                    "scope": {
+                        "category": "物理类",
+                        "major_codes": ["1", "2"],
+                    },
+                    "major_names": ["应用化学", "化学工程与工艺"],
+                    "major_scope_items": [
+                        {
+                            "relation": "DIRECT",
+                            "source_name": "应用化学",
+                            "proposer": "DETERMINISTIC",
+                        },
+                        {
+                            "relation": "DIRECT",
+                            "source_name": "化学工程与工艺",
+                            "proposer": "DETERMINISTIC",
+                        },
+                    ],
+                },
+                "compile_status": "PENDING",
+            }
+        ]
+        llm = [
+            {
+                "normalized_rule": {
+                    "expression": expression,
+                    "scope": {"major_codes": ["1", "2", "3"]},
+                    "major_names": [
+                        "应用化学",
+                        "化学工程与工艺",
+                        "交通运输类",
+                    ],
+                    "evidence": [
+                        {
+                            "role": "MAJOR_SCOPE",
+                            "quote": (
+                                "应用化学、化学工程与工艺、"
+                                "交通运输类专业。"
+                            ),
+                        }
+                    ],
+                },
+                "compile_status": "VALID",
+            }
+        ]
+
+        result = MODULE.hybridize_physical_scope_candidates(
+            llm,
+            deterministic,
+            plan_rows=[
+                plan_row("物理类", "（01）", "1", "应用化学"),
+                plan_row("物理类", "（01）", "2", "化学工程与工艺"),
+                plan_row("物理类", "（01）", "3", "交通运输类"),
+            ],
+        )
+
+        self.assertEqual(len(result), 1)
+        rule = result[0]["normalized_rule"]
+        self.assertEqual(
+            rule["major_names"],
+            ["应用化学", "化学工程与工艺", "交通运输类"],
+        )
+        self.assertEqual(
+            rule["scope"]["major_codes"],
+            ["1", "2", "3"],
+        )
+        self.assertEqual(
+            rule["major_scope_status"],
+            "HYBRID_ADDED_LLM",
+        )
+        self.assertEqual(
+            {
+                item["source_name"]: item["proposer"]
+                for item in rule["major_scope_items"]
+            },
+            {
+                "应用化学": "HYBRID",
+                "化学工程与工艺": "HYBRID",
+                "交通运输类": "LLM",
+            },
+        )
+
+    def test_hybrid_scope_blocks_llm_name_without_scope_evidence(self) -> None:
+        expression = {
+            "op": "EQ",
+            "field": "physical_exam.color_vision",
+            "value": "COLOR_WEAK",
+        }
+        deterministic = [
+            {
+                "normalized_rule": {
+                    "expression": expression,
+                    "scope": {"major_codes": ["1"]},
+                    "major_names": ["应用化学"],
+                    "major_scope_items": [],
+                },
+                "compile_status": "PENDING",
+            }
+        ]
+        llm = [
+            {
+                "normalized_rule": {
+                    "expression": expression,
+                    "scope": {"major_codes": ["1", "9"]},
+                    "major_names": ["应用化学", "视觉传达设计"],
+                    "evidence": [
+                        {
+                            "role": "MAJOR_SCOPE",
+                            "quote": "应用化学专业。",
+                        }
+                    ],
+                },
+                "compile_status": "VALID",
+            }
+        ]
+
+        result = MODULE.hybridize_physical_scope_candidates(
+            llm,
+            deterministic,
+        )
+
+        rule = result[0]["normalized_rule"]
+        self.assertEqual(rule["major_names"], ["应用化学"])
+        self.assertEqual(rule["major_scope_status"], "NEEDS_REVIEW")
+        self.assertEqual(result[0]["compile_status"], "NEEDS_REVIEW")
+        self.assertIn(
+            "视觉传达设计",
+            result[0]["compile_reason"],
+        )
+
+    def test_hybrid_scope_applies_verified_exclusion_before_plan_binding(
+        self,
+    ) -> None:
+        expression = {
+            "op": "EQ",
+            "field": "physical_exam.color_vision",
+            "value": "COLOR_WEAK",
+        }
+        deterministic = [
+            {
+                "normalized_rule": {
+                    "expression": expression,
+                    "scope": {
+                        "category": "物理类",
+                        "major_codes": ["1", "2"],
+                    },
+                    "major_names": ["应用化学", "化学工程与工艺"],
+                    "major_scope_items": [
+                        {
+                            "relation": "DIRECT",
+                            "source_name": "应用化学",
+                            "proposer": "DETERMINISTIC",
+                        },
+                        {
+                            "relation": "DIRECT",
+                            "source_name": "化学工程与工艺",
+                            "proposer": "DETERMINISTIC",
+                        },
+                    ],
+                },
+                "compile_status": "VALID",
+            }
+        ]
+        quote = "应用化学专业；化学工程与工艺专业除外。"
+        llm = [
+            {
+                "normalized_rule": {
+                    "expression": expression,
+                    "scope": {
+                        "major_codes": ["1", "2"],
+                    },
+                    "major_names": ["应用化学"],
+                    "major_scope_items": [
+                        {
+                            "relation": "DIRECT",
+                            "source_name": "应用化学",
+                            "proposer": "LLM",
+                            "evidence": [
+                                {"quote": quote, "role": "MAJOR_SCOPE"}
+                            ],
+                        },
+                        {
+                            "relation": "EXCLUDED",
+                            "source_name": "化学工程与工艺",
+                            "proposer": "LLM",
+                            "evidence": [
+                                {"quote": quote, "role": "EXCEPTION"}
+                            ],
+                        },
+                    ],
+                },
+                "compile_status": "VALID",
+            }
+        ]
+
+        result = MODULE.hybridize_physical_scope_candidates(
+            llm,
+            deterministic,
+            plan_rows=[
+                plan_row("物理类", "（01）", "1", "应用化学"),
+                plan_row("物理类", "（01）", "2", "化学工程与工艺"),
+            ],
+        )
+
+        rule = result[0]["normalized_rule"]
+        self.assertEqual(rule["major_names"], ["应用化学"])
+        self.assertEqual(rule["scope"]["major_codes"], ["1"])
+        self.assertEqual(
+            rule["excluded_major_names"],
+            ["化学工程与工艺"],
+        )
+        self.assertEqual(
+            rule["major_scope_status"],
+            "HYBRID_ADDED_LLM",
+        )
+        self.assertEqual(result[0]["compile_status"], "VALID")
+
     def test_color_major_lists_drop_sentence_context_and_suffixes(self) -> None:
         text = (
             "1.轻度色觉异常（俗称色弱）不能录取的专业："
@@ -208,6 +434,18 @@ class CharterPhysicalRuleTests(unittest.TestCase):
         self.assertEqual(
             blind["normalized_rule"]["scope"]["major_codes"],
             ["16", "18", "21", "27", "29"],
+        )
+        blind_scope_items = {
+            item["source_name"]: item["relation"]
+            for item in blind["normalized_rule"]["major_scope_items"]
+        }
+        self.assertEqual(
+            blind_scope_items["动物医学"],
+            "INHERITED",
+        )
+        self.assertEqual(
+            blind_scope_items["应用气象学"],
+            "DIRECT",
         )
         self.assertEqual(
             discrimination_history["normalized_rule"]["scope"]["major_codes"],

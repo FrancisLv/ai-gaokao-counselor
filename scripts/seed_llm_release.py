@@ -34,11 +34,11 @@ RULE_EXTRACT_PROMPT_VERSION = "v9"
 RULE_EXTRACT_SCHEMA_KEY = "m8_rule_extract_v1"
 RULE_EXTRACT_SCHEMA_VERSION = "v7"
 RULE_EXTRACT_UNITS_PROMPT_KEY = "m8_rule_extract_units"
-RULE_EXTRACT_UNITS_PROMPT_VERSION = "v3"
-RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v2"
+RULE_EXTRACT_UNITS_PROMPT_VERSION = "v4"
+RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v3"
 RULE_EXTRACT_UNITS_SCHEMA_VERSION = "v1"
 RULE_REEXTRACT_UNITS_PROMPT_KEY = "m8_rule_reextract_units"
-RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v3"
+RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v4"
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
@@ -171,7 +171,15 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "此时 major_names 必须为空，不得伪造 MAJOR_SCOPE 证据，"
     "只记录准确的 CONDITION 原文，由服务端确定性绑定政策条款。"
     "不得补造原文没有的学校、专业、数值或条件。"
-    "scope_basis 和 major_names 只记录原文专业范围语义；专业代码绑定由确定性代码完成。"
+    "scope_basis、major_names 和 major_scope_items 只记录原文专业范围语义；"
+    "专业代码绑定由确定性代码完成。major_names 必须等于 DIRECT 与 INHERITED "
+    "条目中的 source_name 并集，EXCLUDED 与 ALL_MAJORS 不得混入 major_names。"
+    "major_scope_items 必须逐项说明范围关系：DIRECT 是当前条件直接点名的专业，"
+    "INHERITED 是当前条件通过“除上述第 N 条、除同…”等显式引用承接的范围，"
+    "EXCLUDED 是明确从范围中排除的专业，ALL_MAJORS 是原文明确全部专业。"
+    "每个范围条目都必须带自己的原文 evidence；INHERITED 还必须填写 inherits_from，"
+    "不得仅凭“色盲通常包含色弱”等常识推断继承。"
+    "LLM 只提出原文专业名称，不得展开专业类，不得改写成招生计划专业名称。"
     "规则不得输出 scope、major_group、major_code 或 major_codes；"
     "甚至原文给出代码时，也只能记录原文专业名称和范围依据。"
     "required_profile_fields 必须与 expression 实际引用字段完全一致。"
@@ -622,6 +630,7 @@ def rule_extract_units_schema() -> dict:
     ] + [
         "scope_basis",
         "major_names",
+        "major_scope_items",
         "evidence",
     ]
     rule_schema["properties"].pop("scope", None)
@@ -670,6 +679,78 @@ def rule_extract_units_schema() -> dict:
         "maxItems": 64,
         "uniqueItems": True,
         "items": {"type": "string", "minLength": 1, "maxLength": 128},
+    }
+    scope_item_evidence_schema = {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 4,
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["source_unit_id", "quote"],
+            "properties": {
+                "source_unit_id": {
+                    "type": "string",
+                    "pattern": "^rsu_[0-9a-f]{24}$",
+                },
+                "quote": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                },
+            },
+        },
+    }
+    rule_schema["properties"]["major_scope_items"] = {
+        "type": "array",
+        "minItems": 0,
+        "maxItems": 64,
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": [
+                "relation",
+                "source_name",
+                "evidence",
+            ],
+            "properties": {
+                "relation": {
+                    "type": "string",
+                    "enum": [
+                        "DIRECT",
+                        "INHERITED",
+                        "EXCLUDED",
+                        "ALL_MAJORS",
+                    ],
+                },
+                "source_name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                },
+                "inherits_from": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                },
+                "evidence": scope_item_evidence_schema,
+            },
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {
+                            "relation": {"const": "INHERITED"},
+                        }
+                    },
+                    "then": {"required": ["inherits_from"]},
+                    "else": {
+                        "properties": {
+                            "inherits_from": False,
+                        }
+                    },
+                }
+            ],
+        },
     }
     advisory_schema = {
         "type": "object",

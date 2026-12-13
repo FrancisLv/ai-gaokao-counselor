@@ -46,11 +46,11 @@ from import_rule_extraction_candidates import validate_candidate
 LEGACY_EXTRACTION_VERSION = "legacy-v1"
 SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
 SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
-SOURCE_UNIT_PROMPT_VERSION = "v3"
-SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v2"
+SOURCE_UNIT_PROMPT_VERSION = "v4"
+SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v3"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
-SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v3"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v4"
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 
 
@@ -1735,21 +1735,97 @@ class SourceUnitCharterRuleExtraction:
                 str(candidate.get("source_unit_id") or ""),
                 [],
             ).append(candidate)
-        merged: list[dict[str, Any]] = []
-        for unit in units:
-            deterministic = self._deterministic_physical_candidates(
+        deterministic_by_unit = {
+            unit.unit_id: self._deterministic_physical_candidates(
                 request,
                 unit,
                 units,
             )
+            for unit in units
+        }
+        all_deterministic = [
+            candidate
+            for values in deterministic_by_unit.values()
+            for candidate in values
+        ]
+        merged: list[dict[str, Any]] = []
+        for unit in units:
+            deterministic = deterministic_by_unit[unit.unit_id]
             model_candidates = candidates_by_unit.get(unit.unit_id, [])
             if not deterministic:
                 merged.extend(model_candidates)
                 continue
-            unit_candidates = prefer_deterministic_physical_candidates(
+            unit_candidates = physical.hybridize_physical_scope_candidates(
                 model_candidates,
                 deterministic,
+                plan_rows=[
+                    dict(row) for row in request.plan.rows
+                ],
+                province_adapter=request.plan.province_adapter,
+                inheritance_targets=all_deterministic,
             )
+            for candidate in unit_candidates:
+                normalized_rule = candidate.get("normalized_rule")
+                if (
+                    not isinstance(normalized_rule, dict)
+                    or "major_scope_status" not in normalized_rule
+                ):
+                    continue
+                candidate["scope_compilation"] = (
+                    self._deterministic_scope_compilation(
+                        request,
+                        normalized_rule,
+                    )
+                )
+                semantic_template = derive_candidate_rule_template(
+                    {
+                        "university_id": request.charter.university_id,
+                        "application_year": (
+                            request.charter.application_year
+                        ),
+                        "source_revision_id": (
+                            request.charter.source_revision_id
+                        ),
+                        "source_unit_id": unit.unit_id,
+                        "text_sha256": unit.text_sha256,
+                    },
+                    normalized_rule,
+                    [dict(row) for row in request.plan.rows],
+                    compiled_offers=list(
+                        candidate["scope_compilation"].get("offers")
+                        or ()
+                    ),
+                )
+                if semantic_template is not None:
+                    candidate["rule_template_semantic"] = (
+                        semantic_template
+                    )
+                if (
+                    candidate["scope_compilation"]["status"] == "COMPILED"
+                    and candidate.get("compile_status") != "NEEDS_REVIEW"
+                ):
+                    candidate["compile_status"] = "VALID"
+                    candidate["requires_manual_review"] = False
+                else:
+                    candidate["compile_status"] = "NEEDS_REVIEW"
+                    candidate["requires_manual_review"] = True
+                    diagnostics = (
+                        candidate["scope_compilation"].get(
+                            "diagnostics"
+                        )
+                        or [{}]
+                    )
+                    candidate["compile_reason"] = "; ".join(
+                        value
+                        for value in (
+                            str(candidate.get("compile_reason") or ""),
+                            str(
+                                diagnostics[0].get("code")
+                                or "HYBRID_MAJOR_SCOPE_INCOMPLETE"
+                            ),
+                        )
+                        if value
+                    )[:2000]
             merged.extend(unit_candidates)
             outcome = outcome_by_unit[unit.unit_id]
             rules = tuple(
@@ -1918,11 +1994,33 @@ class SourceUnitCharterRuleExtraction:
             normalized_rule = candidate.get("normalized_rule")
             if not isinstance(normalized_rule, dict):
                 continue
-            quote = self._physical_evidence_quote(unit.text)
+            expression = normalized_rule.get("expression")
+            condition_value = (
+                str(expression.get("value") or "")
+                if isinstance(expression, Mapping)
+                else ""
+            )
+            quote = self._physical_evidence_quote(
+                unit.text,
+                condition_value,
+            )
+            quote = physical._exact_source_substring(
+                unit.text,
+                quote,
+            )
             if not quote:
                 continue
             start = unit.text.index(quote)
-            evidence = [
+            evidence = {
+                "source_unit_id": unit.unit_id,
+                "quote": quote,
+                "role": "MAJOR_SCOPE",
+                "start_offset": start,
+                "end_offset": start + len(quote),
+                "quote_sha256": sha256_text(quote),
+                "source_unit_sha256": unit.text_sha256,
+            }
+            conditions = [
                 {
                     "source_unit_id": unit.unit_id,
                     "quote": quote,
@@ -1934,20 +2032,23 @@ class SourceUnitCharterRuleExtraction:
                 }
                 for role in ("CONDITION", "MAJOR_SCOPE")
             ]
-            normalized_rule["evidence"] = evidence
+            normalized_rule["evidence"] = conditions
+            norm_scope_items = normalized_rule.get("major_scope_items")
+            if isinstance(norm_scope_items, list):
+                for item in norm_scope_items:
+                    if not isinstance(item, dict):
+                        continue
+                    item["evidence"] = [
+                        {
+                            **evidence,
+                            "role": (
+                                "EXCEPTION"
+                                if item.get("relation") == "EXCLUDED"
+                                else "MAJOR_SCOPE"
+                            ),
+                        }
+                    ]
             normalized_rule["scope_basis"] = "NAMED_MAJORS"
-            normalized_rule["major_names"] = [
-                str(row.get("major_name") or "")
-                for row in request.plan.rows
-                if str(row.get("major_code") or "")
-                in {
-                    str(value)
-                    for value in (
-                        normalized_rule.get("scope") or {}
-                    ).get("major_codes")
-                    or ()
-                }
-            ]
             template = next(
                 (
                     item
@@ -2063,21 +2164,34 @@ class SourceUnitCharterRuleExtraction:
         }
 
     @staticmethod
-    def _physical_evidence_quote(text: str) -> str:
-        for sentence in re.split(r"(?<=[。；;])", text):
-            sentence = sentence.strip()
-            if sentence and any(
-                marker in sentence
-                for marker in ("色弱", "色盲", "色觉", "颜色")
-            ):
-                if "\n" in sentence:
-                    sentence = sentence.rsplit("\n", 1)[-1].strip()
-                sentence = re.sub(
-                    r"^[（(][一二三四五六七八九十0-9]+[）)]\s*",
-                    "",
-                    sentence,
-                )
-                return sentence
+    def _physical_evidence_quote(
+        text: str,
+        condition_value: str = "",
+    ) -> str:
+        markers_by_value = {
+            "COLOR_WEAK": ("色弱", "轻度色觉异常"),
+            "COLOR_BLIND": (
+                "色盲",
+                "色觉异常II度",
+                "色觉异常Ⅱ度",
+            ),
+            "IMPAIRED": (
+                "不能准确识别",
+                "不能准确在显示器上识别",
+            ),
+        }
+        markers = markers_by_value.get(condition_value, ("色弱", "色盲"))
+        for line in physical._logical_rule_lines(text):
+            if not any(marker in line for marker in markers):
+                continue
+            line = line.strip()
+            if "\n" in line:
+                line = line.rsplit("\n", 1)[-1].strip()
+            return re.sub(
+                r"^[（(][一二三四五六七八九十0-9]+[）)]\s*",
+                "",
+                line,
+            )
         return ""
 
     def _extract_batch(
@@ -2413,6 +2527,28 @@ class SourceUnitCharterRuleExtraction:
                     rule.get("evidence"),
                     requested_by_id,
                 )
+                has_structured_scope = "major_scope_items" in rule
+                scope_items = self._validated_major_scope_items(
+                    rule.get("major_scope_items"),
+                    major_names=major_names,
+                    evidence=evidence,
+                    units_by_id=requested_by_id,
+                )
+                scope_evidence = tuple(
+                    item
+                    for scope_item in scope_items
+                    for item in scope_item["evidence"]
+                )
+                evidence = tuple(
+                    {
+                        (
+                            str(item.get("source_unit_id") or ""),
+                            str(item.get("quote") or ""),
+                            str(item.get("role") or ""),
+                        ): item
+                        for item in (*evidence, *scope_evidence)
+                    }.values()
+                )
                 if disposition == "RULE" and not evidence:
                     raise RuleModelOutputMalformed(
                         "RULE_MODEL_OUTPUT_MALFORMED: rule evidence is required"
@@ -2427,6 +2563,37 @@ class SourceUnitCharterRuleExtraction:
                     )
                 scope_basis = str(rule.get("scope_basis") or "UNKNOWN")
                 major_names = rule.get("major_names") or []
+                proposed_names = [
+                    str(item["source_name"])
+                    for item in scope_items
+                    if item["relation"] in {"DIRECT", "INHERITED"}
+                ]
+                if has_structured_scope and scope_basis in {
+                    "NAMED_MAJORS",
+                    "MAJOR_GROUP",
+                    "SPECIAL_PLAN",
+                } and not proposed_names:
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: named scope requires "
+                        "a DIRECT or INHERITED scope item"
+                    )
+                if (
+                    has_structured_scope
+                    and scope_basis == "ALL_MAJORS_EXPLICIT"
+                    and not any(
+                        item["relation"] == "ALL_MAJORS"
+                        for item in scope_items
+                    )
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: ALL_MAJORS requires "
+                        "an ALL_MAJORS scope item"
+                    )
+                if major_names != list(dict.fromkeys(proposed_names)):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: major_names must equal "
+                        "DIRECT and INHERITED scope items"
+                    )
                 if (
                     disposition == "RULE"
                     and (scope_basis != "UNKNOWN" or major_names)
@@ -2440,6 +2607,12 @@ class SourceUnitCharterRuleExtraction:
                         "requires MAJOR_SCOPE evidence"
                     )
                 rule["evidence"] = list(evidence)
+                rule["major_scope_items"] = list(scope_items)
+                rule["excluded_major_names"] = [
+                    str(item["source_name"])
+                    for item in scope_items
+                    if item["relation"] == "EXCLUDED"
+                ]
                 _compile_controlled_rule_expression(rule, evidence)
                 rules.append(rule)
                 evidence_items.extend(evidence)
@@ -2756,6 +2929,218 @@ class SourceUnitCharterRuleExtraction:
             )
         return tuple(evidence)
 
+    def _validated_major_scope_items(
+        self,
+        raw_items: Any,
+        *,
+        major_names: list[str],
+        evidence: tuple[dict[str, Any], ...],
+        units_by_id: Mapping[str, RuleSourceUnit],
+    ) -> tuple[dict[str, Any], ...]:
+        if raw_items is None:
+            return self._legacy_major_scope_items(
+                major_names=major_names,
+                evidence=evidence,
+            )
+        if not isinstance(raw_items, list):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "major_scope_items must be an array"
+            )
+        scope_items: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for raw_item in raw_items:
+            if not isinstance(raw_item, Mapping):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "major scope item must be an object"
+                )
+            relation = str(raw_item.get("relation") or "")
+            if relation not in {
+                "DIRECT",
+                "INHERITED",
+                "EXCLUDED",
+                "ALL_MAJORS",
+            }:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "invalid major scope relation"
+                )
+            source_name = str(raw_item.get("source_name") or "").strip()
+            if not source_name or len(source_name) > 128:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "major scope source_name is invalid"
+                )
+            identity = (relation, physical._normalized_name(source_name))
+            if identity in seen:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "major scope item is duplicated"
+                )
+            seen.add(identity)
+            inherits_from = str(
+                raw_item.get("inherits_from") or ""
+            ).strip()
+            if relation == "INHERITED":
+                if (
+                    not inherits_from
+                    or not re.search(
+                        r"(?:第[一二三四五六七八九十百千零〇两0-9]+条|"
+                        r"上述|前述|前条|同)",
+                        inherits_from,
+                    )
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: inherited scope "
+                        "requires an explicit clause reference"
+                    )
+            elif inherits_from:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: inherits_from is only "
+                    "valid for INHERITED scope"
+                )
+            raw_scope_evidence = raw_item.get("evidence")
+            if not isinstance(raw_scope_evidence, list) or not raw_scope_evidence:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: major scope evidence "
+                    "is required"
+                )
+            role = (
+                "EXCEPTION"
+                if relation == "EXCLUDED"
+                else "MAJOR_SCOPE"
+            )
+            scope_evidence = self._validated_evidence(
+                [
+                    {
+                        **dict(item),
+                        "role": role,
+                    }
+                    for item in raw_scope_evidence
+                    if isinstance(item, Mapping)
+                ],
+                units_by_id,
+            )
+            if len(scope_evidence) != len(raw_scope_evidence):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "major scope evidence must be an object"
+                )
+            if relation != "ALL_MAJORS" and relation != "INHERITED":
+                normalized_name = physical._normalized_name(source_name)
+                if any(
+                    normalized_name.rstrip("专业")
+                    not in physical._normalized_name(item["quote"])
+                    for item in scope_evidence
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: major scope evidence "
+                        "does not contain its source name"
+                    )
+            if relation == "ALL_MAJORS" and not any(
+                re.search(
+                    r"(?:所有|全部)(?:当年)?(?:招生)?专业",
+                    physical._normalized_name(item["quote"]),
+                )
+                for item in scope_evidence
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: all-major scope requires "
+                    "explicit evidence"
+                )
+            if relation == "EXCLUDED" and not any(
+                re.search(
+                    r"除|不含|不包括|除外|排除",
+                    physical._normalized_name(item["quote"]),
+                )
+                for item in scope_evidence
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: excluded scope requires "
+                    "explicit exclusion evidence"
+                )
+            scope_items.append(
+                {
+                    "relation": relation,
+                    "source_name": source_name,
+                    "proposer": "LLM",
+                    **(
+                        {"inherits_from": inherits_from}
+                        if inherits_from
+                        else {}
+                    ),
+                    "evidence": list(scope_evidence),
+                }
+            )
+        if any(item["relation"] == "ALL_MAJORS" for item in scope_items):
+            if (
+                len(scope_items) != 1
+                or scope_items[0]["relation"] != "ALL_MAJORS"
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: ALL_MAJORS cannot be "
+                    "combined with named scope items"
+                )
+        return tuple(scope_items)
+
+    def _legacy_major_scope_items(
+        self,
+        *,
+        major_names: list[str],
+        evidence: tuple[dict[str, Any], ...],
+    ) -> tuple[dict[str, Any], ...]:
+        scope_evidence = [
+            item
+            for item in evidence
+            if item["role"] == "MAJOR_SCOPE"
+        ]
+        if major_names:
+            items: list[dict[str, Any]] = []
+            for name in major_names:
+                normalized_name = physical._normalized_name(name)
+                matching = [
+                    item
+                    for item in scope_evidence
+                    if normalized_name.rstrip("专业")
+                    in physical._normalized_name(item["quote"])
+                ]
+                if not matching:
+                    matching = scope_evidence[:1]
+                if not matching:
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: named rule scope "
+                        "requires MAJOR_SCOPE evidence"
+                    )
+                items.append(
+                    {
+                        "relation": "DIRECT",
+                        "source_name": name,
+                        "proposer": "LLM",
+                        "evidence": [
+                            dict(item)
+                            for item in matching
+                        ],
+                    }
+                )
+            return tuple(items)
+        if scope_evidence and any(
+            re.search(
+                r"(?:所有|全部)(?:当年)?(?:招生)?专业",
+                physical._normalized_name(item["quote"]),
+            )
+            for item in scope_evidence
+        ):
+            return (
+                {
+                    "relation": "ALL_MAJORS",
+                    "source_name": "所有专业",
+                    "proposer": "LLM",
+                    "evidence": list(scope_evidence),
+                },
+            )
+        return ()
+
     def _candidate_for_rule(
         self,
         request: CharterRuleExtractionRequest,
@@ -3026,9 +3411,13 @@ class LegacyCharterRuleExtraction:
                     templates[template["template_id"]] = template
                     candidate["rule_template_id"] = template["template_id"]
                 candidates.extend(
-                    prefer_deterministic_physical_candidates(
+                    physical.hybridize_physical_scope_candidates(
                         chunk_candidates,
                         physical_candidates,
+                        plan_rows=[
+                            dict(row) for row in request.plan.rows
+                        ],
+                        province_adapter=request.plan.province_adapter,
                     )
                 )
         except Exception as exc:

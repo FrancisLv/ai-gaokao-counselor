@@ -129,6 +129,18 @@ export function majorScopeBasisLabel(basis: string): string {
   );
 }
 
+export function majorScopeHybridStatusLabel(status: string): string {
+  return (
+    {
+      EXACT_MATCH: "模型与确定性范围一致",
+      HYBRID_ADDED_LLM: "已补入模型发现且有原文依据的范围条目",
+      HYBRID_ADDED_DETERMINISTIC: "已补入确定性代码发现的专业",
+      NEEDS_REVIEW: "专业范围证据存在冲突，需要人工复核",
+      DETERMINISTIC_ONLY: "仅使用确定性范围，模型未提供可比结果",
+    }[status] ?? "专业范围核验状态未知"
+  );
+}
+
 export function filterRuleSourceUnits(
   units: CharterRuleReviewSourceUnit[],
   filter: RuleSourceUnitFilter,
@@ -268,6 +280,12 @@ export function readinessBlockingLabel(reason: string): string {
       MAJOR_SCOPE_COMPILATION_MISSING: "规则尚未完成专业范围绑定",
       RULE_NOT_COMPILABLE: "规则尚未通过结构校验",
       RULE_MANUAL_REVIEW_REQUIRED: "规则仍需人工处理",
+      HYBRID_MAJOR_SCOPE_NEEDS_REVIEW: "专业范围证据存在冲突，需要人工复核",
+      HYBRID_MAJOR_SCOPE_CONFLICT: "模型与确定性专业范围存在冲突",
+      UNVERIFIED_LLM_SCOPE: "模型提出的专业缺少原文依据",
+      SCOPE_RELATION_CONFLICT: "专业范围关系互相冲突",
+      INHERITANCE_UNRESOLVED: "继承的专业范围无法唯一确认",
+      MAJOR_SCOPE_PLAN_MISSING: "部分原文专业未绑定到当前招生计划",
       NO_APPROVABLE_HARD_RULES: "当前章程没有可批准的硬规则",
       NO_PROJECTION: "尚未生成省份投影",
       PROJECTION_EXCEPTION: "存在专业映射异常",
@@ -350,6 +368,12 @@ export function humanizeReviewMessage(message: string): string {
     "RULE_NOT_COMPILABLE",
     "RULE_MANUAL_REVIEW_REQUIRED",
     "NO_APPROVABLE_HARD_RULES",
+    "HYBRID_MAJOR_SCOPE_NEEDS_REVIEW",
+    "HYBRID_MAJOR_SCOPE_CONFLICT",
+    "UNVERIFIED_LLM_SCOPE",
+    "SCOPE_RELATION_CONFLICT",
+    "INHERITANCE_UNRESOLVED",
+    "MAJOR_SCOPE_PLAN_MISSING",
   ]) {
     result = result.split(code).join(readinessBlockingLabel(code));
   }
@@ -377,6 +401,7 @@ export function scopeDiagnosticLabel(code: string): string {
       DETERMINISTIC_PHYSICAL_SCOPE_INCOMPLETE: "确定性体检范围未完整匹配",
       ALL_MAJORS_EVIDENCE_REQUIRED: "全部专业适用需要明确依据",
       ALL_MAJORS_EXCEPTIONS_APPLIED: "已扣除全专业规则的例外范围",
+      NAMED_MAJOR_EXCEPTIONS_APPLIED: "已扣除点名专业范围中的例外",
       AMBIGUOUS_GROUP_CONTEXT: "专业组上下文不唯一",
       MAJOR_GROUP_CONTEXT_COMPILED: "专业组范围已唯一匹配",
       MAJOR_SCOPE_MATCHED: "专业范围已匹配",

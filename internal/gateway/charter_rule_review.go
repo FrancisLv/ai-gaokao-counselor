@@ -25,8 +25,8 @@ const (
 	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
 	sourceUnitExtractionVersion     = "source-unit-v1"
 	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer    = "v3"
-	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v2"
+	sourceUnitReextractPromptVer    = "v4"
+	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v3"
 	sourceUnitExtractionSchemaVer   = "v1"
 	sourceUnitFeedbackEvidenceLimit = 64
 )

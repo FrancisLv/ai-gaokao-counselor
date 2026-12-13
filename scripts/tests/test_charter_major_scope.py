@@ -458,6 +458,51 @@ class CharterMajorScopeTests(unittest.TestCase):
         )
         self.assertEqual(result["missing_major_names"], ["园林"])
 
+    def test_named_scope_subtracts_evidence_backed_exclusion(self) -> None:
+        result = compile_major_scope(
+            scope_basis="NAMED_MAJORS",
+            major_names=("应用化学", "化学工程与工艺"),
+            evidence=(
+                {
+                    "role": "MAJOR_SCOPE",
+                    "quote": "应用化学、化学工程与工艺专业。",
+                },
+                {
+                    "role": "EXCEPTION",
+                    "quote": "化学工程与工艺专业除外。",
+                },
+            ),
+            allowed_contexts=(
+                {
+                    "province": "湖南",
+                    "application_year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            ),
+            plan_rows=(
+                plan_row(group="（01）", code="21", name="应用化学"),
+                plan_row(
+                    group="（01）",
+                    code="22",
+                    name="化学工程与工艺",
+                ),
+            ),
+            province_adapter=load_province_adapter("湖南", 2025),
+        )
+
+        self.assertEqual(result["status"], "COMPILED")
+        self.assertEqual(
+            [offer["major_name"] for offer in result["offers"]],
+            ["应用化学"],
+        )
+        self.assertEqual(
+            [offer["major_name"] for offer in result["diagnostics"][-1][
+                "excluded_offers"
+            ]],
+            ["化学工程与工艺"],
+        )
+
     def test_unknown_scope_never_compiles_even_when_names_are_present(self) -> None:
         result = compile_major_scope(
             scope_basis="UNKNOWN",

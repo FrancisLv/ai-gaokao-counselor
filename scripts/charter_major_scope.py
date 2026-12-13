@@ -585,8 +585,40 @@ def compile_major_scope(
         unique_offers[key]
         for key in sorted(unique_offers)
     )
+    excluded_offers, exception_reasons = _exception_excluded_offers(
+        evidence=evidence,
+        rows=scoped_rows,
+    )
+    excluded_keys = {
+        (
+            offer["province"],
+            offer["application_year"],
+            offer["category"],
+            offer["batch"],
+            offer["major_group"],
+            offer["major_code"],
+            offer["major_name"],
+        )
+        for offer in excluded_offers
+    }
+    offers = tuple(
+        offer
+        for offer in offers
+        if (
+            offer["province"],
+            offer["application_year"],
+            offer["category"],
+            offer["batch"],
+            offer["major_group"],
+            offer["major_code"],
+            offer["major_name"],
+        )
+        not in excluded_keys
+    )
     if basis not in SCOPE_BASES or not names:
         status = NEEDS_REVIEW
+    elif excluded_offers and not offers:
+        status = NOT_APPLICABLE
     elif offers and not missing_names:
         status = COMPILED
     elif offers:
@@ -608,12 +640,25 @@ def compile_major_scope(
         }
         for name in names
     ]
+    if excluded_offers:
+        diagnostics.append(
+            {
+                "code": "NAMED_MAJOR_EXCEPTIONS_APPLIED",
+                "excluded_offers": excluded_offers,
+                "exception_reasons": exception_reasons,
+                "adapter_version": province_adapter.adapter_version,
+                "adapter_sha256": province_adapter.adapter_sha256,
+                "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
+            }
+        )
     dependency = sha256_json(
         {
             "scope_basis": basis,
             "major_names": list(names),
             "evidence": list(evidence),
             "offers": list(offers),
+            "excluded_offers": excluded_offers,
+            "exception_reasons": exception_reasons,
             "adapter_version": province_adapter.adapter_version,
             "adapter_sha256": province_adapter.adapter_sha256,
             "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),

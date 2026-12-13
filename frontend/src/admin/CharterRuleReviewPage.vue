@@ -57,6 +57,7 @@ import {
   visibleRuleCandidates,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
+  majorScopeHybridStatusLabel,
   type CharterClause,
   type RuleSourceUnitFilter,
 } from "./charterRuleReviewModel";
@@ -1642,7 +1643,7 @@ function candidateRulePresentation(
     scope,
     logic:
       explanation?.summary ||
-      candidate.compile_reason ||
+      humanizeReviewMessage(candidate.compile_reason) ||
       "规则结构尚未生成中文解释。",
   };
 }
@@ -1689,6 +1690,21 @@ function candidateMajorNames(
         .filter(Boolean),
     ),
   ];
+}
+
+function candidateMajorScopeStatus(
+  candidate: CharterRuleReviewCandidate,
+): string {
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      major_scope_status?: unknown;
+    };
+    return typeof rule.major_scope_status === "string"
+      ? rule.major_scope_status
+      : "";
+  } catch {
+    return "";
+  }
 }
 
 interface CandidateEvidenceExcerpt {
@@ -2815,6 +2831,14 @@ function parseDiagnosticLocation(
               <div class="charter-rule-field" data-kind="scope">
                 <span>适用范围</span>
                 <p>{{ candidateRulePresentation(candidate).scope }}</p>
+                <small
+                  v-if="
+                    candidateMajorScopeStatus(candidate) ===
+                    'NEEDS_REVIEW'
+                  "
+                >
+                  {{ majorScopeHybridStatusLabel("NEEDS_REVIEW") }}
+                </small>
               </div>
               <div class="charter-rule-field" data-kind="logic">
                 <span>判断逻辑</span>

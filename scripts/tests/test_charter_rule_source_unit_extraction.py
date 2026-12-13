@@ -2466,6 +2466,10 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             result.source_units.units[0].unit_id,
         )
         self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertEqual(
+            candidate["normalized_rule"]["major_scope_status"],
+            "DETERMINISTIC_ONLY",
+        )
         evidence = candidate["normalized_rule"]["evidence"]
         self.assertTrue(evidence)
         self.assertTrue(
@@ -3600,7 +3604,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             [str(50 + index) for index in range(1, 13)],
         )
 
-    def test_physical_list_does_not_absorb_the_next_condition(
+    def test_physical_list_does_not_inherit_without_an_explicit_reference(
         self,
     ) -> None:
         text = (
@@ -3659,7 +3663,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             for candidate in result.candidates
         }
         self.assertEqual(scopes["COLOR_WEAK"], ["61"])
-        self.assertEqual(scopes["COLOR_BLIND"], ["61", "62"])
+        self.assertEqual(scopes["COLOR_BLIND"], ["62"])
 
     def test_attachment_color_rules_inherit_across_separate_units(self) -> None:
         text = (
@@ -3738,6 +3742,192 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             scopes["IMPAIRED"],
             ["71", "72", "73"],
         )
+
+    def test_hybrid_scope_validates_llm_proposal_and_resolves_inheritance(
+        self,
+    ) -> None:
+        text = (
+            "第二十四条 体检要求\n"
+            "1.轻度色觉异常（俗称色弱）不能录取的专业：化学。\n"
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常外，还包括动画、交通运输类。\n"
+        )
+        plan_rows = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "61",
+                "major_name": "化学",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（02）",
+                "major_code": "62",
+                "major_name": "动画",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（02）",
+                "major_code": "63",
+                "major_name": "交通运输类",
+                "major_note": "",
+            },
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "色盲" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "color-blind-hybrid",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": [
+                                    "化学",
+                                    "动画",
+                                    "交通运输类",
+                                ],
+                                "major_scope_items": [
+                                    {
+                                        "relation": "INHERITED",
+                                        "source_name": "化学",
+                                        "inherits_from": "上述第1条",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "动画",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "交通运输类",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                            }
+                                        ],
+                                    },
+                                ],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision"
+                                ],
+                                "expression": {
+                                    "op": "EQ",
+                                    "field": (
+                                        "physical_exam.color_vision"
+                                    ),
+                                    "value": "COLOR_BLIND",
+                                },
+                                "reason_code": (
+                                    "COLOR_BLIND_RESTRICTED_MAJOR"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                plan_rows=plan_rows,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        color_blind = next(
+            candidate
+            for candidate in result.candidates
+            if (
+                candidate.get("normalized_rule") or {}
+            ).get("expression", {}).get("value")
+            == "COLOR_BLIND"
+        )
+        rule = color_blind["normalized_rule"]
+        self.assertEqual(
+            rule["scope"]["major_codes"],
+            ["61", "62", "63"],
+        )
+        self.assertEqual(
+            rule["major_scope_status"],
+            "EXACT_MATCH",
+            color_blind,
+        )
+        scope_items = {
+            item["source_name"]: item
+            for item in rule["major_scope_items"]
+        }
+        self.assertEqual(
+            scope_items["交通运输类"]["proposer"],
+            "HYBRID",
+        )
+        self.assertEqual(
+            scope_items["化学"]["relation"],
+            "INHERITED",
+        )
+        self.assertTrue(
+            scope_items["化学"]["resolved_rule_keys"]
+        )
+        self.assertEqual(color_blind["compile_status"], "VALID")
 
     def test_one_school_physical_rule_covers_multiple_categories(self) -> None:
         text = (

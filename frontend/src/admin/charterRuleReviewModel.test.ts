@@ -12,6 +12,7 @@ import {
   filterCandidatesByMajorScope,
   groupReviewBlockers,
   humanizeReviewMessage,
+  majorScopeHybridStatusLabel,
   majorScopeStatusLabel,
   mapCandidatesToClauses,
   parseDiagnosticLabel,
@@ -87,6 +88,23 @@ describe("charter rule review model", () => {
     );
     expect(scopeDiagnosticLabel("AMBIGUOUS_GROUP_CONTEXT")).toBe(
       "专业组上下文不唯一",
+    );
+    expect(
+      humanizeReviewMessage(
+        "HYBRID_MAJOR_SCOPE_NEEDS_REVIEW; INHERITANCE_UNRESOLVED",
+      ),
+    ).toContain("专业范围证据存在冲突");
+  });
+
+  it("maps hybrid scope statuses to reviewer language", () => {
+    expect(majorScopeHybridStatusLabel("EXACT_MATCH")).toBe(
+      "模型与确定性范围一致",
+    );
+    expect(
+      majorScopeHybridStatusLabel("HYBRID_ADDED_LLM"),
+    ).toBe("已补入模型发现且有原文依据的范围条目");
+    expect(majorScopeHybridStatusLabel("NEEDS_REVIEW")).toBe(
+      "专业范围证据存在冲突，需要人工复核",
     );
   });
 

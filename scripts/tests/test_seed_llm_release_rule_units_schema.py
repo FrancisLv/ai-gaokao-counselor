@@ -43,12 +43,15 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         )
         rule_schema = unit_schema["properties"]["rules"]["items"]
         self.assertIn("evidence", rule_schema["required"])
+        self.assertIn("major_scope_items", rule_schema["required"])
         evidence_schema = rule_schema["properties"]["evidence"]["items"]
         self.assertEqual(
             set(evidence_schema["properties"]["role"]["enum"]),
             {"CONDITION", "MAJOR_SCOPE", "EXCEPTION", "SUPPORT"},
         )
         self.assertIn("MAJOR_SCOPE", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn("major_scope_items", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn("inherits_from", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
         self.assertIn(
             "scope_basis 为 NAMED_MAJORS",
             MODULE.RULE_EXTRACT_UNITS_SYSTEM,
