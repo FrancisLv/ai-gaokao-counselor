@@ -252,6 +252,8 @@ export function readinessBlockingLabel(reason: string): string {
       ADVISORY_REVIEW_PENDING: "资格风险提醒尚未审核",
       ADVISORY_EXTRACTION_MISSING: "提醒条款尚未形成结构化提醒",
       ADVISORY_BINDING_UNRESOLVED: "提醒专业范围无法绑定当前招生计划",
+      ADVISORY_RESOLUTION_INCOMPLETE: "仍有资格提醒处置事项未完成",
+      CHARTER_PUBLICATION_SUSPENDED: "章程发布已暂停",
       ADVISORY_POLICY_REFERENCE_UNRESOLVED:
         "提醒引用的政策条款尚未完成绑定",
       ADVISORY_POLICY_REFERENCE_STALE:
@@ -333,6 +335,8 @@ export function humanizeReviewMessage(message: string): string {
     "ADVISORY_REVIEW_PENDING",
     "ADVISORY_EXTRACTION_MISSING",
     "ADVISORY_BINDING_UNRESOLVED",
+    "ADVISORY_RESOLUTION_INCOMPLETE",
+    "CHARTER_PUBLICATION_SUSPENDED",
     "ADVISORY_POLICY_REFERENCE_UNRESOLVED",
     "ADVISORY_POLICY_REFERENCE_STALE",
     "COVERAGE_NO_RULE_RATIONALE_MISSING",

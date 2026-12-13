@@ -326,28 +326,30 @@ type RuleExtractionExperience struct {
 }
 
 type CharterRuleReview struct {
-	Batch                 CharterRuleReviewBatch         `json:"batch"`
-	Documents             []CharterRuleReviewDocument    `json:"documents"`
-	SelectedDocument      CharterRuleReviewDocument      `json:"selected_document"`
-	RevisionID            string                         `json:"revision_id"`
-	FullText              string                         `json:"full_text"`
-	ParseQuality          CharterParseQuality            `json:"parse_quality"`
-	Candidates            []CharterRuleReviewCandidate   `json:"candidates"`
-	Advisories            []CharterEligibilityAdvisory   `json:"advisories"`
-	SourceUnits           []CharterRuleReviewSourceUnit  `json:"source_units"`
-	Coverage              *CharterRuleReviewCoverage     `json:"coverage"`
-	Feedbacks             []CharterRuleReviewFeedback    `json:"feedbacks"`
-	Jobs                  []RuleReextractionJob          `json:"jobs"`
-	Experiences           []RuleExtractionExperience     `json:"experiences"`
-	PublishedSkill        *RuleExtractionSkill           `json:"published_skill"`
-	LatestDraftSkill      *RuleExtractionSkill           `json:"latest_draft_skill"`
-	DocumentReviewStatus  string                         `json:"document_review_status"`
-	ReviewCompletedBy     string                         `json:"review_completed_by"`
-	ReviewCompletedAt     string                         `json:"review_completed_at"`
-	FeedbackReasonOptions []RuleFeedbackReasonOption     `json:"feedback_reason_options"`
-	Readiness             CharterRuleExtractionReadiness `json:"readiness"`
-	ReviewValidity        string                         `json:"review_validity"`
-	ReviewBlockers        []CharterRuleReviewBlocker     `json:"review_blockers"`
+	Batch                 CharterRuleReviewBatch          `json:"batch"`
+	Documents             []CharterRuleReviewDocument     `json:"documents"`
+	SelectedDocument      CharterRuleReviewDocument       `json:"selected_document"`
+	RevisionID            string                          `json:"revision_id"`
+	FullText              string                          `json:"full_text"`
+	ParseQuality          CharterParseQuality             `json:"parse_quality"`
+	Candidates            []CharterRuleReviewCandidate    `json:"candidates"`
+	Advisories            []CharterEligibilityAdvisory    `json:"advisories"`
+	SourceUnits           []CharterRuleReviewSourceUnit   `json:"source_units"`
+	Coverage              *CharterRuleReviewCoverage      `json:"coverage"`
+	Feedbacks             []CharterRuleReviewFeedback     `json:"feedbacks"`
+	Jobs                  []RuleReextractionJob           `json:"jobs"`
+	Experiences           []RuleExtractionExperience      `json:"experiences"`
+	PublishedSkill        *RuleExtractionSkill            `json:"published_skill"`
+	LatestDraftSkill      *RuleExtractionSkill            `json:"latest_draft_skill"`
+	DocumentReviewStatus  string                          `json:"document_review_status"`
+	ReviewCompletedBy     string                          `json:"review_completed_by"`
+	ReviewCompletedAt     string                          `json:"review_completed_at"`
+	FeedbackReasonOptions []RuleFeedbackReasonOption      `json:"feedback_reason_options"`
+	Readiness             CharterRuleExtractionReadiness  `json:"readiness"`
+	ReviewValidity        string                          `json:"review_validity"`
+	ReviewBlockers        []CharterRuleReviewBlocker      `json:"review_blockers"`
+	ResolutionCases       []CharterAdvisoryResolutionCase `json:"resolution_cases"`
+	PublicationSuspension *CharterPublicationSuspension   `json:"publication_suspension"`
 }
 
 type RuleExtractionFeedbackInput struct {
@@ -1290,7 +1292,12 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	batchID string,
 	docID string,
 ) (CharterRuleReview, error) {
-	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
+	if err := p.requireAnyRole(
+		ctx,
+		accountID,
+		"RULE_REVIEWER",
+		"DATA_GOVERNANCE",
+	); err != nil {
 		return CharterRuleReview{}, err
 	}
 	batch, candidates, err := p.GetBatch(ctx, strings.TrimSpace(batchID))
@@ -1394,6 +1401,24 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		return CharterRuleReview{}, err
 	}
 	advisories, err := loadCharterEligibilityAdvisories(
+		ctx,
+		p.pool,
+		batchID,
+		selected.DocID,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	resolutionCases, err := loadCharterAdvisoryResolutionCases(
+		ctx,
+		p.pool,
+		batchID,
+		selected.DocID,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
+	publicationSuspension, err := loadCharterPublicationSuspension(
 		ctx,
 		p.pool,
 		batchID,
@@ -1544,6 +1569,8 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		Readiness:             readiness,
 		ReviewValidity:        reviewValidity,
 		ReviewBlockers:        reviewBlockers,
+		ResolutionCases:       resolutionCases,
+		PublicationSuspension: publicationSuspension,
 	}, nil
 }
 

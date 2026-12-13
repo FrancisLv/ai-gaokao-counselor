@@ -109,6 +109,27 @@ func loadCharterRuleReadiness(
 	if err != nil {
 		return charterRuleReadinessFacts{}, err
 	}
+	if err := querier.QueryRow(ctx, `
+		SELECT count(*)::int
+		FROM eligibility_advisory_resolution_case
+		WHERE batch_id = $1::uuid
+		  AND doc_id = $2
+		  AND status <> 'RESOLVED'`,
+		batchID,
+		docID,
+	).Scan(&facts.OpenResolutionCases); err != nil {
+		return charterRuleReadinessFacts{}, err
+	}
+	if err := querier.QueryRow(ctx, `
+		SELECT active
+		FROM charter_publication_suspension
+		WHERE batch_id = $1::uuid AND doc_id = $2`,
+		batchID,
+		docID,
+	).Scan(&facts.PublicationSuspended); err != nil &&
+		!errors.Is(err, pgx.ErrNoRows) {
+		return charterRuleReadinessFacts{}, err
+	}
 	var advisoryBindingBlockers []CharterRuleReviewBlocker
 	if options.ApprovalRequested && len(options.SelectedProvinces) > 0 {
 		advisoryBindingBlockers, err = eligibilityAdvisoryBindingBlockers(

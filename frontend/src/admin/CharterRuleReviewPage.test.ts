@@ -919,9 +919,130 @@ describe("charter rule review page", () => {
     expect(panel.text()).toContain("请联系数据治理补充政策资料");
     const approve = panel
       .findAll("button")
-      .find((button) => button.text() === "需先补充政策资料");
+      .find((button) => button.text() === "提交数据治理");
     expect(approve).toBeTruthy();
-    expect(approve!.attributes("disabled")).toBeDefined();
+    expect(approve!.attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("creates and processes advisory resolution cases", async () => {
+    const payload = eligibilityAdvisoryReviewPayload() as any;
+    payload.advisories[0].policy_reference_error_code =
+      "POLICY_REFERENCE_REQUIRED";
+    payload.advisories[0].policy_reference_error =
+      "该提醒引用的政策条款尚未收录。";
+    payload.resolution_cases = [
+      {
+        case_id: "case-1",
+        batch_id: "batch-1",
+        doc_id: "charter:00000000-0000-0000-0000-000000000001",
+        case_kind: "POLICY_GOVERNANCE",
+        status: "OPEN",
+        reason_code: "POLICY_REFERENCE_MISSING_OR_AMBIGUOUS",
+        rationale: "需要补充政策条款。",
+        advisory_ids: ["advisory-1"],
+        source_unit_ids: ["rsu_aaaaaaaaaaaaaaaaaaaaaaaa"],
+        dependency_sha256: "a".repeat(64),
+        created_by: "reviewer",
+        created_at: "2026-12-13T10:00:00Z",
+        updated_at: "2026-12-13T10:00:00Z",
+        events: [],
+      },
+    ];
+    let created: Record<string, unknown> = {};
+    let transitioned: Record<string, unknown> = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({
+            roles: ["RULE_REVIEWER", "DATA_GOVERNANCE"],
+          });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/advisory-resolution-cases/case-1:transition"
+        ) {
+          transitioned = JSON.parse(String(init?.body ?? "{}"));
+          const currentCase = payload.resolution_cases[0];
+          payload.resolution_cases = [];
+          return jsonResponse({
+            ...currentCase,
+            status: "IN_PROGRESS",
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1/resolution-cases"
+        ) {
+          created = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse({
+            ...payload.resolution_cases[0],
+            case_id: "case-2",
+          });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const start = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "开始处理")!;
+    await start.trigger("click");
+    let dialog = wrapper.get(".advisory-resolution-dialog");
+    await dialog
+      .findAll("button")
+      .find((button) => button.text() === "确认提交")!
+      .trigger("click");
+    await flushPromises();
+    expect(transitioned).toMatchObject({
+      action: "START",
+      expected_dependency_sha256: "a".repeat(64),
+    });
+
+    const createCaseButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "提交数据治理")!;
+    await createCaseButton.trigger("click");
+    dialog = wrapper.get(".advisory-resolution-dialog");
+    await dialog
+      .get(".advisory-review-note textarea")
+      .setValue("请补充《指导意见》第一条。");
+    await dialog
+      .findAll("button")
+      .find((button) => button.text() === "确认提交")!
+      .trigger("click");
+    await flushPromises();
+    expect(created).toMatchObject({
+      case_kind: "POLICY_GOVERNANCE",
+      reason_code: "POLICY_REFERENCE_MISSING_OR_AMBIGUOUS",
+      rationale: "请补充《指导意见》第一条。",
+    });
     wrapper.unmount();
   });
 

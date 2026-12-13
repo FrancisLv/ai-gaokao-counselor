@@ -6,6 +6,7 @@ import {
   approveCharterRuleSet,
   confirmAdminCharterRuleAllMajors,
   completeAdminCharterRuleExtractionReview,
+  createAdminCharterAdvisoryResolutionCase,
   GatewayError,
   getCharterRuleSetReadiness,
   getAdminCharterRuleReview,
@@ -17,9 +18,11 @@ import {
   publishAdminRuleExtractionSkill,
   retryAdminRuleReextractionJob,
   reviewAdminCharterEligibilityAdvisory,
+  setAdminCharterPublicationSuspension,
   setAdminCharterRuleSourceUnitDisposition,
   submitAdminRuleExtractionFeedback,
   suspendCharterRuleSetProvince,
+  transitionAdminCharterAdvisoryResolutionCase,
 } from "../api/gateway";
 import type {
   AdminExtractionBatch,
@@ -28,8 +31,10 @@ import type {
   AdminCharterRuleSetReadiness,
   AdminSession,
   CharterParseDiagnostic,
+  CharterAdvisoryResolutionCase,
   CharterEligibilityAdvisory,
   CharterRuleReview,
+  CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
   CharterRuleReviewEvidence,
   CharterRuleReviewFeedback,
@@ -136,6 +141,9 @@ const canReview = computed(() =>
 const canPublish = computed(() =>
   session.value.roles.includes("RULE_PUBLISHER"),
 );
+const canGovernData = computed(() =>
+  session.value.roles.includes("DATA_GOVERNANCE"),
+);
 const candidates = computed(() =>
   visibleRuleCandidates(
     review.value?.candidates ?? [],
@@ -148,6 +156,15 @@ const pendingAdvisoryCount = computed(
       (advisory) => advisory.review_status === "PENDING",
     ).length,
 );
+const resolutionCases = computed(
+  () => review.value?.resolution_cases ?? [],
+);
+const activeResolutionCases = computed(() =>
+  resolutionCases.value.filter((item) => item.status !== "RESOLVED"),
+);
+const publicationSuspension = computed(
+  () => review.value?.publication_suspension ?? null,
+);
 const advisoryUnderReview = ref<CharterEligibilityAdvisory | null>(null);
 const advisoryDecision = ref<"APPROVED" | "REJECTED">("APPROVED");
 const advisoryReviewNote = ref("");
@@ -159,6 +176,24 @@ const advisoryResult = ref<{
   message: string;
 } | null>(null);
 const refreshAfterAdvisoryResult = ref(false);
+const resolutionDialog = ref<{
+  mode: "CREATE" | "TRANSITION" | "SUSPENSION";
+  title: string;
+  description: string;
+  advisory?: CharterEligibilityAdvisory;
+  caseKind?: "POLICY_GOVERNANCE" | "PLAN_BINDING_RESOLUTION";
+  caseItem?: CharterAdvisoryResolutionCase;
+  action?:
+    | "START"
+    | "RESOLVE"
+    | "UNRESOLVABLE"
+    | "REVIEW_ACCEPT"
+    | "REOPEN";
+  suspended?: boolean;
+  note: string;
+  submitting: boolean;
+  error: string;
+} | null>(null);
 const charterApprovalBlockers = computed(() => {
   if (!review.value?.readiness) return [];
   return groupReviewBlockers(
@@ -423,7 +458,9 @@ const selectedReasonDescription = computed(
     )?.description ?? "",
 );
 const feedbackTitle = computed(() =>
-  feedbackKind.value === "WRONG_RULE"
+  feedbackReasonCode.value === "MISSING_SCOPE"
+    ? "重新抽取提醒范围"
+    : feedbackKind.value === "WRONG_RULE"
     ? "反馈这条规则抽取错误"
     : "反馈这里漏掉了规则",
 );
@@ -598,6 +635,179 @@ function advisoryTitle(advisory: CharterEligibilityAdvisory): string {
   title = title.replace(/[，,]?所有专业请谨慎填报[。.]?$/, "");
   title = title.replace(/谨慎填报的?专业$/, "").replace(/者$/, "");
   return title.trim() || "体检提醒";
+}
+
+function resolutionCaseKindLabel(
+  kind: CharterAdvisoryResolutionCase["case_kind"],
+): string {
+  return {
+    POLICY_GOVERNANCE: "政策依据治理",
+    ADVISORY_SCOPE_REEXTRACTION: "提醒范围重抽",
+    PLAN_BINDING_RESOLUTION: "计划范围核对",
+  }[kind];
+}
+
+function resolutionCaseStatusLabel(
+  status: CharterAdvisoryResolutionCase["status"],
+): string {
+  return {
+    OPEN: "待处理",
+    IN_PROGRESS:
+      "数据治理处理中",
+    PENDING_REVIEW: "待审核员复核",
+    RESOLVED: "已恢复",
+    UNRESOLVABLE: "无法处理",
+  }[status];
+}
+
+function activeResolutionCaseForAdvisory(
+  advisoryID: string,
+): CharterAdvisoryResolutionCase | null {
+  return (
+    activeResolutionCases.value.find((item) =>
+      item.advisory_ids.includes(advisoryID),
+    ) ?? null
+  );
+}
+
+function advisoryForBlocker(
+  blocker: CharterRuleReviewBlocker,
+): CharterEligibilityAdvisory | null {
+  if (!blocker.source_unit_id) return null;
+  return (
+    advisories.value.find(
+      (item) => item.source_unit_id === blocker.source_unit_id,
+    ) ?? null
+  );
+}
+
+function openCreateResolutionCase(
+  advisory: CharterEligibilityAdvisory,
+  caseKind: "POLICY_GOVERNANCE" | "PLAN_BINDING_RESOLUTION",
+): void {
+  resolutionDialog.value = {
+    mode: "CREATE",
+    title:
+      caseKind === "POLICY_GOVERNANCE"
+        ? "提交政策依据治理"
+        : "提交计划范围核对",
+    description:
+      caseKind === "POLICY_GOVERNANCE"
+        ? "数据治理将核对并补充官方政策文件、修订版和具体条款。"
+        : "数据治理将核对提醒专业范围与当前招生计划的绑定关系。",
+    advisory,
+    caseKind,
+    note: "",
+    submitting: false,
+    error: "",
+  };
+}
+
+function openTransitionResolutionCase(
+  caseItem: CharterAdvisoryResolutionCase,
+  action:
+    | "START"
+    | "RESOLVE"
+    | "UNRESOLVABLE"
+    | "REVIEW_ACCEPT"
+    | "REOPEN",
+): void {
+  const actionTitle = {
+    START: "开始处理",
+    RESOLVE: "提交处理结果",
+    UNRESOLVABLE: "标记无法处理",
+    REVIEW_ACCEPT: "复核通过",
+    REOPEN: "重新打开事项",
+  }[action];
+  resolutionDialog.value = {
+    mode: "TRANSITION",
+    title: actionTitle,
+    description: resolutionCaseKindLabel(caseItem.case_kind),
+    caseItem,
+    action,
+    note: "",
+    submitting: false,
+    error: "",
+  };
+}
+
+function openPublicationSuspension(suspended: boolean): void {
+  resolutionDialog.value = {
+    mode: "SUSPENSION",
+    title: suspended ? "暂停章程发布" : "恢复章程发布",
+    description: suspended
+      ? "暂停后该章程不能批准或发布；问题解决后可以重新打开。"
+      : "恢复前请确认相关政策和专业范围已经完成复核。",
+    suspended,
+    note: "",
+    submitting: false,
+    error: "",
+  };
+}
+
+function closeResolutionDialog(): void {
+  if (resolutionDialog.value?.submitting) return;
+  resolutionDialog.value = null;
+}
+
+async function submitResolutionDialog(): Promise<void> {
+  const dialog = resolutionDialog.value;
+  const current = review.value;
+  if (!dialog || !current) return;
+  const note = dialog.note.trim();
+  if (dialog.mode !== "TRANSITION" || dialog.action !== "START") {
+    if (!note) {
+      dialog.error = "请填写处理说明。";
+      return;
+    }
+  }
+  dialog.submitting = true;
+  dialog.error = "";
+  try {
+    if (dialog.mode === "CREATE" && dialog.advisory && dialog.caseKind) {
+      await createAdminCharterAdvisoryResolutionCase({
+        batchId: current.batch.batch_id,
+        docId: current.selected_document.doc_id,
+        advisoryId: dialog.advisory.advisory_id,
+        caseKind: dialog.caseKind,
+        reasonCode:
+          dialog.caseKind === "POLICY_GOVERNANCE"
+            ? "POLICY_REFERENCE_MISSING_OR_AMBIGUOUS"
+            : "PLAN_BINDING_UNRESOLVED",
+        rationale: note,
+        idempotencyKey: newKey("advisory-resolution-case"),
+      });
+    } else if (
+      dialog.mode === "TRANSITION" &&
+      dialog.caseItem &&
+      dialog.action
+    ) {
+      await transitionAdminCharterAdvisoryResolutionCase({
+        caseId: dialog.caseItem.case_id,
+        action: dialog.action,
+        note,
+        expectedDependencySha256: dialog.caseItem.dependency_sha256,
+        idempotencyKey: newKey("advisory-resolution-transition"),
+      });
+    } else if (dialog.mode === "SUSPENSION") {
+      await setAdminCharterPublicationSuspension({
+        batchId: current.batch.batch_id,
+        docId: current.selected_document.doc_id,
+        suspended: Boolean(dialog.suspended),
+        reason: note,
+        expectedDependencySha256:
+          publicationSuspension.value?.dependency_sha256 ?? "",
+        idempotencyKey: newKey("charter-publication-suspension"),
+      });
+    }
+    resolutionDialog.value = null;
+    await loadReview();
+  } catch (cause) {
+    dialog.error = humanizeReviewMessage(
+      cause instanceof Error ? cause.message : String(cause),
+    );
+    dialog.submitting = false;
+  }
 }
 
 function completeAdvisoryReviewSuccess(
@@ -1116,6 +1326,11 @@ function openMissingFeedback(clause: CharterClause): void {
   feedbackValidationError.value = "";
   feedbackResult.value = null;
   feedbackEvidenceIDs.value = [];
+}
+
+function openAdvisoryScopeReextract(clause: CharterClause): void {
+  openMissingFeedback(clause);
+  feedbackReasonCode.value = "MISSING_SCOPE";
 }
 
 function inferredAffectedMajorNames(text: string): string {
@@ -1684,6 +1899,138 @@ function parseDiagnosticLocation(
     <p v-if="error" class="admin-alert error">{{ error }}</p>
     <p v-if="notice" class="admin-alert success">{{ notice }}</p>
 
+    <section
+      v-if="
+        review &&
+        (
+          resolutionCases.length ||
+          publicationSuspension?.active ||
+          canReview
+        )
+      "
+      class="admin-panel advisory-resolution-summary"
+    >
+      <header class="charter-panel-header">
+        <div>
+          <span class="panel-kicker">阻断处置</span>
+          <h2>
+            {{
+              publicationSuspension?.active
+                ? "章程发布已暂停"
+                : "资格提醒处置事项"
+            }}
+          </h2>
+          <p>
+            {{
+              activeResolutionCases.length
+                ? `还有 ${activeResolutionCases.length} 项待处理或待复核。`
+                : "没有未完成的资格提醒处置事项。"
+            }}
+          </p>
+        </div>
+        <div class="admin-page-actions">
+          <button
+            v-if="canReview && !publicationSuspension?.active"
+            type="button"
+            class="secondary compact-button"
+            :disabled="busy"
+            @click="openPublicationSuspension(true)"
+          >
+            暂停发布
+          </button>
+          <button
+            v-if="canReview && publicationSuspension?.active"
+            type="button"
+            :disabled="busy"
+            @click="openPublicationSuspension(false)"
+          >
+            恢复发布
+          </button>
+        </div>
+      </header>
+      <p
+        v-if="publicationSuspension?.active"
+        class="admin-alert warning"
+      >
+        {{ publicationSuspension.reason }} ·
+        {{ publicationSuspension.changed_by }}
+      </p>
+      <div v-if="resolutionCases.length" class="advisory-resolution-list">
+        <article
+          v-for="item in resolutionCases"
+          :key="item.case_id"
+          class="advisory-resolution-card"
+          :data-status="item.status.toLowerCase()"
+        >
+          <div>
+            <span class="admin-chip">
+              {{ resolutionCaseKindLabel(item.case_kind) }}
+            </span>
+            <strong>{{ resolutionCaseStatusLabel(item.status) }}</strong>
+            <p>{{ item.rationale }}</p>
+            <small>
+              影响 {{ item.advisory_ids.length }} 条提醒 ·
+              {{ item.created_by }}
+            </small>
+            <small v-if="item.dependency_stale" class="error">
+              依赖内容已变化，请重新打开事项后再次处理。
+            </small>
+          </div>
+          <div class="advisory-resolution-actions">
+            <button
+              v-if="canGovernData && item.status === 'OPEN'"
+              type="button"
+              class="secondary compact-button"
+              :disabled="busy || item.dependency_stale"
+              @click="openTransitionResolutionCase(item, 'START')"
+            >
+              开始处理
+            </button>
+            <button
+              v-if="canGovernData && item.status === 'IN_PROGRESS'"
+              type="button"
+              class="compact-button"
+              :disabled="busy || item.dependency_stale"
+              @click="openTransitionResolutionCase(item, 'RESOLVE')"
+            >
+              提交处理结果
+            </button>
+            <button
+              v-if="canGovernData && item.status === 'IN_PROGRESS'"
+              type="button"
+              class="secondary compact-button"
+              :disabled="busy || item.dependency_stale"
+              @click="openTransitionResolutionCase(item, 'UNRESOLVABLE')"
+            >
+              无法处理
+            </button>
+            <button
+              v-if="canReview && item.status === 'PENDING_REVIEW'"
+              type="button"
+              class="compact-button"
+              :disabled="busy || item.dependency_stale"
+              @click="openTransitionResolutionCase(item, 'REVIEW_ACCEPT')"
+            >
+              复核通过
+            </button>
+            <button
+              v-if="
+                canReview &&
+                (item.status === 'PENDING_REVIEW' ||
+                  item.status === 'UNRESOLVABLE')
+              "
+              type="button"
+              class="secondary compact-button"
+              :disabled="busy"
+              @click="openTransitionResolutionCase(item, 'REOPEN')"
+            >
+              重新打开
+            </button>
+          </div>
+        </article>
+      </div>
+    </section>
+
     <section v-if="!authRequired" class="admin-panel charter-review-picker">
       <label>
         抽取批次
@@ -2190,6 +2537,15 @@ function parseDiagnosticLocation(
               >
                 处理异常
               </button>
+              <button
+                v-if="clause.sourceUnit?.disposition === 'UNSUPPORTED'"
+                type="button"
+                class="secondary compact-button"
+                :disabled="busy"
+                @click.stop="openAdvisoryScopeReextract(clause)"
+              >
+                重新抽取
+              </button>
               <span
                 v-if="clause.sourceUnit?.disposition === 'OUT_OF_V1_SCOPE'"
                 class="admin-status"
@@ -2312,6 +2668,46 @@ function parseDiagnosticLocation(
               <small>{{ blocker.message }}</small>
             </li>
           </ul>
+          <div
+            v-for="blocker in reviewBlockers.filter(
+              (item) => item.code === 'ADVISORY_BINDING_UNRESOLVED',
+            )"
+            :key="`${blocker.code}-${blocker.source_unit_id}`"
+            class="advisory-resolution-inline-action"
+          >
+            <span>{{ blocker.message }}</span>
+            <button
+              v-if="advisoryForBlocker(blocker)"
+              type="button"
+              class="secondary compact-button"
+              :disabled="
+                busy ||
+                Boolean(
+                  activeResolutionCaseForAdvisory(
+                    advisoryForBlocker(blocker)?.advisory_id ?? '',
+                  ),
+                )
+              "
+              @click="
+                openCreateResolutionCase(
+                  advisoryForBlocker(blocker)!,
+                  'PLAN_BINDING_RESOLUTION',
+                )
+              "
+            >
+              {{
+                activeResolutionCaseForAdvisory(
+                  advisoryForBlocker(blocker)?.advisory_id ?? '',
+                )
+                  ? resolutionCaseStatusLabel(
+                      activeResolutionCaseForAdvisory(
+                        advisoryForBlocker(blocker)?.advisory_id ?? '',
+                      )!.status,
+                    )
+                  : "提交计划范围核对"
+              }}
+            </button>
+          </div>
         </div>
         <div class="charter-rule-list">
           <article
@@ -2596,22 +2992,46 @@ function parseDiagnosticLocation(
                   审核说明：{{ advisory.review_note }}
                 </p>
                 <div class="charter-rule-actions advisory-review-actions">
+                  <span
+                    v-if="
+                      activeResolutionCaseForAdvisory(advisory.advisory_id)
+                    "
+                    class="admin-status"
+                    data-tone="warning"
+                  >
+                    {{
+                      resolutionCaseStatusLabel(
+                        activeResolutionCaseForAdvisory(
+                          advisory.advisory_id,
+                        )!.status,
+                      )
+                    }}
+                  </span>
                   <button
                     type="button"
                     class="charter-complete-review-button advisory-confirm-button"
                     :disabled="
-                    busy ||
-                    advisory.review_status !== 'PENDING' ||
-                    Boolean(advisory.policy_reference_error)
+                      busy ||
+                      advisory.review_status !== 'PENDING' ||
+                      Boolean(
+                        activeResolutionCaseForAdvisory(advisory.advisory_id),
+                      )
                     "
-                    @click="openAdvisoryReview(advisory, 'APPROVED')"
+                    @click="
+                      advisory.policy_reference_error
+                        ? openCreateResolutionCase(
+                            advisory,
+                            'POLICY_GOVERNANCE',
+                          )
+                        : openAdvisoryReview(advisory, 'APPROVED')
+                    "
                   >
                   {{
                     advisory.policy_reference_error_code ===
                     "POLICY_REVISION_STALE"
                       ? "政策依据需重新审核"
                       : advisory.policy_reference_error
-                      ? "需先补充政策资料"
+                      ? "提交数据治理"
                       : "确认提醒"
                   }}
                   </button>
@@ -2632,6 +3052,84 @@ function parseDiagnosticLocation(
         </section>
       </article>
     </section>
+
+    <div
+      v-if="resolutionDialog"
+      class="coverage-modal-backdrop"
+      @click.self="closeResolutionDialog"
+    >
+      <section
+        class="coverage-modal advisory-resolution-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="advisory-resolution-dialog-title"
+      >
+        <header class="advisory-review-dialog-header">
+          <div>
+            <span class="panel-kicker">资格提醒处置事项</span>
+            <h2 id="advisory-resolution-dialog-title">
+              {{ resolutionDialog.title }}
+            </h2>
+            <p>{{ resolutionDialog.description }}</p>
+          </div>
+          <button
+            type="button"
+            class="advisory-review-close"
+            aria-label="关闭处置事项弹窗"
+            :disabled="resolutionDialog.submitting"
+            @click="closeResolutionDialog"
+          >
+            ×
+          </button>
+        </header>
+        <label class="feedback-note-field advisory-review-note">
+          <span class="feedback-note-heading">
+            <strong>处理说明</strong>
+            <small>
+              {{
+                resolutionDialog.mode === "TRANSITION" &&
+                resolutionDialog.action === "START"
+                  ? "可选"
+                  : "必填，会绑定当前审核人和依赖快照"
+              }}
+            </small>
+          </span>
+          <textarea
+            v-model="resolutionDialog.note"
+            rows="4"
+            maxlength="1000"
+            placeholder="请写明判断依据、需要补充的资料或无法处理的原因。"
+          />
+        </label>
+        <p
+          v-if="resolutionDialog.error"
+          class="admin-alert error"
+        >
+          {{ resolutionDialog.error }}
+        </p>
+        <footer>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="resolutionDialog.submitting"
+            @click="closeResolutionDialog"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            :disabled="resolutionDialog.submitting"
+            @click="submitResolutionDialog"
+          >
+            {{
+              resolutionDialog.submitting
+                ? "正在提交…"
+                : "确认提交"
+            }}
+          </button>
+        </footer>
+      </section>
+    </div>
 
     <div
       v-if="advisoryUnderReview"

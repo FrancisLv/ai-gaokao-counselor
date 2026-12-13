@@ -49,6 +49,8 @@ type charterRuleReadinessFacts struct {
 	PromptVersion        string
 	SchemaKey            string
 	SchemaVersion        string
+	OpenResolutionCases  int
+	PublicationSuspended bool
 }
 
 type charterReviewAttestation struct {
@@ -303,6 +305,30 @@ func evaluateCharterRuleReadiness(
 		blocker.Stage = charterRuleReviewStageCompletion
 		blocker.Severity = charterRuleBlockerSeverity
 		readiness.Blockers = append(readiness.Blockers, blocker)
+	}
+	if facts.OpenResolutionCases > 0 {
+		readiness.Blockers = append(
+			readiness.Blockers,
+			charterReadinessBlocker(
+				"ADVISORY_RESOLUTION_INCOMPLETE",
+				"仍有资格提醒处置事项未完成或尚未复核。",
+				charterRuleReviewStageCompletion,
+				"",
+				"",
+			),
+		)
+	}
+	if facts.PublicationSuspended {
+		readiness.Blockers = append(
+			readiness.Blockers,
+			charterReadinessBlocker(
+				"CHARTER_PUBLICATION_SUSPENDED",
+				"该章程已由审核员暂停发布，恢复前不能批准规则集。",
+				charterRuleReviewStageApproval,
+				"",
+				"",
+			),
+		)
 	}
 	if facts.ReviewStatus != "COMPLETED" {
 		readiness.Blockers = append(

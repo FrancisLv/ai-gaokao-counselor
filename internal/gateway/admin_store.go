@@ -185,6 +185,9 @@ type AdminStore interface {
 	ConfirmCharterRuleAllMajors(context.Context, string, CharterRuleScopeConfirmationInput) (CharterRuleReview, error)
 	SetCharterRuleSourceUnitDisposition(context.Context, string, CharterRuleSourceUnitDispositionInput) (CharterRuleReview, error)
 	ReviewCharterEligibilityAdvisory(context.Context, string, CharterEligibilityAdvisoryReviewInput) (CharterEligibilityAdvisoryReviewResult, error)
+	CreateCharterAdvisoryResolutionCase(context.Context, string, CharterAdvisoryResolutionCaseInput) (CharterAdvisoryResolutionCase, error)
+	TransitionCharterAdvisoryResolutionCase(context.Context, string, CharterAdvisoryResolutionTransitionInput) (CharterAdvisoryResolutionCase, error)
+	SetCharterPublicationSuspension(context.Context, string, CharterPublicationSuspensionInput) (CharterPublicationSuspension, error)
 	PublishRuleExtractionSkill(context.Context, string, string) (RuleExtractionSkill, error)
 	PromoteCandidate(context.Context, string, string) (string, int, error)
 	AttestCoverage(context.Context, string, string, string, map[string]any, string) error
@@ -270,6 +273,27 @@ func (p *PostgresAdmin) RequireRole(ctx context.Context, accountID, role string)
 		return ErrAdminForbidden
 	}
 	return nil
+}
+
+func (p *PostgresAdmin) requireAnyRole(
+	ctx context.Context,
+	accountID string,
+	allowed ...string,
+) error {
+	roles, err := p.Roles(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	wanted := make(map[string]bool, len(allowed))
+	for _, role := range allowed {
+		wanted[role] = true
+	}
+	for _, role := range roles {
+		if wanted[role] {
+			return nil
+		}
+	}
+	return ErrAdminForbidden
 }
 
 func (p *PostgresAdmin) RequireAdmin(ctx context.Context, accountID string) error {

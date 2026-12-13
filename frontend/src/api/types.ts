@@ -1237,6 +1237,61 @@ export interface CharterEligibilityAdvisoryReviewResult {
   review_note: string;
 }
 
+export interface CharterAdvisoryResolutionEvent {
+  event_id: string;
+  event_type:
+    | "CREATED"
+    | "LINKED"
+    | "STARTED"
+    | "RESOLVED"
+    | "UNRESOLVABLE"
+    | "REVIEW_ACCEPTED"
+    | "REOPENED";
+  from_status: string;
+  to_status: string;
+  actor_id: string;
+  actor_role: string;
+  note: string;
+  dependency_sha256: string;
+  created_at: string;
+}
+
+export interface CharterAdvisoryResolutionCase {
+  case_id: string;
+  batch_id: string;
+  doc_id: string;
+  case_kind:
+    | "POLICY_GOVERNANCE"
+    | "ADVISORY_SCOPE_REEXTRACTION"
+    | "PLAN_BINDING_RESOLUTION";
+  status:
+    | "OPEN"
+    | "IN_PROGRESS"
+    | "PENDING_REVIEW"
+    | "RESOLVED"
+    | "UNRESOLVABLE";
+  reason_code: string;
+  rationale: string;
+  advisory_ids: string[];
+  source_unit_ids: string[];
+  dependency_sha256: string;
+  dependency_stale: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  events: CharterAdvisoryResolutionEvent[];
+}
+
+export interface CharterPublicationSuspension {
+  batch_id: string;
+  doc_id: string;
+  active: boolean;
+  reason: string;
+  dependency_sha256: string;
+  changed_by: string;
+  changed_at: string;
+}
+
 export interface CharterRuleReviewCoverage {
   extraction_contract_version: string;
   unitization_version: string;
@@ -1288,6 +1343,8 @@ export interface CharterRuleReview {
   review_validity: "VALID" | "STALE" | "LEGACY";
   review_blockers: CharterRuleReviewBlocker[];
   feedback_reason_options: RuleFeedbackReasonOption[];
+  resolution_cases?: CharterAdvisoryResolutionCase[];
+  publication_suspension?: CharterPublicationSuspension | null;
 }
 
 export interface CharterRuleExtractionReadiness {

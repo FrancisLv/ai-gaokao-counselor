@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -890,6 +891,92 @@ func TestEligibilityAdvisoryReviewRequiresNoteOnlyWhenRejected(t *testing.T) {
 	)
 	if !errors.Is(err, ErrAdminConflict) {
 		t.Fatalf("rejected review error = %v", err)
+	}
+}
+
+func TestAdminHTTPManagesAdvisoryResolutionClosedLoop(t *testing.T) {
+	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		admin,
+	))
+	service.SetCharterImports(&fakeCharterImportStore{})
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	post := func(path, body string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequest(
+			http.MethodPost,
+			ts.URL+path,
+			bytes.NewReader([]byte(body)),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		authenticateAdminRequest(request, "account-1")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusOK {
+			raw, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			t.Fatalf("%s status = %d body = %s", path, response.StatusCode, raw)
+		}
+		return response
+	}
+
+	response := post(
+		"/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1/resolution-cases",
+		`{
+			"doc_id":"charter:00000000-0000-0000-0000-000000000001",
+			"case_kind":"POLICY_GOVERNANCE",
+			"reason_code":"POLICY_REFERENCE_MISSING_OR_AMBIGUOUS",
+			"rationale":"请补充政策条款。",
+			"idempotency_key":"resolution-case-1"
+		}`,
+	)
+	response.Body.Close()
+	if admin.resolutionCase.AdvisoryID != "advisory-1" ||
+		admin.resolutionCase.CaseKind != "POLICY_GOVERNANCE" {
+		t.Fatalf("resolution case input = %#v", admin.resolutionCase)
+	}
+
+	response = post(
+		"/v1/admin/advisory-resolution-cases/case-1:transition",
+		`{
+			"action":"RESOLVE",
+			"note":"政策条款已补充并完成匹配。",
+			"expected_dependency_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"idempotency_key":"resolution-transition-1"
+		}`,
+	)
+	response.Body.Close()
+	if admin.resolutionTransition.CaseID != "case-1" ||
+		admin.resolutionTransition.Action != "RESOLVE" {
+		t.Fatalf("resolution transition = %#v", admin.resolutionTransition)
+	}
+
+	response = post(
+		"/v1/admin/charter-rule-reviews/batch-1:publication-suspension",
+		`{
+			"doc_id":"charter:00000000-0000-0000-0000-000000000001",
+			"suspended":true,
+			"reason":"政策依据仍无法取得权威来源。",
+			"idempotency_key":"suspension-1"
+		}`,
+	)
+	response.Body.Close()
+	if !admin.publicationSuspension.Suspended ||
+		admin.publicationSuspension.BatchID != "batch-1" {
+		t.Fatalf("publication suspension = %#v", admin.publicationSuspension)
 	}
 }
 

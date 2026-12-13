@@ -35,6 +35,9 @@ type fakeAdminStore struct {
 	scopeConfirmation     CharterRuleScopeConfirmationInput
 	sourceUnitDisposition CharterRuleSourceUnitDispositionInput
 	advisoryReview        CharterEligibilityAdvisoryReviewInput
+	resolutionCase        CharterAdvisoryResolutionCaseInput
+	resolutionTransition  CharterAdvisoryResolutionTransitionInput
+	publicationSuspension CharterPublicationSuspensionInput
 }
 
 func (f *fakeAdminStore) Roles(context.Context, string) ([]string, error) {
@@ -153,6 +156,52 @@ func (f *fakeAdminStore) ReviewCharterEligibilityAdvisory(
 		ReviewStatus: input.Decision,
 		ReviewedBy:   "account-1",
 		ReviewNote:   input.ReviewNote,
+	}, nil
+}
+
+func (f *fakeAdminStore) CreateCharterAdvisoryResolutionCase(
+	_ context.Context,
+	_ string,
+	input CharterAdvisoryResolutionCaseInput,
+) (CharterAdvisoryResolutionCase, error) {
+	f.resolutionCase = input
+	return CharterAdvisoryResolutionCase{
+		CaseID:     "case-1",
+		BatchID:    input.BatchID,
+		DocID:      input.DocID,
+		CaseKind:   input.CaseKind,
+		Status:     "OPEN",
+		ReasonCode: input.ReasonCode,
+		Rationale:  input.Rationale,
+	}, nil
+}
+
+func (f *fakeAdminStore) TransitionCharterAdvisoryResolutionCase(
+	_ context.Context,
+	_ string,
+	input CharterAdvisoryResolutionTransitionInput,
+) (CharterAdvisoryResolutionCase, error) {
+	f.resolutionTransition = input
+	return CharterAdvisoryResolutionCase{
+		CaseID:     input.CaseID,
+		Status:     "PENDING_REVIEW",
+		ReasonCode: input.Action,
+		Rationale:  input.Note,
+	}, nil
+}
+
+func (f *fakeAdminStore) SetCharterPublicationSuspension(
+	_ context.Context,
+	_ string,
+	input CharterPublicationSuspensionInput,
+) (CharterPublicationSuspension, error) {
+	f.publicationSuspension = input
+	return CharterPublicationSuspension{
+		BatchID:   input.BatchID,
+		DocID:     input.DocID,
+		Active:    input.Suspended,
+		Reason:    input.Reason,
+		ChangedBy: "account-1",
 	}, nil
 }
 

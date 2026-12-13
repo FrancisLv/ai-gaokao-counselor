@@ -40,6 +40,30 @@ func TestCharterRuleReadinessBlocksUnresolvedSourceUnits(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReadinessBlocksOpenResolutionAndPublicationSuspension(
+	t *testing.T,
+) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion:      "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:           "00000000-0000-0000-0000-000000000001",
+		CurrentRevision:      true,
+		OpenResolutionCases:  1,
+		PublicationSuspended: true,
+	})
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"ADVISORY_RESOLUTION_INCOMPLETE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"CHARTER_PUBLICATION_SUSPENDED",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
 func TestEligibilityAdvisoryPlanBindingRequirementByScope(t *testing.T) {
 	if eligibilityAdvisoryRequiresPlanBinding("ALL_MAJORS_EXPLICIT") {
 		t.Fatal("all-major advisory must not require a plan-major binding")

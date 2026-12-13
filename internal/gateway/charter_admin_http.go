@@ -79,6 +79,29 @@ type charterEligibilityAdvisoryReviewHTTPRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+type charterAdvisoryResolutionCaseHTTPRequest struct {
+	DocID          string `json:"doc_id"`
+	CaseKind       string `json:"case_kind"`
+	ReasonCode     string `json:"reason_code"`
+	Rationale      string `json:"rationale"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+type charterAdvisoryResolutionTransitionHTTPRequest struct {
+	Action                   string `json:"action"`
+	Note                     string `json:"note"`
+	ExpectedDependencySHA256 string `json:"expected_dependency_sha256"`
+	IdempotencyKey           string `json:"idempotency_key"`
+}
+
+type charterPublicationSuspensionHTTPRequest struct {
+	DocID                    string `json:"doc_id"`
+	Suspended                bool   `json:"suspended"`
+	Reason                   string `json:"reason"`
+	ExpectedDependencySHA256 string `json:"expected_dependency_sha256"`
+	IdempotencyKey           string `json:"idempotency_key"`
+}
+
 type charterRuleScopeConfirmationHTTPRequest struct {
 	DependencySHA256   string `json:"dependency_sha256"`
 	PlanSnapshotSHA256 string `json:"plan_snapshot_sha256"`
@@ -1027,6 +1050,111 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 				return adminStatusError(err)
 			}
 			return ctx.Result(http.StatusOK, review)
+		},
+	)
+	route.POST(
+		"/v1/admin/charter-rule-reviews/{batch_id}/advisories/{advisory_id}/resolution-cases",
+		func(ctx khttp.Context) error {
+			principal, err := service.requireRuleReviewer(ctx)
+			if err != nil {
+				return err
+			}
+			if err := validateCSRF(ctx); err != nil {
+				return err
+			}
+			var payload charterAdvisoryResolutionCaseHTTPRequest
+			if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"INVALID_REQUEST_BODY",
+				)
+			}
+			value, err := service.admin.CreateCharterAdvisoryResolutionCase(
+				ctx,
+				principal,
+				CharterAdvisoryResolutionCaseInput{
+					BatchID:        ctx.Vars().Get("batch_id"),
+					DocID:          payload.DocID,
+					AdvisoryID:     ctx.Vars().Get("advisory_id"),
+					CaseKind:       payload.CaseKind,
+					ReasonCode:     payload.ReasonCode,
+					Rationale:      payload.Rationale,
+					IdempotencyKey: payload.IdempotencyKey,
+				},
+			)
+			if err != nil {
+				return adminStatusError(err)
+			}
+			return ctx.Result(http.StatusOK, value)
+		},
+	)
+	route.POST(
+		"/v1/admin/advisory-resolution-cases/{case_id}:transition",
+		func(ctx khttp.Context) error {
+			principal, err := service.requireCharterAdmin(ctx)
+			if err != nil {
+				return err
+			}
+			if err := validateCSRF(ctx); err != nil {
+				return err
+			}
+			var payload charterAdvisoryResolutionTransitionHTTPRequest
+			if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"INVALID_REQUEST_BODY",
+				)
+			}
+			value, err := service.admin.TransitionCharterAdvisoryResolutionCase(
+				ctx,
+				principal,
+				CharterAdvisoryResolutionTransitionInput{
+					CaseID:                   ctx.Vars().Get("case_id"),
+					Action:                   payload.Action,
+					Note:                     payload.Note,
+					ExpectedDependencySHA256: payload.ExpectedDependencySHA256,
+					IdempotencyKey:           payload.IdempotencyKey,
+				},
+			)
+			if err != nil {
+				return adminStatusError(err)
+			}
+			return ctx.Result(http.StatusOK, value)
+		},
+	)
+	route.POST(
+		"/v1/admin/charter-rule-reviews/{batch_id}:publication-suspension",
+		func(ctx khttp.Context) error {
+			principal, err := service.requireRuleReviewer(ctx)
+			if err != nil {
+				return err
+			}
+			if err := validateCSRF(ctx); err != nil {
+				return err
+			}
+			var payload charterPublicationSuspensionHTTPRequest
+			if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"INVALID_REQUEST_BODY",
+				)
+			}
+			value, err := service.admin.SetCharterPublicationSuspension(
+				ctx,
+				principal,
+				CharterPublicationSuspensionInput{
+					BatchID:                  ctx.Vars().Get("batch_id"),
+					DocID:                    payload.DocID,
+					Suspended:                payload.Suspended,
+					Reason:                   payload.Reason,
+					ExpectedDependencySHA256: payload.ExpectedDependencySHA256,
+					IdempotencyKey:           payload.IdempotencyKey,
+				},
+			)
+			if err != nil {
+				return adminStatusError(err)
+			}
+			return ctx.Result(http.StatusOK, value)
 		},
 	)
 	route.POST("/v1/admin/charter-rule-reviews/{batch_id}:complete", func(ctx khttp.Context) error {

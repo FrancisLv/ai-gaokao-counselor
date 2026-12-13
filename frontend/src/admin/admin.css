@@ -4143,6 +4143,95 @@ details[open] > .charter-details-summary::after {
   overflow: auto;
 }
 
+.advisory-resolution-summary {
+  padding: 0;
+}
+
+.advisory-resolution-summary > .admin-alert {
+  width: auto;
+  margin: 14px 16px 0;
+}
+
+.advisory-resolution-list {
+  display: grid;
+  gap: 9px;
+  padding: 14px 16px 16px;
+}
+
+.advisory-resolution-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 13px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.advisory-resolution-card[data-status="unresolvable"] {
+  border-color: #efcaca;
+  background: #fff8f8;
+}
+
+.advisory-resolution-card > div:first-child {
+  display: grid;
+  gap: 5px;
+}
+
+.advisory-resolution-card strong {
+  color: #2f4057;
+  font-size: 12px;
+}
+
+.advisory-resolution-card p,
+.advisory-resolution-card small {
+  margin: 0;
+  color: #6a7a8f;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.advisory-resolution-card small.error {
+  color: #a33d3d;
+  font-weight: 700;
+}
+
+.advisory-resolution-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.advisory-resolution-inline-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #eadfca;
+  color: #725528;
+  font-size: 11px;
+}
+
+.advisory-resolution-dialog {
+  width: min(620px, 100%);
+  padding: 0;
+}
+
+.advisory-resolution-dialog .advisory-review-dialog-header p {
+  margin: 7px 0 0;
+  color: #6a7a8f;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.advisory-resolution-dialog > footer {
+  margin: 18px 0 0;
+}
+
 .advisory-review-dialog-header {
   display: flex;
   align-items: flex-start;

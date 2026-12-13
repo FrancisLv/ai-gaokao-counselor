@@ -14,6 +14,7 @@ import type {
   AdminRuleVersion,
   AdminSession,
   CancelReceipt,
+  CharterAdvisoryResolutionCase,
   ChatMessageView,
   ChatSessionDetail,
   CharterEligibilityAdvisoryReviewResult,
@@ -1172,6 +1173,93 @@ export async function reviewAdminCharterEligibilityAdvisory(input: {
         doc_id: input.docId,
         decision: input.decision,
         review_note: input.reviewNote,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+}
+
+export async function createAdminCharterAdvisoryResolutionCase(input: {
+  batchId: string;
+  docId: string;
+  advisoryId: string;
+  caseKind: "POLICY_GOVERNANCE" | "PLAN_BINDING_RESOLUTION";
+  reasonCode: string;
+  rationale: string;
+  idempotencyKey: string;
+}): Promise<CharterAdvisoryResolutionCase> {
+  return fetchAdminReview<CharterAdvisoryResolutionCase>(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(
+      input.batchId,
+    )}/advisories/${encodeURIComponent(
+      input.advisoryId,
+    )}/resolution-cases`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        doc_id: input.docId,
+        case_kind: input.caseKind,
+        reason_code: input.reasonCode,
+        rationale: input.rationale,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+}
+
+export async function transitionAdminCharterAdvisoryResolutionCase(input: {
+  caseId: string;
+  action: "START" | "RESOLVE" | "UNRESOLVABLE" | "REVIEW_ACCEPT" | "REOPEN";
+  note: string;
+  expectedDependencySha256: string;
+  idempotencyKey: string;
+}): Promise<CharterAdvisoryResolutionCase> {
+  return fetchAdminReview<CharterAdvisoryResolutionCase>(
+    `/v1/admin/advisory-resolution-cases/${encodeURIComponent(
+      input.caseId,
+    )}:transition`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        action: input.action,
+        note: input.note,
+        expected_dependency_sha256: input.expectedDependencySha256,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+}
+
+export async function setAdminCharterPublicationSuspension(input: {
+  batchId: string;
+  docId: string;
+  suspended: boolean;
+  reason: string;
+  expectedDependencySha256: string;
+  idempotencyKey: string;
+}): Promise<{
+  batch_id: string;
+  doc_id: string;
+  active: boolean;
+  reason: string;
+  dependency_sha256: string;
+  changed_by: string;
+  changed_at: string;
+}> {
+  return fetchAdminReview(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(
+      input.batchId,
+    )}:publication-suspension`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        doc_id: input.docId,
+        suspended: input.suspended,
+        reason: input.reason,
+        expected_dependency_sha256: input.expectedDependencySha256,
         idempotency_key: input.idempotencyKey,
       }),
     },
