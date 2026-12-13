@@ -20,12 +20,42 @@ def _split_major_names(value: str) -> list[str]:
         value.strip(),
         count=1,
     )
-    value = re.sub(r"等专业?[。；;]?.*$", "", value).strip()
-    return [
-        _normalized_name(item)
-        for item in re.split(r"[、，,]", value)
-        if _normalized_name(item)
-    ]
+    value = re.split(r"[。；;]", value, maxsplit=1)[0].strip()
+    names: list[str] = []
+    for item in re.split(r"[、，,]", value):
+        name = _normalized_name(item).strip("。；;，,：: ")
+        name = re.sub(r"^(?:[0-9]+[.、]|[（(][0-9一二三四五六七八九十]+[）)])", "", name)
+        name = re.sub(
+            r"(?:类)?专业$",
+            lambda match: "类" if "类" in match.group(0) else "",
+            name,
+        )
+        name = re.sub(r"^到", "", name)
+        name = name.strip("。；;，,：: ")
+        if not name or name == "等":
+            continue
+        if any(
+            marker in name
+            for marker in (
+                "不能",
+                "考生",
+                "颜色",
+                "显示器",
+                "录取",
+                "识别",
+                "数码",
+                "字母",
+                "导线",
+                "按键",
+                "信号灯",
+                "几何图形",
+                "上述",
+                "还包括",
+            )
+        ):
+            continue
+        names.append(name)
+    return list(dict.fromkeys(names))
 
 
 def _line_major_names(
@@ -44,10 +74,10 @@ def _line_major_names(
         if "不能录取" not in line and "不予录取" not in line:
             continue
         patterns = (
-            r"(?:不能录取的专业|不予录取的专业)[：:](.+?)(?:等专业[。；;]?|$)",
-            r"不能录取(?!的专业)([^。；;]+?)(?:专业[。；;]?|$)",
-            r"还包括(.+?)(?:等专业[。；;]?|$)",
-            r"不能录取到(.+?)(?:等专业[。；;]?|$)",
+            r"(?:不能录取的专业|不予录取的专业)[：:]([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"不能录取(?!的专业|到)([^。；;]+?)(?:专业)?(?=[。；;]|$)",
+            r"还包括([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"不能录取到([^。；;]+?)(?:专业)?(?=[。；;]|$)",
         )
         for pattern in patterns:
             for marker in re.finditer(pattern, line):

@@ -35,6 +35,66 @@ def plan_row(
 
 
 class CharterPhysicalRuleTests(unittest.TestCase):
+    def test_color_major_lists_drop_sentence_context_and_suffixes(self) -> None:
+        text = (
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "应用化学、化学工程与工艺、设计艺术类专业；\n"
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除上述第1条（色弱）不能录取专业外，"
+            "还包括无机非金属材料工程、交通运输类专业；\n"
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种颜色的"
+            "导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括国际经济与贸易、金融学、会计学、财务管理、"
+            "数字经济、工商管理、市场营销、工程管理。"
+            "不能准确在显示器上识别红、黄、绿、兰、紫各颜色中任何一种"
+            "颜色的数码、字母者不能录取到计算机类专业。"
+        )
+
+        weak = MODULE._line_major_names(
+            text,
+            ("色弱", "轻度色觉异常"),
+            exclude_keywords=(
+                "不能准确识别",
+                "显示器",
+                "俗称色盲",
+                "色觉异常II度",
+                "色觉异常Ⅱ度",
+            ),
+        )
+        blind_extra = MODULE._line_major_names(
+            text,
+            ("色盲", "色觉异常II度", "色觉异常Ⅱ度"),
+            exclude_keywords=("不能准确识别", "显示器", "俗称色弱"),
+        )
+        discrimination_extra = MODULE._line_major_names(
+            text,
+            ("不能准确识别", "不能准确在显示器上识别"),
+        )
+
+        self.assertEqual(
+            weak,
+            ["应用化学", "化学工程与工艺", "设计艺术类"],
+        )
+        self.assertEqual(
+            blind_extra,
+            ["无机非金属材料工程", "交通运输类"],
+        )
+        self.assertEqual(
+            discrimination_extra,
+            [
+                "国际经济与贸易",
+                "金融学",
+                "会计学",
+                "财务管理",
+                "数字经济",
+                "工商管理",
+                "市场营销",
+                "工程管理",
+                "计算机类",
+            ],
+        )
+
     def test_extracts_color_restrictions_with_exact_plan_major_codes(self) -> None:
         text = (
             "1.轻度色觉异常(俗称色弱)不能录取的专业："
