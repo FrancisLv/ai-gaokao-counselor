@@ -3484,6 +3484,7 @@ pre {
   }
 
   .advisory-review-summary,
+  .advisory-review-confirm-copy,
   .advisory-review-note,
   .advisory-review-dialog > .admin-alert.error {
     margin-inline: 16px;
@@ -4305,13 +4306,50 @@ details[open] > .charter-details-summary::after {
 }
 
 .advisory-review-confirm-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
   margin: 14px 24px 0;
-  padding: 11px 13px;
-  border-radius: 9px;
-  background: #f4f8fd;
-  color: #5d6f86;
+  padding: 13px 14px;
+  border: 1px solid #d7e4f3;
+  border-radius: 11px;
+  background: #f5f9fe;
+  color: #53677f;
+  box-sizing: border-box;
+}
+
+.advisory-review-confirm-icon {
+  display: grid;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 50%;
+  background: #dceafb;
+  color: #315f95;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.advisory-review-confirm-copy > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.advisory-review-confirm-copy strong {
+  color: #29476a;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.advisory-review-confirm-copy p {
+  margin: 0;
+  color: #60748c;
   font-size: 11px;
-  line-height: 1.7;
+  line-height: 1.75;
 }
 
 .advisory-review-note {

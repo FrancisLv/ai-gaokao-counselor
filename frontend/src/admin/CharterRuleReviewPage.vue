@@ -3180,12 +3180,20 @@ function parseDiagnosticLocation(
             }}
           </small>
         </div>
-        <p
+        <div
           v-if="advisoryDecision === 'APPROVED'"
           class="advisory-review-confirm-copy"
         >
-          确认后，系统会记录当前审核人、时间和证据快照，无需填写审核说明。
-        </p>
+          <span class="advisory-review-confirm-icon" aria-hidden="true">
+            i
+          </span>
+          <div>
+            <strong>将自动记录本次审核依据</strong>
+            <p>
+              系统会保存审核人、确认时间和当前证据快照，无需填写审核说明。
+            </p>
+          </div>
+        </div>
         <label
           v-else
           class="feedback-note-field advisory-review-note"

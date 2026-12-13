@@ -300,9 +300,18 @@ test("keeps charter and rule panes independently scrollable during review", asyn
   );
 
   await page.getByRole("button", { name: "确认提醒" }).click();
-  await expect(
-    page.getByRole("dialog", { name: "确认这条提醒？" }).getByRole("textbox"),
-  ).toHaveCount(0);
+  const confirmDialog = page.getByRole("dialog", {
+    name: "确认这条提醒？",
+  });
+  const confirmCopy = confirmDialog.locator(
+    ".advisory-review-confirm-copy",
+  );
+  await expect(confirmCopy).toContainText("将自动记录本次审核依据");
+  await expect(confirmCopy).toContainText(
+    "系统会保存审核人、确认时间和当前证据快照",
+  );
+  await expect(confirmCopy).toHaveCSS("display", "flex");
+  await expect(confirmDialog.getByRole("textbox")).toHaveCount(0);
   await page
     .getByRole("dialog", { name: "确认这条提醒？" })
     .getByRole("button", { name: "确认提醒" })
