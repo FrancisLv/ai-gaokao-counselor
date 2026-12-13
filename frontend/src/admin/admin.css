@@ -4215,6 +4215,16 @@ details[open] > .charter-details-summary::after {
   line-height: 1.6;
 }
 
+.advisory-review-confirm-copy {
+  margin: 14px 24px 0;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: #f4f8fd;
+  color: #5d6f86;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
 .advisory-review-note {
   margin: 14px 24px 0;
 }

@@ -3,6 +3,8 @@ import { expect, test } from "@playwright/test";
 const docId = "charter:00000000-0000-0000-0000-000000000001";
 const sourceText =
   "第十七条 体检提醒\n色盲、色弱谨慎填报的专业：农学、园艺。";
+const approvedAdvisoryReviewNote =
+  "审核员已确认提醒条件、专业范围及政策依据与当前审核快照一致。";
 
 function reviewPayload() {
   return {
@@ -218,6 +220,10 @@ test("keeps charter and rule panes independently scrollable during review", asyn
       url.pathname ===
       "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1:review"
     ) {
+      const submitted = JSON.parse(String(request.postData() ?? "{}"));
+      const reviewNote =
+        String(submitted.review_note ?? "").trim() ||
+        approvedAdvisoryReviewNote;
       payload = {
         ...payload,
         advisories: payload.advisories.map((advisory) => ({
@@ -225,7 +231,7 @@ test("keeps charter and rule panes independently scrollable during review", asyn
           review_status: "APPROVED",
           reviewed_by: "reviewer",
           reviewed_at: "2026-12-12T10:05:00Z",
-          review_note: "提醒条件和专业范围准确。",
+          review_note: reviewNote,
         })),
       };
       return json({
@@ -233,7 +239,7 @@ test("keeps charter and rule panes independently scrollable during review", asyn
         review_status: "APPROVED",
         reviewed_by: "reviewer",
         reviewed_at: "2026-12-12T10:05:00Z",
-        review_note: "提醒条件和专业范围准确。",
+        review_note: reviewNote,
       });
     }
     if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
@@ -294,9 +300,9 @@ test("keeps charter and rule panes independently scrollable during review", asyn
   );
 
   await page.getByRole("button", { name: "确认提醒" }).click();
-  await page
-    .getByRole("textbox", { name: "审核说明" })
-    .fill("提醒条件和专业范围准确。");
+  await expect(
+    page.getByRole("dialog", { name: "确认这条提醒？" }).getByRole("textbox"),
+  ).toHaveCount(0);
   await page
     .getByRole("dialog", { name: "确认这条提醒？" })
     .getByRole("button", { name: "确认提醒" })

@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import CharterRuleReviewPage from "./CharterRuleReviewPage.vue";
 
+const approvedAdvisoryReviewNote =
+  "审核员已确认提醒条件、专业范围及政策依据与当前审核快照一致。";
+
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -495,14 +498,17 @@ describe("charter rule review page", () => {
           "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1:review"
         ) {
           submitted = JSON.parse(String(init?.body ?? "{}"));
+          const reviewNote =
+            String(submitted.review_note ?? "").trim() ||
+            approvedAdvisoryReviewNote;
           payload.advisories[0].review_status = "APPROVED";
-          payload.advisories[0].review_note = submitted.review_note;
+          payload.advisories[0].review_note = reviewNote;
           return jsonResponse({
             advisory_id: "advisory-1",
             review_status: "APPROVED",
             reviewed_by: "reviewer",
             reviewed_at: "2026-12-12T10:05:00Z",
-            review_note: submitted.review_note,
+            review_note: reviewNote,
           });
         }
         if (
@@ -578,10 +584,9 @@ describe("charter rule review page", () => {
     let modal = wrapper.get(".advisory-review-dialog");
     const close = modal.get("header .advisory-review-close");
     expect(close.attributes("aria-label")).toBe("关闭审核弹窗");
-    const note = modal.get(".advisory-review-note textarea");
-    expect(note.attributes("maxlength")).toBe("500");
-    expect(modal.get(".advisory-review-note").text()).toContain(
-      "0 / 500",
+    expect(modal.find(".advisory-review-note").exists()).toBe(false);
+    expect(modal.text()).toContain(
+      "无需填写审核说明",
     );
     await modal.get(".advisory-review-close").trigger("click");
     expect(wrapper.find(".advisory-review-dialog").exists()).toBe(false);
@@ -592,15 +597,14 @@ describe("charter rule review page", () => {
       .findAll("button")
       .find((button) => button.text() === "确认标记错误")!;
     expect(rejectSubmit.classes()).toContain("is-reject");
+    const note = modal.get(".advisory-review-note textarea");
+    expect(note.attributes("maxlength")).toBe("500");
+    expect(modal.get(".advisory-review-note").text()).toContain(
+      "0 / 500",
+    );
     await modal.get(".advisory-review-close").trigger("click");
     await confirmButton.trigger("click");
     modal = wrapper.get(".advisory-review-dialog");
-    await modal
-      .get(".advisory-review-note textarea")
-      .setValue("提醒条件和专业范围准确。");
-    expect(modal.get(".advisory-review-note").text()).toContain(
-      "12 / 500",
-    );
     await modal
       .findAll("button")
       .find((button) => button.text() === "确认提醒")!
@@ -610,7 +614,7 @@ describe("charter rule review page", () => {
     expect(submitted).toMatchObject({
       doc_id: "charter:00000000-0000-0000-0000-000000000001",
       decision: "APPROVED",
-      review_note: "提醒条件和专业范围准确。",
+      review_note: "",
     });
     expect(wrapper.find(".advisory-review-dialog").exists()).toBe(false);
     const result = wrapper.get(".advisory-result-dialog");
@@ -819,9 +823,6 @@ describe("charter rule review page", () => {
       .find((button) => button.text() === "确认提醒")!
       .trigger("click");
     const modal = wrapper.get(".advisory-review-dialog");
-    await modal
-      .get(".advisory-review-note textarea")
-      .setValue("提醒条件和专业范围准确。");
 
     vi.useFakeTimers();
     await modal

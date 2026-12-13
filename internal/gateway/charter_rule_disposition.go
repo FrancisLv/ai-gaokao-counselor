@@ -14,6 +14,32 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const eligibilityAdvisoryApprovedReviewNote = "审核员已确认提醒条件、专业范围及政策依据与当前审核快照一致。"
+
+func normalizeCharterEligibilityAdvisoryReviewInput(
+	input CharterEligibilityAdvisoryReviewInput,
+) (CharterEligibilityAdvisoryReviewInput, error) {
+	input.BatchID = strings.TrimSpace(input.BatchID)
+	input.DocID = strings.TrimSpace(input.DocID)
+	input.AdvisoryID = strings.TrimSpace(input.AdvisoryID)
+	input.Decision = strings.ToUpper(strings.TrimSpace(input.Decision))
+	input.ReviewNote = strings.TrimSpace(input.ReviewNote)
+	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
+	if input.BatchID == "" || input.DocID == "" ||
+		input.AdvisoryID == "" ||
+		input.IdempotencyKey == "" ||
+		(input.Decision != "APPROVED" && input.Decision != "REJECTED") {
+		return CharterEligibilityAdvisoryReviewInput{}, ErrAdminConflict
+	}
+	if input.ReviewNote == "" {
+		if input.Decision != "APPROVED" {
+			return CharterEligibilityAdvisoryReviewInput{}, ErrAdminConflict
+		}
+		input.ReviewNote = eligibilityAdvisoryApprovedReviewNote
+	}
+	return input, nil
+}
+
 type CharterRuleSourceUnitDispositionInput struct {
 	BatchID            string
 	DocID              string
@@ -304,16 +330,8 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
 		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
-	input.BatchID = strings.TrimSpace(input.BatchID)
-	input.DocID = strings.TrimSpace(input.DocID)
-	input.AdvisoryID = strings.TrimSpace(input.AdvisoryID)
-	input.Decision = strings.ToUpper(strings.TrimSpace(input.Decision))
-	input.ReviewNote = strings.TrimSpace(input.ReviewNote)
-	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
-	if input.BatchID == "" || input.DocID == "" ||
-		input.AdvisoryID == "" || input.ReviewNote == "" ||
-		input.IdempotencyKey == "" ||
-		(input.Decision != "APPROVED" && input.Decision != "REJECTED") {
+	input, err := normalizeCharterEligibilityAdvisoryReviewInput(input)
+	if err != nil {
 		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
 	}
 	tx, err := p.pool.Begin(ctx)

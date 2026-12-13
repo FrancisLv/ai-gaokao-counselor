@@ -641,12 +641,12 @@ async function submitAdvisoryReview(): Promise<void> {
   const advisory = advisoryUnderReview.value;
   const current = review.value;
   if (!advisory || !current) return;
+  const decision = advisoryDecision.value;
   const note = advisoryReviewNote.value.trim();
-  if (!note) {
+  if (decision === "REJECTED" && !note) {
     advisoryError.value = "请填写审核说明。";
     return;
   }
-  const decision = advisoryDecision.value;
   advisorySubmitting.value = true;
   advisoryError.value = "";
   try {
@@ -2671,25 +2671,30 @@ function parseDiagnosticLocation(
             }}
           </small>
         </div>
-        <label class="feedback-note-field advisory-review-note">
+        <p
+          v-if="advisoryDecision === 'APPROVED'"
+          class="advisory-review-confirm-copy"
+        >
+          确认后，系统会记录当前审核人、时间和证据快照，无需填写审核说明。
+        </p>
+        <label
+          v-else
+          class="feedback-note-field advisory-review-note"
+        >
           <span class="feedback-note-heading">
             <strong>审核说明</strong>
-            <small>必填，将随审核人和当前证据快照保存</small>
+            <small>必填，请说明为什么这条提醒不应保留</small>
           </span>
           <textarea
             v-model="advisoryReviewNote"
             rows="5"
             maxlength="500"
             aria-describedby="advisory-review-note-help"
-            :placeholder="
-              advisoryDecision === 'APPROVED'
-                ? '请说明提醒条件、专业范围和政策依据是否准确。'
-                : '请说明为什么这条提醒不应保留。'
-            "
+            placeholder="请说明提醒条件、专业范围或政策依据哪里不准确。"
           />
           <span class="feedback-note-meta">
             <span id="advisory-review-note-help">
-              建议写明核对结论和需要复核的范围
+              说明会随审核人、时间和当前证据快照保存
             </span>
             <span>{{ advisoryReviewNote.length }} / 500</span>
           </span>

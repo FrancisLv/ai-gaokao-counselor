@@ -825,7 +825,6 @@ func TestAdminHTTPReviewsEligibilityAdvisory(t *testing.T) {
 	body := []byte(`{
 		"doc_id":"charter:00000000-0000-0000-0000-000000000001",
 		"decision":"APPROVED",
-		"review_note":"条件和专业范围准确。",
 		"idempotency_key":"advisory-review-1"
 	}`)
 	request, err := http.NewRequest(
@@ -858,9 +857,39 @@ func TestAdminHTTPReviewsEligibilityAdvisory(t *testing.T) {
 	if admin.advisoryReview.BatchID != "batch-1" ||
 		admin.advisoryReview.AdvisoryID != "advisory-1" ||
 		admin.advisoryReview.Decision != "APPROVED" ||
-		admin.advisoryReview.ReviewNote == "" ||
+		admin.advisoryReview.ReviewNote != eligibilityAdvisoryApprovedReviewNote ||
 		admin.advisoryReview.IdempotencyKey == "" {
 		t.Fatalf("advisory review input = %#v", admin.advisoryReview)
+	}
+}
+
+func TestEligibilityAdvisoryReviewRequiresNoteOnlyWhenRejected(t *testing.T) {
+	approved, err := normalizeCharterEligibilityAdvisoryReviewInput(
+		CharterEligibilityAdvisoryReviewInput{
+			BatchID:        "batch-1",
+			DocID:          "doc-1",
+			AdvisoryID:     "advisory-1",
+			Decision:       "approved",
+			IdempotencyKey: "key-1",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if approved.ReviewNote != eligibilityAdvisoryApprovedReviewNote {
+		t.Fatalf("approved review note = %q", approved.ReviewNote)
+	}
+	_, err = normalizeCharterEligibilityAdvisoryReviewInput(
+		CharterEligibilityAdvisoryReviewInput{
+			BatchID:        "batch-1",
+			DocID:          "doc-1",
+			AdvisoryID:     "advisory-1",
+			Decision:       "rejected",
+			IdempotencyKey: "key-2",
+		},
+	)
+	if !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("rejected review error = %v", err)
 	}
 }
 

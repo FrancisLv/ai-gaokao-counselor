@@ -1002,18 +1002,7 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 					"INVALID_REQUEST_BODY",
 				)
 			}
-			if strings.TrimSpace(payload.DocID) == "" ||
-				strings.TrimSpace(payload.Decision) == "" ||
-				strings.TrimSpace(payload.ReviewNote) == "" ||
-				strings.TrimSpace(payload.IdempotencyKey) == "" {
-				return status.Error(
-					codes.InvalidArgument,
-					"ADVISORY_REVIEW_FIELDS_REQUIRED",
-				)
-			}
-			review, err := service.admin.ReviewCharterEligibilityAdvisory(
-				ctx,
-				principal,
+			input, err := normalizeCharterEligibilityAdvisoryReviewInput(
 				CharterEligibilityAdvisoryReviewInput{
 					BatchID:        ctx.Vars().Get("batch_id"),
 					DocID:          payload.DocID,
@@ -1022,6 +1011,17 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 					ReviewNote:     payload.ReviewNote,
 					IdempotencyKey: payload.IdempotencyKey,
 				},
+			)
+			if err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"ADVISORY_REVIEW_FIELDS_REQUIRED",
+				)
+			}
+			review, err := service.admin.ReviewCharterEligibilityAdvisory(
+				ctx,
+				principal,
+				input,
 			)
 			if err != nil {
 				return adminStatusError(err)
