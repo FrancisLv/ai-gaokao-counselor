@@ -2586,7 +2586,13 @@ function parseDiagnosticLocation(
                     {{ evidence.quote }}
                   </p>
                 </details>
-                <p v-if="advisory.review_note" class="charter-advisory-note">
+                <p
+                  v-if="
+                    advisory.review_status === 'REJECTED' &&
+                    advisory.review_note
+                  "
+                  class="charter-advisory-note"
+                >
                   审核说明：{{ advisory.review_note }}
                 </p>
                 <div class="charter-rule-actions advisory-review-actions">

@@ -632,6 +632,9 @@ describe("charter rule review page", () => {
       "approved",
     );
     expect(wrapper.get(".charter-advisory-card").text()).toContain("已确认");
+    expect(wrapper.get(".charter-advisory-card").text()).not.toContain(
+      "审核说明：",
+    );
     wrapper.unmount();
   });
 
