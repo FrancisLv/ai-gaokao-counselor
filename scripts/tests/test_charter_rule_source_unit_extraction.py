@@ -83,6 +83,18 @@ def source_unit_request(
 
 
 class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
+    def test_attempt_budget_adds_recovery_headroom_from_batch_count(
+        self,
+    ) -> None:
+        policy = MODULE.CharterRuleExtractionPolicy(
+            version="source-unit-v1",
+            max_units_per_request=12,
+        )
+        self.assertEqual(
+            MODULE.source_unit_model_attempt_limit(policy, 764),
+            84,
+        )
+
     def test_extractor_uses_policy_unitization_and_hard_cue_versions(
         self,
     ) -> None:
@@ -518,6 +530,54 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertIn(
             "已保留此前完成的来源单元",
             result.unit_outcomes[1].review_note,
+        )
+
+    def test_schema_retry_can_use_headroom_beyond_normal_batch_count(
+        self,
+    ) -> None:
+        text = "\n".join(
+            f"第{index}条 说明\n这是第{index}条说明。"
+            for index in range(1, 66)
+        )
+        call_count = 0
+        schema_failed = False
+
+        def respond(request):
+            nonlocal call_count, schema_failed
+            call_count += 1
+            if call_count == 60 and not schema_failed:
+                schema_failed = True
+                raise MODULE.RuleModelSchemaRejected("schema rejected")
+            return {
+                "units": [
+                    {
+                        "unit_id": request.units[0].unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "一般说明。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                max_units_per_request=1,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.unit_outcomes), 65)
+        self.assertEqual(call_count, 66)
+        self.assertFalse(
+            any(
+                outcome.failure_code == "RULE_MODEL_ATTEMPT_LIMIT"
+                for outcome in result.unit_outcomes
+            )
         )
 
     def test_model_plan_context_is_limited_to_relevant_offers(self) -> None:

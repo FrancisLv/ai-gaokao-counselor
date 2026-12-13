@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sys
 from collections.abc import Mapping
@@ -92,7 +93,9 @@ class CharterRuleExtractionPolicy:
     max_units_per_request: int = 12
     max_singleton_attempts: int = 2
     max_split_depth: int = 8
-    max_model_attempts: int = 64
+    model_attempt_headroom_ratio: float = 0.3
+    model_attempt_min_headroom: int = 8
+    max_model_attempts: int = 0
     prompt_key: str = SOURCE_UNIT_PROMPT_KEY
     prompt_version: str = SOURCE_UNIT_PROMPT_VERSION
     schema_key: str = SOURCE_UNIT_SCHEMA_KEY
@@ -1111,6 +1114,32 @@ def parsed_charter_snapshot_sha256(
     )
 
 
+def source_unit_model_attempt_limit(
+    policy: CharterRuleExtractionPolicy,
+    unit_count: int,
+) -> int:
+    if unit_count <= 0:
+        return 0
+    if policy.max_units_per_request < 1:
+        raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
+    if policy.model_attempt_headroom_ratio < 0:
+        raise ValueError("RULE_MODEL_ATTEMPT_HEADROOM_INVALID")
+    if policy.model_attempt_min_headroom < 0:
+        raise ValueError("RULE_MODEL_ATTEMPT_HEADROOM_INVALID")
+    base_attempts = math.ceil(unit_count / policy.max_units_per_request)
+    recovery_headroom = max(
+        policy.model_attempt_min_headroom,
+        math.ceil(base_attempts * policy.model_attempt_headroom_ratio),
+    )
+    dynamic_limit = base_attempts + recovery_headroom
+    if policy.max_model_attempts > 0:
+        return max(
+            base_attempts,
+            min(dynamic_limit, policy.max_model_attempts),
+        )
+    return dynamic_limit
+
+
 class SourceUnitCharterRuleExtraction:
     def extract(
         self,
@@ -1425,6 +1454,10 @@ class SourceUnitCharterRuleExtraction:
         outcomes: list[RuleUnitOutcome] = []
         candidates: list[dict[str, Any]] = []
         attempts = 0
+        attempt_limit = source_unit_model_attempt_limit(
+            request.policy,
+            len(model_units),
+        )
         previous_context = ""
         for start in range(0, len(model_units), max_units):
             batch = tuple(model_units[start : start + max_units])
@@ -1436,6 +1469,7 @@ class SourceUnitCharterRuleExtraction:
                         snapshot,
                         depth=0,
                         attempts=attempts,
+                        attempt_limit=attempt_limit,
                         previous_context=previous_context,
                     )
                 )
@@ -2054,11 +2088,12 @@ class SourceUnitCharterRuleExtraction:
         *,
         depth: int,
         attempts: int,
+        attempt_limit: int,
         previous_context: str,
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]], int]:
         local_attempts = 0
         while True:
-            if attempts >= request.policy.max_model_attempts:
+            if attempts >= attempt_limit:
                 return (
                     [
                         self._failure_outcome(
@@ -2111,6 +2146,7 @@ class SourceUnitCharterRuleExtraction:
                             snapshot,
                             depth=depth + 1,
                             attempts=attempts,
+                            attempt_limit=attempt_limit,
                             previous_context=previous_context,
                         )
                     )
@@ -2121,6 +2157,7 @@ class SourceUnitCharterRuleExtraction:
                             snapshot,
                             depth=depth + 1,
                             attempts=attempts,
+                            attempt_limit=attempt_limit,
                             previous_context=(
                                 f"{units[middle - 1].source_section}\n"
                                 f"{units[middle - 1].text}"
