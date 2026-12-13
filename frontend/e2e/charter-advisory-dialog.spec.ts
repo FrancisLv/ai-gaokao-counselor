@@ -52,7 +52,35 @@ function reviewPayload() {
       counts: { blocker: 0, warning: 0, info: 0 },
       diagnostics: [],
     },
-    candidates: [],
+    candidates: [
+      {
+        candidate_id: "candidate-1",
+        doc_id: docId,
+        source_section: "第十七条 体检提醒",
+        source_text: "色盲、色弱谨慎填报的专业：农学、园艺。",
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json: JSON.stringify({
+          rule_key: "color-vision",
+          rule_type: "PHYSICAL_EXAM",
+          major_names: ["农学", "园艺"],
+          required_profile_fields: ["physical_exam.color_vision"],
+          expression: {
+            op: "IN",
+            field: "physical_exam.color_vision",
+            value: ["COLOR_WEAK", "COLOR_BLIND"],
+          },
+          reason_code: "COLOR_VISION_RESTRICTION",
+        }),
+        compile_status: "VALID",
+        compile_reason: "",
+        review_status: "PENDING",
+        reviewed_by: "",
+        reviewed_at: "",
+        created_at: "2026-12-13T10:00:00Z",
+        evidence: [],
+        evidence_set_sha256: "",
+      },
+    ],
     source_units: [
       {
         unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
@@ -67,7 +95,7 @@ function reviewPayload() {
         hard_cue: true,
         hard_cue_kinds: ["PHYSICAL_EXAM"],
         disposition: "ADVISORY",
-        candidate_ids: [],
+        candidate_ids: ["candidate-1"],
         failure_code: "",
         failure_message: "",
         attempt_count: 1,
@@ -134,7 +162,7 @@ function reviewPayload() {
   };
 }
 
-test("closes the eligibility advisory success dialog from the visible button", async ({
+test("keeps charter and rule panes independently scrollable during review", async ({
   page,
 }) => {
   let payload = reviewPayload();
@@ -216,6 +244,55 @@ test("closes the eligibility advisory success dialog from the visible button", a
   });
 
   await page.goto("/admin/charter-rule-review.html");
+  const sourcePanel = page.locator(".charter-source-panel");
+  const rulesPanel = page.locator(".charter-rules-panel");
+  await expect(sourcePanel).toHaveCSS("overflow-y", "auto");
+  await expect(rulesPanel).toHaveCSS("overflow-y", "auto");
+
+  await page.evaluate(() => {
+    const clauseList = document.querySelector(".charter-clause-list");
+    const clause = clauseList?.querySelector(".charter-clause");
+    for (let index = 0; index < 30; index += 1) {
+      const filler = document.createElement("article");
+      filler.className = "charter-clause";
+      filler.style.height = "56px";
+      clauseList?.insertBefore(filler, clause ?? null);
+    }
+  });
+  const ruleCard = page.locator(".charter-rule-card");
+  await ruleCard.scrollIntoViewIfNeeded();
+  const pageScrollBeforeRuleClick = await page.evaluate(() => window.scrollY);
+  await ruleCard.locator(":scope > header").click();
+  await expect
+    .poll(() => sourcePanel.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(
+    pageScrollBeforeRuleClick,
+  );
+
+  await page.evaluate(() => {
+    const ruleList = document.querySelector(".charter-rule-list");
+    const rule = ruleList?.querySelector(".charter-rule-card");
+    for (let index = 0; index < 30; index += 1) {
+      const filler = document.createElement("article");
+      filler.className = "charter-rule-card";
+      filler.style.height = "72px";
+      ruleList?.insertBefore(filler, rule ?? null);
+    }
+  });
+  const ruleMarker = page.locator(".charter-clause .rule-marker").last();
+  await ruleMarker.scrollIntoViewIfNeeded();
+  const pageScrollBeforeMarkerClick = await page.evaluate(
+    () => window.scrollY,
+  );
+  await ruleMarker.click();
+  await expect
+    .poll(() => rulesPanel.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(
+    pageScrollBeforeMarkerClick,
+  );
+
   await page.getByRole("button", { name: "确认提醒" }).click();
   await page
     .getByRole("textbox", { name: "审核说明" })

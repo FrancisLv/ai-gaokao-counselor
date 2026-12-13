@@ -3802,7 +3802,22 @@ pre {
 .charter-source-panel,
 .charter-rules-panel {
   min-width: 0;
+  height: clamp(480px, calc(100vh - 120px), 820px);
   padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.charter-source-panel:focus-visible,
+.charter-rules-panel:focus-visible {
+  outline: 2px solid rgb(70 113 174 / 30%);
+  outline-offset: 2px;
+}
+
+.charter-source-panel > .charter-panel-header,
+.charter-rules-panel > .charter-panel-header {
+  top: 0;
 }
 
 .charter-panel-header {
@@ -4758,8 +4773,19 @@ details[open] > .charter-details-summary::after {
     grid-template-columns: 1fr;
   }
 
+  .charter-source-panel,
+  .charter-rules-panel {
+    height: min(72vh, 720px);
+  }
+
   .charter-panel-header {
     position: static;
+  }
+
+  .charter-source-panel > .charter-panel-header,
+  .charter-rules-panel > .charter-panel-header {
+    position: sticky;
+    top: 0;
   }
 }
 

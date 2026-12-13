@@ -434,23 +434,21 @@ describe("charter rule review page", () => {
         .findAll(".charter-rules-panel .rule-marker")
         .map((marker) => marker.text()),
     ).toEqual(["R1"]);
-    const ruleCardElement = document.createElement("article");
-    ruleCardElement.id = "rule-candidate-1";
-    const scrollSpy = vi.fn();
-    ruleCardElement.scrollIntoView = scrollSpy;
-    const getElementSpy = vi
-      .spyOn(document, "getElementById")
-      .mockImplementation((id) =>
-        id === "rule-candidate-1" ? ruleCardElement : null,
-      );
+    const charterScrollSpy = vi.fn();
+    const rulesScrollSpy = vi.fn();
+    wrapper.get(".charter-source-panel").element.scrollTo =
+      charterScrollSpy;
+    wrapper.get(".charter-rules-panel").element.scrollTo =
+      rulesScrollSpy;
     await wrapper.get(".charter-clause .rule-marker").trigger("click");
-    expect(getElementSpy).toHaveBeenCalledWith("rule-candidate-1");
-    expect(scrollSpy).toHaveBeenCalledWith({
-      behavior: "smooth",
-      block: "center",
-    });
+    expect(rulesScrollSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ behavior: "smooth" }),
+    );
     expect(wrapper.get(".charter-rule-card").classes()).toContain("active");
-    getElementSpy.mockRestore();
+    await wrapper.get(".charter-rule-card").trigger("click");
+    expect(charterScrollSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ behavior: "smooth" }),
+    );
     const missing = wrapper
       .findAll("button")
       .find((button) => button.text() === "反馈漏抽");
@@ -555,9 +553,11 @@ describe("charter rule review page", () => {
       .findAll(".charter-clause.source-unit")
       .find((clause) => clause.text().includes("外语语种"))!;
     const scrollSpy = vi.fn();
-    sourceClause.element.scrollIntoView = scrollSpy;
+    wrapper.get(".charter-source-panel").element.scrollTo = scrollSpy;
     await panel.get(".advisory-locate-button").trigger("click");
-    expect(scrollSpy).toHaveBeenCalled();
+    expect(scrollSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ behavior: "smooth" }),
+    );
     expect(sourceClause.classes()).toContain("advisory-target");
     expect(wrapper.findAll(".charter-clause.advisory-target")).toHaveLength(
       2,

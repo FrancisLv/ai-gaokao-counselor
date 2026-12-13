@@ -75,6 +75,8 @@ const selectedDocumentID = ref("");
 const selectedCandidateID = ref("");
 const selectedClauseID = ref("");
 const selectedAdvisoryClauseIDs = ref<string[]>([]);
+const charterPanel = ref<HTMLElement | null>(null);
+const rulesPanel = ref<HTMLElement | null>(null);
 const unitFilter = ref<RuleSourceUnitFilter>("all");
 const parseDiagnosticFilter = ref<"ALL" | "BLOCKER" | "WARNING" | "INFO">(
   "ALL",
@@ -1007,14 +1009,38 @@ function candidateClause(candidateID: string): CharterClause | null {
   );
 }
 
+function scrollPanelToElement(
+  panel: HTMLElement | null,
+  elementID: string,
+): void {
+  const target = document.getElementById(elementID);
+  if (!panel || !target) return;
+  const header = panel.querySelector<HTMLElement>(
+    ":scope > .charter-panel-header",
+  );
+  const headerHeight = header?.offsetHeight ?? 0;
+  const panelTop = panel.getBoundingClientRect().top;
+  const targetTop = target.getBoundingClientRect().top;
+  const top = panel.scrollTop + targetTop - panelTop - headerHeight - 12;
+  const nextTop = Math.max(0, top);
+  if (typeof panel.scrollTo === "function") {
+    panel.scrollTo({
+      top: nextTop,
+      behavior: "smooth",
+    });
+  } else {
+    panel.scrollTop = nextTop;
+  }
+}
+
 function focusCandidate(candidate: CharterRuleReviewCandidate): void {
   selectedCandidateID.value = candidate.candidate_id;
   selectedAdvisoryClauseIDs.value = [];
   const clause = candidateClause(candidate.candidate_id);
   selectedClauseID.value = clause?.clauseId ?? "";
-  document
-    .getElementById(`clause-${clause?.clauseId ?? ""}`)
-    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (clause) {
+    scrollPanelToElement(charterPanel.value, `clause-${clause.clauseId}`);
+  }
 }
 
 function focusRuleCard(candidateID: string): void {
@@ -1022,15 +1048,19 @@ function focusRuleCard(candidateID: string): void {
   selectedAdvisoryClauseIDs.value = [];
   const clause = candidateClause(candidateID);
   selectedClauseID.value = clause?.clauseId ?? "";
-  document
-    .getElementById(`rule-${candidateID}`)
-    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  scrollPanelToElement(rulesPanel.value, `rule-${candidateID}`);
 }
 
 function focusClause(clause: CharterClause): void {
   selectedClauseID.value = clause.clauseId;
-  selectedCandidateID.value = "";
+  selectedCandidateID.value = clause.candidateIDs[0] ?? "";
   selectedAdvisoryClauseIDs.value = [];
+  if (clause.candidateIDs[0]) {
+    scrollPanelToElement(
+      rulesPanel.value,
+      `rule-${clause.candidateIDs[0]}`,
+    );
+  }
 }
 
 function focusAdvisory(advisory: CharterEligibilityAdvisory): void {
@@ -1054,9 +1084,10 @@ function focusAdvisory(advisory: CharterEligibilityAdvisory): void {
   selectedAdvisoryClauseIDs.value = targets.map(
     (clause) => clause.clauseId,
   );
-  document
-    .getElementById(`clause-${targets[0].clauseId}`)
-    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  scrollPanelToElement(
+    charterPanel.value,
+    `clause-${targets[0].clauseId}`,
+  );
 }
 
 function openWrongFeedback(candidate: CharterRuleReviewCandidate): void {
@@ -2065,12 +2096,20 @@ function parseDiagnosticLocation(
     </details>
 
     <section v-if="review" class="charter-review-columns">
-      <article class="admin-panel charter-source-panel">
+      <article
+        ref="charterPanel"
+        class="admin-panel charter-source-panel"
+        role="region"
+        aria-label="招生章程条款，独立滚动区域"
+        tabindex="0"
+      >
         <header class="charter-panel-header">
           <div>
             <span class="panel-kicker">完整招生章程</span>
             <h2>{{ review.selected_document.title }}</h2>
-            <p>点击条款可提交漏抽反馈；编号徽标对应右侧规则。</p>
+            <p>
+              本栏可独立滚动；点击条款会同步定位右侧规则，编号徽标也可直接定位。
+            </p>
           </div>
         </header>
         <div class="charter-clause-list">
@@ -2203,12 +2242,20 @@ function parseDiagnosticLocation(
         </div>
       </article>
 
-      <article class="admin-panel charter-rules-panel">
+      <article
+        ref="rulesPanel"
+        class="admin-panel charter-rules-panel"
+        role="region"
+        aria-label="抽取出的规则，独立滚动区域"
+        tabindex="0"
+      >
         <header class="charter-panel-header">
           <div>
             <span class="panel-kicker">抽取出的规则</span>
             <h2>{{ candidates.length }} 条待核对规则</h2>
-            <p>点击规则可定位左侧条款；认为抽取错误时提交审核说明。</p>
+            <p>
+              本栏可独立滚动；点击规则只定位左侧条款，不会带走当前规则内容。
+            </p>
           </div>
           <div class="admin-page-actions">
             <div
