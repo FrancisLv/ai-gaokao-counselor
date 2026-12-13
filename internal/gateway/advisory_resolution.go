@@ -564,6 +564,26 @@ func loadCharterAdvisoryForResolution(
 	return CharterEligibilityAdvisory{}, ErrAdminNotFound
 }
 
+func hasOpenAdvisoryResolutionCase(
+	ctx context.Context,
+	querier charterReadinessQuerier,
+	advisoryID string,
+) (bool, error) {
+	var exists bool
+	err := querier.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM eligibility_advisory_resolution_case_link link
+			JOIN eligibility_advisory_resolution_case resolution
+			  ON resolution.case_id = link.case_id
+			WHERE link.advisory_id = $1::uuid
+			  AND resolution.status <> 'RESOLVED'
+		)`,
+		advisoryID,
+	).Scan(&exists)
+	return exists, err
+}
+
 func advisoryResolutionAggregationKey(
 	input CharterAdvisoryResolutionCaseInput,
 	advisory CharterEligibilityAdvisory,

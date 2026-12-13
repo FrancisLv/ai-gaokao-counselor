@@ -402,32 +402,31 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 	if status != "PENDING" {
 		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
 	}
-	var policyReferences []CharterEligibilityPolicyReference
-	if input.Decision == "APPROVED" {
-		advisories, err := loadCharterEligibilityAdvisories(
-			ctx,
-			tx,
-			input.BatchID,
-			input.DocID,
-		)
-		if err != nil {
-			return CharterEligibilityAdvisoryReviewResult{}, err
-		}
-		var advisory *CharterEligibilityAdvisory
-		for index := range advisories {
-			if advisories[index].AdvisoryID == input.AdvisoryID {
-				advisory = &advisories[index]
-				break
-			}
-		}
-		if advisory == nil {
-			return CharterEligibilityAdvisoryReviewResult{}, ErrAdminNotFound
-		}
-		if advisory.PolicyReferenceError != "" {
-			return CharterEligibilityAdvisoryReviewResult{}, ErrAdminPolicyReferenceUnresolved
-		}
-		policyReferences = advisory.PolicyReferences
+	advisory, err := loadCharterAdvisoryForResolution(
+		ctx,
+		tx,
+		input.BatchID,
+		input.DocID,
+		input.AdvisoryID,
+	)
+	if err != nil {
+		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
+	hasOpenCase, err := hasOpenAdvisoryResolutionCase(
+		ctx,
+		tx,
+		input.AdvisoryID,
+	)
+	if err != nil {
+		return CharterEligibilityAdvisoryReviewResult{}, err
+	}
+	if hasOpenCase {
+		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
+	}
+	if advisory.PolicyReferenceError != "" {
+		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminPolicyReferenceUnresolved
+	}
+	policyReferences := advisory.PolicyReferences
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO eligibility_advisory_review_event (
 			review_event_id, batch_id, advisory_id, decision,

@@ -922,6 +922,10 @@ describe("charter rule review page", () => {
       .find((button) => button.text() === "提交数据治理");
     expect(approve).toBeTruthy();
     expect(approve!.attributes("disabled")).toBeUndefined();
+    const reject = panel
+      .findAll("button")
+      .find((button) => button.text() === "标记错误");
+    expect(reject?.attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
 

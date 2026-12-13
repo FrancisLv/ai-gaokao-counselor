@@ -3039,7 +3039,12 @@ function parseDiagnosticLocation(
                     type="button"
                     class="charter-rule-reject-button advisory-reject-button"
                     :disabled="
-                      busy || advisory.review_status !== 'PENDING'
+                      busy ||
+                      advisory.review_status !== 'PENDING' ||
+                      Boolean(advisory.policy_reference_error) ||
+                      Boolean(
+                        activeResolutionCaseForAdvisory(advisory.advisory_id),
+                      )
                     "
                     @click="openAdvisoryReview(advisory, 'REJECTED')"
                   >
