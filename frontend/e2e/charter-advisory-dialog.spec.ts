@@ -168,7 +168,20 @@ test("keeps charter and rule panes independently scrollable during review", asyn
   page,
 }) => {
   let payload = reviewPayload();
+  const secondAdvisory = structuredClone(payload.advisories[0]);
+  secondAdvisory.advisory_id = "advisory-2";
+  secondAdvisory.advisory_key = "advisory_bbbbbbbbbbbbbbbbbbbbbbbb";
+  secondAdvisory.condition_text = "乙型肝炎表面抗原携带者";
+  secondAdvisory.message = "请谨慎填报。";
+  payload.advisories.push(secondAdvisory);
+  const thirdAdvisory = structuredClone(payload.advisories[0]);
+  thirdAdvisory.advisory_id = "advisory-3";
+  thirdAdvisory.advisory_key = "advisory_cccccccccccccccccccccccc";
+  thirdAdvisory.condition_text = "一眼失明另一眼矫正到4.8";
+  thirdAdvisory.message = "请谨慎填报。";
+  payload.advisories.push(thirdAdvisory);
   let reviewLoads = 0;
+  let releaseReviewRefresh: (() => void) | undefined;
   await page.route("**/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -216,10 +229,11 @@ test("keeps charter and rule panes independently scrollable during review", asyn
     if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
       return json({ rule_set: null });
     }
-    if (
-      url.pathname ===
-      "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1:review"
-    ) {
+    const advisoryReviewMatch = url.pathname.match(
+      /\/advisories\/([^/:]+):review$/,
+    );
+    if (advisoryReviewMatch) {
+      const advisoryID = advisoryReviewMatch[1];
       const submitted = JSON.parse(String(request.postData() ?? "{}"));
       const reviewNote =
         String(submitted.review_note ?? "").trim() ||
@@ -228,14 +242,18 @@ test("keeps charter and rule panes independently scrollable during review", asyn
         ...payload,
         advisories: payload.advisories.map((advisory) => ({
           ...advisory,
-          review_status: "APPROVED",
-          reviewed_by: "reviewer",
-          reviewed_at: "2026-12-12T10:05:00Z",
-          review_note: reviewNote,
+          ...(advisory.advisory_id === advisoryID
+            ? {
+                review_status: "APPROVED",
+                reviewed_by: "reviewer",
+                reviewed_at: "2026-12-12T10:05:00Z",
+                review_note: reviewNote,
+              }
+            : {}),
         })),
       };
       return json({
-        advisory_id: "advisory-1",
+        advisory_id: advisoryID,
         review_status: "APPROVED",
         reviewed_by: "reviewer",
         reviewed_at: "2026-12-12T10:05:00Z",
@@ -244,6 +262,11 @@ test("keeps charter and rule panes independently scrollable during review", asyn
     }
     if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
       reviewLoads += 1;
+      if (reviewLoads === 2) {
+        await new Promise<void>((resolve) => {
+          releaseReviewRefresh = resolve;
+        });
+      }
       return json(payload);
     }
     return route.fulfill({ status: 404, body: url.pathname });
@@ -299,7 +322,10 @@ test("keeps charter and rule panes independently scrollable during review", asyn
     pageScrollBeforeMarkerClick,
   );
 
-  await page.getByRole("button", { name: "确认提醒" }).click();
+  const advisoryConfirmButtons = page.getByRole("button", {
+    name: "确认提醒",
+  });
+  await advisoryConfirmButtons.first().click();
   const confirmDialog = page.getByRole("dialog", {
     name: "确认这条提醒？",
   });
@@ -325,4 +351,31 @@ test("keeps charter and rule panes independently scrollable during review", asyn
   await result.getByRole("button", { name: "知道了" }).click();
   await expect(result).toBeHidden();
   await expect.poll(() => reviewLoads).toBe(2);
+
+  await page
+    .locator(".charter-advisory-card")
+    .filter({ hasText: "乙型肝炎表面抗原携带者" })
+    .getByRole("button", { name: "确认提醒" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "确认这条提醒？" }),
+  ).toContainText("乙型肝炎表面抗原携带者");
+  releaseReviewRefresh?.();
+  await page
+    .getByRole("dialog", { name: "确认这条提醒？" })
+    .getByRole("button", { name: "确认提醒" })
+    .click();
+  const secondResult = page.getByRole("dialog", {
+    name: "资格风险提醒已确认",
+  });
+  await secondResult.getByRole("button", { name: "知道了" }).click();
+  await expect(secondResult).toBeHidden();
+  await page
+    .locator(".charter-advisory-card")
+    .filter({ hasText: "一眼失明另一眼矫正到4.8" })
+    .getByRole("button", { name: "确认提醒" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "确认这条提醒？" }),
+  ).toContainText("一眼失明另一眼矫正到4.8");
 });

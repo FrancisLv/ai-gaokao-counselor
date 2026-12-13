@@ -621,10 +621,12 @@ describe("charter rule review page", () => {
     expect(result.get("h2").text()).toBe("资格风险提醒已确认");
     expect(result.text()).toContain("审核结果已保存");
     expect(reviewLoads).toBe(1);
+    vi.useFakeTimers();
     await result
       .findAll("button")
       .find((button) => button.text() === "知道了")!
       .trigger("click");
+    await vi.advanceTimersByTimeAsync(350);
     await flushPromises();
     expect(wrapper.find(".advisory-result-dialog").exists()).toBe(false);
     expect(reviewLoads).toBe(2);
@@ -756,6 +758,108 @@ describe("charter rule review page", () => {
       )!;
     expect(attachmentClause.text()).toContain("俗称色弱");
     expect(attachmentClause.text()).toContain("不能准确识别颜色");
+    wrapper.unmount();
+  });
+
+  it("opens the next advisory review after confirming another reminder", async () => {
+    const payload = eligibilityAdvisoryReviewPayload() as any;
+    const second = structuredClone(payload.advisories[0]);
+    second.advisory_id = "advisory-2";
+    second.advisory_key = "advisory_bbbbbbbbbbbbbbbbbbbbbbbb";
+    second.condition_text = "乙型肝炎表面抗原携带者";
+    second.message = "请谨慎填报。";
+    payload.advisories.push(second);
+    const reviewed: string[] = [];
+    let reviewLoads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        const reviewMatch = url.pathname.match(
+          /\/advisories\/([^/:]+):review$/,
+        );
+        if (reviewMatch) {
+          const advisoryID = reviewMatch[1];
+          reviewed.push(advisoryID);
+          const advisory = payload.advisories.find(
+            (item: { advisory_id: string }) =>
+              item.advisory_id === advisoryID,
+          );
+          advisory.review_status = "APPROVED";
+          advisory.review_note = approvedAdvisoryReviewNote;
+          return jsonResponse({
+            advisory_id: advisoryID,
+            review_status: "APPROVED",
+            reviewed_by: "reviewer",
+            reviewed_at: "2026-12-13T10:05:00Z",
+            review_note: approvedAdvisoryReviewNote,
+          });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          reviewLoads += 1;
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const confirmButtons = () =>
+      wrapper
+        .get(".charter-advisory-panel")
+        .findAll("button")
+        .filter((button) => button.text() === "确认提醒");
+
+    await confirmButtons()[0].trigger("click");
+    let dialog = wrapper.get(".advisory-review-dialog");
+    await dialog
+      .findAll("button")
+      .find((button) => button.text() === "确认提醒")!
+      .trigger("click");
+    await flushPromises();
+    vi.useFakeTimers();
+    await wrapper
+      .get(".advisory-result-dialog")
+      .findAll("button")
+      .find((button) => button.text() === "知道了")!
+      .trigger("click");
+    expect(reviewLoads).toBe(1);
+
+    await confirmButtons()[1].trigger("click");
+    await vi.advanceTimersByTimeAsync(350);
+    expect(reviewLoads).toBe(1);
+    dialog = wrapper.get(".advisory-review-dialog");
+    expect(dialog.text()).toContain("乙型肝炎表面抗原携带者");
+    await dialog
+      .findAll("button")
+      .find((button) => button.text() === "确认提醒")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(reviewed).toEqual(["advisory-1", "advisory-2"]);
     wrapper.unmount();
   });
 

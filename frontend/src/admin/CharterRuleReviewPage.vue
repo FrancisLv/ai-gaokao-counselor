@@ -120,6 +120,8 @@ const exceptionError = ref("");
 const exceptionResult = ref<{ success: boolean; message: string } | null>(null);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
+let advisoryReviewRefreshTimer: number | null = null;
+let reviewInteractionVersion = 0;
 const reviewableBatchStatuses = ["REVIEW_READY", "REVIEWING"] as const;
 const sourceUnitFilters: Array<{
   value: RuleSourceUnitFilter;
@@ -525,7 +527,10 @@ const ruleSetViewURL = computed(() => {
 });
 
 onMounted(loadInitial);
-onUnmounted(stopPolling);
+onUnmounted(() => {
+  stopPolling();
+  clearAdvisoryReviewRefresh();
+});
 
 function newKey(prefix: string): string {
   return `${prefix}:${crypto.randomUUID()}`;
@@ -604,6 +609,8 @@ function openAdvisoryReview(
   advisory: CharterEligibilityAdvisory,
   decision: "APPROVED" | "REJECTED",
 ): void {
+  reviewInteractionVersion += 1;
+  clearAdvisoryReviewRefresh();
   advisoryUnderReview.value = advisory;
   advisoryDecision.value = decision;
   advisoryReviewNote.value = "";
@@ -624,10 +631,66 @@ function closeAdvisoryResult(): void {
   advisoryResult.value = null;
   refreshAfterAdvisoryResult.value = false;
   if (shouldRefresh) {
-    void loadReview().catch(() => {
-      // The committed review is already reflected locally.
-    });
+    scheduleAdvisoryReviewRefresh();
   }
+}
+
+function clearAdvisoryReviewRefresh(): void {
+  if (advisoryReviewRefreshTimer !== null) {
+    window.clearTimeout(advisoryReviewRefreshTimer);
+    advisoryReviewRefreshTimer = null;
+  }
+}
+
+function hasOpenReviewOverlay(): boolean {
+  return Boolean(
+    advisoryUnderReview.value ||
+      advisoryResult.value ||
+      resolutionDialog.value ||
+      feedbackKind.value ||
+      feedbackResult.value ||
+      exceptionUnit.value ||
+      completeReviewConfirmOpen.value ||
+      skillOpen.value ||
+      samplingOpen.value,
+  );
+}
+
+function scheduleAdvisoryReviewRefresh(): void {
+  clearAdvisoryReviewRefresh();
+  const interactionVersion = reviewInteractionVersion;
+  advisoryReviewRefreshTimer = window.setTimeout(async () => {
+    advisoryReviewRefreshTimer = null;
+    if (
+      hasOpenReviewOverlay() ||
+      interactionVersion !== reviewInteractionVersion ||
+      !selectedBatch.value
+    ) {
+      return;
+    }
+    const batchID = selectedBatch.value.batchId;
+    const documentID = selectedDocumentID.value;
+    try {
+      const refreshed = await getAdminCharterRuleReview(
+        batchID,
+        documentID,
+      );
+      if (
+        hasOpenReviewOverlay() ||
+        interactionVersion !== reviewInteractionVersion ||
+        selectedBatch.value?.batchId !== batchID ||
+        selectedDocumentID.value !== documentID
+      ) {
+        return;
+      }
+      review.value = refreshed;
+      selectedDocumentID.value = refreshed.selected_document.doc_id;
+      await loadRuleSetContext();
+      syncPolling();
+    } catch {
+      // The committed review is already reflected locally.
+    }
+  }, 350);
 }
 
 function advisoryTitle(advisory: CharterEligibilityAdvisory): string {
