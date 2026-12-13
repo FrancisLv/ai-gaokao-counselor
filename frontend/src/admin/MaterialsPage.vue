@@ -185,7 +185,7 @@ const selectedAttentionCount = computed(
 const selectedBusy = computed(() => busy.value);
 const hasRetryableExtractionFailure = computed(
   () =>
-    selected.value?.status === "PARTIAL" &&
+    ["PARTIAL", "FAILED"].includes(selected.value?.status ?? "") &&
     selectedItems.value.some(
       (item) =>
         item.status === "FAILED" &&

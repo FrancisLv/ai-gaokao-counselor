@@ -8697,3 +8697,18 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - source-unit 测试验证第一批完成后第二批供应商中断时，成功结果保留且失败单元可单独重抽。
 - Gateway adapter 测试验证 gRPC `UNAVAILABLE` 转为稳定 `RULE_MODEL_UNAVAILABLE`。
 - 迁移 114 已应用到测试库。
+
+## 297. 材料管理支持整批抽取失败后的重新抽取
+
+**日期与范围**：2026-12-13。修复材料管理页在整批规则抽取失败后看不到重试按钮的问题。
+
+### 根因与修复
+
+- Gateway 的 `start-extraction` 已支持 `FAILED + EXTRACTION_FAILED` 项重新进入抽取，
+  但前端只在批次状态为 `PARTIAL` 时显示“重试失败抽取”。
+- 现在 `FAILED` 批次同样显示重试按钮，并继续沿用后端“只重新抽取失败文件、
+  不重复调用已完成章程”的受控语义。
+
+### 验证
+
+- 材料管理测试同时覆盖 `PARTIAL` 与 `FAILED` 批次的重试确认和启动请求。

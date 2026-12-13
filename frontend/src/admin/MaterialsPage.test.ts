@@ -955,7 +955,9 @@ describe("charter materials admin", () => {
     wrapper.unmount();
   });
 
-  it("retries only failed extraction files with confirmation feedback", async () => {
+  it.each(["PARTIAL", "FAILED"])(
+    "retries only failed extraction files in a %s batch",
+    async (batchStatus) => {
     let started = false;
     const importID = "charter_import_bbbbbbbbbbbbbbbb";
     const item = (
@@ -994,7 +996,7 @@ describe("charter materials admin", () => {
                 import_id: importID,
                 source_channel: "BULK_IMPORT",
                 manifest_sha256: "b".repeat(64),
-                status: "PARTIAL",
+                status: batchStatus,
                 created_by: "reviewer",
                 created_at: "2026-11-24T10:00:00Z",
                 file_count: 2,
@@ -1007,7 +1009,7 @@ describe("charter materials admin", () => {
             import_id: importID,
             source_channel: "BULK_IMPORT",
             manifest_sha256: "b".repeat(64),
-            status: "PARTIAL",
+            status: batchStatus,
             created_by: "reviewer",
             created_at: "2026-11-24T10:00:00Z",
             items: [
@@ -1056,7 +1058,8 @@ describe("charter materials admin", () => {
     expect(wrapper.text()).toContain("规则抽取已启动");
     expect(wrapper.text()).toContain("抽取中");
     wrapper.unmount();
-  });
+    },
+  );
 
   it("polls an extracting batch until review is ready", async () => {
     vi.useFakeTimers();
