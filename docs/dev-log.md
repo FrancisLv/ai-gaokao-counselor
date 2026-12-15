@@ -9905,3 +9905,34 @@ Schema、模型、Skill 和并发调度不变。
 - Gateway 已重启并加载新构建，18002 正常监听；材料页由 Vite 5173 提供，页面返回 200 且
   已包含新进度模块；前端与抽取 worker 均保持 `running`。
 - 提交：`0b893ed feat: show per-file extraction progress on materials page`。
+
+## 335. 测试环境开启预筛影子模式并切换 v19 配置
+
+**日期与范围**：2026-12-15。在测试环境开启已验证的规则抽取预筛链路，供审核员启动新批次
+验收。当前只启用安全的 `SHADOW` 模式，不绕过 `SAFE_SKIP` 的 golden / 影子质量门禁。
+
+### 配置与策略
+
+- 创建并发布新的不可变配置 release `rel_charter_extract_2025_v19`，注册：
+  - `rule_prefilter` 路由 `rule-prefilter-deepseek-flash-v1`，主模型 `deepseek-flash`；
+  - Prompt `m8_rule_prefilter_units@v1`；
+  - Schema `m8_rule_prefilter_units_v1@v1`。
+- 原有 v18 配置不改写；抽取 worker 切换到 v19 并重新注册 launchd，当前实际进程命令行已
+  确认使用 `--config-release-id rel_charter_extract_2025_v19`。
+- 通过 `activate_prefilter_policy` 创建并激活
+  `rule_extract_2025_c4_prefilter_shadow_20261215`，保留既有
+  `source-unit-v3`、Prompt v5、Schema v1、Skill 哈希和并发 4，仅将预筛模式改为
+  `SHADOW`，预筛身份为 Prompt v1 / Schema v1 / `rule-prefilter-deepseek-flash-v1`。
+
+### 门禁边界与验收方式
+
+- 测试库当前没有真实模型 golden 零漏抽证明，也没有真实影子一致性证明，因此没有启用
+  `ENABLED` 的 `SAFE_SKIP`，没有伪造或绕过质量证明。
+- `SHADOW` 模式仍会实际调用 `deepseek-flash` 预筛，并把模型建议路由、实际执行路由、
+  置信度、原因和强制回主原因写入预筛观察；所有来源单元仍交给主抽取模型，不产生跳过。
+- 启动一份新章程的规则抽取后，可以按抽取批次查询
+  `rule_extraction_prefilter_observation` 观察预筛结果；要切换到 `ENABLED`，需先完成
+  已签字 golden 证明和真实影子证明，再生成不可变预筛质量证明。
+- 原 worker launchd plist 已备份到
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.prefilter-v18.plist`；
+  可创建新的 `DISABLED` policy 并恢复到 v18。
