@@ -4531,7 +4531,8 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             "第二十四条 体检要求\n"
             "3.不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的"
             "导线、按键、信号灯、几何图形者不能录取的专业："
-            "计算机科学与技术。\n"
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括计算机科学与技术。\n"
         )
         plan_rows = (
             {
@@ -4593,12 +4594,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                                         "source_unit_id": (
                                             unit.unit_id
                                         ),
-                                        "quote": (
-                                            "不能准确识别红、黄、绿、蓝、紫"
-                                            "各种颜色中任何一种颜色的导线、"
-                                            "按键、信号灯、几何图形者不能"
-                                            "录取的专业"
-                                        ),
+                                        "quote": unit.text,
                                         "role": "CONDITION",
                                     },
                                     {

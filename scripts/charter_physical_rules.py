@@ -959,7 +959,75 @@ def hybridize_physical_scope_candidates(
     return result
 
 
-def suppress_conflicting_need_review_physical_candidates(
+def _physical_condition_signature(
+    value: Mapping[str, Any],
+) -> tuple[str, tuple[str, ...]] | None:
+    if "kind" in value:
+        kind = str(value.get("kind") or "")
+        if kind in {"ALLOWED_VALUES", "FORBIDDEN_VALUES"}:
+            field = str(value.get("field") or "")
+            raw_values = value.get("values")
+            if not field or not isinstance(raw_values, list):
+                return None
+            values = tuple(
+                sorted(
+                    str(item)
+                    for item in raw_values
+                    if str(item).strip()
+                )
+            )
+            return (field, values) if values else None
+        if kind in {"MIN_VALUE", "MAX_VALUE"}:
+            field = str(value.get("field") or "")
+            raw_value = value.get("value")
+            if not field or raw_value is None:
+                return None
+            return (field, (str(raw_value),))
+        return None
+    op = str(value.get("op") or "")
+    if op in {"AND", "OR"}:
+        return None
+    if op == "NOT":
+        child = value.get("child")
+        return (
+            _physical_condition_signature(child)
+            if isinstance(child, Mapping)
+            else None
+        )
+    field = str(value.get("field") or "")
+    if not field:
+        return None
+    raw_values = value.get("values")
+    if isinstance(raw_values, list):
+        values = tuple(
+            sorted(
+                str(item)
+                for item in raw_values
+                if str(item).strip()
+            )
+        )
+        return (field, values) if values else None
+    if "value" in value and value.get("value") is not None:
+        return (field, (str(value.get("value")),))
+    return None
+
+
+def _candidate_physical_condition_signature(
+    candidate: Mapping[str, Any],
+) -> tuple[str, tuple[str, ...]] | None:
+    rule = candidate.get("normalized_rule")
+    if not isinstance(rule, Mapping):
+        return None
+    expression = rule.get("expression")
+    if isinstance(expression, Mapping):
+        return _physical_condition_signature(expression)
+    requirement = rule.get("requirement")
+    if isinstance(requirement, Mapping):
+        return _physical_condition_signature(requirement)
+    return None
+
+
+def suppress_conflicting_llm_physical_candidates(
     rows: list[dict[str, Any]],
     deterministic: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -976,10 +1044,18 @@ def suppress_conflicting_need_review_physical_candidates(
             and str(item.get("quote") or "").strip()
         ]
 
-    deterministic_quotes = [
-        quote
+    deterministic_conditions = [
+        (
+            quote,
+            _candidate_physical_condition_signature(candidate),
+        )
         for candidate in deterministic
         for quote in condition_quotes(candidate)
+    ]
+    deterministic_quotes = [
+        quote
+        for quote, signature in deterministic_conditions
+        if signature is not None
     ]
     if not deterministic_quotes:
         return list(rows)
@@ -996,30 +1072,41 @@ def suppress_conflicting_need_review_physical_candidates(
         if str(rule.get("rule_type") or "") != "PHYSICAL_RESTRICTION":
             kept.append(candidate)
             continue
-        if isinstance(rule.get("expression"), Mapping):
-            kept.append(candidate)
-            continue
-        compilation = rule.get("requirement_compilation")
-        if (
-            not isinstance(compilation, Mapping)
-            or str(compilation.get("status") or "") != "NEEDS_REVIEW"
-        ):
-            kept.append(candidate)
-            continue
+        candidate_signature = (
+            _candidate_physical_condition_signature(candidate)
+        )
         quotes = condition_quotes(candidate)
-        if not quotes or not all(
-            any(
-                quote in deterministic_quote
-                or deterministic_quote in quote
-                for deterministic_quote in deterministic_quotes
+        if candidate_signature is None or not quotes:
+            kept.append(candidate)
+            continue
+        covered_signatures = [
+            signature
+            for deterministic_candidate in deterministic
+            if condition_quotes(deterministic_candidate)
+            and all(
+                any(
+                    quote in deterministic_quote
+                    or deterministic_quote in quote
+                    for deterministic_quote in condition_quotes(
+                        deterministic_candidate
+                    )
+                )
+                for quote in quotes
             )
-            for quote in quotes
-        ):
+            for signature in [
+                _candidate_physical_condition_signature(
+                    deterministic_candidate
+                )
+            ]
+            if signature is not None
+        ]
+        if not covered_signatures or candidate_signature in covered_signatures:
             kept.append(candidate)
             continue
         # The raw model candidate remains available in the checkpoint. It is
         # only removed from the final review set because the deterministic
-        # physical rule already describes the exact same condition evidence.
+        # physical rule already describes the exact same condition evidence
+        # with a different field/value.
     return kept
 
 

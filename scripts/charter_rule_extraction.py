@@ -3733,7 +3733,7 @@ class SourceUnitCharterRuleExtraction:
                 ),
             )
             unit_candidates = (
-                physical.suppress_conflicting_need_review_physical_candidates(
+                physical.suppress_conflicting_llm_physical_candidates(
                     unit_candidates,
                     deterministic,
                 )
