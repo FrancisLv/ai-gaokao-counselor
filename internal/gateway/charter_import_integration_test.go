@@ -46,6 +46,36 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 			t.Fatalf("%s: %v", migration, err)
 		}
 	}
+	// 该用例只验证导入与解析；材料详情会读取抽取进度，补齐最小只读表结构。
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE rule_extraction_batch (
+			batch_id UUID PRIMARY KEY,
+			status TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		);
+		CREATE TABLE rule_extraction_batch_plan (
+			batch_id UUID NOT NULL,
+			source_revision_id UUID NOT NULL,
+			total_batches INTEGER NOT NULL,
+			total_units INTEGER NOT NULL,
+			PRIMARY KEY (batch_id, source_revision_id)
+		);
+		CREATE TABLE rule_extraction_batch_checkpoint (
+			batch_id UUID NOT NULL,
+			initial_batch_index INTEGER NOT NULL,
+			source_revision_id UUID NOT NULL,
+			unit_ids TEXT[] NOT NULL,
+			outcomes JSONB NOT NULL,
+			PRIMARY KEY (batch_id, initial_batch_index)
+		);
+		CREATE TABLE rule_extraction_batch_progress (
+			batch_id UUID PRIMARY KEY,
+			state TEXT NOT NULL,
+			last_failure_code TEXT NOT NULL DEFAULT '',
+			retryable BOOLEAN NOT NULL DEFAULT FALSE
+		)`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO university (
 			id, school_id, name, province

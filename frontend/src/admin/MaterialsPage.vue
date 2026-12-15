@@ -208,6 +208,42 @@ const readyItemsWithoutBatch = computed(
         !item.rule_extraction_batch_id,
     ) ?? [],
 );
+const extractionBatchSummary = computed(() => {
+  if (selectedItems.value.length <= 1) return "";
+  const summaryLabels = [
+    "抽取中",
+    "恢复中",
+    "等待启动",
+    "已中断",
+    "内容异常",
+    "抽取失败",
+    "已完成",
+    "处理中",
+  ];
+  const counts = new Map<string, number>(
+    summaryLabels.map((label) => [label, 0]),
+  );
+  for (const item of selectedItems.value) {
+    const state = item.extraction_progress?.progress_state;
+    if (!state) continue;
+    const label =
+      {
+        RUNNING: "抽取中",
+        RECOVERING: "恢复中",
+        WAITING: "等待启动",
+        INFRASTRUCTURE_FAILURE: "已中断",
+        CONTENT_FAILURE: "内容异常",
+        FAILED: "抽取失败",
+        COMPLETED: "已完成",
+      }[state] ?? "处理中";
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return summaryLabels
+    .map((label) => [label, counts.get(label) ?? 0] as const)
+    .filter(([, count]) => count > 0)
+    .map(([label, count]) => `${count} 份${label}`)
+    .join("、");
+});
 
 onMounted(loadInitial);
 onUnmounted(stopExtractionPolling);
@@ -283,10 +319,136 @@ function focusUploadPanel(): void {
 
 function reviewHref(item: CharterImportItem): string {
   const query = new URLSearchParams({
-    batch_id: item.rule_extraction_batch_id,
+    batch_id:
+      item.rule_extraction_batch_id ||
+      item.extraction_progress?.batch_id ||
+      "",
     doc_id: `charter:${item.revision_id}`,
   });
   return `/admin/charter-rule-review.html?${query.toString()}`;
+}
+
+type MaterialReviewAction = {
+  label: string;
+  href: string;
+  disabled: boolean;
+};
+
+function materialReviewAction(
+  item: CharterImportItem,
+): MaterialReviewAction | null {
+  const progress = item.extraction_progress;
+  if (!progress) {
+    if (item.status === "REVIEW_READY" && item.rule_extraction_batch_id) {
+      return {
+        label: "审核这份章程",
+        href: reviewHref(item),
+        disabled: false,
+      };
+    }
+    return null;
+  }
+  if (progress.progress_state === "WAITING") {
+    return {
+      label: "等待抽取任务启动",
+      href: "",
+      disabled: true,
+    };
+  }
+  if (
+    progress.progress_state === "RUNNING" ||
+    progress.progress_state === "RECOVERING"
+  ) {
+    return {
+      label: "查看抽取进度",
+      href: reviewHref(item),
+      disabled: !progress.batch_id,
+    };
+  }
+  if (progress.progress_state === "COMPLETED") {
+    return {
+      label: "审核这份章程",
+      href: reviewHref(item),
+      disabled: !progress.batch_id,
+    };
+  }
+  return {
+    label: "查看处理详情",
+    href: progress.batch_id ? reviewHref(item) : "",
+    disabled: !progress.batch_id,
+  };
+}
+
+function showMaterialReviewAction(item: CharterImportItem): boolean {
+  return materialReviewAction(item) !== null;
+}
+
+function materialReviewActionLabel(item: CharterImportItem): string {
+  return materialReviewAction(item)?.label ?? "";
+}
+
+function materialReviewActionHref(item: CharterImportItem): string {
+  return materialReviewAction(item)?.href ?? "";
+}
+
+function materialReviewActionDisabled(item: CharterImportItem): boolean {
+  return materialReviewAction(item)?.disabled ?? true;
+}
+
+function extractionProgressPercent(
+  progress: NonNullable<CharterImportItem["extraction_progress"]>,
+): number {
+  const total = progress.total_batch_count || 0;
+  if (total <= 0) return 0;
+  return Math.min(
+    100,
+    Math.max(
+      0,
+      Math.round((progress.completed_batch_count / total) * 100),
+    ),
+  );
+}
+
+function extractionProgressLabel(state: string): string {
+  return (
+    {
+      WAITING: "等待启动",
+      RUNNING: "抽取中",
+      RECOVERING: "恢复中",
+      INFRASTRUCTURE_FAILURE: "已中断",
+      CONTENT_FAILURE: "内容异常",
+      COMPLETED: "已完成",
+      FAILED: "抽取失败",
+    }[state] ?? "处理中"
+  );
+}
+
+function extractionProgressTone(state: string): string {
+  if (state === "COMPLETED") return "success";
+  if (
+    state === "INFRASTRUCTURE_FAILURE" ||
+    state === "CONTENT_FAILURE" ||
+    state === "FAILED"
+  ) {
+    return "warning";
+  }
+  if (state === "RUNNING" || state === "RECOVERING") return "info";
+  return "neutral";
+}
+
+function extractionFailureLabel(code: string): string {
+  return (
+    {
+      RULE_MODEL_TIMEOUT: "模型请求超时",
+      RULE_MODEL_UNAVAILABLE: "模型服务暂时不可用",
+      RULE_MODEL_RATE_LIMITED: "模型请求被限流",
+      RULE_MODEL_SCHEMA_REJECTED: "模型响应结构校验失败",
+      RULE_MODEL_OUTPUT_MALFORMED: "模型响应结构无效",
+      RULE_MODEL_OUTPUT_TRUNCATED: "模型响应被截断",
+      EXTRACTION_FAILED: "抽取执行失败，可重试",
+    }[code] ??
+    (code ? "抽取执行异常，请查看处理详情" : "")
+  );
 }
 
 async function importSingleFile(
@@ -995,6 +1157,13 @@ function nextStepMessage(status: string): string {
                     : "单文件导入"
                 }}
               </p>
+              <span
+                v-if="extractionBatchSummary"
+                class="admin-chip material-extraction-summary"
+                data-tone="info"
+              >
+                {{ extractionBatchSummary }}
+              </span>
             </div>
             <span
               class="admin-status"
@@ -1101,16 +1270,97 @@ function nextStepMessage(status: string): string {
               <p v-if="item.error_message" class="admin-alert error">
                 {{ item.error_code }}：{{ item.error_message }}
               </p>
-              <footer class="material-revision-footer">
-                <a
-                  v-if="
-                    item.status === 'REVIEW_READY' &&
-                    item.rule_extraction_batch_id
+              <div
+                v-if="item.extraction_progress"
+                class="material-extraction-progress"
+                :data-progress-state="
+                  item.extraction_progress.progress_state
+                "
+              >
+                <div class="material-extraction-progress-head">
+                  <span
+                    class="admin-chip"
+                    :data-tone="
+                      extractionProgressTone(
+                        item.extraction_progress.progress_state,
+                      )
+                    "
+                  >
+                    {{
+                      extractionProgressLabel(
+                        item.extraction_progress.progress_state,
+                      )
+                    }}
+                  </span>
+                  <strong>
+                    {{
+                      extractionProgressPercent(
+                        item.extraction_progress,
+                      )
+                    }}%
+                  </strong>
+                </div>
+                <div
+                  class="material-extraction-progress-track"
+                  role="progressbar"
+                  :aria-valuenow="
+                    extractionProgressPercent(
+                      item.extraction_progress,
+                    )
                   "
-                  class="admin-role material-review-action"
-                  :href="reviewHref(item)"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
                 >
-                  审核这份章程
+                  <span
+                    :style="{
+                      width: `${extractionProgressPercent(
+                        item.extraction_progress,
+                      )}%`,
+                    }"
+                  ></span>
+                </div>
+                <div class="material-extraction-progress-meta">
+                  <span>
+                    已完成
+                    {{ item.extraction_progress.completed_batch_count }} /
+                    {{ item.extraction_progress.total_batch_count }} 批
+                  </span>
+                  <span>
+                    已处理
+                    {{ item.extraction_progress.processed_unit_count }} /
+                    {{ item.extraction_progress.total_unit_count }}
+                    个来源单元
+                  </span>
+                </div>
+                <small
+                  v-if="item.extraction_progress.failure_code"
+                  class="material-extraction-progress-failure"
+                >
+                  {{
+                    extractionFailureLabel(
+                      item.extraction_progress.failure_code,
+                    )
+                  }}
+                </small>
+              </div>
+              <footer class="material-revision-footer">
+                <button
+                  v-if="
+                    showMaterialReviewAction(item) &&
+                    materialReviewActionDisabled(item)
+                  "
+                  type="button"
+                  class="material-review-action"
+                  disabled
+                >
+                  {{ materialReviewActionLabel(item) }}
+                </button>
+                <a
+                  v-else-if="showMaterialReviewAction(item)"
+                  class="admin-role material-review-action"
+                  :href="materialReviewActionHref(item)"
+                >
+                  {{ materialReviewActionLabel(item) }}
                 </a>
                 <div class="material-revision-actions">
                   <button

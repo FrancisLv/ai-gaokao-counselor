@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.2 |
+| 版本 | v1.3 |
 | 状态 | 已确认；按 ADR-0034 实施 |
 | 上游 | [ADR-0034](../adr/0034-charter-import-and-eligibility-review.md)、[PRD v1.3 FR-03/FR-10/FR-11/FR-13](../prd.md) |
 | 关联 | [Eligibility Rules Contract](./eligibility-rules-contract.md)、[Rule Review Workflow Contract](./rule-review-contract.md)、[Evidence Contract](./evidence-contract.md) |
@@ -181,6 +181,14 @@ CREATED
   绑定到该 release，避免每份文档产生独立审核计划。
 - 抽取执行器以常驻 worker 运行，短间隔轮询 `EXTRACTING` 项目；页面同时轮询当前导入批次，
   在全部文件离开 `EXTRACTING` 后自动显示 `REVIEW_READY/PARTIAL/FAILED`，不要求用户手动刷新。
+- `GET /v1/admin/charter-imports/{import_id}` 对正在抽取、待审核和抽取失败的文件返回
+  `extraction_progress` 摘要，包含当前 `batch_id`、文件级进度状态、已完成 / 总原始批次、
+  已处理 / 总来源单元、是否可重试和简短失败码。进度必须按 `source_revision_id` 从
+  `rule_extraction_batch_plan` 和检查点聚合；多份章程共用一个抽取批次时不得把共享批次总数
+  当成每份文件自己的总量。
+- 材料管理页为每份文件展示紧凑进度摘要和单一自适应入口，多文件导入只在详情标题区域展示
+  “若干份抽取中 / 已完成”等数量汇总。完整诊断字段仍只在规则审核页展示；材料页不得展示
+  未完成的规则候选，也不为每份文件额外发起抽取批次轮询。
 - `REVIEW_READY` 后由规则审核计划接管；导入模块不得直接审核或发布规则。
 - 批次内单个文件失败不阻塞其他文件处理，但整个批次保持 `PARTIAL/BLOCKED`。
 - 单个规则来源单元的模型 Schema 拒绝必须保留原文并降级为 `UNSUPPORTED/NEEDS_REVIEW`；只有可重试

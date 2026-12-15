@@ -1528,6 +1528,17 @@ export interface CharterUniversity {
   province: string;
 }
 
+export interface CharterExtractionProgress {
+  batch_id: string;
+  progress_state: string;
+  completed_batch_count: number;
+  total_batch_count: number;
+  processed_unit_count: number;
+  total_unit_count: number;
+  retryable: boolean;
+  failure_code: string;
+}
+
 export interface CharterImportItem {
   item_index: number;
   revision_id: string;
@@ -1552,6 +1563,7 @@ export interface CharterImportItem {
   error_code: string;
   error_message: string;
   rule_extraction_batch_id: string;
+  extraction_progress?: CharterExtractionProgress;
   created_at: string;
 }
 

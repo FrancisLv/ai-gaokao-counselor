@@ -1156,4 +1156,271 @@ describe("charter materials admin", () => {
     );
     wrapper.unmount();
   });
+
+  it("shows per-file extraction progress and a batch summary", async () => {
+    vi.useFakeTimers();
+    const importID = "charter_import_dddddddddddddddd";
+    const sharedBatchID = "00000000-0000-0000-0000-000000000099";
+    const item = (
+      index: number,
+      status: string,
+      progressState: string,
+      completedBatches: number,
+      totalBatches: number,
+      processedUnits: number,
+      totalUnits: number,
+    ) => ({
+      item_index: index,
+      revision_id: `00000000-0000-0000-0000-00000000010${index}`,
+      rule_extraction_batch_id:
+        status === "REVIEW_READY" ? sharedBatchID : "",
+      extraction_progress: {
+        batch_id: sharedBatchID,
+        progress_state: progressState,
+        completed_batch_count: completedBatches,
+        total_batch_count: totalBatches,
+        processed_unit_count: processedUnits,
+        total_unit_count: totalUnits,
+        retryable: false,
+        failure_code: "",
+      },
+      charter_id: `00000000-0000-0000-0000-00000000020${index}`,
+      file_name: `charter-${index}.txt`,
+      title: `测试大学2025年招生章程${index}`,
+      university_id: 1000 + index,
+      school_id: String(30 + index),
+      application_year: 2025,
+      source_uri: "https://example.edu.cn/charter",
+      status,
+      provenance_status: "SOURCE_DECLARED",
+      error_code: "",
+      error_message: "",
+      created_at: "2026-11-25T10:00:00Z",
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/v1/admin/auth/session") {
+        return jsonResponse({ roles: ["RULE_REVIEWER"] });
+      }
+      if (url.startsWith("/v1/admin/charter-imports?")) {
+        return jsonResponse({
+          imports: [
+            {
+              import_id: importID,
+              source_channel: "BULK_IMPORT",
+              manifest_sha256: "d".repeat(64),
+              status: "EXTRACTING",
+              created_by: "reviewer",
+              created_at: "2026-11-25T10:00:00Z",
+              file_count: 2,
+            },
+          ],
+        });
+      }
+      if (url === `/v1/admin/charter-imports/${importID}`) {
+        return jsonResponse({
+          import_id: importID,
+          source_channel: "BULK_IMPORT",
+          manifest_sha256: "d".repeat(64),
+          status: "EXTRACTING",
+          created_by: "reviewer",
+          created_at: "2026-11-25T10:00:00Z",
+          items: [
+            item(0, "EXTRACTING", "RUNNING", 1, 2, 10, 20),
+            item(1, "REVIEW_READY", "COMPLETED", 3, 3, 30, 30),
+          ],
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.find(".material-batch-card").trigger("click");
+    await flushPromises();
+
+    expect(
+      wrapper.get(".admin-material-detail .panel-heading").text(),
+    ).toContain("1 份抽取中、1 份已完成");
+    const cards = wrapper.findAll(".task-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].find(".material-extraction-progress").text()).toContain(
+      "抽取中",
+    );
+    expect(cards[0].text()).toContain("已完成 1 / 2 批");
+    expect(cards[0].text()).toContain("已处理 10 / 20 个来源单元");
+    expect(cards[1].find(".material-extraction-progress").text()).toContain(
+      "已完成",
+    );
+    expect(cards[1].text()).toContain("已完成 3 / 3 批");
+    expect(cards[1].text()).toContain("已处理 30 / 30 个来源单元");
+
+    const runningLink = cards[0].get(
+      ".material-review-action[href^='/admin/charter-rule-review.html?']",
+    );
+    expect(runningLink.text()).toBe("查看抽取进度");
+    const runningURL = new URL(
+      runningLink.attributes("href")!,
+      "http://localhost",
+    );
+    expect(runningURL.searchParams.get("batch_id")).toBe(sharedBatchID);
+    expect(runningURL.searchParams.get("doc_id")).toBe(
+      "charter:00000000-0000-0000-0000-000000000100",
+    );
+    const completedLink = cards[1].get(
+      ".material-review-action[href^='/admin/charter-rule-review.html?']",
+    );
+    expect(completedLink.text()).toBe("审核这份章程");
+    expect(
+      fetchMock.mock.calls.filter(([input]) =>
+        String(input).includes("/v1/admin/charter-imports/"),
+      ),
+    ).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("offers one adaptive action for waiting, interrupted, and content failures", async () => {
+    vi.useFakeTimers();
+    const importID = "charter_import_eeeeeeeeeeeeeeee";
+    const sharedBatchID = "00000000-0000-0000-0000-000000000199";
+    const item = (
+      index: number,
+      status: string,
+      progressState: string,
+      batchID: string,
+      completedBatches: number,
+      totalBatches: number,
+      processedUnits: number,
+      totalUnits: number,
+      failureCode: string,
+    ) => ({
+      item_index: index,
+      revision_id: `00000000-0000-0000-0000-00000000030${index}`,
+      rule_extraction_batch_id:
+        status === "REVIEW_READY" ? batchID : "",
+      extraction_progress: {
+        batch_id: batchID,
+        progress_state: progressState,
+        completed_batch_count: completedBatches,
+        total_batch_count: totalBatches,
+        processed_unit_count: processedUnits,
+        total_unit_count: totalUnits,
+        retryable: progressState === "INFRASTRUCTURE_FAILURE",
+        failure_code: failureCode,
+      },
+      charter_id: `00000000-0000-0000-0000-00000000040${index}`,
+      file_name: `charter-${index}.txt`,
+      title: `测试大学2025年招生章程${index}`,
+      university_id: 1000 + index,
+      school_id: String(40 + index),
+      application_year: 2025,
+      source_uri: "https://example.edu.cn/charter",
+      status,
+      provenance_status: "SOURCE_DECLARED",
+      error_code: "",
+      error_message: "",
+      created_at: "2026-11-25T10:00:00Z",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({
+            imports: [
+              {
+                import_id: importID,
+                source_channel: "BULK_IMPORT",
+                manifest_sha256: "e".repeat(64),
+                status: "EXTRACTING",
+                created_by: "reviewer",
+                created_at: "2026-11-25T10:00:00Z",
+                file_count: 3,
+              },
+            ],
+          });
+        }
+        if (url === `/v1/admin/charter-imports/${importID}`) {
+          return jsonResponse({
+            import_id: importID,
+            source_channel: "BULK_IMPORT",
+            manifest_sha256: "e".repeat(64),
+            status: "EXTRACTING",
+            created_by: "reviewer",
+            created_at: "2026-11-25T10:00:00Z",
+            items: [
+              item(
+                0,
+                "EXTRACTING",
+                "WAITING",
+                "",
+                0,
+                0,
+                0,
+                0,
+                "",
+              ),
+              item(
+                1,
+                "EXTRACTING",
+                "INFRASTRUCTURE_FAILURE",
+                sharedBatchID,
+                1,
+                3,
+                8,
+                24,
+                "RULE_MODEL_UNAVAILABLE",
+              ),
+              item(
+                2,
+                "REVIEW_READY",
+                "CONTENT_FAILURE",
+                sharedBatchID,
+                3,
+                3,
+                24,
+                24,
+                "RULE_MODEL_SCHEMA_REJECTED",
+              ),
+            ],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.find(".material-batch-card").trigger("click");
+    await flushPromises();
+
+    const cards = wrapper.findAll(".task-card");
+    expect(cards).toHaveLength(3);
+    expect(
+      cards[0].get("button.material-review-action").attributes("disabled"),
+    ).toBeDefined();
+    expect(cards[0].get("button.material-review-action").text()).toBe(
+      "等待抽取任务启动",
+    );
+    expect(cards[0].find("a.material-review-action").exists()).toBe(false);
+
+    expect(cards[1].text()).toContain("已中断");
+    expect(cards[1].text()).toContain("模型服务暂时不可用");
+    expect(
+      cards[1].get(
+        "a.material-review-action[href^='/admin/charter-rule-review.html?']",
+      ).text(),
+    ).toBe("查看处理详情");
+
+    expect(cards[2].text()).toContain("内容异常");
+    expect(cards[2].text()).toContain("模型响应结构校验失败");
+    expect(
+      cards[2].get(
+        "a.material-review-action[href^='/admin/charter-rule-review.html?']",
+      ).text(),
+    ).toBe("查看处理详情");
+    wrapper.unmount();
+  });
 });

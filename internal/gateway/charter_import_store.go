@@ -64,30 +64,42 @@ type CharterDuplicateInspection struct {
 }
 
 type CharterImportItem struct {
-	ItemIndex             int       `json:"item_index"`
-	RevisionID            string    `json:"revision_id"`
-	CharterID             string    `json:"charter_id"`
-	FileName              string    `json:"file_name"`
-	Title                 string    `json:"title"`
-	UniversityID          int64     `json:"university_id"`
-	SchoolID              string    `json:"school_id"`
-	ApplicationYear       int       `json:"application_year"`
-	SourceURI             string    `json:"source_uri"`
-	AcquiredFromURI       string    `json:"acquired_from_uri"`
-	SourceURIType         string    `json:"source_uri_type"`
-	Provinces             []string  `json:"provinces"`
-	Categories            []string  `json:"categories"`
-	Batches               []string  `json:"batches"`
-	EffectiveFrom         string    `json:"effective_from"`
-	EffectiveTo           string    `json:"effective_to"`
-	AcquiredMethod        string    `json:"acquired_method"`
-	FileSHA256            string    `json:"file_sha256"`
-	Status                string    `json:"status"`
-	Provenance            string    `json:"provenance_status"`
-	ErrorCode             string    `json:"error_code"`
-	ErrorMessage          string    `json:"error_message"`
-	RuleExtractionBatchID string    `json:"rule_extraction_batch_id"`
-	CreatedAt             time.Time `json:"created_at"`
+	ItemIndex             int                        `json:"item_index"`
+	RevisionID            string                     `json:"revision_id"`
+	CharterID             string                     `json:"charter_id"`
+	FileName              string                     `json:"file_name"`
+	Title                 string                     `json:"title"`
+	UniversityID          int64                      `json:"university_id"`
+	SchoolID              string                     `json:"school_id"`
+	ApplicationYear       int                        `json:"application_year"`
+	SourceURI             string                     `json:"source_uri"`
+	AcquiredFromURI       string                     `json:"acquired_from_uri"`
+	SourceURIType         string                     `json:"source_uri_type"`
+	Provinces             []string                   `json:"provinces"`
+	Categories            []string                   `json:"categories"`
+	Batches               []string                   `json:"batches"`
+	EffectiveFrom         string                     `json:"effective_from"`
+	EffectiveTo           string                     `json:"effective_to"`
+	AcquiredMethod        string                     `json:"acquired_method"`
+	FileSHA256            string                     `json:"file_sha256"`
+	Status                string                     `json:"status"`
+	Provenance            string                     `json:"provenance_status"`
+	ErrorCode             string                     `json:"error_code"`
+	ErrorMessage          string                     `json:"error_message"`
+	RuleExtractionBatchID string                     `json:"rule_extraction_batch_id"`
+	ExtractionProgress    *CharterExtractionProgress `json:"extraction_progress,omitempty"`
+	CreatedAt             time.Time                  `json:"created_at"`
+}
+
+type CharterExtractionProgress struct {
+	BatchID             string `json:"batch_id"`
+	ProgressState       string `json:"progress_state"`
+	CompletedBatchCount int    `json:"completed_batch_count"`
+	TotalBatchCount     int    `json:"total_batch_count"`
+	ProcessedUnitCount  int    `json:"processed_unit_count"`
+	TotalUnitCount      int    `json:"total_unit_count"`
+	Retryable           bool   `json:"retryable"`
+	FailureCode         string `json:"failure_code"`
 }
 
 type CharterUniversity struct {
@@ -950,12 +962,273 @@ func (p *PostgresCharterImports) GetCharterImport(
 	if err := rows.Err(); err != nil {
 		return CharterImportBatch{}, err
 	}
+	if err := p.populateCharterExtractionProgress(
+		ctx,
+		importID,
+		batch.Items,
+	); err != nil {
+		return CharterImportBatch{}, err
+	}
 	itemStatuses := make([]string, 0, len(batch.Items))
 	for _, item := range batch.Items {
 		itemStatuses = append(itemStatuses, item.Status)
 	}
 	batch.Status = effectiveCharterImportStatus(batch.Status, itemStatuses)
 	return batch, nil
+}
+
+type charterExtractionProgressRow struct {
+	ItemIndex           int
+	BatchID             string
+	BatchStatus         string
+	RuntimeState        string
+	RuntimeRetryable    bool
+	RuntimeFailureCode  string
+	TotalBatchCount     int
+	TotalUnitCount      int
+	CompletedBatchCount int
+	ProcessedUnitCount  int
+	ContentFailureCount int
+	ContentFailureCode  string
+}
+
+func (p *PostgresCharterImports) populateCharterExtractionProgress(
+	ctx context.Context,
+	importID string,
+	items []CharterImportItem,
+) error {
+	if len(items) == 0 {
+		return nil
+	}
+	rows, err := p.pool.Query(ctx, `
+		WITH resolved AS (
+			SELECT item.item_index, item.revision_id, item.status,
+			       item.error_code,
+			       CASE
+			           WHEN item.status = 'EXTRACTING' THEN
+			               COALESCE(active_batch.batch_id, '')
+			           ELSE COALESCE(
+			               NULLIF(artifact.artifact_id, ''),
+			               COALESCE(latest_batch.batch_id, '')
+			           )
+			       END AS batch_id
+			FROM charter_import_item item
+			LEFT JOIN LATERAL (
+				SELECT artifact.artifact_id
+				FROM charter_processing_artifact artifact
+				WHERE artifact.revision_id = item.revision_id
+				  AND artifact.artifact_kind = 'RULE_EXTRACTION_BATCH'
+				ORDER BY artifact.created_at DESC,
+				         artifact.artifact_id DESC
+				LIMIT 1
+			) artifact ON TRUE
+			LEFT JOIN LATERAL (
+				SELECT batch.batch_id::text AS batch_id
+				FROM rule_extraction_batch_plan plan
+				JOIN rule_extraction_batch batch
+				  ON batch.batch_id = plan.batch_id
+				WHERE plan.source_revision_id = item.revision_id
+				ORDER BY batch.created_at DESC, batch.batch_id DESC
+				LIMIT 1
+			) latest_batch ON TRUE
+			LEFT JOIN LATERAL (
+				SELECT batch.batch_id::text AS batch_id
+				FROM rule_extraction_batch_plan plan
+				JOIN rule_extraction_batch batch
+				  ON batch.batch_id = plan.batch_id
+				WHERE plan.source_revision_id = item.revision_id
+				  AND batch.status = 'EXTRACTING'
+				ORDER BY batch.created_at DESC, batch.batch_id DESC
+				LIMIT 1
+			) active_batch ON TRUE
+			WHERE item.import_id = $1
+		)
+		SELECT resolved.item_index, resolved.batch_id,
+		       COALESCE(batch.status, ''),
+		       COALESCE(progress.state, ''),
+		       COALESCE(progress.retryable, FALSE),
+		       COALESCE(progress.last_failure_code, ''),
+		       COALESCE(plan.total_batches, 0),
+		       COALESCE(plan.total_units, 0),
+		       COALESCE(checkpoint.completed_batches, 0),
+		       COALESCE(checkpoint.processed_units, 0),
+		       COALESCE(checkpoint.content_failure_count, 0),
+		       COALESCE(checkpoint.content_failure_code, '')
+		FROM resolved
+		LEFT JOIN rule_extraction_batch batch
+		  ON batch.batch_id::text = resolved.batch_id
+		LEFT JOIN rule_extraction_batch_progress progress
+		  ON progress.batch_id = batch.batch_id
+		LEFT JOIN rule_extraction_batch_plan plan
+		  ON plan.batch_id = batch.batch_id
+		 AND plan.source_revision_id = resolved.revision_id
+		LEFT JOIN LATERAL (
+			SELECT COUNT(*)::int AS completed_batches,
+			       COALESCE(
+			           SUM(cardinality(checkpoint.unit_ids)),
+			           0
+			       )::int AS processed_units,
+			       COALESCE(
+			           SUM((
+			               SELECT COUNT(*)::int
+			               FROM jsonb_array_elements(
+			                   checkpoint.outcomes
+			               ) outcome
+			               WHERE COALESCE(
+			                   outcome->>'failure_code',
+			                   ''
+			               ) <> ''
+			           )),
+			           0
+			       )::int AS content_failure_count,
+			       COALESCE(
+			           MAX((
+			               SELECT outcome->>'failure_code'
+			               FROM jsonb_array_elements(
+			                   checkpoint.outcomes
+			               ) outcome
+			               WHERE COALESCE(
+			                   outcome->>'failure_code',
+			                   ''
+			               ) <> ''
+			               ORDER BY outcome->>'unit_id'
+			               LIMIT 1
+			           )),
+			           ''
+			       ) AS content_failure_code
+			FROM rule_extraction_batch_checkpoint checkpoint
+			WHERE checkpoint.batch_id = batch.batch_id
+			  AND checkpoint.source_revision_id =
+			      resolved.revision_id
+		) checkpoint ON TRUE
+		ORDER BY resolved.item_index`,
+		importID,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	progressRows := make(map[int]charterExtractionProgressRow)
+	for rows.Next() {
+		var row charterExtractionProgressRow
+		if err := rows.Scan(
+			&row.ItemIndex,
+			&row.BatchID,
+			&row.BatchStatus,
+			&row.RuntimeState,
+			&row.RuntimeRetryable,
+			&row.RuntimeFailureCode,
+			&row.TotalBatchCount,
+			&row.TotalUnitCount,
+			&row.CompletedBatchCount,
+			&row.ProcessedUnitCount,
+			&row.ContentFailureCount,
+			&row.ContentFailureCode,
+		); err != nil {
+			return err
+		}
+		progressRows[row.ItemIndex] = row
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for index := range items {
+		item := &items[index]
+		row, ok := progressRows[item.ItemIndex]
+		if !ok || !showsCharterExtractionProgress(*item, row) {
+			continue
+		}
+		state := charterExtractionProgressState(*item, row)
+		failureCode := charterExtractionFailureCode(*item, row)
+		retryable := charterExtractionRetryable(*item, row)
+		item.ExtractionProgress = &CharterExtractionProgress{
+			BatchID:             row.BatchID,
+			ProgressState:       state,
+			CompletedBatchCount: row.CompletedBatchCount,
+			TotalBatchCount:     row.TotalBatchCount,
+			ProcessedUnitCount:  row.ProcessedUnitCount,
+			TotalUnitCount:      row.TotalUnitCount,
+			Retryable:           retryable,
+			FailureCode:         failureCode,
+		}
+	}
+	return nil
+}
+
+func showsCharterExtractionProgress(
+	item CharterImportItem,
+	row charterExtractionProgressRow,
+) bool {
+	switch item.Status {
+	case "EXTRACTING":
+		return true
+	case "REVIEW_READY":
+		return item.RuleExtractionBatchID != "" || row.BatchID != ""
+	case "FAILED":
+		return item.ErrorCode == "EXTRACTION_FAILED"
+	default:
+		return false
+	}
+}
+
+func charterExtractionProgressState(
+	item CharterImportItem,
+	row charterExtractionProgressRow,
+) string {
+	switch item.Status {
+	case "EXTRACTING":
+		if row.BatchID == "" {
+			return "WAITING"
+		}
+		if row.BatchStatus == "FAILED" {
+			return "FAILED"
+		}
+		switch row.RuntimeState {
+		case "INFRASTRUCTURE_FAILURE":
+			return "INFRASTRUCTURE_FAILURE"
+		case "RECOVERING":
+			return "RECOVERING"
+		default:
+			return "RUNNING"
+		}
+	case "FAILED":
+		return "FAILED"
+	case "REVIEW_READY":
+		if row.ContentFailureCount > 0 {
+			return "CONTENT_FAILURE"
+		}
+		return "COMPLETED"
+	default:
+		return ""
+	}
+}
+
+func charterExtractionFailureCode(
+	item CharterImportItem,
+	row charterExtractionProgressRow,
+) string {
+	if item.Status == "EXTRACTING" &&
+		row.BatchStatus == "EXTRACTING" &&
+		row.RuntimeFailureCode != "" {
+		return row.RuntimeFailureCode
+	}
+	if item.Status == "FAILED" && item.ErrorCode != "" {
+		return item.ErrorCode
+	}
+	return row.ContentFailureCode
+}
+
+func charterExtractionRetryable(
+	item CharterImportItem,
+	row charterExtractionProgressRow,
+) bool {
+	if item.Status == "FAILED" &&
+		item.ErrorCode == "EXTRACTION_FAILED" {
+		return true
+	}
+	return item.Status == "EXTRACTING" &&
+		row.BatchStatus == "EXTRACTING" &&
+		row.RuntimeRetryable
 }
 
 func (p *PostgresCharterImports) ListCharterImports(
