@@ -109,6 +109,35 @@ func TestRuleRolesAllowPolicyFactsInPublicDocumentPromptVariables(t *testing.T) 
 	}
 }
 
+func TestRulePrefilterAllowsPublicCharterFactsButRejectsIdentifiers(
+	t *testing.T,
+) {
+	request := governedRequest{
+		Role:               "rule_prefilter",
+		DataClassification: dataClassPublicData,
+		Messages: []ProviderMessage{{
+			Role:    "user",
+			Content: "判断来源单元是否需要主模型抽取资格规则。",
+		}},
+		PromptVariables: map[string]string{
+			"school_name":      "东北大学",
+			"application_year": "2025",
+			"units_json": `[{"unit_id":"rsu_1",` +
+				`"text":"色盲、色弱考生不得报考相关专业。"}]`,
+		},
+		TraceID: "trace-rule-prefilter",
+	}
+	if err := rejectUnsafeInput(request); err != nil {
+		t.Fatalf("预筛公开章程政策事实被拒绝: %v", err)
+	}
+
+	request.PromptVariables["units_json"] = `[{"unit_id":"rsu_1",` +
+		`"text":"身份证 11010519491231002X"}]`
+	if err := rejectUnsafeInput(request); err == nil {
+		t.Fatal("rule_prefilter 仍应拒绝居民身份证号")
+	}
+}
+
 func TestRuleExtractRenderedMessagesUsePublicDocumentPolicy(t *testing.T) {
 	messages := []ProviderMessage{
 		{

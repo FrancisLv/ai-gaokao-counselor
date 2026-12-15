@@ -1889,6 +1889,81 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             "OUT_OF_V1_SCOPE",
         )
 
+    def test_single_line_color_rules_keep_all_conditions(self) -> None:
+        text = (
+            "第一条 体检要求。轻度色觉异常（俗称色弱）不予录取的专业，"
+            "包含化学等专业。色觉异常II度（俗称色盲）不予录取的专业，"
+            "除同轻度色觉异常外，还包含环境设计等专业。"
+            "不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的"
+            "导线、按键、信号灯、几何图形者不能录取的专业，"
+            "除同轻度色觉异常、色觉异常Ⅱ度两类列出专业外，"
+            "还包括金融学等专业。不能准确在显示器上识别红、黄、绿、蓝、紫"
+            "各颜色中任何一种颜色的数码、字母者不能录取到"
+            "计算机科学与技术等专业。"
+        )
+        plan_rows = [
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（105）",
+                "major_code": code,
+                "major_name": name,
+                "major_note": "",
+            }
+            for code, name in (
+                ("1", "化学"),
+                ("2", "环境设计"),
+                ("3", "金融学"),
+                ("4", "计算机科学与技术"),
+            )
+        ]
+
+        def respond(request):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型未识别，交由确定性体检规则补齐。",
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v3",
+                prompt_version="v5",
+                schema_key="m8_rule_extract_units_v4",
+                plan_rows=plan_rows,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        by_value = {
+            candidate["normalized_rule"]["expression"]["value"]: candidate
+            for candidate in result.candidates
+        }
+        self.assertEqual(
+            set(by_value),
+            {"COLOR_WEAK", "COLOR_BLIND", "IMPAIRED"},
+        )
+        self.assertEqual(
+            by_value["COLOR_BLIND"]["normalized_rule"]["major_names"],
+            ["化学", "环境设计"],
+        )
+        self.assertIn(
+            "金融学",
+            by_value["IMPAIRED"]["normalized_rule"]["major_names"],
+        )
+
     def test_art_special_admission_provincial_exam_score_skips_model(
         self,
     ) -> None:

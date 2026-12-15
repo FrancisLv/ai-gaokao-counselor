@@ -3978,7 +3978,21 @@ class SourceUnitCharterRuleExtraction:
             re.search(r"不能准确识别|显示器", current_text)
         )
         multiple_conditions = (
-            len([line for line in current_text.splitlines() if line.strip()])
+            sum(
+                (
+                    has_weak,
+                    has_blind,
+                    has_discrimination,
+                )
+            )
+            > 1
+            or len(
+                [
+                    line
+                    for line in current_text.splitlines()
+                    if line.strip()
+                ]
+            )
             > 1
             or len(re.findall(r"(?m)^\s*[0-9]{1,3}[.、]", current_text))
             > 1
