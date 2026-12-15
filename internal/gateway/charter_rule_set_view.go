@@ -75,6 +75,7 @@ type CharterRuleSetViewMajorGroup struct {
 
 type CharterRuleSetRuleView struct {
 	RuleID                    string                         `json:"rule_id"`
+	TemplateID                string                         `json:"template_id"`
 	RuleKey                   string                         `json:"rule_key"`
 	RuleType                  string                         `json:"rule_type"`
 	Category                  string                         `json:"category"`
@@ -90,6 +91,8 @@ type CharterRuleSetRuleView struct {
 	ContainedOfferCount       int                            `json:"contained_offer_count"`
 	MissingMajorNames         []string                       `json:"missing_major_names"`
 	AmbiguousMajorNames       []string                       `json:"ambiguous_major_names"`
+	UnresolvedMajorClassNames []string                       `json:"unresolved_major_class_names"`
+	MajorClassDiagnostics     json.RawMessage                `json:"major_class_diagnostics"`
 	ScopeJSON                 string                         `json:"scope_json"`
 	RequiredProfileFieldsJSON string                         `json:"required_profile_fields_json"`
 	ExpressionJSON            string                         `json:"expression_json"`
@@ -101,15 +104,17 @@ type CharterRuleSetRuleView struct {
 }
 
 type CharterRuleSetNonExecutableView struct {
-	TemplateID          string   `json:"template_id"`
-	RuleKey             string   `json:"rule_key"`
-	RuleType            string   `json:"rule_type"`
-	Category            string   `json:"category"`
-	Batch               string   `json:"batch"`
-	QualityStatus       string   `json:"quality_status"`
-	Reason              string   `json:"reason"`
-	MissingMajorNames   []string `json:"missing_major_names"`
-	AmbiguousMajorNames []string `json:"ambiguous_major_names"`
+	TemplateID             string          `json:"template_id"`
+	RuleKey                string          `json:"rule_key"`
+	RuleType               string          `json:"rule_type"`
+	Category               string          `json:"category"`
+	Batch                  string          `json:"batch"`
+	QualityStatus          string          `json:"quality_status"`
+	Reason                 string          `json:"reason"`
+	MissingMajorNames      []string        `json:"missing_major_names"`
+	AmbiguousMajorNames    []string        `json:"ambiguous_major_names"`
+	UnresolvedMajorClasses []string        `json:"unresolved_major_class_names"`
+	MajorClassDiagnostics  json.RawMessage `json:"major_class_diagnostics"`
 }
 
 type CharterRuleSetProvinceDetail struct {
@@ -164,27 +169,29 @@ type charterRuleSetViewRow struct {
 }
 
 type charterRuleViewBindingRow struct {
-	TemplateID            string
-	UniversityID          int64
-	ApplicationYear       int
-	SourceRevisionID      string
-	SourceChunkID         string
-	SourceSHA256          string
-	RuleKey               string
-	RuleType              string
-	MajorSelectors        []string
-	Expression            []byte
-	RequiredProfileFields []byte
-	ReasonCode            string
-	Category              string
-	Batch                 string
-	QualityStatus         string
-	MatchedOffers         []byte
-	MissingMajorNames     []string
-	AmbiguousMajorNames   []string
-	Notes                 []byte
-	SourceSection         string
-	SourceText            string
+	TemplateID             string
+	UniversityID           int64
+	ApplicationYear        int
+	SourceRevisionID       string
+	SourceChunkID          string
+	SourceSHA256           string
+	RuleKey                string
+	RuleType               string
+	MajorSelectors         []string
+	Expression             []byte
+	RequiredProfileFields  []byte
+	ReasonCode             string
+	Category               string
+	Batch                  string
+	QualityStatus          string
+	MatchedOffers          []byte
+	MissingMajorNames      []string
+	AmbiguousMajorNames    []string
+	UnresolvedMajorClasses []string
+	MajorClassDiagnostics  []byte
+	Notes                  []byte
+	SourceSection          string
+	SourceText             string
 }
 
 func (p *PostgresAdmin) ListCharterRuleSetViews(
@@ -543,6 +550,8 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		       template.reason_code, binding.category, binding.batch,
 		       binding.quality_status, binding.matched_offers,
 		       binding.missing_major_names, binding.ambiguous_major_names,
+		       binding.unresolved_major_class_names,
+		       binding.major_class_diagnostics,
 		       binding.notes, source.source_section, source.source_text
 		FROM rule_template template
 		JOIN rule_extraction_batch batch
@@ -607,6 +616,8 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			&row.MatchedOffers,
 			&row.MissingMajorNames,
 			&row.AmbiguousMajorNames,
+			&row.UnresolvedMajorClasses,
+			&row.MajorClassDiagnostics,
 			&row.Notes,
 			&row.SourceSection,
 			&row.SourceText,
@@ -616,15 +627,20 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		if row.QualityStatus != "CLEAN" &&
 			row.QualityStatus != "HIGH_RISK" {
 			item := CharterRuleSetNonExecutableView{
-				TemplateID:          row.TemplateID,
-				RuleKey:             row.RuleKey,
-				RuleType:            row.RuleType,
-				Category:            row.Category,
-				Batch:               row.Batch,
-				QualityStatus:       row.QualityStatus,
-				Reason:              charterRuleSetViewReason(row.QualityStatus),
-				MissingMajorNames:   row.MissingMajorNames,
-				AmbiguousMajorNames: row.AmbiguousMajorNames,
+				TemplateID:    row.TemplateID,
+				RuleKey:       row.RuleKey,
+				RuleType:      row.RuleType,
+				Category:      row.Category,
+				Batch:         row.Batch,
+				QualityStatus: row.QualityStatus,
+				Reason: charterRuleSetViewReason(
+					row.QualityStatus,
+					row.UnresolvedMajorClasses,
+				),
+				MissingMajorNames:      row.MissingMajorNames,
+				AmbiguousMajorNames:    row.AmbiguousMajorNames,
+				UnresolvedMajorClasses: row.UnresolvedMajorClasses,
+				MajorClassDiagnostics:  row.MajorClassDiagnostics,
 			}
 			if row.QualityStatus == "NOT_APPLICABLE" {
 				detail.NotApplicable = append(detail.NotApplicable, item)
@@ -697,6 +713,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 					ruleSet.RuleSetID,
 					expandedBinding,
 				),
+				TemplateID:                row.TemplateID,
 				RuleKey:                   row.RuleKey,
 				RuleType:                  row.RuleType,
 				Category:                  row.Category,
@@ -712,6 +729,8 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 				ContainedOfferCount:       len(offers) - directOfferCount,
 				MissingMajorNames:         row.MissingMajorNames,
 				AmbiguousMajorNames:       row.AmbiguousMajorNames,
+				UnresolvedMajorClassNames: row.UnresolvedMajorClasses,
+				MajorClassDiagnostics:     row.MajorClassDiagnostics,
 				ScopeJSON:                 string(scope),
 				RequiredProfileFieldsJSON: string(row.RequiredProfileFields),
 				ExpressionJSON:            string(row.Expression),
@@ -894,7 +913,10 @@ func normalizedCharterRuleSetMajorName(value string) string {
 	return value
 }
 
-func charterRuleSetViewReason(quality string) string {
+func charterRuleSetViewReason(
+	quality string,
+	unresolvedMajorClasses []string,
+) string {
 	switch quality {
 	case "NOT_APPLICABLE":
 		return "本省计划不招生"
@@ -903,6 +925,9 @@ func charterRuleSetViewReason(quality string) string {
 	case "EXCEPTION":
 		return "省份投影存在异常"
 	case "PENDING":
+		if len(unresolvedMajorClasses) > 0 {
+			return "专业类别尚未完成展开"
+		}
 		return "省份投影尚未完成"
 	case "STALE":
 		return "省份投影已失效"

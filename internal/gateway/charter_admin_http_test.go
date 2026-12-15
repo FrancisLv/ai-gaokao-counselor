@@ -862,6 +862,43 @@ func TestAdminHTTPReviewsEligibilityAdvisory(t *testing.T) {
 		admin.advisoryReview.IdempotencyKey == "" {
 		t.Fatalf("advisory review input = %#v", admin.advisoryReview)
 	}
+
+	ignoredBody := []byte(`{
+		"doc_id":"charter:00000000-0000-0000-0000-000000000001",
+		"decision":"IGNORED",
+		"review_note":"本次不发布该提醒，但保留审计记录。",
+		"idempotency_key":"advisory-ignore-1"
+	}`)
+	ignoredRequest, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-rule-reviews/batch-1/advisories/"+
+			"advisory-1:review",
+		bytes.NewReader(ignoredBody),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignoredRequest.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(ignoredRequest, "account-1")
+	ignoredResponse, err := http.DefaultClient.Do(ignoredRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ignoredResponse.Body.Close()
+	if ignoredResponse.StatusCode != http.StatusOK {
+		t.Fatalf("ignored review status = %d", ignoredResponse.StatusCode)
+	}
+	var ignoredResult CharterEligibilityAdvisoryReviewResult
+	if err := json.NewDecoder(ignoredResponse.Body).Decode(
+		&ignoredResult,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if ignoredResult.ReviewStatus != "IGNORED" ||
+		admin.advisoryReview.Decision != "IGNORED" ||
+		admin.advisoryReview.ReviewNote == "" {
+		t.Fatalf("ignored review = %#v", ignoredResult)
+	}
 }
 
 func TestEligibilityAdvisoryReviewRequiresNoteOnlyWhenRejected(t *testing.T) {
@@ -891,6 +928,34 @@ func TestEligibilityAdvisoryReviewRequiresNoteOnlyWhenRejected(t *testing.T) {
 	)
 	if !errors.Is(err, ErrAdminConflict) {
 		t.Fatalf("rejected review error = %v", err)
+	}
+	ignored, err := normalizeCharterEligibilityAdvisoryReviewInput(
+		CharterEligibilityAdvisoryReviewInput{
+			BatchID:        "batch-1",
+			DocID:          "doc-1",
+			AdvisoryID:     "advisory-1",
+			Decision:       "ignored",
+			ReviewNote:     "本次不发布该提醒，保留原文和审计记录。",
+			IdempotencyKey: "key-ignored",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ignored.Decision != "IGNORED" || ignored.ReviewNote == "" {
+		t.Fatalf("ignored review input = %#v", ignored)
+	}
+	_, err = normalizeCharterEligibilityAdvisoryReviewInput(
+		CharterEligibilityAdvisoryReviewInput{
+			BatchID:        "batch-1",
+			DocID:          "doc-1",
+			AdvisoryID:     "advisory-1",
+			Decision:       "ignored",
+			IdempotencyKey: "key-ignored-missing-note",
+		},
+	)
+	if !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("ignored review without note error = %v", err)
 	}
 }
 

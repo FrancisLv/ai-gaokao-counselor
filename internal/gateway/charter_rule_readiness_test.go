@@ -310,6 +310,41 @@ func TestCharterRuleReadinessBlocksStalePolicyRevision(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReadinessAllowsIgnoredStalePolicyAdvisory(t *testing.T) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "ADVISORY",
+		}},
+		Advisories: []CharterEligibilityAdvisory{{
+			AdvisoryID:               "advisory-1",
+			SourceUnitID:             "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			ReviewStatus:             "IGNORED",
+			PolicyReferenceErrorCode: sharedPolicyRevisionStaleCode,
+			PolicyReferenceError:     "共享政策文件已更新。",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			AdvisoryUnits:             1,
+		},
+	})
+
+	if hasCharterReviewBlocker(
+		readiness.Blockers,
+		"ADVISORY_POLICY_REFERENCE_STALE",
+	) || hasCharterReviewBlocker(
+		readiness.Blockers,
+		"ADVISORY_REVIEW_PENDING",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
 func TestCharterRuleReadinessAllowsNamedManualExclusion(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
 		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
@@ -538,14 +573,27 @@ func TestCharterRuleReadinessRequiresCurrentReviewAttestationForApproval(
 	}
 }
 
-func TestCharterRuleReadinessBlocksAmbiguousScopeOnlyAtApproval(t *testing.T) {
+func TestCharterRuleReadinessDoesNotBlockRuleApprovalForPlanScopeAmbiguity(
+	t *testing.T,
+) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
-		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
-		RevisionID:      "00000000-0000-0000-0000-000000000001",
-		CurrentRevision: true,
-		ReviewStatus:    "COMPLETED",
+		ContractVersion:      "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:           "00000000-0000-0000-0000-000000000001",
+		CurrentRevision:      true,
+		ReviewStatus:         "COMPLETED",
+		SourceSnapshotSHA256: strings.Repeat("a", 64),
+		EvidenceSetSHA256:    strings.Repeat("d", 64),
+		SelectedProvinces:    []string{"湖南"},
+		AvailableProvinces:   []string{"湖南"},
+		ApprovalRequested:    true,
 		ReviewAttestation: &charterReviewAttestation{
-			AttestationID: "review-attestation-1",
+			AttestationID:        "review-attestation-1",
+			RevisionID:           "00000000-0000-0000-0000-000000000001",
+			SourceSnapshotSHA256: strings.Repeat("a", 64),
+			UnitSnapshotSHA256:   strings.Repeat("b", 64),
+			CoverageLedgerSHA256: strings.Repeat("c", 64),
+			EvidenceSetSHA256:    strings.Repeat("d", 64),
+			ReviewSnapshotSHA256: "9bd09a049b6442be852c59cc5ef572c4d64b25fc08d1682af67a24ba811fce1f",
 		},
 		Units: []CharterRuleReviewSourceUnit{{
 			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
@@ -554,6 +602,9 @@ func TestCharterRuleReadinessBlocksAmbiguousScopeOnlyAtApproval(t *testing.T) {
 		}},
 		Coverage: &CharterRuleReviewCoverage{
 			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			SourceSnapshotSHA256:      strings.Repeat("a", 64),
+			UnitSnapshotSHA256:        strings.Repeat("b", 64),
+			LedgerSHA256:              strings.Repeat("c", 64),
 			TotalUnits:                1,
 			DisposedUnits:             1,
 			RuleUnits:                 1,
@@ -571,25 +622,38 @@ func TestCharterRuleReadinessBlocksAmbiguousScopeOnlyAtApproval(t *testing.T) {
 	if !readiness.CanCompleteReview {
 		t.Fatalf("scope should not block completion: %#v", readiness)
 	}
-	if readiness.CanApproveRuleSet {
-		t.Fatalf("approval should be blocked: %#v", readiness)
+	if !readiness.CanApproveRuleSet {
+		t.Fatalf("approval should be plan-independent: %#v", readiness)
 	}
-	if !hasCharterReviewBlocker(
+	if hasCharterReviewBlocker(
 		readiness.Blockers,
 		"MAJOR_SCOPE_AMBIGUOUS",
 	) {
-		t.Fatalf("blockers = %#v", readiness.Blockers)
+		t.Fatalf("plan mapping blocked rule approval: %#v", readiness.Blockers)
 	}
 }
 
-func TestCharterRuleReadinessRequiresScopeCompilationAtApproval(t *testing.T) {
+func TestCharterRuleReadinessAllowsSchoolRuleApprovalWithoutPlanCompilation(
+	t *testing.T,
+) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
-		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
-		RevisionID:      "00000000-0000-0000-0000-000000000001",
-		CurrentRevision: true,
-		ReviewStatus:    "COMPLETED",
+		ContractVersion:      "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:           "00000000-0000-0000-0000-000000000001",
+		CurrentRevision:      true,
+		ReviewStatus:         "COMPLETED",
+		SourceSnapshotSHA256: strings.Repeat("a", 64),
+		EvidenceSetSHA256:    strings.Repeat("d", 64),
+		SelectedProvinces:    []string{"湖南"},
+		AvailableProvinces:   []string{"湖南"},
+		ApprovalRequested:    true,
 		ReviewAttestation: &charterReviewAttestation{
-			AttestationID: "review-attestation-1",
+			AttestationID:        "review-attestation-1",
+			RevisionID:           "00000000-0000-0000-0000-000000000001",
+			SourceSnapshotSHA256: strings.Repeat("a", 64),
+			UnitSnapshotSHA256:   strings.Repeat("b", 64),
+			CoverageLedgerSHA256: strings.Repeat("c", 64),
+			EvidenceSetSHA256:    strings.Repeat("d", 64),
+			ReviewSnapshotSHA256: "9bd09a049b6442be852c59cc5ef572c4d64b25fc08d1682af67a24ba811fce1f",
 		},
 		Units: []CharterRuleReviewSourceUnit{{
 			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
@@ -598,6 +662,9 @@ func TestCharterRuleReadinessRequiresScopeCompilationAtApproval(t *testing.T) {
 		}},
 		Coverage: &CharterRuleReviewCoverage{
 			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			SourceSnapshotSHA256:      strings.Repeat("a", 64),
+			UnitSnapshotSHA256:        strings.Repeat("b", 64),
+			LedgerSHA256:              strings.Repeat("c", 64),
 			TotalUnits:                1,
 			DisposedUnits:             1,
 			RuleUnits:                 1,
@@ -611,14 +678,14 @@ func TestCharterRuleReadinessRequiresScopeCompilationAtApproval(t *testing.T) {
 		}},
 	})
 
-	if readiness.CanApproveRuleSet {
-		t.Fatalf("approval should be blocked: %#v", readiness)
+	if !readiness.CanApproveRuleSet {
+		t.Fatalf("approval should be plan-independent: %#v", readiness)
 	}
-	if !hasCharterReviewBlocker(
+	if hasCharterReviewBlocker(
 		readiness.Blockers,
 		"MAJOR_SCOPE_COMPILATION_MISSING",
 	) {
-		t.Fatalf("blockers = %#v", readiness.Blockers)
+		t.Fatalf("missing plan compilation blocked approval: %#v", readiness.Blockers)
 	}
 }
 

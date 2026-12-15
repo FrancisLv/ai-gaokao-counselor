@@ -207,7 +207,9 @@ func evaluateCharterRuleReadiness(
 	for _, advisory := range facts.Advisories {
 		advisoriesByUnit[advisory.SourceUnitID]++
 		if advisory.PolicyReferenceErrorCode ==
-			sharedPolicyRevisionStaleCode {
+			sharedPolicyRevisionStaleCode &&
+			advisory.ReviewStatus != "IGNORED" &&
+			advisory.ReviewStatus != "REJECTED" {
 			readiness.Blockers = append(
 				readiness.Blockers,
 				charterReadinessBlocker(
@@ -418,28 +420,6 @@ func evaluateCharterRuleReadiness(
 			continue
 		}
 		hardRuleCount++
-		if len(candidate.ScopeCompilation) == 0 {
-			readiness.Blockers = append(
-				readiness.Blockers,
-				charterReadinessBlocker(
-					"MAJOR_SCOPE_COMPILATION_MISSING",
-					"规则缺少专业范围编译结果，不能批准规则集。",
-					charterRuleReviewStageApproval,
-					candidate.CandidateID,
-					"",
-				),
-			)
-		}
-		scopeBlockers := candidateMajorScopeBlockers(AdminCandidate{
-			CandidateID:           candidate.CandidateID,
-			ScopeCompilationJSON:  string(candidate.ScopeCompilation),
-			ScopeConfirmationJSON: string(candidate.ScopeConfirmation),
-		})
-		for _, blocker := range scopeBlockers {
-			blocker.Stage = charterRuleReviewStageApproval
-			blocker.Severity = charterRuleBlockerSeverity
-			readiness.Blockers = append(readiness.Blockers, blocker)
-		}
 		if candidate.CompileStatus != "PENDING" &&
 			candidate.CompileStatus != "VALID" {
 			readiness.Blockers = append(

@@ -2,11 +2,14 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 )
 
 const defaultEnrollmentPlanPageSize = 20
+
+var errEnrollmentPlanPageSizeInvalid = errors.New("INVALID_PAGE_SIZE")
 
 type EnrollmentPlanQueryFilter struct {
 	ApplicationYear int
@@ -48,11 +51,14 @@ type EnrollmentPlanQueryItem struct {
 }
 
 type EnrollmentPlanQueryResult struct {
-	Items    []EnrollmentPlanQueryItem  `json:"items"`
-	Total    int                        `json:"total"`
-	Page     int                        `json:"page"`
-	PageSize int                        `json:"page_size"`
-	Options  EnrollmentPlanQueryOptions `json:"options"`
+	Items           []EnrollmentPlanQueryItem  `json:"items"`
+	Total           int                        `json:"total"`
+	TotalPages      int                        `json:"total_pages"`
+	MajorGroups     []string                   `json:"major_groups"`
+	MajorGroupCount int                        `json:"major_group_count"`
+	Page            int                        `json:"page"`
+	PageSize        int                        `json:"page_size"`
+	Options         EnrollmentPlanQueryOptions `json:"options"`
 }
 
 func (p *PostgresAdmin) QueryEnrollmentPlans(
@@ -73,19 +79,29 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 	if filter.Page <= 0 {
 		filter.Page = 1
 	}
-	if filter.PageSize <= 0 {
-		filter.PageSize = defaultEnrollmentPlanPageSize
+	if filter.PageSize < 0 || filter.PageSize > 100 {
+		return EnrollmentPlanQueryResult{}, errEnrollmentPlanPageSizeInvalid
 	}
-	if filter.PageSize > 100 {
-		filter.PageSize = 100
+	if filter.PageSize == 0 {
+		filter.PageSize = defaultEnrollmentPlanPageSize
 	}
 	options, err := p.enrollmentPlanQueryOptions(ctx)
 	if err != nil {
 		return EnrollmentPlanQueryResult{}, err
 	}
 	var total int
+	var majorGroups []string
 	if err := p.pool.QueryRow(ctx, `
-		SELECT COUNT(*)::int
+		SELECT COUNT(*)::int,
+		       COALESCE(
+		           array_agg(
+		               DISTINCT btrim(plan.major_group)
+		               ORDER BY btrim(plan.major_group)
+		           ) FILTER (
+		               WHERE btrim(COALESCE(plan.major_group, '')) <> ''
+		           ),
+		           ARRAY[]::text[]
+		       )
 		FROM enrollment_plan plan
 		LEFT JOIN university ON university.id = plan.university_id
 		WHERE ($1 = 0 OR plan.year = $1)
@@ -122,8 +138,20 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 		filter.MajorGroup,
 		filter.ProgramType,
 		filter.MajorNames,
-	).Scan(&total); err != nil {
+	).Scan(&total, &majorGroups); err != nil {
 		return EnrollmentPlanQueryResult{}, err
+	}
+	if majorGroups == nil {
+		majorGroups = []string{}
+	}
+	totalPages := 0
+	if total > 0 {
+		totalPages = (total + filter.PageSize - 1) / filter.PageSize
+	}
+	if totalPages == 0 {
+		filter.Page = 1
+	} else if filter.Page > totalPages {
+		filter.Page = totalPages
 	}
 	offset := (filter.Page - 1) * filter.PageSize
 	rows, err := p.pool.Query(ctx, `
@@ -193,11 +221,14 @@ func (p *PostgresAdmin) QueryEnrollmentPlans(
 	}
 	defer rows.Close()
 	result := EnrollmentPlanQueryResult{
-		Items:    []EnrollmentPlanQueryItem{},
-		Total:    total,
-		Page:     filter.Page,
-		PageSize: filter.PageSize,
-		Options:  options,
+		Items:           []EnrollmentPlanQueryItem{},
+		Total:           total,
+		TotalPages:      totalPages,
+		MajorGroups:     majorGroups,
+		MajorGroupCount: len(majorGroups),
+		Page:            filter.Page,
+		PageSize:        filter.PageSize,
+		Options:         options,
 	}
 	for rows.Next() {
 		var item EnrollmentPlanQueryItem

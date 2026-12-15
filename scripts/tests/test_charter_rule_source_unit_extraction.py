@@ -36,11 +36,14 @@ def source_unit_request(
     text: str,
     model,
     *,
+    extraction_version: str = "source-unit-v1",
     max_units_per_request: int = 12,
     plan_rows=None,
     unit_ids=(),
     parse_structure=None,
     parse_structure_sha256="",
+    prompt_version: str = "v4",
+    schema_key: str = "m8_rule_extract_units_v3",
 ):
     return MODULE.CharterRuleExtractionRequest(
         charter=MODULE.ParsedCharter(
@@ -73,9 +76,11 @@ def source_unit_request(
             province_adapter=load_province_adapter("湖南", 2025),
         ),
         policy=MODULE.CharterRuleExtractionPolicy(
-            version="source-unit-v1",
+            version=extraction_version,
             extraction_skill="明确限报表述形成硬规则。",
             max_units_per_request=max_units_per_request,
+            prompt_version=prompt_version,
+            schema_key=schema_key,
         ),
         rule_model=model,
         unit_ids=tuple(unit_ids),
@@ -83,6 +88,21 @@ def source_unit_request(
 
 
 class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
+    def test_default_policy_uses_semantic_requirement_contract(self) -> None:
+        policy = MODULE.CharterRuleExtractionPolicy(
+            version="source-unit-v3"
+        )
+
+        self.assertEqual(policy.prompt_version, "v5")
+        self.assertEqual(
+            policy.schema_key,
+            "m8_rule_extract_units_v4",
+        )
+        self.assertEqual(
+            MODULE.SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+            "v5",
+        )
+
     def test_attempt_budget_adds_recovery_headroom_from_batch_count(
         self,
     ) -> None:
@@ -708,6 +728,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(candidate["compile_status"], "VALID")
         self.assertFalse(candidate["requires_manual_review"])
+        self.assertTrue(candidate.get("rule_template_id"))
         self.assertEqual(len(result.rule_templates), 1)
         self.assertEqual(
             result.rule_templates[0]["major_names"],
@@ -1666,6 +1687,110 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         ]
         self.assertEqual(len(requested_texts), 1)
         self.assertIn("英语专业限招英语语种考生", requested_texts[0])
+
+    def test_art_special_admission_provincial_exam_score_skips_model(
+        self,
+    ) -> None:
+        text = (
+            "第二十条 报考学校艺术类专业的考生，其专业统考成绩和高考文化成绩"
+            "须达到考生所在省份最低录取控制分数线，按综合成绩从高到低录取。"
+            "综合成绩=高考文化成绩（含政策性加分）×30%+专业统考成绩×70%，"
+            "最终结果保留1位小数。\n"
+        )
+
+        def respond(request):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "UNSUPPORTED",
+                        "rules": [],
+                        "review_note": "模型不应收到艺术类特殊招生条款。",
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertEqual(result.unit_outcomes[0].failure_code, "")
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(model.requests, [])
+
+    def test_design_art_major_restriction_is_not_art_special_admission(
+        self,
+    ) -> None:
+        text = (
+            "第一条 体检要求\n"
+            "色盲不能录取设计艺术类专业。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "color-blind-design-art",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["设计艺术类"],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision"
+                                ],
+                                "expression": {
+                                    "op": "EQ",
+                                    "field": (
+                                        "physical_exam.color_vision"
+                                    ),
+                                    "value": "COLOR_BLIND",
+                                },
+                                "reason_code": (
+                                    "COLOR_BLIND_RESTRICTED_MAJOR"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "普通专业体检限制。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "RULE",
+        )
+        self.assertEqual(len(result.candidates), 1)
 
     def test_special_admission_pointer_clause_skips_the_model(self) -> None:
         text = (
@@ -3146,6 +3271,369 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             result.rule_templates[0]["template_id"],
         )
 
+    def test_semantic_language_requirement_compiles_to_reject_other_languages(
+        self,
+    ) -> None:
+        text = (
+            "第五章 录取规则\n"
+            "第十九条 报考学校英语专业的考生限其参加全国统考的外语语种为英语，"
+            "报考其他专业的考生，不限定外语语种。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "报考学校英语专业" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "非资格限制。",
+                        }
+                    )
+                    continue
+                sentence = (
+                    "报考学校英语专业的考生限其参加全国统考的外语语种为英语"
+                )
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": (
+                                    "english_major_foreign_language_requirement"
+                                ),
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "requirement": {
+                                    "kind": "ALLOWED_VALUES",
+                                    "field": "foreign_language",
+                                    "values": ["英语"],
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_REQUIREMENT"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": sentence,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": sentence,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "英语专业要求英语语种。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                prompt_version="v5",
+                schema_key="m8_rule_extract_units_v4",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertEqual(
+            candidate["normalized_rule"]["expression"],
+            {
+                "op": "NEQ",
+                "field": "foreign_language",
+                "value": "英语",
+            },
+        )
+        self.assertEqual(
+            candidate["normalized_rule"]["requirement"],
+            {
+                "kind": "ALLOWED_VALUES",
+                "field": "foreign_language",
+                "values": ["英语"],
+            },
+        )
+
+    def test_uncompilable_semantic_requirement_requires_manual_review(
+        self,
+    ) -> None:
+        text = (
+            "第五章 录取规则\n"
+            "第十九条 报考学校英语专业的考生限其参加全国统考的外语语种为英语。\n"
+        )
+
+        def respond(request):
+            unit = request.units[-1]
+            return {
+                "units": [
+                    {
+                        "unit_id": item.unit_id,
+                        "disposition": (
+                            "RULE"
+                            if item.unit_id == unit.unit_id
+                            else "NOT_RELEVANT"
+                        ),
+                        "rules": (
+                            [
+                                {
+                                    "rule_key": (
+                                        "english_major_foreign_language"
+                                    ),
+                                    "rule_type": "OTHER_HARD",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": ["英语"],
+                                    "required_profile_fields": [
+                                        "foreign_language"
+                                    ],
+                                    "requirement": {
+                                        "kind": "ALLOWED_VALUES",
+                                        "field": "foreign_language",
+                                        "values": ["火星语"],
+                                    },
+                                    "reason_code": (
+                                        "FOREIGN_LANGUAGE_REQUIREMENT"
+                                    ),
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ]
+                            if item.unit_id == unit.unit_id
+                            else []
+                        ),
+                        "review_note": "测试不可编译语义值。",
+                    }
+                    for item in request.units
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                prompt_version="v5",
+                schema_key="m8_rule_extract_units_v4",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate["compile_status"], "NEEDS_REVIEW")
+        self.assertTrue(candidate["requires_manual_review"])
+        self.assertNotIn(
+            "expression",
+            candidate["normalized_rule"],
+        )
+        self.assertEqual(
+            candidate["normalized_rule"]["requirement_compilation"][
+                "status"
+            ],
+            "NEEDS_REVIEW",
+        )
+        self.assertEqual(result.rule_templates, ())
+
+    def test_unrestricted_evidence_wording_requires_manual_review(
+        self,
+    ) -> None:
+        text = (
+            "第五章 录取规则\n"
+            "第十九条 报考学校英语专业的考生限其参加全国统考的外语语种为英语，"
+            "报考其他专业的考生，不限定外语语种。\n"
+        )
+
+        def respond(request):
+            unit = request.units[-1]
+            return {
+                "units": [
+                    {
+                        "unit_id": item.unit_id,
+                        "disposition": (
+                            "RULE"
+                            if item.unit_id == unit.unit_id
+                            else "NOT_RELEVANT"
+                        ),
+                        "rules": (
+                            [
+                                {
+                                    "rule_key": "english-only",
+                                    "rule_type": "OTHER_HARD",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": ["英语"],
+                                    "required_profile_fields": [
+                                        "foreign_language"
+                                    ],
+                                    "requirement": {
+                                        "kind": "ALLOWED_VALUES",
+                                        "field": "foreign_language",
+                                        "values": ["英语"],
+                                    },
+                                    "reason_code": (
+                                        "FOREIGN_LANGUAGE_REQUIREMENT"
+                                    ),
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ]
+                            if item.unit_id == unit.unit_id
+                            else []
+                        ),
+                        "review_note": "测试证据同时包含不限定表述。",
+                    }
+                    for item in request.units
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                prompt_version="v5",
+                schema_key="m8_rule_extract_units_v4",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        self.assertEqual(
+            result.candidates[0]["compile_status"],
+            "NEEDS_REVIEW",
+        )
+        self.assertNotIn(
+            "expression",
+            result.candidates[0]["normalized_rule"],
+        )
+        self.assertEqual(result.rule_templates, ())
+
+    def test_requirement_contract_rejects_model_supplied_expression(
+        self,
+    ) -> None:
+        text = (
+            "第五章 录取规则\n"
+            "第十九条 报考学校英语专业的考生限其参加全国统考的外语语种为英语。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "报考学校英语专业" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "非资格限制。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "english-only",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "EQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_REQUIREMENT"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "测试错误携带最终表达式。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                prompt_version="v5",
+                schema_key="m8_rule_extract_units_v4",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(result.candidates, ())
+        self.assertIn(
+            "RULE_MODEL_OUTPUT_MALFORMED",
+            {
+                outcome.failure_code
+                for outcome in result.unit_outcomes
+            },
+        )
+
     def test_only_language_clause_compiles_model_expression_direction(
         self,
     ) -> None:
@@ -3995,6 +4483,389 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             == representatives[0]["rule_template_id"]
         )
         self.assertEqual(set(template["major_names"]), {"化学", "会计学"})
+
+        v2_result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v2",
+                plan_rows=plan_rows,
+            )
+        )
+        self.assertTrue(v2_result.succeeded, v2_result.failure)
+        v2_representatives = [
+            candidate
+            for candidate in v2_result.candidates
+            if candidate.get("semantic_representative")
+            and candidate.get("normalized_rule", {})
+            .get("expression", {})
+            .get("value")
+            == "IMPAIRED"
+        ]
+        self.assertEqual(len(v2_representatives), 1)
+        v2_template = next(
+            item
+            for item in v2_result.rule_templates
+            if item["template_id"]
+            == v2_representatives[0]["rule_template_id"]
+        )
+        self.assertEqual(
+            v2_template["rule_key"],
+            "charter_color_discrimination_1001_2025",
+        )
+        self.assertEqual(
+            v2_template["condition"],
+            "charter_color_discrimination_1001_2025",
+        )
+        self.assertEqual(set(v2_template["major_names"]), {"化学", "会计学"})
+
+    def test_review_needed_physical_rule_groups_categories_by_source_semantics(
+        self,
+    ) -> None:
+        text = (
+            "第二十四条 体检要求\n"
+            "不能准确识别红、黄、绿、蓝、紫各种颜色者不能录取的专业："
+            "化学、会计学、设计艺术类。\n"
+        )
+        plan_rows = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "81",
+                "major_name": "化学",
+                "major_note": "",
+            },
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "历史类",
+                "batch": "本科批",
+                "major_group": "（02）",
+                "major_code": "82",
+                "major_name": "会计学",
+                "major_note": "",
+            },
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型漏抽，由确定性体检规则兜底。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v2",
+                plan_rows=plan_rows,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        physical = [
+            candidate
+            for candidate in result.candidates
+            if candidate.get("normalized_rule", {})
+            .get("expression", {})
+            .get("value")
+            == "IMPAIRED"
+        ]
+        self.assertEqual(len(physical), 2)
+        self.assertTrue(
+            all(not candidate["requires_manual_review"] for candidate in physical)
+        )
+        self.assertTrue(
+            all(candidate["compile_status"] == "VALID" for candidate in physical)
+        )
+        self.assertEqual(
+            {
+                candidate["normalized_rule"]["rule_key"]
+                for candidate in physical
+            },
+            {"charter_color_discrimination_1001_2025"},
+        )
+        for candidate in physical:
+            self.assertEqual(
+                candidate["normalized_rule"]["scope"],
+                {
+                    "university_id": 1001,
+                    "application_year": 2025,
+                },
+            )
+        self.assertEqual(
+            {
+                offer["category"]
+                for candidate in physical
+                for offer in candidate["scope_compilation"]["offers"]
+            },
+            {"历史类", "物理类"},
+        )
+        self.assertEqual(len(result.semantic_rules), 1)
+        group = result.semantic_rules[0]
+        self.assertEqual(
+            group["semantic_identity_version"],
+            "semantic-rules-v2",
+        )
+        self.assertEqual(group["merged_candidate_count"], 2)
+        self.assertEqual(
+            {
+                candidate["semantic_rule_id"]
+                for candidate in physical
+            },
+            {group["semantic_rule_id"]},
+        )
+        self.assertEqual(
+            sum(
+                bool(candidate.get("semantic_representative"))
+                for candidate in physical
+            ),
+            1,
+        )
+        representative = next(
+            candidate
+            for candidate in physical
+            if candidate.get("semantic_representative")
+        )
+        self.assertEqual(
+            representative["normalized_rule"]["major_names"],
+            ["化学", "会计学", "设计艺术类"],
+        )
+        template = next(
+            item
+            for item in result.rule_templates
+            if item["template_id"]
+            == representative["rule_template_id"]
+        )
+        self.assertEqual(
+            template["source_major_names"],
+            ["化学", "会计学", "设计艺术类"],
+        )
+        self.assertEqual(
+            template["major_names"],
+            ["化学", "会计学", "设计艺术类"],
+        )
+
+    def test_v2_keeps_rule_valid_when_no_current_plan_major_matches(
+        self,
+    ) -> None:
+        text = (
+            "第二十四条 体检要求\n"
+            "轻度色觉异常（俗称色弱）不能录取设计艺术类专业。\n"
+        )
+        plan_rows = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "历史类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "11",
+                "major_name": "法学",
+                "major_note": "",
+            },
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "color-weak-design-art",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["设计艺术类"],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision"
+                                ],
+                                "expression": {
+                                    "op": "EQ",
+                                    "field": "physical_exam.color_vision",
+                                    "value": "COLOR_WEAK",
+                                },
+                                "reason_code": "COLOR_WEAK_RESTRICTION",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "明确色弱限制。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v2",
+                plan_rows=plan_rows,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertFalse(candidate["requires_manual_review"])
+        self.assertEqual(candidate["normalized_rule"]["scope"], {
+            "university_id": 1001,
+            "application_year": 2025,
+        })
+        self.assertEqual(
+            candidate["scope_compilation"]["offers"],
+            [],
+        )
+
+    def test_v3_merges_llm_and_deterministic_major_name_variants(
+        self,
+    ) -> None:
+        text = (
+            "第二十七条 体检要求\n"
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "应用化学、化学生物学、化学工程与工艺、生物工程、"
+            "食品科学与工程、轻化工程、环境工程、设计艺术类专业；\n"
+        )
+        major_names = [
+            "应用化学",
+            "化学生物学",
+            "化学工程与工艺",
+            "生物工程",
+            "食品科学与工程",
+            "轻化工程",
+            "环境工程",
+            "设计艺术类专业",
+        ]
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "color-weak",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": major_names,
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": name,
+                                        "proposer": "LLM",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": unit.unit_id,
+                                                "quote": name,
+                                                "role": "MAJOR_SCOPE",
+                                            }
+                                        ],
+                                    }
+                                    for name in major_names
+                                ],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision"
+                                ],
+                                "expression": {
+                                    "op": "EQ",
+                                    "field": "physical_exam.color_vision",
+                                    "value": "COLOR_WEAK",
+                                },
+                                "reason_code": "COLOR_WEAK_RESTRICTION",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "明确色弱限制。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v3",
+                plan_rows=(
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": "81",
+                        "major_name": "化学工程与工艺",
+                        "major_note": "",
+                    },
+                ),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidate = next(
+            item
+            for item in result.candidates
+            if item.get("normalized_rule", {})
+            .get("rule_key")
+            == "charter_color_weak_1001_2025"
+        )
+        rule = candidate["normalized_rule"]
+        self.assertEqual(rule["major_names"].count("设计艺术类"), 1)
+        self.assertNotIn("设计艺术类专业", rule["major_names"])
+        design_items = [
+            item
+            for item in rule["major_scope_items"]
+            if item["source_name"] == "设计艺术类"
+        ]
+        self.assertEqual(len(design_items), 1)
+        self.assertEqual(design_items[0]["proposer"], "HYBRID")
+        self.assertEqual(
+            design_items[0]["observed_names"],
+            ["设计艺术类", "设计艺术类专业"],
+        )
 
     def test_all_majors_exception_survives_template_reprojection(
         self,

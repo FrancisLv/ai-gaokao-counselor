@@ -223,7 +223,7 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             ]
 
         result = resolve_extraction_version(
-            "source-unit-v1"
+            "source-unit-v2"
         ).extractor.extract(
             CharterRuleExtractionRequest(
                 charter=ParsedCharter(
@@ -256,7 +256,9 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     province_adapter=load_province_adapter("湖南", 2025),
                 ),
                 policy=CharterRuleExtractionPolicy(
-                    version="source-unit-v1",
+                    version="source-unit-v2",
+                    prompt_version="v4",
+                    schema_key="m8_rule_extract_units_v3",
                     profile_fields={
                         "foreign_language": {
                             "value_type": "STRING",
@@ -405,6 +407,15 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     """,
                     (batch_id,),
                 ).fetchall()
+                persisted_rules = conn.execute(
+                    """
+                    SELECT normalized_rule
+                    FROM rule_extraction_candidate
+                    WHERE batch_id = %s::uuid
+                    ORDER BY candidate_id
+                    """,
+                    (batch_id,),
+                ).fetchall()
                 coverage = conn.execute(
                     """
                     SELECT total_units, disposed_units, unresolved_units,
@@ -487,6 +498,7 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 semantic_groups = conn.execute(
                     """
                     SELECT semantic_rule_id, semantic_identity_sha256,
+                           semantic_identity_version,
                            representative_candidate_id::text,
                            representative_rule_template_id,
                            merged_candidate_count, merged_evidence_count,
@@ -511,6 +523,15 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 ).fetchall()
 
             self.assertEqual(len(dispositions), 4)
+            self.assertTrue(persisted_rules)
+            self.assertTrue(
+                all(
+                    set(row["normalized_rule"].get("scope") or {})
+                    <= {"university_id", "application_year"}
+                    for row in persisted_rules
+                    if isinstance(row["normalized_rule"], dict)
+                )
+            )
             self.assertEqual(
                 {row["disposition"] for row in dispositions},
                 {"RULE", "ADVISORY", "OUT_OF_V1_SCOPE", "UNSUPPORTED"},
@@ -588,6 +609,10 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(len(evidence), 2)
             self.assertEqual(len(semantic_groups), 1)
+            self.assertEqual(
+                semantic_groups[0]["semantic_identity_version"],
+                "semantic-rules-v2",
+            )
             self.assertEqual(
                 semantic_groups[0]["merged_candidate_count"],
                 1,

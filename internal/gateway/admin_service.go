@@ -593,6 +593,8 @@ func adminStatusError(err error) error {
 			"ADMIN_REVISION_INVALID: ",
 		)
 		return status.Error(codes.InvalidArgument, message)
+	case errors.Is(err, errEnrollmentPlanPageSizeInvalid):
+		return status.Error(codes.InvalidArgument, "INVALID_PAGE_SIZE")
 	case errors.Is(err, ErrAdminDeprecated):
 		return status.Error(codes.FailedPrecondition, "ADMIN_WORKFLOW_DEPRECATED")
 	default:

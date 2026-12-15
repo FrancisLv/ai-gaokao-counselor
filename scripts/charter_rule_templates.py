@@ -10,6 +10,18 @@ import charter_physical_rules as physical
 from province_adapter import ProvinceAdapter
 
 
+def _ordered_normalized_names(values: Any) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values or ():
+        normalized = physical._normalized_name(str(value))
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        result.append(normalized)
+    return result
+
+
 def _template_id(
     *,
     university_id: int,
@@ -364,13 +376,7 @@ def derive_candidate_rule_template(
     )
     scope_basis = str(normalized_rule.get("scope_basis") or "").strip()
     model_major_names = normalized_rule.get("major_names")
-    source_major_names = sorted(
-        {
-            physical._normalized_name(str(name))
-            for name in model_major_names or []
-            if physical._normalized_name(str(name))
-        }
-    )
+    source_major_names = _ordered_normalized_names(model_major_names)
     excluded_major_selectors = _exception_major_selectors(
         normalized_rule.get("evidence")
     )

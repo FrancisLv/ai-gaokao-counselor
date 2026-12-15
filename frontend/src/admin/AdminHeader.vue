@@ -12,6 +12,7 @@ const props = defineProps<{
     | "rules"
     | "ruleExtraction"
     | "ruleSets"
+    | "majorClasses"
     | "account";
 }>();
 
@@ -78,6 +79,14 @@ async function logout(): Promise<void> {
         :aria-current="active === 'ruleSets' ? 'page' : undefined"
       >
         规则集查看
+      </a>
+      <a
+        class="admin-nav-link"
+        :class="{ active: active === 'majorClasses' }"
+        href="/admin/major-class-resolutions.html"
+        :aria-current="active === 'majorClasses' ? 'page' : undefined"
+      >
+        专业类别
       </a>
     </nav>
 

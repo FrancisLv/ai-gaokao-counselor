@@ -50,6 +50,7 @@ import {
   groupReviewBlockers,
   humanizeReviewMessage,
   parseDiagnosticLabel,
+  parseQualityNeedsAttention,
   policyClausePathLabel,
   readinessBlockingLabel,
   ruleSetStatusLabel,
@@ -123,6 +124,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
 let advisoryReviewRefreshTimer: number | null = null;
 let reviewInteractionVersion = 0;
+let reviewLoadVersion = 0;
 const reviewableBatchStatuses = ["REVIEW_READY", "REVIEWING"] as const;
 const sourceUnitFilters: Array<{
   value: RuleSourceUnitFilter;
@@ -169,7 +171,9 @@ const publicationSuspension = computed(
   () => review.value?.publication_suspension ?? null,
 );
 const advisoryUnderReview = ref<CharterEligibilityAdvisory | null>(null);
-const advisoryDecision = ref<"APPROVED" | "REJECTED">("APPROVED");
+const advisoryDecision = ref<"APPROVED" | "REJECTED" | "IGNORED">(
+  "APPROVED",
+);
 const advisoryReviewNote = ref("");
 const advisorySubmitting = ref(false);
 const advisoryError = ref("");
@@ -392,18 +396,9 @@ function articleLabelFromSection(sectionPath: string): string {
 
 const coverage = computed(() => review.value?.coverage ?? null);
 const parseQuality = computed(() => review.value?.parse_quality ?? null);
-const parseQualityNeedsAttention = computed(() => {
-  const quality = parseQuality.value;
-  if (!quality) return false;
-  return (
-    quality.status === "LEGACY_UNAVAILABLE" ||
-    quality.blocking_for_extraction ||
-    quality.blocking_for_completion ||
-    quality.counts.blocker > 0 ||
-    quality.counts.warning > 0 ||
-    quality.diagnostics.length > 0
-  );
-});
+const parseQualityNeedsAttentionValue = computed(() =>
+  parseQualityNeedsAttention(parseQuality.value),
+);
 const coverageNeedsAttention = computed(() => {
   const current = coverage.value;
   if (!current) return false;
@@ -608,7 +603,7 @@ async function run(action: () => Promise<void>): Promise<void> {
 
 function openAdvisoryReview(
   advisory: CharterEligibilityAdvisory,
-  decision: "APPROVED" | "REJECTED",
+  decision: "APPROVED" | "REJECTED" | "IGNORED",
 ): void {
   reviewInteractionVersion += 1;
   clearAdvisoryReviewRefresh();
@@ -875,7 +870,7 @@ async function submitResolutionDialog(): Promise<void> {
 }
 
 function completeAdvisoryReviewSuccess(
-  decision: "APPROVED" | "REJECTED",
+  decision: "APPROVED" | "REJECTED" | "IGNORED",
 ): void {
   notice.value = "";
   refreshAfterAdvisoryResult.value = true;
@@ -883,7 +878,9 @@ function completeAdvisoryReviewSuccess(
     title:
       decision === "APPROVED"
         ? "资格风险提醒已确认"
-        : "资格风险提醒已标记为错误",
+        : decision === "IGNORED"
+          ? "资格风险提醒已忽略"
+          : "资格风险提醒已标记为错误",
     message: "审核结果已保存，可以继续处理其他规则或资格风险提醒。",
   };
   advisoryUnderReview.value = null;
@@ -911,13 +908,41 @@ async function reviewWithReconciliationTimeout<T>(
   }
 }
 
+async function reconcileAdvisoryReviewReadiness(
+  batchID: string,
+  documentID: string,
+): Promise<boolean> {
+  const interactionVersion = reviewInteractionVersion;
+  try {
+    const refreshed = await getAdminCharterRuleReview(
+      batchID,
+      documentID,
+    );
+    if (
+      interactionVersion !== reviewInteractionVersion ||
+      selectedBatch.value?.batchId !== batchID ||
+      selectedDocumentID.value !== documentID
+    ) {
+      return false;
+    }
+    review.value = refreshed;
+    selectedDocumentID.value = refreshed.selected_document.doc_id;
+    refreshAfterAdvisoryResult.value = false;
+    clearAdvisoryReviewRefresh();
+    return true;
+  } catch {
+    // Keep the local advisory status and retry on the scheduled refresh.
+    return false;
+  }
+}
+
 async function submitAdvisoryReview(): Promise<void> {
   const advisory = advisoryUnderReview.value;
   const current = review.value;
   if (!advisory || !current) return;
   const decision = advisoryDecision.value;
   const note = advisoryReviewNote.value.trim();
-  if (decision === "REJECTED" && !note) {
+  if ((decision === "REJECTED" || decision === "IGNORED") && !note) {
     advisoryError.value = "请填写审核说明。";
     return;
   }
@@ -945,6 +970,10 @@ async function submitAdvisoryReview(): Promise<void> {
       };
     }
     completeAdvisoryReviewSuccess(decision);
+    void reconcileAdvisoryReviewReadiness(
+      current.batch.batch_id,
+      current.selected_document.doc_id,
+    );
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 408) {
       try {
@@ -1052,31 +1081,66 @@ async function selectBatchFromEvent(event: Event): Promise<void> {
 
 async function loadReview(): Promise<void> {
   if (!selectedBatch.value) return;
-  review.value = await getAdminCharterRuleReview(
-    selectedBatch.value.batchId,
-    selectedDocumentID.value,
-  );
+  const requestVersion = ++reviewLoadVersion;
+  const batchID = selectedBatch.value.batchId;
+  const documentID = selectedDocumentID.value;
+  let refreshed;
+  try {
+    refreshed = await getAdminCharterRuleReview(
+      batchID,
+      documentID,
+    );
+  } catch (cause) {
+    if (
+      requestVersion !== reviewLoadVersion ||
+      selectedBatch.value?.batchId !== batchID ||
+      selectedDocumentID.value !== documentID
+    ) {
+      return;
+    }
+    throw cause;
+  }
+  if (
+    requestVersion !== reviewLoadVersion ||
+    selectedBatch.value?.batchId !== batchID ||
+    selectedDocumentID.value !== documentID
+  ) {
+    return;
+  }
+  review.value = refreshed;
   selectedDocumentID.value = review.value.selected_document.doc_id;
   try {
-    await loadRuleSetContext();
+    await loadRuleSetContext(requestVersion);
   } finally {
     syncPolling();
   }
 }
 
-async function loadRuleSetContext(): Promise<void> {
+async function loadRuleSetContext(
+  expectedLoadVersion?: number,
+): Promise<void> {
   if (!selectedBatch.value || !selectedDocumentID.value) return;
+  const batchID = selectedBatch.value.batchId;
+  const documentID = selectedDocumentID.value;
   try {
     const [provinces, ruleSet] = await Promise.all([
       listAvailableCharterRuleProvinces(
-        selectedBatch.value.batchId,
-        selectedDocumentID.value,
+        batchID,
+        documentID,
       ),
       getLatestCharterRuleSet(
-        selectedBatch.value.batchId,
-        selectedDocumentID.value,
+        batchID,
+        documentID,
       ),
     ]);
+    if (
+      (expectedLoadVersion !== undefined &&
+        expectedLoadVersion !== reviewLoadVersion) ||
+      selectedBatch.value?.batchId !== batchID ||
+      selectedDocumentID.value !== documentID
+    ) {
+      return;
+    }
     availableProvinces.value = provinces;
     latestRuleSet.value = ruleSet;
     ruleSetReadiness.value = ruleSet
@@ -1237,13 +1301,31 @@ function stopPolling(): void {
 async function pollReview(): Promise<void> {
   if (!selectedBatch.value || pollInFlight) return;
   pollInFlight = true;
+  const requestVersion = reviewLoadVersion;
+  const batchID = selectedBatch.value.batchId;
+  const documentID = selectedDocumentID.value;
   try {
-    review.value = await getAdminCharterRuleReview(
-      selectedBatch.value.batchId,
-      selectedDocumentID.value,
+    const refreshed = await getAdminCharterRuleReview(
+      batchID,
+      documentID,
     );
-    await loadRuleSetContext();
+    if (
+      requestVersion !== reviewLoadVersion ||
+      selectedBatch.value?.batchId !== batchID ||
+      selectedDocumentID.value !== documentID
+    ) {
+      return;
+    }
+    review.value = refreshed;
+    await loadRuleSetContext(requestVersion);
   } catch (cause) {
+    if (
+      requestVersion !== reviewLoadVersion ||
+      selectedBatch.value?.batchId !== batchID ||
+      selectedDocumentID.value !== documentID
+    ) {
+      return;
+    }
     if (cause instanceof GatewayError && cause.status === 401) {
       authRequired.value = true;
     } else {
@@ -2175,7 +2257,7 @@ function parseDiagnosticLocation(
     <details
       v-if="review && parseQuality"
       class="admin-panel charter-parse-quality-panel"
-      :open="parseQualityNeedsAttention"
+      :open="parseQualityNeedsAttentionValue"
     >
       <summary class="charter-panel-header charter-details-summary">
         <div>
@@ -2183,7 +2265,7 @@ function parseDiagnosticLocation(
           <h2>结构解析与诊断</h2>
           <p>
             {{
-              parseQualityNeedsAttention
+              parseQualityNeedsAttentionValue
                 ? "存在需要核对的解析诊断。"
                 : "解析质量正常，需要时再展开查看。"
             }}
@@ -2931,7 +3013,7 @@ function parseDiagnosticLocation(
               {{
                 pendingAdvisoryCount
                   ? `${pendingAdvisoryCount} 条待审核`
-                  : "全部已确认"
+                  : "全部已处理"
               }}
             </span>
           </header>
@@ -2963,6 +3045,8 @@ function parseDiagnosticLocation(
                       ? 'success'
                       : advisory.review_status === 'REJECTED'
                         ? 'danger'
+                        : advisory.review_status === 'IGNORED'
+                          ? 'warning'
                         : 'warning'
                   "
                 >
@@ -2971,6 +3055,8 @@ function parseDiagnosticLocation(
                       ? "已确认"
                       : advisory.review_status === "REJECTED"
                         ? "已拒绝"
+                        : advisory.review_status === "IGNORED"
+                          ? "已忽略"
                         : "待审核"
                   }}
                 </span>
@@ -3071,7 +3157,9 @@ function parseDiagnosticLocation(
                 </details>
                 <p
                   v-if="
-                    advisory.review_status === 'REJECTED' &&
+                    ['REJECTED', 'IGNORED'].includes(
+                      advisory.review_status,
+                    ) &&
                     advisory.review_note
                   "
                   class="charter-advisory-note"
@@ -3079,6 +3167,7 @@ function parseDiagnosticLocation(
                   审核说明：{{ advisory.review_note }}
                 </p>
                 <div class="charter-rule-actions advisory-review-actions">
+                  <span class="advisory-action-label">处理方式</span>
                   <span
                     v-if="
                       activeResolutionCaseForAdvisory(advisory.advisory_id)
@@ -3096,7 +3185,7 @@ function parseDiagnosticLocation(
                   </span>
                   <button
                     type="button"
-                    class="charter-complete-review-button advisory-confirm-button"
+                    class="advisory-action-button advisory-confirm-button"
                     :disabled="
                       busy ||
                       advisory.review_status !== 'PENDING' ||
@@ -3124,7 +3213,21 @@ function parseDiagnosticLocation(
                   </button>
                   <button
                     type="button"
-                    class="charter-rule-reject-button advisory-reject-button"
+                    class="advisory-action-button advisory-ignore-button"
+                    :disabled="
+                      busy ||
+                      advisory.review_status !== 'PENDING' ||
+                      Boolean(
+                        activeResolutionCaseForAdvisory(advisory.advisory_id),
+                      )
+                    "
+                    @click="openAdvisoryReview(advisory, 'IGNORED')"
+                  >
+                    忽略提醒
+                  </button>
+                  <button
+                    type="button"
+                    class="advisory-action-button advisory-reject-button"
                     :disabled="
                       busy ||
                       advisory.review_status !== 'PENDING' ||
@@ -3241,7 +3344,9 @@ function parseDiagnosticLocation(
               {{
                 advisoryDecision === "APPROVED"
                   ? "确认这条提醒？"
-                  : "标记这条提醒为错误？"
+                  : advisoryDecision === "IGNORED"
+                    ? "忽略这条提醒？"
+                    : "标记这条提醒为错误？"
               }}
             </h2>
           </div>
@@ -3287,14 +3392,24 @@ function parseDiagnosticLocation(
         >
           <span class="feedback-note-heading">
             <strong>审核说明</strong>
-            <small>必填，请说明为什么这条提醒不应保留</small>
+            <small>
+              {{
+                advisoryDecision === "IGNORED"
+                  ? "必填，请说明为什么本次选择不发布这条提醒"
+                  : "必填，请说明为什么这条提醒不应保留"
+              }}
+            </small>
           </span>
           <textarea
             v-model="advisoryReviewNote"
             rows="5"
             maxlength="500"
             aria-describedby="advisory-review-note-help"
-            placeholder="请说明提醒条件、专业范围或政策依据哪里不准确。"
+            :placeholder="
+              advisoryDecision === 'IGNORED'
+                ? '请说明忽略原因；之后仍可在审核记录中追溯。'
+                : '请说明提醒条件、专业范围或政策依据哪里不准确。'
+            "
           />
           <span class="feedback-note-meta">
             <span id="advisory-review-note-help">
@@ -3320,6 +3435,7 @@ function parseDiagnosticLocation(
             class="charter-complete-review-button advisory-review-submit"
             :class="{
               'is-reject': advisoryDecision === 'REJECTED',
+              'is-ignore': advisoryDecision === 'IGNORED',
             }"
             :disabled="
               advisorySubmitting ||
@@ -3335,7 +3451,9 @@ function parseDiagnosticLocation(
                 ? "正在提交…"
                 : advisoryDecision === "APPROVED"
                   ? "确认提醒"
-                  : "确认标记错误"
+                  : advisoryDecision === "IGNORED"
+                    ? "确认忽略提醒"
+                    : "确认标记错误"
             }}
           </button>
         </div>
@@ -3708,7 +3826,9 @@ function parseDiagnosticLocation(
             <strong>{{ experience.principle_text }}</strong>
             <small>{{ experience.created_by }} · {{ experience.created_at }}</small>
           </article>
-          <p v-if="!review?.experiences.length">尚未形成抽取经验。</p>
+          <p v-if="!(review?.experiences?.length)">
+            尚未形成抽取经验。
+          </p>
         </div>
         <details v-if="review?.latest_draft_skill" class="technical-details">
           <summary>查看最新 Skill 草稿内容</summary>

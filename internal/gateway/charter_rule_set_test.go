@@ -275,6 +275,34 @@ func TestCharterRuleSetHashUsesSemanticIdentityNotCandidateUUID(t *testing.T) {
 	}
 }
 
+func TestCharterRuleSetHashVersionsSemanticIdentityContract(t *testing.T) {
+	base := charterRuleCandidate{
+		CandidateID:            "candidate-a",
+		SemanticRuleID:         "rsr_aaaaaaaaaaaaaaaaaaaaaaaa",
+		SemanticIdentitySHA256: strings.Repeat("a", 64),
+		NormalizedRule:         `{"rule_key":"same"}`,
+	}
+	versionOne := base
+	versionOne.SemanticIdentityVersion = "semantic-rules-v1"
+	versionTwo := base
+	versionTwo.SemanticIdentityVersion = "semantic-rules-v2"
+
+	firstHash := charterRuleSetHash(
+		[]charterRuleCandidate{versionOne},
+		[]string{"湖南"},
+	)
+	secondHash := charterRuleSetHash(
+		[]charterRuleCandidate{versionTwo},
+		[]string{"湖南"},
+	)
+
+	if firstHash == secondHash {
+		t.Fatal(
+			"semantic identity contract version did not affect rule set hash",
+		)
+	}
+}
+
 func TestExecutableRuleScopeUsesDeduplicatedSortedCodes(t *testing.T) {
 	scope, err := executableRuleScope(charterExecutableBinding{
 		UniversityID:    2578,

@@ -25,6 +25,11 @@ import {
 } from "./charterRuleReviewModel";
 import { explainRule } from "./ruleExplanation";
 import { highlightRuleEvidence } from "./ruleEvidence";
+import {
+  enrollmentPlanCheckPath,
+  groupRuleSetRules,
+  type RuleSetRuleDisplayGroup,
+} from "./ruleSetViewModel";
 
 const session = ref<AdminSession>({ roles: [] });
 const items = ref<AdminCharterRuleSetProvinceView[]>([]);
@@ -57,12 +62,29 @@ const selectedKey = computed(() =>
     : "",
 );
 const groupedRules = computed(() => {
-  const groups = new Map<string, AdminCharterRuleSetRuleView[]>();
-  for (const rule of detail.value?.rules ?? []) {
-    const key = `${rule.category} · ${rule.batch}`;
-    groups.set(key, [...(groups.get(key) ?? []), rule]);
+  const groups = new Map<
+    string,
+    {
+      label: string;
+      rules: RuleSetRuleDisplayGroup[];
+      bindingCount: number;
+    }
+  >();
+  for (const ruleGroup of groupRuleSetRules(detail.value?.rules ?? [])) {
+    const key = `${ruleGroup.category} · ${ruleGroup.batch}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.rules.push(ruleGroup);
+      existing.bindingCount += ruleGroup.bindings.length;
+      continue;
+    }
+    groups.set(key, {
+      label: key,
+      rules: [ruleGroup],
+      bindingCount: ruleGroup.bindings.length,
+    });
   }
-  return Array.from(groups, ([label, rules]) => ({ label, rules }));
+  return Array.from(groups.values());
 });
 const canConfirmSelected = computed(
   () =>
@@ -344,16 +366,41 @@ function normalizedRuleJSON(rule: AdminCharterRuleSetRuleView): string {
   }
 }
 
-function evidenceSegments(rule: AdminCharterRuleSetRuleView) {
+function evidenceSegments(ruleGroup: RuleSetRuleDisplayGroup) {
   return highlightRuleEvidence(
-    rule.source_text ?? "",
-    normalizedRuleJSON(rule),
+    ruleGroup.representative.source_text ?? "",
+    normalizedRuleJSON(ruleGroup.representative),
     {
-      majors: rule.matched_offers.map((offer) => ({
-        majorCode: offer.major_code,
-        majorName: offer.major_name,
-      })),
+      majors: ruleGroup.bindings.flatMap((binding) =>
+        binding.matched_offers.map((offer) => ({
+          majorCode: offer.major_code,
+          majorName: offer.major_name,
+        })),
+      ),
     },
+  );
+}
+
+function executionMajorGroup(rule: AdminCharterRuleSetRuleView): string {
+  return (
+    rule.matched_offers[0]?.major_group ??
+    rule.major_groups[0]?.major_group ??
+    "未标注"
+  );
+}
+
+function groupMatchedOfferCount(group: RuleSetRuleDisplayGroup): number {
+  return group.bindings.reduce(
+    (total, binding) => total + binding.matched_offers.length,
+    0,
+  );
+}
+
+function groupHasContainedOffers(
+  group: RuleSetRuleDisplayGroup,
+): boolean {
+  return group.bindings.some(
+    (binding) => containedOffers(binding).length > 0,
   );
 }
 
@@ -367,18 +414,16 @@ function containedOffers(rule: AdminCharterRuleSetRuleView) {
   );
 }
 
-function enrollmentPlanCheckURL(rule: AdminCharterRuleSetRuleView): string {
-  const query = new URLSearchParams({
-    application_year: String(detail.value?.view.application_year ?? ""),
+function enrollmentPlanCheckURL(
+  rule: AdminCharterRuleSetRuleView,
+  majorGroup = "",
+): string {
+  return enrollmentPlanCheckPath(rule, {
+    ruleSetID: detail.value?.view.rule_set_id ?? "",
+    applicationYear: detail.value?.view.application_year ?? 0,
     province: detail.value?.view.province ?? "",
-    university_name: detail.value?.view.university_name ?? "",
-    category: rule.category,
-    batch: rule.batch,
-    major_group: rule.matched_offers[0]?.major_group ?? "",
-    plan_program_type: "NORMAL",
-    major_names: rule.major_selectors.join("、"),
-  });
-  return `/admin/enrollment-plans.html?${query}`;
+    universityName: detail.value?.view.university_name ?? "",
+  }, { majorGroup });
 }
 
 function qualityLabel(quality: string): string {
@@ -732,34 +777,85 @@ function formatTime(value: string | null): string {
         >
           <header>
             <h3>{{ group.label }}</h3>
-            <span>{{ group.rules.length }} 条可执行规则</span>
+            <span>
+              {{ group.rules.length }} 条规则 ·
+              {{ group.bindingCount }} 个专业组
+            </span>
           </header>
           <article
-            v-for="rule in group.rules"
-            :key="rule.rule_id"
+            v-for="ruleGroup in group.rules"
+            :key="ruleGroup.key"
             class="rule-set-rule-card"
+            :data-template-id="ruleGroup.templateID"
           >
             <header>
               <div>
-                <span class="admin-chip">{{ ruleTypeLabel(rule.rule_type) }}</span>
-                <strong>{{ ruleExplanation(rule) }}</strong>
+                <span class="admin-chip">
+                  {{ ruleTypeLabel(ruleGroup.representative.rule_type) }}
+                </span>
+                <strong>
+                  {{ ruleExplanation(ruleGroup.representative) }}
+                </strong>
               </div>
               <span class="admin-status" data-tone="success">
-                {{ rule.review_status === "PUBLISHED" ? "已发布" : "待发布预览" }}
+                {{
+                  ruleGroup.representative.review_status === "PUBLISHED"
+                    ? "已发布"
+                    : "待发布预览"
+                }}
               </span>
             </header>
-            <p v-if="ruleCondition(rule)" class="rule-set-condition">
-              判定条件：{{ ruleCondition(rule) }}
+            <small class="rule-set-card-meta">
+              1 条学校级规则 · {{ ruleGroup.bindings.length }} 个专业组 ·
+              {{ ruleGroup.bindings.length }} 条执行绑定 ·
+              {{ groupMatchedOfferCount(ruleGroup) }} 条命中计划
+            </small>
+            <div
+              v-if="
+                enrollmentPlanCheckURL(ruleGroup.representative)
+              "
+              class="rule-set-plan-query"
+            >
+              <a
+                class="rule-set-plan-query-link rule-set-plan-query-all"
+                :href="
+                  enrollmentPlanCheckURL(ruleGroup.representative)
+                "
+              >
+                <span>核对全部匹配专业组</span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <small class="rule-set-query-scope-note">
+                按规则原文专业及类别展开结果查询全部普通计划专业组，
+                不预先限定专业组。
+              </small>
+            </div>
+            <p v-else class="admin-empty-state compact">
+              当前规则缺少稳定的模板身份，无法核对招生计划。
+            </p>
+            <p
+              v-if="ruleCondition(ruleGroup.representative)"
+              class="rule-set-condition"
+            >
+              判定条件：{{ ruleCondition(ruleGroup.representative) }}
             </p>
             <section class="rule-set-source">
               <header>
                 <strong>规则原文</strong>
-                <small>{{ rule.source_section || "未标注章节" }}</small>
+                <small>
+                  {{
+                    ruleGroup.representative.source_section ||
+                    "未标注章节"
+                  }}
+                </small>
               </header>
-              <p v-if="rule.source_text" class="rule-source-text">
+              <p
+                v-if="ruleGroup.representative.source_text"
+                class="rule-source-text"
+              >
                 <span
-                  v-for="(segment, index) in evidenceSegments(rule)"
-                  :key="`${rule.rule_id}:evidence:${index}`"
+                  v-for="(segment, index) in evidenceSegments(ruleGroup)"
+                  :key="`${ruleGroup.key}:evidence:${index}`"
                   :class="{ 'evidence-highlight': segment.highlighted }"
                 >
                   {{ segment.text }}
@@ -774,129 +870,242 @@ function formatTime(value: string | null): string {
                 <small>规则原文点名专业</small>
                 <div class="rule-major-chips">
                   <span
-                    v-for="major in rule.major_selectors"
+                    v-for="major in ruleGroup.representative.major_selectors"
                     :key="`selector:${major}`"
                     class="major-chip"
                   >
                     {{ major }}
                   </span>
-                  <span v-if="!rule.major_selectors.length" class="major-chip">
+                  <span
+                    v-if="!ruleGroup.representative.major_selectors.length"
+                    class="major-chip"
+                  >
                     当前计划全部专业
                   </span>
                 </div>
               </div>
-              <div>
-                <small>本规则科类、批次内精确同名计划</small>
-                <div class="rule-major-chips">
-                  <span
-                    v-for="offer in directOffers(rule)"
-                    :key="`${offer.major_group}:${offer.major_code}`"
-                    class="major-chip selected"
-                  >
-                    {{ offer.major_group }}组 {{ offer.major_code }}
-                    {{ offer.major_name }}
-                  </span>
-                  <span
-                    v-if="!directOffers(rule).length"
-                    class="major-chip"
-                  >
-                    没有精确同名计划
-                  </span>
-                </div>
-              </div>
             </section>
-            <section
-              v-if="containedOffers(rule).length"
-              class="rule-set-contained-wrap"
-            >
-              <small>
-                大类包含后保守纳入的专业计划行
-                {{ containedOffers(rule).length }} 条
-              </small>
-              <div class="rule-major-chips">
-                <span
-                  v-for="offer in containedOffers(rule)"
-                  :key="`${offer.major_group}:${offer.major_code}`"
-                  class="major-chip warning"
-                >
-                  {{ offer.major_group }}组 {{ offer.major_code }}
-                  {{ offer.major_name }}
-                </span>
-              </div>
-              <p class="admin-alert info">
-                这些专业的名称没有直接出现在招生计划中，而是通过专业组备注中的“包含专业”
-                关系纳入规则。招生计划查询使用精确名称匹配，因此默认不会返回这些计划行。
-              </p>
-            </section>
-            <details
-              v-if="rule.major_groups?.length"
-              class="rule-set-group-members"
-            >
-              <summary>查看对应专业组及组内全部专业</summary>
+            <section class="rule-set-execution-groups">
+              <header>
+                <strong>专业组执行明细</strong>
+                <small>
+                  同一学校级规则在各专业组分别执行，组级硬门禁不变。
+                </small>
+              </header>
               <article
-                v-for="group in rule.major_groups"
-                :key="`${rule.rule_id}:${group.major_group}`"
+                v-for="binding in ruleGroup.bindings"
+                :key="binding.rule_id"
+                class="rule-set-execution-binding"
+                :data-major-group="executionMajorGroup(binding)"
               >
-                <strong>{{ group.major_group }}组</strong>
-                <div class="rule-major-chips">
-                  <span
-                    v-for="major in group.majors"
-                    :key="`${group.major_group}:${major.major_code}`"
-                    class="major-chip"
-                    :class="{ selected: major.rule_selected }"
-                  >
-                    {{ major.major_code }} {{ major.major_name }}
-                  </span>
+                <header>
+                  <strong>{{ executionMajorGroup(binding) }}组</strong>
+                  <small>
+                    精确同名计划 {{ directOffers(binding).length }} 条 ·
+                    大类包含后保守纳入
+                    {{ containedOffers(binding).length }} 条
+                  </small>
+                </header>
+                <div class="rule-set-execution-offers">
+                  <div>
+                    <small>精确同名计划</small>
+                    <div class="rule-major-chips">
+                      <span
+                        v-for="offer in directOffers(binding)"
+                        :key="`${offer.major_group}:${offer.major_code}`"
+                        class="major-chip selected"
+                      >
+                        {{ offer.major_group }}组 {{ offer.major_code }}
+                        {{ offer.major_name }}
+                      </span>
+                      <span
+                        v-if="!directOffers(binding).length"
+                        class="major-chip"
+                      >
+                        没有精确同名计划
+                      </span>
+                    </div>
+                  </div>
+                  <div v-if="containedOffers(binding).length">
+                    <small>
+                      大类包含后保守纳入的专业计划行
+                      {{ containedOffers(binding).length }} 条
+                    </small>
+                    <div class="rule-major-chips">
+                      <span
+                        v-for="offer in containedOffers(binding)"
+                        :key="`${offer.major_group}:${offer.major_code}`"
+                        class="major-chip warning"
+                      >
+                        {{ offer.major_group }}组 {{ offer.major_code }}
+                        {{ offer.major_name }}
+                      </span>
+                    </div>
+                  </div>
                 </div>
+                <details
+                  v-if="binding.major_groups?.length"
+                  class="rule-set-group-members"
+                >
+                  <summary>
+                    查看 {{ executionMajorGroup(binding) }}组内全部专业
+                  </summary>
+                  <article
+                    v-for="majorGroup in binding.major_groups"
+                    :key="`${binding.rule_id}:${majorGroup.major_group}`"
+                  >
+                    <strong>{{ majorGroup.major_group }}组</strong>
+                    <div class="rule-major-chips">
+                      <span
+                        v-for="major in majorGroup.majors"
+                        :key="`${majorGroup.major_group}:${major.major_code}`"
+                        class="major-chip"
+                        :class="{ selected: major.rule_selected }"
+                      >
+                        {{ major.major_code }} {{ major.major_name }}
+                      </span>
+                    </div>
+                  </article>
+                </details>
+                <div
+                  v-if="
+                    enrollmentPlanCheckURL(
+                      binding,
+                      executionMajorGroup(binding),
+                    )
+                  "
+                  class="rule-set-plan-query"
+                >
+                  <a
+                    class="rule-set-plan-query-link"
+                    :href="
+                      enrollmentPlanCheckURL(
+                        binding,
+                        executionMajorGroup(binding),
+                      )
+                    "
+                  >
+                    <span>核对本组招生计划</span>
+                    <span aria-hidden="true">→</span>
+                  </a>
+                  <small class="rule-set-query-scope-note">
+                    核对当前专业组内由原文专业及类别展开得到的计划行。
+                  </small>
+                </div>
+                <p v-else class="admin-empty-state compact">
+                  当前专业组缺少稳定的规则模板身份，无法核对招生计划。
+                </p>
               </article>
-            </details>
+            </section>
+            <p
+              v-if="groupHasContainedOffers(ruleGroup)"
+              class="admin-alert info"
+            >
+              部分专业名称没有直接出现在招生计划中，而是通过专业组备注中的“包含专业”
+              关系纳入规则。招生计划查询使用精确名称匹配，因此默认不会返回这些计划行。
+            </p>
             <p class="rule-set-mapping-summary">
-              原文列出 {{ rule.major_selectors.length }} 个专业，
-              当前规则科类、批次内精确同名计划 {{ rule.direct_offer_count }} 条，
-              大类包含后保守纳入 {{ rule.contained_offer_count }} 条，
-              共生成 {{ rule.matched_offers.length }} 条执行绑定。
+              原文列出
+              {{ ruleGroup.representative.major_selectors.length }}
+              个专业，当前规则科类、批次共命中
+              {{ ruleGroup.bindings.length }} 个专业组，
+              生成 {{ ruleGroup.bindings.length }} 条执行绑定，覆盖
+              {{ groupMatchedOfferCount(ruleGroup) }} 条计划行。
             </p>
             <p
-              v-if="rule.missing_major_names?.length"
+              v-if="ruleGroup.representative.missing_major_names?.length"
               class="admin-alert info"
             >
               以下专业在本省当前科类、批次招生计划中没有投放，因此未生成执行规则：
-              {{ rule.missing_major_names.join("、") }}。
+              {{ ruleGroup.representative.missing_major_names.join("、") }}。
             </p>
             <p
-              v-if="rule.ambiguous_major_names?.length"
+              v-if="ruleGroup.representative.ambiguous_major_names?.length"
               class="admin-alert info"
             >
               以下专业只出现在混合大类或试验班中，已按安全策略将对应计划行整行纳入规则：
-              {{ rule.ambiguous_major_names.join("、") }}。
+              {{
+                ruleGroup.representative.ambiguous_major_names.join("、")
+              }}。
             </p>
-            <div class="rule-set-plan-query">
-              <a
-                class="rule-set-plan-query-link"
-                :href="enrollmentPlanCheckURL(rule)"
-              >
-                <span>核对招生计划</span>
-                <span aria-hidden="true">→</span>
-              </a>
-              <small class="rule-set-query-scope-note">
-                仅核对当前批次、当前专业组中的精确同名专业。
-              </small>
-            </div>
+            <p
+              v-if="
+                ruleGroup.representative.unresolved_major_class_names?.length
+              "
+              class="admin-alert warning"
+            >
+              以下专业类别尚未完成证据展开，当前省份不能启用：
+              {{
+                ruleGroup.representative.unresolved_major_class_names.join(
+                  "、",
+                )
+              }}。
+              <a href="/admin/major-class-resolutions.html">前往专业类别处理</a>
+            </p>
             <small>
-              质量：{{ qualityLabel(rule.quality_status) }} ·
+              质量：{{
+                qualityLabel(ruleGroup.representative.quality_status)
+              }}
+              ·
               原文证据已绑定
             </small>
             <details class="technical-details compact-details">
               <summary>查看规则技术信息与原文证据</summary>
               <dl class="technical-list">
-                <div><dt>规则 ID</dt><dd>{{ rule.rule_id }}</dd></div>
-                <div><dt>规则键</dt><dd>{{ rule.rule_key }}</dd></div>
-                <div><dt>原文块 ID</dt><dd>{{ rule.source_chunk_id }}</dd></div>
-                <div><dt>所需画像字段</dt><dd>{{ rule.required_profile_fields_json }}</dd></div>
-                <div><dt>适用范围</dt><dd><pre>{{ rule.scope_json }}</pre></dd></div>
-                <div><dt>规则表达式</dt><dd><pre>{{ rule.expression_json }}</pre></dd></div>
-                <div><dt>原文证据 ID</dt><dd>{{ rule.evidence_id }}</dd></div>
-                <div><dt>原文内容哈希</dt><dd>{{ rule.source_sha256 }}</dd></div>
+                <div>
+                  <dt>规则模板 ID</dt>
+                  <dd>{{ ruleGroup.templateID }}</dd>
+                </div>
+                <div>
+                  <dt>规则键</dt>
+                  <dd>{{ ruleGroup.representative.rule_key }}</dd>
+                </div>
+                <div>
+                  <dt>原文块 ID</dt>
+                  <dd>{{ ruleGroup.representative.source_chunk_id }}</dd>
+                </div>
+                <div>
+                  <dt>所需画像字段</dt>
+                  <dd>
+                    {{
+                      ruleGroup.representative
+                        .required_profile_fields_json
+                    }}
+                  </dd>
+                </div>
+                <div>
+                  <dt>规则表达式</dt>
+                  <dd>
+                    <pre>{{ ruleGroup.representative.expression_json }}</pre>
+                  </dd>
+                </div>
+                <div>
+                  <dt>原文证据 ID</dt>
+                  <dd>{{ ruleGroup.representative.evidence_id }}</dd>
+                </div>
+                <div>
+                  <dt>原文内容哈希</dt>
+                  <dd>{{ ruleGroup.representative.source_sha256 }}</dd>
+                </div>
+                <div
+                  v-for="binding in ruleGroup.bindings"
+                  :key="`${binding.rule_id}:technical`"
+                >
+                  <dt>执行规则 ID</dt>
+                  <dd>
+                    {{ executionMajorGroup(binding) }}组 ·
+                    {{ binding.rule_id }}
+                  </dd>
+                </div>
+                <div
+                  v-for="binding in ruleGroup.bindings"
+                  :key="`${binding.rule_id}:scope`"
+                >
+                  <dt>
+                    {{ executionMajorGroup(binding) }}组执行范围
+                  </dt>
+                  <dd><pre>{{ binding.scope_json }}</pre></dd>
+                </div>
               </dl>
             </details>
           </article>
@@ -907,13 +1116,20 @@ function formatTime(value: string | null): string {
             <h3>暂不可执行</h3>
             <span>{{ detail.blocked.length }} 项</span>
           </header>
-          <p
+          <article
             v-for="item in detail.blocked"
             :key="`${item.template_id}:${item.category}:${item.batch}`"
           >
-            {{ item.category }} · {{ item.batch }} ·
-            {{ item.reason }}
-          </p>
+            <p>
+              {{ item.category }} · {{ item.batch }} ·
+              {{ item.reason }}
+            </p>
+            <p v-if="item.unresolved_major_class_names?.length">
+              未解析专业类别：
+              {{ item.unresolved_major_class_names.join("、") }}。
+              <a href="/admin/major-class-resolutions.html">前往处理</a>
+            </p>
+          </article>
         </section>
 
         <section

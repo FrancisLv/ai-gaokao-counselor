@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import asdict
 from typing import Any, Callable
 
+import major_class_resolution
+from charter_major_names import canonical_major_name, ordered_canonical_major_names
 from charter_rule_templates import (
     bind_rule_template,
     row_matches_exception_selector,
@@ -226,7 +229,17 @@ def projection_dependency_sha256(
     batch: str,
     plan_rows: list[dict[str, Any]],
     adapter: ProvinceAdapter,
+    major_class_resolutions: dict[
+        str,
+        major_class_resolution.MajorClassResolution,
+    ] | None = None,
 ) -> str:
+    class_snapshot = {
+        name: asdict(resolution)
+        for name, resolution in sorted(
+            (major_class_resolutions or {}).items()
+        )
+    }
     return _sha256_json(
         {
             "template_sha256": template_snapshot_sha256(template),
@@ -240,9 +253,68 @@ def projection_dependency_sha256(
             "alias_snapshot_sha256": _sha256_json(
                 adapter.major_name_aliases
             ),
+            "major_class_resolution_sha256": _sha256_json(
+                class_snapshot
+            ),
             "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
         }
     )
+
+
+def _expand_major_class_selectors(
+    template: dict[str, Any],
+    major_class_resolutions: dict[
+        str,
+        major_class_resolution.MajorClassResolution,
+    ],
+    scope_key: str,
+) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    expanded_names: list[str] = []
+    unresolved_names: list[str] = []
+    diagnostics: list[dict[str, Any]] = []
+    for raw_name in template.get("major_names") or []:
+        source_name = str(raw_name or "").strip()
+        normalized = canonical_major_name(source_name)
+        resolution = major_class_resolutions.get(normalized)
+        if resolution is None:
+            expanded_names.append(source_name)
+            continue
+        effective_status = resolution.status
+        if (
+            resolution.status
+            == major_class_resolution.CONFIRMED_NOT_OFFERED
+            and resolution.resolution_scope_key != scope_key
+        ):
+            effective_status = (
+                major_class_resolution.AUTO_VERIFIED
+                if resolution.member_major_names
+                else major_class_resolution.UNRESOLVED
+            )
+        diagnostics.append(
+            {
+                "source_class_name": resolution.source_class_name,
+                "status": effective_status,
+                "source_status": resolution.status,
+                "standard_class_code": resolution.standard_class_code,
+                "standard_class_name": resolution.standard_class_name,
+                "member_major_names": list(
+                    resolution.member_major_names
+                ),
+                "evidence_summary": resolution.evidence_summary,
+                "resolution_id": resolution.resolution_id,
+            }
+        )
+        if effective_status == major_class_resolution.AUTO_VERIFIED:
+            expanded_names.extend(resolution.member_major_names)
+            continue
+        if effective_status == major_class_resolution.CONFIRMED_NOT_OFFERED:
+            continue
+        unresolved_names.append(normalized)
+    expanded = dict(template)
+    expanded["major_names"] = ordered_canonical_major_names(
+        expanded_names
+    )
+    return expanded, unresolved_names, diagnostics
 
 
 def projection_quality(
@@ -337,6 +409,10 @@ def project_rule_template(
     release_id: str,
     plan_rows: list[dict[str, Any]],
     adapter_loader: Callable[[str, int], ProvinceAdapter] = load_province_adapter,
+    major_class_resolutions: dict[
+        str,
+        major_class_resolution.MajorClassResolution,
+    ] | None = None,
 ) -> dict[str, Any]:
     application_year = int(template.get("application_year") or 0)
     if application_year <= 0:
@@ -368,6 +444,7 @@ def project_rule_template(
 
     bindings = []
     deferred = []
+    resolutions = major_class_resolutions or {}
     for province, category, batch in sorted(grouped):
         rows = grouped[(province, category, batch)]
         supported_rows = supported_grouped.get(
@@ -391,8 +468,24 @@ def project_rule_template(
                 continue
             raise
         binding_rows = supported_rows or rows
+        scope_key = major_class_resolution.resolution_scope_key(
+            province=province,
+            application_year=application_year,
+            category=category,
+            batch=batch,
+            plan_snapshot_sha256=plan_snapshot_sha256(
+                supported_rows or rows
+            ),
+        )
+        expanded_template, unresolved_class_names, class_diagnostics = (
+            _expand_major_class_selectors(
+                template,
+                resolutions,
+                scope_key,
+            )
+        )
         binding = bind_rule_template(
-            template,
+            expanded_template,
             plan_rows=binding_rows,
             release_id=release_id,
             province=province,
@@ -408,6 +501,18 @@ def project_rule_template(
             batch=batch,
             plan_rows=rows,
             adapter=adapter,
+            major_class_resolutions=resolutions,
+        )
+        binding["unresolved_major_class_names"] = list(
+            unresolved_class_names
+        )
+        binding["major_class_diagnostics"] = class_diagnostics
+        binding["major_class_resolution_ids"] = sorted(
+            {
+                str(item.get("resolution_id") or "")
+                for item in class_diagnostics
+                if str(item.get("resolution_id") or "")
+            }
         )
         unsupported_special_plan_only = (
             not supported_rows
@@ -424,10 +529,14 @@ def project_rule_template(
             quality_status = QUALITY_UNSUPPORTED_SPECIAL_PLAN
             sample_status = SAMPLE_NOT_REQUIRED
         else:
-            quality_status, sample_status = projection_quality(
-                binding=binding,
-                rule_type=str(template.get("rule_type") or ""),
-            )
+            if unresolved_class_names:
+                quality_status = "PENDING"
+                sample_status = SAMPLE_NOT_REQUIRED
+            else:
+                quality_status, sample_status = projection_quality(
+                    binding=binding,
+                    rule_type=str(template.get("rule_type") or ""),
+                )
         projection_sha256 = projection_sha256_for_binding(
             dependency_sha256,
             binding,

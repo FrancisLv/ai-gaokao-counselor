@@ -403,6 +403,7 @@ def hybridize_physical_scope_candidates(
     plan_rows: list[dict[str, Any]] | None = None,
     province_adapter: ProvinceAdapter | None = None,
     inheritance_targets: list[dict[str, Any]] | None = None,
+    defer_plan_binding: bool = False,
 ) -> list[dict[str, Any]]:
     def expression_key(candidate: Mapping[str, Any]) -> str:
         rule = candidate.get("normalized_rule")
@@ -903,8 +904,13 @@ def hybridize_physical_scope_candidates(
             )
             if (
                 status == "NEEDS_REVIEW"
-                or missing_names
-                or (plan_rows is not None and not scope_has_codes)
+                or (
+                    not defer_plan_binding
+                    and (
+                        missing_names
+                        or (plan_rows is not None and not scope_has_codes)
+                    )
+                )
             ):
                 candidate["compile_status"] = "NEEDS_REVIEW"
                 candidate["requires_manual_review"] = True
@@ -927,7 +933,7 @@ def hybridize_physical_scope_candidates(
                         "INHERITANCE_UNRESOLVED:"
                         + "、".join(dict.fromkeys(unresolved_inherited))
                     )
-                if missing_names:
+                if missing_names and not defer_plan_binding:
                     reasons.append(
                         "MAJOR_SCOPE_PLAN_MISSING:"
                         + "、".join(missing_names)

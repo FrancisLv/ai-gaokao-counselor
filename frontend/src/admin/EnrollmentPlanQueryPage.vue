@@ -5,6 +5,7 @@ import {
   GatewayError,
   getAdminSession,
   queryAdminEnrollmentPlans,
+  resolveAdminCharterRulePlanCheckContext,
 } from "../api/gateway";
 import type {
   AdminSession,
@@ -31,20 +32,68 @@ const majorNames = ref("");
 const page = ref(1);
 const pageSize = ref(20);
 const total = ref(0);
+const totalPages = ref(0);
+const majorGroups = ref<string[]>([]);
+const showMajorGroups = ref(false);
 const busy = ref(false);
 const error = ref("");
 const authRequired = ref(false);
 const hasSearched = ref(false);
 
-const totalPages = computed(() =>
-  total.value > 0 ? Math.ceil(total.value / pageSize.value) : 0,
-);
+type PaginationItem = number | "ellipsis-left" | "ellipsis-right";
+
+const pageSizeOptions = [10, 20, 30, 50];
 const resultStart = computed(() =>
   total.value ? (page.value - 1) * pageSize.value + 1 : 0,
 );
 const resultEnd = computed(() =>
   Math.min(page.value * pageSize.value, total.value),
 );
+const resultRange = computed(() =>
+  total.value
+    ? `${resultStart.value}–${resultEnd.value} 条`
+    : "0 条",
+);
+const resultSummary = computed(
+  () =>
+    `共 ${total.value.toLocaleString("zh-CN")} 条计划，共 ${totalPages.value.toLocaleString("zh-CN")} 页，当前显示 ${resultRange.value}`,
+);
+const majorGroupSummary = computed(() =>
+  majorGroups.value.length
+    ? `涉及 ${majorGroups.value.length.toLocaleString("zh-CN")} 个专业组：${majorGroups.value.join("、")}`
+    : "涉及 0 个专业组",
+);
+const paginationItems = computed<PaginationItem[]>(() => {
+  const pageCount = totalPages.value;
+  if (pageCount <= 0) return [];
+  if (pageCount <= 7) {
+    return Array.from({ length: pageCount }, (_, index) => index + 1);
+  }
+  const current = Math.min(Math.max(page.value, 1), pageCount);
+  if (current <= 4) {
+    return [1, 2, 3, 4, 5, "ellipsis-right", pageCount];
+  }
+  if (current >= pageCount - 3) {
+    return [
+      1,
+      "ellipsis-left",
+      pageCount - 4,
+      pageCount - 3,
+      pageCount - 2,
+      pageCount - 1,
+      pageCount,
+    ];
+  }
+  return [
+    1,
+    "ellipsis-left",
+    current - 1,
+    current,
+    current + 1,
+    "ellipsis-right",
+    pageCount,
+  ];
+});
 const parsedMajorNames = computed(() =>
   Array.from(
     new Set(
@@ -77,24 +126,30 @@ async function run(action: () => Promise<void>): Promise<void> {
 async function loadInitial(): Promise<void> {
   await run(async () => {
     session.value = await getAdminSession();
-    const initial = await queryAdminEnrollmentPlans({ page: 1, pageSize: 20 });
-    options.value = initial.options;
     const params = new URLSearchParams(location.search);
     const requestedYear = Number(params.get("application_year") ?? "");
     applicationYear.value =
-      requestedYear > 0
-        ? String(requestedYear)
-        : initial.options.application_years[0]?.toString() ?? "";
+      requestedYear > 0 ? String(requestedYear) : "";
     province.value = params.get("province") ?? "";
     universityName.value = params.get("university_name") ?? "";
-    const requestedCategory = params.get("category") ?? "";
-    category.value = initial.options.categories.includes(requestedCategory)
-      ? requestedCategory
-      : "";
+    category.value = params.get("category") ?? "";
     batch.value = params.get("batch") ?? "";
     majorGroup.value = params.get("major_group") ?? "";
     planProgramType.value = params.get("plan_program_type") ?? "";
     majorNames.value = params.get("major_names") ?? "";
+    const ruleSetID = params.get("rule_set_id")?.trim() ?? "";
+    const templateID = params.get("template_id")?.trim() ?? "";
+    if (ruleSetID && templateID) {
+      const resolved = await resolveAdminCharterRulePlanCheckContext({
+        ruleSetId: ruleSetID,
+        templateId: templateID,
+        province: province.value.trim(),
+        category: category.value,
+        batch: batch.value.trim(),
+      });
+      majorNames.value = resolved.major_names.join("、");
+      showMajorGroups.value = true;
+    }
     await searchPage();
   });
 }
@@ -118,6 +173,8 @@ async function searchPage(): Promise<void> {
     options.value = result.options;
     items.value = result.items;
     total.value = result.total;
+    totalPages.value = result.total_pages;
+    majorGroups.value = result.major_groups;
     page.value = result.page;
     pageSize.value = result.page_size;
     hasSearched.value = true;
@@ -139,6 +196,11 @@ async function resetSearch(): Promise<void> {
   majorNames.value = "";
   applicationYear.value =
     options.value.application_years[0]?.toString() ?? "";
+  page.value = 1;
+  await searchPage();
+}
+
+async function changePageSize(): Promise<void> {
   page.value = 1;
   await searchPage();
 }
@@ -289,12 +351,14 @@ function planProgramTypeLabel(value: string): string {
         <div>
           <span class="panel-kicker">查询结果</span>
           <h2>招生计划明细</h2>
-          <p v-if="hasSearched">
-            共 {{ total.toLocaleString("zh-CN") }} 条，
-            当前显示 {{ resultStart }}–{{ resultEnd }} 条
+          <p v-if="hasSearched">{{ resultSummary }}</p>
+          <p
+            v-if="hasSearched && showMajorGroups"
+            class="enrollment-plan-major-groups"
+          >
+            {{ majorGroupSummary }}
           </p>
         </div>
-        <span class="admin-chip">每页 {{ pageSize }} 条</span>
       </header>
 
       <div class="enrollment-plan-table-wrap">
@@ -345,24 +409,91 @@ function planProgramTypeLabel(value: string): string {
         </table>
       </div>
 
-      <footer v-if="totalPages > 1" class="enrollment-plan-pagination">
-        <button
-          type="button"
-          class="secondary"
-          :disabled="busy || page <= 1"
-          @click="goToPage(page - 1)"
+      <footer
+        v-if="hasSearched"
+        class="enrollment-plan-pagination"
+      >
+        <div
+          v-if="totalPages > 0"
+          class="enrollment-plan-pagination-controls"
         >
-          上一页
-        </button>
-        <span>第 {{ page }} / {{ totalPages }} 页</span>
-        <button
-          type="button"
-          class="secondary"
-          :disabled="busy || page >= totalPages"
-          @click="goToPage(page + 1)"
-        >
-          下一页
-        </button>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="busy || page <= 1"
+            @click="goToPage(1)"
+          >
+            首页
+          </button>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="busy || page <= 1"
+            @click="goToPage(page - 1)"
+          >
+            上一页
+          </button>
+          <template v-for="item in paginationItems" :key="item">
+            <span
+              v-if="typeof item === 'string'"
+              class="enrollment-plan-page-ellipsis"
+            >
+              …
+            </span>
+            <button
+              v-else
+              type="button"
+              class="secondary"
+              :class="{ active: item === page }"
+              :aria-current="item === page ? 'page' : undefined"
+              :disabled="busy || item === page"
+              @click="goToPage(item)"
+            >
+              {{ item }}
+            </button>
+          </template>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="busy || page >= totalPages"
+            @click="goToPage(page + 1)"
+          >
+            下一页
+          </button>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="busy || page >= totalPages"
+            @click="goToPage(totalPages)"
+          >
+            末页
+          </button>
+        </div>
+        <div class="enrollment-plan-pagination-meta">
+          <span
+            v-if="totalPages > 0"
+            class="enrollment-plan-pagination-status"
+          >
+            第 {{ page }} / {{ totalPages }} 页
+          </span>
+          <label class="enrollment-plan-page-size">
+            <span>每页</span>
+            <select
+              v-model.number="pageSize"
+              aria-label="每页条数"
+              :disabled="busy"
+              @change="changePageSize"
+            >
+              <option
+                v-for="option in pageSizeOptions"
+                :key="option"
+                :value="option"
+              >
+                {{ option }} 条
+              </option>
+            </select>
+          </label>
+        </div>
       </footer>
     </section>
   </main>

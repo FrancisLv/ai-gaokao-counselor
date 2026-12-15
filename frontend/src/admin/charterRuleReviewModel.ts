@@ -29,6 +29,32 @@ export interface MajorScopeSummary {
   matchSummary: string;
 }
 
+export interface ParseQualityAttentionInput {
+  status?: string;
+  blocking_for_extraction?: boolean;
+  blocking_for_completion?: boolean;
+  counts?: {
+    blocker?: number;
+    warning?: number;
+    info?: number;
+  } | null;
+  diagnostics?: unknown[] | null;
+}
+
+export function parseQualityNeedsAttention(
+  quality: ParseQualityAttentionInput | null | undefined,
+): boolean {
+  if (!quality) return false;
+  return (
+    quality.status === "LEGACY_UNAVAILABLE" ||
+    Boolean(quality.blocking_for_extraction) ||
+    Boolean(quality.blocking_for_completion) ||
+    (quality.counts?.blocker ?? 0) > 0 ||
+    (quality.counts?.warning ?? 0) > 0 ||
+    (quality.diagnostics?.length ?? 0) > 0
+  );
+}
+
 export function summarizeMajorScope(
   compilation: CharterMajorScopeCompilation,
 ): MajorScopeSummary {

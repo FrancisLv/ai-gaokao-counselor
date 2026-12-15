@@ -158,6 +158,27 @@ type charterRuleHighRiskReviewHTTPRequest struct {
 	IdempotencyKey          string `json:"idempotency_key"`
 }
 
+type majorClassResolutionDecisionHTTPRequest struct {
+	Action           string   `json:"action"`
+	MemberMajorNames []string `json:"member_major_names"`
+	Note             string   `json:"note"`
+	ScopeKey         string   `json:"scope_key"`
+	IdempotencyKey   string   `json:"idempotency_key"`
+}
+
+type enrollmentPlanQueryHTTPRequest struct {
+	ApplicationYear int      `json:"application_year"`
+	Province        string   `json:"province"`
+	UniversityName  string   `json:"university_name"`
+	Category        string   `json:"category"`
+	Batch           string   `json:"batch"`
+	MajorGroup      string   `json:"major_group"`
+	ProgramType     string   `json:"plan_program_type"`
+	MajorNames      []string `json:"major_names"`
+	Page            int      `json:"page"`
+	PageSize        int      `json:"page_size"`
+}
+
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 	route := server.Route("/")
 	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
@@ -219,7 +240,8 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		}
 		if raw := strings.TrimSpace(ctx.Query().Get("page_size")); raw != "" {
 			if _, err := fmt.Sscan(raw, &filter.PageSize); err != nil ||
-				filter.PageSize <= 0 {
+				filter.PageSize <= 0 ||
+				filter.PageSize > 100 {
 				return status.Error(codes.InvalidArgument, "INVALID_PAGE_SIZE")
 			}
 		}
@@ -227,6 +249,45 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			ctx,
 			principal,
 			filter,
+		)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, result)
+	})
+	route.POST("/v1/admin/enrollment-plans:query", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		var request enrollmentPlanQueryHTTPRequest
+		if err := decodeJSONBody(
+			ctx.Request(),
+			&request,
+		); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if request.PageSize < 0 || request.PageSize > 100 {
+			return status.Error(codes.InvalidArgument, "INVALID_PAGE_SIZE")
+		}
+		result, err := service.admin.QueryEnrollmentPlans(
+			ctx,
+			principal,
+			EnrollmentPlanQueryFilter{
+				ApplicationYear: request.ApplicationYear,
+				Province:        request.Province,
+				UniversityName:  request.UniversityName,
+				Category:        request.Category,
+				Batch:           request.Batch,
+				MajorGroup:      request.MajorGroup,
+				ProgramType:     request.ProgramType,
+				MajorNames:      request.MajorNames,
+				Page:            request.Page,
+				PageSize:        request.PageSize,
+			},
 		)
 		if err != nil {
 			return adminStatusError(err)
@@ -761,6 +822,113 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			return adminStatusError(err)
 		}
 		return ctx.Result(http.StatusOK, readiness)
+	})
+	route.GET("/v1/admin/major-class-resolutions", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if service.majorClassResolutions == nil {
+			return status.Error(
+				codes.Unavailable,
+				"MAJOR_CLASS_RESOLUTION_STORE_UNAVAILABLE",
+			)
+		}
+		filter := MajorClassResolutionFilter{
+			UniversityQuery: ctx.Query().Get("university_query"),
+			Status:          ctx.Query().Get("status"),
+			IncludeHistory:  ctx.Query().Get("include_history") == "true",
+			Limit:           100,
+		}
+		if raw := strings.TrimSpace(
+			ctx.Query().Get("application_year"),
+		); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.ApplicationYear); err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"INVALID_APPLICATION_YEAR",
+				)
+			}
+		}
+		if raw := strings.TrimSpace(ctx.Query().Get("limit")); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.Limit); err != nil ||
+				filter.Limit <= 0 {
+				return status.Error(codes.InvalidArgument, "INVALID_LIMIT")
+			}
+		}
+		items, err := service.majorClassResolutions.
+			ListMajorClassResolutions(ctx, principal, filter)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"items": items})
+	})
+	route.POST("/v1/admin/major-class-resolutions/{resolution_id}:decide", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.majorClassResolutions == nil {
+			return status.Error(
+				codes.Unavailable,
+				"MAJOR_CLASS_RESOLUTION_STORE_UNAVAILABLE",
+			)
+		}
+		var request majorClassResolutionDecisionHTTPRequest
+		if err := decodeJSONBody(
+			ctx.Request(),
+			&request,
+		); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		item, err := service.majorClassResolutions.
+			DecideMajorClassResolution(
+				ctx,
+				principal,
+				ctx.Vars().Get("resolution_id"),
+				MajorClassResolutionDecisionInput{
+					Action:           request.Action,
+					MemberMajorNames: request.MemberMajorNames,
+					Note:             request.Note,
+					ScopeKey:         request.ScopeKey,
+					IdempotencyKey:   request.IdempotencyKey,
+				},
+			)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, item)
+	})
+	route.GET("/v1/admin/charter-rule-plan-check-context", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if service.charterRulePlanCheck == nil {
+			return status.Error(
+				codes.Unavailable,
+				"CHARTER_RULE_PLAN_CHECK_UNAVAILABLE",
+			)
+		}
+		item, err := service.charterRulePlanCheck.
+			ResolveCharterRulePlanCheckContext(
+				ctx,
+				principal,
+				CharterRulePlanCheckInput{
+					RuleSetID:  ctx.Query().Get("rule_set_id"),
+					TemplateID: ctx.Query().Get("template_id"),
+					Province:   ctx.Query().Get("province"),
+					Category:   ctx.Query().Get("category"),
+					Batch:      ctx.Query().Get("batch"),
+				},
+			)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, item)
 	})
 	route.GET("/v1/admin/rule-province-projections", func(ctx khttp.Context) error {
 		principal, err := service.requireCharterReviewer(ctx)

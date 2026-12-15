@@ -19,6 +19,11 @@ SPEC.loader.exec_module(MODULE)
 
 class RuleUnitsSchemaTests(unittest.TestCase):
     def test_rule_units_schema_requires_one_structured_unit_result(self) -> None:
+        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v5")
+        self.assertEqual(
+            MODULE.RULE_EXTRACT_UNITS_SCHEMA_KEY,
+            "m8_rule_extract_units_v4",
+        )
         schema = MODULE.rule_extract_units_schema()
 
         self.assertEqual(schema["required"], ["units"])
@@ -44,6 +49,25 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         rule_schema = unit_schema["properties"]["rules"]["items"]
         self.assertIn("evidence", rule_schema["required"])
         self.assertIn("major_scope_items", rule_schema["required"])
+        self.assertIn("requirement", rule_schema["required"])
+        self.assertNotIn("expression", rule_schema["properties"])
+        requirement_schema = schema["$defs"]["requirement"]
+        requirement_kinds = {
+            kind
+            for variant in requirement_schema["oneOf"]
+            for kind in variant["properties"]["kind"].get("enum", [])
+        }
+        self.assertEqual(
+            requirement_kinds,
+            {
+                "ALLOWED_VALUES",
+                "FORBIDDEN_VALUES",
+                "MIN_VALUE",
+                "MAX_VALUE",
+                "ALL",
+                "ANY",
+            },
+        )
         evidence_schema = rule_schema["properties"]["evidence"]["items"]
         self.assertEqual(
             set(evidence_schema["properties"]["role"]["enum"]),
@@ -66,6 +90,15 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             },
         )
         self.assertIn("POLICY_SCOPED", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn("requirement", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn("ALLOWED_VALUES", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn("FORBIDDEN_VALUES", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn("MIN_VALUE", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn("MAX_VALUE", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn(
+            "不得输出 expression",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
         self.assertEqual(
             set(advisory_schema["required"]),
             {

@@ -87,6 +87,10 @@ MIGRATIONS = (
     "112_policy_scoped_advisory.sql",
     "113_advisory_resolution_closed_loop.sql",
     "114_llm_transport_error_detail.sql",
+    "115_reviewable_rule_semantic_groups.sql",
+    "116_ignore_eligibility_advisory.sql",
+    "117_canonical_major_name_semantic_v3.sql",
+    "118_major_class_resolution.sql",
 )
 
 

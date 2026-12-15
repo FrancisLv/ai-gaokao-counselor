@@ -1401,9 +1401,12 @@ def _persist_semantic_groups(
         template_id = str(
             group.get("representative_rule_template_id") or ""
         )
+        semantic_identity_version = str(
+            group.get("semantic_identity_version")
+            or "semantic-rules-v1"
+        )
         if (
             not representative_id
-            or not template_id
             or len(member_ids) != int(group["merged_candidate_count"])
         ):
             raise ValueError("RULE_SEMANTIC_GROUP_INCOMPLETE")
@@ -1447,6 +1450,7 @@ def _persist_semantic_groups(
                 UPDATE rule_extraction_semantic_rule
                 SET canonical_expression = %s,
                     canonical_major_scope = %s,
+                    semantic_identity_version = %s,
                     evidence_group = %s,
                     evidence_group_sha256 = %s,
                     university_id = %s,
@@ -1466,6 +1470,7 @@ def _persist_semantic_groups(
                 (
                     Jsonb(group["canonical_expression"]),
                     Jsonb(group["canonical_major_scope"]),
+                    semantic_identity_version,
                     group["evidence_group"],
                     group["evidence_group_sha256"],
                     int(group["university_id"]),
@@ -1485,14 +1490,15 @@ def _persist_semantic_groups(
                 """
                 INSERT INTO rule_extraction_semantic_rule (
                     batch_id, semantic_rule_id, doc_id,
-                    semantic_identity_sha256, canonical_expression,
+                    semantic_identity_sha256, semantic_identity_version,
+                    canonical_expression,
                     canonical_major_scope, evidence_group,
                     evidence_group_sha256, university_id, application_year,
                     rule_type, representative_candidate_id,
                     representative_rule_template_id, source_priority,
                     merged_candidate_count, merged_evidence_count
                 ) VALUES (
-                    %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     %s, %s::uuid, %s, %s, %s, %s
                 )
                 """,
@@ -1501,6 +1507,7 @@ def _persist_semantic_groups(
                     persisted_semantic_rule_id,
                     doc_id,
                     group["semantic_identity_sha256"],
+                    semantic_identity_version,
                     Jsonb(group["canonical_expression"]),
                     Jsonb(group["canonical_major_scope"]),
                     group["evidence_group"],

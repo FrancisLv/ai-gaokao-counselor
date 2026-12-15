@@ -20,12 +20,25 @@ if str(SCRIPT_DIR) not in sys.path:
 from charter_physical_rules import derive_physical_restriction_candidates
 import charter_physical_rules as physical
 from canonical_json import sha256_json
+from charter_major_names import (
+    canonical_major_name,
+    merge_canonical_scope_items,
+    ordered_canonical_major_names,
+)
 from charter_major_scope import compile_major_scope
 from charter_rule_semantics import (
+    SEMANTIC_RULES_VERSION_V1,
+    SEMANTIC_RULES_VERSION_V2,
+    SEMANTIC_RULES_VERSION_V3,
     SOURCE_PRIORITY_DETERMINISTIC,
     SOURCE_PRIORITY_LLM,
     canonical_expression,
     deduplicate_rule_semantics,
+)
+from charter_rule_requirements import (
+    RequirementCompilationError,
+    compile_admission_requirement,
+    validate_requirement_evidence,
 )
 from charter_rule_source_units import (
     HARD_CUE_INVENTORY_VERSION,
@@ -45,12 +58,23 @@ from import_rule_extraction_candidates import validate_candidate
 
 LEGACY_EXTRACTION_VERSION = "legacy-v1"
 SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
+SOURCE_UNIT_EXTRACTION_VERSION_V2 = "source-unit-v2"
+SOURCE_UNIT_EXTRACTION_VERSION_V3 = "source-unit-v3"
+SOURCE_UNIT_EXTRACTION_VERSIONS = {
+    SOURCE_UNIT_EXTRACTION_VERSION,
+    SOURCE_UNIT_EXTRACTION_VERSION_V2,
+    SOURCE_UNIT_EXTRACTION_VERSION_V3,
+}
+SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
+    SEMANTIC_RULES_VERSION_V2,
+    SEMANTIC_RULES_VERSION_V3,
+}
 SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
-SOURCE_UNIT_PROMPT_VERSION = "v4"
-SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v3"
+SOURCE_UNIT_PROMPT_VERSION = "v5"
+SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v4"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
-SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v4"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v5"
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 
 
@@ -274,7 +298,23 @@ def resolve_extraction_version(
     if version == SOURCE_UNIT_EXTRACTION_VERSION:
         return SelectedCharterRuleExtraction(
             extraction_version=version,
-            extractor=SourceUnitCharterRuleExtraction(),
+            extractor=SourceUnitCharterRuleExtraction(
+                semantic_identity_version=SEMANTIC_RULES_VERSION_V1,
+            ),
+        )
+    if version == SOURCE_UNIT_EXTRACTION_VERSION_V2:
+        return SelectedCharterRuleExtraction(
+            extraction_version=version,
+            extractor=SourceUnitCharterRuleExtraction(
+                semantic_identity_version=SEMANTIC_RULES_VERSION_V2,
+            ),
+        )
+    if version == SOURCE_UNIT_EXTRACTION_VERSION_V3:
+        return SelectedCharterRuleExtraction(
+            extraction_version=version,
+            extractor=SourceUnitCharterRuleExtraction(
+                semantic_identity_version=SEMANTIC_RULES_VERSION_V3,
+            ),
         )
     raise ValueError(
         f"UNSUPPORTED_CHARTER_RULE_EXTRACTION_VERSION:{version}"
@@ -562,6 +602,88 @@ def _allowed_languages_from_evidence(evidence_text: str) -> set[str]:
     return allowed
 
 
+def _compile_semantic_requirement(
+    rule: dict[str, Any],
+    profile_fields: Mapping[str, Mapping[str, Any]],
+    evidence_text: str,
+) -> None:
+    if "expression" in rule:
+        raise RuleModelOutputMalformed(
+            "RULE_MODEL_OUTPUT_MALFORMED: "
+            "model must not provide expression under requirement contract"
+        )
+    if "requirement" not in rule:
+        raise RuleModelOutputMalformed(
+            "RULE_MODEL_OUTPUT_MALFORMED: requirement is required"
+        )
+    try:
+        compiled = compile_admission_requirement(
+            rule.get("requirement"),
+            profile_fields,
+        )
+    except RequirementCompilationError as error:
+        _mark_requirement_needs_review(rule, error.errors)
+        return
+    evidence_errors = validate_requirement_evidence(
+        rule.get("requirement"),
+        evidence_text,
+    )
+    if evidence_errors:
+        _mark_requirement_needs_review(rule, evidence_errors)
+        return
+    declared_fields = rule.get("required_profile_fields")
+    if (
+        not isinstance(declared_fields, list)
+        or any(not isinstance(field, str) for field in declared_fields)
+        or set(declared_fields) != set(compiled.required_fields)
+    ):
+        _mark_requirement_needs_review(
+            rule,
+            [
+                "required_profile_fields must match requirement fields: "
+                + ", ".join(compiled.required_fields)
+            ],
+        )
+        return
+    rule["required_profile_fields"] = list(compiled.required_fields)
+    rule["expression"] = compiled.expression
+    rule["semantic_compilation"] = compiled.semantic_compilation
+    rule["requirement_compilation"] = {
+        "status": "COMPILED",
+        "errors": [],
+    }
+
+
+def _mark_requirement_needs_review(
+    rule: dict[str, Any],
+    errors: tuple[str, ...] | list[str],
+) -> None:
+    normalized_errors = [
+        str(error) for error in errors if str(error).strip()
+    ]
+    rule["requirement_compilation"] = {
+        "status": "NEEDS_REVIEW",
+        "errors": normalized_errors,
+    }
+    rule["_requirement_compile_error"] = (
+        "ADMISSION_REQUIREMENT_INVALID: "
+        + "; ".join(normalized_errors)
+    )[:2000]
+
+
+def _uses_semantic_requirement_contract(
+    policy: CharterRuleExtractionPolicy,
+) -> bool:
+    return (
+        policy.schema_key == SOURCE_UNIT_SCHEMA_KEY
+        and policy.prompt_version
+        in {
+            SOURCE_UNIT_PROMPT_VERSION,
+            SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+        }
+    )
+
+
 def _compile_controlled_rule_expression(
     rule: dict[str, Any],
     evidence: tuple[dict[str, Any], ...] | list[dict[str, Any]],
@@ -836,7 +958,8 @@ def _out_of_v1_scope_reason(
     hard_cue_kinds: tuple[str, ...] = (),
 ) -> str:
     if re.search(
-        r"艺术类专业.{0,80}(?:联考|专业成绩|艺术类投档成绩)",
+        r"(?<!设计)艺术类专业[^。；]{0,120}"
+        r"(?:联考|统考|校考|专业成绩|艺术类投档成绩)",
         text,
     ):
         return (
@@ -1140,7 +1263,86 @@ def source_unit_model_attempt_limit(
     return dynamic_limit
 
 
+def canonicalize_v2_rule_scope(
+    candidate: dict[str, Any],
+) -> dict[str, Any]:
+    normalized_rule = candidate.get("normalized_rule")
+    if not isinstance(normalized_rule, dict):
+        return candidate
+    scope = normalized_rule.get("scope")
+    if not isinstance(scope, dict):
+        scope = {}
+    category = str(scope.get("category") or "").strip()
+    rule_key = str(normalized_rule.get("rule_key") or "").strip()
+    if category:
+        category_suffix = "_" + sha256_text(category)[:8]
+        if rule_key.endswith(category_suffix):
+            normalized_rule["rule_key"] = rule_key[:-len(category_suffix)]
+    candidate.pop("rule_template_semantic", None)
+    normalized_rule["scope"] = {
+        key: scope[key]
+        for key in ("university_id", "application_year")
+        if scope.get(key) not in (None, "")
+    }
+    return candidate
+
+
+def canonicalize_v3_major_scope(
+    candidate: dict[str, Any],
+) -> dict[str, Any]:
+    normalized_rule = candidate.get("normalized_rule")
+    if not isinstance(normalized_rule, dict):
+        return candidate
+    raw_items = normalized_rule.get("major_scope_items")
+    if isinstance(raw_items, list):
+        items = merge_canonical_scope_items(raw_items)
+        normalized_rule["major_scope_items"] = items
+        excluded_names = {
+            canonical_major_name(item.get("source_name"))
+            for item in items
+            if item.get("relation") == "EXCLUDED"
+        }
+        normalized_rule["major_names"] = [
+            name
+            for name in ordered_canonical_major_names(
+                [
+                    item.get("source_name")
+                    for item in items
+                    if item.get("relation") in {"DIRECT", "INHERITED"}
+                ]
+            )
+            if name not in excluded_names
+        ]
+        normalized_rule["excluded_major_names"] = (
+            ordered_canonical_major_names(
+                [
+                    item.get("source_name")
+                    for item in items
+                    if item.get("relation") == "EXCLUDED"
+                ]
+            )
+        )
+    else:
+        normalized_rule["major_names"] = ordered_canonical_major_names(
+            normalized_rule.get("major_names") or []
+        )
+        normalized_rule["excluded_major_names"] = (
+            ordered_canonical_major_names(
+                normalized_rule.get("excluded_major_names") or []
+            )
+        )
+    candidate.pop("rule_template_semantic", None)
+    return candidate
+
+
 class SourceUnitCharterRuleExtraction:
+    def __init__(
+        self,
+        *,
+        semantic_identity_version: str = SEMANTIC_RULES_VERSION_V1,
+    ) -> None:
+        self.semantic_identity_version = semantic_identity_version
+
     def extract(
         self,
         request: CharterRuleExtractionRequest,
@@ -1226,11 +1428,25 @@ class SourceUnitCharterRuleExtraction:
                 str(exc),
                 cause=exc,
             )
+        if (
+            self.semantic_identity_version
+            in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
+        ):
+            candidates = [
+                canonicalize_v2_rule_scope(candidate)
+                for candidate in candidates
+            ]
+        if self.semantic_identity_version == SEMANTIC_RULES_VERSION_V3:
+            candidates = [
+                canonicalize_v3_major_scope(candidate)
+                for candidate in candidates
+            ]
         candidates, semantic_rules = deduplicate_rule_semantics(
             candidates,
             source_units.units,
             university_id=request.charter.university_id,
             application_year=request.charter.application_year,
+            identity_version=self.semantic_identity_version,
         )
         rule_templates = self._derive_rule_templates(
             request,
@@ -1763,6 +1979,10 @@ class SourceUnitCharterRuleExtraction:
                 ],
                 province_adapter=request.plan.province_adapter,
                 inheritance_targets=all_deterministic,
+                defer_plan_binding=(
+                    self.semantic_identity_version
+                    in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
+                ),
             )
             for candidate in unit_candidates:
                 normalized_rule = candidate.get("normalized_rule")
@@ -1801,7 +2021,14 @@ class SourceUnitCharterRuleExtraction:
                         semantic_template
                     )
                 if (
-                    candidate["scope_compilation"]["status"] == "COMPILED"
+                    self.semantic_identity_version
+                    in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
+                    and candidate.get("compile_status") != "NEEDS_REVIEW"
+                ) or (
+                    self.semantic_identity_version
+                    not in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
+                    and candidate["scope_compilation"]["status"]
+                    == "COMPILED"
                     and candidate.get("compile_status") != "NEEDS_REVIEW"
                 ):
                     candidate["compile_status"] = "VALID"
@@ -2613,7 +2840,21 @@ class SourceUnitCharterRuleExtraction:
                     for item in scope_items
                     if item["relation"] == "EXCLUDED"
                 ]
-                _compile_controlled_rule_expression(rule, evidence)
+                if _uses_semantic_requirement_contract(request.policy):
+                    _compile_semantic_requirement(
+                        rule,
+                        request.policy.profile_fields,
+                        "\n".join(
+                            str(item.get("quote") or "")
+                            for item in evidence
+                            if item.get("role") in {
+                                "CONDITION",
+                                "SUPPORT",
+                            }
+                        ),
+                    )
+                else:
+                    _compile_controlled_rule_expression(rule, evidence)
                 rules.append(rule)
                 evidence_items.extend(evidence)
                 candidates.append(
@@ -3148,6 +3389,9 @@ class SourceUnitCharterRuleExtraction:
         rule: dict[str, Any],
     ) -> dict[str, Any]:
         normalized_rule = json.loads(json.dumps(rule))
+        requirement_error = str(
+            normalized_rule.pop("_requirement_compile_error", "") or ""
+        )
         scope = normalized_rule.setdefault("scope", {})
         defaults = {
             "province": (
@@ -3174,7 +3418,13 @@ class SourceUnitCharterRuleExtraction:
                 "source_text": unit.text,
                 "clause_classification": "HARD_REQUIREMENT",
                 "normalized_rule": normalized_rule,
-                "compile_status": "PENDING",
+                "compile_status": (
+                    "NEEDS_REVIEW"
+                    if requirement_error
+                    else "PENDING"
+                ),
+                "compile_reason": requirement_error,
+                "requires_manual_review": bool(requirement_error),
             },
             profile_fields=dict(request.policy.profile_fields),
             plan_rows=[dict(row) for row in request.plan.rows],
@@ -3196,6 +3446,12 @@ class SourceUnitCharterRuleExtraction:
             "NOT_APPLICABLE",
         }
         if (
+            self.semantic_identity_version
+            in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
+            and candidate["compile_status"] in {"PENDING", "VALID"}
+        ):
+            candidate["compile_status"] = "VALID"
+        elif (
             scope_valid
             and candidate["compile_status"] in {"PENDING", "VALID"}
         ):

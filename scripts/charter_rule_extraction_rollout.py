@@ -36,9 +36,9 @@ def new_batch_versions(mode: str) -> dict[str, str]:
     if normalized == "LEGACY":
         return {"formal": "legacy-v1", "shadow": ""}
     if normalized == "SHADOW":
-        return {"formal": "legacy-v1", "shadow": "source-unit-v1"}
+        return {"formal": "legacy-v1", "shadow": "source-unit-v3"}
     if normalized == "SOURCE_UNIT":
-        return {"formal": "source-unit-v1", "shadow": ""}
+        return {"formal": "source-unit-v3", "shadow": ""}
     raise ValueError(
         f"UNSUPPORTED_CHARTER_RULE_EXTRACTION_ROLLOUT_MODE:{normalized}"
     )

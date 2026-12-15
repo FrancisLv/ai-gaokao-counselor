@@ -151,6 +151,96 @@ func TestSemanticRepresentativeAggregatesMemberEvidence(t *testing.T) {
 	}
 }
 
+func TestSemanticRepresentativeAggregatesMemberExecutionScopes(t *testing.T) {
+	representative := CharterRuleReviewCandidate{
+		CandidateID:            "candidate-representative",
+		SemanticRuleID:         "rsr_aaaaaaaaaaaaaaaaaaaaaaaa",
+		SemanticRepresentative: true,
+		MergedCandidateIDs: []string{
+			"candidate-representative",
+			"candidate-member",
+		},
+		ScopeCompilation: json.RawMessage(`{
+			"scope_basis":"NAMED_MAJORS",
+			"source_major_names":["化学","会计学","设计艺术类"],
+			"compiled_scope_status":"NEEDS_REVIEW",
+			"compiled_offers":[{
+				"province":"湖南",
+				"application_year":2025,
+				"category":"历史类",
+				"batch":"本科批",
+				"major_group":"（02）",
+				"major_code":"82",
+				"major_name":"会计学"
+			}],
+			"matches":[],
+			"missing_major_names":["设计艺术类"],
+			"ambiguous_major_names":[],
+			"diagnostics":[{
+				"code":"MAJOR_SCOPE_PLAN_MISSING",
+				"source_major_name":"设计艺术类"
+			}],
+			"adapter_version":"hunan-3plus1plus2-v1",
+			"adapter_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"plan_snapshot_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"dependency_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		}`),
+	}
+	member := representative
+	member.CandidateID = "candidate-member"
+	member.SemanticRepresentative = false
+	member.ScopeCompilation = json.RawMessage(`{
+		"scope_basis":"NAMED_MAJORS",
+		"source_major_names":["化学","会计学","设计艺术类"],
+		"compiled_scope_status":"NEEDS_REVIEW",
+		"compiled_offers":[{
+			"province":"湖南",
+			"application_year":2025,
+			"category":"物理类",
+			"batch":"本科批",
+			"major_group":"（01）",
+			"major_code":"81",
+			"major_name":"化学"
+		}],
+		"matches":[],
+		"missing_major_names":["设计艺术类"],
+		"ambiguous_major_names":[],
+		"diagnostics":[{
+			"code":"MAJOR_SCOPE_PLAN_MISSING",
+			"source_major_name":"设计艺术类"
+		}],
+		"adapter_version":"hunan-3plus1plus2-v1",
+		"adapter_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"plan_snapshot_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"dependency_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	}`)
+
+	filtered := semanticRepresentativeReviewCandidates(
+		[]CharterRuleReviewCandidate{member, representative},
+	)
+	if len(filtered) != 1 {
+		t.Fatalf("representatives = %#v", filtered)
+	}
+	var compilation struct {
+		CompiledScopeStatus string   `json:"compiled_scope_status"`
+		Offers              []any    `json:"compiled_offers"`
+		MissingMajorNames   []string `json:"missing_major_names"`
+	}
+	if err := json.Unmarshal(filtered[0].ScopeCompilation, &compilation); err != nil {
+		t.Fatal(err)
+	}
+	if compilation.CompiledScopeStatus != "NEEDS_REVIEW" {
+		t.Fatalf("status = %q", compilation.CompiledScopeStatus)
+	}
+	if len(compilation.Offers) != 2 {
+		t.Fatalf("offers = %#v", compilation.Offers)
+	}
+	if len(compilation.MissingMajorNames) != 1 ||
+		compilation.MissingMajorNames[0] != "设计艺术类" {
+		t.Fatalf("missing majors = %#v", compilation.MissingMajorNames)
+	}
+}
+
 func TestRuleFeedbackAndJobSerializeSourceUnitContract(t *testing.T) {
 	review := CharterRuleReview{
 		Feedbacks: []CharterRuleReviewFeedback{{
@@ -168,7 +258,7 @@ func TestRuleFeedbackAndJobSerializeSourceUnitContract(t *testing.T) {
 			UnitSnapshotSHA256:          strings.Repeat("b", 64),
 			SkillVersionID:              "rule_skill_000000000000000000000001",
 			SkillContentSHA256:          strings.Repeat("c", 64),
-			ExtractionVersion:           "source-unit-v1",
+			ExtractionVersion:           "source-unit-v3",
 			PromptKey:                   "m8_rule_reextract_units",
 			PromptVersion:               "v2",
 			SchemaKey:                   "m8_rule_extract_units_v1",
@@ -195,7 +285,7 @@ func TestRuleFeedbackAndJobSerializeSourceUnitContract(t *testing.T) {
 	job := body["jobs"].([]any)[0].(map[string]any)
 	if job["prompt_key"] != "m8_rule_reextract_units" ||
 		job["prompt_version"] != "v2" ||
-		job["extraction_version"] != "source-unit-v1" ||
+		job["extraction_version"] != "source-unit-v3" ||
 		job["reextraction_contract_version"] !=
 			"SOURCE_UNIT_REEXTRACT_V1" ||
 		len(job["requested_unit_ids"].([]any)) != 1 {
@@ -207,8 +297,8 @@ func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 	promptKey, promptVersion, schemaKey, schemaVersion :=
 		reextractionRetryVersions(ruleReextractionSourceUnit)
 	if promptKey != "m8_rule_reextract_units" ||
-		promptVersion != "v4" ||
-		schemaKey != "m8_rule_extract_units_v3" ||
+		promptVersion != "v5" ||
+		schemaKey != "m8_rule_extract_units_v4" ||
 		schemaVersion != "v1" {
 		t.Fatalf(
 			"versions = %s@%s %s@%s",

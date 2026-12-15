@@ -581,10 +581,43 @@ export interface AdminRuleBindingSample {
   matched_offers_json: string;
   missing_major_names: string[];
   ambiguous_major_names: string[];
+  unresolved_major_class_names?: string[];
+  major_class_diagnostics?: MajorClassDiagnostic[];
   reviewed_by: string;
   review_reason: string;
   created_at: string;
   reviewed_at: string | null;
+}
+
+export interface AdminMajorClassResolution {
+  resolution_id: string;
+  university_id: number;
+  university_name: string;
+  application_year: number;
+  source_revision_id: string;
+  source_class_name: string;
+  normalized_class_name: string;
+  status:
+    | "AUTO_VERIFIED"
+    | "PROPOSED"
+    | "UNRESOLVED"
+    | "CONFIRMED_NOT_OFFERED"
+    | "DEFERRED"
+    | "STALE";
+  standard_class_code: string;
+  standard_class_name: string;
+  member_major_names: string[];
+  evidence_summary: string;
+  evidence_json: string;
+  evidence_sha256: string;
+  resolution_scope_key: string;
+  version: number;
+  impact_rule_count: number;
+  impact_major_group_count: number;
+  decision_note: string;
+  confirmed_by: string;
+  confirmed_at: string | null;
+  created_at: string;
 }
 
 export interface AdminCharterRuleSet {
@@ -694,6 +727,7 @@ export interface AdminCharterRuleSetViewMajorGroup {
 
 export interface AdminCharterRuleSetRuleView {
   rule_id: string;
+  template_id?: string;
   rule_key: string;
   rule_type: string;
   category: string;
@@ -709,6 +743,8 @@ export interface AdminCharterRuleSetRuleView {
   contained_offer_count: number;
   missing_major_names: string[];
   ambiguous_major_names: string[];
+  unresolved_major_class_names?: string[];
+  major_class_diagnostics?: MajorClassDiagnostic[];
   scope_json: string;
   required_profile_fields_json: string;
   expression_json: string;
@@ -717,6 +753,16 @@ export interface AdminCharterRuleSetRuleView {
   source_sha256: string;
   evidence_id: string;
   review_status: string;
+}
+
+export interface MajorClassDiagnostic {
+  source_class_name: string;
+  status: string;
+  standard_class_code: string;
+  standard_class_name: string;
+  member_major_names: string[];
+  evidence_summary: string;
+  resolution_id: string;
 }
 
 export interface AdminCharterRuleSetNonExecutableView {
@@ -729,6 +775,8 @@ export interface AdminCharterRuleSetNonExecutableView {
   reason: string;
   missing_major_names: string[];
   ambiguous_major_names: string[];
+  unresolved_major_class_names?: string[];
+  major_class_diagnostics?: MajorClassDiagnostic[];
 }
 
 export interface AdminCharterRuleSetProvinceDetail {
@@ -792,9 +840,18 @@ export interface EnrollmentPlanQueryItem {
 export interface EnrollmentPlanQueryResult {
   items: EnrollmentPlanQueryItem[];
   total: number;
+  total_pages: number;
+  major_groups: string[];
+  major_group_count: number;
   page: number;
   page_size: number;
   options: EnrollmentPlanQueryOptions;
+}
+
+export interface AdminCharterRulePlanCheckContext {
+  rule_set_id: string;
+  template_id: string;
+  major_names: string[];
 }
 
 export interface AdminExtractionCandidate {
@@ -1051,6 +1108,10 @@ export interface CharterRuleReviewCandidate {
   evidence_set_sha256?: string;
   semantic_rule_id?: string;
   semantic_identity_sha256?: string;
+  semantic_identity_version?:
+    | "semantic-rules-v1"
+    | "semantic-rules-v2"
+    | "semantic-rules-v3";
   merged_candidate_ids?: string[];
   merged_candidate_count?: number;
   merged_evidence_count?: number;
@@ -1185,7 +1246,7 @@ export interface CharterEligibilityAdvisory {
   major_names: string[];
   audience_field: string;
   audience_values: string[];
-  review_status: "PENDING" | "APPROVED" | "REJECTED";
+  review_status: "PENDING" | "APPROVED" | "REJECTED" | "IGNORED";
   reviewed_by: string;
   reviewed_at: string;
   review_note: string;
@@ -1231,7 +1292,7 @@ export interface CharterEligibilityPolicyReference {
 
 export interface CharterEligibilityAdvisoryReviewResult {
   advisory_id: string;
-  review_status: "APPROVED" | "REJECTED";
+  review_status: "APPROVED" | "REJECTED" | "IGNORED";
   reviewed_by: string;
   reviewed_at: string;
   review_note: string;

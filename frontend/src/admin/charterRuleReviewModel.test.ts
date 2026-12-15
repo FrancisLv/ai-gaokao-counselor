@@ -16,6 +16,7 @@ import {
   majorScopeStatusLabel,
   mapCandidatesToClauses,
   parseDiagnosticLabel,
+  parseQualityNeedsAttention,
   policyClausePathLabel,
   readinessBlockingLabel,
   scopeDiagnosticLabel,
@@ -211,6 +212,27 @@ describe("charter rule review model", () => {
     expect(readinessBlockingLabel("PROJECTION_EXCEPTION")).toBe(
       "存在专业映射异常",
     );
+  });
+
+  it("treats missing legacy parse diagnostics as empty", () => {
+    expect(
+      parseQualityNeedsAttention({
+        status: "LEGACY_UNAVAILABLE",
+        blocking_for_extraction: false,
+        blocking_for_completion: false,
+        counts: { blocker: 0, warning: 0, info: 0 },
+        diagnostics: null,
+      }),
+    ).toBe(true);
+    expect(
+      parseQualityNeedsAttention({
+        status: "VALID",
+        blocking_for_extraction: false,
+        blocking_for_completion: false,
+        counts: { blocker: 0, warning: 0, info: 0 },
+        diagnostics: null,
+      }),
+    ).toBe(false);
   });
 
   it("filters unresolved source units, including zero-candidate units", () => {

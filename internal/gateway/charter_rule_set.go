@@ -177,13 +177,14 @@ var ErrCharterRuleSetViewConfirmationRequired = errors.New(
 )
 
 type charterRuleCandidate struct {
-	CandidateID            string
-	CompileStatus          string
-	RequiresManual         bool
-	RuleTemplateID         string
-	NormalizedRule         string
-	SemanticRuleID         string
-	SemanticIdentitySHA256 string
+	CandidateID             string
+	CompileStatus           string
+	RequiresManual          bool
+	RuleTemplateID          string
+	NormalizedRule          string
+	SemanticRuleID          string
+	SemanticIdentitySHA256  string
+	SemanticIdentityVersion string
 }
 
 func (p *PostgresAdmin) ListAvailableCharterRuleProvinces(
@@ -301,7 +302,11 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 		       COALESCE(candidate.rule_template_id, ''),
 		       COALESCE(candidate.normalized_rule::text, ''),
 		       COALESCE(semantic.semantic_rule_id, ''),
-		       COALESCE(semantic.semantic_identity_sha256::text, '')
+		       COALESCE(semantic.semantic_identity_sha256::text, ''),
+		       COALESCE(
+		           semantic.semantic_identity_version,
+		           'semantic-rules-v1'
+		       )
 		FROM rule_extraction_candidate candidate
 		LEFT JOIN rule_extraction_semantic_member semantic_member
 		  ON semantic_member.batch_id = candidate.batch_id
@@ -345,6 +350,7 @@ func (p *PostgresAdmin) ApproveCharterRuleSet(
 			&candidate.NormalizedRule,
 			&candidate.SemanticRuleID,
 			&candidate.SemanticIdentitySHA256,
+			&candidate.SemanticIdentityVersion,
 		); err != nil {
 			rows.Close()
 			return CharterRuleSet{}, err
@@ -2653,16 +2659,20 @@ func charterRuleSetHash(
 	identities := []string{}
 	for _, candidate := range candidates {
 		if candidate.SemanticIdentitySHA256 != "" {
+			version := candidate.SemanticIdentityVersion
+			if version == "" {
+				version = "semantic-rules-v1"
+			}
 			identities = append(
 				identities,
-				candidate.SemanticIdentitySHA256,
+				version+"\x00"+candidate.SemanticIdentitySHA256,
 			)
 		}
 	}
 	if len(identities) > 0 {
 		sort.Strings(identities)
 		digest := sha256.Sum256([]byte(
-			"semantic-rules-v1\x00" +
+			"semantic-rules-v2\x00" +
 				strings.Join(normalizedRuleSetProvinces(provinces), "\x00") +
 				"\x00" + strings.Join(identities, "\x00"),
 		))

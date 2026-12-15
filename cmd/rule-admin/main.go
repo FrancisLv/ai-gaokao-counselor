@@ -536,6 +536,8 @@ func runResetCharterRules(flags *flag.FlagSet, dsn *string) {
 		"DELETE FROM rule_review_plan",
 		"DELETE FROM rule_extraction_batch",
 		"DELETE FROM rule_template_plan_binding",
+		"DELETE FROM major_class_resolution_event",
+		"DELETE FROM major_class_resolution",
 		"DELETE FROM rule_template",
 		"DELETE FROM rule_version",
 	}
@@ -905,6 +907,8 @@ func runResetCharterMaterials(flags *flag.FlagSet, dsn *string) {
 		"DELETE FROM rule_review_plan",
 		"DELETE FROM rule_extraction_batch",
 		"DELETE FROM rule_template_plan_binding",
+		"DELETE FROM major_class_resolution_event",
+		"DELETE FROM major_class_resolution",
 		"DELETE FROM rule_template",
 		"DELETE FROM rule_version",
 		"DELETE FROM release_charter_revision",

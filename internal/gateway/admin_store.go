@@ -83,6 +83,7 @@ type AdminCandidate struct {
 	AuditResolvedCandidateID string
 	SemanticRuleID           string
 	SemanticIdentitySHA256   string
+	SemanticIdentityVersion  string
 	SemanticRepresentativeID string
 	SemanticMemberIDs        []string
 	MergedCandidateCount     int
@@ -567,6 +568,7 @@ func (p *PostgresAdmin) GetBatch(
 		        COALESCE(resolution.resolved_candidate_id::text, ''),
 		        COALESCE(semantic.semantic_rule_id, ''),
 		        COALESCE(semantic.semantic_identity_sha256::text, ''),
+		        COALESCE(semantic.semantic_identity_version, 'semantic-rules-v1'),
 		        COALESCE(semantic.representative_candidate_id::text, ''),
 		        COALESCE(semantic_members.candidate_ids, ARRAY[]::text[]),
 		        COALESCE(semantic.merged_candidate_count, 0),
@@ -607,6 +609,7 @@ func (p *PostgresAdmin) GetBatch(
 		 LEFT JOIN LATERAL (
 		     SELECT rule.semantic_rule_id,
 		            rule.semantic_identity_sha256,
+		            rule.semantic_identity_version,
 		            rule.representative_candidate_id,
 		            rule.merged_candidate_count,
 		            rule.merged_evidence_count,
@@ -680,6 +683,7 @@ func (p *PostgresAdmin) GetBatch(
 			&candidate.AuditResolvedCandidateID,
 			&candidate.SemanticRuleID,
 			&candidate.SemanticIdentitySHA256,
+			&candidate.SemanticIdentityVersion,
 			&candidate.SemanticRepresentativeID,
 			&candidate.SemanticMemberIDs,
 			&candidate.MergedCandidateCount,

@@ -43,11 +43,11 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         )
         self.assertEqual(
             MODULE.new_batch_versions("SHADOW"),
-            {"formal": "legacy-v1", "shadow": "source-unit-v1"},
+            {"formal": "legacy-v1", "shadow": "source-unit-v3"},
         )
         self.assertEqual(
             MODULE.new_batch_versions("SOURCE_UNIT"),
-            {"formal": "source-unit-v1", "shadow": ""},
+            {"formal": "source-unit-v3", "shadow": ""},
         )
         with self.assertRaisesRegex(
             ValueError,
@@ -157,7 +157,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         self.assertEqual(selection.extraction_version, "legacy-v1")
         self.assertEqual(
             selection.shadow_extraction_version,
-            "source-unit-v1",
+            "source-unit-v3",
         )
 
     def test_worker_selection_uses_every_version_recorded_by_policy(

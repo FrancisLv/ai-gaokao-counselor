@@ -618,7 +618,9 @@ class SourceUnitReextractionIntegrationTests(unittest.TestCase):
                     province_adapter=load_province_adapter("湖南", 2025),
                 ),
                 policy=CharterRuleExtractionPolicy(
-                    version="source-unit-v1"
+                    version="source-unit-v1",
+                    prompt_version="v4",
+                    schema_key="m8_rule_extract_units_v3",
                 ),
                 rule_model=ScriptedUnitModel(respond),
                 unit_ids=tuple(unit_ids),

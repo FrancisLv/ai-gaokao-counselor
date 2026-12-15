@@ -10,7 +10,10 @@ from charter_rule_source_units import RuleSourceUnit
 from canonical_json import compact_json, sha256_json
 
 
-SEMANTIC_RULES_VERSION = "semantic-rules-v1"
+SEMANTIC_RULES_VERSION_V1 = "semantic-rules-v1"
+SEMANTIC_RULES_VERSION_V2 = "semantic-rules-v2"
+SEMANTIC_RULES_VERSION_V3 = "semantic-rules-v3"
+SEMANTIC_RULES_VERSION = SEMANTIC_RULES_VERSION_V1
 SOURCE_PRIORITY_DETERMINISTIC = 0
 SOURCE_PRIORITY_LLM = 1
 SOURCE_PRIORITY_MANUAL_REVISION = 2
@@ -38,9 +41,10 @@ class RuleSemanticIdentity:
     application_year: int
     rule_type: str
     evidence_group: tuple[str, ...]
+    identity_version: str = SEMANTIC_RULES_VERSION_V1
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "canonical_expression": self.canonical_expression,
             "canonical_major_scope": dict(self.canonical_major_scope),
             "university_id": self.university_id,
@@ -48,6 +52,9 @@ class RuleSemanticIdentity:
             "rule_type": self.rule_type,
             "evidence_group": list(self.evidence_group),
         }
+        if self.identity_version != SEMANTIC_RULES_VERSION_V1:
+            result["identity_version"] = self.identity_version
+        return result
 
     @property
     def identity_sha256(self) -> str:
@@ -97,6 +104,8 @@ def canonical_expression(value: Any) -> Any:
 
 def canonical_major_scope(
     candidate: Mapping[str, Any],
+    *,
+    identity_version: str = SEMANTIC_RULES_VERSION_V1,
 ) -> dict[str, Any]:
     template = candidate.get("rule_template_semantic")
     if isinstance(template, Mapping):
@@ -120,6 +129,32 @@ def canonical_major_scope(
             "excluded_provinces": _sorted_normalized_strings(
                 template.get("excluded_provinces")
             ),
+        }
+    if identity_version in {
+        SEMANTIC_RULES_VERSION_V2,
+        SEMANTIC_RULES_VERSION_V3,
+    }:
+        normalized_rule = candidate.get("normalized_rule")
+        rule = (
+            normalized_rule
+            if isinstance(normalized_rule, Mapping)
+            else {}
+        )
+        scope = rule.get("scope")
+        scope = scope if isinstance(scope, Mapping) else {}
+        scope_basis = str(rule.get("scope_basis") or "").strip()
+        return {
+            "scope_basis": scope_basis,
+            "major_names": _sorted_normalized_strings(
+                rule.get("major_names")
+            ),
+            "excluded_major_names": _sorted_normalized_strings(
+                rule.get("excluded_major_names")
+            ),
+            "all_majors_explicit": (
+                scope_basis == "ALL_MAJORS_EXPLICIT"
+            ),
+            "province": str(scope.get("province") or "").strip(),
         }
     compilation = candidate.get("scope_compilation")
     if not isinstance(compilation, Mapping):
@@ -209,6 +244,7 @@ def deduplicate_rule_semantics(
     *,
     university_id: int,
     application_year: int,
+    identity_version: str = SEMANTIC_RULES_VERSION_V1,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     unit_by_id = {unit.unit_id: unit for unit in units}
     copied = [json.loads(json.dumps(candidate)) for candidate in candidates]
@@ -219,6 +255,7 @@ def deduplicate_rule_semantics(
             unit_by_id,
             university_id=university_id,
             application_year=application_year,
+            identity_version=identity_version,
         )
         if identity is None:
             continue
@@ -257,6 +294,7 @@ def deduplicate_rule_semantics(
         )
         group = {
             "semantic_rule_id": semantic_rule_id,
+            "semantic_identity_version": identity_version,
             "semantic_identity_sha256": identity.identity_sha256,
             "canonical_expression": identity.canonical_expression,
             "canonical_major_scope": dict(
@@ -277,6 +315,11 @@ def deduplicate_rule_semantics(
             "merged_evidence_count": evidence_count,
             "source_priority": source_priority,
             "status": "CURRENT",
+            "requires_manual_review": any(
+                bool(candidate.get("requires_manual_review"))
+                or candidate.get("compile_status") != "VALID"
+                for candidate, _ in members
+            ),
         }
         for candidate, _ in members:
             candidate["semantic_rule_id"] = semantic_rule_id
@@ -308,6 +351,16 @@ def semantic_rules_sha256(
     groups: Sequence[Mapping[str, Any]],
     selected_provinces: Sequence[str],
 ) -> str:
+    group_versions = {
+        str(group.get("semantic_identity_version") or "")
+        for group in groups
+    }
+    if SEMANTIC_RULES_VERSION_V3 in group_versions:
+        identity_version = SEMANTIC_RULES_VERSION_V3
+    elif SEMANTIC_RULES_VERSION_V2 in group_versions:
+        identity_version = SEMANTIC_RULES_VERSION_V2
+    else:
+        identity_version = SEMANTIC_RULES_VERSION_V1
     identities = sorted(
         {
             str(group["semantic_identity_sha256"])
@@ -317,7 +370,7 @@ def semantic_rules_sha256(
     )
     return sha256_json(
         {
-            "version": SEMANTIC_RULES_VERSION,
+            "version": identity_version,
             "selected_provinces": sorted(
                 str(province) for province in selected_provinces
             ),
@@ -330,10 +383,12 @@ def _identity_for_candidate(
     *,
     university_id: int,
     application_year: int,
+    identity_version: str = SEMANTIC_RULES_VERSION_V1,
 ) -> RuleSemanticIdentity | None:
-    if (
-        candidate.get("clause_classification") != "HARD_REQUIREMENT"
-        or candidate.get("requires_manual_review")
+    if candidate.get("clause_classification") != "HARD_REQUIREMENT":
+        return None
+    if identity_version == SEMANTIC_RULES_VERSION_V1 and (
+        candidate.get("requires_manual_review")
         or candidate.get("compile_status") not in _VALID_COMPILE_STATUSES
     ):
         return None
@@ -341,11 +396,12 @@ def _identity_for_candidate(
     if not isinstance(normalized_rule, Mapping):
         return None
     compilation = candidate.get("scope_compilation")
-    if not isinstance(compilation, Mapping) or (
-        str(compilation.get("status") or "")
-        not in _VALID_SCOPE_STATUSES
-    ):
-        return None
+    if identity_version == SEMANTIC_RULES_VERSION_V1:
+        if not isinstance(compilation, Mapping) or (
+            str(compilation.get("status") or "")
+            not in _VALID_SCOPE_STATUSES
+        ):
+            return None
     expression = normalized_rule.get("expression")
     rule_type = str(normalized_rule.get("rule_type") or "").strip()
     if not isinstance(expression, Mapping) or not rule_type:
@@ -364,19 +420,32 @@ def _identity_for_candidate(
     )
     if not evidence_group:
         return None
-    candidate["semantic_candidate_ref"] = sha256_json(
-        {
-            "source_unit_id": str(candidate.get("source_unit_id") or ""),
-            "canonical_rule": canonical_expression(normalized_rule),
-        }
-    )
+    candidate_ref = {
+        "source_unit_id": str(candidate.get("source_unit_id") or ""),
+        "canonical_rule": canonical_expression(normalized_rule),
+    }
+    if identity_version in {
+        SEMANTIC_RULES_VERSION_V2,
+        SEMANTIC_RULES_VERSION_V3,
+    }:
+        compilation = candidate.get("scope_compilation")
+        candidate_ref["execution_offers"] = (
+            compilation.get("offers") or []
+            if isinstance(compilation, Mapping)
+            else []
+        )
+    candidate["semantic_candidate_ref"] = sha256_json(candidate_ref)
     return RuleSemanticIdentity(
         canonical_expression=canonical_expression(expression),
-        canonical_major_scope=canonical_major_scope(candidate),
+        canonical_major_scope=canonical_major_scope(
+            candidate,
+            identity_version=identity_version,
+        ),
         university_id=university_id,
         application_year=application_year,
         rule_type=rule_type,
         evidence_group=tuple(evidence_group),
+        identity_version=identity_version,
     )
 
 

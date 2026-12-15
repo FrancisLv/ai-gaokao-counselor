@@ -6,7 +6,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from charter_rule_semantics import canonical_expression
+from charter_rule_semantics import (
+    SEMANTIC_RULES_VERSION_V2,
+    canonical_expression,
+    deduplicate_rule_semantics,
+)
+from charter_rule_source_units import RuleSourceUnit
 
 
 class CharterRuleSemanticsTests(unittest.TestCase):
@@ -62,6 +67,70 @@ class CharterRuleSemanticsTests(unittest.TestCase):
                     "values": ["日语", "英语"],
                 },
             },
+        )
+
+    def test_v2_does_not_merge_same_condition_with_different_major_names(
+        self,
+    ) -> None:
+        unit = RuleSourceUnit(
+            unit_id="rsu_english",
+            clause_group_id="rsg_language",
+            source_section="第一条 外语要求",
+            start=0,
+            end=20,
+            text="英语、商务英语专业限招英语语种考生。",
+            text_sha256="a" * 64,
+            unit_type="ARTICLE",
+        )
+
+        def candidate(reference: str, major_name: str) -> dict:
+            return {
+                "semantic_candidate_ref": reference,
+                "source_unit_id": unit.unit_id,
+                "clause_classification": "HARD_REQUIREMENT",
+                "compile_status": "NEEDS_REVIEW",
+                "requires_manual_review": True,
+                "source_priority": 1,
+                "normalized_rule": {
+                    "rule_type": "SUBJECT_REQUIREMENT",
+                    "scope_basis": "NAMED_MAJORS",
+                    "major_names": [major_name],
+                    "excluded_major_names": [],
+                    "scope": {
+                        "province": "湖南",
+                        "category": "历史类",
+                    },
+                    "expression": {
+                        "op": "NEQ",
+                        "field": "foreign_language",
+                        "value": "英语",
+                    },
+                    "evidence": [
+                        {
+                            "source_unit_id": unit.unit_id,
+                            "quote": "英语、商务英语专业限招英语语种考生。",
+                            "role": "CONDITION",
+                        }
+                    ],
+                },
+            }
+
+        candidates, groups = deduplicate_rule_semantics(
+            [
+                candidate("english", "英语"),
+                candidate("business-english", "商务英语"),
+            ],
+            [unit],
+            university_id=2360,
+            application_year=2025,
+            identity_version=SEMANTIC_RULES_VERSION_V2,
+        )
+
+        self.assertEqual(len(candidates), 2)
+        self.assertEqual(len(groups), 2)
+        self.assertTrue(
+            all(group["semantic_identity_version"] == "semantic-rules-v2"
+                for group in groups)
         )
 
 

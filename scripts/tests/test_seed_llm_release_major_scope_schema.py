@@ -20,15 +20,18 @@ class SeedRuleUnitMajorScopeSchemaTests(unittest.TestCase):
         self.assertIn("scope_basis", rule["required"])
         self.assertIn("major_names", rule["required"])
         self.assertIn("major_scope_items", rule["required"])
+        self.assertIn("requirement", rule["required"])
+        self.assertNotIn("expression", rule["required"])
         self.assertNotIn("scope", rule["required"])
         self.assertNotIn("scope", rule["properties"])
+        self.assertNotIn("expression", rule["properties"])
         self.assertEqual(
             set(rule["properties"]),
             {
                 "rule_key",
                 "rule_type",
                 "required_profile_fields",
-                "expression",
+                "requirement",
                 "reason_code",
                 "scope_basis",
                 "major_names",

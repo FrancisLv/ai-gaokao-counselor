@@ -28,7 +28,9 @@ func normalizeCharterEligibilityAdvisoryReviewInput(
 	if input.BatchID == "" || input.DocID == "" ||
 		input.AdvisoryID == "" ||
 		input.IdempotencyKey == "" ||
-		(input.Decision != "APPROVED" && input.Decision != "REJECTED") {
+		(input.Decision != "APPROVED" &&
+			input.Decision != "REJECTED" &&
+			input.Decision != "IGNORED") {
 		return CharterEligibilityAdvisoryReviewInput{}, ErrAdminConflict
 	}
 	if input.ReviewNote == "" {
@@ -160,7 +162,7 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 		).Scan(&promptVersion, &schemaVersion); err != nil {
 			return CharterRuleReview{}, err
 		}
-		extractionVersion = "source-unit-v1"
+		extractionVersion = sourceUnitExtractionVersion
 	} else if err != nil {
 		return CharterRuleReview{}, err
 	} else {
@@ -423,7 +425,8 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 	if hasOpenCase {
 		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
 	}
-	if advisory.PolicyReferenceError != "" {
+	if advisory.PolicyReferenceError != "" &&
+		input.Decision != "IGNORED" {
 		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminPolicyReferenceUnresolved
 	}
 	policyReferences := advisory.PolicyReferences

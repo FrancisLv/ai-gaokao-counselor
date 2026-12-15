@@ -12,6 +12,10 @@ from import_rule_extraction_candidates import (
     DEFAULT_PROFILE_FIELDS,
     RULE_EXPRESSION_FIELD_EXCLUSIONS,
 )
+from charter_rule_requirements import (
+    CONTROLLED_REQUIREMENT_FIELDS,
+    SINGLE_SUBJECT_SCORE_PREFIX,
+)
 
 
 PRICE_TABLE = "deepseek-2026-11-21-peak-v1"
@@ -34,11 +38,11 @@ RULE_EXTRACT_PROMPT_VERSION = "v9"
 RULE_EXTRACT_SCHEMA_KEY = "m8_rule_extract_v1"
 RULE_EXTRACT_SCHEMA_VERSION = "v7"
 RULE_EXTRACT_UNITS_PROMPT_KEY = "m8_rule_extract_units"
-RULE_EXTRACT_UNITS_PROMPT_VERSION = "v4"
-RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v3"
+RULE_EXTRACT_UNITS_PROMPT_VERSION = "v5"
+RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v4"
 RULE_EXTRACT_UNITS_SCHEMA_VERSION = "v1"
 RULE_REEXTRACT_UNITS_PROMPT_KEY = "m8_rule_reextract_units"
-RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v4"
+RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v5"
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
@@ -182,8 +186,24 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "LLM 只提出原文专业名称，不得展开专业类，不得改写成招生计划专业名称。"
     "规则不得输出 scope、major_group、major_code 或 major_codes；"
     "甚至原文给出代码时，也只能记录原文专业名称和范围依据。"
-    "required_profile_fields 必须与 expression 实际引用字段完全一致。"
-    "expression 表示命中即拒绝的违规条件。只输出符合已注册 JSON Schema 的对象。"
+    "required_profile_fields 必须与 requirement 实际引用字段完全一致。"
+    "受控资格规则不得输出 expression，只能输出 requirement；"
+    "拒绝表达式由服务端确定性编译。"
+    "requirement 描述考生通过资格必须满足的领域要求："
+    "ALLOWED_VALUES 表示事实值必须属于 values；"
+    "FORBIDDEN_VALUES 表示事实值不得属于 values；"
+    "MIN_VALUE 表示数值事实不低于 value；"
+    "MAX_VALUE 表示数值事实不高于 value；"
+    "ALL 表示全部子要求必须成立；ANY 表示任一子要求成立。"
+    "例如：英语专业限外语语种为英语应写 "
+    "ALLOWED_VALUES foreign_language [\"英语\"]；"
+    "不得色盲应写 FORBIDDEN_VALUES physical_exam.color_vision "
+    "[\"COLOR_BLIND\"]；英语成绩不低于100分应写 "
+    "MIN_VALUE single_subject_scores.英语 100；只招应届毕业生应写 "
+    "ALLOWED_VALUES graduate_status [\"FRESH\"]。"
+    "原文明确不限或不限定外语语种且没有其他限制时，不得生成规则。"
+    "无法可靠映射到 requirement 类型时返回 UNSUPPORTED，不得自行猜测。"
+    "只输出符合已注册 JSON Schema 的对象。"
 )
 RULE_EXTRACT_UNITS_USER = (
     "院校：{{school_name}}；报考年：{{application_year}}。"
@@ -618,6 +638,89 @@ def rule_extract_schema() -> dict:
     }
 
 
+def admission_requirement_schema() -> dict:
+    requirement_fields = sorted(
+        field
+        for field in DEFAULT_PROFILE_FIELDS
+        if (
+            field in CONTROLLED_REQUIREMENT_FIELDS
+            or field.startswith(SINGLE_SUBJECT_SCORE_PREFIX)
+        )
+    )
+    return {
+        "oneOf": [
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["kind", "field", "values"],
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "ALLOWED_VALUES",
+                            "FORBIDDEN_VALUES",
+                        ],
+                    },
+                    "field": {
+                        "type": "string",
+                        "enum": requirement_fields,
+                    },
+                    "values": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "uniqueItems": True,
+                            "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256,
+                            },
+                    },
+                },
+            },
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["kind", "field", "value"],
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["MIN_VALUE", "MAX_VALUE"],
+                    },
+                    "field": {
+                        "type": "string",
+                        "enum": requirement_fields,
+                    },
+                    "value": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1000000,
+                    },
+                },
+            },
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["kind", "requirements"],
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["ALL", "ANY"],
+                    },
+                    "requirements": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 16,
+                        "items": {
+                            "$ref": "#/$defs/requirement",
+                        },
+                    },
+                },
+            },
+        ]
+    }
+
+
 def rule_extract_units_schema() -> dict:
     legacy = rule_extract_schema()
     rule_schema = json.loads(
@@ -626,14 +729,30 @@ def rule_extract_units_schema() -> dict:
     rule_schema["required"] = [
         field
         for field in rule_schema["required"]
-        if field != "scope"
+        if field not in {"scope", "expression"}
     ] + [
+        "requirement",
         "scope_basis",
         "major_names",
         "major_scope_items",
         "evidence",
     ]
     rule_schema["properties"].pop("scope", None)
+    rule_schema["properties"].pop("expression", None)
+    controlled_fields = sorted(
+        field
+        for field in DEFAULT_PROFILE_FIELDS
+        if (
+            field in CONTROLLED_REQUIREMENT_FIELDS
+            or field.startswith(SINGLE_SUBJECT_SCORE_PREFIX)
+        )
+    )
+    rule_schema["properties"]["required_profile_fields"]["items"][
+        "enum"
+    ] = controlled_fields
+    rule_schema["properties"]["requirement"] = {
+        "$ref": "#/$defs/requirement",
+    }
     rule_schema["properties"]["evidence"] = {
         "type": "array",
         "minItems": 1,
@@ -857,7 +976,9 @@ def rule_extract_units_schema() -> dict:
                 },
             },
         },
-        "$defs": legacy["$defs"],
+        "$defs": {
+            "requirement": admission_requirement_schema(),
+        },
     }
 
 

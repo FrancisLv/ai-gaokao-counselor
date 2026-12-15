@@ -125,6 +125,15 @@ function reviewPayload() {
               major_code: "11",
               major_name: "英语",
             },
+            {
+              province: "湖南",
+              application_year: 2025,
+              category: "物理类",
+              batch: "本科批",
+              major_group: "（02）",
+              major_code: "12",
+              major_name: "英语",
+            },
           ],
           matches: [],
           missing_major_names: [],
@@ -417,6 +426,12 @@ describe("charter rule review page", () => {
     expect(
       statement.get('[data-kind="logic"] p').text(),
     ).toBe("当高考外语语种不等于英语时，判定为不符合。");
+    expect(
+      statement.find(".charter-rule-scope-summary").exists(),
+    ).toBe(false);
+    expect(statement.text()).not.toContain("执行范围：");
+    expect(statement.text()).not.toContain("历史类");
+    expect(statement.text()).not.toContain("物理类");
     expect(statement.find('[data-kind="detail"]').exists()).toBe(false);
     expect(wrapper.text()).not.toContain("查看规则解释");
     expect(
@@ -620,7 +635,7 @@ describe("charter rule review page", () => {
     const result = wrapper.get(".advisory-result-dialog");
     expect(result.get("h2").text()).toBe("资格风险提醒已确认");
     expect(result.text()).toContain("审核结果已保存");
-    expect(reviewLoads).toBe(1);
+    expect(reviewLoads).toBe(2);
     vi.useFakeTimers();
     await result
       .findAll("button")
@@ -699,7 +714,7 @@ describe("charter rule review page", () => {
     ];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://localhost");
         if (url.pathname === "/v1/admin/auth/session") {
           return jsonResponse({ roles: ["RULE_REVIEWER"] });
@@ -846,11 +861,11 @@ describe("charter rule review page", () => {
       .findAll("button")
       .find((button) => button.text() === "知道了")!
       .trigger("click");
-    expect(reviewLoads).toBe(1);
+    expect(reviewLoads).toBe(2);
 
     await confirmButtons()[1].trigger("click");
     await vi.advanceTimersByTimeAsync(350);
-    expect(reviewLoads).toBe(1);
+    expect(reviewLoads).toBe(2);
     dialog = wrapper.get(".advisory-review-dialog");
     expect(dialog.text()).toContain("乙型肝炎表面抗原携带者");
     await dialog
@@ -955,6 +970,18 @@ describe("charter rule review page", () => {
 
   it("blocks advisory approval when its external policy clause is unresolved", async () => {
     const payload = reviewPayload() as any;
+    payload.readiness.legacy = false;
+    payload.readiness.can_complete_review = false;
+    payload.readiness.blockers = [
+      {
+        code: "ADVISORY_REVIEW_PENDING",
+        message: "资格风险提醒尚未完成审核，不能完成抽取审核。",
+        stage: "REVIEW_COMPLETION",
+        severity: "BLOCKER",
+        candidate_id: "",
+        source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+      },
+    ];
     payload.advisories = [
       {
         advisory_id: "advisory-policy-missing",
@@ -984,7 +1011,7 @@ describe("charter rule review page", () => {
     ];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://localhost");
         if (url.pathname === "/v1/admin/auth/session") {
           return jsonResponse({ roles: ["RULE_REVIEWER"] });
@@ -1004,6 +1031,23 @@ describe("charter rule review page", () => {
         }
         if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
           return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-policy-missing:review"
+        ) {
+          const submitted = JSON.parse(String(init?.body ?? "{}"));
+          payload.advisories[0].review_status = submitted.decision;
+          payload.advisories[0].review_note = submitted.review_note;
+          payload.readiness.can_complete_review = true;
+          payload.readiness.blockers = [];
+          return jsonResponse({
+            advisory_id: "advisory-policy-missing",
+            review_status: submitted.decision,
+            reviewed_by: "reviewer",
+            reviewed_at: "2026-12-13T11:00:00Z",
+            review_note: submitted.review_note,
+          });
         }
         if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
           return jsonResponse(payload);
@@ -1030,6 +1074,48 @@ describe("charter rule review page", () => {
       .findAll("button")
       .find((button) => button.text() === "标记错误");
     expect(reject?.attributes("disabled")).toBeDefined();
+    const ignore = panel
+      .findAll("button")
+      .find((button) => button.text() === "忽略提醒");
+    expect(ignore).toBeTruthy();
+    expect(ignore!.attributes("disabled")).toBeUndefined();
+    await ignore!.trigger("click");
+    const dialog = wrapper.get(".advisory-review-dialog");
+    expect(dialog.get("h2").text()).toBe("忽略这条提醒？");
+    await dialog
+      .findAll("button")
+      .find((button) => button.text() === "确认忽略提醒")!
+      .trigger("click");
+    expect(dialog.text()).toContain("请填写审核说明");
+    await dialog.get("textarea").setValue(
+      "本次不发布该提醒，但保留原文和审核记录。",
+    );
+    await dialog
+      .findAll("button")
+      .find((button) => button.text() === "确认忽略提醒")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".advisory-result-dialog h2").text()).toBe(
+      "资格风险提醒已忽略",
+    );
+    const completeWhileResultIsOpen = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "完成抽取审核");
+    expect(completeWhileResultIsOpen).toBeTruthy();
+    expect(
+      completeWhileResultIsOpen!.attributes("disabled"),
+    ).toBeUndefined();
+    await wrapper
+      .get(".advisory-result-dialog")
+      .findAll("button")
+      .find((button) => button.text() === "知道了")!
+      .trigger("click");
+    await flushPromises();
+    const complete = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "完成抽取审核");
+    expect(complete).toBeTruthy();
+    expect(complete!.attributes("disabled")).toBeUndefined();
     wrapper.unmount();
   });
 
@@ -1221,6 +1307,280 @@ describe("charter rule review page", () => {
     expect(wrapper.get("select").element.value).toBe("batch-2");
     expect(wrapper.find(".charter-rule-review-shell").text()).not.toContain(
       "其他大学2025年招生章程",
+    );
+    wrapper.unmount();
+  });
+
+  it("switches from Hunan University of Science and Technology to Changsha University of Science and Technology", async () => {
+    history.replaceState({}, "", "/admin/charter-rule-review.html");
+    const hunan = reviewPayload() as any;
+    hunan.batch.batch_id = "batch-hnust";
+    hunan.batch.release_id = "release-hnust";
+    hunan.documents[0].doc_id = "charter:hnust";
+    hunan.documents[0].title = "湖南科技大学2025年普通本科招生章程";
+    hunan.documents[0].university_name = "湖南科技大学";
+    hunan.selected_document = hunan.documents[0];
+    const changsha = structuredClone(hunan);
+    changsha.batch.batch_id = "batch-csust";
+    changsha.batch.release_id = "release-csust";
+    changsha.documents[0].doc_id = "charter:csust";
+    changsha.documents[0].title = "长沙理工大学2025年普通本科招生章程";
+    changsha.documents[0].university_name = "长沙理工大学";
+    changsha.selected_document = changsha.documents[0];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-hnust",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-14T10:00:00Z",
+                schoolName: "湖南科技大学",
+                releaseId: "release-hnust",
+                sourceSnapshotSha256: "a".repeat(64),
+              }),
+              batchPayload({
+                batchId: "batch-csust",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-13T10:00:00Z",
+                schoolName: "长沙理工大学",
+                releaseId: "release-csust",
+                sourceSnapshotSha256: "b".repeat(64),
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-hnust"
+        ) {
+          return jsonResponse(hunan);
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-csust"
+        ) {
+          return jsonResponse(changsha);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    expect(wrapper.text()).toContain("湖南科技大学2025年普通本科招生章程");
+
+    await wrapper.get(".charter-review-picker select").setValue("batch-csust");
+    await flushPromises();
+
+    expect(
+      (wrapper.get(".charter-review-picker select")
+        .element as HTMLSelectElement).value,
+    ).toBe("batch-csust");
+    expect(wrapper.text()).toContain("长沙理工大学2025年普通本科招生章程");
+    expect(wrapper.text()).not.toContain(
+      "湖南科技大学2025年普通本科招生章程",
+    );
+    wrapper.unmount();
+  });
+
+  it("keeps Changsha selected when the earlier Hunan University of Science and Technology request finishes late", async () => {
+    history.replaceState({}, "", "/admin/charter-rule-review.html");
+    const hunan = reviewPayload() as any;
+    hunan.batch.batch_id = "batch-hnust";
+    hunan.batch.release_id = "release-hnust";
+    hunan.documents[0].doc_id = "charter:hnust";
+    hunan.documents[0].title = "湖南科技大学2025年普通本科招生章程";
+    hunan.documents[0].university_name = "湖南科技大学";
+    hunan.selected_document = hunan.documents[0];
+    const changsha = structuredClone(hunan);
+    changsha.batch.batch_id = "batch-csust";
+    changsha.batch.release_id = "release-csust";
+    changsha.documents[0].doc_id = "charter:csust";
+    changsha.documents[0].title = "长沙理工大学2025年普通本科招生章程";
+    changsha.documents[0].university_name = "长沙理工大学";
+    changsha.selected_document = changsha.documents[0];
+    let resolveHunan: ((response: Response) => void) | null = null;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-hnust",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-14T10:00:00Z",
+                schoolName: "湖南科技大学",
+                releaseId: "release-hnust",
+                sourceSnapshotSha256: "a".repeat(64),
+              }),
+              batchPayload({
+                batchId: "batch-csust",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-13T10:00:00Z",
+                schoolName: "长沙理工大学",
+                releaseId: "release-csust",
+                sourceSnapshotSha256: "b".repeat(64),
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-hnust"
+        ) {
+          return new Promise<Response>((resolve) => {
+            resolveHunan = resolve;
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-csust"
+        ) {
+          return jsonResponse(changsha);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    expect(resolveHunan).toBeTruthy();
+
+    await wrapper.get(".charter-review-picker select").setValue("batch-csust");
+    await flushPromises();
+    expect(wrapper.text()).toContain("长沙理工大学2025年普通本科招生章程");
+
+    resolveHunan!(jsonResponse(hunan));
+    await flushPromises();
+
+    expect(
+      (wrapper.get(".charter-review-picker select")
+        .element as HTMLSelectElement).value,
+    ).toBe("batch-csust");
+    expect(wrapper.text()).toContain("长沙理工大学2025年普通本科招生章程");
+    expect(wrapper.text()).not.toContain(
+      "湖南科技大学2025年普通本科招生章程",
+    );
+    wrapper.unmount();
+  });
+
+  it("switches to a legacy batch whose parse diagnostics are null", async () => {
+    history.replaceState({}, "", "/admin/charter-rule-review.html");
+    const changsha = reviewPayload() as any;
+    changsha.batch.batch_id = "batch-csust";
+    changsha.batch.release_id = "release-csust";
+    changsha.documents[0].doc_id = "charter:csust";
+    changsha.documents[0].title = "长沙理工大学2025年普通本科招生章程";
+    changsha.documents[0].university_name = "长沙理工大学";
+    changsha.selected_document = changsha.documents[0];
+    const hunan = structuredClone(changsha);
+    hunan.batch.batch_id = "batch-hnust";
+    hunan.batch.release_id = "release-hnust";
+    hunan.documents[0].doc_id = "charter:hnust";
+    hunan.documents[0].title =
+      "湖南科技大学2025年全日制普通本科招生章程";
+    hunan.documents[0].university_name = "湖南科技大学";
+    hunan.selected_document = hunan.documents[0];
+    hunan.parse_quality.diagnostics = null;
+    hunan.publication_suspension = null;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-csust",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-14T10:00:00Z",
+                schoolName: "长沙理工大学",
+                releaseId: "release-csust",
+              }),
+              batchPayload({
+                batchId: "batch-hnust",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-13T10:00:00Z",
+                schoolName: "湖南科技大学",
+                releaseId: "release-hnust",
+                sourceSnapshotSha256: "b".repeat(64),
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-csust"
+        ) {
+          return jsonResponse(changsha);
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-hnust"
+        ) {
+          return jsonResponse(hunan);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    await wrapper
+      .get(".charter-review-picker select")
+      .setValue("batch-hnust");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "湖南科技大学2025年全日制普通本科招生章程",
+    );
+    expect(wrapper.text()).not.toContain(
+      "长沙理工大学2025年普通本科招生章程",
     );
     wrapper.unmount();
   });
@@ -1526,6 +1886,7 @@ describe("charter rule review page", () => {
     );
     expect(wrapper.find(".charter-rule-explanation").exists()).toBe(false);
     expect(wrapper.find(".charter-rule-scope-summary").exists()).toBe(false);
+    expect(statement.text()).not.toContain("执行范围：");
     expect(wrapper.text()).not.toContain("查看专业映射明细");
     const ruleCard = wrapper.get(".charter-rule-card");
     await wrapper.get(".clause-evidence-disclosure header").trigger("click");

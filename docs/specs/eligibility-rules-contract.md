@@ -100,6 +100,12 @@ release-bound `RuleVersion`。绑定必须记录 `COMPLETE / PARTIAL / NO_MATCH`
 
 ### 3.2 受限表达式
 
+抽取阶段与运行期分离。源单元抽取 Prompt v5 / Schema v4 对受控资格字段只接收
+`AdmissionRequirement`（允许集合、禁止集合、数值下限/上限及 `ALL / ANY` 组合），不接收
+模型直出的失败表达式。确定性编译器负责取反与德摩根转换，并派生
+`required_profile_fields`；无法可靠编译、值不在受控词表或条件证据含“不限/不限定”歧义时
+进入 `NEEDS_REVIEW`，不生成可执行规则模板。运行期仍只读取下文定义的失败表达式：
+
 允许的表达式：
 
 ```text

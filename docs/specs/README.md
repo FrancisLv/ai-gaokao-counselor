@@ -26,6 +26,7 @@
 | [LLM Gateway Contract](./llm-gateway-contract.md) | 角色路由、预算预占结算、缓存、重试与调用账本 | 已确认 |
 | [Evaluation and SLO Contract](./evaluation-slo-contract.md) | golden set、指标公式、基线、CI 与发布门禁 | 已确认 |
 | [Charter Rule Extraction Evaluation](./charter-rule-extraction-evaluation.md) | 规则抽取 golden set、影子差异、指标与版本化切换 | 已实现切片 |
+| [Charter Rule Extraction Efficiency](./charter-rule-extraction-efficiency.md) | 来源单元有界并发、失败隔离、批次检查点、恢复与独立预筛门禁 | 设计已确认，尚未实现 |
 | [Shared Official Policy Reference V1](./shared-official-policy-reference-v1.md) | 共享官方政策正文、完整条款索引、引用绑定与用户展示 | 设计已确认 |
 | [Security and Retention Contract](./security-retention-contract.md) | 身份授权、同意、敏感数据、删除与保留策略 | 已确认 |
 | [Proto and Database Change Plan](./proto-db-change-plan.md) | 迁移顺序、proto 演进和 GitHub issue 依赖图 | 执行中 |

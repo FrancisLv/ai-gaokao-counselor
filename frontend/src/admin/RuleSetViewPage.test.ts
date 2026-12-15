@@ -95,6 +95,7 @@ describe("rule set view page", () => {
             rules: [
               {
                 rule_id: "charter_rule_1",
+                template_id: "rule_template_color_weak",
                 rule_key: "color_weak_restricted_majors",
                 rule_type: "PHYSICAL_RESTRICTION",
                 category: "物理类",
@@ -165,6 +166,90 @@ describe("rule set view page", () => {
                 evidence_id: "evidence_1",
                 review_status: "PREVIEW",
               },
+              {
+                rule_id: "charter_rule_2",
+                template_id: "rule_template_color_weak",
+                rule_key: "color_weak_restricted_majors",
+                rule_type: "PHYSICAL_RESTRICTION",
+                category: "物理类",
+                batch: "本科批",
+                quality_status: "HIGH_RISK",
+                source_section: "第五章 录取规则 > 第二十四条",
+                source_text:
+                  "轻度色觉异常(俗称色弱)不能录取的专业：农学、园林等专业。",
+                major_selectors: ["农学", "园林"],
+                major_codes: ["27"],
+                matched_offers: [
+                  {
+                    major_group: "（106）",
+                    major_code: "27",
+                    major_name: "理科试验班类",
+                    rule_selected: true,
+                    match_kind: "CONTAINED",
+                  },
+                ],
+                major_groups: [
+                  {
+                    major_group: "（106）",
+                    majors: [
+                      {
+                        major_group: "（106）",
+                        major_code: "27",
+                        major_name: "理科试验班类",
+                        rule_selected: true,
+                        match_kind: "CONTAINED",
+                      },
+                    ],
+                  },
+                ],
+                direct_offer_count: 0,
+                contained_offer_count: 1,
+                missing_major_names: ["园林"],
+                ambiguous_major_names: [],
+                scope_json:
+                  '{"province":"湖南","application_year":2025,"category":"物理类","batch":"本科批","university_id":2578,"major_codes":["27"]}',
+                required_profile_fields_json:
+                  '["physical_exam.color_vision"]',
+                expression_json:
+                  '{"op":"EQ","field":"physical_exam.color_vision","value":"COLOR_WEAK"}',
+                reason_code: "COLOR_WEAK_RESTRICTED_MAJOR",
+                source_chunk_id: "chunk-1",
+                source_sha256: "c".repeat(64),
+                evidence_id: "evidence_1",
+                review_status: "PREVIEW",
+              },
+              {
+                rule_id: "charter_rule_empty",
+                template_id: "rule_template_empty",
+                rule_key: "empty-plan-rule",
+                rule_type: "PHYSICAL_RESTRICTION",
+                category: "历史类",
+                batch: "本科批",
+                quality_status: "HIGH_RISK",
+                source_section: "第五章 录取规则 > 第二十四条",
+                source_text: "没有命中计划的历史规则。",
+                major_selectors: ["工商管理类"],
+                major_codes: [],
+                matched_offers: [],
+                major_groups: [
+                  {
+                    major_group: "（102）",
+                    majors: [],
+                  },
+                ],
+                direct_offer_count: 0,
+                contained_offer_count: 0,
+                missing_major_names: [],
+                ambiguous_major_names: [],
+                scope_json: "{}",
+                required_profile_fields_json: "[]",
+                expression_json: "{}",
+                reason_code: "EMPTY_PLAN",
+                source_chunk_id: "chunk-empty",
+                source_sha256: "e".repeat(64),
+                evidence_id: "evidence-empty",
+                review_status: "PREVIEW",
+              },
             ],
             not_applicable: [
               {
@@ -192,7 +277,21 @@ describe("rule set view page", () => {
                 ambiguous_major_names: [],
               },
             ],
-            blocked: [],
+            blocked: [
+              {
+                template_id: "rule_template_pending_class",
+                rule_key: "design-art-class",
+                rule_type: "PHYSICAL_RESTRICTION",
+                category: "物理类",
+                batch: "本科批",
+                quality_status: "PENDING",
+                reason: "专业类别尚未完成展开",
+                missing_major_names: [],
+                ambiguous_major_names: [],
+                unresolved_major_class_names: ["设计艺术类"],
+                major_class_diagnostics: [],
+              },
+            ],
           });
         }
         if (
@@ -238,6 +337,14 @@ describe("rule set view page", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("专项计划不支持 1");
+    expect(wrapper.text()).toContain("1 条规则 · 2 个专业组");
+    const physicalGroup = wrapper
+      .findAll(".rule-set-view-group")
+      .find((group) => group.get("h3").text() === "物理类 · 本科批")!;
+    expect(physicalGroup.findAll(".rule-set-rule-card")).toHaveLength(1);
+    expect(wrapper.text()).toContain("2 条执行绑定");
+    expect(wrapper.text()).toContain("（103）组");
+    expect(wrapper.text()).toContain("（106）组");
     expect(wrapper.text()).toContain("当前版本不支持的专项计划");
     expect(wrapper.text()).toContain("色觉 = 色弱");
     expect(wrapper.text()).toContain("（103）组 16 农学");
@@ -248,9 +355,13 @@ describe("rule set view page", () => {
       "以下专业在本省当前科类、批次招生计划中没有投放",
     );
     expect(wrapper.text()).toContain("园林");
+    expect(wrapper.text()).toContain("专业类别尚未完成展开");
+    expect(wrapper.text()).toContain("设计艺术类");
+    expect(wrapper.text()).toContain("前往处理");
     expect(wrapper.text()).toContain("精确同名计划 1 条");
     expect(wrapper.text()).toContain("大类包含后保守纳入 1 条");
-    expect(wrapper.text()).toContain("查看对应专业组及组内全部专业");
+    expect(wrapper.text()).toContain("查看 （103）组内全部专业");
+    expect(wrapper.text()).toContain("查看 （106）组内全部专业");
     expect(
       wrapper.get(
         '.rule-set-high-risk-review textarea[aria-label="高风险规则复核说明"]',
@@ -260,15 +371,34 @@ describe("rule set view page", () => {
       "提交复核结论",
     );
     expect(wrapper.get(".rule-set-plan-query-link").text()).toContain(
-      "核对招生计划",
+      "核对全部匹配专业组",
     );
-    const planQueryURL = new URL(
+    const allPlanQueryURL = new URL(
       wrapper.get(".rule-set-plan-query-link").attributes("href")!,
       "http://localhost",
     );
-    expect(planQueryURL.searchParams.get("batch")).toBe("本科批");
+    expect(allPlanQueryURL.searchParams.get("batch")).toBe("本科批");
+    expect(allPlanQueryURL.searchParams.has("major_group")).toBe(false);
+    expect(allPlanQueryURL.searchParams.get("rule_set_id")).toBe(
+      "rule-set-1",
+    );
+    expect(allPlanQueryURL.searchParams.get("template_id")).toBe(
+      "rule_template_color_weak",
+    );
+    expect(allPlanQueryURL.searchParams.get("plan_program_type")).toBe(
+      "NORMAL",
+    );
+    expect(allPlanQueryURL.searchParams.has("major_names")).toBe(false);
+    const groupQueryLinks = physicalGroup.findAll(
+      ".rule-set-execution-binding .rule-set-plan-query-link",
+    );
+    expect(groupQueryLinks).toHaveLength(2);
+    const planQueryURL = new URL(
+      groupQueryLinks[0].attributes("href")!,
+      "http://localhost",
+    );
     expect(planQueryURL.searchParams.get("major_group")).toBe("（103）");
-    expect(planQueryURL.searchParams.get("plan_program_type")).toBe("NORMAL");
+    expect(planQueryURL.searchParams.has("major_names")).toBe(false);
     expect(wrapper.get(".rule-set-view-summary").text()).not.toContain(
       "rule-set-1",
     );
@@ -285,6 +415,20 @@ describe("rule set view page", () => {
     expect(
       wrapper.get(".rule-set-rule-card .technical-details").text(),
     ).toContain("charter_rule_1");
+    expect(
+      wrapper.get(".rule-set-rule-card .technical-details").text(),
+    ).toContain("charter_rule_2");
+    const emptyPlanCard = wrapper
+      .findAll(".rule-set-rule-card")
+      .find((card) => card.text().includes("charter_rule_empty"))!;
+    const emptyPlanURL = new URL(
+      emptyPlanCard
+        .get(".rule-set-execution-binding .rule-set-plan-query-link")
+        .attributes("href")!,
+      "http://localhost",
+    );
+    expect(emptyPlanURL.searchParams.get("major_group")).toBe("（102）");
+    expect(emptyPlanURL.searchParams.has("major_names")).toBe(false);
     const confirm = wrapper
       .findAll("button")
       .find((button) => button.text() === "我已查看并确认");

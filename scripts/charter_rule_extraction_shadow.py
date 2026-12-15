@@ -65,6 +65,8 @@ def _request(
         policy=CharterRuleExtractionPolicy(
             version=version,
             extraction_skill="按规则来源单元完整提取，并给出逐字证据。",
+            prompt_version="v4",
+            schema_key="m8_rule_extract_units_v3",
         ),
         rule_model=model,
     )

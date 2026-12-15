@@ -161,6 +161,49 @@ class CharterRuleTemplateTests(unittest.TestCase):
         self.assertIsNotNone(template)
         self.assertEqual(template["major_names"], ["农学", "园艺"])
 
+    def test_candidate_rule_template_preserves_source_major_order(self) -> None:
+        template = MODULE.derive_candidate_rule_template(
+            {
+                "university_id": 2360,
+                "application_year": 2025,
+                "source_revision_id": "00000000-0000-0000-0000-000000000001",
+                "chunk_id": "chunk-1",
+                "text_sha256": "a" * 64,
+            },
+            {
+                "rule_key": "color-discrimination",
+                "rule_type": "PHYSICAL_RESTRICTION",
+                "scope_basis": "NAMED_MAJORS",
+                "major_names": [
+                    "交通运输类",
+                    "会计学",
+                    "计算机类",
+                    "化学",
+                ],
+                "scope": {},
+                "required_profile_fields": [
+                    "physical_exam.color_discrimination"
+                ],
+                "expression": {
+                    "op": "EQ",
+                    "field": "physical_exam.color_discrimination",
+                    "value": "IMPAIRED",
+                },
+                "reason_code": "COLOR_DISCRIMINATION_RESTRICTED_MAJOR",
+            },
+            [],
+        )
+
+        self.assertIsNotNone(template)
+        self.assertEqual(
+            template["source_major_names"],
+            ["交通运输类", "会计学", "计算机类", "化学"],
+        )
+        self.assertEqual(
+            template["major_names"],
+            ["交通运输类", "会计学", "计算机类", "化学"],
+        )
+
     def test_empty_major_selector_binds_all_scoped_majors(self) -> None:
         binding = MODULE.bind_rule_template(
             {

@@ -22,6 +22,7 @@ describe("admin header", () => {
       "招生计划",
       "规则审核",
       "规则集查看",
+      "专业类别",
     ]);
     expect(wrapper.get(".admin-main-nav a.active").text()).toBe("规则审核");
     expect(wrapper.find('.admin-main-nav a[href="/admin/account.html"]').exists())

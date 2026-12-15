@@ -28,7 +28,9 @@ from api.llmgw.v1 import llmgw_pb2
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from charter_rule_extraction import (
     LEGACY_EXTRACTION_VERSION,
-    SOURCE_UNIT_EXTRACTION_VERSION,
+    SOURCE_UNIT_EXTRACTION_VERSION_V2,
+    SOURCE_UNIT_EXTRACTION_VERSION_V3,
+    SOURCE_UNIT_EXTRACTION_VERSIONS,
     SOURCE_UNIT_PROMPT_KEY,
     SOURCE_UNIT_PROMPT_VERSION,
     SOURCE_UNIT_REEXTRACT_PROMPT_KEY,
@@ -85,6 +87,7 @@ from charter_physical_rules import (
     _normalized_name as normalized_major_name,
     derive_physical_restriction_candidates,
 )
+from charter_major_names import canonical_major_name
 from charter_rule_templates import (
     derive_candidate_rule_template,
     derive_physical_rule_templates,
@@ -94,6 +97,10 @@ from import_rule_extraction_candidates import (
     validate_candidate,
 )
 from province_adapter import load_province_adapter
+from major_class_resolution_store import (
+    ensure_major_class_resolutions,
+    load_current_major_class_resolutions,
+)
 from rule_binding_suggestions import (
     PROMPT_KEY as RULE_BINDING_SUGGEST_PROMPT_KEY,
     PROMPT_VERSION as RULE_BINDING_SUGGEST_PROMPT_VERSION,
@@ -585,6 +592,48 @@ def load_template_plan_rows(
             ),
         ).fetchall()
     ]
+
+
+def load_charter_text(conn, revision_id: str) -> str:
+    row = conn.execute(
+        """
+        SELECT text_content
+        FROM charter_processing_artifact
+        WHERE revision_id = %s::uuid
+          AND artifact_kind = 'PARSED_TEXT'
+          AND artifact_id = 'parsed-text-v1'
+        """,
+        (revision_id,),
+    ).fetchone()
+    return str(row["text_content"] or "") if row else ""
+
+
+def template_major_class_names(
+    template: dict[str, Any],
+    plan_rows: list[dict[str, Any]],
+) -> list[str]:
+    plan_names = {
+        canonical_major_name(row.get("major_name"))
+        for row in plan_rows
+        if str(row.get("major_name") or "").strip()
+    }
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in (
+        template.get("source_major_names")
+        or template.get("major_names")
+        or []
+    ):
+        name = canonical_major_name(value)
+        if (
+            not name.endswith("类")
+            or name in plan_names
+            or name in seen
+        ):
+            continue
+        seen.add(name)
+        result.append(name)
+    return result
 
 
 def load_profile_fields(
@@ -1158,10 +1207,14 @@ def persist_rule_template_binding(
                 adapter_version, adapter_sha256,
                 plan_snapshot_sha256, dependency_sha256,
                 projection_sha256, quality_status,
-                sample_status, blocking_reason, projected_at
+                sample_status, blocking_reason,
+                major_class_resolution_ids,
+                unresolved_major_class_names,
+                major_class_diagnostics,
+                projected_at
             ) VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s::uuid[], %s, %s,
                 CASE WHEN %s::text IS NULL
                      THEN NULL
                      ELSE clock_timestamp()
@@ -1184,6 +1237,12 @@ def persist_rule_template_binding(
                 quality_status = EXCLUDED.quality_status,
                 sample_status = EXCLUDED.sample_status,
                 blocking_reason = EXCLUDED.blocking_reason,
+                major_class_resolution_ids =
+                    EXCLUDED.major_class_resolution_ids,
+                unresolved_major_class_names =
+                    EXCLUDED.unresolved_major_class_names,
+                major_class_diagnostics =
+                    EXCLUDED.major_class_diagnostics,
                 projected_at = EXCLUDED.projected_at
             RETURNING binding_id::text
             """,
@@ -1212,6 +1271,9 @@ def persist_rule_template_binding(
                 binding.get("quality_status", "PENDING"),
                 binding.get("sample_status", "NOT_REQUIRED"),
                 binding.get("blocking_reason", ""),
+                binding.get("major_class_resolution_ids", []),
+                binding.get("unresolved_major_class_names", []),
+                Jsonb(binding.get("major_class_diagnostics", [])),
                 binding.get("projection_sha256"),
             ),
         ).fetchone()[0]
@@ -1566,7 +1628,7 @@ def process_charter_batch(
             [prepared["item"] for prepared in prepared_items]
         )
         if selected_extraction.extraction_version
-        == SOURCE_UNIT_EXTRACTION_VERSION
+        in SOURCE_UNIT_EXTRACTION_VERSIONS
         else source_snapshot_sha256(all_chunk_rows)
     )
     binding_deferred_reasons: list[str] = []
@@ -1634,27 +1696,27 @@ def process_charter_batch(
             prompt_key=(
                 SOURCE_UNIT_PROMPT_KEY
                 if selected_extraction.extraction_version
-                == SOURCE_UNIT_EXTRACTION_VERSION
+                in SOURCE_UNIT_EXTRACTION_VERSIONS
                 else RULE_EXTRACT_PROMPT_KEY
             ),
             prompt_version=(
                 prompt_version
                 or SOURCE_UNIT_PROMPT_VERSION
                 if selected_extraction.extraction_version
-                == SOURCE_UNIT_EXTRACTION_VERSION
+                in SOURCE_UNIT_EXTRACTION_VERSIONS
                 else RULE_EXTRACT_PROMPT_VERSION
             ),
             schema_key=(
                 SOURCE_UNIT_SCHEMA_KEY
                 if selected_extraction.extraction_version
-                == SOURCE_UNIT_EXTRACTION_VERSION
+                in SOURCE_UNIT_EXTRACTION_VERSIONS
                 else RULE_EXTRACT_SCHEMA_KEY
             ),
             schema_version=(
                 schema_version
                 or SOURCE_UNIT_SCHEMA_VERSION
-                if selected_extraction.extraction_version
-                == SOURCE_UNIT_EXTRACTION_VERSION
+                    if selected_extraction.extraction_version
+                    in SOURCE_UNIT_EXTRACTION_VERSIONS
                 else RULE_EXTRACT_SCHEMA_VERSION
             ),
             rollout_policy_version=rollout_policy_version,
@@ -1735,7 +1797,7 @@ def process_charter_batch(
                         source_snapshot_sha256=(
                             snapshot
                             if selected_extraction.extraction_version
-                            == SOURCE_UNIT_EXTRACTION_VERSION
+                            in SOURCE_UNIT_EXTRACTION_VERSIONS
                             else ""
                         ),
                     ),
@@ -2188,6 +2250,40 @@ def process_charter_rule_projection_jobs_once(
                     row_factory=dict_row,
                 ) as conn:
                     plan_rows = load_template_plan_rows(conn, template)
+                    class_names = template_major_class_names(
+                        template,
+                        plan_rows,
+                    )
+                    if class_names:
+                        charter_text = load_charter_text(
+                            conn,
+                            str(template["source_revision_id"]),
+                        )
+                        ensure_major_class_resolutions(
+                            conn,
+                            university_id=int(template["university_id"]),
+                            application_year=int(
+                                template["application_year"]
+                            ),
+                            source_revision_id=str(
+                                template["source_revision_id"]
+                            ),
+                            charter_text=charter_text,
+                            class_names=class_names,
+                            created_by=job["lease_owner"],
+                        )
+                        conn.commit()
+                    major_class_resolutions = (
+                        load_current_major_class_resolutions(
+                            conn,
+                            university_id=int(
+                                template["university_id"]
+                            ),
+                            application_year=int(
+                                template["application_year"]
+                            ),
+                        )
+                    )
                 projection = project_rule_template(
                     template,
                     release_id=job["release_id"],
@@ -2196,6 +2292,7 @@ def process_charter_rule_projection_jobs_once(
                         args.dsn,
                         job["release_id"],
                     ),
+                    major_class_resolutions=major_class_resolutions,
                 )
                 deferred.extend(projection["deferred"])
                 for binding in projection["bindings"]:
@@ -2231,10 +2328,20 @@ def process_charter_rule_projection_jobs_once(
                             )
                         else:
                             binding["status"] = "NO_MATCH"
-                        quality_status, sample_status = projection_quality(
-                            binding=binding,
-                            rule_type=str(template["rule_type"]),
-                        )
+                        if binding.get(
+                            "unresolved_major_class_names"
+                        ):
+                            quality_status = "PENDING"
+                            sample_status = "NOT_REQUIRED"
+                        else:
+                            quality_status, sample_status = (
+                                projection_quality(
+                                    binding=binding,
+                                    rule_type=str(
+                                        template["rule_type"]
+                                    ),
+                                )
+                            )
                         binding["quality_status"] = quality_status
                         binding["sample_status"] = sample_status
                         binding["projection_sha256"] = (
@@ -2297,6 +2404,12 @@ def process_charter_rule_projection_jobs_once(
                                 binding.missing_major_names,
                             'ambiguous_major_names',
                                 binding.ambiguous_major_names,
+                            'unresolved_major_class_names',
+                                binding.unresolved_major_class_names,
+                            'major_class_diagnostics',
+                                binding.major_class_diagnostics,
+                            'major_class_resolution_ids',
+                                binding.major_class_resolution_ids,
                             'adapter_version',
                                 binding.adapter_version,
                             'adapter_sha256', binding.adapter_sha256
@@ -3038,7 +3151,7 @@ def process_source_unit_reextraction(
         sort_keys=True,
     )
     result = resolve_extraction_version(
-        SOURCE_UNIT_EXTRACTION_VERSION
+        SOURCE_UNIT_EXTRACTION_VERSION_V3
     ).extractor.extract(
         CharterRuleExtractionRequest(
             charter=ParsedCharter(

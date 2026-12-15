@@ -35,10 +35,14 @@ function planItem(id: number) {
 describe("enrollment plan query page", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    history.replaceState({}, "", "/");
   });
 
-  it("queries exact major names and paginates twenty records per page", async () => {
-    const requests: URL[] = [];
+  it("queries exact majors and follows server pagination metadata", async () => {
+    const requests: Array<{
+      url: URL;
+      body: Record<string, any>;
+    }> = [];
     history.replaceState(
       {},
       "",
@@ -58,19 +62,26 @@ describe("enrollment plan query page", () => {
     );
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://localhost");
         if (url.pathname === "/v1/admin/auth/session") {
           return jsonResponse({ roles: ["RULE_REVIEWER"] });
         }
-        if (url.pathname === "/v1/admin/enrollment-plans") {
-          requests.push(url);
-          const page = Number(url.searchParams.get("page") ?? "1");
+        if (url.pathname === "/v1/admin/enrollment-plans:query") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          requests.push({ url, body });
+          const pageSize = Number(body.page_size ?? 20);
+          const total = 45;
+          const totalPages = Math.ceil(total / pageSize);
+          const page = Math.min(Number(body.page ?? 1), totalPages);
           return jsonResponse({
             items: [planItem(page)],
-            total: 21,
+            total,
+            total_pages: totalPages,
+            major_groups: ["（315）", "（421）"],
+            major_group_count: 2,
             page,
-            page_size: 20,
+            page_size: pageSize,
             options: {
               application_years: [2025, 2024],
               categories: ["历史类", "物理类"],
@@ -86,21 +97,47 @@ describe("enrollment plan query page", () => {
 
     expect(wrapper.text()).toContain("中国农业大学");
     expect(wrapper.text()).toContain("首选物理，再选化学");
-    expect(wrapper.text()).toContain("共 21 条");
-    expect(wrapper.text()).toContain("每页 20 条");
-    expect(requests.some((url) => url.searchParams.get("application_year") === "2025")).toBe(
+    expect(wrapper.text()).toContain(
+      "共 45 条计划，共 3 页，当前显示 1–20 条",
+    );
+    expect(
+      wrapper.find(".enrollment-plan-major-groups").exists(),
+    ).toBe(false);
+    const pagination = wrapper.get(".enrollment-plan-pagination");
+    const pageSizeSelect = pagination.get(
+      'select[aria-label="每页条数"]',
+    );
+    expect(
+      wrapper
+        .get(".enrollment-plan-result-header")
+        .find('select[aria-label="每页条数"]')
+        .exists(),
+    ).toBe(false);
+    expect((pageSizeSelect.element as HTMLSelectElement).value).toBe("20");
+    expect(
+      pageSizeSelect
+        .findAll("option")
+        .map((option) => option.attributes("value")),
+    ).toEqual(["10", "20", "30", "50"]);
+    expect(
+      pagination
+        .findAll("button")
+        .map((button) => button.text()),
+    ).toEqual(["首页", "上一页", "1", "2", "3", "下一页", "末页"]);
+    expect(requests.some(({ body }) => body.application_year === 2025)).toBe(
       true,
     );
     const linkedQuery = requests.at(-1)!;
-    expect(linkedQuery.searchParams.get("province")).toBe("湖南");
-    expect(linkedQuery.searchParams.get("university_name")).toBe(
+    expect(linkedQuery.url.search).toBe("");
+    expect(linkedQuery.body.province).toBe("湖南");
+    expect(linkedQuery.body.university_name).toBe(
       "中国农业大学",
     );
-    expect(linkedQuery.searchParams.get("category")).toBe("物理类");
-    expect(linkedQuery.searchParams.get("batch")).toBe("本科批");
-    expect(linkedQuery.searchParams.get("major_group")).toBe("（315）");
-    expect(linkedQuery.searchParams.get("plan_program_type")).toBe("NORMAL");
-    expect(linkedQuery.searchParams.get("major_names")).toBe("农学、园艺");
+    expect(linkedQuery.body.category).toBe("物理类");
+    expect(linkedQuery.body.batch).toBe("本科批");
+    expect(linkedQuery.body.major_group).toBe("（315）");
+    expect(linkedQuery.body.plan_program_type).toBe("NORMAL");
+    expect(linkedQuery.body.major_names).toEqual(["农学", "园艺"]);
     expect(
       (wrapper.get('input[aria-label="批次"]').element as HTMLInputElement)
         .value,
@@ -109,11 +146,19 @@ describe("enrollment plan query page", () => {
       (wrapper.get('input[aria-label="专业组"]').element as HTMLInputElement)
         .value,
     ).toBe("（315）");
+    expect(requests).toHaveLength(1);
 
-    const majorInput = wrapper.get(
-      'input[placeholder="多个专业用顿号分隔，例如 农学、园艺"]',
-    );
-    await majorInput.setValue("农学、园艺");
+    const next = wrapper
+      .get(".enrollment-plan-pagination")
+      .findAll("button")
+      .find((button) => button.text() === "下一页");
+    expect(next?.attributes("disabled")).toBeUndefined();
+    await next!.trigger("click");
+    await flushPromises();
+    expect(requests.at(-1)?.body.page).toBe(2);
+    expect(wrapper.text()).toContain("当前显示 21–40 条");
+
+    await wrapper.get('input[aria-label="批次"]').setValue("本科提前批");
     const queryButton = wrapper
       .findAll("button")
       .find((button) => button.text() === "查询");
@@ -121,21 +166,261 @@ describe("enrollment plan query page", () => {
     await flushPromises();
 
     const exactSearch = requests.at(-1)!;
-    expect(exactSearch.searchParams.get("major_names")).toBe("农学、园艺");
-    expect(exactSearch.searchParams.get("batch")).toBe("本科批");
-    expect(exactSearch.searchParams.get("major_group")).toBe("（315）");
-    expect(exactSearch.searchParams.get("plan_program_type")).toBe("NORMAL");
-    expect(exactSearch.searchParams.get("page")).toBe("1");
+    expect(exactSearch.url.search).toBe("");
+    expect(exactSearch.body.major_names).toEqual(["农学", "园艺"]);
+    expect(exactSearch.body.batch).toBe("本科提前批");
+    expect(exactSearch.body.major_group).toBe("（315）");
+    expect(exactSearch.body.plan_program_type).toBe("NORMAL");
+    expect(exactSearch.body.page).toBe(1);
 
-    const next = wrapper
-      .findAll("button")
-      .find((button) => button.text() === "下一页");
-    expect(next?.attributes("disabled")).toBeUndefined();
-    await next!.trigger("click");
+    await pageSizeSelect.setValue("10");
     await flushPromises();
-    expect(requests.at(-1)?.searchParams.get("page")).toBe("2");
-    expect(wrapper.text()).toContain("第 2 / 2 页");
+    expect(requests.at(-1)?.body.page).toBe(1);
+    expect(requests.at(-1)?.body.page_size).toBe(10);
+    expect(wrapper.text()).toContain(
+      "共 45 条计划，共 5 页，当前显示 1–10 条",
+    );
+
+    const pageThree = wrapper
+      .get(".enrollment-plan-pagination")
+      .findAll("button")
+      .find((button) => button.text() === "3");
+    await pageThree!.trigger("click");
+    await flushPromises();
+    expect(requests.at(-1)?.body.page).toBe(3);
+    expect(requests.at(-1)?.body.page_size).toBe(10);
+    expect(wrapper.text()).toContain("当前显示 21–30 条");
+    expect(wrapper.text()).toContain("第 3 / 5 页");
     wrapper.unmount();
-    history.replaceState({}, "", "/");
+  });
+
+  it("resolves rule source majors from a compact rule link", async () => {
+    const planRequests: Array<{
+      url: URL;
+      body: Record<string, any>;
+    }> = [];
+    let contextRequest: URL | null = null;
+    history.replaceState(
+      {},
+      "",
+      "/admin/enrollment-plans.html?rule_set_id=rule-set-1" +
+        "&template_id=rule_template_color_blind" +
+        "&application_year=2025&province=" +
+        encodeURIComponent("湖南") +
+        "&university_name=" +
+        encodeURIComponent("长沙理工大学") +
+        "&category=" +
+        encodeURIComponent("物理类") +
+        "&batch=" +
+        encodeURIComponent("本科批") +
+        "&major_group=" +
+        encodeURIComponent("（105）") +
+        "&plan_program_type=NORMAL",
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-plan-check-context"
+        ) {
+          contextRequest = url;
+          return jsonResponse({
+            rule_set_id: "rule-set-1",
+            template_id: "rule_template_color_blind",
+            major_names: ["交通运输", "交通工程"],
+          });
+        }
+        if (url.pathname === "/v1/admin/enrollment-plans:query") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          planRequests.push({ url, body });
+          return jsonResponse({
+            items: [
+              {
+                ...planItem(1),
+                university_name: "长沙理工大学",
+                major_group: "（105）",
+                major_code: "60",
+                major_name: "交通运输",
+              },
+              {
+                ...planItem(2),
+                university_name: "长沙理工大学",
+                major_group: "（105）",
+                major_code: "61",
+                major_name: "交通工程",
+              },
+            ],
+            total: 2,
+            total_pages: 1,
+            major_groups: ["（105）"],
+            major_group_count: 1,
+            page: 1,
+            page_size: 20,
+            options: {
+              application_years: [2025],
+              categories: ["物理类"],
+              program_types: ["NORMAL"],
+            },
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(EnrollmentPlanQueryPage);
+    await flushPromises();
+
+    expect(contextRequest).toBeTruthy();
+    expect(contextRequest!.searchParams.get("rule_set_id")).toBe(
+      "rule-set-1",
+    );
+    expect(contextRequest!.searchParams.get("template_id")).toBe(
+      "rule_template_color_blind",
+    );
+    expect(planRequests).toHaveLength(1);
+    const linkedPlanQuery = planRequests.at(-1)!;
+    expect(linkedPlanQuery.url.search).toBe("");
+    expect(linkedPlanQuery.body.major_names).toEqual([
+      "交通运输",
+      "交通工程",
+    ]);
+    expect(linkedPlanQuery.body.major_group).toBe("（105）");
+    expect(
+      (
+        wrapper.get(
+          'input[placeholder="多个专业用顿号分隔，例如 农学、园艺"]',
+        ).element as HTMLInputElement
+      ).value,
+    ).toBe("交通运输、交通工程");
+    expect(wrapper.text()).toContain(
+      "涉及 1 个专业组：（105）",
+    );
+    expect(
+      wrapper.find(".enrollment-plan-major-groups").exists(),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("shows nearby pages with leading and trailing ellipses", async () => {
+    history.replaceState({}, "", "/admin/enrollment-plans.html");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/enrollment-plans:query") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse({
+            items: [planItem(Number(body.page ?? 1))],
+            total: 200,
+            total_pages: 20,
+            major_groups: ["（105）", "（106）"],
+            major_group_count: 2,
+            page: Number(body.page ?? 1),
+            page_size: 10,
+            options: {
+              application_years: [2025],
+              categories: ["物理类"],
+              program_types: ["NORMAL"],
+            },
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(EnrollmentPlanQueryPage);
+    await flushPromises();
+    expect(
+      wrapper
+        .get(".enrollment-plan-pagination")
+        .findAll("button")
+        .map((button) => button.text()),
+    ).toEqual(["首页", "上一页", "1", "2", "3", "4", "5", "20", "下一页", "末页"]);
+
+    const pageFive = wrapper
+      .get(".enrollment-plan-pagination")
+      .findAll("button")
+      .find((button) => button.text() === "5");
+    await pageFive!.trigger("click");
+    await flushPromises();
+
+    const pagination = wrapper.get(".enrollment-plan-pagination");
+    expect(
+      pagination
+        .findAll("button")
+        .map((button) => button.text()),
+    ).toEqual([
+      "首页",
+      "上一页",
+      "1",
+      "4",
+      "5",
+      "6",
+      "20",
+      "下一页",
+      "末页",
+    ]);
+    expect(
+      pagination.findAll(".enrollment-plan-page-ellipsis").map(
+        (item) => item.text(),
+      ),
+    ).toEqual(["…", "…"]);
+    wrapper.unmount();
+  });
+
+  it("shows zero-result metadata without pagination buttons", async () => {
+    history.replaceState({}, "", "/admin/enrollment-plans.html");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/enrollment-plans:query") {
+          return jsonResponse({
+            items: [],
+            total: 0,
+            total_pages: 0,
+            major_groups: [],
+            major_group_count: 0,
+            page: 1,
+            page_size: 20,
+            options: {
+              application_years: [2025],
+              categories: ["物理类"],
+              program_types: ["NORMAL"],
+            },
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(EnrollmentPlanQueryPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "共 0 条计划，共 0 页，当前显示 0 条",
+    );
+    expect(
+      wrapper.find(".enrollment-plan-major-groups").exists(),
+    ).toBe(false);
+    const pagination = wrapper.get(".enrollment-plan-pagination");
+    expect(
+      pagination
+        .find('select[aria-label="每页条数"]')
+        .exists(),
+    ).toBe(true);
+    expect(pagination.findAll("button")).toHaveLength(0);
+    wrapper.unmount();
   });
 });

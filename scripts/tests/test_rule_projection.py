@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import province_adapter
+import major_class_resolution
 import rule_projection
 
 
@@ -253,6 +254,157 @@ class RuleProjectionTests(unittest.TestCase):
 
         self.assertEqual(quality, rule_projection.QUALITY_NOT_APPLICABLE)
         self.assertEqual(sample, rule_projection.SAMPLE_NOT_REQUIRED)
+
+    def test_verified_major_class_expands_to_plan_major_names(self) -> None:
+        resolution = major_class_resolution.MajorClassResolution(
+            source_class_name="计算机类",
+            normalized_class_name="计算机类",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="0809",
+            standard_class_name="计算机类",
+            member_major_names=["计算机科学与技术", "软件工程"],
+            evidence_summary="学校专业目录",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["计算机类", "会计学"],
+            ),
+            release_id="release-2025",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "105",
+                    "46",
+                    "计算机科学与技术",
+                ),
+                plan_row("湖南", "物理类", "105", "54", "软件工程"),
+                plan_row("湖南", "物理类", "105", "49", "人工智能"),
+                plan_row("湖南", "物理类", "103", "24", "会计学"),
+            ],
+            major_class_resolutions={"计算机类": resolution},
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            binding["matched_major_names"],
+            ["会计学", "计算机科学与技术", "软件工程"],
+        )
+        self.assertEqual(binding["unresolved_major_class_names"], [])
+        self.assertNotEqual(binding["quality_status"], "PENDING")
+
+    def test_proposed_major_class_blocks_even_when_other_majors_match(
+        self,
+    ) -> None:
+        resolution = major_class_resolution.MajorClassResolution(
+            source_class_name="交通运输类",
+            normalized_class_name="交通运输类",
+            status=major_class_resolution.PROPOSED,
+            standard_class_code="0818",
+            standard_class_name="交通运输类",
+            member_major_names=["交通运输", "交通工程"],
+            evidence_summary="待确认",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["交通运输类", "会计学"],
+            ),
+            release_id="release-2025",
+            plan_rows=[
+                plan_row("湖南", "物理类", "105", "60", "交通运输"),
+                plan_row("湖南", "物理类", "105", "61", "交通工程"),
+                plan_row("湖南", "物理类", "103", "24", "会计学"),
+            ],
+            major_class_resolutions={"交通运输类": resolution},
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["matched_major_names"], ["会计学"])
+        self.assertEqual(
+            binding["unresolved_major_class_names"],
+            ["交通运输类"],
+        )
+        self.assertEqual(binding["quality_status"], "PENDING")
+
+    def test_confirmed_not_offered_major_class_does_not_block(self) -> None:
+        rows = [
+            plan_row("湖南", "物理类", "103", "24", "会计学"),
+        ]
+        scope_key = major_class_resolution.resolution_scope_key(
+            province="湖南",
+            application_year=2025,
+            category="物理类",
+            batch="本科批",
+            plan_snapshot_sha256=rule_projection.plan_snapshot_sha256(
+                rows
+            ),
+        )
+        resolution = major_class_resolution.MajorClassResolution(
+            source_class_name="设计艺术类",
+            normalized_class_name="设计艺术类",
+            status=major_class_resolution.CONFIRMED_NOT_OFFERED,
+            standard_class_code="1305",
+            standard_class_name="设计学类",
+            member_major_names=[],
+            evidence_summary="本范围未投放",
+            resolution_scope_key=scope_key,
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["设计艺术类", "会计学"],
+            ),
+            release_id="release-2025",
+            plan_rows=rows,
+            major_class_resolutions={"设计艺术类": resolution},
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["matched_major_names"], ["会计学"])
+        self.assertEqual(binding["unresolved_major_class_names"], [])
+        self.assertNotEqual(binding["quality_status"], "PENDING")
+
+    def test_scope_specific_not_offered_falls_back_to_verified_members(
+        self,
+    ) -> None:
+        rows = [
+            plan_row("湖南", "物理类", "105", "46", "计算机科学与技术"),
+        ]
+        resolution = major_class_resolution.MajorClassResolution(
+            source_class_name="计算机类",
+            normalized_class_name="计算机类",
+            status=major_class_resolution.CONFIRMED_NOT_OFFERED,
+            standard_class_code="0809",
+            standard_class_name="计算机类",
+            member_major_names=["计算机科学与技术"],
+            evidence_summary="历史类本范围未投放",
+            resolution_scope_key=(
+                "湖南:2025:历史类:本科批:"
+                + "f" * 64
+            ),
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["计算机类"],
+            ),
+            release_id="release-2025",
+            plan_rows=rows,
+            major_class_resolutions={"计算机类": resolution},
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            binding["matched_major_names"],
+            ["计算机科学与技术"],
+        )
+        self.assertEqual(binding["unresolved_major_class_names"], [])
 
     def test_missing_major_does_not_block_matched_majors(self) -> None:
         quality, sample = rule_projection.projection_quality(

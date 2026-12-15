@@ -1,6 +1,7 @@
 import type {
   AdminBindingExceptionCluster,
   AdminCharterRuleSet,
+  AdminCharterRulePlanCheckContext,
   AdminCharterRuleSetReadiness,
   AdminCharterRuleSetProvinceDetail,
   AdminCharterRuleSetViewConfirmation,
@@ -8,6 +9,7 @@ import type {
   AdminCharterRuleSetViewList,
   AdminExtractionBatch,
   AdminExtractionCandidate,
+  AdminMajorClassResolution,
   AdminRuleBindingSample,
   AdminRuleProvinceProjection,
   AdminRuleReviewPlan,
@@ -1100,6 +1102,80 @@ export async function reviewAdminRuleBindingSample(input: {
   return parseResponse<AdminRuleBindingSample>(response);
 }
 
+export async function listAdminMajorClassResolutions(input: {
+  universityQuery?: string;
+  applicationYear?: number;
+  status?: string;
+  includeHistory?: boolean;
+  limit?: number;
+} = {}): Promise<AdminMajorClassResolution[]> {
+  const query = new URLSearchParams();
+  if (input.universityQuery?.trim()) {
+    query.set("university_query", input.universityQuery.trim());
+  }
+  if ((input.applicationYear ?? 0) > 0) {
+    query.set("application_year", String(input.applicationYear));
+  }
+  if (input.status) query.set("status", input.status);
+  if (input.includeHistory) query.set("include_history", "true");
+  if ((input.limit ?? 0) > 0) query.set("limit", String(input.limit));
+  const suffix = query.size > 0 ? `?${query}` : "";
+  const response = await fetch(
+    `/v1/admin/major-class-resolutions${suffix}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    items?: AdminMajorClassResolution[];
+  }>(response);
+  return payload.items ?? [];
+}
+
+export async function resolveAdminCharterRulePlanCheckContext(input: {
+  ruleSetId: string;
+  templateId: string;
+  province: string;
+  category: string;
+  batch: string;
+}): Promise<AdminCharterRulePlanCheckContext> {
+  const query = new URLSearchParams({
+    rule_set_id: input.ruleSetId,
+    template_id: input.templateId,
+    province: input.province,
+    category: input.category,
+    batch: input.batch,
+  });
+  const response = await fetch(
+    `/v1/admin/charter-rule-plan-check-context?${query}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<AdminCharterRulePlanCheckContext>(response);
+}
+
+export async function decideAdminMajorClassResolution(input: {
+  resolutionId: string;
+  action: "CONFIRM" | "ADJUST" | "NOT_OFFERED" | "DEFER";
+  memberMajorNames?: string[];
+  note?: string;
+  scopeKey?: string;
+  idempotencyKey: string;
+}): Promise<AdminMajorClassResolution> {
+  const response = await fetch(
+    `/v1/admin/major-class-resolutions/${encodeURIComponent(input.resolutionId)}:decide`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        action: input.action,
+        member_major_names: input.memberMajorNames ?? [],
+        note: input.note ?? "",
+        scope_key: input.scopeKey ?? "",
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<AdminMajorClassResolution>(response);
+}
+
 export async function submitAdminRuleExtractionFeedback(
   batchId: string,
   input: {
@@ -1158,7 +1234,7 @@ export async function reviewAdminCharterEligibilityAdvisory(input: {
   batchId: string;
   docId: string;
   advisoryId: string;
-  decision: "APPROVED" | "REJECTED";
+  decision: "APPROVED" | "REJECTED" | "IGNORED";
   reviewNote: string;
   idempotencyKey: string;
 }): Promise<CharterEligibilityAdvisoryReviewResult> {
@@ -1383,23 +1459,29 @@ export async function queryAdminEnrollmentPlans(input: {
   page?: number;
   pageSize?: number;
 }): Promise<EnrollmentPlanQueryResult> {
-  const query = new URLSearchParams();
-  if (input.applicationYear) {
-    query.set("application_year", String(input.applicationYear));
-  }
-  if (input.province) query.set("province", input.province);
-  if (input.universityName) {
-    query.set("university_name", input.universityName);
-  }
-  if (input.category) query.set("category", input.category);
-  if (input.batch) query.set("batch", input.batch);
-  if (input.majorGroup) query.set("major_group", input.majorGroup);
-  if (input.programType) query.set("plan_program_type", input.programType);
-  if (input.majorNames) query.set("major_names", input.majorNames);
-  query.set("page", String(input.page ?? 1));
-  query.set("page_size", String(input.pageSize ?? 20));
-  const response = await fetch(`/v1/admin/enrollment-plans?${query}`, {
-    headers: headers(false, true),
+  const majorNames = Array.from(
+    new Set(
+      (input.majorNames ?? "")
+        .split("、")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+  const response = await fetch("/v1/admin/enrollment-plans:query", {
+    method: "POST",
+    headers: headers(true, true),
+    body: JSON.stringify({
+      application_year: input.applicationYear ?? 0,
+      province: input.province ?? "",
+      university_name: input.universityName ?? "",
+      category: input.category ?? "",
+      batch: input.batch ?? "",
+      major_group: input.majorGroup ?? "",
+      plan_program_type: input.programType ?? "",
+      major_names: majorNames,
+      page: input.page ?? 1,
+      page_size: input.pageSize ?? 20,
+    }),
   });
   return parseResponse<EnrollmentPlanQueryResult>(response);
 }

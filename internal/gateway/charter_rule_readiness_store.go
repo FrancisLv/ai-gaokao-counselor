@@ -368,6 +368,10 @@ func loadCharterRuleReadinessCandidates(
 		       candidate.review_status,
 		       COALESCE(semantic.semantic_rule_id, ''),
 		       COALESCE(semantic.semantic_identity_sha256::text, ''),
+		       COALESCE(
+		           semantic.semantic_identity_version,
+		           'semantic-rules-v1'
+		       ),
 		       COALESCE(semantic.representative_candidate_id::text, ''),
 		       COALESCE(semantic_members.candidate_ids, ARRAY[]::text[])
 		FROM rule_extraction_candidate candidate
@@ -394,6 +398,7 @@ func loadCharterRuleReadinessCandidates(
 		LEFT JOIN LATERAL (
 		    SELECT rule.semantic_rule_id,
 		           rule.semantic_identity_sha256,
+		           rule.semantic_identity_version,
 		           rule.representative_candidate_id
 		    FROM rule_extraction_semantic_member member
 		    JOIN rule_extraction_semantic_rule rule
@@ -452,6 +457,7 @@ func loadCharterRuleReadinessCandidates(
 			&candidate.ReviewStatus,
 			&candidate.SemanticRuleID,
 			&candidate.SemanticIdentitySHA256,
+			&candidate.SemanticIdentityVersion,
 			&representativeID,
 			&candidate.MergedCandidateIDs,
 		); err != nil {

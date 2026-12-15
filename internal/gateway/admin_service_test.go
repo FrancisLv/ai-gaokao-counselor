@@ -38,6 +38,7 @@ type fakeAdminStore struct {
 	resolutionCase        CharterAdvisoryResolutionCaseInput
 	resolutionTransition  CharterAdvisoryResolutionTransitionInput
 	publicationSuspension CharterPublicationSuspensionInput
+	enrollmentPlanFilter  EnrollmentPlanQueryFilter
 }
 
 func (f *fakeAdminStore) Roles(context.Context, string) ([]string, error) {
@@ -264,10 +265,11 @@ func (f *fakeAdminStore) ListBindingExceptionClusters(context.Context, string) (
 }
 
 func (f *fakeAdminStore) QueryEnrollmentPlans(
-	context.Context,
-	string,
-	EnrollmentPlanQueryFilter,
+	_ context.Context,
+	_ string,
+	filter EnrollmentPlanQueryFilter,
 ) (EnrollmentPlanQueryResult, error) {
+	f.enrollmentPlanFilter = filter
 	return EnrollmentPlanQueryResult{
 		Items: []EnrollmentPlanQueryItem{},
 		Page:  1,

@@ -23,10 +23,10 @@ const (
 	ruleFeedbackTargetSourceUnit    = "SOURCE_UNIT_FEEDBACK_V1"
 	ruleReextractionLegacy          = "LEGACY_CLAUSE_V1"
 	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
-	sourceUnitExtractionVersion     = "source-unit-v1"
+	sourceUnitExtractionVersion     = "source-unit-v3"
 	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer    = "v4"
-	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v3"
+	sourceUnitReextractPromptVer    = "v5"
+	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v4"
 	sourceUnitExtractionSchemaVer   = "v1"
 	sourceUnitFeedbackEvidenceLimit = 64
 )
@@ -147,32 +147,33 @@ type CharterEligibilityAdvisoryReviewInput struct {
 }
 
 type CharterRuleReviewCandidate struct {
-	CandidateID            string                      `json:"candidate_id"`
-	DocID                  string                      `json:"doc_id"`
-	SourceSection          string                      `json:"source_section"`
-	SourceText             string                      `json:"source_text"`
-	ClauseClassification   string                      `json:"clause_classification"`
-	NormalizedRuleJSON     string                      `json:"normalized_rule_json"`
-	RuleTemplateSemantic   json.RawMessage             `json:"rule_template_semantic"`
-	ScopeCompilation       json.RawMessage             `json:"scope_compilation"`
-	ScopeConfirmation      json.RawMessage             `json:"scope_confirmation"`
-	CompileStatus          string                      `json:"compile_status"`
-	CompileReason          string                      `json:"compile_reason"`
-	RequiresManualReview   bool                        `json:"requires_manual_review"`
-	RuleTemplateID         string                      `json:"rule_template_id"`
-	ReviewStatus           string                      `json:"review_status"`
-	ReviewedBy             string                      `json:"reviewed_by"`
-	ReviewedAt             string                      `json:"reviewed_at"`
-	CreatedAt              string                      `json:"created_at"`
-	Evidence               []CharterRuleReviewEvidence `json:"evidence"`
-	EvidenceSetSHA256      string                      `json:"evidence_set_sha256"`
-	SemanticRuleID         string                      `json:"semantic_rule_id"`
-	SemanticIdentitySHA256 string                      `json:"semantic_identity_sha256"`
-	MergedCandidateIDs     []string                    `json:"merged_candidate_ids"`
-	MergedCandidateCount   int                         `json:"merged_candidate_count"`
-	MergedEvidenceCount    int                         `json:"merged_evidence_count"`
-	SourcePriority         int                         `json:"source_priority"`
-	SemanticRepresentative bool                        `json:"semantic_representative"`
+	CandidateID             string                      `json:"candidate_id"`
+	DocID                   string                      `json:"doc_id"`
+	SourceSection           string                      `json:"source_section"`
+	SourceText              string                      `json:"source_text"`
+	ClauseClassification    string                      `json:"clause_classification"`
+	NormalizedRuleJSON      string                      `json:"normalized_rule_json"`
+	RuleTemplateSemantic    json.RawMessage             `json:"rule_template_semantic"`
+	ScopeCompilation        json.RawMessage             `json:"scope_compilation"`
+	ScopeConfirmation       json.RawMessage             `json:"scope_confirmation"`
+	CompileStatus           string                      `json:"compile_status"`
+	CompileReason           string                      `json:"compile_reason"`
+	RequiresManualReview    bool                        `json:"requires_manual_review"`
+	RuleTemplateID          string                      `json:"rule_template_id"`
+	ReviewStatus            string                      `json:"review_status"`
+	ReviewedBy              string                      `json:"reviewed_by"`
+	ReviewedAt              string                      `json:"reviewed_at"`
+	CreatedAt               string                      `json:"created_at"`
+	Evidence                []CharterRuleReviewEvidence `json:"evidence"`
+	EvidenceSetSHA256       string                      `json:"evidence_set_sha256"`
+	SemanticRuleID          string                      `json:"semantic_rule_id"`
+	SemanticIdentitySHA256  string                      `json:"semantic_identity_sha256"`
+	SemanticIdentityVersion string                      `json:"semantic_identity_version"`
+	MergedCandidateIDs      []string                    `json:"merged_candidate_ids"`
+	MergedCandidateCount    int                         `json:"merged_candidate_count"`
+	MergedEvidenceCount     int                         `json:"merged_evidence_count"`
+	SourcePriority          int                         `json:"source_priority"`
+	SemanticRepresentative  bool                        `json:"semantic_representative"`
 }
 
 type CharterRuleReviewBlocker struct {
@@ -1344,25 +1345,26 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 			documentCandidates = append(
 				documentCandidates,
 				CharterRuleReviewCandidate{
-					CandidateID:            candidate.CandidateID,
-					DocID:                  candidate.DocID,
-					SourceSection:          candidate.SourceSection,
-					SourceText:             candidate.SourceText,
-					ClauseClassification:   candidate.ClauseClassification,
-					NormalizedRuleJSON:     candidate.NormalizedRuleJSON,
-					ScopeCompilation:       rawJSON(candidate.ScopeCompilationJSON),
-					ScopeConfirmation:      rawJSON(candidate.ScopeConfirmationJSON),
-					CompileStatus:          candidate.CompileStatus,
-					CompileReason:          candidate.CompileReason,
-					RequiresManualReview:   candidate.RequiresManualReview,
-					RuleTemplateID:         candidate.RuleTemplateID,
-					ReviewStatus:           candidate.ReviewStatus,
-					ReviewedBy:             candidate.ReviewedBy,
-					ReviewedAt:             reviewedAt,
-					CreatedAt:              candidate.CreatedAt.Format(time.RFC3339Nano),
-					Evidence:               []CharterRuleReviewEvidence{},
-					SemanticRuleID:         candidate.SemanticRuleID,
-					SemanticIdentitySHA256: candidate.SemanticIdentitySHA256,
+					CandidateID:             candidate.CandidateID,
+					DocID:                   candidate.DocID,
+					SourceSection:           candidate.SourceSection,
+					SourceText:              candidate.SourceText,
+					ClauseClassification:    candidate.ClauseClassification,
+					NormalizedRuleJSON:      candidate.NormalizedRuleJSON,
+					ScopeCompilation:        rawJSON(candidate.ScopeCompilationJSON),
+					ScopeConfirmation:       rawJSON(candidate.ScopeConfirmationJSON),
+					CompileStatus:           candidate.CompileStatus,
+					CompileReason:           candidate.CompileReason,
+					RequiresManualReview:    candidate.RequiresManualReview,
+					RuleTemplateID:          candidate.RuleTemplateID,
+					ReviewStatus:            candidate.ReviewStatus,
+					ReviewedBy:              candidate.ReviewedBy,
+					ReviewedAt:              reviewedAt,
+					CreatedAt:               candidate.CreatedAt.Format(time.RFC3339Nano),
+					Evidence:                []CharterRuleReviewEvidence{},
+					SemanticRuleID:          candidate.SemanticRuleID,
+					SemanticIdentitySHA256:  candidate.SemanticIdentitySHA256,
+					SemanticIdentityVersion: candidate.SemanticIdentityVersion,
 					MergedCandidateIDs: append(
 						[]string(nil),
 						candidate.SemanticMemberIDs...,
@@ -1645,13 +1647,170 @@ func (p *PostgresAdmin) loadCharterRuleReviewTemplates(
 func semanticRepresentativeReviewCandidates(
 	candidates []CharterRuleReviewCandidate,
 ) []CharterRuleReviewCandidate {
+	byID := make(map[string]CharterRuleReviewCandidate, len(candidates))
+	for _, candidate := range candidates {
+		byID[candidate.CandidateID] = candidate
+	}
 	result := make([]CharterRuleReviewCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		if !candidate.SemanticRepresentative {
 			continue
 		}
+		candidate.ScopeCompilation = aggregateSemanticScopeCompilation(
+			candidate,
+			byID,
+		)
 		result = append(result, candidate)
 	}
+	return result
+}
+
+type semanticScopeCompilation struct {
+	ScopeBasis          string            `json:"scope_basis"`
+	SourceMajorNames    []string          `json:"source_major_names"`
+	CompiledScopeStatus string            `json:"compiled_scope_status"`
+	CompiledOffers      []json.RawMessage `json:"compiled_offers"`
+	Matches             []json.RawMessage `json:"matches"`
+	MissingMajorNames   []string          `json:"missing_major_names"`
+	AmbiguousMajorNames []string          `json:"ambiguous_major_names"`
+	Diagnostics         []json.RawMessage `json:"diagnostics"`
+	AdapterVersion      string            `json:"adapter_version"`
+	AdapterSHA256       string            `json:"adapter_sha256"`
+	PlanSnapshotSHA256  string            `json:"plan_snapshot_sha256"`
+	DependencySHA256    string            `json:"dependency_sha256"`
+}
+
+func aggregateSemanticScopeCompilation(
+	representative CharterRuleReviewCandidate,
+	candidates map[string]CharterRuleReviewCandidate,
+) json.RawMessage {
+	memberIDs := representative.MergedCandidateIDs
+	if len(memberIDs) == 0 {
+		memberIDs = []string{representative.CandidateID}
+	}
+	statuses := []string{}
+	compilations := []semanticScopeCompilation{}
+	for _, memberID := range memberIDs {
+		member, ok := candidates[memberID]
+		if !ok || len(member.ScopeCompilation) == 0 {
+			continue
+		}
+		var compilation semanticScopeCompilation
+		if err := json.Unmarshal(
+			member.ScopeCompilation,
+			&compilation,
+		); err != nil {
+			continue
+		}
+		statuses = append(statuses, compilation.CompiledScopeStatus)
+		compilations = append(compilations, compilation)
+	}
+	if len(compilations) == 0 {
+		return representative.ScopeCompilation
+	}
+	merged := semanticScopeCompilation{
+		CompiledScopeStatus: aggregateScopeStatus(statuses),
+	}
+	majorNames := map[string]bool{}
+	missingNames := map[string]bool{}
+	ambiguousNames := map[string]bool{}
+	offers := map[string]json.RawMessage{}
+	matches := map[string]json.RawMessage{}
+	diagnostics := map[string]json.RawMessage{}
+	scopeBasis := ""
+	for _, compilation := range compilations {
+		if scopeBasis == "" {
+			scopeBasis = compilation.ScopeBasis
+		} else if scopeBasis != compilation.ScopeBasis {
+			merged.CompiledScopeStatus = "NEEDS_REVIEW"
+		}
+		for _, name := range compilation.SourceMajorNames {
+			majorNames[strings.TrimSpace(name)] = true
+		}
+		for _, name := range compilation.MissingMajorNames {
+			missingNames[strings.TrimSpace(name)] = true
+		}
+		for _, name := range compilation.AmbiguousMajorNames {
+			ambiguousNames[strings.TrimSpace(name)] = true
+		}
+		addRawJSONObjects(offers, compilation.CompiledOffers)
+		addRawJSONObjects(matches, compilation.Matches)
+		addRawJSONObjects(diagnostics, compilation.Diagnostics)
+		if merged.AdapterVersion == "" {
+			merged.AdapterVersion = compilation.AdapterVersion
+			merged.AdapterSHA256 = compilation.AdapterSHA256
+			merged.PlanSnapshotSHA256 = compilation.PlanSnapshotSHA256
+			merged.DependencySHA256 = compilation.DependencySHA256
+		}
+	}
+	merged.ScopeBasis = scopeBasis
+	merged.SourceMajorNames = sortedNonEmptyStrings(majorNames)
+	merged.MissingMajorNames = sortedNonEmptyStrings(missingNames)
+	merged.AmbiguousMajorNames = sortedNonEmptyStrings(ambiguousNames)
+	merged.CompiledOffers = sortedRawJSONObjects(offers)
+	merged.Matches = sortedRawJSONObjects(matches)
+	merged.Diagnostics = sortedRawJSONObjects(diagnostics)
+	payload, err := json.Marshal(merged)
+	if err != nil {
+		return representative.ScopeCompilation
+	}
+	return json.RawMessage(payload)
+}
+
+func aggregateScopeStatus(statuses []string) string {
+	if len(statuses) == 0 {
+		return ""
+	}
+	seen := map[string]bool{}
+	for _, status := range statuses {
+		seen[status] = true
+	}
+	for _, status := range []string{"INVALID", "AMBIGUOUS", "NEEDS_REVIEW"} {
+		if seen[status] {
+			return status
+		}
+	}
+	if seen["PARTIAL"] {
+		return "PARTIAL"
+	}
+	if len(seen) == 1 && seen["NOT_APPLICABLE"] {
+		return "NOT_APPLICABLE"
+	}
+	return "COMPILED"
+}
+
+func addRawJSONObjects(
+	target map[string]json.RawMessage,
+	values []json.RawMessage,
+) {
+	for _, value := range values {
+		target[string(value)] = value
+	}
+}
+
+func sortedRawJSONObjects(
+	values map[string]json.RawMessage,
+) []json.RawMessage {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	result := make([]json.RawMessage, 0, len(keys))
+	for _, key := range keys {
+		result = append(result, values[key])
+	}
+	return result
+}
+
+func sortedNonEmptyStrings(values map[string]bool) []string {
+	result := make([]string, 0, len(values))
+	for value := range values {
+		if value != "" {
+			result = append(result, value)
+		}
+	}
+	sort.Strings(result)
 	return result
 }
 
