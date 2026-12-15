@@ -462,6 +462,115 @@ class CharterPhysicalRuleTests(unittest.TestCase):
                 candidate["normalized_rule"]["required_profile_fields"],
             )
 
+    def test_extracts_all_color_conditions_from_one_paragraph(self) -> None:
+        weak_names = [
+            "化学",
+            "应用化学",
+            "生物工程",
+            "生物制药",
+            "生物医学工程（中外合作办学）",
+            "智能医学工程",
+            "资源循环科学与工程",
+            "环境工程",
+            "过程装备与控制工程",
+        ]
+        blind_extra = [
+            "环境设计",
+            "视觉传达设计",
+            "应用物理学",
+            "材料物理",
+            "矿物加工工程",
+            "冶金工程",
+        ]
+        discrimination_extra = [
+            "金融学",
+            "经济学",
+            "信息管理与信息系统",
+            "工业工程",
+            "工商管理",
+            "市场营销",
+            "会计学",
+            "公共事业管理",
+            "行政管理",
+            "土地资源管理",
+        ]
+        screen_names = ["计算机科学与技术"]
+        text = (
+            "第十条 体检要求。根据专业培养的实际要求，"
+            "有以下情况者有关专业不予录取，其中，"
+            "轻度色觉异常（俗称色弱）不予录取的专业，包含"
+            + "、".join(weak_names)
+            + "等专业。"
+            "色觉异常II度（俗称色盲）不予录取的专业，"
+            "除同轻度色觉异常外，还包含"
+            + "、".join(blind_extra)
+            + "等专业。"
+            "不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的"
+            "导线、按键、信号灯、几何图形者不能录取的专业，"
+            "除同轻度色觉异常、色觉异常Ⅱ度两类列出专业外，还包括"
+            + "、".join(discrimination_extra)
+            + "等专业。"
+            "不能准确在显示器上识别红、黄、绿、蓝、紫各颜色中任何一种"
+            "颜色的数码、字母者不能录取到"
+            + "、".join(screen_names)
+            + "等专业。"
+        )
+        chunk = {
+            "doc_id": "charter:neu",
+            "chunk_id": "charter:neu:001",
+            "section_path": "第四章 录取原则 > 第十条",
+            "text": text,
+            "text_sha256": "b" * 64,
+            "province": "湖南",
+            "application_year": 2025,
+            "batch": "本科批",
+            "university_id": 277,
+        }
+        all_names = (
+            weak_names
+            + blind_extra
+            + discrimination_extra
+            + screen_names
+        )
+        rows = [
+            plan_row("物理类", "（105）", str(index), name)
+            for index, name in enumerate(all_names, start=1)
+        ]
+
+        candidates = MODULE.derive_physical_restriction_candidates(
+            chunk=chunk,
+            plan_rows=rows,
+            province_adapter=province_adapter.load_province_adapter(
+                "湖南",
+                2025,
+            ),
+        )
+
+        by_value = {
+            candidate["normalized_rule"]["expression"]["value"]: candidate
+            for candidate in candidates
+        }
+        normalize = lambda name: name.replace("（", "(").replace("）", ")")
+        self.assertEqual(
+            set(by_value),
+            {"COLOR_WEAK", "COLOR_BLIND", "IMPAIRED"},
+        )
+        self.assertEqual(
+            set(by_value["COLOR_WEAK"]["normalized_rule"]["major_names"]),
+            {normalize(name) for name in weak_names},
+        )
+        self.assertEqual(
+            set(by_value["COLOR_BLIND"]["normalized_rule"]["major_names"]),
+            {normalize(name) for name in weak_names + blind_extra},
+        )
+        self.assertEqual(
+            set(by_value["IMPAIRED"]["normalized_rule"]["major_names"]),
+            {normalize(name) for name in all_names},
+        )
+        for candidate in candidates:
+            for name in candidate["normalized_rule"]["major_names"]:
+                self.assertFalse(name.endswith("等"))
+
 
 if __name__ == "__main__":
     unittest.main()

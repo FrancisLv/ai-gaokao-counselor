@@ -39,8 +39,9 @@ SET status = 'SUCCEEDED',
     cost_micro_usd = $3,
     provider_request_id = NULLIF($4, ''),
     error_code = $5,
-    finished_at = $6
-WHERE attempt_id = $7::uuid
+    error_detail = $6,
+    finished_at = $7
+WHERE attempt_id = $8::uuid
   AND status = 'IN_PROGRESS';
 
 -- name: CompleteLogicalCall :execrows

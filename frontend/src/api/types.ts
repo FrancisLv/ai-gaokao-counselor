@@ -1267,7 +1267,7 @@ export interface CharterEligibilityAdvisory {
   advisory_key: string;
   doc_id: string;
   source_unit_id: string;
-  kind: "HEALTH";
+  kind: "HEALTH" | "LANGUAGE";
   condition_text: string;
   message: string;
   severity: "CAUTION";

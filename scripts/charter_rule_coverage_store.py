@@ -707,7 +707,7 @@ def persist_source_unit_extraction(
                 decided_by="rule-extraction-worker",
                 extraction_version=result.extraction_version,
             )
-            if outcome.disposition == "ADVISORY":
+            if outcome.advisories:
                 for advisory in outcome.advisories:
                     _persist_eligibility_advisory(
                         conn,

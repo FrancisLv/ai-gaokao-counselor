@@ -14,11 +14,13 @@ func (s *Service) settleSchemaFailure(
 	result providerResult,
 	actualCostMicroUSD int64,
 	actualTokens int64,
+	schemaErr error,
 ) error {
 	return s.settleRejectedProviderResult(
 		ctx, prepared, result, actualCostMicroUSD, actualTokens,
 		ReasonSchemaValidationFailed,
 		"供应商输出不符合已注册 response schema",
+		providerErrorDetail(schemaErr),
 	)
 }
 
@@ -33,6 +35,7 @@ func (s *Service) settleSensitiveOutputFailure(
 		ctx, prepared, result, actualCostMicroUSD, actualTokens,
 		ReasonSensitiveDataNotAllowed,
 		"供应商输出包含不得返回或持久化的敏感原文",
+		"",
 	)
 }
 
@@ -44,6 +47,7 @@ func (s *Service) settleRejectedProviderResult(
 	actualTokens int64,
 	errorReason string,
 	errorMessage string,
+	errorDetail string,
 ) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -87,8 +91,9 @@ func (s *Service) settleRejectedProviderResult(
 			CostMicroUsd: databaseInt8(actualCostMicroUSD),
 			Column4:      nullableText(result.ProviderRequestID),
 			ErrorCode:    databaseText(errorReason),
+			ErrorDetail:  errorDetail,
 			FinishedAt:   databaseTimestamp(finishedAt),
-			Column7:      databaseUUID(prepared.attemptID),
+			Column8:      databaseUUID(prepared.attemptID),
 		},
 	)
 	if err != nil {

@@ -99,6 +99,7 @@ MIGRATIONS = (
     "124_rule_extraction_prefilter_activation.sql",
     "125_rule_extraction_policy_identity_and_prefilter_evidence.sql",
     "126_skill_visual_condition_disambiguation_draft.sql",
+    "127_advisory_language_kind.sql",
 )
 
 

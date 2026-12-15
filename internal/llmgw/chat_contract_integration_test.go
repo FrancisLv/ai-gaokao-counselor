@@ -4,6 +4,8 @@ package llmgw_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 
 	"github.com/google/uuid"
@@ -358,6 +360,122 @@ func TestChatRejectsUnknownRoleBeforeProvider(t *testing.T) {
 	assertStableError(t, err, codes.InvalidArgument, llmgw.ReasonRoleNotAllowed)
 	if calls := provider.callsSnapshot(); len(calls) != 0 {
 		t.Fatalf("角色拒绝仍调用 provider %d 次", len(calls))
+	}
+}
+
+func TestChatAcceptsRulePrefilterRoleWithRegisteredContract(
+	t *testing.T,
+) {
+	fixture := newLLMTestFixture(t)
+	ctx := context.Background()
+	if _, err := fixture.pool.Exec(ctx, `
+		INSERT INTO llm_role_route (
+			release_id, role, route_version, primary_model_id,
+			fallback_model_ids, max_output_tokens, timeout_ms,
+			max_attempts, price_table_version,
+			requires_response_schema, allowed_data_classes,
+			allow_result_cache
+		) VALUES (
+			$1, 'rule_prefilter', 'rule-prefilter-test',
+			$2, ARRAY[]::TEXT[], 2048, 30000, 2, $3,
+			TRUE, ARRAY['PUBLIC_DATA']::TEXT[], FALSE
+		)`,
+		fixture.releaseID,
+		fixture.model,
+		fixture.priceTable,
+	); err != nil {
+		t.Fatalf("seed prefilter route: %v", err)
+	}
+	systemTemplate := "判断{{school_name}} {{application_year}} 的来源单元。"
+	userTemplate := "只处理以下数据：{{units_json}}"
+	templateDigest := sha256.Sum256(
+		[]byte(systemTemplate + "\x00" + userTemplate),
+	)
+	if _, err := fixture.pool.Exec(ctx, `
+		INSERT INTO llm_prompt_template (
+			release_id, prompt_template_key, prompt_template_version,
+			system_template, user_template, template_sha256
+		) VALUES (
+			$1, 'm8_rule_prefilter_units', 'v1',
+			$2, $3, $4
+		)`,
+		fixture.releaseID,
+		systemTemplate,
+		userTemplate,
+		hex.EncodeToString(templateDigest[:]),
+	); err != nil {
+		t.Fatalf("seed prefilter prompt: %v", err)
+	}
+	schema := `{
+		"type":"object",
+		"additionalProperties":false,
+		"required":["units"],
+		"properties":{
+			"units":{
+				"type":"array",
+				"items":{
+					"type":"object",
+					"additionalProperties":false,
+					"required":["unit_id","route","confidence","reason_code"],
+					"properties":{
+						"unit_id":{"type":"string"},
+						"route":{"type":"string","enum":["EXTRACT","SAFE_SKIP"]},
+						"confidence":{"type":"number"},
+						"reason_code":{"type":"string"}
+					}
+				}
+			}
+		}
+	}`
+	schemaDigest := sha256.Sum256([]byte(schema))
+	if _, err := fixture.pool.Exec(ctx, `
+		INSERT INTO llm_response_schema (
+			release_id, response_schema_key, response_schema_version,
+			schema_json, schema_sha256
+		) VALUES (
+			$1, 'm8_rule_prefilter_units_v1', 'v1',
+			$2::jsonb, $3
+		)`,
+		fixture.releaseID,
+		schema,
+		hex.EncodeToString(schemaDigest[:]),
+	); err != nil {
+		t.Fatalf("seed prefilter schema: %v", err)
+	}
+	provider := &fakeProvider{response: llmgw.ProviderResponse{
+		Content: `{"units":[{"unit_id":"rsu_000000000000000000000001",` +
+			`"route":"EXTRACT","confidence":0.98,` +
+			`"reason_code":"ELIGIBILITY_CONTENT"}]}`,
+		InputTokens:  20,
+		OutputTokens: 10,
+		FinishReason: "STOP",
+		UsageStatus:  llmgw.ProviderUsageTrusted,
+	}}
+	client := fixture.chatClient(t, provider)
+	req := fixture.chatRequest("logical-rule-prefilter")
+	req.Role = "rule_prefilter"
+	req.PromptTemplateKey = "m8_rule_prefilter_units"
+	req.PromptTemplateVersion = "v1"
+	req.ResponseSchemaKey = "m8_rule_prefilter_units_v1"
+	req.ResponseSchemaVersion = "v1"
+	req.PromptVariables = map[string]string{
+		"school_name":      "测试大学",
+		"application_year": "2025",
+		"units_json":       "[]",
+	}
+
+	resp, err := client.Chat(
+		trustedChatContext(fixture.principal),
+		req,
+	)
+	if err != nil {
+		t.Fatalf("rule_prefilter Chat: %v", err)
+	}
+	if calls := provider.callsSnapshot(); len(calls) != 1 {
+		t.Fatalf("rule_prefilter provider calls = %d, want 1", len(calls))
+	}
+	if resp.GetModel() != fixture.model {
+		t.Fatalf("rule_prefilter model = %q", resp.GetModel())
 	}
 }
 

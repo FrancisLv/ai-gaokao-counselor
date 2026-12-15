@@ -32,7 +32,7 @@ func normalizeRequest(principalID string, req *llmgwv1.ChatRequest) (governedReq
 	if _, allowed := allowedM5aRoles[role]; !allowed {
 		return governedRequest{}, newStableError(
 			codes.InvalidArgument, 400, ReasonRoleNotAllowed,
-			"仅允许 profile、report、verify、policy_qa、rule_extract 与 rule_audit 角色",
+			"仅允许 profile、report、verify、policy_qa、rule_extract、rule_prefilter、rule_audit 与 rule_binding_suggest 角色",
 		)
 	}
 	if strings.TrimSpace(req.GetReleaseId()) == "" ||
@@ -360,6 +360,7 @@ var allowedM5aRoles = map[string]struct{}{
 	"verify":               {},
 	"policy_qa":            {},
 	"rule_extract":         {},
+	"rule_prefilter":       {},
 	"rule_audit":           {},
 	"rule_binding_suggest": {},
 }

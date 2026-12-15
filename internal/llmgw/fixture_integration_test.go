@@ -211,6 +211,11 @@ func (f *llmTestFixture) seedBudget(t *testing.T, tokenLimit, costLimit int64) s
 func applyLLMGatewayMigrations(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyLLMGatewayMigrationsThrough(t, pool, 35)
+	applyLLMGatewayMigration(
+		t,
+		pool,
+		"114_llm_transport_error_detail.sql",
+	)
 }
 
 func applyLLMGatewayMigrationsThrough(t *testing.T, pool *pgxpool.Pool, last int) {

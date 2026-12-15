@@ -217,6 +217,7 @@ func TestChatSchemaFailureSettlesActualUsageWithoutSuccessOutput(t *testing.T) {
 		reservedTokens int64
 		reservedCost   int64
 		attemptStatus  string
+		attemptDetail  string
 	)
 	if err := fixture.pool.QueryRow(context.Background(), `
 		SELECT logical.status,
@@ -224,7 +225,8 @@ func TestChatSchemaFailureSettlesActualUsageWithoutSuccessOutput(t *testing.T) {
 		       budget.cost_settled_micro_usd,
 		       budget.provider_tokens_reserved,
 		       budget.cost_reserved_micro_usd,
-		       attempt.status
+		       attempt.status,
+		       COALESCE(attempt.error_detail, '')
 		FROM llm_logical_call logical
 		JOIN llm_budget_scope budget
 		  ON budget.budget_scope_id = logical.budget_scope_id
@@ -234,11 +236,15 @@ func TestChatSchemaFailureSettlesActualUsageWithoutSuccessOutput(t *testing.T) {
 	).Scan(
 		&callStatus, &settledTokens, &settledCost,
 		&reservedTokens, &reservedCost, &attemptStatus,
+		&attemptDetail,
 	); err != nil {
 		t.Fatalf("读取 schema 失败账本: %v", err)
 	}
 	if callStatus != "FAILED" || attemptStatus != "SUCCEEDED" {
 		t.Fatalf("schema 失败状态 = call %q attempt %q", callStatus, attemptStatus)
+	}
+	if attemptDetail == "" || !strings.Contains(attemptDetail, "summary") {
+		t.Fatalf("schema 失败错误详情 = %q", attemptDetail)
 	}
 	if settledTokens != 15 || settledCost != 20 || reservedTokens != 0 || reservedCost != 0 {
 		t.Fatalf("schema 失败结算 = tokens %d/%d cost %d/%d",

@@ -44,7 +44,7 @@ def _exact_source_substring(text: str, expected: str) -> str:
 
 def _split_major_names(value: str) -> list[str]:
     value = re.sub(
-        r"^.*?还包括",
+        r"^.*?(?:还包括|还包含|包含)",
         "",
         value.strip(),
         count=1,
@@ -59,6 +59,7 @@ def _split_major_names(value: str) -> list[str]:
             lambda match: "类" if "类" in match.group(0) else "",
             name,
         )
+        name = re.sub(r"等$", "", name)
         name = re.sub(r"^到", "", name)
         name = name.strip("。；;，,：: ")
         if not name or name == "等":
@@ -103,10 +104,15 @@ def _line_major_names(
         if "不能录取" not in line and "不予录取" not in line:
             continue
         patterns = (
-            r"(?:不能录取的专业|不予录取的专业)[：:]([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
-            r"不能录取(?!的专业|到)([^。；;]+?)(?:专业)?(?=[。；;]|$)",
-            r"还包括([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
-            r"不能录取到([^。；;]+?)(?:专业)?(?=[。；;]|$)",
+            r"(?:不能录取的专业|不予录取的专业)"
+            r"[：:，,]\s*(?:包含|还包括|还包含)?\s*"
+            r"(?!除)([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"(?:不能录取|不予录取)(?!的专业|到)"
+            r"[：:，,]?\s*(?:包含|还包括|还包含)?\s*"
+            r"(?!除)([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"(?:还包括|还包含|包含)\s*"
+            r"([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"不能录取到([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
         )
         for pattern in patterns:
             for marker in re.finditer(pattern, line):
@@ -115,7 +121,16 @@ def _line_major_names(
 
 
 def _logical_rule_lines(text: str) -> list[str]:
-    lines = [line.strip() for line in text.splitlines()]
+    lines: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        lines.extend(
+            segment.strip()
+            for segment in re.findall(r".+?(?:[。；;]|$)", stripped)
+            if segment.strip()
+        )
     logical: list[str] = []
     index = 0
     while index < len(lines):

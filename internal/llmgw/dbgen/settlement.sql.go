@@ -194,8 +194,9 @@ SET status = 'SUCCEEDED',
     cost_micro_usd = $3,
     provider_request_id = NULLIF($4, ''),
     error_code = $5,
-    finished_at = $6
-WHERE attempt_id = $7::uuid
+    error_detail = $6,
+    finished_at = $7
+WHERE attempt_id = $8::uuid
   AND status = 'IN_PROGRESS'
 `
 
@@ -205,8 +206,9 @@ type MarkAttemptRejectedSucceededParams struct {
 	CostMicroUsd pgtype.Int8
 	Column4      interface{}
 	ErrorCode    pgtype.Text
+	ErrorDetail  string
 	FinishedAt   pgtype.Timestamptz
-	Column7      pgtype.UUID
+	Column8      pgtype.UUID
 }
 
 func (q *Queries) MarkAttemptRejectedSucceeded(ctx context.Context, arg MarkAttemptRejectedSucceededParams) (int64, error) {
@@ -216,8 +218,9 @@ func (q *Queries) MarkAttemptRejectedSucceeded(ctx context.Context, arg MarkAtte
 		arg.CostMicroUsd,
 		arg.Column4,
 		arg.ErrorCode,
+		arg.ErrorDetail,
 		arg.FinishedAt,
-		arg.Column7,
+		arg.Column8,
 	)
 	if err != nil {
 		return 0, err

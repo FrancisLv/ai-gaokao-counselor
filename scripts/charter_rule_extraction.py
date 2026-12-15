@@ -298,6 +298,26 @@ class RuleEvidenceAmbiguous(RuleModelRecoverableError):
     code = "EVIDENCE_QUOTE_AMBIGUOUS"
 
 
+class RulePartialModelOutput(RuleModelRecoverableError):
+    """Some units validated while other units in the same batch did not."""
+
+    def __init__(
+        self,
+        *,
+        outcomes: Sequence["RuleUnitOutcome"],
+        candidates: Sequence[dict[str, Any]],
+        failures: Sequence[tuple[str, str, str, int, int]],
+    ) -> None:
+        self.outcomes = tuple(outcomes)
+        self.candidates = tuple(dict(item) for item in candidates)
+        self.failures = tuple(failures)
+        if not self.failures:
+            raise ValueError("RULE_PARTIAL_OUTPUT_FAILURES_REQUIRED")
+        first = self.failures[0]
+        self.code = first[1] or "RULE_MODEL_OUTPUT_MALFORMED"
+        super().__init__(first[2])
+
+
 @dataclass(frozen=True)
 class RuleUnitOutcome:
     unit_id: str
@@ -377,6 +397,10 @@ class _SharedJobAttemptBudget:
                 return None
             self._attempts += 1
             return self._attempts
+
+    def refund(self) -> None:
+        with self._lock:
+            self._attempts = max(0, self._attempts - 1)
 
     def has_capacity(self) -> bool:
         with self._lock:
@@ -1116,11 +1140,14 @@ def _rule_has_subject_match(rule: Any) -> bool:
 
 _SPECIAL_ADMISSION_TYPE = re.compile(
     r"国家专项计划|地方专项计划|高校专项计划|公费定向师范生|"
-    r"运动训练|足球运动|保送录取优秀运动员|港澳台考生|台湾学测"
+    r"运动训练|足球运动|保送录取优秀运动员|港澳台考生|台湾学测|"
+    r"定向就业(?:生)?|内地新疆高中班|内地西藏班|"
+    r"少数民族预科(?:班|生)?"
 )
 _SPECIAL_ADMISSION_REFERRAL = re.compile(
-    r"(?:相关事宜|招生事宜|有关事项).{0,120}"
-    r"(?:以|按|参照).{0,120}(?:为准|执行|规定)"
+    r"(?:(?:相关事宜|招生事宜|有关事项).{0,120}"
+    r"(?:以|按|参照).{0,120}(?:为准|执行|规定))|"
+    r"(?:(?:按|依照).{0,120}(?:有关规定|规定|办法).{0,60}(?:执行|录取))"
 )
 
 
@@ -1172,6 +1199,10 @@ def _out_of_v1_scope_reason(
 
 _ADVISORY_SCOPE_INHERITANCE = re.compile(
     r"除[^。；;]{0,80}(?:列出)?专业外"
+)
+
+_LANGUAGE_ADVISORY = re.compile(
+    r"外语语种|英语授课|英文教材|英语或法语|全英文|双语教学"
 )
 
 _UNSCOPED_HEALTH_ENFORCEMENT = re.compile(
@@ -2339,6 +2370,7 @@ class SourceUnitCharterRuleExtraction:
                         response,
                     )
                 except Exception:
+                    job_budget.refund()
                     return ()
                 finally:
                     self._record_call_finished(request)
@@ -2693,6 +2725,17 @@ class SourceUnitCharterRuleExtraction:
             record_fragment(task, outcomes, ())
             finish_batch_if_done(task.batch_index)
 
+        def record_partial_failure(
+            task: _ConcurrentUnitTask,
+            partial: RulePartialModelOutput,
+        ) -> None:
+            outcomes, candidates = self._partial_model_output_result(
+                task.units,
+                partial,
+            )
+            record_fragment(task, outcomes, candidates)
+            finish_batch_if_done(task.batch_index)
+
         def units_with_remaining_budget(
             task: _ConcurrentUnitTask,
         ) -> bool:
@@ -2944,11 +2987,14 @@ class SourceUnitCharterRuleExtraction:
                     if stop_requested():
                         interrupted_batches.add(task.batch_index)
                     else:
-                        record_terminal_failure(
-                            task,
-                            code,
-                            str(exc),
-                        )
+                        if isinstance(exc, RulePartialModelOutput):
+                            record_partial_failure(task, exc)
+                        else:
+                            record_terminal_failure(
+                                task,
+                                code,
+                                str(exc),
+                            )
                     return
                 self._record_recovery_progress(
                     request,
@@ -3018,6 +3064,9 @@ class SourceUnitCharterRuleExtraction:
                 return
             if stop_requested():
                 interrupted_batches.add(task.batch_index)
+                return
+            if isinstance(exc, RulePartialModelOutput):
+                record_partial_failure(task, exc)
                 return
             record_fragment(
                 task,
@@ -4313,6 +4362,18 @@ class SourceUnitCharterRuleExtraction:
                         or not budget.job_budget.has_capacity()
                         or budget.batch_attempts >= budget.batch_limit
                     ):
+                        if isinstance(exc, RulePartialModelOutput):
+                            partial_outcomes, partial_candidates = (
+                                self._partial_model_output_result(
+                                    units,
+                                    exc,
+                                )
+                            )
+                            return (
+                                partial_outcomes,
+                                partial_candidates,
+                                budget,
+                            )
                         return (
                             self._batch_failure_outcomes(
                                 units,
@@ -4388,6 +4449,14 @@ class SourceUnitCharterRuleExtraction:
                         }
                     )
                     continue
+                if isinstance(exc, RulePartialModelOutput):
+                    partial_outcomes, partial_candidates = (
+                        self._partial_model_output_result(
+                            units,
+                            exc,
+                        )
+                    )
+                    return partial_outcomes, partial_candidates, budget
                 return (
                     [
                         self._failure_outcome(
@@ -4599,6 +4668,46 @@ class SourceUnitCharterRuleExtraction:
             split_depth=split_depth,
         )
 
+    def _partial_model_output_result(
+        self,
+        units: Sequence[RuleSourceUnit],
+        partial: RulePartialModelOutput,
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        valid_by_id = {
+            outcome.unit_id: outcome for outcome in partial.outcomes
+        }
+        failures_by_id = {
+            failure[0]: failure for failure in partial.failures
+        }
+        outcomes: list[RuleUnitOutcome] = []
+        for unit in units:
+            valid = valid_by_id.get(unit.unit_id)
+            if valid is not None:
+                outcomes.append(valid)
+                continue
+            failure = failures_by_id.get(unit.unit_id)
+            if failure is None:
+                outcomes.append(
+                    self._failure_outcome(
+                        unit.unit_id,
+                        partial.code,
+                        str(partial),
+                        attempt_count=0,
+                        split_depth=0,
+                    )
+                )
+                continue
+            outcomes.append(
+                self._failure_outcome(
+                    unit.unit_id,
+                    failure[1],
+                    failure[2],
+                    attempt_count=failure[3],
+                    split_depth=failure[4],
+                )
+            )
+        return outcomes, list(partial.candidates)
+
     def _validated_output(
         self,
         request: CharterRuleExtractionRequest,
@@ -4654,263 +4763,319 @@ class SourceUnitCharterRuleExtraction:
 
         outcomes: list[RuleUnitOutcome] = []
         candidates: list[dict[str, Any]] = []
+        failures: list[tuple[str, str, str, int, int]] = []
+        first_error: RuleModelRecoverableError | None = None
         for raw_unit in raw_units:
             unit = requested_by_id[str(raw_unit["unit_id"])]
-            disposition = str(raw_unit.get("disposition") or "")
-            if disposition not in MODEL_DISPOSITIONS:
-                raise RuleModelOutputMalformed(
-                    "RULE_MODEL_OUTPUT_MALFORMED: invalid disposition"
+            resolved_attempt_count = (
+                int(
+                    unit_attempts.get(
+                        unit.unit_id,
+                        attempt_count,
+                    )
                 )
-            raw_rules = raw_unit.get("rules")
-            if not isinstance(raw_rules, list):
-                raise RuleModelOutputMalformed(
-                    "RULE_MODEL_OUTPUT_MALFORMED: rules must be an array"
-                )
-            review_note = str(raw_unit.get("review_note") or "")
-            forced_unscoped_health_exception = bool(
-                _UNSCOPED_HEALTH_ENFORCEMENT.search(unit.text)
+                if unit_attempts is not None
+                else attempt_count
             )
-            if forced_unscoped_health_exception:
-                disposition = "UNSUPPORTED"
-                raw_rules = []
-                review_note = (
-                    "原文提出健康状况不符合相关专业要求可不予录取，"
-                    "但未明确可执行条件与专业范围，需要人工处理。"
-                )
-            filtered_raw_rules = [
-                rule
-                for rule in raw_rules
-                if not (
-                    isinstance(rule, Mapping)
-                    and _rule_has_subject_match(rule)
-                )
-            ]
-            if len(filtered_raw_rules) != len(raw_rules):
-                raw_rules = filtered_raw_rules
-                if disposition == "RULE" and not raw_rules:
-                    disposition = "NOT_RELEVANT"
-                    review_note = (
-                        "3+1+2 选科要求由招生计划执行，"
-                        "不属于章程规则抽取范围。"
-                    )
-                else:
-                    review_note = (
-                        review_note
-                        or "已忽略由招生计划执行的选科要求。"
-                    )
-            if disposition == "RULE" and not raw_rules:
-                raise RuleModelOutputMalformed(
-                    "RULE_MODEL_OUTPUT_MALFORMED: RULE requires rules"
-                )
-            if disposition != "RULE" and raw_rules:
-                raise RuleModelOutputMalformed(
-                    "RULE_MODEL_OUTPUT_MALFORMED: non-RULE requires empty rules"
-                )
-            rules: list[dict[str, Any]] = []
-            evidence_items: list[dict[str, Any]] = []
-            for raw_rule in raw_rules:
-                if not isinstance(raw_rule, Mapping):
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: rule must be an object"
-                    )
-                rule = json.loads(json.dumps(raw_rule))
-                if "scope" in rule:
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: "
-                        "model must not provide scope or plan codes"
-                    )
-                scope_basis = str(rule.get("scope_basis") or "")
-                if scope_basis not in {
-                    "ALL_MAJORS_EXPLICIT",
-                    "NAMED_MAJORS",
-                    "MAJOR_GROUP",
-                    "SPECIAL_PLAN",
-                    "UNKNOWN",
-                }:
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: invalid scope_basis"
-                    )
-                major_names = rule.get("major_names")
-                if (
-                    not isinstance(major_names, list)
-                    or any(
-                        not isinstance(name, str)
-                        or not name.strip()
-                        for name in major_names
-                    )
-                    or len(set(major_names)) != len(major_names)
-                ):
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: invalid major_names"
-                    )
-                evidence = self._validated_evidence(
-                    rule.get("evidence"),
+            try:
+                outcome, unit_candidates = self._validated_unit_output(
+                    request,
+                    unit,
+                    raw_unit,
                     requested_by_id,
+                    attempt_count=resolved_attempt_count,
+                    split_depth=split_depth,
                 )
-                has_structured_scope = "major_scope_items" in rule
-                scope_items = self._validated_major_scope_items(
-                    rule.get("major_scope_items"),
-                    major_names=major_names,
-                    evidence=evidence,
-                    units_by_id=requested_by_id,
+            except (
+                RuleModelOutputMalformed,
+                RuleUnitSetMismatch,
+            ) as exc:
+                code = (
+                    str(getattr(exc, "code", "") or "")
+                    or "RULE_MODEL_OUTPUT_MALFORMED"
                 )
-                scope_evidence = tuple(
-                    item
-                    for scope_item in scope_items
-                    for item in scope_item["evidence"]
-                )
-                evidence = tuple(
-                    {
-                        (
-                            str(item.get("source_unit_id") or ""),
-                            str(item.get("quote") or ""),
-                            str(item.get("role") or ""),
-                        ): item
-                        for item in (*evidence, *scope_evidence)
-                    }.values()
-                )
-                if disposition == "RULE" and not evidence:
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: rule evidence is required"
-                    )
-                if disposition == "RULE" and not any(
-                    item["role"] in {"CONDITION", "SUPPORT"}
-                    for item in evidence
-                ):
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: rule requires "
-                        "CONDITION or SUPPORT evidence"
-                    )
-                scope_basis = str(rule.get("scope_basis") or "UNKNOWN")
-                major_names = rule.get("major_names") or []
-                proposed_names = [
-                    str(item["source_name"])
-                    for item in scope_items
-                    if item["relation"] in {"DIRECT", "INHERITED"}
-                ]
-                if has_structured_scope and scope_basis in {
-                    "NAMED_MAJORS",
-                    "MAJOR_GROUP",
-                    "SPECIAL_PLAN",
-                } and not proposed_names:
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: named scope requires "
-                        "a DIRECT or INHERITED scope item"
-                    )
-                if (
-                    has_structured_scope
-                    and scope_basis == "ALL_MAJORS_EXPLICIT"
-                    and not any(
-                        item["relation"] == "ALL_MAJORS"
-                        for item in scope_items
-                    )
-                ):
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: ALL_MAJORS requires "
-                        "an ALL_MAJORS scope item"
-                    )
-                if major_names != list(dict.fromkeys(proposed_names)):
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: major_names must equal "
-                        "DIRECT and INHERITED scope items"
-                    )
-                if (
-                    disposition == "RULE"
-                    and (scope_basis != "UNKNOWN" or major_names)
-                    and not any(
-                        item["role"] == "MAJOR_SCOPE"
-                        for item in evidence
-                    )
-                ):
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: named rule scope "
-                        "requires MAJOR_SCOPE evidence"
-                    )
-                rule["evidence"] = list(evidence)
-                rule["major_scope_items"] = list(scope_items)
-                rule["excluded_major_names"] = [
-                    str(item["source_name"])
-                    for item in scope_items
-                    if item["relation"] == "EXCLUDED"
-                ]
-                if _uses_semantic_requirement_contract(request.policy):
-                    _compile_semantic_requirement(
-                        rule,
-                        request.policy.profile_fields,
-                        "\n".join(
-                            str(item.get("quote") or "")
-                            for item in evidence
-                            if item.get("role") in {
-                                "CONDITION",
-                                "SUPPORT",
-                            }
-                        ),
-                    )
-                else:
-                    _compile_controlled_rule_expression(rule, evidence)
-                rules.append(rule)
-                evidence_items.extend(evidence)
-                candidates.append(
-                    self._candidate_for_rule(
-                        request,
-                        unit,
-                        rule,
+                failures.append(
+                    (
+                        unit.unit_id,
+                        code,
+                        str(exc),
+                        resolved_attempt_count,
+                        split_depth,
                     )
                 )
-            failure_code = ""
-            failure_message = ""
-            if disposition == "UNSUPPORTED":
-                failure_code = "RULE_MODEL_UNSUPPORTED"
-                failure_message = review_note
-            raw_advisories = (
-                []
-                if forced_unscoped_health_exception
-                else raw_unit.get("advisories", [])
+                if first_error is None:
+                    first_error = exc
+                continue
+            outcomes.append(outcome)
+            candidates.extend(unit_candidates)
+        if failures:
+            if outcomes:
+                raise RulePartialModelOutput(
+                    outcomes=outcomes,
+                    candidates=candidates,
+                    failures=failures,
+                )
+            if first_error is not None:
+                raise first_error
+        return outcomes, candidates
+
+    def _validated_unit_output(
+        self,
+        request: CharterRuleExtractionRequest,
+        unit: RuleSourceUnit,
+        raw_unit: Mapping[str, Any],
+        requested_by_id: Mapping[str, RuleSourceUnit],
+        *,
+        attempt_count: int,
+        split_depth: int,
+    ) -> tuple[RuleUnitOutcome, list[dict[str, Any]]]:
+        disposition = str(raw_unit.get("disposition") or "")
+        if disposition not in MODEL_DISPOSITIONS:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: invalid disposition"
             )
-            if not isinstance(raw_advisories, list):
-                raise RuleModelOutputMalformed(
-                    "RULE_MODEL_OUTPUT_MALFORMED: advisories must be an array"
+        raw_rules = raw_unit.get("rules")
+        if not isinstance(raw_rules, list):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: rules must be an array"
+            )
+        review_note = str(raw_unit.get("review_note") or "")
+        forced_unscoped_health_exception = bool(
+            _UNSCOPED_HEALTH_ENFORCEMENT.search(unit.text)
+        )
+        if forced_unscoped_health_exception:
+            disposition = "UNSUPPORTED"
+            raw_rules = []
+            review_note = (
+                "原文提出健康状况不符合相关专业要求可不予录取，"
+                "但未明确可执行条件与专业范围，需要人工处理。"
+            )
+        filtered_raw_rules = [
+            rule
+            for rule in raw_rules
+            if not (
+                isinstance(rule, Mapping)
+                and _rule_has_subject_match(rule)
+            )
+        ]
+        if len(filtered_raw_rules) != len(raw_rules):
+            raw_rules = filtered_raw_rules
+            if disposition == "RULE" and not raw_rules:
+                disposition = "NOT_RELEVANT"
+                review_note = (
+                    "3+1+2 选科要求由招生计划执行，"
+                    "不属于章程规则抽取范围。"
                 )
-            advisories: list[dict[str, Any]] = []
-            if disposition == "ADVISORY":
-                advisories = [
-                    self._validated_advisory(
-                        request,
-                        unit,
-                        advisory,
-                        requested_by_id,
-                    )
-                    for advisory in raw_advisories
-                ]
-            elif raw_advisories:
+            else:
+                review_note = (
+                    review_note
+                    or "已忽略由招生计划执行的选科要求。"
+                )
+        if disposition == "RULE" and not raw_rules:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: RULE requires rules"
+            )
+        if disposition != "RULE" and raw_rules:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: non-RULE requires empty rules"
+            )
+        rules: list[dict[str, Any]] = []
+        evidence_items: list[dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
+        for raw_rule in raw_rules:
+            if not isinstance(raw_rule, Mapping):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: rule must be an object"
+                )
+            rule = json.loads(json.dumps(raw_rule))
+            if "scope" in rule:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: "
-                    "non-ADVISORY requires empty advisories"
+                    "model must not provide scope or plan codes"
                 )
-            outcomes.append(
-                RuleUnitOutcome(
-                    unit_id=unit.unit_id,
-                    disposition=disposition,
-                    rules=tuple(rules),
-                    evidence=tuple(evidence_items),
-                    review_note=review_note,
-                    failure_code=failure_code,
-                    failure_message=failure_message,
-                    attempt_count=(
-                        int(
-                            unit_attempts.get(
-                                unit.unit_id,
-                                attempt_count,
-                            )
-                        )
-                        if unit_attempts is not None
-                        else attempt_count
+            scope_basis = str(rule.get("scope_basis") or "")
+            if scope_basis not in {
+                "ALL_MAJORS_EXPLICIT",
+                "NAMED_MAJORS",
+                "MAJOR_GROUP",
+                "SPECIAL_PLAN",
+                "UNKNOWN",
+            }:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: invalid scope_basis"
+                )
+            major_names = rule.get("major_names")
+            if (
+                not isinstance(major_names, list)
+                or any(
+                    not isinstance(name, str)
+                    or not name.strip()
+                    for name in major_names
+                )
+                or len(set(major_names)) != len(major_names)
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: invalid major_names"
+                )
+            evidence = self._validated_evidence(
+                rule.get("evidence"),
+                requested_by_id,
+            )
+            has_structured_scope = "major_scope_items" in rule
+            scope_items = self._validated_major_scope_items(
+                rule.get("major_scope_items"),
+                major_names=major_names,
+                evidence=evidence,
+                units_by_id=requested_by_id,
+            )
+            scope_evidence = tuple(
+                item
+                for scope_item in scope_items
+                for item in scope_item["evidence"]
+            )
+            evidence = tuple(
+                {
+                    (
+                        str(item.get("source_unit_id") or ""),
+                        str(item.get("quote") or ""),
+                        str(item.get("role") or ""),
+                    ): item
+                    for item in (*evidence, *scope_evidence)
+                }.values()
+            )
+            if disposition == "RULE" and not evidence:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: rule evidence is required"
+                )
+            if disposition == "RULE" and not any(
+                item["role"] in {"CONDITION", "SUPPORT"}
+                for item in evidence
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: rule requires "
+                    "CONDITION or SUPPORT evidence"
+                )
+            scope_basis = str(rule.get("scope_basis") or "UNKNOWN")
+            major_names = rule.get("major_names") or []
+            proposed_names = [
+                str(item["source_name"])
+                for item in scope_items
+                if item["relation"] in {"DIRECT", "INHERITED"}
+            ]
+            if has_structured_scope and scope_basis in {
+                "NAMED_MAJORS",
+                "MAJOR_GROUP",
+                "SPECIAL_PLAN",
+            } and not proposed_names:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: named scope requires "
+                    "a DIRECT or INHERITED scope item"
+                )
+            if (
+                has_structured_scope
+                and scope_basis == "ALL_MAJORS_EXPLICIT"
+                and not any(
+                    item["relation"] == "ALL_MAJORS"
+                    for item in scope_items
+                )
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: ALL_MAJORS requires "
+                    "an ALL_MAJORS scope item"
+                )
+            if major_names != list(dict.fromkeys(proposed_names)):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: major_names must equal "
+                    "DIRECT and INHERITED scope items"
+                )
+            if (
+                disposition == "RULE"
+                and (scope_basis != "UNKNOWN" or major_names)
+                and not any(
+                    item["role"] == "MAJOR_SCOPE"
+                    for item in evidence
+                )
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: named rule scope "
+                    "requires MAJOR_SCOPE evidence"
+                )
+            rule["evidence"] = list(evidence)
+            rule["major_scope_items"] = list(scope_items)
+            rule["excluded_major_names"] = [
+                str(item["source_name"])
+                for item in scope_items
+                if item["relation"] == "EXCLUDED"
+            ]
+            if _uses_semantic_requirement_contract(request.policy):
+                _compile_semantic_requirement(
+                    rule,
+                    request.policy.profile_fields,
+                    "\n".join(
+                        str(item.get("quote") or "")
+                        for item in evidence
+                        if item.get("role") in {
+                            "CONDITION",
+                            "SUPPORT",
+                        }
                     ),
-                    split_depth=split_depth,
-                    advisories=tuple(advisories),
+                )
+            else:
+                _compile_controlled_rule_expression(rule, evidence)
+            rules.append(rule)
+            evidence_items.extend(evidence)
+            candidates.append(
+                self._candidate_for_rule(
+                    request,
+                    unit,
+                    rule,
                 )
             )
-        return outcomes, candidates
+        failure_code = ""
+        failure_message = ""
+        if disposition == "UNSUPPORTED":
+            failure_code = "RULE_MODEL_UNSUPPORTED"
+            failure_message = review_note
+        raw_advisories = (
+            []
+            if forced_unscoped_health_exception
+            else raw_unit.get("advisories", [])
+        )
+        if not isinstance(raw_advisories, list):
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: advisories must be an array"
+            )
+        advisories: list[dict[str, Any]] = []
+        if disposition in {"RULE", "ADVISORY"}:
+            advisories = [
+                self._validated_advisory(
+                    request,
+                    unit,
+                    advisory,
+                    requested_by_id,
+                )
+                for advisory in raw_advisories
+            ]
+        elif raw_advisories:
+            raise RuleModelOutputMalformed(
+                "RULE_MODEL_OUTPUT_MALFORMED: "
+                "only RULE or ADVISORY may carry advisories"
+            )
+        return (
+            RuleUnitOutcome(
+                unit_id=unit.unit_id,
+                disposition=disposition,
+                rules=tuple(rules),
+                evidence=tuple(evidence_items),
+                review_note=review_note,
+                failure_code=failure_code,
+                failure_message=failure_message,
+                attempt_count=attempt_count,
+                split_depth=split_depth,
+                advisories=tuple(advisories),
+            ),
+            candidates,
+        )
 
     def _validated_advisory(
         self,
@@ -4924,7 +5089,7 @@ class SourceUnitCharterRuleExtraction:
                 "RULE_MODEL_OUTPUT_MALFORMED: advisory must be an object"
             )
         kind = str(raw.get("kind") or "")
-        if kind != "HEALTH":
+        if kind not in {"HEALTH", "LANGUAGE"}:
             raise RuleModelOutputMalformed(
                 "RULE_MODEL_OUTPUT_MALFORMED: unsupported advisory kind"
             )
@@ -4934,6 +5099,10 @@ class SourceUnitCharterRuleExtraction:
                 "RULE_MODEL_OUTPUT_MALFORMED: "
                 "advisory condition_text is invalid"
             )
+        # Published v5 transport schema only emits HEALTH; classify foreign
+        # language cautions deterministically without changing model inputs.
+        if _LANGUAGE_ADVISORY.search(condition_text):
+            kind = "LANGUAGE"
         scope_basis = str(raw.get("scope_basis") or "")
         if scope_basis not in {
             "NAMED_MAJORS",

@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.0 |
+| 版本 | v1.1 |
 | 状态 | 已实现，湖南农业大学第十六条完成端到端验收 |
 | 上游 | [PRD FR-18](../prd.md)、[ADR-0072](../adr/0072-display-structured-eligibility-advisories.md) |
 | 关联 | [Eligibility Rules Contract](./eligibility-rules-contract.md)、[Charter Import Contract](./charter-import-contract.md)、[Evidence Contract](./evidence-contract.md) |
@@ -34,7 +34,7 @@ EligibilityAdvisory
   advisory_key: stable ASCII string
   revision_id: UUID
   source_unit_id: string
-  kind: HEALTH
+  kind: HEALTH | LANGUAGE
   condition_text: string
   message: string
   severity: CAUTION
@@ -49,6 +49,8 @@ EligibilityAdvisory
 约束：
 
 - `severity` 在 V1 只有 `CAUTION`，不制造高中低精度。
+- `kind=HEALTH` 表示体检健康提醒；`kind=LANGUAGE` 表示外语语种、英文教材或英语授课等
+  语言相关提醒。
 - `audience_field/audience_values` 仅用于展示个性化，不用于资格裁决。
 - `scope_basis=ALL_MAJORS_EXPLICIT` 时必须提供明确的全专业原文证据。
 - `scope_basis=NAMED_MAJORS` 时专业名称必须逐字来自原文或由原文引用关系确定性继承。
@@ -87,8 +89,11 @@ EligibilityAdvisoryBinding
 
 ## 3. 抽取与审核
 
-1. 来源单元仍先得到 `ADVISORY` 处置。
-2. 来源单元模型对 `ADVISORY` 返回零到多条提醒对象；具有两个独立条件时返回两条。
+1. 纯提醒来源单元使用 `ADVISORY` 处置；同一条款若同时包含硬规则和提醒，使用 `RULE`
+   处置并同时保留 `rules` 与 `advisories`，两者独立校验和持久化。
+2. 来源单元模型对提醒返回零到多条提醒对象；具有两个独立条件时返回两条。已发布的 v5
+   传输 Schema 仍只发送 `HEALTH`，运行器可按条件文本把外语语种/授课语言提醒确定性归类
+   为 `LANGUAGE`，不改变模型输入契约。
 3. 确定性校验器验证证据 span、专业名称、全专业依据和引用继承。
    `POLICY_SCOPED` 还需验证政策身份唯一，并确认每个明确引用的政策条款都存在。
 4. 审核页使用独立的“资格风险提醒”任务卡，不进入硬规则任务或覆盖类型签字。

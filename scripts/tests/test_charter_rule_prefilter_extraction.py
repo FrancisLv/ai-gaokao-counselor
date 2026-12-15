@@ -257,6 +257,73 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         )
         self.assertEqual(reporter.active_calls, 0)
 
+    def test_failed_prefilter_does_not_consume_main_recovery_budget(
+        self,
+    ) -> None:
+        unit = make_unit(
+            "rsu_000000000000000000000001",
+            "学校地址位于长沙市。",
+        )
+
+        class FlakyMainModel:
+            def __init__(self):
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                if len(self.requests) == 1:
+                    raise MODULE.RuleModelSchemaRejected(
+                        "first response rejected"
+                    )
+                return {
+                    "units": [
+                        {
+                            "unit_id": item.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "与资格规则无关。",
+                        }
+                        for item in request.units
+                    ]
+                }
+
+        class FailingPrefilterModel:
+            def __init__(self):
+                self.requests = []
+
+            def prefilter_units(self, request):
+                self.requests.append(request)
+                raise RuntimeError("ROLE_NOT_ALLOWED")
+
+        main = FlakyMainModel()
+        prefilter = FailingPrefilterModel()
+        request = build_request(
+            [unit],
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_SHADOW,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                model_attempt_min_headroom=0,
+                model_attempt_headroom_ratio=0.0,
+                max_singleton_attempts=2,
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 1)
+        self.assertEqual(len(main.requests), 2)
+        self.assertEqual(result.unit_outcomes[0].disposition, "NOT_RELEVANT")
+        self.assertEqual(
+            result.prefilter_observations[0]["effective_reason"],
+            "PREFILTER_UNAVAILABLE",
+        )
+
     def test_shadow_records_safe_skip_but_still_sends_all_to_main(
         self,
     ) -> None:

@@ -95,6 +95,7 @@ func (s *Service) executeProviderAttempts(
 			if err != nil {
 				return nil, s.settleSchemaFailure(
 					ctx, prepared, result, actualCostMicroUSD, actualTokens,
+					err,
 				)
 			}
 			result.StructuredOutput = structuredOutput

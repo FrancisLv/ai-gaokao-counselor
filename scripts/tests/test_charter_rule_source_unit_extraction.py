@@ -987,6 +987,174 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertTrue(advisory["advisory_key"].startswith("advisory_"))
         self.assertEqual(result.candidates, ())
 
+    def test_rule_and_language_advisory_can_coexist_in_one_unit(self) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 外语语种要求\n"
+            "英语专业只招收外语语种为英语的考生。"
+            "计算机科学与技术专业入学后部分课程采用英文教材和英语授课，"
+            "外语语种为非英语的考生请慎重报考。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            hard_quote = "英语专业只招收外语语种为英语的考生。"
+            advisory_quote = (
+                "计算机科学与技术专业入学后部分课程采用英文教材和英语授课，"
+                "外语语种为非英语的考生请慎重报考。"
+            )
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "english_major_language",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "requirement": {
+                                    "kind": "ALLOWED_VALUES",
+                                    "field": "foreign_language",
+                                    "values": ["英语"],
+                                },
+                                "reason_code": "FOREIGN_LANGUAGE_REQUIREMENT",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": hard_quote,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": hard_quote,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": (
+                                    "外语语种为非英语的考生请慎重报考"
+                                ),
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["计算机科学与技术"],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": advisory_quote,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": advisory_quote,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": (
+                            "同一条款同时包含英语专业硬规则和英文授课提醒。"
+                        ),
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v3",
+                prompt_version="v5",
+                schema_key="m8_rule_extract_units_v4",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(outcome.disposition, "RULE")
+        self.assertEqual(len(outcome.rules), 1)
+        self.assertEqual(len(outcome.advisories), 1)
+        self.assertEqual(outcome.advisories[0]["kind"], "LANGUAGE")
+        self.assertEqual(
+            outcome.advisories[0]["major_names"],
+            ["计算机科学与技术"],
+        )
+
+    def test_valid_unit_survives_malformed_sibling_in_same_batch(self) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 学校地址\n"
+            "学校地址为湖南省长沙市。\n"
+            "第二条 外语要求\n"
+            "英语专业只招收外语语种为英语的考生。\n"
+        )
+
+        def respond(request):
+            return {
+                "units": [
+                    (
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "学校地址与资格无关。",
+                        }
+                        if "学校地址" in unit.text
+                        else {
+                            "unit_id": unit.unit_id,
+                            "disposition": "RULE",
+                            "rules": [],
+                            "review_note": "格式错误的规则单元。",
+                        }
+                    )
+                    for unit in request.units
+                ]
+            }
+
+        request = source_unit_request(text, ScriptedUnitModel(respond))
+        request = replace(
+            request,
+            policy=replace(request.policy, max_split_depth=0),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        outcomes = {
+            outcome.unit_id: outcome for outcome in result.unit_outcomes
+        }
+        self.assertEqual(len(outcomes), 2)
+        valid = next(
+            outcome
+            for outcome in outcomes.values()
+            if outcome.disposition == "NOT_RELEVANT"
+        )
+        invalid = next(
+            outcome
+            for outcome in outcomes.values()
+            if outcome.unit_id != valid.unit_id
+        )
+        self.assertEqual(invalid.disposition, "UNSUPPORTED")
+        self.assertEqual(
+            invalid.failure_code,
+            "RULE_MODEL_OUTPUT_MALFORMED",
+        )
+
     def test_advisory_scope_inherits_previous_named_major_set(self) -> None:
         text = (
             "第一章 录取规则\n"
@@ -1690,6 +1858,36 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         ]
         self.assertEqual(len(requested_texts), 1)
         self.assertIn("英语专业限招英语语种考生", requested_texts[0])
+
+    def test_special_admission_referral_types_are_out_of_v1_scope(
+        self,
+    ) -> None:
+        text = (
+            "第五章 录取原则\n"
+            "第四条 定向就业及预科招生\n"
+            "定向就业生、内地新疆高中班、内地西藏班和少数民族预科生等录取"
+            "按教育部有关规定及学校制定的具体招生办法执行。其中，"
+            "录取为定向就业生的考生须签署定向就业协议书。\n"
+        )
+
+        class MustNotCallModel:
+            def extract_units(self, request):
+                raise AssertionError(
+                    f"deterministic out-of-scope unit reached model: {request}"
+                )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, MustNotCallModel())
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
 
     def test_art_special_admission_provincial_exam_score_skips_model(
         self,
