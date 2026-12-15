@@ -9696,3 +9696,52 @@ Schema、模型、Skill 和并发调度不变。
 - `make py-check py-test` 通过（320 项，14 项依赖独立 DSN 的测试按规则跳过）；
   `make build check test` 通过；前端 172 项测试与生产构建通过。
 - 一次性测试库和临时依赖链接已清理；未修改真实测试库中的策略或业务数据。
+
+## 330. 清理中国农业大学章程并部署规则抽取进度能力
+
+**日期与范围**：2026-12-15。停止旧 worker 正在执行的中国农业大学抽取，删除该校招生章程
+和已抽取规则，应用最终迁移并部署集成分支的 Gateway、前端和 worker。
+
+### 现场问题
+
+- 原运行服务仍指向原工作区 `/private/tmp/ai-gaokao-redeploy-20261213`，没有加载
+  `codex/rule-extraction-efficiency`，因此中国农业大学抽取任务虽处于 `EXTRACTING`，
+  但没有批次计划、检查点和进度记录，页面也无法显示进度。
+- 该旧批次为 `51d3edb4-b133-430d-beaa-a12953a1e492`，导入为
+  `charter_import_c988a78aa3c81337`，原始章程 revision 为
+  `32fc9c9f-fb7d-43e4-8795-d525e2f034c8`。
+
+### 备份与定向清理
+
+- 卸载旧 `charter-extract-worker`，停止当前任务不再写库。
+- 完整测试库备份：`/private/tmp/ai-gaokao-cau-cleanup-20261215/pre-cleanup-and-deploy.dump`；
+  launchd 原配置备份同目录 `launchd/`；清理 SQL 为 `cleanup_cau.sql`，并先执行回滚演练。
+- 清理仅针对 `university_id = 2578` 中国农业大学：删除 1 个章程身份、1 个修订版、1 个导入
+  批次、1 个抽取批次及其候选/覆盖/模板/规则集等依赖；175 条招生计划保留，其他 4 所学校
+  数据保持不变。
+- 原始章程文件已从运行对象存储移出并保存在
+  `/private/tmp/ai-gaokao-cau-removed-20261215/`，可恢复。
+
+### 迁移修复与部署
+
+- 测试库成功应用迁移 123、124。迁移 125 首次应用时被 policy 不可变触发器阻止回填既有
+  ACTIVE policy 的 `model_id`/`extraction_skill_sha256`；随后修复为事务内临时禁用并恢复
+  触发器、允许新增列重入，提交 `1a72d1f`，并成功完成迁移。
+- 部署 worktree 为
+  `/private/tmp/ai-gaokao-rule-extraction-efficiency-integration-20261215`，分支
+  `codex/rule-extraction-efficiency`；执行 `make build` 构建新 Gateway 二进制，并建立
+  `frontend/node_modules` 依赖链接。
+- Gateway、前端和 worker 的 launchd plist 已切换到该部署 worktree；Gateway 的
+  `CHARTER_STORAGE_DIR` 继续指向原对象目录，避免迁移历史章程对象。
+- 三项服务均为 `running`，Gateway `127.0.0.1:18002` 与前端 `5173` 端口正常。
+
+### 部署后核对
+
+- 中国农业大学章程身份、修订版、导入、抽取批次和模板均为 0；招生计划仍为 175 条；其他
+  4 所学校章程身份保留。
+- worker 从数据库解析到的 ACTIVE policy 为
+  `rule_extract_2025_c4_restored_20261215`：并发 4、模型 `deepseek-v4-pro`、抽取
+  `source-unit-v3`、Prompt v5、Schema v1、`source-units-v5`、`hard-cues-v4`；
+  Skill 哈希为 `45736a9ba0a81c261f56eb77f774fef4fa38774dacc8215109452bf25aaa3dd9`。
+- 预筛保持 `DISABLED`，未在缺少签字质量证明时启用；迁移 125 已清空历史并发 policy 误用
+  的影子字段，不可变触发器恢复启用。
