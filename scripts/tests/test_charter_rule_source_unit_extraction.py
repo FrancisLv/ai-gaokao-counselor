@@ -114,6 +114,10 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             MODULE.source_unit_model_attempt_limit(policy, 764),
             84,
         )
+        self.assertEqual(
+            MODULE.source_unit_model_attempt_limit(policy, 24),
+            14,
+        )
 
     def test_extractor_uses_policy_unitization_and_hard_cue_versions(
         self,

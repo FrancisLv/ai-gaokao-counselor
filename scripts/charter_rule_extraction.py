@@ -150,7 +150,7 @@ class CharterRuleExtractionPolicy:
     max_singleton_attempts: int = 2
     max_split_depth: int = 8
     model_attempt_headroom_ratio: float = 0.3
-    model_attempt_min_headroom: int = 8
+    model_attempt_min_headroom: int = 12
     max_model_attempts: int = 0
     batch_concurrency: int = 1
     transport_retry_backoff_seconds: float = 0.25
