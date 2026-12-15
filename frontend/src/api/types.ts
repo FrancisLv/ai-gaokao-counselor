@@ -1224,6 +1224,7 @@ export interface CharterRuleReviewSourceUnit {
   hard_cue: boolean;
   hard_cue_kinds: string[];
   disposition: string;
+  disposition_source?: string;
   disposition_rationale?: string;
   decided_by?: string;
   failure_code?: string;
@@ -1241,6 +1242,16 @@ export interface CharterRuleReviewSourceUnit {
     major_code: string;
     major_name: string;
   }>;
+  prefilter_mode?: string;
+  prefilter_policy_version?: string;
+  prefilter_version?: string;
+  prefilter_attestation_id?: string;
+  prefilter_proposed_route?: string;
+  prefilter_effective_route?: string;
+  prefilter_confidence?: number;
+  prefilter_reason_code?: string;
+  prefilter_safe_skip_eligible?: boolean;
+  prefilter_forced_main_reason?: string;
   structure_block_id?: string;
   parse_structure_sha256?: string;
   quality_policy_version?: string;

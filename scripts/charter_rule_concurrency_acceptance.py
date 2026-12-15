@@ -889,7 +889,8 @@ def activate_batch_concurrency_policy(
                    schema_version, unitization_version,
                    hard_cue_inventory_version, batch_concurrency,
                    prefilter_mode, prefilter_prompt_version,
-                   prefilter_schema_version, prefilter_route_version
+                   prefilter_schema_version, prefilter_route_version,
+                   prefilter_attestation_id
             FROM charter_rule_extraction_rollout_policy
             WHERE status = 'ACTIVE'
             FOR UPDATE
@@ -967,6 +968,11 @@ def activate_batch_concurrency_policy(
             if existing_policy is not None
             else ""
         )
+        prefilter_attestation_id = (
+            existing_policy["prefilter_attestation_id"]
+            if existing_policy is not None
+            else None
+        )
         conn.execute(
             """
             INSERT INTO charter_rule_extraction_rollout_policy (
@@ -975,13 +981,14 @@ def activate_batch_concurrency_policy(
                 hard_cue_inventory_version, batch_concurrency,
                 prefilter_mode, prefilter_prompt_version,
                 prefilter_schema_version, prefilter_route_version,
+                prefilter_attestation_id,
                 activated_by, eval_run_identity,
                 eval_dataset_version, eval_dataset_sha256,
                 shadow_batch_id, shadow_review_sha256,
                 predecessor_policy_version, status
             ) VALUES (
                 %s, 'SOURCE_UNIT', %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s,
+                %s, %s, %s, %s, %s,
                 %s, %s, %s, %s, %s::uuid, %s, NULLIF(%s, ''), 'ACTIVE'
             )
             """,
@@ -997,6 +1004,7 @@ def activate_batch_concurrency_policy(
                 prefilter_prompt_version,
                 prefilter_schema_version,
                 prefilter_route_version,
+                prefilter_attestation_id,
                 activated_by,
                 Jsonb(eval_identity),
                 "concurrency-acceptance:"
@@ -1014,6 +1022,7 @@ def activate_batch_concurrency_policy(
                    hard_cue_inventory_version, batch_concurrency,
                    prefilter_mode, prefilter_prompt_version,
                    prefilter_schema_version, prefilter_route_version,
+                   prefilter_attestation_id,
                    predecessor_policy_version, status
             FROM charter_rule_extraction_rollout_policy
             WHERE policy_version = %s
@@ -1089,13 +1098,14 @@ def activate_serial_concurrency_rollback(
                 hard_cue_inventory_version, batch_concurrency,
                 prefilter_mode, prefilter_prompt_version,
                 prefilter_schema_version, prefilter_route_version,
+                prefilter_attestation_id,
                 activated_by, eval_run_identity,
                 eval_dataset_version, eval_dataset_sha256,
                 shadow_batch_id, shadow_review_sha256,
                 predecessor_policy_version, status
             ) VALUES (
                 %s, %s, %s, %s, %s, %s, %s, 1,
-                %s, %s, %s, %s,
+                %s, %s, %s, %s, %s,
                 %s, %s, 'concurrency-rollback', %s,
                 NULL, %s, %s, 'ACTIVE'
             )
@@ -1112,6 +1122,7 @@ def activate_serial_concurrency_rollback(
                 active["prefilter_prompt_version"],
                 active["prefilter_schema_version"],
                 active["prefilter_route_version"],
+                active["prefilter_attestation_id"],
                 activated_by,
                 Jsonb(
                     {
@@ -1134,6 +1145,7 @@ def activate_serial_concurrency_rollback(
                    hard_cue_inventory_version, batch_concurrency,
                    prefilter_mode, prefilter_prompt_version,
                    prefilter_schema_version, prefilter_route_version,
+                   prefilter_attestation_id,
                    predecessor_policy_version, status
             FROM charter_rule_extraction_rollout_policy
             WHERE policy_version = %s

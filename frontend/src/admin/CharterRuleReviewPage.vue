@@ -3003,6 +3003,18 @@ function parseDiagnosticLocation(
                 {{ (clause.sourceUnit.affected_major_names ?? []).join("、") }}
               </span>
               <span
+                v-if="
+                  clause.sourceUnit?.disposition === 'NOT_RELEVANT' &&
+                  clause.sourceUnit?.disposition_source ===
+                    'PREFILTER_SAFE_SKIP_V1'
+                "
+                class="admin-status"
+                data-tone="info"
+                :title="`预筛版本：${clause.sourceUnit.prefilter_version || '未知'}；质量证明：${clause.sourceUnit.prefilter_attestation_id || '缺失'}`"
+              >
+                预筛安全跳过
+              </span>
+              <span
                 v-for="feedback in feedbackForClause(clause)"
                 :key="feedback.feedback_id"
                 class="feedback-status"

@@ -88,24 +88,28 @@ class RuleExtractionCheckpoint:
     candidates: tuple[Mapping[str, Any], ...]
     attempt_count: int
     recovery_path: tuple[Mapping[str, Any], ...] = ()
+    prefilter_observations: tuple[Mapping[str, Any], ...] = ()
     completed_at: str = ""
 
     @property
     def content_sha256(self) -> str:
-        return sha256_json(
-            {
-                "batch_id": self.batch_id,
-                "initial_batch_index": self.initial_batch_index,
-                "source_revision_id": self.source_revision_id,
-                "identity": self.identity.as_dict(),
-                "context_sha256": self.context_sha256,
-                "unit_ids": list(self.unit_ids),
-                "outcomes": _jsonable(self.outcomes),
-                "candidates": _jsonable(self.candidates),
-                "attempt_count": self.attempt_count,
-                "recovery_path": _jsonable(self.recovery_path),
-            }
-        )
+        payload = {
+            "batch_id": self.batch_id,
+            "initial_batch_index": self.initial_batch_index,
+            "source_revision_id": self.source_revision_id,
+            "identity": self.identity.as_dict(),
+            "context_sha256": self.context_sha256,
+            "unit_ids": list(self.unit_ids),
+            "outcomes": _jsonable(self.outcomes),
+            "candidates": _jsonable(self.candidates),
+            "attempt_count": self.attempt_count,
+            "recovery_path": _jsonable(self.recovery_path),
+        }
+        if self.prefilter_observations:
+            payload["prefilter_observations"] = _jsonable(
+                self.prefilter_observations
+            )
+        return sha256_json(payload)
 
 
 class RuleExtractionCheckpointStore(Protocol):
@@ -201,7 +205,8 @@ class PostgresRuleExtractionCheckpointStore:
                        hard_cue_inventory_version,
                        max_units_per_request, context_sha256,
                        unit_ids, outcomes, candidates, attempt_count,
-                       recovery_path, checkpoint_sha256, completed_at
+                       recovery_path, prefilter_observations,
+                       checkpoint_sha256, completed_at
                 FROM rule_extraction_batch_checkpoint
                 WHERE batch_id = %s::uuid
                 ORDER BY initial_batch_index
@@ -246,6 +251,10 @@ class PostgresRuleExtractionCheckpointStore:
                 dict(item)
                 for item in (row["recovery_path"] or [])
             )
+            prefilter_observations = tuple(
+                dict(item)
+                for item in (row["prefilter_observations"] or [])
+            )
             completed_at = row["completed_at"]
             checkpoint = RuleExtractionCheckpoint(
                 batch_id=str(row["batch_id"]),
@@ -264,6 +273,7 @@ class PostgresRuleExtractionCheckpointStore:
                 candidates=candidates,
                 attempt_count=int(row["attempt_count"]),
                 recovery_path=recovery_path,
+                prefilter_observations=prefilter_observations,
                 completed_at=(
                     completed_at.isoformat()
                     if completed_at is not None
@@ -302,12 +312,13 @@ class PostgresRuleExtractionCheckpointStore:
                     hard_cue_inventory_version,
                     max_units_per_request, context_sha256,
                     unit_ids, unit_ids_sha256, outcomes, candidates,
-                    attempt_count, recovery_path, checkpoint_sha256
+                    attempt_count, recovery_path,
+                    prefilter_observations, checkpoint_sha256
                 ) VALUES (
                     %s::uuid, %s, %s::uuid, %s, %s,
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s
                 )
                 ON CONFLICT (batch_id, initial_batch_index)
                 DO NOTHING
@@ -336,6 +347,9 @@ class PostgresRuleExtractionCheckpointStore:
                     Jsonb(list(checkpoint.candidates)),
                     checkpoint.attempt_count,
                     Jsonb(list(checkpoint.recovery_path)),
+                    Jsonb(
+                        list(checkpoint.prefilter_observations)
+                    ),
                     checkpoint_sha256,
                 ),
             ).fetchone()

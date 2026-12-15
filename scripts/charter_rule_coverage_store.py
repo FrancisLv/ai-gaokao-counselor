@@ -635,17 +635,21 @@ def persist_source_unit_extraction(
                     "RULE_PREFILTER_OBSERVATION_UNIT_UNKNOWN:"
                     + unit_id
                 )
+            prefilter_attestation_id = str(
+                observation.get("prefilter_attestation_id") or ""
+            ).strip() or None
             conn.execute(
                 """
                 INSERT INTO rule_extraction_prefilter_observation (
                     batch_id, unit_id, prefilter_policy_version,
                     prefilter_mode, prefilter_version,
+                    prefilter_attestation_id,
                     proposed_route, effective_route, confidence,
                     reason_code, safe_skip_eligible,
                     forced_main_reason
                 ) VALUES (
                     %s::uuid, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s
+                    %s, %s, %s, %s
                 )
                 ON CONFLICT (batch_id, unit_id) DO NOTHING
                 """,
@@ -664,6 +668,7 @@ def persist_source_unit_extraction(
                         observation.get("prefilter_version")
                         or ""
                     ),
+                    prefilter_attestation_id,
                     str(
                         observation.get("proposed_route")
                         or ""
@@ -695,7 +700,10 @@ def persist_source_unit_extraction(
                 batch_id=batch_id,
                 unit_id=unit.unit_id,
                 outcome=outcome,
-                disposition_source=MODEL_DISPOSITION_SOURCE,
+                disposition_source=(
+                    getattr(outcome, "disposition_source", "")
+                    or MODEL_DISPOSITION_SOURCE
+                ),
                 decided_by="rule-extraction-worker",
                 extraction_version=result.extraction_version,
             )

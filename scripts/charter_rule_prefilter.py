@@ -27,6 +27,7 @@ RULE_PREFILTER_VERSION = (
 PREFILTER_MODE_DISABLED = "DISABLED"
 PREFILTER_MODE_SHADOW = "SHADOW"
 PREFILTER_MODE_ENABLED = "ENABLED"
+PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE = "PREFILTER_SAFE_SKIP_V1"
 PREFILTER_MODES = {
     PREFILTER_MODE_DISABLED,
     PREFILTER_MODE_SHADOW,
@@ -174,6 +175,7 @@ def shadow_prefilter_observation(
     decision: RulePrefilterDecision | None,
     *,
     prefilter_mode: str,
+    prefilter_attestation_id: str = "",
 ) -> dict[str, Any]:
     if prefilter_mode not in PREFILTER_MODES:
         raise ValueError("RULE_PREFILTER_MODE_INVALID")
@@ -182,6 +184,7 @@ def shadow_prefilter_observation(
     confidence = decision.confidence if decision is not None else None
     reason_code = decision.reason_code if decision is not None else ""
     safe_skip_eligible = False
+    effective_route = "EXTRACT"
     effective_reason = forced_reason
     if decision is None:
         effective_reason = forced_reason or "PREFILTER_UNAVAILABLE"
@@ -190,15 +193,29 @@ def shadow_prefilter_observation(
             effective_reason = "LOW_CONFIDENCE"
         else:
             safe_skip_eligible = True
-            effective_reason = "SHADOW_MODE"
+            if prefilter_mode == PREFILTER_MODE_ENABLED:
+                if prefilter_attestation_id.strip():
+                    effective_route = "SAFE_SKIP"
+                    effective_reason = ""
+                else:
+                    effective_reason = (
+                        "PREFILTER_ATTESTATION_MISSING"
+                    )
+            else:
+                effective_reason = "SHADOW_MODE"
     elif not forced_reason and proposed_route == "EXTRACT":
         effective_reason = "MODEL_ROUTE_EXTRACT"
     return {
         "unit_id": unit.unit_id,
         "prefilter_mode": prefilter_mode,
         "prefilter_version": RULE_PREFILTER_VERSION,
+        "prefilter_attestation_id": (
+            prefilter_attestation_id.strip()
+            if prefilter_mode == PREFILTER_MODE_ENABLED
+            else ""
+        ),
         "proposed_route": proposed_route,
-        "effective_route": "EXTRACT",
+        "effective_route": effective_route,
         "confidence": confidence,
         "reason_code": reason_code,
         "safe_skip_eligible": safe_skip_eligible,
@@ -493,23 +510,34 @@ def activate_prefilter_policy(
                 "CHARTER_RULE_PREFILTER_ACTIVATION_BLOCKED:"
                 + ",".join(gate["blockers"])
             )
-        raise ValueError(
-            "CHARTER_RULE_PREFILTER_SAFE_SKIP_NOT_IMPLEMENTED"
-        )
     resolved_prompt_version = (
         prompt_version
-        if mode == PREFILTER_MODE_SHADOW
+        if mode in (
+            PREFILTER_MODE_SHADOW,
+            PREFILTER_MODE_ENABLED,
+        )
         else ""
     )
     resolved_schema_version = (
         schema_version
-        if mode == PREFILTER_MODE_SHADOW
+        if mode in (
+            PREFILTER_MODE_SHADOW,
+            PREFILTER_MODE_ENABLED,
+        )
         else ""
     )
     resolved_route_version = (
         route_version
-        if mode == PREFILTER_MODE_SHADOW
+        if mode in (
+            PREFILTER_MODE_SHADOW,
+            PREFILTER_MODE_ENABLED,
+        )
         else ""
+    )
+    resolved_attestation_id = (
+        attestation_id.strip()
+        if mode == PREFILTER_MODE_ENABLED
+        else None
     )
     with psycopg.connect(
         dsn,
@@ -566,13 +594,14 @@ def activate_prefilter_policy(
                 hard_cue_inventory_version, batch_concurrency,
                 prefilter_mode, prefilter_prompt_version,
                 prefilter_schema_version, prefilter_route_version,
+                prefilter_attestation_id,
                 activated_by, eval_run_identity,
                 eval_dataset_version, eval_dataset_sha256,
                 shadow_batch_id, shadow_review_sha256,
                 predecessor_policy_version, status
             ) VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                 %s, 'ACTIVE'
             )
             """,
@@ -589,6 +618,7 @@ def activate_prefilter_policy(
                 resolved_prompt_version,
                 resolved_schema_version,
                 resolved_route_version,
+                resolved_attestation_id,
                 activated_by,
                 Jsonb(active["eval_run_identity"]),
                 active["eval_dataset_version"],
@@ -605,6 +635,7 @@ def activate_prefilter_policy(
                    hard_cue_inventory_version, batch_concurrency,
                    prefilter_mode, prefilter_prompt_version,
                    prefilter_schema_version, prefilter_route_version,
+                   prefilter_attestation_id,
                    predecessor_policy_version, status
             FROM charter_rule_extraction_rollout_policy
             WHERE policy_version = %s

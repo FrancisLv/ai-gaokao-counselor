@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 设计已确认，尚未实现（2026-12-15） |
+| 状态 | 已实现，待按预筛门禁启用（2026-12-15） |
 | 上游 | [PRD v1.3 FR-10](../prd.md)、[ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0064](../adr/0064-charter-rule-extraction-versioned-rollout.md)、[ADR-0082](../adr/0082-extraction-does-not-gate-on-plan-major-existence.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md) |
 | 关联 | [章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[资格规则契约](./eligibility-rules-contract.md)、[LLM Gateway 契约](./llm-gateway-contract.md) |
 
@@ -126,6 +126,18 @@ Prompt、Schema、模型、Skill 或规则候选契约。
 
 安全跳过结果 MUST 保留预筛版本和原文依据，供审核与后续审计。门禁未通过或预筛不可用时，
 全部来源单元继续交给主抽取模型。
+
+生产安全跳过还 MUST 满足：
+
+- rollout policy 绑定通过门禁的不可变预筛证明 ID；`ENABLED` 策略缺少证明时数据库约束否决。
+- 安全跳过决定随原始批次检查点保存，同一批次续跑时复用原决定，不因重新调用预筛改变
+  哪些单元进入主模型。
+- 安全跳过单元不进入主模型请求，不生成候选或规则；其最终处置为 `NOT_RELEVANT`，
+  `disposition_source` 为 `PREFILTER_SAFE_SKIP_V1`，并保留预筛模式、策略版本、预筛版本、
+  质量证明 ID、置信度和原因。
+- 规则审核读取接口返回上述追溯字段，页面标记“预筛安全跳过”；主模型产生的
+  `NOT_RELEVANT` 不被误标为预筛处置。
+- 关闭或升级预筛只创建新 policy，对之后创建的批次生效；旧批次及其检查点保持不变。
 
 影子切片只记录预筛路由，不把 `SAFE_SKIP` 应用于生产单元集合。预筛使用独立
 `rule_prefilter` 路由、Prompt 和只含 `unit_id / route / confidence / reason_code`

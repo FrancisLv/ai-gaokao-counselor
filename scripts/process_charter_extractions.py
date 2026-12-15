@@ -1790,6 +1790,7 @@ def process_charter_batch(
     prefilter_prompt_version: str = "",
     prefilter_schema_version: str = "",
     prefilter_route_version: str = "",
+    prefilter_attestation_id: str = "",
     prompt_version: str = "",
     schema_version: str = "",
     unitization_version: str = "",
@@ -2069,6 +2070,9 @@ def process_charter_batch(
                         ),
                         prefilter_route_version=(
                             prefilter_route_version
+                        ),
+                        prefilter_attestation_id=(
+                            prefilter_attestation_id
                         ),
                         prompt_version=(
                             prompt_version
@@ -3923,6 +3927,15 @@ def process_pending_once(
                         getattr(
                             selection,
                             "prefilter_route_version",
+                            "",
+                        )
+                        if selection is not None
+                        else ""
+                    ),
+                    prefilter_attestation_id=(
+                        getattr(
+                            selection,
+                            "prefilter_attestation_id",
                             "",
                         )
                         if selection is not None

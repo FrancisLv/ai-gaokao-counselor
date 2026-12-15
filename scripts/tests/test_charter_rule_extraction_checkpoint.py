@@ -22,6 +22,10 @@ from charter_rule_extraction import (
     RuleModelUnavailable,
     resolve_extraction_version,
 )
+from charter_rule_prefilter import (
+    PREFILTER_MODE_ENABLED,
+    PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
+)
 from province_adapter import load_province_adapter
 
 
@@ -45,6 +49,16 @@ class ScriptedUnitModel:
         self.requests = []
 
     def extract_units(self, request):
+        self.requests.append(request)
+        return self.respond(request)
+
+
+class ScriptedPrefilterModel:
+    def __init__(self, respond):
+        self.respond = respond
+        self.requests = []
+
+    def prefilter_units(self, request):
         self.requests.append(request)
         return self.respond(request)
 
@@ -222,6 +236,115 @@ def extraction_request(
 
 
 class CharterRuleExtractionCheckpointTests(unittest.TestCase):
+    def test_enabled_prefilter_observations_resume_from_checkpoint(
+        self,
+    ) -> None:
+        text = (
+            "第一条 学校地址\n学校地址位于长沙市。\n"
+            "第二条 体检要求\n色盲不予录取。\n"
+        )
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-prefilter-checkpoint",
+            model_id="deepseek-v4-pro",
+            rollout_policy_version="policy-prefilter",
+            checkpoint_store=store,
+        )
+        prefilter = ScriptedPrefilterModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "route": "SAFE_SKIP",
+                        "confidence": 0.99,
+                        "reason_code": "NO_ELIGIBILITY_CONTENT",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+        main = ScriptedUnitModel(irrelevant_response)
+        request = extraction_request(
+            text,
+            main,
+            execution=execution,
+        )
+        request = replace(
+            request,
+            prefilter_model=prefilter,
+            policy=replace(
+                request.policy,
+                max_units_per_request=2,
+                prefilter_mode=PREFILTER_MODE_ENABLED,
+                prefilter_attestation_id="chre_prefilter_test",
+            ),
+        )
+        extractor = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor
+
+        first = extractor.extract(request)
+
+        self.assertTrue(first.succeeded)
+        self.assertEqual(len(prefilter.requests), 1)
+        first_outcomes = {
+            outcome.unit_id: outcome
+            for outcome in first.unit_outcomes
+        }
+        skipped = [
+            outcome.unit_id
+            for outcome in first.unit_outcomes
+            if outcome.disposition_source
+            == PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE
+        ]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(
+            first_outcomes[skipped[0]].disposition,
+            "NOT_RELEVANT",
+        )
+        self.assertTrue(
+            store.load_batch("batch-prefilter-checkpoint")[0]
+            .prefilter_observations
+        )
+
+        class FailingPrefilter:
+            def __init__(self):
+                self.requests = []
+
+            def prefilter_units(self, request):
+                self.requests.append(request)
+                raise RuntimeError("must not be called on resume")
+
+        resumed_prefilter = FailingPrefilter()
+        resumed_main = ScriptedUnitModel(irrelevant_response)
+        resumed_request = replace(
+            request,
+            rule_model=resumed_main,
+            prefilter_model=resumed_prefilter,
+        )
+
+        resumed = extractor.extract(resumed_request)
+
+        self.assertTrue(resumed.succeeded)
+        self.assertEqual(resumed_prefilter.requests, [])
+        self.assertEqual(resumed_main.requests, [])
+        self.assertEqual(
+            {
+                outcome.unit_id: (
+                    outcome.disposition,
+                    outcome.disposition_source,
+                )
+                for outcome in resumed.unit_outcomes
+            },
+            {
+                outcome.unit_id: (
+                    outcome.disposition,
+                    outcome.disposition_source,
+                )
+                for outcome in first.unit_outcomes
+            },
+        )
+
     def test_bounded_concurrency_preserves_order_context_and_results(
         self,
     ) -> None:

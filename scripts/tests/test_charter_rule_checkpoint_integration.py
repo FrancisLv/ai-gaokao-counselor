@@ -180,6 +180,22 @@ class CharterRuleCheckpointIntegrationTests(unittest.TestCase):
                 ),
                 candidates=(),
                 attempt_count=1,
+                prefilter_observations=(
+                    {
+                        "unit_id": "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                        "prefilter_mode": "ENABLED",
+                        "prefilter_version": "prefilter-v1",
+                        "prefilter_attestation_id": (
+                            "chre_prefilter_test"
+                        ),
+                        "proposed_route": "SAFE_SKIP",
+                        "effective_route": "SAFE_SKIP",
+                        "confidence": 0.99,
+                        "reason_code": "NO_ELIGIBILITY_CONTENT",
+                        "safe_skip_eligible": True,
+                        "forced_main_reason": "",
+                    },
+                ),
             )
             store.save(checkpoint)
             store.save(checkpoint)
@@ -195,6 +211,10 @@ class CharterRuleCheckpointIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 loaded[0].initial_batch_index,
                 3,
+            )
+            self.assertEqual(
+                loaded[0].prefilter_observations,
+                checkpoint.prefilter_observations,
             )
             self.assertEqual(store.load_batch(second_batch_id), ())
 
