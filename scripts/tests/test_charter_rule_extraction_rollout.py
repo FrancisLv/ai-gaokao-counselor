@@ -6,6 +6,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = (
@@ -121,6 +122,89 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         self.assertEqual(policy["policy_version"], "rollout-3")
         self.assertEqual(policy["predecessor_policy_version"], "rollout-2")
         self.assertEqual(policy["status"], "ACTIVE")
+        self.assertEqual(policy["batch_concurrency"], 1)
+
+    def test_activation_persists_batch_concurrency(self) -> None:
+        class Cursor:
+            def __init__(self, rows=()):
+                self.rows = list(rows)
+
+            def fetchall(self):
+                return list(self.rows)
+
+        class Connection:
+            def __init__(self):
+                self.executed = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, query, params=None):
+                self.executed.append((query, params))
+                return Cursor()
+
+            def commit(self):
+                return None
+
+        connection = Connection()
+        with patch.object(
+            MODULE.psycopg,
+            "connect",
+            return_value=connection,
+        ):
+            policy = MODULE.activate_rollout_policy(
+                "postgresql://test",
+                policy_version="rollout-concurrent",
+                mode="LEGACY",
+                activated_by="Francis",
+                evidence={},
+                eval_run_identity={"kind": "TEST"},
+                eval_dataset_version="test",
+                eval_dataset_sha256="0" * 64,
+                batch_concurrency=4,
+            )
+
+        self.assertEqual(policy["batch_concurrency"], 4)
+        self.assertEqual(
+            connection.executed[-1][1]["batch_concurrency"],
+            4,
+        )
+
+    def test_policy_batch_concurrency_defaults_to_serial_and_validates_range(
+        self,
+    ) -> None:
+        default_selection = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-default-concurrency",
+                "mode": "SOURCE_UNIT",
+            }
+        )
+        concurrent_selection = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-concurrent",
+                "mode": "SOURCE_UNIT",
+                "batch_concurrency": 4,
+            }
+        )
+
+        self.assertEqual(default_selection.batch_concurrency, 1)
+        self.assertEqual(concurrent_selection.batch_concurrency, 4)
+        for invalid in (0, 9, "four"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "CHARTER_RULE_EXTRACTION_BATCH_CONCURRENCY_INVALID",
+                ):
+                    MODULE.select_new_batch_version(
+                        {
+                            "policy_version": "rollout-invalid",
+                            "mode": "SOURCE_UNIT",
+                            "batch_concurrency": invalid,
+                        }
+                    )
 
     def test_multiple_active_policies_fail_closed(self) -> None:
         with self.assertRaisesRegex(
@@ -145,6 +229,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                         "policy_version": "rollout-2",
                         "mode": "SHADOW",
                         "status": "ACTIVE",
+                        "batch_concurrency": 4,
                     }
                 ]
 
@@ -159,6 +244,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             selection.shadow_extraction_version,
             "source-unit-v3",
         )
+        self.assertEqual(selection.batch_concurrency, 4)
 
     def test_worker_selection_uses_every_version_recorded_by_policy(
         self,
@@ -172,6 +258,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                 "schema_version": "units-schema-v9",
                 "unitization_version": "source-units-v11",
                 "hard_cue_inventory_version": "hard-cues-v13",
+                "batch_concurrency": 4,
             },
             requested_policy_version="rollout-versioned",
         )
@@ -184,6 +271,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             selection.hard_cue_inventory_version,
             "hard-cues-v13",
         )
+        self.assertEqual(selection.batch_concurrency, 4)
 
     def test_activation_rejects_caller_supplied_pass_without_attestation(
         self,

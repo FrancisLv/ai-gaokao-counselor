@@ -501,6 +501,7 @@ func TestAdminBatchViewIncludesCheckpointProgress(t *testing.T) {
 		Retryable:           true,
 		LastFailureCode:     "RULE_MODEL_TIMEOUT",
 		ContentFailureCount: 1,
+		ActiveCallCount:     3,
 	})
 	if view.GetCompletedBatchCount() != 3 ||
 		view.GetTotalBatchCount() != 64 ||
@@ -511,7 +512,8 @@ func TestAdminBatchViewIncludesCheckpointProgress(t *testing.T) {
 		view.GetRecoveryCount() != 2 ||
 		!view.GetRetryable() ||
 		view.GetLastFailureCode() != "RULE_MODEL_TIMEOUT" ||
-		view.GetContentFailureCount() != 1 {
+		view.GetContentFailureCount() != 1 ||
+		view.GetActiveCallCount() != 3 {
 		t.Fatalf("checkpoint progress = %#v", view)
 	}
 }

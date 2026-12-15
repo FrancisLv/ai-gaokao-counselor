@@ -564,6 +564,7 @@ export interface AdminExtractionBatch {
   retryable?: boolean;
   lastFailureCode?: string;
   contentFailureCount?: number;
+  activeCallCount?: number;
 }
 
 export interface AdminRuleProvinceProjection {

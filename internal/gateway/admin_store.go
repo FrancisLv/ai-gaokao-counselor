@@ -58,6 +58,7 @@ type AdminBatch struct {
 	Retryable                 bool
 	LastFailureCode           string
 	ContentFailureCount       int
+	ActiveCallCount           int
 }
 
 type AdminCandidate struct {
@@ -437,7 +438,7 @@ func (p *PostgresAdmin) ListBatches(
 		 ),
 		 batch_progress_runtime AS (
 		     SELECT batch_id, state, recovery_count,
-		            last_failure_code, retryable
+		            last_failure_code, retryable, active_call_count
 		     FROM rule_extraction_batch_progress
 		 )
 		 SELECT batch.batch_id::text, batch.release_id, batch.status,
@@ -505,7 +506,12 @@ func (p *PostgresAdmin) ListBatches(
 		            checkpoint.content_failure_code,
 		            ''
 		        ),
-		        COALESCE(checkpoint.content_failure_count, 0)
+		        COALESCE(checkpoint.content_failure_count, 0),
+		        CASE
+		            WHEN batch.status = 'EXTRACTING' THEN
+		                COALESCE(runtime.active_call_count, 0)
+		            ELSE 0
+		        END
 		 FROM rule_extraction_batch batch
 		 LEFT JOIN candidate_stats stats
 		   ON stats.batch_id = batch.batch_id
@@ -565,6 +571,7 @@ func (p *PostgresAdmin) ListBatches(
 			&batch.Retryable,
 			&batch.LastFailureCode,
 			&batch.ContentFailureCount,
+			&batch.ActiveCallCount,
 		); err != nil {
 			return nil, err
 		}
@@ -673,7 +680,7 @@ func (p *PostgresAdmin) GetBatch(
 		 ),
 		 batch_progress_runtime AS (
 		     SELECT batch_id, state, recovery_count,
-		            last_failure_code, retryable
+		            last_failure_code, retryable, active_call_count
 		     FROM rule_extraction_batch_progress
 		 )
 		 SELECT batch.batch_id::text, batch.release_id, batch.status,
@@ -741,7 +748,12 @@ func (p *PostgresAdmin) GetBatch(
 		            checkpoint.content_failure_code,
 		            ''
 		        ),
-		        COALESCE(checkpoint.content_failure_count, 0)
+		        COALESCE(checkpoint.content_failure_count, 0),
+		        CASE
+		            WHEN batch.status = 'EXTRACTING' THEN
+		                COALESCE(runtime.active_call_count, 0)
+		            ELSE 0
+		        END
 		 FROM rule_extraction_batch batch
 		 LEFT JOIN candidate_stats stats
 		   ON stats.batch_id = batch.batch_id
@@ -790,6 +802,7 @@ func (p *PostgresAdmin) GetBatch(
 		&batch.Retryable,
 		&batch.LastFailureCode,
 		&batch.ContentFailureCount,
+		&batch.ActiveCallCount,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AdminBatch{}, nil, ErrAdminNotFound

@@ -49,6 +49,40 @@ class ScriptedUnitModel:
         return self.respond(request)
 
 
+class ConcurrencyObservingModel:
+    def __init__(self, respond, *, sync_first: int = 0):
+        self.respond = respond
+        self.requests = []
+        self._lock = threading.Lock()
+        self._call_count = 0
+        self._active = 0
+        self.max_active = 0
+        self._barrier = (
+            threading.Barrier(sync_first) if sync_first > 1 else None
+        )
+
+    def extract_units(self, request):
+        with self._lock:
+            call_index = self._call_count
+            self._call_count += 1
+            self._active += 1
+            self.max_active = max(self.max_active, self._active)
+            self.requests.append(request)
+        try:
+            if (
+                self._barrier is not None
+                and call_index < self._barrier.parties
+            ):
+                try:
+                    self._barrier.wait(timeout=2.0)
+                except threading.BrokenBarrierError:
+                    pass
+            return self.respond(request)
+        finally:
+            with self._lock:
+                self._active -= 1
+
+
 class InMemoryCheckpointStore:
     def __init__(self):
         self.plans: dict[tuple[str, str], RuleExtractionCheckpointPlan] = {}
@@ -105,6 +139,31 @@ class InMemoryCheckpointStore:
 class RecordingProgressReporter:
     def __init__(self):
         self.recoveries = []
+        self._lock = threading.Lock()
+        self.active_calls = 0
+        self.max_active_calls = 0
+        self.started_calls = 0
+        self.finished_calls = 0
+
+    def record_call_started(
+        self,
+        *,
+        batch_id: str,
+    ) -> None:
+        del batch_id
+        with self._lock:
+            self.active_calls += 1
+            self.started_calls += 1
+            self.max_active_calls = max(
+                self.max_active_calls,
+                self.active_calls,
+            )
+
+    def record_call_finished(self, *, batch_id: str) -> None:
+        del batch_id
+        with self._lock:
+            self.active_calls -= 1
+            self.finished_calls += 1
 
     def record_recovery(
         self,
@@ -163,6 +222,157 @@ def extraction_request(
 
 
 class CharterRuleExtractionCheckpointTests(unittest.TestCase):
+    def test_bounded_concurrency_preserves_order_context_and_results(
+        self,
+    ) -> None:
+        text = (
+            "第一条 学校地址\n学校地址为长沙市。\n"
+            "第二条 招生电话\n联系电话为12345678。\n"
+            "第三条 办学层次\n学校为普通本科高校。\n"
+            "第四条 学费标准\n学费以主管部门核定为准。\n"
+        )
+
+        serial_model = ConcurrencyObservingModel(irrelevant_response)
+        serial_request = extraction_request(text, serial_model)
+        serial_request = replace(
+            serial_request,
+            policy=replace(
+                serial_request.policy,
+                max_units_per_request=1,
+                batch_concurrency=1,
+            ),
+        )
+        extractor = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor
+        serial = extractor.extract(serial_request)
+
+        concurrent_model = ConcurrencyObservingModel(
+            irrelevant_response,
+            sync_first=2,
+        )
+        concurrent_request = replace(
+            serial_request,
+            rule_model=concurrent_model,
+            policy=replace(
+                serial_request.policy,
+                batch_concurrency=2,
+            ),
+        )
+        concurrent = extractor.extract(concurrent_request)
+
+        self.assertTrue(serial.succeeded, serial.failure)
+        self.assertTrue(concurrent.succeeded, concurrent.failure)
+        self.assertEqual(concurrent_model.max_active, 2)
+        self.assertEqual(
+            concurrent.unit_outcomes,
+            serial.unit_outcomes,
+        )
+        self.assertEqual(concurrent.candidates, serial.candidates)
+        self.assertEqual(
+            concurrent.rule_templates,
+            serial.rule_templates,
+        )
+        self.assertEqual(
+            concurrent.semantic_rules,
+            serial.semantic_rules,
+        )
+        second_request = next(
+            request
+            for request in concurrent_model.requests
+            if "第二条" in request.units[0].text
+        )
+        self.assertIn("第一条", second_request.units[0].context_text)
+
+    def test_concurrent_recovery_shares_limit_with_checkpoints_and_progress(
+        self,
+    ) -> None:
+        text = "\n".join(
+            f"第{index}条 普通说明\n这是第{index}条学校说明。"
+            for index in range(1, 7)
+        ) + "\n"
+
+        def make_responder():
+            failed = False
+            lock = threading.Lock()
+
+            def respond(request):
+                nonlocal failed
+                if (
+                    len(request.units) == 2
+                    and "第1条" in request.units[0].text
+                ):
+                    with lock:
+                        if not failed:
+                            failed = True
+                            raise RuleModelSchemaRejected(
+                                "schema rejected"
+                            )
+                return irrelevant_response(request)
+
+            return respond
+
+        serial_model = ScriptedUnitModel(make_responder())
+        serial_request = extraction_request(text, serial_model)
+        serial_request = replace(
+            serial_request,
+            policy=replace(
+                serial_request.policy,
+                max_units_per_request=2,
+                batch_concurrency=1,
+            ),
+        )
+        extractor = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor
+        serial = extractor.extract(serial_request)
+
+        store = InMemoryCheckpointStore()
+        reporter = RecordingProgressReporter()
+        concurrent_model = ConcurrencyObservingModel(
+            make_responder(),
+            sync_first=2,
+        )
+        concurrent_request = replace(
+            serial_request,
+            rule_model=concurrent_model,
+            policy=replace(
+                serial_request.policy,
+                batch_concurrency=2,
+            ),
+            execution=CharterRuleExtractionExecutionContext(
+                batch_id="batch-concurrent-checkpoint",
+                model_id="deepseek-v4-pro",
+                checkpoint_store=store,
+                progress_reporter=reporter,
+            ),
+        )
+        concurrent = extractor.extract(concurrent_request)
+
+        self.assertTrue(serial.succeeded, serial.failure)
+        self.assertTrue(concurrent.succeeded, concurrent.failure)
+        self.assertEqual(concurrent_model.max_active, 2)
+        self.assertLessEqual(reporter.max_active_calls, 2)
+        self.assertEqual(reporter.max_active_calls, 2)
+        self.assertEqual(reporter.active_calls, 0)
+        self.assertEqual(
+            reporter.started_calls,
+            reporter.finished_calls,
+        )
+        self.assertGreater(len(concurrent_model.requests), 3)
+        self.assertEqual(
+            concurrent.unit_outcomes,
+            serial.unit_outcomes,
+        )
+        self.assertEqual(concurrent.candidates, serial.candidates)
+        self.assertEqual(
+            sorted(
+                index
+                for _batch_id, index in store.checkpoints
+            ),
+            [0, 1, 2],
+        )
+
     def test_graceful_stop_resumes_from_checkpoint_with_serial_parity(
         self,
     ) -> None:

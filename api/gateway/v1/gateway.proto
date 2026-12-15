@@ -515,6 +515,7 @@ message RuleExtractionBatchView {
   bool retryable = 28;
   string last_failure_code = 29;
   int32 content_failure_count = 30;
+  int32 active_call_count = 31;
 }
 
 message ListRuleExtractionBatchesReply {

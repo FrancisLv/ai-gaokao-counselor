@@ -1455,6 +1455,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                 model_id="deepseek-v4-pro",
                 extraction_version="source-unit-v3",
                 rollout_policy_version="policy-v1",
+                batch_concurrency=4,
                 stop_event=stop_event,
             )
 
@@ -1476,10 +1477,95 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             execution.rollout_policy_version,
             "policy-v1",
         )
+        self.assertEqual(
+            extractor.requests[0].policy.batch_concurrency,
+            4,
+        )
         self.assertIs(execution.stop_event, stop_event)
         self.assertIsNotNone(execution.checkpoint_store)
         progress_reporter.record_running.assert_called_once_with(
             batch_id="existing-batch"
+        )
+
+    def test_worker_passes_active_policy_concurrency_to_batch(self) -> None:
+        class Cursor:
+            def __init__(self, row):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, query, _params=None):
+                if "pg_try_advisory_lock" in query:
+                    return Cursor({"locked": True})
+                if "pg_advisory_unlock" in query:
+                    return Cursor({"pg_advisory_unlock": True})
+                raise AssertionError(query)
+
+        args = SimpleNamespace(
+            dsn="postgresql://test",
+            extraction_version="source-unit-v3",
+            rollout_policy_version="policy-v2",
+            reprocess_import_id="",
+            limit=1,
+            gateway="127.0.0.1:9001",
+            config_release_id="config-release",
+            created_by="worker",
+            model_id="deepseek-v4-pro",
+        )
+        selection = SimpleNamespace(
+            policy_version="policy-v2",
+            extraction_version="source-unit-v3",
+            rollout_role="CONTROL",
+            batch_concurrency=4,
+            prompt_version="v5",
+            schema_version="v1",
+            unitization_version="source-units-v5",
+            hard_cue_inventory_version="hard-cues-v1",
+        )
+        pending = [{"revision_id": "revision-1"}]
+        process_batch = Mock(
+            return_value={
+                "processed": 1,
+                "results": [],
+                "failures": [],
+            }
+        )
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "resolve_worker_policy",
+                return_value=selection,
+            ),
+            patch.object(
+                MODULE,
+                "load_pending",
+                return_value=pending,
+            ),
+            patch.object(
+                MODULE,
+                "process_charter_batch",
+                process_batch,
+            ),
+        ):
+            result = MODULE.process_pending_once(args)
+
+        self.assertEqual(result["processed"], 1)
+        self.assertEqual(
+            process_batch.call_args.kwargs["batch_concurrency"],
+            4,
         )
 
     def test_source_unit_infrastructure_failure_remains_retryable(

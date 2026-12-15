@@ -15,6 +15,7 @@ from charter_rule_source_units import (
     HARD_CUE_INVENTORY_VERSION,
     UNITIZATION_VERSION,
 )
+from charter_rule_extraction_concurrency import validate_batch_concurrency
 
 
 ROLLOUT_MODES = ("LEGACY", "SHADOW", "SOURCE_UNIT")
@@ -381,6 +382,7 @@ class NewBatchSelection:
     unitization_version: str = ""
     hard_cue_inventory_version: str = ""
     rollout_role: str = "CONTROL"
+    batch_concurrency: int = 1
 
 
 def select_new_batch_version(
@@ -421,6 +423,9 @@ def select_new_batch_version(
         hard_cue_inventory_version=str(
             policy.get("hard_cue_inventory_version") or ""
         ),
+        batch_concurrency=validate_batch_concurrency(
+            policy.get("batch_concurrency", 1)
+        ),
     )
 
 
@@ -429,7 +434,8 @@ def load_active_policy(conn) -> dict[str, Any]:
         """
         SELECT policy_version, mode, extraction_version,
                prompt_version, schema_version, unitization_version,
-               hard_cue_inventory_version, effective_from, activated_by,
+               hard_cue_inventory_version, batch_concurrency,
+               effective_from, activated_by,
                eval_run_identity, eval_dataset_version,
                eval_dataset_sha256, shadow_batch_id,
                shadow_review_sha256, predecessor_policy_version,
@@ -518,6 +524,7 @@ def _policy_payload(
     schema_version: str = "v1",
     unitization_version: str = UNITIZATION_VERSION,
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
+    batch_concurrency: int = 1,
 ) -> dict[str, Any]:
     if mode not in ROLLOUT_MODES:
         raise ValueError(
@@ -525,6 +532,9 @@ def _policy_payload(
         )
     if not policy_version.strip() or not activated_by.strip():
         raise ValueError("CHARTER_RULE_ROLLOUT_IDENTITY_MISSING")
+    validated_concurrency = validate_batch_concurrency(
+        batch_concurrency
+    )
     return {
         "policy_version": policy_version,
         "mode": mode,
@@ -533,6 +543,7 @@ def _policy_payload(
         "schema_version": schema_version,
         "unitization_version": unitization_version,
         "hard_cue_inventory_version": hard_cue_inventory_version,
+        "batch_concurrency": validated_concurrency,
         "activated_by": activated_by,
         "eval_run_identity": dict(eval_run_identity),
         "eval_dataset_version": eval_dataset_version,
@@ -562,6 +573,7 @@ def activate_rollout_policy(
     schema_version: str = "v1",
     unitization_version: str = UNITIZATION_VERSION,
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
+    batch_concurrency: int = 1,
 ) -> dict[str, Any]:
     normalized_mode = str(mode or "").strip().upper()
     decision = evaluate_activation(mode=mode, evidence=evidence)
@@ -634,13 +646,15 @@ def activate_rollout_policy(
             schema_version=schema_version,
             unitization_version=unitization_version,
             hard_cue_inventory_version=hard_cue_inventory_version,
+            batch_concurrency=batch_concurrency,
         )
         conn.execute(
             """
             INSERT INTO charter_rule_extraction_rollout_policy (
                 policy_version, mode, extraction_version,
                 prompt_version, schema_version, unitization_version,
-                hard_cue_inventory_version, activated_by,
+                hard_cue_inventory_version, batch_concurrency,
+                activated_by,
                 eval_run_identity, eval_dataset_version,
                 eval_dataset_sha256, shadow_batch_id,
                 shadow_review_sha256, predecessor_policy_version,
@@ -649,7 +663,8 @@ def activate_rollout_policy(
                 %(policy_version)s, %(mode)s, %(extraction_version)s,
                 %(prompt_version)s, %(schema_version)s,
                 %(unitization_version)s,
-                %(hard_cue_inventory_version)s, %(activated_by)s,
+                %(hard_cue_inventory_version)s,
+                %(batch_concurrency)s, %(activated_by)s,
                 %(eval_run_identity)s, %(eval_dataset_version)s,
                 %(eval_dataset_sha256)s, %(shadow_batch_id)s,
                 %(shadow_review_sha256)s, %(predecessor_policy_version)s,

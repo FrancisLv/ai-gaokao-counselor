@@ -2490,6 +2490,10 @@ function parseDiagnosticLocation(
           <dd>{{ selectedBatch.recoveryCount ?? 0 }}</dd>
         </div>
         <div>
+          <dt>在途调用</dt>
+          <dd>{{ selectedBatch.activeCallCount ?? 0 }}</dd>
+        </div>
+        <div>
           <dt>当前模型</dt>
           <dd>{{ selectedBatch.modelId || "—" }}</dd>
         </div>

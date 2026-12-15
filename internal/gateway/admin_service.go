@@ -634,6 +634,7 @@ func adminBatchView(batch AdminBatch) *gatewayv1.RuleExtractionBatchView {
 		Retryable:             batch.Retryable,
 		LastFailureCode:       batch.LastFailureCode,
 		ContentFailureCount:   int32(batch.ContentFailureCount),
+		ActiveCallCount:       int32(batch.ActiveCallCount),
 	}
 }
 
