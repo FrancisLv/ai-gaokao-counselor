@@ -624,6 +624,11 @@ func adminBatchView(batch AdminBatch) *gatewayv1.RuleExtractionBatchView {
 		SchoolNames:           append([]string(nil), batch.SchoolNames...),
 		ApplicationYears:      append([]int32(nil), batch.ApplicationYears...),
 		ReviewPlanStatus:      batch.ReviewPlanStatus,
+		CompletedBatchCount:   int32(batch.CompletedBatchCount),
+		TotalBatchCount:       int32(batch.TotalBatchCount),
+		ProcessedUnitCount:    int32(batch.ProcessedUnitCount),
+		TotalUnitCount:        int32(batch.TotalUnitCount),
+		ElapsedSeconds:        batch.ElapsedSeconds,
 	}
 }
 

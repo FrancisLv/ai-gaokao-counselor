@@ -1,0 +1,202 @@
+//go:build integration
+
+package gateway
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
+	t *testing.T,
+) {
+	dsn := strings.TrimSpace(os.Getenv("GATEWAY_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("GATEWAY_TEST_DSN 未设置")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	releaseID := "rel_checkpoint_progress_" + uuid.NewString()[:8]
+	revisionID := uuid.NewString()
+	batchID := uuid.NewString()
+	var universityID int64
+	var charterID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO university (school_id, name, province)
+		VALUES ($1, '检查点进度测试大学', '湖南')
+		RETURNING id`,
+		"cp-"+uuid.NewString()[:8],
+	).Scan(&universityID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO charter_identity (
+			university_id, application_year, document_type
+		) VALUES ($1, 2025, 'charter')
+		RETURNING charter_id::text`,
+		universityID,
+	).Scan(&charterID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_revision (
+			revision_id, charter_id, revision_number,
+			university_id, school_id, application_year,
+			title, provinces, categories, batches,
+			acquired_at, acquired_method, effective_from,
+			file_uri, file_sha256, file_size, media_type,
+			provenance_status, status, created_by
+		) VALUES (
+			$1::uuid, $2::uuid, 1, $3, $4, 2025,
+			'检查点进度测试章程', ARRAY['湖南'], ARRAY['物理类'],
+			ARRAY['本科批'], NOW(), 'TEST', CURRENT_DATE,
+			'test://checkpoint-progress', $5, 1, 'text/plain',
+			'SOURCE_DECLARED', 'EXTRACTING', 'test'
+		)`,
+		revisionID,
+		charterID,
+		universityID,
+		"school-"+uuid.NewString()[:8],
+		strings.Repeat("a", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO release (
+			release_id, status, manifest, manifest_sha256
+		) VALUES ($1, 'STAGING', '{}'::jsonb, $2)`,
+		releaseID,
+		strings.Repeat("b", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_extraction_batch (
+			batch_id, release_id, source_snapshot_sha256,
+			status, prompt_template_key, prompt_template_version,
+			response_schema_key, response_schema_version,
+			model_id, created_by, created_at
+		) VALUES (
+			$1::uuid, $2, $3,
+			'EXTRACTING', 'm8_rule_extract_units', 'v5',
+			'm8_rule_extract_units_v4', 'v1',
+			'deepseek-v4-pro', 'test', NOW() - INTERVAL '65 seconds'
+		)`,
+		batchID,
+		releaseID,
+		strings.Repeat("c", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_extraction_batch_plan (
+			batch_id, source_revision_id, identity_sha256,
+			context_sha256, total_batches, total_units
+		) VALUES (
+			$1::uuid, $2::uuid, $3, $4, 2, 24
+		)`,
+		batchID,
+		revisionID,
+		strings.Repeat("d", 64),
+		strings.Repeat("e", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_extraction_batch_checkpoint (
+			batch_id, initial_batch_index, source_revision_id,
+			extraction_version, source_snapshot_sha256,
+			prompt_key, prompt_version, schema_key, schema_version,
+			model_id, extraction_skill_sha256,
+			rollout_policy_version, unitization_version,
+			hard_cue_inventory_version, max_units_per_request,
+			context_sha256, unit_ids, unit_ids_sha256,
+			outcomes, candidates, attempt_count,
+			recovery_path, checkpoint_sha256
+		) VALUES (
+			$1::uuid, 0, $2::uuid,
+			'source-unit-v3', $3,
+			'm8_rule_extract_units', 'v5',
+			'm8_rule_extract_units_v4', 'v1',
+			'deepseek-v4-pro', $4,
+			'policy-v1', 'source-units-v5',
+			'hard-cues-v4', 12,
+			$5, $6, $7,
+			'[]'::jsonb, '[]'::jsonb, 1,
+			'[]'::jsonb, $8
+		)`,
+		batchID,
+		revisionID,
+		strings.Repeat("c", 64),
+		strings.Repeat("f", 64),
+		strings.Repeat("e", 64),
+		[]string{
+			"u01", "u02", "u03", "u04", "u05", "u06",
+			"u07", "u08", "u09", "u10", "u11", "u12",
+		},
+		strings.Repeat("1", 64),
+		strings.Repeat("2", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM rule_extraction_batch WHERE batch_id = $1::uuid`,
+			batchID,
+		)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM release WHERE release_id = $1`, releaseID)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM charter_revision WHERE revision_id = $1::uuid`,
+			revisionID)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM charter_identity WHERE charter_id = $1::uuid`,
+			charterID)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM university WHERE id = $1`, universityID)
+	})
+
+	admin := &PostgresAdmin{pool: pool}
+	batches, err := admin.ListBatches(
+		ctx,
+		"EXTRACTING",
+		10,
+		0,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 1 {
+		t.Fatalf("batches = %#v", batches)
+	}
+	batch := batches[0]
+	if batch.CompletedBatchCount != 1 ||
+		batch.TotalBatchCount != 2 ||
+		batch.ProcessedUnitCount != 12 ||
+		batch.TotalUnitCount != 24 ||
+		batch.ElapsedSeconds < 65 {
+		t.Fatalf("progress = %#v", batch)
+	}
+
+	loaded, _, err := admin.GetBatch(ctx, batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CompletedBatchCount != 1 ||
+		loaded.TotalBatchCount != 2 ||
+		loaded.ProcessedUnitCount != 12 ||
+		loaded.TotalUnitCount != 24 ||
+		loaded.ElapsedSeconds < 65 {
+		t.Fatalf("loaded progress = %#v", loaded)
+	}
+}

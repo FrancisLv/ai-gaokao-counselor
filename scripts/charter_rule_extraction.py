@@ -7,7 +7,7 @@ import math
 import re
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -20,6 +20,14 @@ if str(SCRIPT_DIR) not in sys.path:
 from charter_physical_rules import derive_physical_restriction_candidates
 import charter_physical_rules as physical
 from canonical_json import sha256_json
+from charter_rule_checkpoint import (
+    RuleExtractionCheckpoint,
+    RuleExtractionCheckpointError,
+    RuleExtractionCheckpointIdentity,
+    RuleExtractionCheckpointIdentityMismatch,
+    RuleExtractionCheckpointPlan,
+    RuleExtractionCheckpointStore,
+)
 from charter_major_names import (
     canonical_major_name,
     merge_canonical_scope_items,
@@ -186,6 +194,11 @@ class SourceUnitRuleModelAdapter(Protocol):
         ...
 
 
+class ExtractionStopSignal(Protocol):
+    def is_set(self) -> bool:
+        ...
+
+
 class RuleModelRecoverableError(Exception):
     code = "RULE_MODEL_RECOVERABLE_ERROR"
 
@@ -255,10 +268,29 @@ class CharterRuleExtractionResult:
     rule_templates: tuple[dict[str, Any], ...] = ()
     semantic_rules: tuple[dict[str, Any], ...] = ()
     failure: CharterRuleExtractionFailure | None = None
+    interrupted: bool = False
+    original_batch_count: int = 0
 
     @property
     def succeeded(self) -> bool:
-        return self.failure is None
+        return self.failure is None and not self.interrupted
+
+
+@dataclass(frozen=True)
+class CharterRuleExtractionExecutionContext:
+    batch_id: str
+    model_id: str
+    rollout_policy_version: str = ""
+    checkpoint_store: RuleExtractionCheckpointStore | None = None
+    initial_batch_index_offset: int = 0
+    stop_event: ExtractionStopSignal | None = None
+
+
+@dataclass(frozen=True)
+class _OriginalRuleUnitBatch:
+    model_units: tuple[RuleSourceUnit, ...]
+    units: tuple[RuleSourceUnit, ...]
+    previous_context: str
 
 
 @dataclass(frozen=True)
@@ -270,6 +302,7 @@ class CharterRuleExtractionRequest:
     source_units: RuleSourceUnitSet | None = None
     hard_cue_inventory: HardCueInventory | None = None
     unit_ids: tuple[str, ...] = ()
+    execution: CharterRuleExtractionExecutionContext | None = None
 
 
 class CharterRuleExtraction(Protocol):
@@ -1173,6 +1206,21 @@ def _json_digest(value: Any) -> str:
     return sha256_json(value)
 
 
+def _checkpoint_jsonable(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        value = asdict(value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {
+            str(key): _checkpoint_jsonable(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_checkpoint_jsonable(item) for item in value]
+    return str(value)
+
+
 def source_units_snapshot_sha256(unit_set: RuleSourceUnitSet) -> str:
     return _json_digest(
         {
@@ -1412,11 +1460,32 @@ class SourceUnitCharterRuleExtraction:
                 "source-unit-v1 requires extract_units",
             )
         try:
-            outcomes, candidates = self._extract_units(
+            extracted_units = self._extract_units(
                 request,
                 requested_units,
                 snapshot,
                 cue_inventory,
+                source_units=source_units,
+            )
+            if isinstance(
+                extracted_units,
+                CharterRuleExtractionResult,
+            ):
+                return extracted_units
+            outcomes, candidates, original_batch_count = extracted_units
+        except RuleExtractionCheckpointError as exc:
+            failure_code = str(
+                getattr(exc, "code", "")
+                or "RULE_EXTRACTION_CHECKPOINT_ERROR"
+            )
+            return self._failed_result(
+                request,
+                source_units,
+                cue_inventory,
+                snapshot,
+                failure_code,
+                str(exc),
+                cause=exc,
             )
         except Exception as exc:
             return self._failed_result(
@@ -1466,6 +1535,7 @@ class SourceUnitCharterRuleExtraction:
             unit_outcomes=tuple(outcomes),
             rule_templates=tuple(rule_templates),
             semantic_rules=tuple(semantic_rules),
+            original_batch_count=original_batch_count,
         )
 
     def _derive_rule_templates(
@@ -1641,7 +1711,12 @@ class SourceUnitCharterRuleExtraction:
         units: tuple[RuleSourceUnit, ...],
         snapshot: str,
         cue_inventory: HardCueInventory,
-    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        *,
+        source_units: RuleSourceUnitSet,
+    ) -> (
+        tuple[list[RuleUnitOutcome], list[dict[str, Any]], int]
+        | CharterRuleExtractionResult
+    ):
         max_units = request.policy.max_units_per_request
         if max_units < 1:
             raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
@@ -1667,68 +1742,296 @@ class SourceUnitCharterRuleExtraction:
                 )
             else:
                 model_units.append(unit)
+        original_batches = self._original_unit_batches(
+            tuple(units),
+            tuple(model_units),
+            max_units=max_units,
+        )
+        execution = request.execution
+        checkpoint_store = (
+            execution.checkpoint_store
+            if execution is not None
+            else None
+        )
+        checkpoints: dict[int, RuleExtractionCheckpoint] = {}
+        offset = 0
+        if checkpoint_store is not None:
+            if execution is None:
+                raise ValueError(
+                    "RULE_EXTRACTION_CHECKPOINT_EXECUTION_REQUIRED"
+                )
+            if not execution.batch_id.strip():
+                raise ValueError(
+                    "RULE_EXTRACTION_CHECKPOINT_BATCH_ID_REQUIRED"
+                )
+            if not execution.model_id.strip():
+                raise ValueError(
+                    "RULE_EXTRACTION_CHECKPOINT_MODEL_ID_REQUIRED"
+                )
+            if execution.initial_batch_index_offset < 0:
+                raise ValueError(
+                    "RULE_EXTRACTION_CHECKPOINT_OFFSET_INVALID"
+                )
+            offset = execution.initial_batch_index_offset
+            identity = self._checkpoint_identity(
+                request,
+                execution,
+                snapshot,
+            )
+            context_sha256 = self._checkpoint_context_sha256(request)
+            checkpoint_store.record_plan(
+                RuleExtractionCheckpointPlan(
+                    batch_id=execution.batch_id,
+                    source_revision_id=(
+                        request.charter.source_revision_id
+                    ),
+                    identity_sha256=identity.identity_sha256,
+                    context_sha256=context_sha256,
+                    total_batches=len(original_batches),
+                    total_units=len(units),
+                )
+            )
+            checkpoints = self._load_checkpoint_map(
+                checkpoint_store,
+                batch_id=execution.batch_id,
+                identity=identity,
+                context_sha256=context_sha256,
+                original_batches=original_batches,
+                offset=offset,
+            )
+
         outcomes: list[RuleUnitOutcome] = []
         candidates: list[dict[str, Any]] = []
-        attempts = 0
+        attempts = sum(
+            checkpoint.attempt_count
+            for checkpoint in checkpoints.values()
+        )
         attempt_limit = source_unit_model_attempt_limit(
             request.policy,
             len(model_units),
         )
-        previous_context = ""
-        for start in range(0, len(model_units), max_units):
-            batch = tuple(model_units[start : start + max_units])
+        for batch_index, original_batch in enumerate(original_batches):
+            global_batch_index = offset + batch_index
+            checkpoint = checkpoints.get(global_batch_index)
+            if checkpoint is not None:
+                checkpoint_outcomes = [
+                    self._outcome_from_checkpoint(row)
+                    for row in checkpoint.outcomes
+                ]
+                outcome_by_id = {
+                    outcome.unit_id: outcome
+                    for outcome in checkpoint_outcomes
+                }
+                for unit in original_batch.model_units:
+                    outcome = outcome_by_id.get(unit.unit_id)
+                    if outcome is None:
+                        raise RuleExtractionCheckpointIdentityMismatch(
+                            "RULE_EXTRACTION_CHECKPOINT_OUTCOME_MISSING:"
+                            + unit.unit_id
+                        )
+                    outcomes.append(outcome)
+                candidates.extend(
+                    dict(candidate)
+                    for candidate in checkpoint.candidates
+                )
+                continue
+            if (
+                execution is not None
+                and execution.stop_event is not None
+                and execution.stop_event.is_set()
+            ):
+                return self._interrupted_result(
+                    request=request,
+                    source_units=source_units,
+                    cue_inventory=cue_inventory,
+                    snapshot=snapshot,
+                    original_batch_count=len(original_batches),
+                )
+            attempts_before = attempts
             try:
-                batch_outcomes, batch_candidates, attempts = (
-                    self._extract_batch(
+                if original_batch.model_units:
+                    (
+                        batch_outcomes,
+                        batch_candidates,
+                        attempts,
+                    ) = self._extract_batch(
                         request,
-                        batch,
+                        original_batch.model_units,
                         snapshot,
                         depth=0,
                         attempts=attempts,
                         attempt_limit=attempt_limit,
-                        previous_context=previous_context,
+                        previous_context=original_batch.previous_context,
                     )
-                )
+                else:
+                    batch_outcomes, batch_candidates = [], []
             except Exception as exc:
+                if checkpoint_store is not None:
+                    raise
                 failure_code = (
                     getattr(exc, "code", "")
                     or "RULE_MODEL_PROVIDER_FAILED"
                 )
                 failure_message = str(exc)[:1000]
-                for unit in model_units[start:]:
-                    outcomes.append(
-                        RuleUnitOutcome(
-                            unit_id=unit.unit_id,
-                            disposition="UNSUPPORTED",
-                            rules=(),
-                            evidence=(),
-                            review_note=(
-                                "模型供应商调用中断；已保留此前完成的"
-                                "来源单元，可单独重新抽取本单元。"
-                            ),
-                            failure_code=failure_code,
-                            failure_message=failure_message,
-                            attempt_count=attempts,
-                            split_depth=0,
+                for remaining_batch in original_batches[batch_index:]:
+                    for unit in remaining_batch.model_units:
+                        outcomes.append(
+                            RuleUnitOutcome(
+                                unit_id=unit.unit_id,
+                                disposition="UNSUPPORTED",
+                                rules=(),
+                                evidence=(),
+                                review_note=(
+                                    "模型供应商调用中断；已保留此前完成的"
+                                    "来源单元，可单独重新抽取本单元。"
+                                ),
+                                failure_code=failure_code,
+                                failure_message=failure_message,
+                                attempt_count=attempts,
+                                split_depth=0,
+                            )
                         )
-                    )
                 break
             outcomes.extend(batch_outcomes)
             candidates.extend(batch_candidates)
-            if batch:
+            if checkpoint_store is not None and execution is not None:
+                checkpoint_outcomes = {
+                    outcome.unit_id: outcome
+                    for outcome in batch_outcomes
+                }
+                for unit in original_batch.units:
+                    scoped = scoped_outcomes.get(unit.unit_id)
+                    if scoped is not None:
+                        checkpoint_outcomes[unit.unit_id] = scoped
+                ordered_checkpoint_outcomes = []
+                for unit in original_batch.units:
+                    outcome = checkpoint_outcomes.get(unit.unit_id)
+                    if outcome is None:
+                        raise RuleExtractionCheckpointIdentityMismatch(
+                            "RULE_EXTRACTION_CHECKPOINT_OUTCOME_MISSING:"
+                            + unit.unit_id
+                        )
+                    ordered_checkpoint_outcomes.append(
+                        self._outcome_to_checkpoint_dict(outcome)
+                    )
+                checkpoint_store.save(
+                    RuleExtractionCheckpoint(
+                        batch_id=execution.batch_id,
+                        initial_batch_index=global_batch_index,
+                        source_revision_id=(
+                            request.charter.source_revision_id
+                        ),
+                        identity=identity,
+                        context_sha256=context_sha256,
+                        unit_ids=tuple(
+                            unit.unit_id
+                            for unit in original_batch.units
+                        ),
+                        outcomes=tuple(ordered_checkpoint_outcomes),
+                        candidates=tuple(
+                            dict(candidate)
+                            for candidate in batch_candidates
+                        ),
+                        attempt_count=attempts - attempts_before,
+                        recovery_path=(),
+                    )
+                )
+        outcomes, candidates = self._finalize_unit_extraction(
+            request=request,
+            units=tuple(units),
+            model_units=tuple(model_units),
+            scoped_outcomes=scoped_outcomes,
+            outcomes=outcomes,
+            candidates=candidates,
+        )
+        return outcomes, candidates, len(original_batches)
+
+    def _original_unit_batches(
+        self,
+        units: tuple[RuleSourceUnit, ...],
+        model_units: tuple[RuleSourceUnit, ...],
+        *,
+        max_units: int,
+    ) -> tuple[_OriginalRuleUnitBatch, ...]:
+        if not units:
+            return ()
+        if not model_units:
+            return (
+                _OriginalRuleUnitBatch(
+                    model_units=(),
+                    units=units,
+                    previous_context="",
+                ),
+            )
+        model_groups = [
+            model_units[start : start + max_units]
+            for start in range(0, len(model_units), max_units)
+        ]
+        model_ids = {unit.unit_id for unit in model_units}
+        scoped_by_group: list[list[RuleSourceUnit]] = [
+            [] for _ in model_groups
+        ]
+        seen_model_units = 0
+        for unit in units:
+            if unit.unit_id in model_ids:
+                seen_model_units += 1
+                continue
+            group_index = min(
+                seen_model_units // max_units,
+                len(model_groups) - 1,
+            )
+            scoped_by_group[group_index].append(unit)
+        order = {
+            unit.unit_id: index
+            for index, unit in enumerate(units)
+        }
+        batches: list[_OriginalRuleUnitBatch] = []
+        previous_model_group: tuple[RuleSourceUnit, ...] = ()
+        for index, model_group in enumerate(model_groups):
+            members = tuple(
+                sorted(
+                    (*model_group, *scoped_by_group[index]),
+                    key=lambda unit: order[unit.unit_id],
+                )
+            )
+            previous_context = ""
+            if previous_model_group:
+                previous_unit = previous_model_group[-1]
                 previous_context = (
-                    f"{batch[-1].source_section}\n{batch[-1].text}"
+                    f"{previous_unit.source_section}\n"
+                    f"{previous_unit.text}"
                 ).strip()[:600]
+            batches.append(
+                _OriginalRuleUnitBatch(
+                    model_units=model_group,
+                    units=members,
+                    previous_context=previous_context,
+                )
+            )
+            if model_group:
+                previous_model_group = model_group
+        return tuple(batches)
+
+    def _finalize_unit_extraction(
+        self,
+        *,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        model_units: tuple[RuleSourceUnit, ...],
+        scoped_outcomes: dict[str, RuleUnitOutcome],
+        outcomes: list[RuleUnitOutcome],
+        candidates: list[dict[str, Any]],
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         outcomes, candidates = self._merge_deterministic_physical_rules(
             request,
-            tuple(model_units),
+            model_units,
             outcomes,
             candidates,
         )
         outcomes, candidates = (
             self._merge_deterministic_drawing_foundation_rules(
                 request,
-                tuple(model_units),
+                model_units,
                 outcomes,
                 candidates,
             )
@@ -1740,7 +2043,7 @@ class SourceUnitCharterRuleExtraction:
             )
         )
         outcomes = _inherit_advisory_major_scope(
-            tuple(units),
+            units,
             outcomes,
         )
         outcomes.extend(scoped_outcomes.values())
@@ -1761,6 +2064,170 @@ class SourceUnitCharterRuleExtraction:
             ]
         )
         return outcomes, candidates
+
+    def _checkpoint_identity(
+        self,
+        request: CharterRuleExtractionRequest,
+        execution: CharterRuleExtractionExecutionContext,
+        snapshot: str,
+    ) -> RuleExtractionCheckpointIdentity:
+        return RuleExtractionCheckpointIdentity(
+            extraction_version=request.policy.version,
+            source_snapshot_sha256=snapshot,
+            prompt_key=request.policy.prompt_key,
+            prompt_version=request.policy.prompt_version,
+            schema_key=request.policy.schema_key,
+            schema_version=request.policy.schema_version,
+            model_id=execution.model_id,
+            extraction_skill_sha256=sha256_text(
+                request.policy.extraction_skill
+            ),
+            rollout_policy_version=execution.rollout_policy_version,
+            unitization_version=request.policy.unitization_version,
+            hard_cue_inventory_version=(
+                request.policy.hard_cue_inventory_version
+            ),
+            max_units_per_request=(
+                request.policy.max_units_per_request
+            ),
+        )
+
+    def _checkpoint_context_sha256(
+        self,
+        request: CharterRuleExtractionRequest,
+    ) -> str:
+        return sha256_json(
+            _checkpoint_jsonable(
+                {
+                    "plan_rows": [
+                        dict(row) for row in request.plan.rows
+                    ],
+                    "binding_deferred_reason": (
+                        request.plan.binding_deferred_reason
+                    ),
+                    "province_adapter": (
+                        request.plan.province_adapter
+                    ),
+                    "profile_fields": request.policy.profile_fields,
+                    "feedback_context": (
+                        request.policy.feedback_context
+                    ),
+                }
+            )
+        )
+
+    def _load_checkpoint_map(
+        self,
+        store: RuleExtractionCheckpointStore,
+        *,
+        batch_id: str,
+        identity: RuleExtractionCheckpointIdentity,
+        context_sha256: str,
+        original_batches: tuple[_OriginalRuleUnitBatch, ...],
+        offset: int,
+    ) -> dict[int, RuleExtractionCheckpoint]:
+        expected = {
+            offset + index: tuple(
+                unit.unit_id for unit in batch.units
+            )
+            for index, batch in enumerate(original_batches)
+        }
+        loaded: dict[int, RuleExtractionCheckpoint] = {}
+        for checkpoint in store.load_batch(batch_id):
+            if checkpoint.identity != identity:
+                raise RuleExtractionCheckpointIdentityMismatch(
+                    "RULE_EXTRACTION_CHECKPOINT_IDENTITY_MISMATCH:"
+                    f"{checkpoint.initial_batch_index}"
+                )
+            expected_unit_ids = expected.get(
+                checkpoint.initial_batch_index
+            )
+            if expected_unit_ids is None:
+                continue
+            if checkpoint.context_sha256 != context_sha256:
+                raise RuleExtractionCheckpointIdentityMismatch(
+                    "RULE_EXTRACTION_CHECKPOINT_CONTEXT_MISMATCH:"
+                    f"{checkpoint.initial_batch_index}"
+                )
+            if checkpoint.unit_ids != expected_unit_ids:
+                raise RuleExtractionCheckpointIdentityMismatch(
+                    "RULE_EXTRACTION_CHECKPOINT_UNITS_MISMATCH:"
+                    f"{checkpoint.initial_batch_index}"
+                )
+            loaded[checkpoint.initial_batch_index] = checkpoint
+        return loaded
+
+    def _outcome_to_checkpoint_dict(
+        self,
+        outcome: RuleUnitOutcome,
+    ) -> dict[str, Any]:
+        return {
+            "unit_id": outcome.unit_id,
+            "disposition": outcome.disposition,
+            "rules": [dict(rule) for rule in outcome.rules],
+            "evidence": [
+                dict(evidence) for evidence in outcome.evidence
+            ],
+            "review_note": outcome.review_note,
+            "failure_code": outcome.failure_code,
+            "failure_message": outcome.failure_message,
+            "attempt_count": outcome.attempt_count,
+            "split_depth": outcome.split_depth,
+            "advisories": [
+                dict(advisory) for advisory in outcome.advisories
+            ],
+        }
+
+    def _outcome_from_checkpoint(
+        self,
+        raw: Mapping[str, Any],
+    ) -> RuleUnitOutcome:
+        return RuleUnitOutcome(
+            unit_id=str(raw.get("unit_id") or ""),
+            disposition=str(raw.get("disposition") or ""),
+            rules=tuple(
+                dict(rule)
+                for rule in (raw.get("rules") or [])
+                if isinstance(rule, Mapping)
+            ),
+            evidence=tuple(
+                dict(evidence)
+                for evidence in (raw.get("evidence") or [])
+                if isinstance(evidence, Mapping)
+            ),
+            review_note=str(raw.get("review_note") or ""),
+            failure_code=str(raw.get("failure_code") or ""),
+            failure_message=str(raw.get("failure_message") or ""),
+            attempt_count=int(raw.get("attempt_count") or 0),
+            split_depth=int(raw.get("split_depth") or 0),
+            advisories=tuple(
+                dict(advisory)
+                for advisory in (raw.get("advisories") or [])
+                if isinstance(advisory, Mapping)
+            ),
+        )
+
+    def _interrupted_result(
+        self,
+        *,
+        request: CharterRuleExtractionRequest,
+        source_units: RuleSourceUnitSet,
+        cue_inventory: HardCueInventory,
+        snapshot: str,
+        original_batch_count: int,
+    ) -> CharterRuleExtractionResult:
+        return CharterRuleExtractionResult(
+            source_revision_id=request.charter.source_revision_id,
+            extraction_version=request.policy.version,
+            source_snapshot_sha256=snapshot,
+            source_units=source_units,
+            hard_cue_inventory=cue_inventory,
+            parsed_chunk_count=0,
+            candidates=(),
+            source_unit_count=len(source_units.units),
+            interrupted=True,
+            original_batch_count=original_batch_count,
+        )
 
     def _merge_deterministic_drawing_foundation_rules(
         self,

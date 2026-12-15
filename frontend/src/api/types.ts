@@ -548,6 +548,11 @@ export interface AdminExtractionBatch {
   schoolNames: string[];
   applicationYears: number[];
   reviewPlanStatus?: string;
+  completedBatchCount: number;
+  totalBatchCount: number;
+  processedUnitCount: number;
+  totalUnitCount: number;
+  elapsedSeconds: number;
 }
 
 export interface AdminRuleProvinceProjection {

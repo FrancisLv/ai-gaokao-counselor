@@ -8,6 +8,7 @@ import {
   completeAdminCharterRuleExtractionReview,
   createAdminCharterAdvisoryResolutionCase,
   GatewayError,
+  getAdminBatch,
   getCharterRuleSetReadiness,
   getAdminCharterRuleReview,
   getAdminSession,
@@ -125,7 +126,11 @@ let pollInFlight = false;
 let advisoryReviewRefreshTimer: number | null = null;
 let reviewInteractionVersion = 0;
 let reviewLoadVersion = 0;
-const reviewableBatchStatuses = ["REVIEW_READY", "REVIEWING"] as const;
+const trackedBatchStatuses = [
+  "EXTRACTING",
+  "REVIEW_READY",
+  "REVIEWING",
+] as const;
 const sourceUnitFilters: Array<{
   value: RuleSourceUnitFilter;
   label: string;
@@ -1010,7 +1015,7 @@ async function loadInitial(): Promise<void> {
     const requestedBatchID = query.get("batch_id")?.trim() ?? "";
     const requestedDocumentID = query.get("doc_id")?.trim() ?? "";
     const batchGroups = await Promise.all(
-      reviewableBatchStatuses.map((status) => listAdminBatches(status)),
+      trackedBatchStatuses.map((status) => listAdminBatches(status)),
     );
     let sortedBatches = batchGroups
       .flat()
@@ -1062,6 +1067,15 @@ async function selectBatch(
   selectedCandidateID.value = "";
   selectedClauseID.value = "";
   selectedAdvisoryClauseIDs.value = [];
+  if (batch.status === "EXTRACTING") {
+    review.value = null;
+    latestRuleSet.value = null;
+    ruleSetReadiness.value = null;
+    availableProvinces.value = [];
+    stopPolling();
+    syncPolling();
+    return;
+  }
   await loadReview();
   if (
     preferredDocumentID &&
@@ -1284,6 +1298,7 @@ async function selectDocument(event: Event): Promise<void> {
 
 function syncPolling(): void {
   const shouldPoll =
+    selectedBatch.value?.status === "EXTRACTING" ||
     activeJobs.value.length > 0 ||
     latestRuleSet.value?.status === "PROJECTING";
   if (shouldPoll && !pollTimer) {
@@ -1300,6 +1315,40 @@ function stopPolling(): void {
 
 async function pollReview(): Promise<void> {
   if (!selectedBatch.value || pollInFlight) return;
+  if (selectedBatch.value.status === "EXTRACTING") {
+    pollInFlight = true;
+    const batchID = selectedBatch.value.batchId;
+    try {
+      const { batch } = await getAdminBatch(batchID);
+      if (selectedBatch.value?.batchId !== batchID) return;
+      selectedBatch.value = batch;
+      const index = batches.value.findIndex(
+        (item) => item.batchId === batchID,
+      );
+      if (index >= 0) batches.value[index] = batch;
+      if (
+        batch.status === "REVIEW_READY" ||
+        batch.status === "REVIEWING"
+      ) {
+        await loadReview();
+      } else {
+        review.value = null;
+      }
+    } catch (cause) {
+      if (selectedBatch.value?.batchId !== batchID) return;
+      if (cause instanceof GatewayError && cause.status === 401) {
+        authRequired.value = true;
+      } else {
+        error.value = humanizeReviewMessage(
+          cause instanceof Error ? cause.message : String(cause),
+        );
+      }
+    } finally {
+      syncPolling();
+      pollInFlight = false;
+    }
+    return;
+  }
   pollInFlight = true;
   const requestVersion = reviewLoadVersion;
   const batchID = selectedBatch.value.batchId;
@@ -1355,6 +1404,38 @@ function formatBatchCreatedAt(value: string): string {
     minute: "2-digit",
     hour12: false,
   }).format(date);
+}
+
+function batchPickerLabel(batch: AdminExtractionBatch): string {
+  const school = batch.schoolNames.join("、") || "未命名学校";
+  const years = batch.applicationYears.join("、");
+  const prefix = `${school}${years ? ` · ${years}` : ""}`;
+  if (batch.status === "EXTRACTING") {
+    return `${prefix} · 抽取中 ${batch.completedBatchCount ?? 0}/${
+      batch.totalBatchCount ?? 0
+    } 批`;
+  }
+  return `${prefix} · ${formatBatchCreatedAt(batch.createdAt)} · ${
+    batch.candidateCount
+  } 条候选`;
+}
+
+function extractionProgressPercent(
+  batch: AdminExtractionBatch,
+): number {
+  const total = batch.totalUnitCount || batch.totalBatchCount || 0;
+  const processed = batch.totalUnitCount
+    ? batch.processedUnitCount
+    : batch.completedBatchCount;
+  if (total <= 0) return 0;
+  return Math.min(100, Math.max(0, Math.round((processed / total) * 100)));
+}
+
+function formatExtractionElapsed(seconds: number): string {
+  const normalized = Math.max(0, Math.floor(seconds || 0));
+  const minutes = Math.floor(normalized / 60);
+  const remaining = normalized % 60;
+  return minutes > 0 ? `${minutes} 分 ${remaining} 秒` : `${remaining} 秒`;
 }
 
 function candidateClause(candidateID: string): CharterClause | null {
@@ -2201,15 +2282,12 @@ function parseDiagnosticLocation(
         >
           <option value="" disabled>选择待审核批次</option>
           <option v-for="batch in batches" :key="batch.batchId" :value="batch.batchId">
-            {{ batch.schoolNames.join("、") || "未命名学校" }}
-            · {{ batch.applicationYears.join("、") }} ·
-            {{ formatBatchCreatedAt(batch.createdAt) }} ·
-            {{ batch.candidateCount }} 条候选
+            {{ batchPickerLabel(batch) }}
           </option>
         </select>
       </label>
       <p v-if="!batches.length" class="admin-empty-state">
-        当前没有待审核或审核中的抽取批次。请先在材料管理完成规则抽取。
+        当前没有抽取中或待审核的抽取批次。请先在材料管理启动规则抽取。
       </p>
       <label v-if="review && review.documents.length > 1">
         审核文档
@@ -2252,6 +2330,62 @@ function parseDiagnosticLocation(
           {{ parseQualityStatusLabel(review.parse_quality.status) }}
         </span>
       </div>
+    </section>
+
+    <section
+      v-if="selectedBatch?.status === 'EXTRACTING'"
+      class="admin-panel charter-extraction-progress"
+      aria-live="polite"
+    >
+      <div class="panel-heading">
+        <div>
+          <span class="panel-kicker">规则抽取进度</span>
+          <h2>
+            正在抽取
+            {{ selectedBatch.schoolNames.join("、") || "招生章程" }}
+          </h2>
+          <p>
+            全部原始批次完成后，结果才会一次性进入规则审核；当前不会展示半成品规则。
+          </p>
+        </div>
+        <span class="admin-chip" data-tone="info">
+          已完成 {{ selectedBatch.completedBatchCount }} /
+          {{ selectedBatch.totalBatchCount }} 批
+        </span>
+      </div>
+      <div
+        class="charter-extraction-progress-track"
+        role="progressbar"
+        :aria-valuenow="extractionProgressPercent(selectedBatch)"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <span
+          :style="{
+            width: `${extractionProgressPercent(selectedBatch)}%`,
+          }"
+        ></span>
+      </div>
+      <dl class="charter-extraction-progress-meta">
+        <div>
+          <dt>已处理来源单元</dt>
+          <dd>
+            {{ selectedBatch.processedUnitCount }} /
+            {{ selectedBatch.totalUnitCount }}
+          </dd>
+        </div>
+        <div>
+          <dt>已耗时</dt>
+          <dd>{{ formatExtractionElapsed(selectedBatch.elapsedSeconds) }}</dd>
+        </div>
+        <div>
+          <dt>当前模型</dt>
+          <dd>{{ selectedBatch.modelId || "—" }}</dd>
+        </div>
+      </dl>
+      <p class="admin-alert info">
+        进度来自服务端批次检查点，刷新页面不会回退已完成的批次。
+      </p>
     </section>
 
     <details
