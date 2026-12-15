@@ -2749,6 +2749,13 @@ button:disabled {
   padding: 22px 24px;
 }
 
+.charter-extraction-progress .panel-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .charter-extraction-progress-track {
   height: 10px;
   overflow: hidden;
@@ -2766,7 +2773,7 @@ button:disabled {
 
 .charter-extraction-progress-meta {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 12px;
   margin: 18px 0 14px;
 }

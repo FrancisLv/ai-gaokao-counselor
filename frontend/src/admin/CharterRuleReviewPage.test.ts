@@ -500,6 +500,10 @@ describe("charter rule review page", () => {
       processedUnitCount: 36,
       totalUnitCount: 764,
       elapsedSeconds: 125,
+      progressState: "RECOVERING",
+      recoveryCount: 2,
+      retryable: false,
+      lastFailureCode: "RULE_MODEL_SCHEMA_REJECTED",
     };
     vi.stubGlobal(
       "fetch",
@@ -545,9 +549,12 @@ describe("charter rule review page", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("规则抽取进度");
+    expect(wrapper.text()).toContain("正在恢复抽取");
     expect(wrapper.text()).toContain("已完成 3 / 64 批");
     expect(wrapper.text()).toContain("36 / 764");
     expect(wrapper.text()).toContain("2 分 5 秒");
+    expect(wrapper.text()).toContain("恢复次数");
+    expect(wrapper.text()).toContain("2");
     expect(wrapper.text()).toContain("model");
     expect(wrapper.text()).toContain("当前不会展示半成品规则");
     expect(reviewRequests).toBe(0);
@@ -556,6 +563,146 @@ describe("charter rule review page", () => {
     expect(wrapper.text()).toContain("已完成 4 / 64 批");
     expect(wrapper.text()).toContain("48 / 764");
     expect(wrapper.text()).toContain("2 分 10 秒");
+    wrapper.unmount();
+  });
+
+  it("shows retryable infrastructure failure with recovery metadata", async () => {
+    vi.useFakeTimers();
+    const infrastructureBatch = {
+      ...batchPayload({
+        batchId: "batch-infrastructure",
+        status: "EXTRACTING",
+        schoolName: "长沙理工大学",
+      }),
+      completedBatchCount: 7,
+      totalBatchCount: 64,
+      processedUnitCount: 84,
+      totalUnitCount: 764,
+      elapsedSeconds: 90,
+      progressState: "INFRASTRUCTURE_FAILURE",
+      recoveryCount: 1,
+      retryable: true,
+      lastFailureCode: "RULE_MODEL_UNAVAILABLE",
+      contentFailureCount: 0,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          const status = new URL(
+            url,
+            "http://localhost",
+          ).searchParams.get("status");
+          return jsonResponse({
+            batches:
+              status === "EXTRACTING"
+                ? [infrastructureBatch]
+                : [],
+          });
+        }
+        if (
+          url ===
+          "/v1/admin/rule-extraction-batches/batch-infrastructure"
+        ) {
+          return jsonResponse({
+            batch: infrastructureBatch,
+            candidates: [],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("抽取暂时中断，可继续重试");
+    expect(wrapper.text()).toContain(
+      "基础设施暂时不可用，批次仍保持抽取中",
+    );
+    expect(wrapper.text()).toContain("可继续重试");
+    expect(wrapper.text()).toContain("模型服务暂时不可用");
+    expect(wrapper.text()).toContain("恢复次数");
+    expect(wrapper.text()).toContain("1");
+    wrapper.unmount();
+  });
+
+  it("shows content-level failures after an extraction batch completes", async () => {
+    const contentFailureBatch = {
+      ...batchPayload({
+        batchId: "batch-content-failure",
+        status: "REVIEW_READY",
+        schoolName: "长沙理工大学",
+      }),
+      completedBatchCount: 64,
+      totalBatchCount: 64,
+      processedUnitCount: 764,
+      totalUnitCount: 764,
+      elapsedSeconds: 654,
+      progressState: "CONTENT_FAILURE",
+      recoveryCount: 4,
+      retryable: false,
+      lastFailureCode: "RULE_MODEL_SCHEMA_REJECTED",
+      contentFailureCount: 2,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches:
+              url.searchParams.get("status") === "REVIEW_READY"
+                ? [contentFailureBatch]
+                : [],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/rule-extraction-batches/batch-content-failure"
+        ) {
+          return jsonResponse({
+            batch: contentFailureBatch,
+            candidates: [],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-content-failure"
+        ) {
+          return jsonResponse(reviewPayload());
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("抽取完成，但有内容级失败");
+    expect(wrapper.text()).toContain(
+      "已有 2 个来源单元形成内容级失败",
+    );
+    expect(wrapper.text()).toContain("内容级失败已经进入覆盖账本");
+    expect(wrapper.text()).not.toContain("正在抽取");
     wrapper.unmount();
   });
 

@@ -553,6 +553,17 @@ export interface AdminExtractionBatch {
   processedUnitCount: number;
   totalUnitCount: number;
   elapsedSeconds: number;
+  progressState?:
+    | "RUNNING"
+    | "RECOVERING"
+    | "INFRASTRUCTURE_FAILURE"
+    | "CONTENT_FAILURE"
+    | "COMPLETED"
+    | string;
+  recoveryCount?: number;
+  retryable?: boolean;
+  lastFailureCode?: string;
+  contentFailureCount?: number;
 }
 
 export interface AdminRuleProvinceProjection {

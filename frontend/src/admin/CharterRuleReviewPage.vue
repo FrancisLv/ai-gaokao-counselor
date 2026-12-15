@@ -1431,6 +1431,101 @@ function extractionProgressPercent(
   return Math.min(100, Math.max(0, Math.round((processed / total) * 100)));
 }
 
+function extractionProgressState(
+  batch: AdminExtractionBatch,
+): string {
+  if (batch.progressState) return batch.progressState;
+  if (batch.status === "EXTRACTING") {
+    return (batch.recoveryCount ?? 0) > 0 ? "RECOVERING" : "RUNNING";
+  }
+  if ((batch.contentFailureCount ?? 0) > 0) return "CONTENT_FAILURE";
+  return batch.status === "FAILED" ? "FAILED" : "COMPLETED";
+}
+
+function showsExtractionProgress(
+  batch: AdminExtractionBatch,
+): boolean {
+  const state = extractionProgressState(batch);
+  return (
+    batch.status === "EXTRACTING" ||
+    state === "INFRASTRUCTURE_FAILURE" ||
+    state === "CONTENT_FAILURE" ||
+    (batch.contentFailureCount ?? 0) > 0
+  );
+}
+
+function extractionProgressHeading(
+  batch: AdminExtractionBatch,
+): string {
+  switch (extractionProgressState(batch)) {
+    case "INFRASTRUCTURE_FAILURE":
+      return "抽取暂时中断，可继续重试";
+    case "RECOVERING":
+      return "正在恢复抽取";
+    case "CONTENT_FAILURE":
+      return "抽取完成，但有内容级失败";
+    case "COMPLETED":
+      return "规则抽取已完成";
+    default:
+      return "正在抽取";
+  }
+}
+
+function extractionProgressStateLabel(
+  batch: AdminExtractionBatch,
+): string {
+  switch (extractionProgressState(batch)) {
+    case "INFRASTRUCTURE_FAILURE":
+      return "基础设施失败";
+    case "RECOVERING":
+      return "恢复中";
+    case "CONTENT_FAILURE":
+      return "内容级失败";
+    case "COMPLETED":
+      return "已完成";
+    case "FAILED":
+      return "抽取失败";
+    default:
+      return "执行中";
+  }
+}
+
+function extractionProgressTone(
+  batch: AdminExtractionBatch,
+): "success" | "warning" | "info" {
+  switch (extractionProgressState(batch)) {
+    case "COMPLETED":
+      return "success";
+    case "CONTENT_FAILURE":
+    case "INFRASTRUCTURE_FAILURE":
+      return "warning";
+    default:
+      return "info";
+  }
+}
+
+function extractionFailureLabel(code?: string): string {
+  switch (code) {
+    case "RULE_MODEL_TIMEOUT":
+      return "模型请求超时";
+    case "RULE_MODEL_UNAVAILABLE":
+      return "模型服务暂时不可用";
+    case "RULE_MODEL_RATE_LIMITED":
+      return "模型请求被限流";
+    case "RULE_MODEL_SCHEMA_REJECTED":
+      return "模型响应结构校验失败";
+    case "RULE_MODEL_OUTPUT_MALFORMED":
+      return "模型响应结构无效";
+    case "RULE_MODEL_OUTPUT_TRUNCATED":
+      return "模型响应被截断";
+    case "":
+    case undefined:
+      return "—";
+    default:
+      return code;
+  }
+}
+
 function formatExtractionElapsed(seconds: number): string {
   const normalized = Math.max(0, Math.floor(seconds || 0));
   const minutes = Math.floor(normalized / 60);
@@ -2333,25 +2428,37 @@ function parseDiagnosticLocation(
     </section>
 
     <section
-      v-if="selectedBatch?.status === 'EXTRACTING'"
+      v-if="selectedBatch && showsExtractionProgress(selectedBatch)"
       class="admin-panel charter-extraction-progress"
+      :data-progress-state="extractionProgressState(selectedBatch)"
       aria-live="polite"
     >
       <div class="panel-heading">
         <div>
           <span class="panel-kicker">规则抽取进度</span>
           <h2>
-            正在抽取
+            {{ extractionProgressHeading(selectedBatch) }}
             {{ selectedBatch.schoolNames.join("、") || "招生章程" }}
           </h2>
-          <p>
+          <p v-if="selectedBatch.status === 'EXTRACTING'">
             全部原始批次完成后，结果才会一次性进入规则审核；当前不会展示半成品规则。
           </p>
+          <p v-else>
+            规则抽取已完成；内容级失败已经进入覆盖账本，不会伪装成成功规则。
+          </p>
         </div>
-        <span class="admin-chip" data-tone="info">
-          已完成 {{ selectedBatch.completedBatchCount }} /
-          {{ selectedBatch.totalBatchCount }} 批
-        </span>
+        <div class="panel-heading-actions">
+          <span
+            class="admin-chip"
+            :data-tone="extractionProgressTone(selectedBatch)"
+          >
+            {{ extractionProgressStateLabel(selectedBatch) }}
+          </span>
+          <span class="admin-chip" data-tone="info">
+            已完成 {{ selectedBatch.completedBatchCount }} /
+            {{ selectedBatch.totalBatchCount }} 批
+          </span>
+        </div>
       </div>
       <div
         class="charter-extraction-progress-track"
@@ -2379,11 +2486,46 @@ function parseDiagnosticLocation(
           <dd>{{ formatExtractionElapsed(selectedBatch.elapsedSeconds) }}</dd>
         </div>
         <div>
+          <dt>恢复次数</dt>
+          <dd>{{ selectedBatch.recoveryCount ?? 0 }}</dd>
+        </div>
+        <div>
           <dt>当前模型</dt>
           <dd>{{ selectedBatch.modelId || "—" }}</dd>
         </div>
+        <div v-if="selectedBatch.lastFailureCode">
+          <dt>最近失败</dt>
+          <dd>
+            {{ extractionFailureLabel(selectedBatch.lastFailureCode) }}
+          </dd>
+        </div>
       </dl>
-      <p class="admin-alert info">
+      <p
+        v-if="
+          extractionProgressState(selectedBatch) ===
+          'INFRASTRUCTURE_FAILURE'
+        "
+        class="admin-alert warning"
+      >
+        基础设施暂时不可用，批次仍保持抽取中；系统可继续重试，不需要新建批次。
+      </p>
+      <p
+        v-else-if="
+          extractionProgressState(selectedBatch) === 'RECOVERING'
+        "
+        class="admin-alert info"
+      >
+        系统正在通过批次二分或运输重试恢复，已完成检查点会被保留。
+      </p>
+      <p
+        v-else-if="
+          extractionProgressState(selectedBatch) === 'CONTENT_FAILURE'
+        "
+        class="admin-alert warning"
+      >
+        已有 {{ selectedBatch.contentFailureCount ?? 0 }} 个来源单元形成内容级失败并进入覆盖账本，可逐项重新抽取。
+      </p>
+      <p v-else class="admin-alert info">
         进度来自服务端批次检查点，刷新页面不会回退已完成的批次。
       </p>
     </section>

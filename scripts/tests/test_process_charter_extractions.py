@@ -859,6 +859,61 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             mark_failed.call_args.kwargs["error"],
         )
 
+    def test_pre_batch_database_failure_remains_retryable(self) -> None:
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def commit(self):
+                return None
+
+        item = {
+            "import_id": "charter_import_aaaaaaaaaaaaaaaa",
+            "item_index": 0,
+            "revision_id": "00000000-0000-0000-0000-000000000001",
+            "text_content": "第一条 学校地址为长沙市。",
+        }
+        mark_failed = Mock()
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "resolve_extraction_version",
+                return_value=SimpleNamespace(
+                    extraction_version="source-unit-v3",
+                    extractor=object(),
+                ),
+            ),
+            patch.object(
+                MODULE,
+                "ensure_import_release",
+                side_effect=MODULE.psycopg.OperationalError(
+                    "database unavailable"
+                ),
+            ),
+            patch.object(MODULE, "mark_failed", mark_failed),
+        ):
+            result = MODULE.process_charter_batch(
+                "postgresql://test",
+                [item],
+                stub=object(),
+                config_release_id="config-release",
+                created_by="worker",
+                model_id="deepseek-v4-pro",
+                extraction_version="source-unit-v3",
+            )
+
+        self.assertTrue(result["retryable_failure"])
+        self.assertTrue(result["failures"][0]["retryable"])
+        mark_failed.assert_not_called()
+
     def test_unknown_extraction_version_fails_before_polling_database(
         self,
     ) -> None:
@@ -1270,6 +1325,21 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             with self.assertRaises(MODULE.RuleModelUnavailable):
                 adapter.extract_units(request)
 
+        class RateLimitedRpcError(MODULE.grpc.RpcError):
+            def code(self):
+                return MODULE.grpc.StatusCode.RESOURCE_EXHAUSTED
+
+            def details(self):
+                return "rate limited"
+
+        with patch.object(
+            MODULE,
+            "extract_source_units",
+            side_effect=RateLimitedRpcError(),
+        ):
+            with self.assertRaises(MODULE.RuleModelRateLimited):
+                adapter.extract_units(request)
+
     def test_source_unit_worker_resumes_same_batch_and_stops_cleanly(
         self,
     ) -> None:
@@ -1316,6 +1386,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         finish_run = Mock()
         complete_batch = Mock()
         persist = Mock()
+        progress_reporter = Mock()
         with (
             patch.object(
                 MODULE.psycopg,
@@ -1363,6 +1434,11 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                 "persist_source_unit_extraction",
                 persist,
             ),
+            patch.object(
+                MODULE,
+                "PostgresRuleExtractionProgressReporter",
+                return_value=progress_reporter,
+            ),
             patch.object(MODULE, "finish_internal_run", finish_run),
             patch.object(
                 MODULE,
@@ -1402,6 +1478,139 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         )
         self.assertIs(execution.stop_event, stop_event)
         self.assertIsNotNone(execution.checkpoint_store)
+        progress_reporter.record_running.assert_called_once_with(
+            batch_id="existing-batch"
+        )
+
+    def test_source_unit_infrastructure_failure_remains_retryable(
+        self,
+    ) -> None:
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def commit(self):
+                return None
+
+        class FakeExtractor:
+            def extract(self, _request):
+                return SimpleNamespace(
+                    interrupted=False,
+                    failure=SimpleNamespace(
+                        code="RULE_MODEL_UNAVAILABLE",
+                        message="provider unavailable",
+                        cause=MODULE.RuleModelUnavailable(
+                            "provider unavailable"
+                        ),
+                    ),
+                )
+
+        item = {
+            "import_id": "charter_import_aaaaaaaaaaaaaaaa",
+            "item_index": 0,
+            "revision_id": "00000000-0000-0000-0000-000000000001",
+            "text_content": "第一章 总则\n第一条 学校地址为长沙市。",
+        }
+        selected = SimpleNamespace(
+            extraction_version="source-unit-v3",
+            extractor=FakeExtractor(),
+        )
+        progress_reporter = Mock()
+        mark_failed = Mock()
+        finish_run = Mock()
+        complete_batch = Mock()
+
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "resolve_extraction_version",
+                return_value=selected,
+            ),
+            patch.object(
+                MODULE,
+                "ensure_import_release",
+                return_value="target-release",
+            ),
+            patch.object(
+                MODULE,
+                "load_profile_fields",
+                return_value={"field": {"value_type": "STRING"}},
+            ),
+            patch.object(
+                MODULE,
+                "load_published_extraction_skill",
+                return_value="规则抽取 Skill v1",
+            ),
+            patch.object(
+                MODULE,
+                "_province_adapter_for_prepared",
+                return_value=(None, ""),
+            ),
+            patch.object(
+                MODULE,
+                "load_candidate_plan",
+                return_value=([], ""),
+            ),
+            patch.object(
+                MODULE,
+                "find_resumable_extraction_batch",
+                return_value=(
+                    "existing-batch",
+                    "existing-session",
+                    "existing-run",
+                ),
+            ),
+            patch.object(MODULE, "create_batch"),
+            patch.object(
+                MODULE,
+                "PostgresRuleExtractionProgressReporter",
+                return_value=progress_reporter,
+            ),
+            patch.object(MODULE, "mark_failed", mark_failed),
+            patch.object(MODULE, "finish_internal_run", finish_run),
+            patch.object(
+                MODULE,
+                "complete_extraction_batch",
+                complete_batch,
+            ),
+        ):
+            result = MODULE.process_charter_batch(
+                "postgresql://test",
+                [item],
+                stub=object(),
+                config_release_id="config-release",
+                created_by="worker",
+                model_id="deepseek-v4-pro",
+                extraction_version="source-unit-v3",
+                rollout_policy_version="policy-v1",
+            )
+
+        self.assertTrue(result["retryable_failure"])
+        self.assertEqual(
+            result["rule_extraction_batch_id"],
+            "existing-batch",
+        )
+        self.assertEqual(
+            result["failures"][0]["code"],
+            "RULE_MODEL_UNAVAILABLE",
+        )
+        self.assertTrue(result["failures"][0]["retryable"])
+        progress_reporter.record_infrastructure_failure.assert_called_once_with(
+            batch_id="existing-batch",
+            failure_code="RULE_MODEL_UNAVAILABLE",
+            failure_message="provider unavailable",
+        )
+        mark_failed.assert_not_called()
+        finish_run.assert_not_called()
+        complete_batch.assert_not_called()
 
     def test_worker_skips_followup_jobs_after_stop_request(self) -> None:
         args = SimpleNamespace(

@@ -132,7 +132,8 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 			'policy-v1', 'source-units-v5',
 			'hard-cues-v4', 12,
 			$5, $6, $7,
-			'[]'::jsonb, '[]'::jsonb, 1,
+			'[{"unit_id":"u01","disposition":"UNSUPPORTED","failure_code":"RULE_MODEL_SCHEMA_REJECTED"}]'::jsonb,
+			'[]'::jsonb, 3,
 			'[]'::jsonb, $8
 		)`,
 		batchID,
@@ -146,6 +147,18 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 		},
 		strings.Repeat("1", 64),
 		strings.Repeat("2", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_extraction_batch_progress (
+			batch_id, state, recovery_count,
+			last_failure_code, last_failure_message, retryable
+		) VALUES (
+			$1::uuid, 'RECOVERING', 2,
+			'RULE_MODEL_SCHEMA_REJECTED', 'schema rejected', FALSE
+		)`,
+		batchID,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +197,12 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 		batch.TotalBatchCount != 2 ||
 		batch.ProcessedUnitCount != 12 ||
 		batch.TotalUnitCount != 24 ||
-		batch.ElapsedSeconds < 65 {
+		batch.ElapsedSeconds < 65 ||
+		batch.ProgressState != "RECOVERING" ||
+		batch.RecoveryCount != 2 ||
+		batch.Retryable ||
+		batch.LastFailureCode != "RULE_MODEL_SCHEMA_REJECTED" ||
+		batch.ContentFailureCount != 1 {
 		t.Fatalf("progress = %#v", batch)
 	}
 
@@ -196,7 +214,51 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 		loaded.TotalBatchCount != 2 ||
 		loaded.ProcessedUnitCount != 12 ||
 		loaded.TotalUnitCount != 24 ||
-		loaded.ElapsedSeconds < 65 {
+		loaded.ElapsedSeconds < 65 ||
+		loaded.ProgressState != "RECOVERING" ||
+		loaded.RecoveryCount != 2 ||
+		loaded.Retryable ||
+		loaded.ContentFailureCount != 1 {
 		t.Fatalf("loaded progress = %#v", loaded)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		UPDATE rule_extraction_batch_progress
+		SET state = 'INFRASTRUCTURE_FAILURE',
+		    last_failure_code = 'RULE_MODEL_UNAVAILABLE',
+		    last_failure_message = 'provider unavailable',
+		    retryable = TRUE,
+		    updated_at = clock_timestamp()
+		WHERE batch_id = $1::uuid`,
+		batchID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	infrastructure, _, err := admin.GetBatch(ctx, batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if infrastructure.ProgressState != "INFRASTRUCTURE_FAILURE" ||
+		!infrastructure.Retryable ||
+		infrastructure.LastFailureCode != "RULE_MODEL_UNAVAILABLE" {
+		t.Fatalf("infrastructure progress = %#v", infrastructure)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		UPDATE rule_extraction_batch
+		SET status = 'REVIEW_READY', completed_at = NOW()
+		WHERE batch_id = $1::uuid`,
+		batchID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	contentFailure, _, err := admin.GetBatch(ctx, batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contentFailure.ProgressState != "CONTENT_FAILURE" ||
+		contentFailure.Retryable ||
+		contentFailure.ContentFailureCount != 1 {
+		t.Fatalf("content failure progress = %#v", contentFailure)
 	}
 }

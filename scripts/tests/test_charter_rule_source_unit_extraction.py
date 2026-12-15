@@ -499,10 +499,10 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(
             [len(request.units) for request in model.requests],
-            [1, 1, 1],
+            [1, 1],
         )
 
-    def test_provider_interruption_preserves_completed_units(
+    def test_provider_interruption_is_retryable_infrastructure_failure(
         self,
     ) -> None:
         text = (
@@ -538,18 +538,21 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             )
         )
 
-        self.assertTrue(result.succeeded, result.failure)
+        self.assertFalse(result.succeeded)
+        self.assertIsNotNone(result.failure)
         self.assertEqual(
-            [outcome.disposition for outcome in result.unit_outcomes],
-            ["NOT_RELEVANT", "UNSUPPORTED"],
-        )
-        self.assertEqual(
-            result.unit_outcomes[1].failure_code,
+            result.failure.code,
             "RULE_MODEL_UNAVAILABLE",
         )
-        self.assertIn(
-            "已保留此前完成的来源单元",
-            result.unit_outcomes[1].review_note,
+        self.assertIsInstance(
+            result.failure.cause,
+            MODULE.RuleModelUnavailable,
+        )
+        self.assertEqual(result.unit_outcomes, ())
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(
+            [len(request.units) for request in model.requests],
+            [1, 1, 1],
         )
 
     def test_schema_retry_can_use_headroom_beyond_normal_batch_count(
@@ -1559,7 +1562,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(outcome.disposition, "UNSUPPORTED")
         self.assertEqual(outcome.failure_code, "RULE_MODEL_SCHEMA_REJECTED")
-        self.assertEqual(outcome.attempt_count, 3)
+        self.assertEqual(outcome.attempt_count, 2)
         self.assertEqual(outcome.split_depth, 0)
         self.assertEqual(outcome.rules, ())
         self.assertEqual(result.candidates, ())
@@ -2014,7 +2017,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             ["CONDITION", "SUPPORT"],
         )
 
-    def test_schema_timeout_and_truncation_recover_by_smaller_requests(
+    def test_schema_and_truncation_recover_by_smaller_requests(
         self,
     ) -> None:
         text = (
@@ -2024,7 +2027,6 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         errors = (
             MODULE.RuleModelSchemaRejected("schema rejected"),
-            MODULE.RuleModelTimeout("deadline exceeded"),
             MODULE.RuleModelOutputTruncated("finish_reason=length"),
         )
 
@@ -2340,7 +2342,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             result.unit_outcomes[0].failure_code,
             "EVIDENCE_QUOTE_AMBIGUOUS",
         )
-        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(len(model.requests), 2)
 
     def test_rule_can_reference_evidence_from_multiple_units(self) -> None:
         text = (

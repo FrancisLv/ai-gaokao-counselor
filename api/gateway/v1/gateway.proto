@@ -510,6 +510,11 @@ message RuleExtractionBatchView {
   int32 processed_unit_count = 23;
   int32 total_unit_count = 24;
   int32 elapsed_seconds = 25;
+  string progress_state = 26;
+  int32 recovery_count = 27;
+  bool retryable = 28;
+  string last_failure_code = 29;
+  int32 content_failure_count = 30;
 }
 
 message ListRuleExtractionBatchesReply {

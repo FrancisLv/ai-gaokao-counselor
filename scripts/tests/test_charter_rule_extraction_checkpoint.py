@@ -17,6 +17,9 @@ from charter_rule_extraction import (
     CharterRuleExtractionRequest,
     EnrollmentPlanSnapshot,
     ParsedCharter,
+    RuleModelSchemaRejected,
+    RuleModelTimeout,
+    RuleModelUnavailable,
     resolve_extraction_version,
 )
 from province_adapter import load_province_adapter
@@ -97,6 +100,26 @@ class InMemoryCheckpointStore:
                 )
             return
         self.checkpoints[key] = checkpoint
+
+
+class RecordingProgressReporter:
+    def __init__(self):
+        self.recoveries = []
+
+    def record_recovery(
+        self,
+        *,
+        batch_id: str,
+        failure_code: str,
+        failure_message: str,
+    ) -> None:
+        self.recoveries.append(
+            {
+                "batch_id": batch_id,
+                "failure_code": failure_code,
+                "failure_message": failure_message,
+            }
+        )
 
 
 def extraction_request(
@@ -533,6 +556,349 @@ class CharterRuleExtractionCheckpointTests(unittest.TestCase):
                 candidate.get("source_priority") == 0
                 for candidate in resumed.candidates
             )
+        )
+
+
+class CharterRuleFailureRecoveryTests(unittest.TestCase):
+    def test_timeout_retries_same_batch_once_without_splitting(self) -> None:
+        text = (
+            "第一条 第一单元\n学校地址在长沙。\n"
+            "第二条 第二单元\n学校地址在长沙。\n"
+            "第三条 第三单元\n学校地址在长沙。\n"
+        )
+        call_count = 0
+
+        def respond(request):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise RuleModelTimeout("deadline exceeded")
+            return irrelevant_response(request)
+
+        model = ScriptedUnitModel(respond)
+        request = extraction_request(text, model)
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=3,
+                transport_retry_backoff_seconds=0.0,
+                transport_retry_jitter_ratio=0.0,
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            [len(model_request.units) for model_request in model.requests],
+            [3, 3],
+        )
+        self.assertEqual(
+            [outcome.disposition for outcome in result.unit_outcomes],
+            ["NOT_RELEVANT", "NOT_RELEVANT", "NOT_RELEVANT"],
+        )
+        self.assertEqual(
+            [outcome.attempt_count for outcome in result.unit_outcomes],
+            [2, 2, 2],
+        )
+
+    def test_transport_failure_after_retry_remains_retryable(self) -> None:
+        text = (
+            "第一条 第一单元\n学校地址在长沙。\n"
+            "第二条 第二单元\n学校地址在长沙。\n"
+            "第三条 第三单元\n学校地址在长沙。\n"
+        )
+
+        def respond(_request):
+            raise RuleModelUnavailable("provider unavailable")
+
+        store = InMemoryCheckpointStore()
+        model = ScriptedUnitModel(respond)
+        request = extraction_request(text, model)
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=3,
+                transport_retry_backoff_seconds=0.0,
+                transport_retry_jitter_ratio=0.0,
+            ),
+            execution=CharterRuleExtractionExecutionContext(
+                batch_id="batch-transport-retryable",
+                model_id="deepseek-v4-pro",
+                checkpoint_store=store,
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertFalse(result.succeeded)
+        self.assertIsNotNone(result.failure)
+        self.assertEqual(
+            result.failure.code,
+            "RULE_MODEL_UNAVAILABLE",
+        )
+        self.assertEqual(result.unit_outcomes, ())
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(
+            [len(model_request.units) for model_request in model.requests],
+            [3, 3],
+        )
+        self.assertEqual(
+            store.load_batch("batch-transport-retryable"),
+            (),
+        )
+
+    def test_singleton_schema_failure_gets_only_one_extra_attempt(self) -> None:
+        text = "第一条 外语要求\n英语专业限招英语语种考生。\n"
+
+        def respond(_request):
+            raise RuleModelSchemaRejected("schema rejected")
+
+        model = ScriptedUnitModel(respond)
+        request = extraction_request(text, model)
+        result = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(outcome.disposition, "UNSUPPORTED")
+        self.assertEqual(
+            outcome.failure_code,
+            "RULE_MODEL_SCHEMA_REJECTED",
+        )
+        self.assertEqual(outcome.attempt_count, 2)
+
+    def test_exhausted_original_batch_does_not_block_next_batch(self) -> None:
+        first_batch = "\n".join(
+            f"第{index}条 第一批内容\n第一批第{index}个学校说明。"
+            for index in range(1, 5)
+        )
+        second_batch = "\n".join(
+            f"第{index}条 第二批内容\n第二批第{index}个学校说明。"
+            for index in range(5, 9)
+        )
+        text = first_batch + "\n" + second_batch + "\n"
+
+        def respond(request):
+            if "第一批" in request.units[0].text:
+                raise RuleModelSchemaRejected("schema rejected")
+            return irrelevant_response(request)
+
+        model = ScriptedUnitModel(respond)
+        request = extraction_request(text, model)
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=4,
+                max_model_attempts=8,
+                transport_retry_backoff_seconds=0.0,
+                transport_retry_jitter_ratio=0.0,
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.unit_outcomes), 8)
+        self.assertEqual(
+            [outcome.disposition for outcome in result.unit_outcomes[:4]],
+            ["UNSUPPORTED"] * 4,
+        )
+        self.assertEqual(
+            [outcome.disposition for outcome in result.unit_outcomes[4:]],
+            ["NOT_RELEVANT"] * 4,
+        )
+        self.assertTrue(
+            any(
+                "第二批" in request.units[0].text
+                for request in model.requests
+            )
+        )
+
+    def test_schema_split_reports_recovery_progress(self) -> None:
+        text = (
+            "第一条 第一单元\n学校地址在长沙。\n"
+            "第二条 第二单元\n学校地址在长沙。\n"
+        )
+        call_count = 0
+
+        def respond(request):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise RuleModelSchemaRejected("schema rejected")
+            return irrelevant_response(request)
+
+        reporter = RecordingProgressReporter()
+        store = InMemoryCheckpointStore()
+        model = ScriptedUnitModel(respond)
+        request = extraction_request(text, model)
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=2,
+            ),
+            execution=CharterRuleExtractionExecutionContext(
+                batch_id="batch-progress-recovery",
+                model_id="deepseek-v4-pro",
+                checkpoint_store=store,
+                progress_reporter=reporter,
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            reporter.recoveries,
+            [
+                {
+                    "batch_id": "batch-progress-recovery",
+                    "failure_code": "RULE_MODEL_SCHEMA_REJECTED",
+                    "failure_message": "schema rejected",
+                }
+            ],
+        )
+        checkpoint = store.load_batch("batch-progress-recovery")[0]
+        self.assertEqual(checkpoint.attempt_count, 3)
+        self.assertEqual(
+            checkpoint.recovery_path[0]["kind"],
+            "SCHEMA_SPLIT",
+        )
+
+    def test_job_attempt_limit_still_stops_further_batches(self) -> None:
+        first_batch = "\n".join(
+            f"第{index}条 第一批内容\n第一批第{index}个学校说明。"
+            for index in range(1, 5)
+        )
+        second_batch = "\n".join(
+            f"第{index}条 第二批内容\n第二批第{index}个学校说明。"
+            for index in range(5, 9)
+        )
+        text = first_batch + "\n" + second_batch + "\n"
+
+        def respond(request):
+            if "第一批" in request.units[0].text:
+                raise RuleModelSchemaRejected("schema rejected")
+            return irrelevant_response(request)
+
+        model = ScriptedUnitModel(respond)
+        request = extraction_request(text, model)
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=4,
+                max_model_attempts=7,
+                transport_retry_backoff_seconds=0.0,
+                transport_retry_jitter_ratio=0.0,
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertFalse(
+            any(
+                "第二批" in model_request.units[0].text
+                for model_request in model.requests
+            )
+        )
+        self.assertEqual(
+            [outcome.failure_code for outcome in result.unit_outcomes[4:]],
+            ["RULE_MODEL_ATTEMPT_LIMIT"] * 4,
+        )
+
+    def test_infrastructure_failure_resumes_only_missing_batches(self) -> None:
+        text = (
+            "第一条 第一单元\n学校地址在长沙。\n"
+            "第二条 第二单元\n学校地址在长沙。\n"
+        )
+        store = InMemoryCheckpointStore()
+        first_calls = 0
+
+        def fail_second_batch(request):
+            nonlocal first_calls
+            first_calls += 1
+            if "第二单元" in request.units[0].text:
+                raise RuleModelUnavailable("provider unavailable")
+            return irrelevant_response(request)
+
+        first_model = ScriptedUnitModel(fail_second_batch)
+        request = extraction_request(text, first_model)
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=1,
+                transport_retry_backoff_seconds=0.0,
+                transport_retry_jitter_ratio=0.0,
+            ),
+            execution=CharterRuleExtractionExecutionContext(
+                batch_id="batch-infrastructure-resume",
+                model_id="deepseek-v4-pro",
+                checkpoint_store=store,
+            ),
+        )
+        extractor = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor
+
+        failed = extractor.extract(request)
+
+        self.assertFalse(failed.succeeded)
+        self.assertEqual(
+            failed.failure.code,
+            "RULE_MODEL_UNAVAILABLE",
+        )
+        self.assertEqual(
+            [
+                item.initial_batch_index
+                for item in store.load_batch(
+                    "batch-infrastructure-resume"
+                )
+            ],
+            [0],
+        )
+
+        resumed_model = ScriptedUnitModel(irrelevant_response)
+        resumed = extractor.extract(
+            replace(
+                request,
+                rule_model=resumed_model,
+            )
+        )
+
+        self.assertTrue(resumed.succeeded, resumed.failure)
+        self.assertEqual(
+            [len(model_request.units) for model_request in resumed_model.requests],
+            [1],
+        )
+        self.assertEqual(
+            [
+                item.initial_batch_index
+                for item in store.load_batch(
+                    "batch-infrastructure-resume"
+                )
+            ],
+            [0, 1],
         )
 
 

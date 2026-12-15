@@ -43,8 +43,10 @@ from charter_rule_extraction import (
     EnrollmentPlanSnapshot,
     ParsedCharter,
     RuleModelBatchRequest,
+    RuleModelInfrastructureError,
     RuleModelOutputMalformed,
     RuleModelOutputTruncated,
+    RuleModelRateLimited,
     RuleModelRequest,
     RuleModelSchemaRejected,
     RuleModelTimeout,
@@ -59,6 +61,9 @@ from charter_rule_extraction import (
 )
 from charter_rule_checkpoint import (
     PostgresRuleExtractionCheckpointStore,
+)
+from charter_rule_progress import (
+    PostgresRuleExtractionProgressReporter,
 )
 from charter_rule_coverage_store import (
     persist_rule_source_coverage,
@@ -1682,6 +1687,8 @@ class GatewayRuleModelAdapter:
                 raise RuleModelTimeout(str(error.details())) from error
             if error.code() == grpc.StatusCode.UNAVAILABLE:
                 raise RuleModelUnavailable(str(error.details())) from error
+            if error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
+                raise RuleModelRateLimited(str(error.details())) from error
             if is_rule_extract_schema_rejection(error):
                 raise RuleModelSchemaRejected(str(error.details())) from error
             raise
@@ -1691,6 +1698,36 @@ class GatewayRuleModelAdapter:
             if "structured output" in str(error):
                 raise RuleModelOutputMalformed(str(error)) from error
             raise
+
+
+def is_retryable_infrastructure_exception(
+    error: Exception | None,
+) -> bool:
+    return isinstance(
+        error,
+        (
+            RuleModelInfrastructureError,
+            grpc.RpcError,
+            psycopg.OperationalError,
+            psycopg.InterfaceError,
+        ),
+    )
+
+
+def is_retryable_infrastructure_failure(failure) -> bool:
+    if failure is None:
+        return False
+    if is_retryable_infrastructure_exception(
+        getattr(failure, "cause", None)
+    ):
+        return True
+    return str(getattr(failure, "code", "")) in {
+        "RULE_MODEL_INFRASTRUCTURE_ERROR",
+        "RULE_MODEL_TRANSPORT_ERROR",
+        "RULE_MODEL_TIMEOUT",
+        "RULE_MODEL_UNAVAILABLE",
+        "RULE_MODEL_RATE_LIMITED",
+    }
 
 
 def process_charter_batch(
@@ -1868,6 +1905,27 @@ def process_charter_batch(
                 shadow_of_batch_id=shadow_of_batch_id,
             )
     except Exception as exc:
+        if (
+            is_source_unit_extraction
+            and is_retryable_infrastructure_exception(exc)
+        ):
+            failure_code = str(
+                getattr(exc, "code", "")
+                or "RULE_MODEL_INFRASTRUCTURE_ERROR"
+            )
+            failure_message = str(exc)[:1000]
+            return {
+                "processed": 0,
+                "results": [],
+                "failures": [
+                    {
+                        "code": failure_code,
+                        "message": failure_message,
+                        "retryable": True,
+                    }
+                ],
+                "retryable_failure": True,
+            }
         failure = f"EXTRACTION_ABORTED: {exc}"
         for prepared in prepared_items:
             mark_failed(
@@ -1887,10 +1945,19 @@ def process_charter_batch(
         if is_source_unit_extraction
         else None
     )
+    progress_reporter = (
+        PostgresRuleExtractionProgressReporter(dsn)
+        if is_source_unit_extraction
+        else None
+    )
     initial_batch_index_offset = 0
     try:
         for prepared in prepared_context:
             item = prepared["item"]
+            if progress_reporter is not None:
+                progress_reporter.record_running(
+                    batch_id=extraction_batch_id
+                )
             extraction_result = selected_extraction.extractor.extract(
                 CharterRuleExtractionRequest(
                     charter=ParsedCharter(
@@ -1970,6 +2037,7 @@ def process_charter_batch(
                                 initial_batch_index_offset
                             ),
                             stop_event=stop_event,
+                            progress_reporter=progress_reporter,
                         )
                         if checkpoint_store is not None
                         else None
@@ -1985,6 +2053,43 @@ def process_charter_batch(
                     "rule_extraction_batch_id": extraction_batch_id,
                 }
             if extraction_result.failure is not None:
+                if (
+                    progress_reporter is not None
+                    and is_retryable_infrastructure_failure(
+                        extraction_result.failure
+                    )
+                ):
+                    failure_code = (
+                        extraction_result.failure.code
+                        or "RULE_SOURCE_UNIT_EXTRACTION_FAILED"
+                    )
+                    failure_message = (
+                        extraction_result.failure.message[:1000]
+                    )
+                    try:
+                        progress_reporter.record_infrastructure_failure(
+                            batch_id=extraction_batch_id,
+                            failure_code=failure_code,
+                            failure_message=failure_message,
+                        )
+                    except Exception:
+                        pass
+                    return {
+                        "processed": len(results),
+                        "results": results,
+                        "failures": [
+                            {
+                                "rule_extraction_batch_id": (
+                                    extraction_batch_id
+                                ),
+                                "code": failure_code,
+                                "message": failure_message,
+                                "retryable": True,
+                            }
+                        ],
+                        "retryable_failure": True,
+                        "rule_extraction_batch_id": extraction_batch_id,
+                    }
                 if extraction_result.failure.cause is not None:
                     raise extraction_result.failure.cause
                 raise RuntimeError(
@@ -2068,6 +2173,37 @@ def process_charter_batch(
             notice="; ".join(completion_notices),
         )
     except Exception as exc:
+        if (
+            progress_reporter is not None
+            and is_retryable_infrastructure_exception(exc)
+        ):
+            failure_code = (
+                getattr(exc, "code", "")
+                or "RULE_MODEL_INFRASTRUCTURE_ERROR"
+            )
+            failure_message = str(exc)[:1000]
+            try:
+                progress_reporter.record_infrastructure_failure(
+                    batch_id=extraction_batch_id,
+                    failure_code=str(failure_code),
+                    failure_message=failure_message,
+                )
+            except Exception:
+                pass
+            return {
+                "processed": len(results),
+                "results": results,
+                "failures": [
+                    {
+                        "rule_extraction_batch_id": extraction_batch_id,
+                        "code": str(failure_code),
+                        "message": failure_message,
+                        "retryable": True,
+                    }
+                ],
+                "retryable_failure": True,
+                "rule_extraction_batch_id": extraction_batch_id,
+            }
         failure = f"EXTRACTION_ABORTED: {exc}"
         for item in outstanding_items:
             mark_failed(dsn, item=item, error=failure)
