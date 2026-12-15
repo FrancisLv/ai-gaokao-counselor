@@ -2193,22 +2193,31 @@ class SourceUnitCharterRuleExtraction:
             request.policy.prefilter_route_version
             or RULE_PREFILTER_ROUTE_VERSION
         )
-        unit_inputs = tuple(
-            RulePrefilterUnitInput(
-                unit_id=unit.unit_id,
-                rule_group_id=unit.clause_group_id,
-                section_path=unit.source_section,
-                unit_type=unit.unit_type,
-                unit_role=unit.unit_role,
-                text=unit.text,
-                text_sha256=unit.text_sha256,
-                context_text="",
-                hard_cue_kinds=tuple(
-                    cue_kinds_by_unit.get(unit.unit_id, ())
-                ),
-            )
-            for unit in units
+        prefilter_version = (
+            f"{RULE_PREFILTER_PROMPT_KEY}@{prompt_version}/"
+            f"{RULE_PREFILTER_SCHEMA_KEY}@{schema_version}/"
+            f"{route_version}"
         )
+        unit_input_values = []
+        previous_context = ""
+        for unit in units:
+            unit_input_values.append(
+                RulePrefilterUnitInput(
+                    unit_id=unit.unit_id,
+                    rule_group_id=unit.clause_group_id,
+                    section_path=unit.source_section,
+                    unit_type=unit.unit_type,
+                    unit_role=unit.unit_role,
+                    text=unit.text,
+                    text_sha256=unit.text_sha256,
+                    context_text=previous_context,
+                    hard_cue_kinds=tuple(
+                        cue_kinds_by_unit.get(unit.unit_id, ())
+                    ),
+                )
+            )
+            previous_context = unit.text[:600]
+        unit_inputs = tuple(unit_input_values)
         forced_ids = {
             unit.unit_id
             for unit in unit_inputs
@@ -2239,11 +2248,6 @@ class SourceUnitCharterRuleExtraction:
                     and execution.stop_event.is_set()
                 ):
                     return ()
-                prefilter_version = (
-                    f"{RULE_PREFILTER_PROMPT_KEY}@{prompt_version}/"
-                    f"{RULE_PREFILTER_SCHEMA_KEY}@{schema_version}/"
-                    f"{route_version}"
-                )
                 batch_request = RulePrefilterBatchRequest(
                     request_id=_json_digest(
                         {
@@ -2306,6 +2310,7 @@ class SourceUnitCharterRuleExtraction:
                 decision,
                 prefilter_mode=mode,
             )
+            observation["prefilter_version"] = prefilter_version
             observation.update(
                 {
                     "prefilter_prompt_version": prompt_version,

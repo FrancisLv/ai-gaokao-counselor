@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 
@@ -228,6 +229,50 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         self.assertEqual(
             main_unit_ids,
             {ordinary.unit_id, hard.unit_id},
+        )
+
+    def test_shadow_uses_configured_identity_and_previous_context(
+        self,
+    ) -> None:
+        first = make_unit(
+            "rsu_000000000000000000000001",
+            "第一条 学校地址位于长沙市。",
+        )
+        second = make_unit(
+            "rsu_000000000000000000000002",
+            "第二条 联系方式为招生办公室。",
+        )
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            [first, second],
+            main_model=main,
+            prefilter_model=prefilter,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_prompt_version="custom-prompt-v2",
+                prefilter_schema_version="custom-schema-v3",
+                prefilter_route_version="custom-route-v4",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(
+            prefilter.requests[0].units[1].context_text,
+            first.text[:600],
+        )
+        self.assertEqual(
+            result.prefilter_observations[0]["prefilter_version"],
+            "m8_rule_prefilter_units@custom-prompt-v2/"
+            "m8_rule_prefilter_units_v1@custom-schema-v3/"
+            "custom-route-v4",
         )
 
     def test_context_ambiguity_and_low_confidence_force_main(
