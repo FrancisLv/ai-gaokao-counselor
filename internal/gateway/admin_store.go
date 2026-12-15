@@ -53,6 +53,11 @@ type AdminBatch struct {
 	ProcessedUnitCount        int
 	TotalUnitCount            int
 	ElapsedSeconds            int32
+	ProgressState             string
+	RecoveryCount             int
+	Retryable                 bool
+	LastFailureCode           string
+	ContentFailureCount       int
 }
 
 type AdminCandidate struct {
@@ -389,12 +394,51 @@ func (p *PostgresAdmin) ListBatches(
 		     GROUP BY batch_id
 		 ),
 		 batch_progress_checkpoint AS (
-		     SELECT batch_id,
+		     SELECT checkpoint.batch_id,
 		            COUNT(*)::int AS completed_batch_count,
-		            COALESCE(SUM(cardinality(unit_ids)), 0)::int
-		              AS processed_unit_count
-		     FROM rule_extraction_batch_checkpoint
-		     GROUP BY batch_id
+		            COALESCE(
+		                SUM(cardinality(checkpoint.unit_ids)),
+		                0
+		            )::int AS processed_unit_count,
+		            COALESCE(
+		                SUM(GREATEST(checkpoint.attempt_count - 1, 0)),
+		                0
+		            )::int AS recovery_count,
+		            COALESCE(
+		                SUM((
+		                    SELECT COUNT(*)::int
+		                    FROM jsonb_array_elements(
+		                        checkpoint.outcomes
+		                    ) outcome
+		                    WHERE COALESCE(
+		                        outcome->>'failure_code',
+		                        ''
+		                    ) <> ''
+		                )),
+		                0
+		            )::int AS content_failure_count,
+		            COALESCE(
+		                MAX((
+		                    SELECT outcome->>'failure_code'
+		                    FROM jsonb_array_elements(
+		                        checkpoint.outcomes
+		                    ) outcome
+		                    WHERE COALESCE(
+		                        outcome->>'failure_code',
+		                        ''
+		                    ) <> ''
+		                    ORDER BY outcome->>'unit_id'
+		                    LIMIT 1
+		                )),
+		                ''
+		            ) AS content_failure_code
+		     FROM rule_extraction_batch_checkpoint checkpoint
+		     GROUP BY checkpoint.batch_id
+		 ),
+		 batch_progress_runtime AS (
+		     SELECT batch_id, state, recovery_count,
+		            last_failure_code, retryable
+		     FROM rule_extraction_batch_progress
 		 )
 		 SELECT batch.batch_id::text, batch.release_id, batch.status,
 		        batch.extraction_contract_version,
@@ -431,7 +475,37 @@ func (p *PostgresAdmin) ListBatches(
 		                        EPOCH FROM (NOW() - batch.created_at)
 		                    )
 		                )::int
-		        END
+		        END,
+		        CASE
+		            WHEN batch.status NOT IN ('EXTRACTING', 'FAILED')
+		             AND COALESCE(
+		                 checkpoint.content_failure_count,
+		                 0
+		             ) > 0 THEN 'CONTENT_FAILURE'
+		            WHEN batch.status NOT IN ('EXTRACTING', 'FAILED')
+		                THEN 'COMPLETED'
+		            WHEN batch.status = 'EXTRACTING'
+		             AND COALESCE(runtime.state, '') =
+		                 'INFRASTRUCTURE_FAILURE'
+		                THEN 'INFRASTRUCTURE_FAILURE'
+		            WHEN batch.status = 'EXTRACTING'
+		             AND COALESCE(runtime.state, '') = 'RECOVERING'
+		                THEN 'RECOVERING'
+		            WHEN batch.status = 'EXTRACTING' THEN 'RUNNING'
+		            ELSE batch.status
+		        END,
+		        GREATEST(
+		            COALESCE(runtime.recovery_count, 0),
+		            COALESCE(checkpoint.recovery_count, 0)
+		        ),
+		        COALESCE(runtime.retryable, FALSE)
+		          AND batch.status = 'EXTRACTING',
+		        COALESCE(
+		            NULLIF(runtime.last_failure_code, ''),
+		            checkpoint.content_failure_code,
+		            ''
+		        ),
+		        COALESCE(checkpoint.content_failure_count, 0)
 		 FROM rule_extraction_batch batch
 		 LEFT JOIN candidate_stats stats
 		   ON stats.batch_id = batch.batch_id
@@ -443,6 +517,8 @@ func (p *PostgresAdmin) ListBatches(
 		   ON progress_plan.batch_id = batch.batch_id
 		 LEFT JOIN batch_progress_checkpoint checkpoint
 		   ON checkpoint.batch_id = batch.batch_id
+		 LEFT JOIN batch_progress_runtime runtime
+		   ON runtime.batch_id = batch.batch_id
 		 WHERE ($1 = '' OR batch.status = $1)
 		 ORDER BY batch.created_at DESC, batch.batch_id
 		 LIMIT $2 OFFSET $3`,
@@ -484,6 +560,11 @@ func (p *PostgresAdmin) ListBatches(
 			&batch.ProcessedUnitCount,
 			&batch.TotalUnitCount,
 			&batch.ElapsedSeconds,
+			&batch.ProgressState,
+			&batch.RecoveryCount,
+			&batch.Retryable,
+			&batch.LastFailureCode,
+			&batch.ContentFailureCount,
 		); err != nil {
 			return nil, err
 		}
@@ -549,12 +630,51 @@ func (p *PostgresAdmin) GetBatch(
 		     GROUP BY batch_id
 		 ),
 		 batch_progress_checkpoint AS (
-		     SELECT batch_id,
+		     SELECT checkpoint.batch_id,
 		            COUNT(*)::int AS completed_batch_count,
-		            COALESCE(SUM(cardinality(unit_ids)), 0)::int
-		              AS processed_unit_count
-		     FROM rule_extraction_batch_checkpoint
-		     GROUP BY batch_id
+		            COALESCE(
+		                SUM(cardinality(checkpoint.unit_ids)),
+		                0
+		            )::int AS processed_unit_count,
+		            COALESCE(
+		                SUM(GREATEST(checkpoint.attempt_count - 1, 0)),
+		                0
+		            )::int AS recovery_count,
+		            COALESCE(
+		                SUM((
+		                    SELECT COUNT(*)::int
+		                    FROM jsonb_array_elements(
+		                        checkpoint.outcomes
+		                    ) outcome
+		                    WHERE COALESCE(
+		                        outcome->>'failure_code',
+		                        ''
+		                    ) <> ''
+		                )),
+		                0
+		            )::int AS content_failure_count,
+		            COALESCE(
+		                MAX((
+		                    SELECT outcome->>'failure_code'
+		                    FROM jsonb_array_elements(
+		                        checkpoint.outcomes
+		                    ) outcome
+		                    WHERE COALESCE(
+		                        outcome->>'failure_code',
+		                        ''
+		                    ) <> ''
+		                    ORDER BY outcome->>'unit_id'
+		                    LIMIT 1
+		                )),
+		                ''
+		            ) AS content_failure_code
+		     FROM rule_extraction_batch_checkpoint checkpoint
+		     GROUP BY checkpoint.batch_id
+		 ),
+		 batch_progress_runtime AS (
+		     SELECT batch_id, state, recovery_count,
+		            last_failure_code, retryable
+		     FROM rule_extraction_batch_progress
 		 )
 		 SELECT batch.batch_id::text, batch.release_id, batch.status,
 		        batch.extraction_contract_version,
@@ -591,7 +711,37 @@ func (p *PostgresAdmin) GetBatch(
 		                        EPOCH FROM (NOW() - batch.created_at)
 		                    )
 		                )::int
-		        END
+		        END,
+		        CASE
+		            WHEN batch.status NOT IN ('EXTRACTING', 'FAILED')
+		             AND COALESCE(
+		                 checkpoint.content_failure_count,
+		                 0
+		             ) > 0 THEN 'CONTENT_FAILURE'
+		            WHEN batch.status NOT IN ('EXTRACTING', 'FAILED')
+		                THEN 'COMPLETED'
+		            WHEN batch.status = 'EXTRACTING'
+		             AND COALESCE(runtime.state, '') =
+		                 'INFRASTRUCTURE_FAILURE'
+		                THEN 'INFRASTRUCTURE_FAILURE'
+		            WHEN batch.status = 'EXTRACTING'
+		             AND COALESCE(runtime.state, '') = 'RECOVERING'
+		                THEN 'RECOVERING'
+		            WHEN batch.status = 'EXTRACTING' THEN 'RUNNING'
+		            ELSE batch.status
+		        END,
+		        GREATEST(
+		            COALESCE(runtime.recovery_count, 0),
+		            COALESCE(checkpoint.recovery_count, 0)
+		        ),
+		        COALESCE(runtime.retryable, FALSE)
+		          AND batch.status = 'EXTRACTING',
+		        COALESCE(
+		            NULLIF(runtime.last_failure_code, ''),
+		            checkpoint.content_failure_code,
+		            ''
+		        ),
+		        COALESCE(checkpoint.content_failure_count, 0)
 		 FROM rule_extraction_batch batch
 		 LEFT JOIN candidate_stats stats
 		   ON stats.batch_id = batch.batch_id
@@ -603,6 +753,8 @@ func (p *PostgresAdmin) GetBatch(
 		   ON progress_plan.batch_id = batch.batch_id
 		 LEFT JOIN batch_progress_checkpoint checkpoint
 		   ON checkpoint.batch_id = batch.batch_id
+		 LEFT JOIN batch_progress_runtime runtime
+		   ON runtime.batch_id = batch.batch_id
 		 WHERE batch.batch_id = $1::uuid
 		 LIMIT 1`,
 		batchID,
@@ -633,6 +785,11 @@ func (p *PostgresAdmin) GetBatch(
 		&batch.ProcessedUnitCount,
 		&batch.TotalUnitCount,
 		&batch.ElapsedSeconds,
+		&batch.ProgressState,
+		&batch.RecoveryCount,
+		&batch.Retryable,
+		&batch.LastFailureCode,
+		&batch.ContentFailureCount,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AdminBatch{}, nil, ErrAdminNotFound

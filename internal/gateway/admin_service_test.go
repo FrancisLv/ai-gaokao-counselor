@@ -496,12 +496,22 @@ func TestAdminBatchViewIncludesCheckpointProgress(t *testing.T) {
 		ProcessedUnitCount:  36,
 		TotalUnitCount:      764,
 		ElapsedSeconds:      42,
+		ProgressState:       "RECOVERING",
+		RecoveryCount:       2,
+		Retryable:           true,
+		LastFailureCode:     "RULE_MODEL_TIMEOUT",
+		ContentFailureCount: 1,
 	})
 	if view.GetCompletedBatchCount() != 3 ||
 		view.GetTotalBatchCount() != 64 ||
 		view.GetProcessedUnitCount() != 36 ||
 		view.GetTotalUnitCount() != 764 ||
-		view.GetElapsedSeconds() != 42 {
+		view.GetElapsedSeconds() != 42 ||
+		view.GetProgressState() != "RECOVERING" ||
+		view.GetRecoveryCount() != 2 ||
+		!view.GetRetryable() ||
+		view.GetLastFailureCode() != "RULE_MODEL_TIMEOUT" ||
+		view.GetContentFailureCount() != 1 {
 		t.Fatalf("checkpoint progress = %#v", view)
 	}
 }

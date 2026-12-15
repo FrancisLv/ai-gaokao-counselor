@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import random
 import re
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
@@ -128,6 +130,8 @@ class CharterRuleExtractionPolicy:
     model_attempt_headroom_ratio: float = 0.3
     model_attempt_min_headroom: int = 8
     max_model_attempts: int = 0
+    transport_retry_backoff_seconds: float = 0.25
+    transport_retry_jitter_ratio: float = 0.2
     prompt_key: str = SOURCE_UNIT_PROMPT_KEY
     prompt_version: str = SOURCE_UNIT_PROMPT_VERSION
     schema_key: str = SOURCE_UNIT_SCHEMA_KEY
@@ -199,20 +203,43 @@ class ExtractionStopSignal(Protocol):
         ...
 
 
+class RuleExtractionProgressReporter(Protocol):
+    def record_recovery(
+        self,
+        *,
+        batch_id: str,
+        failure_code: str,
+        failure_message: str,
+    ) -> None:
+        ...
+
+
 class RuleModelRecoverableError(Exception):
     code = "RULE_MODEL_RECOVERABLE_ERROR"
+
+
+class RuleModelInfrastructureError(Exception):
+    code = "RULE_MODEL_INFRASTRUCTURE_ERROR"
+
+
+class RuleModelTransportError(RuleModelInfrastructureError):
+    code = "RULE_MODEL_TRANSPORT_ERROR"
 
 
 class RuleModelSchemaRejected(RuleModelRecoverableError):
     code = "RULE_MODEL_SCHEMA_REJECTED"
 
 
-class RuleModelTimeout(RuleModelRecoverableError):
+class RuleModelTimeout(RuleModelTransportError):
     code = "RULE_MODEL_TIMEOUT"
 
 
-class RuleModelUnavailable(Exception):
+class RuleModelUnavailable(RuleModelTransportError):
     code = "RULE_MODEL_UNAVAILABLE"
+
+
+class RuleModelRateLimited(RuleModelTransportError):
+    code = "RULE_MODEL_RATE_LIMITED"
 
 
 class RuleModelOutputTruncated(RuleModelRecoverableError):
@@ -284,6 +311,7 @@ class CharterRuleExtractionExecutionContext:
     checkpoint_store: RuleExtractionCheckpointStore | None = None
     initial_batch_index_offset: int = 0
     stop_event: ExtractionStopSignal | None = None
+    progress_reporter: RuleExtractionProgressReporter | None = None
 
 
 @dataclass(frozen=True)
@@ -291,6 +319,18 @@ class _OriginalRuleUnitBatch:
     model_units: tuple[RuleSourceUnit, ...]
     units: tuple[RuleSourceUnit, ...]
     previous_context: str
+
+
+@dataclass
+class _OriginalBatchAttemptBudget:
+    job_attempts: int
+    job_limit: int
+    batch_limit: int
+    unit_limit: int
+    batch_attempts: int = 0
+    transport_retries: int = 0
+    unit_attempts: dict[str, int] = field(default_factory=dict)
+    recovery_path: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1311,6 +1351,40 @@ def source_unit_model_attempt_limit(
     return dynamic_limit
 
 
+def _original_batch_split_depth(
+    policy: CharterRuleExtractionPolicy,
+    unit_count: int,
+) -> int:
+    if unit_count <= 1:
+        return 0
+    return min(
+        policy.max_split_depth,
+        math.ceil(math.log2(unit_count)),
+    )
+
+
+def source_unit_batch_attempt_limit(
+    policy: CharterRuleExtractionPolicy,
+    unit_count: int,
+) -> int:
+    if unit_count <= 0:
+        return 0
+    depth = _original_batch_split_depth(policy, unit_count)
+    singleton_extra = max(0, policy.max_singleton_attempts - 1)
+    return 1 + (2 * depth) + singleton_extra + 1
+
+
+def source_unit_attempt_limit(
+    policy: CharterRuleExtractionPolicy,
+    unit_count: int,
+) -> int:
+    if unit_count <= 0:
+        return 0
+    depth = _original_batch_split_depth(policy, unit_count)
+    singleton_extra = max(0, policy.max_singleton_attempts - 1)
+    return 1 + depth + singleton_extra + 1
+
+
 def canonicalize_v2_rule_scope(
     candidate: dict[str, Any],
 ) -> dict[str, Any]:
@@ -1488,12 +1562,16 @@ class SourceUnitCharterRuleExtraction:
                 cause=exc,
             )
         except Exception as exc:
+            failure_code = str(
+                getattr(exc, "code", "")
+                or "RULE_SOURCE_UNIT_EXTRACTION_FAILED"
+            )
             return self._failed_result(
                 request,
                 source_units,
                 cue_inventory,
                 snapshot,
-                "RULE_SOURCE_UNIT_EXTRACTION_FAILED",
+                failure_code,
                 str(exc),
                 cause=exc,
             )
@@ -1802,7 +1880,7 @@ class SourceUnitCharterRuleExtraction:
 
         outcomes: list[RuleUnitOutcome] = []
         candidates: list[dict[str, Any]] = []
-        attempts = sum(
+        job_attempts = sum(
             checkpoint.attempt_count
             for checkpoint in checkpoints.values()
         )
@@ -1810,6 +1888,12 @@ class SourceUnitCharterRuleExtraction:
             request.policy,
             len(model_units),
         )
+        if request.policy.max_singleton_attempts < 1:
+            raise ValueError("RULE_MODEL_SINGLETON_ATTEMPTS_INVALID")
+        if request.policy.transport_retry_backoff_seconds < 0:
+            raise ValueError("RULE_MODEL_TRANSPORT_BACKOFF_INVALID")
+        if request.policy.transport_retry_jitter_ratio < 0:
+            raise ValueError("RULE_MODEL_TRANSPORT_JITTER_INVALID")
         for batch_index, original_batch in enumerate(original_batches):
             global_batch_index = offset + batch_index
             checkpoint = checkpoints.get(global_batch_index)
@@ -1847,51 +1931,35 @@ class SourceUnitCharterRuleExtraction:
                     snapshot=snapshot,
                     original_batch_count=len(original_batches),
                 )
-            attempts_before = attempts
-            try:
-                if original_batch.model_units:
-                    (
-                        batch_outcomes,
-                        batch_candidates,
-                        attempts,
-                    ) = self._extract_batch(
-                        request,
-                        original_batch.model_units,
-                        snapshot,
-                        depth=0,
-                        attempts=attempts,
-                        attempt_limit=attempt_limit,
-                        previous_context=original_batch.previous_context,
-                    )
-                else:
-                    batch_outcomes, batch_candidates = [], []
-            except Exception as exc:
-                if checkpoint_store is not None:
-                    raise
-                failure_code = (
-                    getattr(exc, "code", "")
-                    or "RULE_MODEL_PROVIDER_FAILED"
+            batch_unit_count = len(original_batch.model_units)
+            budget = _OriginalBatchAttemptBudget(
+                job_attempts=job_attempts,
+                job_limit=attempt_limit,
+                batch_limit=source_unit_batch_attempt_limit(
+                    request.policy,
+                    batch_unit_count,
+                ),
+                unit_limit=source_unit_attempt_limit(
+                    request.policy,
+                    batch_unit_count,
+                ),
+            )
+            if original_batch.model_units:
+                (
+                    batch_outcomes,
+                    batch_candidates,
+                    budget,
+                ) = self._extract_batch(
+                    request,
+                    original_batch.model_units,
+                    snapshot,
+                    depth=0,
+                    previous_context=original_batch.previous_context,
+                    budget=budget,
                 )
-                failure_message = str(exc)[:1000]
-                for remaining_batch in original_batches[batch_index:]:
-                    for unit in remaining_batch.model_units:
-                        outcomes.append(
-                            RuleUnitOutcome(
-                                unit_id=unit.unit_id,
-                                disposition="UNSUPPORTED",
-                                rules=(),
-                                evidence=(),
-                                review_note=(
-                                    "模型供应商调用中断；已保留此前完成的"
-                                    "来源单元，可单独重新抽取本单元。"
-                                ),
-                                failure_code=failure_code,
-                                failure_message=failure_message,
-                                attempt_count=attempts,
-                                split_depth=0,
-                            )
-                        )
-                break
+            else:
+                batch_outcomes, batch_candidates = [], []
+            job_attempts = budget.job_attempts
             outcomes.extend(batch_outcomes)
             candidates.extend(batch_candidates)
             if checkpoint_store is not None and execution is not None:
@@ -1932,8 +2000,8 @@ class SourceUnitCharterRuleExtraction:
                             dict(candidate)
                             for candidate in batch_candidates
                         ),
-                        attempt_count=attempts - attempts_before,
-                        recovery_path=(),
+                        attempt_count=budget.batch_attempts,
+                        recovery_path=tuple(budget.recovery_path),
                     )
                 )
         outcomes, candidates = self._finalize_unit_extraction(
@@ -2895,89 +2963,207 @@ class SourceUnitCharterRuleExtraction:
         snapshot: str,
         *,
         depth: int,
-        attempts: int,
-        attempt_limit: int,
         previous_context: str,
-    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]], int]:
-        local_attempts = 0
+        budget: _OriginalBatchAttemptBudget,
+    ) -> tuple[
+        list[RuleUnitOutcome],
+        list[dict[str, Any]],
+        _OriginalBatchAttemptBudget,
+    ]:
+        singleton_attempts = 0
         while True:
-            if attempts >= attempt_limit:
+            if budget.job_attempts >= budget.job_limit:
                 return (
-                    [
-                        self._failure_outcome(
-                            unit.unit_id,
-                            "RULE_MODEL_ATTEMPT_LIMIT",
-                            "RULE_MODEL_ATTEMPT_LIMIT",
-                            attempt_count=attempts,
-                            split_depth=depth,
-                        )
-                        for unit in units
-                    ],
+                    self._batch_failure_outcomes(
+                        units,
+                        "RULE_MODEL_ATTEMPT_LIMIT",
+                        "RULE_MODEL_ATTEMPT_LIMIT",
+                        split_depth=depth,
+                        budget=budget,
+                    ),
                     [],
-                    attempts,
+                    budget,
                 )
-            local_attempts += 1
-            attempts += 1
+            if budget.batch_attempts >= budget.batch_limit:
+                return (
+                    self._batch_failure_outcomes(
+                        units,
+                        "RULE_MODEL_BATCH_ATTEMPT_LIMIT",
+                        "RULE_MODEL_BATCH_ATTEMPT_LIMIT",
+                        split_depth=depth,
+                        budget=budget,
+                    ),
+                    [],
+                    budget,
+                )
+            exhausted_units = tuple(
+                unit
+                for unit in units
+                if budget.unit_attempts.get(unit.unit_id, 0)
+                >= budget.unit_limit
+            )
+            if exhausted_units:
+                exhausted_outcomes = self._batch_failure_outcomes(
+                    exhausted_units,
+                    "RULE_MODEL_BATCH_ATTEMPT_LIMIT",
+                    "RULE_MODEL_BATCH_ATTEMPT_LIMIT",
+                    split_depth=depth,
+                    budget=budget,
+                )
+                remaining_units = tuple(
+                    unit for unit in units if unit not in exhausted_units
+                )
+                if not remaining_units:
+                    return exhausted_outcomes, [], budget
+                remaining_outcomes, remaining_candidates, budget = (
+                    self._extract_batch(
+                        request,
+                        remaining_units,
+                        snapshot,
+                        depth=depth,
+                        previous_context=previous_context,
+                        budget=budget,
+                    )
+                )
+                return (
+                    exhausted_outcomes + remaining_outcomes,
+                    remaining_candidates,
+                    budget,
+                )
+            if len(units) == 1:
+                singleton_attempts += 1
+            budget.job_attempts += 1
+            budget.batch_attempts += 1
+            for unit in units:
+                budget.unit_attempts[unit.unit_id] = (
+                    budget.unit_attempts.get(unit.unit_id, 0) + 1
+                )
             try:
                 outcomes, candidates = self._extract_complete_batch(
                     request,
                     units,
                     snapshot,
                     depth=depth,
-                    attempt_count=attempts,
+                    attempt_count=budget.job_attempts,
+                    unit_attempts=budget.unit_attempts,
                     previous_context=previous_context,
                 )
-                return outcomes, candidates, attempts
+                return outcomes, candidates, budget
+            except RuleModelTransportError as exc:
+                if (
+                    budget.transport_retries >= 1
+                    or not self._batch_can_attempt(units, budget)
+                ):
+                    raise
+                failure_code = str(
+                    getattr(
+                        exc,
+                        "code",
+                        "RULE_MODEL_TRANSPORT_ERROR",
+                    )
+                )
+                self._record_recovery_progress(
+                    request,
+                    failure_code,
+                    str(exc),
+                )
+                budget.transport_retries += 1
+                budget.recovery_path.append(
+                    {
+                        "kind": "TRANSPORT_RETRY",
+                        "failure_code": failure_code,
+                        "depth": depth,
+                        "unit_ids": [unit.unit_id for unit in units],
+                    }
+                )
+                delay = self._transport_retry_delay(
+                    request.policy,
+                    attempt_number=budget.transport_retries,
+                )
+                if delay > 0:
+                    time.sleep(delay)
+                continue
             except RuleModelRecoverableError as exc:
                 code = str(getattr(exc, "code", "RULE_MODEL_RECOVERABLE_ERROR"))
                 if len(units) > 1:
-                    if depth >= request.policy.max_split_depth:
+                    if (
+                        depth >= request.policy.max_split_depth
+                        or budget.job_attempts >= budget.job_limit
+                        or budget.batch_attempts >= budget.batch_limit
+                    ):
                         return (
-                            [
-                                self._failure_outcome(
-                                    unit.unit_id,
-                                    code,
-                                    str(exc),
-                                    attempt_count=attempts,
-                                    split_depth=depth,
-                                )
-                                for unit in units
-                            ],
+                            self._batch_failure_outcomes(
+                                units,
+                                code,
+                                str(exc),
+                                split_depth=depth,
+                                budget=budget,
+                            ),
                             [],
-                            attempts,
+                            budget,
                         )
+                    self._record_recovery_progress(
+                        request,
+                        code,
+                        str(exc),
+                    )
                     middle = (len(units) + 1) // 2
-                    left_outcomes, left_candidates, attempts = (
+                    budget.recovery_path.append(
+                        {
+                            "kind": "SCHEMA_SPLIT",
+                            "failure_code": code,
+                            "depth": depth,
+                            "unit_ids": [
+                                unit.unit_id for unit in units
+                            ],
+                        }
+                    )
+                    left_outcomes, left_candidates, budget = (
                         self._extract_batch(
                             request,
                             units[:middle],
                             snapshot,
                             depth=depth + 1,
-                            attempts=attempts,
-                            attempt_limit=attempt_limit,
                             previous_context=previous_context,
+                            budget=budget,
                         )
                     )
-                    right_outcomes, right_candidates, attempts = (
+                    right_outcomes, right_candidates, budget = (
                         self._extract_batch(
                             request,
                             units[middle:],
                             snapshot,
                             depth=depth + 1,
-                            attempts=attempts,
-                            attempt_limit=attempt_limit,
                             previous_context=(
                                 f"{units[middle - 1].source_section}\n"
                                 f"{units[middle - 1].text}"
                             ).strip()[:600],
+                            budget=budget,
                         )
                     )
                     return (
                         left_outcomes + right_outcomes,
                         left_candidates + right_candidates,
-                        attempts,
+                        budget,
                     )
-                if local_attempts <= request.policy.max_singleton_attempts:
+                if (
+                    singleton_attempts
+                    < request.policy.max_singleton_attempts
+                    and self._batch_can_attempt(units, budget)
+                ):
+                    self._record_recovery_progress(
+                        request,
+                        code,
+                        str(exc),
+                    )
+                    budget.recovery_path.append(
+                        {
+                            "kind": "SINGLETON_RETRY",
+                            "failure_code": code,
+                            "depth": depth,
+                            "unit_ids": [units[0].unit_id],
+                        }
+                    )
                     continue
                 return (
                     [
@@ -2985,13 +3171,87 @@ class SourceUnitCharterRuleExtraction:
                             units[0].unit_id,
                             code,
                             str(exc),
-                            attempt_count=attempts,
+                            attempt_count=budget.unit_attempts.get(
+                                units[0].unit_id,
+                                0,
+                            ),
                             split_depth=depth,
                         )
                     ],
                     [],
-                    attempts,
+                    budget,
                 )
+
+    @staticmethod
+    def _batch_can_attempt(
+        units: tuple[RuleSourceUnit, ...],
+        budget: _OriginalBatchAttemptBudget,
+    ) -> bool:
+        if budget.job_attempts >= budget.job_limit:
+            return False
+        if budget.batch_attempts >= budget.batch_limit:
+            return False
+        return all(
+            budget.unit_attempts.get(unit.unit_id, 0)
+            < budget.unit_limit
+            for unit in units
+        )
+
+    def _batch_failure_outcomes(
+        self,
+        units: tuple[RuleSourceUnit, ...],
+        code: str,
+        message: str,
+        *,
+        split_depth: int,
+        budget: _OriginalBatchAttemptBudget,
+    ) -> list[RuleUnitOutcome]:
+        return [
+            self._failure_outcome(
+                unit.unit_id,
+                code,
+                message,
+                attempt_count=budget.unit_attempts.get(
+                    unit.unit_id,
+                    0,
+                ),
+                split_depth=split_depth,
+            )
+            for unit in units
+        ]
+
+    @staticmethod
+    def _transport_retry_delay(
+        policy: CharterRuleExtractionPolicy,
+        *,
+        attempt_number: int,
+    ) -> float:
+        backoff = policy.transport_retry_backoff_seconds
+        jitter_ratio = policy.transport_retry_jitter_ratio
+        if backoff < 0:
+            raise ValueError("RULE_MODEL_TRANSPORT_BACKOFF_INVALID")
+        if jitter_ratio < 0:
+            raise ValueError("RULE_MODEL_TRANSPORT_JITTER_INVALID")
+        base = backoff * (2 ** max(0, attempt_number - 1))
+        return base + random.uniform(0, base * jitter_ratio)
+
+    @staticmethod
+    def _record_recovery_progress(
+        request: CharterRuleExtractionRequest,
+        failure_code: str,
+        failure_message: str,
+    ) -> None:
+        execution = request.execution
+        if (
+            execution is None
+            or execution.progress_reporter is None
+        ):
+            return
+        execution.progress_reporter.record_recovery(
+            batch_id=execution.batch_id,
+            failure_code=failure_code,
+            failure_message=failure_message[:1000],
+        )
 
     def _extract_complete_batch(
         self,
@@ -3001,6 +3261,7 @@ class SourceUnitCharterRuleExtraction:
         *,
         depth: int,
         attempt_count: int,
+        unit_attempts: Mapping[str, int],
         previous_context: str,
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         model_units = []
@@ -3050,6 +3311,7 @@ class SourceUnitCharterRuleExtraction:
             units,
             output,
             attempt_count=attempt_count,
+            unit_attempts=unit_attempts,
             split_depth=depth,
         )
 
@@ -3081,6 +3343,7 @@ class SourceUnitCharterRuleExtraction:
         output: Mapping[str, Any],
         *,
         attempt_count: int,
+        unit_attempts: Mapping[str, int] | None = None,
         split_depth: int,
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         if not isinstance(output, Mapping):
@@ -3370,7 +3633,16 @@ class SourceUnitCharterRuleExtraction:
                     review_note=review_note,
                     failure_code=failure_code,
                     failure_message=failure_message,
-                    attempt_count=attempt_count,
+                    attempt_count=(
+                        int(
+                            unit_attempts.get(
+                                unit.unit_id,
+                                attempt_count,
+                            )
+                        )
+                        if unit_attempts is not None
+                        else attempt_count
+                    ),
                     split_depth=split_depth,
                     advisories=tuple(advisories),
                 )

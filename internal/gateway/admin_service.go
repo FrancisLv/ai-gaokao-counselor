@@ -629,6 +629,11 @@ func adminBatchView(batch AdminBatch) *gatewayv1.RuleExtractionBatchView {
 		ProcessedUnitCount:    int32(batch.ProcessedUnitCount),
 		TotalUnitCount:        int32(batch.TotalUnitCount),
 		ElapsedSeconds:        batch.ElapsedSeconds,
+		ProgressState:         batch.ProgressState,
+		RecoveryCount:         int32(batch.RecoveryCount),
+		Retryable:             batch.Retryable,
+		LastFailureCode:       batch.LastFailureCode,
+		ContentFailureCount:   int32(batch.ContentFailureCount),
 	}
 }
 
