@@ -48,6 +48,11 @@ type AdminBatch struct {
 	SchoolNames               []string
 	ApplicationYears          []int32
 	ReviewPlanStatus          string
+	CompletedBatchCount       int
+	TotalBatchCount           int
+	ProcessedUnitCount        int
+	TotalUnitCount            int
+	ElapsedSeconds            int32
 }
 
 type AdminCandidate struct {
@@ -373,6 +378,23 @@ func (p *PostgresAdmin) ListBatches(
 		     SELECT DISTINCT ON (batch_id) batch_id, status
 		     FROM rule_review_plan
 		     ORDER BY batch_id, created_at DESC, plan_id DESC
+		 ),
+		 batch_progress_plan AS (
+		     SELECT batch_id,
+		            COALESCE(SUM(total_batches), 0)::int
+		              AS total_batch_count,
+		            COALESCE(SUM(total_units), 0)::int
+		              AS total_unit_count
+		     FROM rule_extraction_batch_plan
+		     GROUP BY batch_id
+		 ),
+		 batch_progress_checkpoint AS (
+		     SELECT batch_id,
+		            COUNT(*)::int AS completed_batch_count,
+		            COALESCE(SUM(cardinality(unit_ids)), 0)::int
+		              AS processed_unit_count
+		     FROM rule_extraction_batch_checkpoint
+		     GROUP BY batch_id
 		 )
 		 SELECT batch.batch_id::text, batch.release_id, batch.status,
 		        batch.extraction_contract_version,
@@ -387,7 +409,29 @@ func (p *PostgresAdmin) ListBatches(
 		        COALESCE(stats.rejected_count, 0),
 		        COALESCE(scopes.school_names, ARRAY[]::text[]),
 		        COALESCE(scopes.application_years, ARRAY[]::integer[]),
-		        COALESCE(plan.status, '')
+		        COALESCE(plan.status, ''),
+		        COALESCE(checkpoint.completed_batch_count, 0),
+		        COALESCE(progress_plan.total_batch_count, 0),
+		        COALESCE(checkpoint.processed_unit_count, 0),
+		        COALESCE(progress_plan.total_unit_count, 0),
+		        CASE
+		            WHEN batch.completed_at IS NOT NULL THEN
+		                GREATEST(
+		                    0,
+		                    EXTRACT(
+		                        EPOCH FROM (
+		                            batch.completed_at - batch.created_at
+		                        )
+		                    )
+		                )::int
+		            ELSE
+		                GREATEST(
+		                    0,
+		                    EXTRACT(
+		                        EPOCH FROM (NOW() - batch.created_at)
+		                    )
+		                )::int
+		        END
 		 FROM rule_extraction_batch batch
 		 LEFT JOIN candidate_stats stats
 		   ON stats.batch_id = batch.batch_id
@@ -395,6 +439,10 @@ func (p *PostgresAdmin) ListBatches(
 		   ON scopes.release_id = batch.release_id
 		 LEFT JOIN latest_plan plan
 		   ON plan.batch_id = batch.batch_id
+		 LEFT JOIN batch_progress_plan progress_plan
+		   ON progress_plan.batch_id = batch.batch_id
+		 LEFT JOIN batch_progress_checkpoint checkpoint
+		   ON checkpoint.batch_id = batch.batch_id
 		 WHERE ($1 = '' OR batch.status = $1)
 		 ORDER BY batch.created_at DESC, batch.batch_id
 		 LIMIT $2 OFFSET $3`,
@@ -431,6 +479,11 @@ func (p *PostgresAdmin) ListBatches(
 			&batch.SchoolNames,
 			&batch.ApplicationYears,
 			&batch.ReviewPlanStatus,
+			&batch.CompletedBatchCount,
+			&batch.TotalBatchCount,
+			&batch.ProcessedUnitCount,
+			&batch.TotalUnitCount,
+			&batch.ElapsedSeconds,
 		); err != nil {
 			return nil, err
 		}
@@ -485,6 +538,23 @@ func (p *PostgresAdmin) GetBatch(
 		     SELECT DISTINCT ON (batch_id) batch_id, status
 		     FROM rule_review_plan
 		     ORDER BY batch_id, created_at DESC, plan_id DESC
+		 ),
+		 batch_progress_plan AS (
+		     SELECT batch_id,
+		            COALESCE(SUM(total_batches), 0)::int
+		              AS total_batch_count,
+		            COALESCE(SUM(total_units), 0)::int
+		              AS total_unit_count
+		     FROM rule_extraction_batch_plan
+		     GROUP BY batch_id
+		 ),
+		 batch_progress_checkpoint AS (
+		     SELECT batch_id,
+		            COUNT(*)::int AS completed_batch_count,
+		            COALESCE(SUM(cardinality(unit_ids)), 0)::int
+		              AS processed_unit_count
+		     FROM rule_extraction_batch_checkpoint
+		     GROUP BY batch_id
 		 )
 		 SELECT batch.batch_id::text, batch.release_id, batch.status,
 		        batch.extraction_contract_version,
@@ -499,7 +569,29 @@ func (p *PostgresAdmin) GetBatch(
 		        COALESCE(stats.rejected_count, 0),
 		        COALESCE(scopes.school_names, ARRAY[]::text[]),
 		        COALESCE(scopes.application_years, ARRAY[]::integer[]),
-		        COALESCE(plan.status, '')
+		        COALESCE(plan.status, ''),
+		        COALESCE(checkpoint.completed_batch_count, 0),
+		        COALESCE(progress_plan.total_batch_count, 0),
+		        COALESCE(checkpoint.processed_unit_count, 0),
+		        COALESCE(progress_plan.total_unit_count, 0),
+		        CASE
+		            WHEN batch.completed_at IS NOT NULL THEN
+		                GREATEST(
+		                    0,
+		                    EXTRACT(
+		                        EPOCH FROM (
+		                            batch.completed_at - batch.created_at
+		                        )
+		                    )
+		                )::int
+		            ELSE
+		                GREATEST(
+		                    0,
+		                    EXTRACT(
+		                        EPOCH FROM (NOW() - batch.created_at)
+		                    )
+		                )::int
+		        END
 		 FROM rule_extraction_batch batch
 		 LEFT JOIN candidate_stats stats
 		   ON stats.batch_id = batch.batch_id
@@ -507,6 +599,10 @@ func (p *PostgresAdmin) GetBatch(
 		   ON scopes.release_id = batch.release_id
 		 LEFT JOIN latest_plan plan
 		   ON plan.batch_id = batch.batch_id
+		 LEFT JOIN batch_progress_plan progress_plan
+		   ON progress_plan.batch_id = batch.batch_id
+		 LEFT JOIN batch_progress_checkpoint checkpoint
+		   ON checkpoint.batch_id = batch.batch_id
 		 WHERE batch.batch_id = $1::uuid
 		 LIMIT 1`,
 		batchID,
@@ -532,6 +628,11 @@ func (p *PostgresAdmin) GetBatch(
 		&batch.SchoolNames,
 		&batch.ApplicationYears,
 		&batch.ReviewPlanStatus,
+		&batch.CompletedBatchCount,
+		&batch.TotalBatchCount,
+		&batch.ProcessedUnitCount,
+		&batch.TotalUnitCount,
+		&batch.ElapsedSeconds,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AdminBatch{}, nil, ErrAdminNotFound

@@ -487,6 +487,25 @@ func TestAdminBatchViewIncludesSemanticScope(t *testing.T) {
 	}
 }
 
+func TestAdminBatchViewIncludesCheckpointProgress(t *testing.T) {
+	view := adminBatchView(AdminBatch{
+		BatchID:             "batch-progress",
+		Status:              "EXTRACTING",
+		CompletedBatchCount: 3,
+		TotalBatchCount:     64,
+		ProcessedUnitCount:  36,
+		TotalUnitCount:      764,
+		ElapsedSeconds:      42,
+	})
+	if view.GetCompletedBatchCount() != 3 ||
+		view.GetTotalBatchCount() != 64 ||
+		view.GetProcessedUnitCount() != 36 ||
+		view.GetTotalUnitCount() != 764 ||
+		view.GetElapsedSeconds() != 42 {
+		t.Fatalf("checkpoint progress = %#v", view)
+	}
+}
+
 func TestAdminListsBatchesAndReviewsCandidate(t *testing.T) {
 	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
 	service := newServiceWithIdentity(

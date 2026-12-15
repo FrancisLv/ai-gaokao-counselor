@@ -40,6 +40,11 @@ function batchPayload(input: {
     rejectedCount: 0,
     schoolNames: [input.schoolName ?? "测试大学"],
     applicationYears: [2025],
+    completedBatchCount: 0,
+    totalBatchCount: 0,
+    processedUnitCount: 0,
+    totalUnitCount: 0,
+    elapsedSeconds: 0,
   };
 }
 
@@ -478,6 +483,79 @@ describe("charter rule review page", () => {
       "原文明确存在不得录取、限报或退档条件",
     );
     expect(wrapper.text()).not.toContain("MISSING_HARD_REQUIREMENT");
+    wrapper.unmount();
+  });
+
+  it("shows checkpoint progress for an extracting batch without exposing partial candidates", async () => {
+    vi.useFakeTimers();
+    let reviewRequests = 0;
+    const extractingBatch = {
+      ...batchPayload({
+        batchId: "batch-extracting",
+        status: "EXTRACTING",
+        schoolName: "长沙理工大学",
+      }),
+      completedBatchCount: 3,
+      totalBatchCount: 64,
+      processedUnitCount: 36,
+      totalUnitCount: 764,
+      elapsedSeconds: 125,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          const status = new URL(
+            url,
+            "http://localhost",
+          ).searchParams.get("status");
+          return jsonResponse({
+            batches:
+              status === "EXTRACTING"
+                ? [extractingBatch]
+                : [],
+          });
+        }
+        if (
+          url === "/v1/admin/rule-extraction-batches/batch-extracting"
+        ) {
+          return jsonResponse({
+            batch: {
+              ...extractingBatch,
+              completedBatchCount: 4,
+              processedUnitCount: 48,
+              elapsedSeconds: 130,
+            },
+            candidates: [],
+          });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-reviews/")) {
+          reviewRequests += 1;
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("规则抽取进度");
+    expect(wrapper.text()).toContain("已完成 3 / 64 批");
+    expect(wrapper.text()).toContain("36 / 764");
+    expect(wrapper.text()).toContain("2 分 5 秒");
+    expect(wrapper.text()).toContain("model");
+    expect(wrapper.text()).toContain("当前不会展示半成品规则");
+    expect(reviewRequests).toBe(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    await flushPromises();
+    expect(wrapper.text()).toContain("已完成 4 / 64 批");
+    expect(wrapper.text()).toContain("48 / 764");
+    expect(wrapper.text()).toContain("2 分 10 秒");
     wrapper.unmount();
   });
 
@@ -2933,7 +3011,7 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
-  it("only lists review-ready and reviewing batches", async () => {
+  it("lists extracting, review-ready and reviewing batches", async () => {
     const requestedStatuses: string[] = [];
     const batches = [
       batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
@@ -2941,11 +3019,15 @@ describe("charter rule review page", () => {
         batchId: "batch-2",
         status: "REVIEWING",
         createdAt: "2026-12-03T09:00:00Z",
+        releaseId: "release-reviewing",
+        sourceSnapshotSha256: "b".repeat(64),
       }),
       batchPayload({
         batchId: "batch-extracting",
         status: "EXTRACTING",
         createdAt: "2026-12-03T11:00:00Z",
+        releaseId: "release-extracting",
+        sourceSnapshotSha256: "c".repeat(64),
       }),
     ];
     vi.stubGlobal(
@@ -2977,13 +3059,21 @@ describe("charter rule review page", () => {
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
 
-    expect(requestedStatuses.sort()).toEqual(["REVIEWING", "REVIEW_READY"]);
+    expect(requestedStatuses.sort()).toEqual([
+      "EXTRACTING",
+      "REVIEWING",
+      "REVIEW_READY",
+    ]);
     const batchValues = wrapper
       .get(".charter-review-picker select")
       .findAll("option")
       .map((option) => option.attributes("value"));
-    expect(batchValues).toEqual(["", "batch-1"]);
-    expect(batchValues).not.toContain("batch-extracting");
+    expect(batchValues).toEqual([
+      "",
+      "batch-extracting",
+      "batch-1",
+      "batch-2",
+    ]);
     wrapper.unmount();
   });
 

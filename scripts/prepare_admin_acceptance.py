@@ -91,6 +91,7 @@ MIGRATIONS = (
     "116_ignore_eligibility_advisory.sql",
     "117_canonical_major_name_semantic_v3.sql",
     "118_major_class_resolution.sql",
+    "119_rule_extraction_batch_checkpoints.sql",
 )
 
 

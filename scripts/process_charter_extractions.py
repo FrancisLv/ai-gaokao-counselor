@@ -37,6 +37,7 @@ from charter_rule_extraction import (
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
     SOURCE_UNIT_SCHEMA_KEY,
     SOURCE_UNIT_SCHEMA_VERSION,
+    CharterRuleExtractionExecutionContext,
     CharterRuleExtractionPolicy,
     CharterRuleExtractionRequest,
     EnrollmentPlanSnapshot,
@@ -55,6 +56,9 @@ from charter_rule_extraction import (
     prefer_deterministic_physical_candidates,
     resolve_extraction_version,
     sha256_text,
+)
+from charter_rule_checkpoint import (
+    PostgresRuleExtractionCheckpointStore,
 )
 from charter_rule_coverage_store import (
     persist_rule_source_coverage,
@@ -754,6 +758,123 @@ def complete_extraction_batch(
                 notice[:1000],
                 batch_id,
             ),
+        )
+
+
+def find_resumable_extraction_batch(
+    dsn: str,
+    *,
+    release_id: str,
+    snapshot_sha256: str,
+    prompt_key: str,
+    prompt_version: str,
+    schema_key: str,
+    schema_version: str,
+    model_id: str,
+    rollout_policy_version: str,
+    rollout_role: str,
+    shadow_of_batch_id: str,
+) -> tuple[str, str, str] | None:
+    with psycopg.connect(
+        dsn,
+        row_factory=dict_row,
+        autocommit=False,
+    ) as conn:
+        rows = conn.execute(
+            """
+            SELECT batch_id::text, prompt_template_key,
+                   prompt_template_version, response_schema_key,
+                   response_schema_version, model_id,
+                   COALESCE(rollout_policy_version, '') AS rollout_policy_version,
+                   rollout_role,
+                   COALESCE(shadow_of_batch_id::text, '') AS shadow_of_batch_id
+            FROM rule_extraction_batch
+            WHERE status = 'EXTRACTING'
+              AND release_id = %s
+              AND source_snapshot_sha256 = %s
+            ORDER BY created_at, batch_id
+            FOR UPDATE
+            """,
+            (release_id, snapshot_sha256),
+        ).fetchall()
+        if not rows:
+            return None
+        if len(rows) > 1:
+            raise ValueError(
+                "RULE_EXTRACTION_RESUME_AMBIGUOUS"
+            )
+        batch = rows[0]
+        batch_id = str(batch["batch_id"])
+        expected = (
+            prompt_key,
+            prompt_version,
+            schema_key,
+            schema_version,
+            model_id,
+            rollout_policy_version,
+            rollout_role,
+            shadow_of_batch_id,
+        )
+        actual = (
+            str(batch["prompt_template_key"]),
+            str(batch["prompt_template_version"]),
+            str(batch["response_schema_key"]),
+            str(batch["response_schema_version"]),
+            str(batch["model_id"]),
+            str(batch["rollout_policy_version"] or ""),
+            str(batch["rollout_role"]),
+            str(batch["shadow_of_batch_id"] or ""),
+        )
+        if actual != expected:
+            message = (
+                "RULE_EXTRACTION_RESUME_IDENTITY_MISMATCH:"
+                + batch_id
+            )
+            conn.execute(
+                """
+                UPDATE rule_extraction_batch
+                SET status = 'FAILED',
+                    completed_at = NOW(),
+                    error_message = %s
+                WHERE batch_id = %s::uuid
+                """,
+                (message, batch_id),
+            )
+            conn.commit()
+            raise ValueError(message)
+        run = conn.execute(
+            """
+            SELECT run_id::text, session_id::text
+            FROM run
+            WHERE task_input->>'batch_id' = %s
+              AND state = 'RUNNING'
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (batch_id,),
+        ).fetchone()
+        if run is None:
+            message = (
+                "RULE_EXTRACTION_RESUME_RUN_MISSING:"
+                + batch_id
+            )
+            conn.execute(
+                """
+                UPDATE rule_extraction_batch
+                SET status = 'FAILED',
+                    completed_at = NOW(),
+                    error_message = %s
+                WHERE batch_id = %s::uuid
+                """,
+                (message, batch_id),
+            )
+            conn.commit()
+            raise ValueError(message)
+        conn.commit()
+        return (
+            batch_id,
+            str(run["session_id"]),
+            str(run["run_id"]),
         )
 
 
@@ -1588,8 +1709,33 @@ def process_charter_batch(
     schema_version: str = "",
     unitization_version: str = "",
     hard_cue_inventory_version: str = "",
+    stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     selected_extraction = resolve_extraction_version(extraction_version)
+    is_source_unit_extraction = (
+        selected_extraction.extraction_version
+        in SOURCE_UNIT_EXTRACTION_VERSIONS
+    )
+    resolved_prompt_key = (
+        SOURCE_UNIT_PROMPT_KEY
+        if is_source_unit_extraction
+        else RULE_EXTRACT_PROMPT_KEY
+    )
+    resolved_prompt_version = (
+        (prompt_version or SOURCE_UNIT_PROMPT_VERSION)
+        if is_source_unit_extraction
+        else RULE_EXTRACT_PROMPT_VERSION
+    )
+    resolved_schema_key = (
+        SOURCE_UNIT_SCHEMA_KEY
+        if is_source_unit_extraction
+        else RULE_EXTRACT_SCHEMA_KEY
+    )
+    resolved_schema_version = (
+        (schema_version or SOURCE_UNIT_SCHEMA_VERSION)
+        if is_source_unit_extraction
+        else RULE_EXTRACT_SCHEMA_VERSION
+    )
     prepared_items = []
     initial_failures = []
     for item in pending:
@@ -1686,43 +1832,41 @@ def process_charter_batch(
         if not profile_fields:
             raise ValueError("PROFILE_FIELD_CATALOG_EMPTY")
 
-        extraction_batch_id, session_id, run_id = create_batch(
-            dsn,
-            config_release_id=config_release_id,
-            target_release_id=release_id,
-            snapshot_sha256=snapshot,
-            model_id=model_id,
-            created_by=created_by,
-            prompt_key=(
-                SOURCE_UNIT_PROMPT_KEY
-                if selected_extraction.extraction_version
-                in SOURCE_UNIT_EXTRACTION_VERSIONS
-                else RULE_EXTRACT_PROMPT_KEY
-            ),
-            prompt_version=(
-                prompt_version
-                or SOURCE_UNIT_PROMPT_VERSION
-                if selected_extraction.extraction_version
-                in SOURCE_UNIT_EXTRACTION_VERSIONS
-                else RULE_EXTRACT_PROMPT_VERSION
-            ),
-            schema_key=(
-                SOURCE_UNIT_SCHEMA_KEY
-                if selected_extraction.extraction_version
-                in SOURCE_UNIT_EXTRACTION_VERSIONS
-                else RULE_EXTRACT_SCHEMA_KEY
-            ),
-            schema_version=(
-                schema_version
-                or SOURCE_UNIT_SCHEMA_VERSION
-                    if selected_extraction.extraction_version
-                    in SOURCE_UNIT_EXTRACTION_VERSIONS
-                else RULE_EXTRACT_SCHEMA_VERSION
-            ),
-            rollout_policy_version=rollout_policy_version,
-            rollout_role=rollout_role,
-            shadow_of_batch_id=shadow_of_batch_id,
-        )
+        existing_batch = None
+        if is_source_unit_extraction:
+            existing_batch = find_resumable_extraction_batch(
+                dsn,
+                release_id=release_id,
+                snapshot_sha256=snapshot,
+                prompt_key=resolved_prompt_key,
+                prompt_version=resolved_prompt_version,
+                schema_key=resolved_schema_key,
+                schema_version=resolved_schema_version,
+                model_id=model_id,
+                rollout_policy_version=rollout_policy_version,
+                rollout_role=rollout_role,
+                shadow_of_batch_id=shadow_of_batch_id,
+            )
+        if existing_batch is not None:
+            extraction_batch_id, session_id, run_id = (
+                existing_batch
+            )
+        else:
+            extraction_batch_id, session_id, run_id = create_batch(
+                dsn,
+                config_release_id=config_release_id,
+                target_release_id=release_id,
+                snapshot_sha256=snapshot,
+                model_id=model_id,
+                created_by=created_by,
+                prompt_key=resolved_prompt_key,
+                prompt_version=resolved_prompt_version,
+                schema_key=resolved_schema_key,
+                schema_version=resolved_schema_version,
+                rollout_policy_version=rollout_policy_version,
+                rollout_role=rollout_role,
+                shadow_of_batch_id=shadow_of_batch_id,
+            )
     except Exception as exc:
         failure = f"EXTRACTION_ABORTED: {exc}"
         for prepared in prepared_items:
@@ -1738,6 +1882,12 @@ def process_charter_batch(
         prepared["item"]
         for prepared in prepared_context
     ]
+    checkpoint_store = (
+        PostgresRuleExtractionCheckpointStore(dsn)
+        if is_source_unit_extraction
+        else None
+    )
+    initial_batch_index_offset = 0
     try:
         for prepared in prepared_context:
             item = prepared["item"]
@@ -1808,8 +1958,32 @@ def process_charter_batch(
                         session_id=session_id,
                         run_id=run_id,
                     ),
+                    execution=(
+                        CharterRuleExtractionExecutionContext(
+                            batch_id=extraction_batch_id,
+                            model_id=model_id,
+                            rollout_policy_version=(
+                                rollout_policy_version
+                            ),
+                            checkpoint_store=checkpoint_store,
+                            initial_batch_index_offset=(
+                                initial_batch_index_offset
+                            ),
+                            stop_event=stop_event,
+                        )
+                        if checkpoint_store is not None
+                        else None
+                    ),
                 )
             )
+            if extraction_result.interrupted:
+                return {
+                    "processed": len(results),
+                    "results": results,
+                    "failures": failures,
+                    "interrupted": True,
+                    "rule_extraction_batch_id": extraction_batch_id,
+                }
             if extraction_result.failure is not None:
                 if extraction_result.failure.cause is not None:
                     raise extraction_result.failure.cause
@@ -1874,6 +2048,9 @@ def process_charter_batch(
                         extraction_result.extraction_version
                     ),
                 }
+            )
+            initial_batch_index_offset += (
+                extraction_result.original_batch_count
             )
             outstanding_items.remove(item)
         finish_internal_run(dsn, run_id=run_id, failed=False)
@@ -3432,7 +3609,11 @@ def process_reextraction_jobs_once(
     }
 
 
-def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
+def process_pending_once(
+    args: argparse.Namespace,
+    *,
+    stop_event: threading.Event | None = None,
+) -> dict[str, Any]:
     resolve_extraction_version(args.extraction_version)
     requested_policy_version = str(
         getattr(args, "rollout_policy_version", "") or ""
@@ -3516,6 +3697,7 @@ def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
                         if selection is not None
                         else ""
                     ),
+                    stop_event=stop_event,
                 )
         finally:
             conn.execute(
@@ -3524,12 +3706,21 @@ def process_pending_once(args: argparse.Namespace) -> dict[str, Any]:
             )
 
 
-def process_worker_once(args: argparse.Namespace) -> dict[str, Any]:
+def process_worker_once(
+    args: argparse.Namespace,
+    *,
+    stop_event: threading.Event | None = None,
+) -> dict[str, Any]:
     extraction_args = args
     if not getattr(args, "reprocess_import_id", ""):
         extraction_args = copy.copy(args)
         extraction_args.limit = 1
-    extraction = process_pending_once(extraction_args)
+    extraction = process_pending_once(
+        extraction_args,
+        stop_event=stop_event,
+    )
+    if stop_event is not None and stop_event.is_set():
+        return extraction
     with grpc.insecure_channel(args.gateway) as channel:
         stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
         projection = process_charter_rule_projection_jobs_once(args, stub)
@@ -3601,7 +3792,10 @@ def main() -> None:
         signal.signal(signal.SIGINT, lambda *_: stop_event.set())
         signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
         run_watch_loop(
-            lambda: process_worker_once(args),
+            lambda: process_worker_once(
+                args,
+                stop_event=stop_event,
+            ),
             poll_interval=args.poll_interval,
             stop_event=stop_event,
         )

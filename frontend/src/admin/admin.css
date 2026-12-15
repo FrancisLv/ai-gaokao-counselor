@@ -2739,6 +2739,57 @@ button:disabled {
   color: #8a5d10;
 }
 
+.admin-chip[data-tone="info"] {
+  background: #e8f0fc;
+  color: #2457a7;
+}
+
+.charter-extraction-progress {
+  margin-top: 18px;
+  padding: 22px 24px;
+}
+
+.charter-extraction-progress-track {
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e7edf5;
+}
+
+.charter-extraction-progress-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2457a7, #4d83d3);
+  transition: width 240ms ease;
+}
+
+.charter-extraction-progress-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0 14px;
+}
+
+.charter-extraction-progress-meta div {
+  padding: 12px 14px;
+  border: 1px solid #e1e8f1;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.charter-extraction-progress-meta dt {
+  margin-bottom: 4px;
+  color: #6a7689;
+  font-size: 12px;
+}
+
+.charter-extraction-progress-meta dd {
+  margin: 0;
+  color: #263045;
+  font-weight: 700;
+}
+
 .material-revision-footer {
   display: flex;
   flex-wrap: wrap;

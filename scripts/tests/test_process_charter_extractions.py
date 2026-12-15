@@ -1270,6 +1270,193 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             with self.assertRaises(MODULE.RuleModelUnavailable):
                 adapter.extract_units(request)
 
+    def test_source_unit_worker_resumes_same_batch_and_stops_cleanly(
+        self,
+    ) -> None:
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def commit(self):
+                return None
+
+        class FakeExtractor:
+            def __init__(self):
+                self.requests = []
+
+            def extract(self, request):
+                self.requests.append(request)
+                return SimpleNamespace(interrupted=True)
+
+        item = {
+            "import_id": "charter_import_aaaaaaaaaaaaaaaa",
+            "item_index": 0,
+            "revision_id": "00000000-0000-0000-0000-000000000001",
+            "text_content": "第一章 总则\n第一条 学校地址为长沙市。",
+        }
+        extractor = FakeExtractor()
+        selected = SimpleNamespace(
+            extraction_version="source-unit-v3",
+            extractor=extractor,
+        )
+        stop_event = threading.Event()
+        create_batch = Mock(
+            side_effect=AssertionError("resume must not create a batch")
+        )
+        find_resumable = Mock(
+            return_value=(
+                "existing-batch",
+                "existing-session",
+                "existing-run",
+            )
+        )
+        finish_run = Mock()
+        complete_batch = Mock()
+        persist = Mock()
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "resolve_extraction_version",
+                return_value=selected,
+            ),
+            patch.object(
+                MODULE,
+                "ensure_import_release",
+                return_value="target-release",
+            ),
+            patch.object(
+                MODULE,
+                "load_profile_fields",
+                return_value={"field": {"value_type": "STRING"}},
+            ),
+            patch.object(
+                MODULE,
+                "load_published_extraction_skill",
+                return_value="规则抽取 Skill v1",
+            ),
+            patch.object(
+                MODULE,
+                "_province_adapter_for_prepared",
+                return_value=(None, ""),
+            ),
+            patch.object(
+                MODULE,
+                "load_candidate_plan",
+                return_value=([], ""),
+            ),
+            patch.object(
+                MODULE,
+                "find_resumable_extraction_batch",
+                find_resumable,
+            ),
+            patch.object(MODULE, "create_batch", create_batch),
+            patch.object(
+                MODULE,
+                "persist_source_unit_extraction",
+                persist,
+            ),
+            patch.object(MODULE, "finish_internal_run", finish_run),
+            patch.object(
+                MODULE,
+                "complete_extraction_batch",
+                complete_batch,
+            ),
+        ):
+            result = MODULE.process_charter_batch(
+                "postgresql://test",
+                [item],
+                stub=object(),
+                config_release_id="config-release",
+                created_by="worker",
+                model_id="deepseek-v4-pro",
+                extraction_version="source-unit-v3",
+                rollout_policy_version="policy-v1",
+                stop_event=stop_event,
+            )
+
+        self.assertTrue(result["interrupted"])
+        self.assertEqual(
+            result["rule_extraction_batch_id"],
+            "existing-batch",
+        )
+        create_batch.assert_not_called()
+        persist.assert_not_called()
+        finish_run.assert_not_called()
+        complete_batch.assert_not_called()
+        self.assertEqual(len(extractor.requests), 1)
+        execution = extractor.requests[0].execution
+        self.assertIsNotNone(execution)
+        self.assertEqual(execution.batch_id, "existing-batch")
+        self.assertEqual(execution.model_id, "deepseek-v4-pro")
+        self.assertEqual(
+            execution.rollout_policy_version,
+            "policy-v1",
+        )
+        self.assertIs(execution.stop_event, stop_event)
+        self.assertIsNotNone(execution.checkpoint_store)
+
+    def test_worker_skips_followup_jobs_after_stop_request(self) -> None:
+        args = SimpleNamespace(
+            gateway="127.0.0.1:9001",
+            reprocess_import_id="",
+            limit=0,
+            dsn="postgresql://test",
+        )
+        stop_event = threading.Event()
+        stop_event.set()
+        pending = Mock(
+            return_value={
+                "processed": 0,
+                "results": [],
+                "failures": [],
+                "interrupted": True,
+            }
+        )
+        projection = Mock(
+            side_effect=AssertionError("projection must not start")
+        )
+        reextraction = Mock(
+            side_effect=AssertionError("reextraction must not start")
+        )
+        with (
+            patch.object(
+                MODULE,
+                "process_pending_once",
+                pending,
+            ),
+            patch.object(
+                MODULE,
+                "process_charter_rule_projection_jobs_once",
+                projection,
+            ),
+            patch.object(
+                MODULE,
+                "process_reextraction_jobs_once",
+                reextraction,
+            ),
+        ):
+            result = MODULE.process_worker_once(
+                args,
+                stop_event=stop_event,
+            )
+
+        self.assertTrue(result["interrupted"])
+        pending.assert_called_once()
+        self.assertIs(
+            pending.call_args.kwargs["stop_event"],
+            stop_event,
+        )
+        projection.assert_not_called()
+        reextraction.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

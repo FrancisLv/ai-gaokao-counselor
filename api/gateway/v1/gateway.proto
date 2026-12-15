@@ -505,6 +505,11 @@ message RuleExtractionBatchView {
   repeated string school_names = 18;
   repeated int32 application_years = 19;
   string review_plan_status = 20;
+  int32 completed_batch_count = 21;
+  int32 total_batch_count = 22;
+  int32 processed_unit_count = 23;
+  int32 total_unit_count = 24;
+  int32 elapsed_seconds = 25;
 }
 
 message ListRuleExtractionBatchesReply {
