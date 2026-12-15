@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -78,6 +79,40 @@ class ScriptedPrefilterModel:
     def prefilter_units(self, request):
         self.requests.append(request)
         return self.response_factory(request)
+
+
+class RecordingProgressReporter:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.active_calls = 0
+        self.max_active_calls = 0
+        self.started_calls = 0
+        self.finished_calls = 0
+
+    def record_call_started(self, *, batch_id: str) -> None:
+        del batch_id
+        with self._lock:
+            self.active_calls += 1
+            self.started_calls += 1
+            self.max_active_calls = max(
+                self.max_active_calls,
+                self.active_calls,
+            )
+
+    def record_call_finished(self, *, batch_id: str) -> None:
+        del batch_id
+        with self._lock:
+            self.active_calls -= 1
+            self.finished_calls += 1
+
+    def record_recovery(
+        self,
+        *,
+        batch_id: str,
+        failure_code: str,
+        failure_message: str,
+    ) -> None:
+        del batch_id, failure_code, failure_message
 
 
 def route_response(route: str, confidence: float = 0.99):
@@ -175,6 +210,53 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
             {unit.unit_id for unit in units},
         )
 
+    def test_prefilter_calls_use_task_budget_and_progress(self) -> None:
+        units = [
+            make_unit(
+                f"rsu_{index:024x}",
+                f"第{index}条 学校地址位于长沙市。",
+            )
+            for index in range(1, 5)
+        ]
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        reporter = RecordingProgressReporter()
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_SHADOW,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=2,
+            ),
+            execution=MODULE.CharterRuleExtractionExecutionContext(
+                batch_id="batch-prefilter-progress",
+                model_id="deepseek-v4-pro",
+                progress_reporter=reporter,
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(len(prefilter.requests), 2)
+        self.assertEqual(len(main.requests), 2)
+        self.assertEqual(
+            reporter.started_calls,
+            len(prefilter.requests) + len(main.requests),
+        )
+        self.assertEqual(
+            reporter.finished_calls,
+            reporter.started_calls,
+        )
+        self.assertEqual(reporter.active_calls, 0)
+
     def test_shadow_records_safe_skip_but_still_sends_all_to_main(
         self,
     ) -> None:
@@ -220,7 +302,7 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
             observations[ordinary.unit_id]["safe_skip_eligible"]
         )
         self.assertEqual(
-            observations[hard.unit_id]["forced_main_reason"],
+            observations[hard.unit_id]["effective_reason"],
             "HARD_CUE",
         )
         main_unit_ids = {
@@ -315,16 +397,16 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
             for item in result.prefilter_observations
         }
         self.assertEqual(
-            observations[context.unit_id]["forced_main_reason"],
+            observations[context.unit_id]["effective_reason"],
             "CONTEXT_DEPENDENCY",
         )
         self.assertEqual(
-            observations[ambiguous.unit_id]["forced_main_reason"],
+            observations[ambiguous.unit_id]["effective_reason"],
             "AMBIGUITY",
         )
         self.assertEqual(
             observations[low_confidence.unit_id][
-                "forced_main_reason"
+                "effective_reason"
             ],
             "LOW_CONFIDENCE",
         )
@@ -361,7 +443,7 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         self.assertEqual(observation["effective_route"], "EXTRACT")
         self.assertFalse(observation["safe_skip_eligible"])
         self.assertEqual(
-            observation["forced_main_reason"],
+            observation["effective_reason"],
             "PREFILTER_UNAVAILABLE",
         )
 
@@ -470,7 +552,7 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         )
         self.assertEqual(
             without_proof.prefilter_observations[0][
-                "forced_main_reason"
+                "effective_reason"
             ],
             "PREFILTER_ATTESTATION_MISSING",
         )
@@ -507,7 +589,7 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         )
         self.assertEqual(
             after_failure.prefilter_observations[0][
-                "forced_main_reason"
+                "effective_reason"
             ],
             "PREFILTER_UNAVAILABLE",
         )

@@ -1,10 +1,7 @@
 """Persist and enforce serial-vs-concurrent rule extraction acceptance."""
 from __future__ import annotations
 
-import hashlib
-import json
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import datetime
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
@@ -12,8 +9,19 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from canonical_json import (
+    compact_json,
+    jsonable,
+    sha256_json as canonical_sha256_json,
+)
 from charter_rule_extraction_concurrency import (
     validate_batch_concurrency,
+)
+from charter_rule_policy_store import (
+    insert_policy_row,
+    load_active_policy_row,
+    policy_payload_from_active,
+    supersede_active_policy,
 )
 
 
@@ -38,29 +46,11 @@ _VOLATILE_KEYS = {
 
 
 def _jsonable(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {
-            str(key): _jsonable(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if isinstance(value, (UUID, Decimal)):
-        return str(value)
-    return value
+    return jsonable(value)
 
 
 def _sha256_json(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            _jsonable(value),
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-    ).hexdigest()
+    return canonical_sha256_json(jsonable(value))
 
 
 def _clean_json(value: Any) -> Any:
@@ -82,12 +72,7 @@ def _clean_row(row: Mapping[str, Any]) -> dict[str, Any]:
 def _stable_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return sorted(
         (_clean_row(row) for row in rows),
-        key=lambda row: json.dumps(
-            row,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ),
+        key=compact_json,
     )
 
 
@@ -481,24 +466,14 @@ def _batch_snapshot(conn, batch_id: str) -> dict[str, Any]:
             candidates,
             key=lambda row: (
                 row["semantic_key"],
-                json.dumps(
-                    row["payload"],
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ),
+                compact_json(row["payload"]),
             ),
         ),
         "semantic_rules": sorted(
             semantic_rules,
             key=lambda row: (
                 row["semantic_key"],
-                json.dumps(
-                    row["payload"],
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ),
+                compact_json(row["payload"]),
             ),
         ),
     }
@@ -804,7 +779,10 @@ def _checkpoint_policy_identity(
         """
         SELECT DISTINCT extraction_version, prompt_key,
                prompt_version, schema_key, schema_version,
-               unitization_version, hard_cue_inventory_version
+               unitization_version, hard_cue_inventory_version,
+               model_id,
+               btrim(extraction_skill_sha256::text)
+                   AS extraction_skill_sha256
         FROM rule_extraction_batch_checkpoint
         WHERE batch_id = %s::uuid
         """,
@@ -878,24 +856,22 @@ def activate_batch_concurrency_policy(
             raise ValueError(
                 "CHARTER_RULE_CONCURRENCY_EXTRACTION_IDENTITY_MISMATCH"
             )
+        if (
+            serial_batch["model_id"] != identity["model_id"]
+            or concurrent_batch["model_id"] != identity["model_id"]
+        ):
+            raise ValueError(
+                "CHARTER_RULE_CONCURRENCY_MODEL_IDENTITY_MISMATCH"
+            )
         extraction_version = str(identity["extraction_version"])
         if not extraction_version.startswith("source-unit-"):
             raise ValueError(
                 "CHARTER_RULE_CONCURRENCY_REQUIRES_SOURCE_UNIT"
             )
-        existing_policy = conn.execute(
-            """
-            SELECT policy_version, extraction_version, prompt_version,
-                   schema_version, unitization_version,
-                   hard_cue_inventory_version, batch_concurrency,
-                   prefilter_mode, prefilter_prompt_version,
-                   prefilter_schema_version, prefilter_route_version,
-                   prefilter_attestation_id
-            FROM charter_rule_extraction_rollout_policy
-            WHERE status = 'ACTIVE'
-            FOR UPDATE
-            """
-        ).fetchone()
+        existing_policy = load_active_policy_row(
+            conn,
+            for_update=True,
+        )
         if existing_policy is not None:
             for key in (
                 "extraction_version",
@@ -903,6 +879,8 @@ def activate_batch_concurrency_policy(
                 "schema_version",
                 "unitization_version",
                 "hard_cue_inventory_version",
+                "model_id",
+                "extraction_skill_sha256",
             ):
                 if existing_policy[key] != identity[key]:
                     raise ValueError(
@@ -927,15 +905,7 @@ def activate_batch_concurrency_policy(
             else ""
         )
         if existing_policy is not None:
-            conn.execute(
-                """
-                UPDATE charter_rule_extraction_rollout_policy
-                SET status = 'SUPERSEDED'
-                WHERE policy_version = %s
-                  AND status = 'ACTIVE'
-                """,
-                (predecessor,),
-            )
+            supersede_active_policy(conn, predecessor)
         eval_identity = {
             "kind": "CONCURRENCY_ACCEPTANCE",
             "acceptance_id": acceptance_id,
@@ -948,78 +918,58 @@ def activate_batch_concurrency_policy(
                 acceptance["semantic_report_sha256"]
             ),
         }
-        prefilter_mode = (
-            str(existing_policy["prefilter_mode"])
-            if existing_policy is not None
-            else "DISABLED"
-        )
-        prefilter_prompt_version = (
-            str(existing_policy["prefilter_prompt_version"])
-            if existing_policy is not None
-            else ""
-        )
-        prefilter_schema_version = (
-            str(existing_policy["prefilter_schema_version"])
-            if existing_policy is not None
-            else ""
-        )
-        prefilter_route_version = (
-            str(existing_policy["prefilter_route_version"])
-            if existing_policy is not None
-            else ""
-        )
-        prefilter_attestation_id = (
-            existing_policy["prefilter_attestation_id"]
-            if existing_policy is not None
-            else None
-        )
-        conn.execute(
-            """
-            INSERT INTO charter_rule_extraction_rollout_policy (
-                policy_version, mode, extraction_version,
-                prompt_version, schema_version, unitization_version,
-                hard_cue_inventory_version, batch_concurrency,
-                prefilter_mode, prefilter_prompt_version,
-                prefilter_schema_version, prefilter_route_version,
-                prefilter_attestation_id,
-                activated_by, eval_run_identity,
-                eval_dataset_version, eval_dataset_sha256,
-                shadow_batch_id, shadow_review_sha256,
-                predecessor_policy_version, status
-            ) VALUES (
-                %s, 'SOURCE_UNIT', %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s::uuid, %s, NULLIF(%s, ''), 'ACTIVE'
-            )
-            """,
-            (
-                policy_version,
-                identity["extraction_version"],
-                identity["prompt_version"],
-                identity["schema_version"],
-                identity["unitization_version"],
-                identity["hard_cue_inventory_version"],
-                int(acceptance["concurrent_concurrency"]),
-                prefilter_mode,
-                prefilter_prompt_version,
-                prefilter_schema_version,
-                prefilter_route_version,
-                prefilter_attestation_id,
-                activated_by,
-                Jsonb(eval_identity),
-                "concurrency-acceptance:"
-                + str(acceptance_id),
-                str(acceptance["semantic_report_sha256"]),
-                concurrent_batch["batch_id"],
-                str(acceptance["semantic_report_sha256"]),
-                predecessor,
+        base_policy = dict(existing_policy or {})
+        payload = policy_payload_from_active(
+            base_policy,
+            policy_version=policy_version,
+            activated_by=activated_by,
+            mode=str(base_policy.get("mode") or "SOURCE_UNIT"),
+            extraction_version=identity["extraction_version"],
+            prompt_version=identity["prompt_version"],
+            schema_version=identity["schema_version"],
+            unitization_version=identity["unitization_version"],
+            hard_cue_inventory_version=(
+                identity["hard_cue_inventory_version"]
             ),
+            batch_concurrency=int(
+                acceptance["concurrent_concurrency"]
+            ),
+            model_id=identity["model_id"],
+            extraction_skill_sha256=identity[
+                "extraction_skill_sha256"
+            ],
+            prefilter_mode=str(
+                base_policy.get("prefilter_mode") or "DISABLED"
+            ),
+            prefilter_prompt_version=str(
+                base_policy.get("prefilter_prompt_version") or ""
+            ),
+            prefilter_schema_version=str(
+                base_policy.get("prefilter_schema_version") or ""
+            ),
+            prefilter_route_version=str(
+                base_policy.get("prefilter_route_version") or ""
+            ),
+            prefilter_attestation_id=base_policy.get(
+                "prefilter_attestation_id"
+            ),
+            eval_run_identity=eval_identity,
+            eval_dataset_version=(
+                "concurrency-acceptance:" + str(acceptance_id)
+            ),
+            eval_dataset_sha256=str(
+                acceptance["semantic_report_sha256"]
+            ),
+            shadow_batch_id=None,
+            shadow_review_sha256="0" * 64,
         )
+        insert_policy_row(conn, payload)
         row = conn.execute(
             """
             SELECT policy_version, mode, extraction_version,
                    prompt_version, schema_version, unitization_version,
                    hard_cue_inventory_version, batch_concurrency,
+                   model_id, extraction_skill_sha256,
                    prefilter_mode, prefilter_prompt_version,
                    prefilter_schema_version, prefilter_route_version,
                    prefilter_attestation_id,
@@ -1053,14 +1003,7 @@ def activate_serial_concurrency_rollback(
         row_factory=dict_row,
         autocommit=False,
     ) as conn:
-        active = conn.execute(
-            """
-            SELECT *
-            FROM charter_rule_extraction_rollout_policy
-            WHERE status = 'ACTIVE'
-            FOR UPDATE
-            """
-        ).fetchone()
+        active = load_active_policy_row(conn, for_update=True)
         if active is None:
             raise ValueError(
                 "CHARTER_RULE_CONCURRENCY_ACTIVE_POLICY_MISSING"
@@ -1081,68 +1024,31 @@ def activate_serial_concurrency_rollback(
             raise ValueError(
                 "CHARTER_RULE_CONCURRENCY_POLICY_ALREADY_EXISTS"
             )
-        conn.execute(
-            """
-            UPDATE charter_rule_extraction_rollout_policy
-            SET status = 'SUPERSEDED'
-            WHERE policy_version = %s
-              AND status = 'ACTIVE'
-            """,
-            (active["policy_version"],),
-        )
-        conn.execute(
-            """
-            INSERT INTO charter_rule_extraction_rollout_policy (
-                policy_version, mode, extraction_version,
-                prompt_version, schema_version, unitization_version,
-                hard_cue_inventory_version, batch_concurrency,
-                prefilter_mode, prefilter_prompt_version,
-                prefilter_schema_version, prefilter_route_version,
-                prefilter_attestation_id,
-                activated_by, eval_run_identity,
-                eval_dataset_version, eval_dataset_sha256,
-                shadow_batch_id, shadow_review_sha256,
-                predecessor_policy_version, status
-            ) VALUES (
-                %s, %s, %s, %s, %s, %s, %s, 1,
-                %s, %s, %s, %s, %s,
-                %s, %s, 'concurrency-rollback', %s,
-                NULL, %s, %s, 'ACTIVE'
-            )
-            """,
-            (
-                policy_version,
-                active["mode"],
-                active["extraction_version"],
-                active["prompt_version"],
-                active["schema_version"],
-                active["unitization_version"],
-                active["hard_cue_inventory_version"],
-                active["prefilter_mode"],
-                active["prefilter_prompt_version"],
-                active["prefilter_schema_version"],
-                active["prefilter_route_version"],
-                active["prefilter_attestation_id"],
-                activated_by,
-                Jsonb(
-                    {
-                        "kind": "CONCURRENCY_ROLLBACK",
-                        "predecessor_policy_version": str(
-                            active["policy_version"]
-                        ),
-                        "reason": reason,
-                    }
+        supersede_active_policy(conn, str(active["policy_version"]))
+        payload = policy_payload_from_active(
+            active,
+            policy_version=policy_version,
+            activated_by=activated_by,
+            batch_concurrency=1,
+            eval_run_identity={
+                "kind": "CONCURRENCY_ROLLBACK",
+                "predecessor_policy_version": str(
+                    active["policy_version"]
                 ),
-                "0" * 64,
-                "0" * 64,
-                str(active["policy_version"]),
-            ),
+                "reason": reason,
+            },
+            eval_dataset_version="concurrency-rollback",
+            eval_dataset_sha256="0" * 64,
+            shadow_batch_id=None,
+            shadow_review_sha256="0" * 64,
         )
+        insert_policy_row(conn, payload)
         row = conn.execute(
             """
             SELECT policy_version, mode, extraction_version,
                    prompt_version, schema_version, unitization_version,
                    hard_cue_inventory_version, batch_concurrency,
+                   model_id, extraction_skill_sha256,
                    prefilter_mode, prefilter_prompt_version,
                    prefilter_schema_version, prefilter_route_version,
                    prefilter_attestation_id,

@@ -48,6 +48,8 @@ func TestPostgresCharterRuleReviewSourceUnitReturnsPrefilterSafeSkipTrace(
 	revisionID := uuid.NewString()
 	releaseID := "rel-prefilter-trace-" + uuid.NewString()[:8]
 	attestationID := "chre_prefilter_" + uuid.NewString()[:24]
+	evalAttestationID := "chre_eval_" + uuid.NewString()[:24]
+	shadowReviewID := "chre_shadow_" + uuid.NewString()[:24]
 	sourceSnapshot := testSHA256("source-" + uuid.NewString())
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO charter_revision (
@@ -98,22 +100,58 @@ func TestPostgresCharterRuleReviewSourceUnitReturnsPrefilterSafeSkipTrace(
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_rule_extraction_eval_attestation (
+			eval_attestation_id, report_sha256, dataset_version,
+			dataset_sha256, owner_status, gate_status,
+			report, persisted_by
+		) VALUES (
+			$1, $2, 'golden-v1', $3, 'SIGNED_OFF', 'PASS',
+			'{}'::jsonb, 'test'
+		)`,
+		evalAttestationID,
+		testSHA256("eval-report-"+uuid.NewString()),
+		testSHA256("dataset-"+uuid.NewString()),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO charter_rule_extraction_shadow_attestation (
+			shadow_review_id, batch_id, report_sha256, diff_sha256,
+			source_snapshot_sha256, model_mode, real_batch,
+			review_status, critical_diff_dispositions, report,
+			reviewed_by
+		) VALUES (
+			$1, $2::uuid, $3, $4, $5, 'GOVERNED_MODEL', TRUE,
+			'PASS', '[]'::jsonb, '{}'::jsonb, 'test'
+		)`,
+		shadowReviewID,
+		batchID,
+		testSHA256("shadow-report-"+uuid.NewString()),
+		testSHA256("shadow-diff-"+uuid.NewString()),
+		sourceSnapshot,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
 		INSERT INTO charter_rule_extraction_prefilter_attestation (
 			attestation_id, prefilter_version, prompt_version,
 			schema_version, route_version, dataset_version,
 			dataset_sha256, source_snapshot_sha256, report_sha256,
 			zero_miss, shadow_consistent, false_safe_skip_count,
 			missed_rule_count, missed_evidence_count, gate_status,
-			report, verified_by
+			report, verified_by, eval_attestation_id,
+			shadow_review_id
 		) VALUES (
 			$1, 'prefilter-v1', 'v1', 'v1', 'route-v1', 'golden-v1',
 			$2, $3, $4, TRUE, TRUE, 0, 0, 0, 'PASS',
-			'{}'::jsonb, 'test'
+			'{}'::jsonb, 'test', $5, $6
 		)`,
 		attestationID,
 		testSHA256("dataset-"+uuid.NewString()),
 		sourceSnapshot,
 		testSHA256("report-"+uuid.NewString()),
+		evalAttestationID,
+		shadowReviewID,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +206,7 @@ func TestPostgresCharterRuleReviewSourceUnitReturnsPrefilterSafeSkipTrace(
 			prefilter_mode, prefilter_version,
 			prefilter_attestation_id, proposed_route,
 			effective_route, confidence, reason_code,
-			safe_skip_eligible, forced_main_reason
+			safe_skip_eligible, effective_reason
 		) VALUES (
 			$1::uuid, $2, 'policy-enabled', 'ENABLED',
 			'prefilter-v1', $3, 'SAFE_SKIP', 'SAFE_SKIP',

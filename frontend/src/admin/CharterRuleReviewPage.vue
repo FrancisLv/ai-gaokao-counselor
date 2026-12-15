@@ -1454,54 +1454,71 @@ function showsExtractionProgress(
   );
 }
 
+type ExtractionProgressMeta = {
+  heading: string;
+  label: string;
+  tone: "success" | "warning" | "info";
+};
+
+const EXTRACTION_PROGRESS_META: Record<string, ExtractionProgressMeta> = {
+  INFRASTRUCTURE_FAILURE: {
+    heading: "抽取暂时中断，可继续重试",
+    label: "基础设施失败",
+    tone: "warning",
+  },
+  RECOVERING: {
+    heading: "正在恢复抽取",
+    label: "恢复中",
+    tone: "info",
+  },
+  CONTENT_FAILURE: {
+    heading: "抽取完成，但有内容级失败",
+    label: "内容级失败",
+    tone: "warning",
+  },
+  COMPLETED: {
+    heading: "规则抽取已完成",
+    label: "已完成",
+    tone: "success",
+  },
+  FAILED: {
+    heading: "正在抽取",
+    label: "抽取失败",
+    tone: "info",
+  },
+};
+
+const DEFAULT_EXTRACTION_PROGRESS_META: ExtractionProgressMeta = {
+  heading: "正在抽取",
+  label: "执行中",
+  tone: "info",
+};
+
+function extractionProgressMeta(
+  batch: AdminExtractionBatch,
+): ExtractionProgressMeta {
+  return (
+    EXTRACTION_PROGRESS_META[extractionProgressState(batch)] ??
+    DEFAULT_EXTRACTION_PROGRESS_META
+  );
+}
+
 function extractionProgressHeading(
   batch: AdminExtractionBatch,
 ): string {
-  switch (extractionProgressState(batch)) {
-    case "INFRASTRUCTURE_FAILURE":
-      return "抽取暂时中断，可继续重试";
-    case "RECOVERING":
-      return "正在恢复抽取";
-    case "CONTENT_FAILURE":
-      return "抽取完成，但有内容级失败";
-    case "COMPLETED":
-      return "规则抽取已完成";
-    default:
-      return "正在抽取";
-  }
+  return extractionProgressMeta(batch).heading;
 }
 
 function extractionProgressStateLabel(
   batch: AdminExtractionBatch,
 ): string {
-  switch (extractionProgressState(batch)) {
-    case "INFRASTRUCTURE_FAILURE":
-      return "基础设施失败";
-    case "RECOVERING":
-      return "恢复中";
-    case "CONTENT_FAILURE":
-      return "内容级失败";
-    case "COMPLETED":
-      return "已完成";
-    case "FAILED":
-      return "抽取失败";
-    default:
-      return "执行中";
-  }
+  return extractionProgressMeta(batch).label;
 }
 
 function extractionProgressTone(
   batch: AdminExtractionBatch,
 ): "success" | "warning" | "info" {
-  switch (extractionProgressState(batch)) {
-    case "COMPLETED":
-      return "success";
-    case "CONTENT_FAILURE":
-    case "INFRASTRUCTURE_FAILURE":
-      return "warning";
-    default:
-      return "info";
-  }
+  return extractionProgressMeta(batch).tone;
 }
 
 function extractionFailureLabel(code?: string): string {

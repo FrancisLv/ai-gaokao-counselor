@@ -1299,6 +1299,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                     unit_role="BODY",
                     text="学校地址位于长沙市。",
                     text_sha256="b" * 64,
+                    context_text="第一条 学校简介。",
                 ),
             ),
             prompt_key="m8_rule_prefilter_units",
@@ -1335,6 +1336,10 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         )
         self.assertNotIn(
             "rules",
+            stub.request.prompt_variables["units_json"],
+        )
+        self.assertIn(
+            '"context_text":"第一条 学校简介。"',
             stub.request.prompt_variables["units_json"],
         )
 
@@ -1743,6 +1748,140 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             ],
             "rule-prefilter-deepseek-flash-v1",
         )
+
+    def test_worker_rejects_policy_model_mismatch(self) -> None:
+        class Cursor:
+            def __init__(self, row):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, query, _params=None):
+                if "pg_try_advisory_lock" in query:
+                    return Cursor({"locked": True})
+                if "pg_advisory_unlock" in query:
+                    return Cursor({"pg_advisory_unlock": True})
+                raise AssertionError(query)
+
+        args = SimpleNamespace(
+            dsn="postgresql://test",
+            extraction_version="source-unit-v3",
+            rollout_policy_version="",
+            reprocess_import_id="",
+            limit=1,
+            gateway="127.0.0.1:9001",
+            config_release_id="config-release",
+            created_by="worker",
+            model_id="deepseek-v4-pro",
+        )
+        selection = SimpleNamespace(
+            policy_version="policy-active",
+            extraction_version="source-unit-v3",
+            rollout_role="CONTROL",
+            batch_concurrency=4,
+            model_id="other-model",
+            extraction_skill_sha256="a" * 64,
+            prompt_version="v5",
+            schema_version="v1",
+            unitization_version="source-units-v5",
+            hard_cue_inventory_version="hard-cues-v1",
+            prefilter_mode="DISABLED",
+        )
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "resolve_optional_worker_policy",
+                return_value=selection,
+            ),
+        ):
+            with self.assertRaisesRegex(
+                ValueError,
+                "RULE_EXTRACTION_POLICY_MODEL_MISMATCH",
+            ):
+                MODULE.process_pending_once(args)
+
+    def test_batch_rejects_policy_skill_mismatch(self) -> None:
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def commit(self):
+                return None
+
+        item = {
+            "import_id": "charter_import_aaaaaaaaaaaaaaaa",
+            "item_index": 0,
+            "revision_id": "00000000-0000-0000-0000-000000000001",
+            "text_content": "第一条 学校地址\n学校地址为长沙市。",
+        }
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "chunk_text",
+                return_value=["第一条 学校地址"],
+            ),
+            patch.object(
+                MODULE,
+                "extraction_chunks",
+                return_value=[{"chunk_id": "chunk-1"}],
+            ),
+            patch.object(
+                MODULE,
+                "parsed_charter_snapshot_sha256",
+                return_value="d" * 64,
+            ),
+            patch.object(
+                MODULE,
+                "ensure_import_release",
+                return_value="target-release",
+            ),
+            patch.object(
+                MODULE,
+                "load_profile_fields",
+                return_value={"field": {"value_type": "STRING"}},
+            ),
+            patch.object(
+                MODULE,
+                "load_published_extraction_skill",
+                return_value="实际抽取 Skill",
+            ),
+            patch.object(MODULE, "mark_failed"),
+        ):
+            with self.assertRaisesRegex(
+                ValueError,
+                "RULE_EXTRACTION_POLICY_SKILL_MISMATCH",
+            ):
+                MODULE.process_charter_batch(
+                    "postgresql://test",
+                    [item],
+                    stub=object(),
+                    config_release_id="config-release",
+                    created_by="worker",
+                    model_id="deepseek-v4-pro",
+                    extraction_version="source-unit-v3",
+                    expected_extraction_skill_sha256="e" * 64,
+                )
 
     def test_source_unit_infrastructure_failure_remains_retryable(
         self,

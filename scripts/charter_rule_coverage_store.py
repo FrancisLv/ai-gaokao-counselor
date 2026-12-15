@@ -646,7 +646,7 @@ def persist_source_unit_extraction(
                     prefilter_attestation_id,
                     proposed_route, effective_route, confidence,
                     reason_code, safe_skip_eligible,
-                    forced_main_reason
+                    effective_reason
                 ) VALUES (
                     %s::uuid, %s, %s, %s, %s, %s, %s, %s,
                     %s, %s, %s, %s
@@ -683,7 +683,7 @@ def persist_source_unit_extraction(
                         observation.get("safe_skip_eligible")
                     ),
                     str(
-                        observation.get("forced_main_reason")
+                        observation.get("effective_reason")
                         or ""
                     ),
                 ),

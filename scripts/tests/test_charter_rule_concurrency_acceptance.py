@@ -21,6 +21,87 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterRuleConcurrencyAcceptanceTests(unittest.TestCase):
+    def test_checkpoint_identity_includes_model_and_skill(self) -> None:
+        class Cursor:
+            def fetchall(self):
+                return [
+                    {
+                        "extraction_version": "source-unit-v3",
+                        "prompt_key": "m8_rule_extract_units",
+                        "prompt_version": "v5",
+                        "schema_key": "m8_rule_extract_units_v4",
+                        "schema_version": "v1",
+                        "unitization_version": "source-units-v5",
+                        "hard_cue_inventory_version": "hard-cues-v4",
+                        "model_id": "deepseek-v4-pro",
+                        "extraction_skill_sha256": "a" * 64,
+                    }
+                ]
+
+        class Connection:
+            def execute(self, _query, _params=None):
+                return Cursor()
+
+        identity = MODULE._checkpoint_policy_identity(
+            Connection(),
+            "00000000-0000-0000-0000-000000000001",
+        )
+
+        self.assertEqual(identity["model_id"], "deepseek-v4-pro")
+        self.assertEqual(
+            identity["extraction_skill_sha256"],
+            "a" * 64,
+        )
+
+    def test_policy_transition_preserves_identity_and_clears_shadow(
+        self,
+    ) -> None:
+        active = {
+            "policy_version": "policy-old",
+            "mode": "SOURCE_UNIT",
+            "extraction_version": "source-unit-v3",
+            "prompt_version": "v5",
+            "schema_version": "v1",
+            "unitization_version": "source-units-v5",
+            "hard_cue_inventory_version": "hard-cues-v4",
+            "batch_concurrency": 1,
+            "model_id": "deepseek-v4-pro",
+            "extraction_skill_sha256": "a" * 64,
+            "prefilter_mode": "SHADOW",
+            "prefilter_prompt_version": "v1",
+            "prefilter_schema_version": "v1",
+            "prefilter_route_version": "route-v1",
+            "prefilter_attestation_id": None,
+            "activated_by": "old",
+            "eval_run_identity": {"kind": "OLD"},
+            "eval_dataset_version": "old",
+            "eval_dataset_sha256": "b" * 64,
+            "shadow_batch_id": "00000000-0000-0000-0000-000000000001",
+            "shadow_review_sha256": "c" * 64,
+            "predecessor_policy_version": None,
+            "status": "ACTIVE",
+        }
+
+        payload = MODULE.policy_payload_from_active(
+            active,
+            policy_version="policy-new",
+            activated_by="review-fix",
+            batch_concurrency=4,
+            shadow_batch_id=None,
+            shadow_review_sha256="0" * 64,
+        )
+
+        self.assertEqual(payload["model_id"], "deepseek-v4-pro")
+        self.assertEqual(
+            payload["extraction_skill_sha256"],
+            "a" * 64,
+        )
+        self.assertEqual(payload["prefilter_mode"], "SHADOW")
+        self.assertEqual(payload["batch_concurrency"], 4)
+        self.assertEqual(payload["predecessor_policy_version"], "policy-old")
+        self.assertIsNone(payload["shadow_batch_id"])
+        self.assertEqual(payload["shadow_review_sha256"], "0" * 64)
+
     def test_acceptance_passes_only_with_equal_fast_and_no_new_failure(
         self,
     ) -> None:

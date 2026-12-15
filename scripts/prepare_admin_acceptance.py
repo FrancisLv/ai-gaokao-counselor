@@ -97,6 +97,7 @@ MIGRATIONS = (
     "122_rule_extraction_concurrency_acceptance.sql",
     "123_rule_extraction_prefilter.sql",
     "124_rule_extraction_prefilter_activation.sql",
+    "125_rule_extraction_policy_identity_and_prefilter_evidence.sql",
 )
 
 

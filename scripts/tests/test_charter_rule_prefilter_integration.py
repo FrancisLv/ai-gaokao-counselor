@@ -23,6 +23,10 @@ from charter_rule_prefilter import (  # noqa: E402
     persist_prefilter_attestation,
     validate_prefilter_policy_activation,
 )
+from charter_rule_extraction_rollout import (  # noqa: E402
+    persist_eval_attestation,
+    persist_shadow_attestation,
+)
 
 
 class CharterRulePrefilterIntegrationTests(unittest.TestCase):
@@ -36,6 +40,7 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
         if not dsn:
             self.skipTest("RULE_PREFILTER_TEST_DSN 未设置")
         release_id = f"rel_prefilter_{uuid4().hex[:12]}"
+        shadow_batch_id = str(uuid4())
         base_policy = f"base-{uuid4().hex[:10]}"
         shadow_policy = f"shadow-{uuid4().hex[:10]}"
         with psycopg.connect(
@@ -60,30 +65,76 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
                     policy_version, mode, extraction_version,
                     prompt_version, schema_version, unitization_version,
                     hard_cue_inventory_version, batch_concurrency,
+                    model_id, extraction_skill_sha256,
                     activated_by, eval_run_identity,
                     eval_dataset_version, eval_dataset_sha256,
                     shadow_review_sha256, status
                 ) VALUES (
                     %s, 'SOURCE_UNIT', 'source-unit-v3',
                     'v5', 'v1', 'source-units-v5', 'hard-cues-v4',
-                    4, 'prefilter-test', %s, 'base-dataset',
+                    4, 'deepseek-v4-pro', %s, 'prefilter-test', %s, 'base-dataset',
                     %s, %s, 'ACTIVE'
                 )
                 """,
                 (
                     base_policy,
+                    "f" * 64,
                     Jsonb({"kind": "BASE_POLICY"}),
                     "b" * 64,
                     "c" * 64,
                 ),
             )
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_batch (
+                    batch_id, release_id, source_snapshot_sha256,
+                    status, prompt_template_key, prompt_template_version,
+                    response_schema_key, response_schema_version,
+                    model_id, created_by, completed_at
+                ) VALUES (
+                    %s::uuid, %s, %s, 'REVIEW_READY',
+                    'm8_rule_extract_units', 'v5',
+                    'm8_rule_extract_units_v4', 'v1',
+                    'deepseek-v4-pro', 'prefilter-test', NOW()
+                )
+                """,
+                (
+                    shadow_batch_id,
+                    release_id,
+                    "e" * 64,
+                ),
+            )
             conn.commit()
 
-        report = {
-            "gate_status": "PASS",
+        eval_report = {
             "dataset_version": "golden-prefilter-test",
             "dataset_sha256": "d" * 64,
-            "source_snapshot_sha256": "e" * 64,
+            "owner_status": "SIGNED_OFF",
+            "gate_status": "PASS",
+            "quality_mode": "REAL_MODEL",
+            "authoritative_quality": True,
+            "model_identity": {
+                "model_route": "deepseek-v4-pro",
+                "release_id": release_id,
+            },
+            "partition_case_counts": {
+                "DEBUG": 2,
+                "HOLDOUT": 2,
+            },
+            "metrics": {
+                "high_risk_recall": 1.0,
+                "unsafe_scope_expansion_count": 0,
+                "unlocatable_evidence_count": 0,
+                "unresolved_unit_count": 0,
+            },
+            "critical_failed_case_ids": [],
+            "rollback_drill_status": "PASS",
+            "dataset_identity": {
+                "prompt_version": "v5",
+                "schema_version": "v1",
+                "unitization_version": "source-units-v5",
+                "hard_cue_inventory_version": "hard-cues-v4",
+            },
             "prefilter_identity": {
                 "prompt_version": RULE_PREFILTER_PROMPT_VERSION,
                 "schema_version": RULE_PREFILTER_SCHEMA_VERSION,
@@ -98,9 +149,27 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
                 "shadow_consistent": True,
             },
         }
+        eval_attestation = persist_eval_attestation(
+            dsn,
+            report=eval_report,
+            persisted_by="prefilter-integration-test",
+        )
+        shadow_attestation = persist_shadow_attestation(
+            dsn,
+            batch_id=shadow_batch_id,
+            report={
+                "diff_sha256": "b" * 64,
+                "source_snapshot_sha256": "e" * 64,
+                "model_mode": "GOVERNED_MODEL",
+            },
+            reviewed_by="prefilter-integration-test",
+            review_status="PASS",
+            real_batch=True,
+        )
         attestation = persist_prefilter_attestation(
             dsn,
-            report=report,
+            eval_attestation_id=eval_attestation["eval_attestation_id"],
+            shadow_review_id=shadow_attestation["shadow_review_id"],
             verified_by="prefilter-integration-test",
         )
         self.assertEqual(
@@ -170,6 +239,14 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             attestation["attestation_id"],
         )
         self.assertEqual(enabled_policy["batch_concurrency"], 4)
+        self.assertEqual(
+            enabled_policy["model_id"],
+            "deepseek-v4-pro",
+        )
+        self.assertEqual(
+            enabled_policy["extraction_skill_sha256"],
+            "f" * 64,
+        )
         self.assertEqual(
             enabled_policy["predecessor_policy_version"],
             shadow_policy,

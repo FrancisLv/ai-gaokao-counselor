@@ -1791,6 +1791,7 @@ def process_charter_batch(
     prefilter_schema_version: str = "",
     prefilter_route_version: str = "",
     prefilter_attestation_id: str = "",
+    expected_extraction_skill_sha256: str = "",
     prompt_version: str = "",
     schema_version: str = "",
     unitization_version: str = "",
@@ -1883,6 +1884,12 @@ def process_charter_batch(
             )
             profile_fields = load_profile_fields(conn, release_id)
             extraction_skill = load_published_extraction_skill(conn)
+            expected_skill = expected_extraction_skill_sha256.strip()
+            if expected_skill and expected_skill != "0" * 64:
+                if sha256_text(extraction_skill) != expected_skill:
+                    raise ValueError(
+                        "RULE_EXTRACTION_POLICY_SKILL_MISMATCH"
+                    )
             prepared_context = []
             for prepared in prepared_items:
                 (
@@ -3858,6 +3865,15 @@ def process_pending_once(
                 if requested_policy_version
                 else resolve_optional_worker_policy(conn)
             )
+            selected_model_id = (
+                str(getattr(selection, "model_id", "") or "")
+                if selection is not None
+                else ""
+            )
+            if selected_model_id and selected_model_id != args.model_id:
+                raise ValueError(
+                    "RULE_EXTRACTION_POLICY_MODEL_MISMATCH"
+                )
             if args.reprocess_import_id:
                 pending = load_import_items(
                     args.dsn,
@@ -3937,6 +3953,18 @@ def process_pending_once(
                             selection,
                             "prefilter_attestation_id",
                             "",
+                        )
+                        if selection is not None
+                        else ""
+                    ),
+                    expected_extraction_skill_sha256=(
+                        str(
+                            getattr(
+                                selection,
+                                "extraction_skill_sha256",
+                                "",
+                            )
+                            or ""
                         )
                         if selection is not None
                         else ""

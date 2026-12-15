@@ -475,7 +475,7 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 prefilter_observations = conn.execute(
                     """
                     SELECT unit_id, proposed_route, effective_route,
-                           safe_skip_eligible, forced_main_reason
+                           safe_skip_eligible, effective_reason
                     FROM rule_extraction_prefilter_observation
                     WHERE batch_id = %s::uuid
                     ORDER BY unit_id

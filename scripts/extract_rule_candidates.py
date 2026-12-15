@@ -426,7 +426,9 @@ def prefilter_source_units(
             "unit_role": unit.unit_role,
             "text": unit.text,
             "text_sha256": unit.text_sha256,
-            "context_text": "",
+            "context_text": str(
+                getattr(unit, "context_text", "") or ""
+            ),
         }
         for unit in request.units
     ]
