@@ -9790,3 +9790,49 @@ Schema、模型、Skill 和并发调度不变。
   尚未完成运行表达式编译，需人工复核原文证据。”且不含英文技术字段。
 - 新增 `requirement` 解释单测；前端全量 174 项测试和生产构建通过。
 - 已提交 `f588e89`，Vite 已热更新运行中的前端模块。
+
+## 332. 修复颜色识别异常被抽取为色盲的语义冲突
+
+**日期与范围**：2026-12-15。进一步修复中国农业大学第二十四条 R1/R4 的真实语义误判，
+而不只修复英文展示。模型把“不能准确识别红、黄、绿、蓝、紫各种颜色……”误填为
+`physical_exam.color_vision = COLOR_BLIND`，正确语义应为
+`physical_exam.color_discrimination = IMPAIRED`。
+
+### 更强根因
+
+- 第一轮页面修复只让缺失 `expression` 的规则显示中文，并没有修正模型语义误判。
+- 当模型把包含“除轻度色觉异常、色觉异常II度两类列出专业外”的整句都放进
+  `CONDITION` 证据时，取值校验会在范围继承子句中找到“色觉异常II度”，从而把错误色盲
+  `requirement` 编译为 `VALID`。仅拦截 `NEEDS_REVIEW` 不足以阻止错误规则。
+- 因而需要以确定性体检规则为条件语义权威：同一 CONDITION 证据已经被确定性规则识别时，
+  LLM 物理规则如果给出不同字段/取值，不得作为第二个审核规则保留。
+
+### 修复
+
+- 新增物理条件签名比较：比较规则实际表达的 `(字段, 取值集合)`；若 LLM 规则的
+  `PHYSICAL_RESTRICTION` 与覆盖同一 CONDITION 证据的确定性规则语义签名不同，则从最终
+  审核候选抑制；原始模型候选仍保留在检查点中供审计。
+- 不按“存在确定性规则就全部删除”处理：LLM 规则签名与确定性规则相同，或其条件证据
+  未被确定性规则覆盖时仍保留，避免误删同一条款中的其他真实条件。
+- 新增 `charter-rule-extraction-hunan-2025-v0.3.0-draft`，保留 v0.2 全部 18 个 case，
+  增加 `rule-019-color-discrimination-vs-color-blind`：在 `source-unit-v3` / Prompt v5 下
+  模拟模型误填色盲，要求最终只保留正确颜色识别规则。评测器现支持 case 级抽取版本覆盖，
+  并修复 `start_offset = 0` 被 `or -1` 误判为缺失的评测 bug。
+- 新增迁移 `126_skill_visual_condition_disambiguation_draft.sql`：生成 Skill v6 DRAFT，
+  明确色弱、色盲、颜色识别能力的字段与值，以及“范围继承不得反推 CONDITION”的规则；
+  已发布 Skill v5 和当前 policy 的 Skill 哈希保持不变，避免无验收切换。
+- 中文提示进一步精确为“模型拟判断……为不符合条件，但条件证据不支持该取值，尚未生成
+  可执行判断逻辑，需人工复核原文证据”，不再把错误拟判直接表述成确定规则。
+
+### 验证与当前数据
+
+- Python 全量 322 项通过（14 项按独立 DSN 跳过）；前端 174 项测试和生产构建通过。
+- v0.3 golden 评测 19 个 case：`hard_recall = 1.0`、`evidence_span_accuracy = 1.0`、
+  `failed_case_ids = []`；门禁仍因未签字为 `BLOCKED_PENDING_SIGNOFF`。
+- 迁移 126 已应用，Skill v6 为 `DRAFT`、Skill v5 仍为 `PUBLISHED`。
+- 使用最终代码重新抽取中国农业大学，生成最新批次
+  `c1b3c1dc-4393-4e2f-84fe-5fbb46a411df`（`REVIEW_READY`、并发 4、5 条原始候选）；
+  错误的颜色识别→色盲候选已消失，正确保留 `color_discrimination = IMPAIRED`、色弱、
+  第 2 条真实色盲和英语语种规则。常驻 worker 已恢复 `running`。
+- 历史批次保持不可变；审核页按同一来源最新批次展示，当前应查看
+  `c1b3c1dc-4393-4e2f-84fe-5fbb46a411df`。
