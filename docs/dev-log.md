@@ -9757,3 +9757,36 @@ Schema、模型、Skill 和并发调度不变。
   Skill 哈希为 `45736a9ba0a81c261f56eb77f774fef4fa38774dacc8215109452bf25aaa3dd9`。
 - 预筛保持 `DISABLED`，未在缺少签字质量证明时启用；迁移 125 已清空历史并发 policy 误用
   的影子字段，不可变触发器恢复启用。
+
+## 331. 修复中国农业大学 R1/R4 判断逻辑显示英文技术错误
+
+**日期与范围**：2026-12-15。修复规则审核页对中国农业大学最新批次 R1/R4 的判断逻辑
+展示。两条规则都是体检色盲限制，`normalized_rule` 保留了受控
+`requirement = FORBIDDEN_VALUES(physical_exam.color_vision, [COLOR_BLIND])`，但因证据
+未包含 `COLOR_BLIND` 对应中文值，编译状态为 `NEEDS_REVIEW`，没有生成运行期
+`expression`。
+
+### 根因
+
+- 前端 `explainRule` 只支持最终 `expression` AST；没有 `expression` 时返回空。
+- 规则卡片随后直接回退显示 `compile_reason`，于是用户看到
+  `ADMISSION_REQUIREMENT_INVALID ... expression ... required_profile_fields ...`
+  的英文技术错误，而不是中文规则含义。
+
+### 修复
+
+- `explainRule` 在缺少 `expression` 时改为读取受控 `requirement`，支持
+  `ALLOWED_VALUES`、`FORBIDDEN_VALUES`、`MIN_VALUE`、`MAX_VALUE`、`ALL` 和 `ANY`
+  生成中文条件与摘要。
+- 当 `requirement_compilation.status = NEEDS_REVIEW` 或存在编译错误时，在中文逻辑后
+  明确追加“尚未完成运行表达式编译，需人工复核原文证据”，不把未编译规则伪装成可执行。
+- 规则审核页不再将原始 `compile_reason` 展示给用户；无法解释时使用统一中文兜底提示。
+- 不移除或伪造 R1/R4 数据，仍保持 `NEEDS_REVIEW` 和现有证据门禁。
+
+### 验证
+
+- 新增页面级回归：使用中国农业大学 R1/R4 对应的真实 `requirement` 与英文
+  `compile_reason`，修复前失败、修复后逻辑显示“当色觉为色盲时，判定为不符合。该规则
+  尚未完成运行表达式编译，需人工复核原文证据。”且不含英文技术字段。
+- 新增 `requirement` 解释单测；前端全量 174 项测试和生产构建通过。
+- 已提交 `f588e89`，Vite 已热更新运行中的前端模块。
