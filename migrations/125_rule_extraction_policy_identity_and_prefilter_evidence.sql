@@ -1,10 +1,17 @@
 -- 规则抽取 policy 的模型/Skill 身份与预筛证据引用。
 
+BEGIN;
+
 ALTER TABLE charter_rule_extraction_rollout_policy
-    ADD COLUMN model_id TEXT NOT NULL DEFAULT '',
-    ADD COLUMN extraction_skill_sha256 CHAR(64) NOT NULL
+    ADD COLUMN IF NOT EXISTS model_id TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE charter_rule_extraction_rollout_policy
+    ADD COLUMN IF NOT EXISTS extraction_skill_sha256 CHAR(64) NOT NULL
         DEFAULT '0000000000000000000000000000000000000000000000000000000000000000'
         CHECK (extraction_skill_sha256 ~ '^[0-9a-f]{64}$');
+
+ALTER TABLE charter_rule_extraction_rollout_policy
+    DISABLE TRIGGER trg_charter_rule_rollout_policy_immutable;
 
 UPDATE charter_rule_extraction_rollout_policy policy
 SET model_id = batch.model_id,
@@ -27,6 +34,9 @@ UPDATE charter_rule_extraction_rollout_policy
 SET shadow_batch_id = NULL,
     shadow_review_sha256 = repeat('0', 64)
 WHERE eval_run_identity->>'kind' = 'CONCURRENCY_ACCEPTANCE';
+
+ALTER TABLE charter_rule_extraction_rollout_policy
+    ENABLE TRIGGER trg_charter_rule_rollout_policy_immutable;
 
 COMMENT ON COLUMN charter_rule_extraction_rollout_policy.model_id IS
     '该 policy 绑定的规则抽取模型身份；历史 policy 为空字符串表示未记录。';
@@ -67,3 +77,5 @@ ALTER TABLE rule_extraction_prefilter_observation
 
 COMMENT ON COLUMN rule_extraction_prefilter_observation.effective_reason IS
     '最终生效路由原因：硬提示、上下文、范围边界、歧义、低置信、影子或模型路由。';
+
+COMMIT;
