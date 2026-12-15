@@ -406,6 +406,10 @@ class _SharedJobAttemptBudget:
         with self._lock:
             return self._attempts < self._limit
 
+    def remaining_capacity(self) -> int:
+        with self._lock:
+            return max(0, self._limit - self._attempts)
+
 
 @dataclass
 class _OriginalBatchAttemptBudget:
@@ -2143,7 +2147,9 @@ class SourceUnitCharterRuleExtraction:
         interrupted = False
         errors_by_index: dict[int, Exception] = {}
         if batch_concurrency == 1:
-            for batch_index, original_batch in pending_batches:
+            for order_index, (batch_index, original_batch) in enumerate(
+                pending_batches
+            ):
                 if (
                     execution is not None
                     and execution.stop_event is not None
@@ -2165,6 +2171,10 @@ class SourceUnitCharterRuleExtraction:
                     scoped_outcomes=scoped_outcomes,
                     prefilter_observations=prefilter_observations,
                     checkpoint_lock=checkpoint_lock,
+                    reserved_job_attempts=max(
+                        0,
+                        len(pending_batches) - order_index - 1,
+                    ),
                 )
                 if run.error is not None:
                     raise run.error
@@ -2498,6 +2508,7 @@ class SourceUnitCharterRuleExtraction:
         scoped_outcomes: Mapping[str, RuleUnitOutcome],
         prefilter_observations: Sequence[Mapping[str, Any]],
         checkpoint_lock: threading.Lock,
+        reserved_job_attempts: int = 0,
     ) -> _OriginalBatchRun:
         if (
             execution is not None
@@ -2509,12 +2520,17 @@ class SourceUnitCharterRuleExtraction:
                 interrupted=True,
             )
         batch_unit_count = len(original_batch.model_units)
+        batch_limit = source_unit_batch_attempt_limit(
+            request.policy,
+            batch_unit_count,
+        )
+        available_for_batch = max(
+            1,
+            job_budget.remaining_capacity() - reserved_job_attempts,
+        )
         budget = _OriginalBatchAttemptBudget(
             job_budget=job_budget,
-            batch_limit=source_unit_batch_attempt_limit(
-                request.policy,
-                batch_unit_count,
-            ),
+            batch_limit=min(batch_limit, available_for_batch),
             unit_limit=source_unit_attempt_limit(
                 request.policy,
                 batch_unit_count,
@@ -3086,13 +3102,24 @@ class SourceUnitCharterRuleExtraction:
             )
             finish_batch_if_done(task.batch_index)
 
-        for batch_index, original_batch in pending_batches:
+        for order_index, (batch_index, original_batch) in enumerate(
+            pending_batches
+        ):
+            batch_limit = source_unit_batch_attempt_limit(
+                request.policy,
+                len(original_batch.model_units),
+            )
+            available_for_batch = max(
+                1,
+                job_budget.remaining_capacity()
+                - max(
+                    0,
+                    len(pending_batches) - order_index - 1,
+                ),
+            )
             budgets[batch_index] = _OriginalBatchAttemptBudget(
                 job_budget=job_budget,
-                batch_limit=source_unit_batch_attempt_limit(
-                    request.policy,
-                    len(original_batch.model_units),
-                ),
+                batch_limit=min(batch_limit, available_for_batch),
                 unit_limit=source_unit_attempt_limit(
                     request.policy,
                     len(original_batch.model_units),
