@@ -3732,6 +3732,12 @@ class SourceUnitCharterRuleExtraction:
                     in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
                 ),
             )
+            unit_candidates = (
+                physical.suppress_conflicting_need_review_physical_candidates(
+                    unit_candidates,
+                    deterministic,
+                )
+            )
             for candidate in unit_candidates:
                 normalized_rule = candidate.get("normalized_rule")
                 if (

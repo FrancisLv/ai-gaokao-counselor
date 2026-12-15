@@ -581,7 +581,8 @@ describe("charter rule review page", () => {
       .get('.charter-rule-statement [data-kind="logic"] p')
       .text();
     expect(logic).toContain("色盲");
-    expect(logic).toContain("判定为不符合");
+    expect(logic).toContain("模型拟判断");
+    expect(logic).toContain("条件证据不支持该取值");
     expect(logic).toContain("人工复核");
     expect(logic).not.toContain("ADMISSION_REQUIREMENT_INVALID");
     expect(logic).not.toContain("expression");

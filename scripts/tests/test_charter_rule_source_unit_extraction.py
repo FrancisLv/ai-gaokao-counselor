@@ -4523,6 +4523,146 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(set(v2_template["major_names"]), {"化学", "会计学"})
 
+    def test_conflicting_llm_color_blind_rule_yields_to_deterministic_color_discrimination(
+        self,
+    ) -> None:
+        text = (
+            "第五章 录取规则\n"
+            "第二十四条 体检要求\n"
+            "3.不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的"
+            "导线、按键、信号灯、几何图形者不能录取的专业："
+            "计算机科学与技术。\n"
+        )
+        plan_rows = (
+            {
+                "province": "湖南",
+                "year": 2025,
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "91",
+                "major_name": "计算机科学与技术",
+                "major_note": "",
+            },
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "不能准确识别" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "非体检限制。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": (
+                                    "computer_color_blind_restriction"
+                                ),
+                                "rule_type": (
+                                    "PHYSICAL_RESTRICTION"
+                                ),
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": [
+                                    "计算机科学与技术"
+                                ],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision"
+                                ],
+                                "requirement": {
+                                    "kind": "FORBIDDEN_VALUES",
+                                    "field": (
+                                        "physical_exam.color_vision"
+                                    ),
+                                    "values": ["COLOR_BLIND"],
+                                },
+                                "reason_code": (
+                                    "COLOR_BLIND_RESTRICTED_MAJOR"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": (
+                                            unit.unit_id
+                                        ),
+                                        "quote": (
+                                            "不能准确识别红、黄、绿、蓝、紫"
+                                            "各种颜色中任何一种颜色的导线、"
+                                            "按键、信号灯、几何图形者不能"
+                                            "录取的专业"
+                                        ),
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": (
+                                            unit.unit_id
+                                        ),
+                                        "quote": (
+                                            "计算机科学与技术"
+                                        ),
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "模型误把颜色识别异常当作色盲。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v3",
+                prompt_version="v5",
+                schema_key="m8_rule_extract_units_v4",
+                plan_rows=plan_rows,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        conflicting = [
+            candidate
+            for candidate in result.candidates
+            if (
+                candidate.get("normalized_rule") or {}
+            ).get("requirement", {}).get("field")
+            == "physical_exam.color_vision"
+            and (
+                candidate.get("normalized_rule") or {}
+            ).get("requirement", {}).get("values")
+            == ["COLOR_BLIND"]
+        ]
+        self.assertEqual(conflicting, [])
+        deterministic = [
+            candidate
+            for candidate in result.candidates
+            if (
+                candidate.get("normalized_rule") or {}
+            ).get("expression")
+            == {
+                "op": "EQ",
+                "field": "physical_exam.color_discrimination",
+                "value": "IMPAIRED",
+            }
+        ]
+        self.assertEqual(len(deterministic), 1)
+        self.assertEqual(
+            deterministic[0]["compile_status"],
+            "VALID",
+        )
+
     def test_review_needed_physical_rule_groups_categories_by_source_semantics(
         self,
     ) -> None:

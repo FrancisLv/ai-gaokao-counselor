@@ -112,11 +112,19 @@ export function explainRule(value: string): RuleExplanation | null {
     String(compilation.status ?? "") === "NEEDS_REVIEW" ||
     (Array.isArray(compilation.errors) && compilation.errors.length > 0)
   ) {
-    summary =
-      summary.replace(/。$/, "") +
-      "。该规则尚未完成运行表达式编译，需人工复核原文证据。";
+    const compilationErrors = Array.isArray(compilation.errors)
+      ? compilation.errors.map((item) => String(item))
+      : [];
+    const evidenceDoesNotSupportValue = compilationErrors.some((item) =>
+      item.includes("not present in evidence"),
+    );
+    summary = evidenceDoesNotSupportValue
+      ? `模型拟判断“${condition}”为不符合条件，但条件证据不支持该取值，尚未生成可执行判断逻辑，需人工复核原文证据。`
+      : `模型拟判断“${condition}”为不符合条件，但该要求尚未通过运行表达式编译，需人工复核原文证据和规则结构。`;
     warnings.push(
-      "该规则尚未完成运行表达式编译，需人工复核原文证据。",
+      evidenceDoesNotSupportValue
+        ? "条件证据不支持模型要求的取值。"
+        : "该规则尚未完成运行表达式编译，需人工复核原文证据。",
     );
   }
   const scope = rule.scope;

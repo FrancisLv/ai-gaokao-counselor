@@ -117,10 +117,9 @@ describe("rule explanation", () => {
 
     expect(explanation).not.toBeNull();
     expect(explanation?.condition).toBe("色觉 = 色盲");
-    expect(explanation?.summary).toContain(
-      "当色觉为色盲时，判定为不符合。",
+    expect(explanation?.summary).toBe(
+      "模型拟判断“色觉 = 色盲”为不符合条件，但条件证据不支持该取值，尚未生成可执行判断逻辑，需人工复核原文证据。",
     );
-    expect(explanation?.summary).toContain("需人工复核原文证据");
     expect(explanation?.summary).not.toContain("expression");
     expect(explanation?.summary).not.toContain(
       "ADMISSION_REQUIREMENT_INVALID",

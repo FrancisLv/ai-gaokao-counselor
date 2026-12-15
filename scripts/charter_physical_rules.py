@@ -959,6 +959,70 @@ def hybridize_physical_scope_candidates(
     return result
 
 
+def suppress_conflicting_need_review_physical_candidates(
+    rows: list[dict[str, Any]],
+    deterministic: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    def condition_quotes(candidate: Mapping[str, Any]) -> list[str]:
+        rule = candidate.get("normalized_rule")
+        if not isinstance(rule, Mapping):
+            return []
+        return [
+            _normalized_name(str(item.get("quote") or ""))
+            .strip("。；;，,：: ")
+            for item in rule.get("evidence") or ()
+            if isinstance(item, Mapping)
+            and item.get("role") == "CONDITION"
+            and str(item.get("quote") or "").strip()
+        ]
+
+    deterministic_quotes = [
+        quote
+        for candidate in deterministic
+        for quote in condition_quotes(candidate)
+    ]
+    if not deterministic_quotes:
+        return list(rows)
+
+    kept: list[dict[str, Any]] = []
+    for candidate in rows:
+        if int(candidate.get("source_priority") or 0) == 0:
+            kept.append(candidate)
+            continue
+        rule = candidate.get("normalized_rule")
+        if not isinstance(rule, Mapping):
+            kept.append(candidate)
+            continue
+        if str(rule.get("rule_type") or "") != "PHYSICAL_RESTRICTION":
+            kept.append(candidate)
+            continue
+        if isinstance(rule.get("expression"), Mapping):
+            kept.append(candidate)
+            continue
+        compilation = rule.get("requirement_compilation")
+        if (
+            not isinstance(compilation, Mapping)
+            or str(compilation.get("status") or "") != "NEEDS_REVIEW"
+        ):
+            kept.append(candidate)
+            continue
+        quotes = condition_quotes(candidate)
+        if not quotes or not all(
+            any(
+                quote in deterministic_quote
+                or deterministic_quote in quote
+                for deterministic_quote in deterministic_quotes
+            )
+            for quote in quotes
+        ):
+            kept.append(candidate)
+            continue
+        # The raw model candidate remains available in the checkpoint. It is
+        # only removed from the final review set because the deterministic
+        # physical rule already describes the exact same condition evidence.
+    return kept
+
+
 def derive_physical_restriction_candidates(
     *,
     chunk: dict[str, Any],

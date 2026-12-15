@@ -20,6 +20,7 @@ for path in (PB_DIR, ORCHESTRATOR_DIR, SCRIPTS_DIR):
     sys.path.insert(0, str(path))
 
 from charter_rule_extraction import (  # noqa: E402
+    SOURCE_UNIT_SCHEMA_KEY,
     CharterRuleExtractionPolicy,
     CharterRuleExtractionRequest,
     EnrollmentPlanSnapshot,
@@ -260,6 +261,18 @@ def _build_request(
 ) -> CharterRuleExtractionRequest:
     plan_rows = tuple(case.get("plan_rows") or ())
     source_text = str(case.get("source_text") or "")
+    extraction_version = str(
+        case.get("extraction_version") or "source-unit-v1"
+    )
+    prompt_version = str(
+        case.get("prompt_version") or manifest["prompt_version"]
+    )
+    schema_key = str(
+        case.get("schema_key") or SOURCE_UNIT_SCHEMA_KEY
+    )
+    schema_version = str(
+        case.get("schema_version") or manifest["schema_version"]
+    )
     parse_structure = case.get("parse_structure")
     parse_structure_sha256 = ""
     if isinstance(parse_structure, dict):
@@ -287,13 +300,14 @@ def _build_request(
             province_adapter=load_province_adapter("湖南", 2025),
         ),
         policy=CharterRuleExtractionPolicy(
-            version="source-unit-v1",
+            version=extraction_version,
             extraction_skill="按规则来源单元完整提取，并给出逐字证据。",
             max_units_per_request=int(
                 case.get("max_units_per_request") or 12
             ),
-            prompt_version=str(manifest["prompt_version"]),
-            schema_version=str(manifest["schema_version"]),
+            prompt_version=prompt_version,
+            schema_key=schema_key,
+            schema_version=schema_version,
             prefilter_mode=str(
                 prefilter.get("prefilter_mode")
                 or PREFILTER_MODE_DISABLED
@@ -419,9 +433,13 @@ def _evidence_matches(
         return False
     start_offset = int(expected["start_offset"])
     end_offset = int(expected["end_offset"])
+    actual_start = actual.get("start_offset")
+    actual_end = actual.get("end_offset")
     if (
-        int(actual.get("start_offset") or -1) != start_offset
-        or int(actual.get("end_offset") or -1) != end_offset
+        actual_start is None
+        or actual_end is None
+        or int(actual_start) != start_offset
+        or int(actual_end) != end_offset
         or source_unit_text[start_offset:end_offset]
         != str(actual.get("quote") or "")
     ):
@@ -455,7 +473,7 @@ def _evaluate_case(
         prefilter_policy=prefilter_policy,
     )
     result = resolve_extraction_version(
-        "source-unit-v1"
+        str(case.get("extraction_version") or "source-unit-v1")
     ).extractor.extract(request)
     source_unit_by_id = {
         unit.unit_id: unit.text for unit in result.source_units.units

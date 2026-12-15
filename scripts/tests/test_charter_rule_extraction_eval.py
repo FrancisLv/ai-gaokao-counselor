@@ -31,6 +31,12 @@ DATASET = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.2.0-draft"
 )
+DATASET_V03 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.3.0-draft"
+)
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
     ROOT
@@ -105,6 +111,39 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         )
         self.assertEqual(report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
         self.assertEqual(report["failed_case_ids"], [])
+
+    def test_v03_golden_rejects_llm_color_blind_misread_with_deterministic_rule(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V03)
+        case = next(
+            item
+            for item in dataset.cases
+            if item["case_id"]
+            == "rule-019-color-discrimination-vs-color-blind"
+        )
+        self.assertEqual(
+            case["extraction_version"],
+            "source-unit-v3",
+        )
+        self.assertEqual(case["prompt_version"], "v5")
+
+        report = MODULE.evaluate_dataset(dataset)
+
+        self.assertEqual(report["failed_case_ids"], [])
+        self.assertEqual(report["metrics"]["hard_recall"], 1.0)
+        self.assertEqual(
+            report["metrics"]["evidence_span_accuracy"],
+            1.0,
+        )
+        case_result = next(
+            item
+            for item in report["case_results"]
+            if item["case_id"] == case["case_id"]
+        )
+        self.assertEqual(case_result["failures"], [])
+        self.assertEqual(case_result["matched_count"], 1)
+        self.assertEqual(case_result["predicted_count"], 1)
 
     def test_evidence_requires_explicit_source_unit_and_offsets(self) -> None:
         dataset = MODULE.load_dataset(DATASET)
