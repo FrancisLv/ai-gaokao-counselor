@@ -486,6 +486,109 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("renders missing-expression requirements in Chinese instead of raw compilation errors", async () => {
+    const payload = reviewPayload() as any;
+    const sourceText =
+      "第二十四条 对考生身体健康状况的补充规定\n2.色觉异常II度（俗称色盲）不能录取的专业：计算机科学与技术。";
+    payload.full_text = sourceText;
+    payload.documents = [
+      {
+        ...payload.documents[0],
+        title: "中国农业大学2025年本科招生章程",
+        university_name: "中国农业大学",
+      },
+    ];
+    payload.selected_document = { ...payload.documents[0] };
+    payload.candidates = [
+      {
+        ...payload.candidates[0],
+        candidate_id: "candidate-cau-color-blind",
+        source_section: "第五章 录取规则 > 第二十四条",
+        source_text: sourceText,
+        clause_classification: "HARD_REQUIREMENT",
+        normalized_rule_json: JSON.stringify({
+          scope: {
+            university_id: 2578,
+            application_year: 2025,
+          },
+          rule_type: "PHYSICAL_RESTRICTION",
+          major_names: ["计算机科学与技术"],
+          scope_basis: "NAMED_MAJORS",
+          requirement: {
+            kind: "FORBIDDEN_VALUES",
+            field: "physical_exam.color_vision",
+            values: ["COLOR_BLIND"],
+          },
+          requirement_compilation: {
+            errors: [
+              "physical_exam.color_vision: value 'COLOR_BLIND' is not present in evidence",
+            ],
+            status: "NEEDS_REVIEW",
+          },
+        }),
+        compile_status: "NEEDS_REVIEW",
+        compile_reason:
+          "ADMISSION_REQUIREMENT_INVALID: physical_exam.color_vision: value 'COLOR_BLIND' is not present in evidence; expression: expression must be an object; required_profile_fields must exactly match expression fields",
+        review_status: "PENDING",
+        created_at: "2026-12-15T20:55:00Z",
+        evidence: [],
+        semantic_representative: true,
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          const status = new URL(url, "http://localhost").searchParams.get(
+            "status",
+          );
+          return jsonResponse({
+            batches:
+              status === "REVIEW_READY"
+                ? [
+                    batchPayload({
+                      batchId: "batch-1",
+                      status,
+                      schoolName: "中国农业大学",
+                    }),
+                  ]
+                : [],
+          });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/available-provinces?")) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/latest?")) {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const logic = wrapper
+      .get('.charter-rule-statement [data-kind="logic"] p')
+      .text();
+    expect(logic).toContain("色盲");
+    expect(logic).toContain("判定为不符合");
+    expect(logic).toContain("人工复核");
+    expect(logic).not.toContain("ADMISSION_REQUIREMENT_INVALID");
+    expect(logic).not.toContain("expression");
+    expect(logic).not.toContain("required_profile_fields");
+    wrapper.unmount();
+  });
+
   it("shows checkpoint progress for an extracting batch without exposing partial candidates", async () => {
     vi.useFakeTimers();
     let reviewRequests = 0;

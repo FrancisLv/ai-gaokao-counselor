@@ -1918,8 +1918,7 @@ function candidateRulePresentation(
     scope,
     logic:
       explanation?.summary ||
-      humanizeReviewMessage(candidate.compile_reason) ||
-      "规则结构尚未生成中文解释。",
+      "规则结构尚未生成可读判断逻辑，请人工复核原文证据和资格条件。",
   };
 }
 

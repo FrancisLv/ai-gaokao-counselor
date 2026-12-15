@@ -96,4 +96,34 @@ describe("rule explanation", () => {
       "绘画基础属于考生自述资格事实，不替代学校最终审核。",
     );
   });
+
+  it("explains a controlled requirement when expression compilation needs review", () => {
+    const explanation = explainRule(
+      JSON.stringify({
+        rule_type: "PHYSICAL_RESTRICTION",
+        requirement: {
+          kind: "FORBIDDEN_VALUES",
+          field: "physical_exam.color_vision",
+          values: ["COLOR_BLIND"],
+        },
+        requirement_compilation: {
+          status: "NEEDS_REVIEW",
+          errors: [
+            "physical_exam.color_vision: value 'COLOR_BLIND' is not present in evidence",
+          ],
+        },
+      }),
+    );
+
+    expect(explanation).not.toBeNull();
+    expect(explanation?.condition).toBe("色觉 = 色盲");
+    expect(explanation?.summary).toContain(
+      "当色觉为色盲时，判定为不符合。",
+    );
+    expect(explanation?.summary).toContain("需人工复核原文证据");
+    expect(explanation?.summary).not.toContain("expression");
+    expect(explanation?.summary).not.toContain(
+      "ADMISSION_REQUIREMENT_INVALID",
+    );
+  });
 });

@@ -67,16 +67,22 @@ export function explainRule(value: string): RuleExplanation | null {
     return null;
   }
   const expression = rule.expression;
-  if (!expression || typeof expression !== "object" || Array.isArray(expression)) {
-    return null;
-  }
-  const rendered = renderExpression(expression as UnknownRecord);
+  const expressionRecord =
+    expression &&
+    typeof expression === "object" &&
+    !Array.isArray(expression)
+      ? (expression as UnknownRecord)
+      : {};
+  const rendered =
+    Object.keys(expressionRecord).length > 0
+      ? renderExpression(expressionRecord)
+      : renderRequirement(asRecord(rule.requirement));
   if (!rendered) return null;
   const condition = rendered.condition;
   let summary = rendered.summary;
-  const op = (expression as UnknownRecord).op;
-  const field = (expression as UnknownRecord).field;
-  const threshold = (expression as UnknownRecord).value;
+  const op = expressionRecord.op;
+  const field = expressionRecord.field;
+  const threshold = expressionRecord.value;
   if (
     op === "LTE" &&
     typeof threshold === "number" &&
@@ -101,6 +107,18 @@ export function explainRule(value: string): RuleExplanation | null {
       "绘画基础属于考生自述资格事实，不替代学校最终审核。",
     );
   }
+  const compilation = asRecord(rule.requirement_compilation);
+  if (
+    String(compilation.status ?? "") === "NEEDS_REVIEW" ||
+    (Array.isArray(compilation.errors) && compilation.errors.length > 0)
+  ) {
+    summary =
+      summary.replace(/。$/, "") +
+      "。该规则尚未完成运行表达式编译，需人工复核原文证据。";
+    warnings.push(
+      "该规则尚未完成运行表达式编译，需人工复核原文证据。",
+    );
+  }
   const scope = rule.scope;
   if (scope && typeof scope === "object" && !Array.isArray(scope)) {
     const scopeRecord = scope as UnknownRecord;
@@ -119,6 +137,83 @@ export function explainRule(value: string): RuleExplanation | null {
     }
   }
   return { condition, summary, warnings };
+}
+
+function renderRequirement(
+  requirement: UnknownRecord,
+): { condition: string; summary: string } | null {
+  const kind = String(requirement.kind ?? "");
+  if (kind === "ALL" || kind === "ANY") {
+    const rawChildren = requirement.requirements;
+    if (!Array.isArray(rawChildren)) return null;
+    const children = rawChildren
+      .map((item) => renderRequirement(asRecord(item)))
+      .filter(
+        (
+          item,
+        ): item is { condition: string; summary: string } =>
+          item !== null,
+      );
+    if (children.length < 2) return null;
+    const joiner = kind === "ALL" ? "或" : "且";
+    const condition = children
+      .map((item) => `（${item.condition}）`)
+      .join(` ${joiner} `);
+    const details = children
+      .map((item) => item.summary)
+      .join("；");
+    const summary =
+      kind === "ALL"
+        ? `满足以下任一条件时，判定为不符合：${details}`
+        : `同时满足以下条件时，判定为不符合：${details}`;
+    return { condition, summary };
+  }
+  const field = String(requirement.field ?? "");
+  const fieldLabel = fieldLabels[field] ?? field;
+  if (!fieldLabel) return null;
+  const values = Array.isArray(requirement.values)
+    ? requirement.values.map((item) => formatValue(item, field))
+    : [];
+  if (kind === "ALLOWED_VALUES" && values.length > 0) {
+    if (values.length === 1) {
+      return {
+        condition: `${fieldLabel} ≠ ${values[0]}`,
+        summary: `当${fieldLabel}不等于${values[0]}时，判定为不符合。`,
+      };
+    }
+    const renderedValues = values.join("、");
+    return {
+      condition: `${fieldLabel} 不属于（${renderedValues}）`,
+      summary: `当${fieldLabel}不属于（${renderedValues}）时，判定为不符合。`,
+    };
+  }
+  if (kind === "FORBIDDEN_VALUES" && values.length > 0) {
+    if (values.length === 1) {
+      return {
+        condition: `${fieldLabel} = ${values[0]}`,
+        summary: `当${fieldLabel}为${values[0]}时，判定为不符合。`,
+      };
+    }
+    const renderedValues = values.join("、");
+    return {
+      condition: `${fieldLabel} 属于（${renderedValues}）`,
+      summary: `当${fieldLabel}属于（${renderedValues}）时，判定为不符合。`,
+    };
+  }
+  if (kind === "MIN_VALUE" || kind === "MAX_VALUE") {
+    const threshold = formatValue(requirement.value, field);
+    if (kind === "MIN_VALUE") {
+      return {
+        condition: `${fieldLabel} 低于 ${threshold}`,
+        summary: `当${fieldLabel}低于${threshold}时，判定为不符合。`,
+      };
+    }
+    return {
+      condition: `${fieldLabel} 高于 ${threshold}`,
+      summary: `当${fieldLabel}高于${threshold}时，判定为不符合。`,
+    };
+  }
+  return null;
 }
 
 function renderExpression(
