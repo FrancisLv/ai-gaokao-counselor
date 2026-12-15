@@ -2781,6 +2781,118 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("marks gated prefilter safe skips with traceable prefilter identity", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    payload.full_text =
+      "第一章 总则\n第一条 学校地址\n学校地址位于长沙市。";
+    payload.source_units = [
+      {
+        unit_id: "rsu_prefilter_safe_skip",
+        clause_group_id: "rsg_prefilter_safe_skip",
+        source_section: "第一章 总则 > 第一条 学校地址",
+        start: 0,
+        end: 18,
+        text: "学校地址位于长沙市。",
+        text_sha256: "a".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        disposition_source: "PREFILTER_SAFE_SKIP_V1",
+        disposition_rationale: "预筛安全跳过：NO_ELIGIBILITY_CONTENT",
+        prefilter_mode: "ENABLED",
+        prefilter_policy_version: "policy-prefilter-enabled",
+        prefilter_version:
+          "m8_rule_prefilter_units@v1/m8_rule_prefilter_units_v1@v1/rule-prefilter-deepseek-flash-v1",
+        prefilter_attestation_id: "chre_prefilter_abc123",
+        prefilter_proposed_route: "SAFE_SKIP",
+        prefilter_effective_route: "SAFE_SKIP",
+        prefilter_confidence: 0.99,
+        prefilter_reason_code: "NO_ELIGIBILITY_CONTENT",
+        prefilter_safe_skip_eligible: true,
+        prefilter_forced_main_reason: "",
+        candidate_ids: [],
+      },
+    ];
+    payload.coverage = {
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v5",
+      hard_cue_inventory_version: "hard-cues-v4",
+      source_snapshot_sha256: "c".repeat(64),
+      unit_snapshot_sha256: "d".repeat(64),
+      ledger_sha256: "e".repeat(64),
+      total_units: 1,
+      hard_cue_units: 0,
+      disposed_units: 1,
+      unresolved_units: 0,
+      unresolved_zero_candidate_units: 0,
+      rule_units: 0,
+      advisory_units: 0,
+      not_relevant_units: 1,
+      out_of_v1_scope_units: 0,
+      unsupported_units: 0,
+      no_rule_explained_units: 0,
+      manual_exclusion_units: 0,
+      candidate_count: 0,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const clause = wrapper
+      .findAll(".charter-clause")
+      .find((item) => item.text().includes("学校地址位于长沙市"));
+    expect(clause).toBeDefined();
+    const marker = clause!
+      .findAll("span")
+      .find((item) => item.text() === "预筛安全跳过");
+    expect(marker).toBeDefined();
+    expect(marker!.attributes("title")).toContain(
+      "m8_rule_prefilter_units@v1",
+    );
+    expect(marker!.attributes("title")).toContain(
+      "chre_prefilter_abc123",
+    );
+    wrapper.unmount();
+  });
+
   it("collapses repeated source units from the same clause group", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";

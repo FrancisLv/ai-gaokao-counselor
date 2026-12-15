@@ -23,7 +23,9 @@ SPEC.loader.exec_module(MODULE)
 
 from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_DISABLED,
+    PREFILTER_MODE_ENABLED,
     PREFILTER_MODE_SHADOW,
+    PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
 )
 from charter_rule_source_units import (  # noqa: E402
     UNITIZATION_VERSION,
@@ -361,6 +363,193 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         self.assertEqual(
             observation["forced_main_reason"],
             "PREFILTER_UNAVAILABLE",
+        )
+
+    def test_enabled_prefilter_skips_only_gated_safe_units(
+        self,
+    ) -> None:
+        ordinary = make_unit(
+            "rsu_000000000000000000000001",
+            "学校地址位于长沙市。",
+        )
+        hard = make_unit(
+            "rsu_000000000000000000000002",
+            "色盲不予录取。",
+        )
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            [ordinary, hard],
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_attestation_id="chre_prefilter_test",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        main_unit_ids = {
+            unit.unit_id
+            for batch in main.requests
+            for unit in batch.units
+        }
+        self.assertEqual(main_unit_ids, {hard.unit_id})
+        outcomes = {
+            outcome.unit_id: outcome
+            for outcome in result.unit_outcomes
+        }
+        skipped = outcomes[ordinary.unit_id]
+        self.assertEqual(skipped.disposition, "NOT_RELEVANT")
+        self.assertEqual(
+            skipped.disposition_source,
+            PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
+        )
+        self.assertEqual(skipped.rules, ())
+        self.assertEqual(skipped.evidence, ())
+        observations = {
+            item["unit_id"]: item
+            for item in result.prefilter_observations
+        }
+        self.assertEqual(
+            observations[ordinary.unit_id]["effective_route"],
+            "SAFE_SKIP",
+        )
+        self.assertEqual(
+            observations[ordinary.unit_id][
+                "prefilter_attestation_id"
+            ],
+            "chre_prefilter_test",
+        )
+        self.assertEqual(
+            observations[hard.unit_id]["effective_route"],
+            "EXTRACT",
+        )
+
+    def test_enabled_prefilter_fails_closed_without_proof_or_model(
+        self,
+    ) -> None:
+        ordinary = make_unit(
+            "rsu_000000000000000000000001",
+            "学校地址位于长沙市。",
+        )
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            [ordinary],
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+
+        without_proof = self._extract(request)
+        self.assertTrue(without_proof.succeeded)
+        self.assertEqual(
+            {
+                unit.unit_id
+                for batch in main.requests
+                for unit in batch.units
+            },
+            {ordinary.unit_id},
+        )
+        self.assertEqual(
+            without_proof.prefilter_observations[0][
+                "effective_route"
+            ],
+            "EXTRACT",
+        )
+        self.assertEqual(
+            without_proof.prefilter_observations[0][
+                "forced_main_reason"
+            ],
+            "PREFILTER_ATTESTATION_MISSING",
+        )
+
+        main_after_failure = ScriptedMainModel()
+
+        def fail(_request):
+            raise RuntimeError("prefilter unavailable")
+
+        proof_request = replace(
+            request,
+            rule_model=main_after_failure,
+            prefilter_model=ScriptedPrefilterModel(fail),
+            policy=replace(
+                request.policy,
+                prefilter_attestation_id="chre_prefilter_test",
+            ),
+        )
+        after_failure = self._extract(proof_request)
+        self.assertTrue(after_failure.succeeded)
+        self.assertEqual(
+            {
+                unit.unit_id
+                for batch in main_after_failure.requests
+                for unit in batch.units
+            },
+            {ordinary.unit_id},
+        )
+        self.assertEqual(
+            after_failure.prefilter_observations[0][
+                "effective_route"
+            ],
+            "EXTRACT",
+        )
+        self.assertEqual(
+            after_failure.prefilter_observations[0][
+                "forced_main_reason"
+            ],
+            "PREFILTER_UNAVAILABLE",
+        )
+
+    def test_enabled_prefilter_reduces_main_model_calls(self) -> None:
+        units = [
+            make_unit(
+                "rsu_000000000000000000000001",
+                "学校地址位于长沙市。",
+            ),
+            make_unit(
+                "rsu_000000000000000000000002",
+                "招生咨询电话为12345678。",
+            ),
+        ]
+        main = ScriptedMainModel()
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=ScriptedPrefilterModel(
+                route_response("SAFE_SKIP")
+            ),
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=1,
+                prefilter_attestation_id="chre_prefilter_test",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(main.requests, [])
+        self.assertEqual(
+            {
+                outcome.disposition for outcome in result.unit_outcomes
+            },
+            {"NOT_RELEVANT"},
         )
 
 

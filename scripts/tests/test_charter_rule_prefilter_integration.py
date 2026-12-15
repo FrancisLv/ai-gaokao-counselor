@@ -154,6 +154,49 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             policy["predecessor_policy_version"],
             base_policy,
         )
+        enabled_policy = activate_prefilter_policy(
+            dsn,
+            policy_version=f"enabled-{uuid4().hex[:10]}",
+            prefilter_mode="ENABLED",
+            activated_by="prefilter-integration-test",
+            attestation_id=attestation["attestation_id"],
+            prompt_version=RULE_PREFILTER_PROMPT_VERSION,
+            schema_version=RULE_PREFILTER_SCHEMA_VERSION,
+            route_version=RULE_PREFILTER_ROUTE_VERSION,
+        )
+        self.assertEqual(enabled_policy["prefilter_mode"], "ENABLED")
+        self.assertEqual(
+            enabled_policy["prefilter_attestation_id"],
+            attestation["attestation_id"],
+        )
+        self.assertEqual(enabled_policy["batch_concurrency"], 4)
+        self.assertEqual(
+            enabled_policy["predecessor_policy_version"],
+            shadow_policy,
+        )
+
+        disabled_policy = activate_prefilter_policy(
+            dsn,
+            policy_version=f"disabled-{uuid4().hex[:10]}",
+            prefilter_mode="DISABLED",
+            activated_by="prefilter-integration-test",
+        )
+        self.assertEqual(
+            disabled_policy["prefilter_mode"],
+            "DISABLED",
+        )
+        self.assertIsNone(
+            disabled_policy["prefilter_attestation_id"]
+        )
+        self.assertEqual(disabled_policy["batch_concurrency"], 4)
+        self.assertEqual(
+            disabled_policy["extraction_version"],
+            "source-unit-v3",
+        )
+        self.assertEqual(
+            disabled_policy["predecessor_policy_version"],
+            enabled_policy["policy_version"],
+        )
         with psycopg.connect(
             dsn,
             row_factory=dict_row,

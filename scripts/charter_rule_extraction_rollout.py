@@ -393,6 +393,7 @@ class NewBatchSelection:
     prefilter_prompt_version: str = ""
     prefilter_schema_version: str = ""
     prefilter_route_version: str = ""
+    prefilter_attestation_id: str = ""
 
 
 def select_new_batch_version(
@@ -432,6 +433,9 @@ def select_new_batch_version(
     prefilter_route_version = str(
         policy.get("prefilter_route_version") or ""
     )
+    prefilter_attestation_id = str(
+        policy.get("prefilter_attestation_id") or ""
+    )
     if prefilter_mode != PREFILTER_MODE_DISABLED and not (
         prefilter_prompt_version
         and prefilter_schema_version
@@ -460,6 +464,11 @@ def select_new_batch_version(
         prefilter_prompt_version=prefilter_prompt_version,
         prefilter_schema_version=prefilter_schema_version,
         prefilter_route_version=prefilter_route_version,
+        prefilter_attestation_id=(
+            prefilter_attestation_id
+            if prefilter_mode == PREFILTER_MODE_ENABLED
+            else ""
+        ),
     )
 
 
@@ -471,6 +480,7 @@ def load_active_policy(conn) -> dict[str, Any]:
                hard_cue_inventory_version, batch_concurrency,
                prefilter_mode, prefilter_prompt_version,
                prefilter_schema_version, prefilter_route_version,
+               prefilter_attestation_id,
                effective_from, activated_by,
                eval_run_identity, eval_dataset_version,
                eval_dataset_sha256, shadow_batch_id,
@@ -584,6 +594,7 @@ def _policy_payload(
     prefilter_prompt_version: str = "",
     prefilter_schema_version: str = "",
     prefilter_route_version: str = "",
+    prefilter_attestation_id: str = "",
 ) -> dict[str, Any]:
     if mode not in ROLLOUT_MODES:
         raise ValueError(
@@ -605,6 +616,13 @@ def _policy_payload(
         raise ValueError(
             "CHARTER_RULE_PREFILTER_POLICY_VERSION_MISSING"
         )
+    if (
+        normalized_prefilter_mode == PREFILTER_MODE_ENABLED
+        and not prefilter_attestation_id.strip()
+    ):
+        raise ValueError(
+            "CHARTER_RULE_PREFILTER_ATTESTATION_ID_MISSING"
+        )
     return {
         "policy_version": policy_version,
         "mode": mode,
@@ -618,6 +636,11 @@ def _policy_payload(
         "prefilter_prompt_version": prefilter_prompt_version,
         "prefilter_schema_version": prefilter_schema_version,
         "prefilter_route_version": prefilter_route_version,
+        "prefilter_attestation_id": (
+            prefilter_attestation_id.strip()
+            if normalized_prefilter_mode == PREFILTER_MODE_ENABLED
+            else None
+        ),
         "activated_by": activated_by,
         "eval_run_identity": dict(eval_run_identity),
         "eval_dataset_version": eval_dataset_version,
@@ -672,9 +695,6 @@ def activate_rollout_policy(
                 "CHARTER_RULE_PREFILTER_ACTIVATION_BLOCKED:"
                 + ",".join(gate["blockers"])
             )
-        raise ValueError(
-            "CHARTER_RULE_PREFILTER_SAFE_SKIP_NOT_IMPLEMENTED"
-        )
     decision = evaluate_activation(mode=mode, evidence=evidence)
     if normalized_mode == "LEGACY" and decision["status"] != "PASS":
         raise ValueError(
@@ -750,6 +770,7 @@ def activate_rollout_policy(
             prefilter_prompt_version=prefilter_prompt_version,
             prefilter_schema_version=prefilter_schema_version,
             prefilter_route_version=prefilter_route_version,
+            prefilter_attestation_id=prefilter_attestation_id,
         )
         conn.execute(
             """
@@ -759,6 +780,7 @@ def activate_rollout_policy(
                 hard_cue_inventory_version, batch_concurrency,
                 prefilter_mode, prefilter_prompt_version,
                 prefilter_schema_version, prefilter_route_version,
+                prefilter_attestation_id,
                 activated_by,
                 eval_run_identity, eval_dataset_version,
                 eval_dataset_sha256, shadow_batch_id,
@@ -773,6 +795,7 @@ def activate_rollout_policy(
                 %(prefilter_mode)s, %(prefilter_prompt_version)s,
                 %(prefilter_schema_version)s,
                 %(prefilter_route_version)s,
+                %(prefilter_attestation_id)s,
                 %(activated_by)s,
                 %(eval_run_identity)s, %(eval_dataset_version)s,
                 %(eval_dataset_sha256)s, %(shadow_batch_id)s,

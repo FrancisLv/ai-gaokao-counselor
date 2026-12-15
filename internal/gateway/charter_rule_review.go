@@ -205,32 +205,43 @@ type charterRuleEvidenceAssessment struct {
 }
 
 type CharterRuleReviewSourceUnit struct {
-	DocID                string                 `json:"doc_id"`
-	UnitID               string                 `json:"unit_id"`
-	ClauseGroupID        string                 `json:"clause_group_id"`
-	SourceSection        string                 `json:"source_section"`
-	Start                int                    `json:"start"`
-	End                  int                    `json:"end"`
-	Text                 string                 `json:"text"`
-	TextSHA256           string                 `json:"text_sha256"`
-	UnitType             string                 `json:"unit_type"`
-	UnitRole             string                 `json:"unit_role"`
-	HardCue              bool                   `json:"hard_cue"`
-	HardCueKinds         []string               `json:"hard_cue_kinds"`
-	Disposition          string                 `json:"disposition"`
-	DispositionRationale string                 `json:"disposition_rationale"`
-	DecidedBy            string                 `json:"decided_by"`
-	FailureCode          string                 `json:"failure_code"`
-	FailureMessage       string                 `json:"failure_message"`
-	AttemptCount         int                    `json:"attempt_count"`
-	SplitDepth           int                    `json:"split_depth"`
-	ExceptionReasonCode  string                 `json:"exception_reason_code"`
-	AffectedMajorNames   []string               `json:"affected_major_names"`
-	AffectedOffers       []manualExclusionOffer `json:"affected_offers"`
-	StructureBlockID     string                 `json:"structure_block_id"`
-	ParseStructureSHA256 string                 `json:"parse_structure_sha256"`
-	QualityPolicyVersion string                 `json:"quality_policy_version"`
-	CandidateIDs         []string               `json:"candidate_ids"`
+	DocID                     string                 `json:"doc_id"`
+	UnitID                    string                 `json:"unit_id"`
+	ClauseGroupID             string                 `json:"clause_group_id"`
+	SourceSection             string                 `json:"source_section"`
+	Start                     int                    `json:"start"`
+	End                       int                    `json:"end"`
+	Text                      string                 `json:"text"`
+	TextSHA256                string                 `json:"text_sha256"`
+	UnitType                  string                 `json:"unit_type"`
+	UnitRole                  string                 `json:"unit_role"`
+	HardCue                   bool                   `json:"hard_cue"`
+	HardCueKinds              []string               `json:"hard_cue_kinds"`
+	Disposition               string                 `json:"disposition"`
+	DispositionSource         string                 `json:"disposition_source"`
+	DispositionRationale      string                 `json:"disposition_rationale"`
+	DecidedBy                 string                 `json:"decided_by"`
+	FailureCode               string                 `json:"failure_code"`
+	FailureMessage            string                 `json:"failure_message"`
+	AttemptCount              int                    `json:"attempt_count"`
+	SplitDepth                int                    `json:"split_depth"`
+	ExceptionReasonCode       string                 `json:"exception_reason_code"`
+	AffectedMajorNames        []string               `json:"affected_major_names"`
+	AffectedOffers            []manualExclusionOffer `json:"affected_offers"`
+	StructureBlockID          string                 `json:"structure_block_id"`
+	ParseStructureSHA256      string                 `json:"parse_structure_sha256"`
+	QualityPolicyVersion      string                 `json:"quality_policy_version"`
+	CandidateIDs              []string               `json:"candidate_ids"`
+	PrefilterMode             string                 `json:"prefilter_mode"`
+	PrefilterPolicyVersion    string                 `json:"prefilter_policy_version"`
+	PrefilterVersion          string                 `json:"prefilter_version"`
+	PrefilterAttestationID    string                 `json:"prefilter_attestation_id"`
+	PrefilterProposedRoute    string                 `json:"prefilter_proposed_route"`
+	PrefilterEffectiveRoute   string                 `json:"prefilter_effective_route"`
+	PrefilterConfidence       float64                `json:"prefilter_confidence"`
+	PrefilterReasonCode       string                 `json:"prefilter_reason_code"`
+	PrefilterSafeSkipEligible bool                   `json:"prefilter_safe_skip_eligible"`
+	PrefilterForcedMainReason string                 `json:"prefilter_forced_main_reason"`
 }
 
 type CharterRuleReviewCoverage struct {
@@ -2935,6 +2946,7 @@ func loadCharterRuleReviewSourceUnits(
 		       unit.unit_type, unit.unit_role,
 		       unit.hard_cue, unit.hard_cue_kinds,
 		       COALESCE(disposition.disposition, ''),
+		       COALESCE(disposition.disposition_source, ''),
 		       COALESCE(disposition.rationale, ''),
 		       COALESCE(disposition.decided_by, ''),
 		       COALESCE(disposition.failure_code, ''),
@@ -2947,11 +2959,24 @@ func loadCharterRuleReviewSourceUnits(
 		       unit.structure_block_id,
 		       COALESCE(unit.parse_structure_sha256::text, ''),
 		       unit.quality_policy_version,
-		       COALESCE(mapped.candidate_ids, ARRAY[]::text[])
+		       COALESCE(mapped.candidate_ids, ARRAY[]::text[]),
+		       COALESCE(observation.prefilter_mode, ''),
+		       COALESCE(observation.prefilter_policy_version, ''),
+		       COALESCE(observation.prefilter_version, ''),
+		       COALESCE(observation.prefilter_attestation_id, ''),
+		       COALESCE(observation.proposed_route, ''),
+		       COALESCE(observation.effective_route, ''),
+		       COALESCE(observation.confidence, 0),
+		       COALESCE(observation.reason_code, ''),
+		       COALESCE(observation.safe_skip_eligible, FALSE),
+		       COALESCE(observation.forced_main_reason, '')
 		FROM rule_source_unit unit
 		LEFT JOIN rule_source_unit_disposition disposition
 		  ON disposition.batch_id = unit.batch_id
 		 AND disposition.unit_id = unit.unit_id
+		LEFT JOIN rule_extraction_prefilter_observation observation
+		  ON observation.batch_id = unit.batch_id
+		 AND observation.unit_id = unit.unit_id
 		LEFT JOIN LATERAL (
 		    SELECT resolution.reason_code,
 		           resolution.affected_major_names,
@@ -2995,6 +3020,7 @@ func loadCharterRuleReviewSourceUnits(
 			&unit.HardCue,
 			&unit.HardCueKinds,
 			&unit.Disposition,
+			&unit.DispositionSource,
 			&unit.DispositionRationale,
 			&unit.DecidedBy,
 			&unit.FailureCode,
@@ -3008,6 +3034,16 @@ func loadCharterRuleReviewSourceUnits(
 			&unit.ParseStructureSHA256,
 			&unit.QualityPolicyVersion,
 			&unit.CandidateIDs,
+			&unit.PrefilterMode,
+			&unit.PrefilterPolicyVersion,
+			&unit.PrefilterVersion,
+			&unit.PrefilterAttestationID,
+			&unit.PrefilterProposedRoute,
+			&unit.PrefilterEffectiveRoute,
+			&unit.PrefilterConfidence,
+			&unit.PrefilterReasonCode,
+			&unit.PrefilterSafeSkipEligible,
+			&unit.PrefilterForcedMainReason,
 		); err != nil {
 			rows.Close()
 			return nil, nil, err

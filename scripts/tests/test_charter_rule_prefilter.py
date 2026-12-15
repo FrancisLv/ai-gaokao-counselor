@@ -157,6 +157,45 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
         self.assertTrue(observation["safe_skip_eligible"])
         self.assertEqual(observation["forced_main_reason"], "SHADOW_MODE")
 
+    def test_enabled_observation_requires_attestation_for_safe_skip(
+        self,
+    ) -> None:
+        unit = prefilter_input()
+        decision = MODULE.RulePrefilterDecision(
+            unit_id=unit.unit_id,
+            route="SAFE_SKIP",
+            confidence=0.99,
+            reason_code="NO_ELIGIBILITY_CONTENT",
+        )
+
+        enabled = MODULE.shadow_prefilter_observation(
+            unit,
+            decision,
+            prefilter_mode="ENABLED",
+            prefilter_attestation_id="chre_prefilter_abc",
+        )
+        missing_proof = MODULE.shadow_prefilter_observation(
+            unit,
+            decision,
+            prefilter_mode="ENABLED",
+        )
+        hard = MODULE.shadow_prefilter_observation(
+            prefilter_input(hard_cue_kinds=("PHYSICAL",)),
+            decision,
+            prefilter_mode="ENABLED",
+            prefilter_attestation_id="chre_prefilter_abc",
+        )
+
+        self.assertEqual(enabled["effective_route"], "SAFE_SKIP")
+        self.assertTrue(enabled["safe_skip_eligible"])
+        self.assertEqual(missing_proof["effective_route"], "EXTRACT")
+        self.assertEqual(
+            missing_proof["forced_main_reason"],
+            "PREFILTER_ATTESTATION_MISSING",
+        )
+        self.assertEqual(hard["effective_route"], "EXTRACT")
+        self.assertEqual(hard["forced_main_reason"], "HARD_CUE")
+
     def test_low_confidence_and_forced_units_fall_back_to_main(self) -> None:
         low_unit = prefilter_input()
         low = MODULE.shadow_prefilter_observation(

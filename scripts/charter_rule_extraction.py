@@ -9,7 +9,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
@@ -37,6 +37,7 @@ from charter_rule_prefilter import (
     PREFILTER_MODE_DISABLED,
     PREFILTER_MODE_ENABLED,
     PREFILTER_MODE_SHADOW,
+    PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
     RULE_PREFILTER_PROMPT_KEY,
     RULE_PREFILTER_PROMPT_VERSION,
     RULE_PREFILTER_ROUTE_VERSION,
@@ -165,6 +166,7 @@ class CharterRuleExtractionPolicy:
     prefilter_prompt_version: str = RULE_PREFILTER_PROMPT_VERSION
     prefilter_schema_version: str = RULE_PREFILTER_SCHEMA_VERSION
     prefilter_route_version: str = RULE_PREFILTER_ROUTE_VERSION
+    prefilter_attestation_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -307,6 +309,7 @@ class RuleUnitOutcome:
     attempt_count: int = 0
     split_depth: int = 0
     advisories: tuple[dict[str, Any], ...] = ()
+    disposition_source: str = ""
 
 
 @dataclass(frozen=True)
@@ -1904,16 +1907,11 @@ class SourceUnitCharterRuleExtraction:
                 )
             else:
                 model_units.append(unit)
+        partition_units = tuple(model_units)
         original_batches = self._original_unit_batches(
             tuple(units),
-            tuple(model_units),
+            partition_units,
             max_units=max_units,
-        )
-        prefilter_observations = self._run_prefilter_observations(
-            request,
-            tuple(model_units),
-            cue_kinds_by_unit,
-            snapshot,
         )
         execution = request.execution
         checkpoint_store = (
@@ -1969,6 +1967,51 @@ class SourceUnitCharterRuleExtraction:
                 original_batches=original_batches,
                 offset=offset,
             )
+        existing_prefilter_observations: dict[
+            str, dict[str, Any]
+        ] = {}
+        for checkpoint in checkpoints.values():
+            for observation in checkpoint.prefilter_observations:
+                unit_id = str(
+                    observation.get("unit_id") or ""
+                )
+                if unit_id:
+                    existing_prefilter_observations[unit_id] = dict(
+                        observation
+                    )
+        prefilter_observations = self._run_prefilter_observations(
+            request,
+            partition_units,
+            cue_kinds_by_unit,
+            snapshot,
+            existing_observations=(
+                existing_prefilter_observations
+            ),
+        )
+        safe_skip_outcomes = self._prefilter_safe_skip_outcomes(
+            request,
+            partition_units,
+            prefilter_observations,
+        )
+        scoped_outcomes.update(safe_skip_outcomes)
+        safe_skip_ids = set(safe_skip_outcomes)
+        model_units = [
+            unit
+            for unit in partition_units
+            if unit.unit_id not in safe_skip_ids
+        ]
+        original_batches = tuple(
+            _OriginalRuleUnitBatch(
+                model_units=tuple(
+                    unit
+                    for unit in original_batch.model_units
+                    if unit.unit_id not in safe_skip_ids
+                ),
+                units=original_batch.units,
+                previous_context=original_batch.previous_context,
+            )
+            for original_batch in original_batches
+        )
 
         batch_concurrency = validate_batch_concurrency(
             request.policy.batch_concurrency
@@ -2051,6 +2094,7 @@ class SourceUnitCharterRuleExtraction:
                     context_sha256=context_sha256,
                     execution=execution,
                     scoped_outcomes=scoped_outcomes,
+                    prefilter_observations=prefilter_observations,
                     checkpoint_lock=checkpoint_lock,
                 )
                 if run.error is not None:
@@ -2095,6 +2139,7 @@ class SourceUnitCharterRuleExtraction:
                             context_sha256=context_sha256,
                             execution=execution,
                             scoped_outcomes=scoped_outcomes,
+                            prefilter_observations=prefilter_observations,
                             checkpoint_lock=checkpoint_lock,
                         )
                         running[future] = batch_index
@@ -2165,18 +2210,26 @@ class SourceUnitCharterRuleExtraction:
         units: tuple[RuleSourceUnit, ...],
         cue_kinds_by_unit: Mapping[str, list[str]],
         snapshot: str,
+        *,
+        existing_observations: Mapping[
+            str, Mapping[str, Any]
+        ] | None = None,
     ) -> list[dict[str, Any]]:
         mode = validate_prefilter_mode(
             request.policy.prefilter_mode
         )
         if mode == PREFILTER_MODE_DISABLED:
             return []
-        if mode == PREFILTER_MODE_ENABLED:
-            raise ValueError(
-                "RULE_PREFILTER_SAFE_SKIP_NOT_IMPLEMENTED"
-            )
-        if mode != PREFILTER_MODE_SHADOW:
+        if mode not in (
+            PREFILTER_MODE_SHADOW,
+            PREFILTER_MODE_ENABLED,
+        ):
             raise ValueError("RULE_PREFILTER_MODE_INVALID")
+        prefilter_attestation_id = (
+            request.policy.prefilter_attestation_id.strip()
+            if mode == PREFILTER_MODE_ENABLED
+            else ""
+        )
         prefilter_model = request.prefilter_model
         max_units = request.policy.max_units_per_request
         if max_units < 1:
@@ -2223,10 +2276,19 @@ class SourceUnitCharterRuleExtraction:
             for unit in unit_inputs
             if deterministic_force_main_reason(unit)
         }
+        existing_by_id = {
+            str(unit_id): dict(observation)
+            for unit_id, observation in (
+                existing_observations or {}
+            ).items()
+        }
         eligible = [
             unit
             for unit in unit_inputs
-            if unit.unit_id not in forced_ids
+            if (
+                unit.unit_id not in forced_ids
+                and unit.unit_id not in existing_by_id
+            )
         ]
         decisions_by_id: dict[str, Any] = {}
         if prefilter_model is not None and eligible:
@@ -2300,6 +2362,10 @@ class SourceUnitCharterRuleExtraction:
 
         observations: list[dict[str, Any]] = []
         for unit_input in unit_inputs:
+            existing = existing_by_id.get(unit_input.unit_id)
+            if existing is not None:
+                observations.append(existing)
+                continue
             decision = (
                 None
                 if unit_input.unit_id in forced_ids
@@ -2309,6 +2375,7 @@ class SourceUnitCharterRuleExtraction:
                 unit_input,
                 decision,
                 prefilter_mode=mode,
+                prefilter_attestation_id=prefilter_attestation_id,
             )
             observation["prefilter_version"] = prefilter_version
             observation.update(
@@ -2320,6 +2387,70 @@ class SourceUnitCharterRuleExtraction:
             )
             observations.append(observation)
         return observations
+
+    def _prefilter_safe_skip_outcomes(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        observations: Sequence[Mapping[str, Any]],
+    ) -> dict[str, RuleUnitOutcome]:
+        mode = validate_prefilter_mode(
+            request.policy.prefilter_mode
+        )
+        if (
+            mode != PREFILTER_MODE_ENABLED
+            or not request.policy.prefilter_attestation_id.strip()
+        ):
+            return {}
+        units_by_id = {
+            unit.unit_id: unit for unit in units
+        }
+        outcomes: dict[str, RuleUnitOutcome] = {}
+        for observation in observations:
+            if (
+                observation.get("effective_route") != "SAFE_SKIP"
+                or not observation.get("safe_skip_eligible")
+                or observation.get("prefilter_mode")
+                != PREFILTER_MODE_ENABLED
+                or str(
+                    observation.get(
+                        "prefilter_attestation_id"
+                    )
+                    or ""
+                ).strip()
+                != request.policy.prefilter_attestation_id.strip()
+            ):
+                continue
+            unit_id = str(observation.get("unit_id") or "")
+            if unit_id not in units_by_id:
+                continue
+            reason_code = str(
+                observation.get("reason_code")
+                or "NO_ELIGIBILITY_CONTENT"
+            )
+            prefilter_version = str(
+                observation.get("prefilter_version") or ""
+            )
+            outcomes[unit_id] = RuleUnitOutcome(
+                unit_id=unit_id,
+                disposition="NOT_RELEVANT",
+                rules=(),
+                evidence=(),
+                review_note=(
+                    "预筛安全跳过"
+                    + (
+                        f"（{prefilter_version}）"
+                        if prefilter_version
+                        else ""
+                    )
+                    + "："
+                    + reason_code
+                ),
+                disposition_source=(
+                    PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE
+                ),
+            )
+        return outcomes
 
     def _process_original_batch(
         self,
@@ -2335,6 +2466,7 @@ class SourceUnitCharterRuleExtraction:
         context_sha256: str,
         execution: CharterRuleExtractionExecutionContext | None,
         scoped_outcomes: Mapping[str, RuleUnitOutcome],
+        prefilter_observations: Sequence[Mapping[str, Any]],
         checkpoint_lock: threading.Lock,
     ) -> _OriginalBatchRun:
         if (
@@ -2398,6 +2530,10 @@ class SourceUnitCharterRuleExtraction:
                     ordered_checkpoint_outcomes.append(
                         self._outcome_to_checkpoint_dict(outcome)
                     )
+                batch_unit_ids = {
+                    unit.unit_id
+                    for unit in original_batch.units
+                }
                 checkpoint = RuleExtractionCheckpoint(
                     batch_id=execution.batch_id,
                     initial_batch_index=global_batch_index,
@@ -2417,6 +2553,12 @@ class SourceUnitCharterRuleExtraction:
                     ),
                     attempt_count=budget.batch_attempts,
                     recovery_path=tuple(budget.recovery_path),
+                    prefilter_observations=tuple(
+                        dict(observation)
+                        for observation in prefilter_observations
+                        if observation.get("unit_id")
+                        in batch_unit_ids
+                    ),
                 )
                 with checkpoint_lock:
                     checkpoint_store.save(checkpoint)
@@ -2666,6 +2808,7 @@ class SourceUnitCharterRuleExtraction:
             "failure_message": outcome.failure_message,
             "attempt_count": outcome.attempt_count,
             "split_depth": outcome.split_depth,
+            "disposition_source": outcome.disposition_source,
             "advisories": [
                 dict(advisory) for advisory in outcome.advisories
             ],
@@ -2693,6 +2836,9 @@ class SourceUnitCharterRuleExtraction:
             failure_message=str(raw.get("failure_message") or ""),
             attempt_count=int(raw.get("attempt_count") or 0),
             split_depth=int(raw.get("split_depth") or 0),
+            disposition_source=str(
+                raw.get("disposition_source") or ""
+            ),
             advisories=tuple(
                 dict(advisory)
                 for advisory in (raw.get("advisories") or [])

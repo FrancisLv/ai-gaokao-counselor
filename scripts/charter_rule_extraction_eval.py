@@ -307,6 +307,9 @@ def _build_request(
             prefilter_route_version=str(
                 prefilter.get("prefilter_route_version") or ""
             ),
+            prefilter_attestation_id=str(
+                prefilter.get("prefilter_attestation_id") or ""
+            ),
         ),
         rule_model=model,
         prefilter_model=prefilter_model,

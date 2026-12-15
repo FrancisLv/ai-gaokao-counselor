@@ -337,6 +337,25 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             selection.prefilter_route_version,
             "rule-prefilter-deepseek-flash-v1",
         )
+        enabled = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-enabled",
+                "mode": "SOURCE_UNIT",
+                "prefilter_mode": "ENABLED",
+                "prefilter_prompt_version": "v1",
+                "prefilter_schema_version": "v1",
+                "prefilter_route_version": (
+                    "rule-prefilter-deepseek-flash-v1"
+                ),
+                "prefilter_attestation_id": "chre_prefilter_test",
+            },
+            requested_policy_version="rollout-enabled",
+        )
+        self.assertEqual(enabled.prefilter_mode, "ENABLED")
+        self.assertEqual(
+            enabled.prefilter_attestation_id,
+            "chre_prefilter_test",
+        )
 
     def test_prefilter_policy_rejects_missing_versions(self) -> None:
         with self.assertRaisesRegex(
