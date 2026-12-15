@@ -1265,6 +1265,79 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             stub.request.prompt_variables["units_json"],
         )
 
+    def test_prefilter_adapter_uses_independent_route_and_contract(
+        self,
+    ) -> None:
+        class FakeStub:
+            def Chat(self, request, metadata):
+                self.request = request
+                self.metadata = metadata
+                return MODULE.llmgw_pb2.ChatResponse(
+                    structured_output={
+                        "units": [
+                            {
+                                "unit_id": "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                                "route": "EXTRACT",
+                                "confidence": 0.99,
+                                "reason_code": "ELIGIBILITY_CONTENT",
+                            }
+                        ]
+                    }
+                )
+
+        request = SimpleNamespace(
+            request_id="prefilter-request",
+            attempt_index=1,
+            school_name="测试大学",
+            application_year=2025,
+            units=(
+                SimpleNamespace(
+                    unit_id="rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                    rule_group_id="rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+                    section_path="第一章 > 第一条",
+                    unit_type="ARTICLE",
+                    unit_role="BODY",
+                    text="学校地址位于长沙市。",
+                    text_sha256="b" * 64,
+                ),
+            ),
+            prompt_key="m8_rule_prefilter_units",
+            prompt_version="v1",
+            schema_key="m8_rule_prefilter_units_v1",
+            schema_version="v1",
+            route_version="rule-prefilter-deepseek-flash-v1",
+        )
+        stub = FakeStub()
+
+        result = MODULE.prefilter_source_units(
+            stub,
+            batch_id="00000000-0000-0000-0000-000000000001",
+            config_release_id="config-release",
+            session_id="00000000-0000-0000-0000-000000000002",
+            run_id="00000000-0000-0000-0000-000000000003",
+            request=request,
+        )
+
+        self.assertEqual(result["units"][0]["route"], "EXTRACT")
+        self.assertEqual(stub.request.role, "rule_prefilter")
+        self.assertEqual(
+            stub.request.prompt_template_key,
+            "m8_rule_prefilter_units",
+        )
+        self.assertEqual(
+            stub.request.response_schema_key,
+            "m8_rule_prefilter_units_v1",
+        )
+        self.assertEqual(stub.request.max_tokens, 2048)
+        self.assertIn(
+            "rule-prefilter-units:",
+            stub.request.logical_call_id,
+        )
+        self.assertNotIn(
+            "rules",
+            stub.request.prompt_variables["units_json"],
+        )
+
     def test_source_unit_adapter_maps_timeout_and_truncation(self) -> None:
         class FakeRpcError(MODULE.grpc.RpcError):
             def code(self):
@@ -1608,6 +1681,12 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             extraction_version="source-unit-v3",
             rollout_role="CONTROL",
             batch_concurrency=4,
+            prefilter_mode="SHADOW",
+            prefilter_prompt_version="v1",
+            prefilter_schema_version="v1",
+            prefilter_route_version=(
+                "rule-prefilter-deepseek-flash-v1"
+            ),
             prompt_version="v5",
             schema_version="v1",
             unitization_version="source-units-v5",
@@ -1653,6 +1732,16 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         self.assertEqual(
             process_batch.call_args.kwargs["rollout_policy_version"],
             "policy-active",
+        )
+        self.assertEqual(
+            process_batch.call_args.kwargs["prefilter_mode"],
+            "SHADOW",
+        )
+        self.assertEqual(
+            process_batch.call_args.kwargs[
+                "prefilter_route_version"
+            ],
+            "rule-prefilter-deepseek-flash-v1",
         )
 
     def test_source_unit_infrastructure_failure_remains_retryable(

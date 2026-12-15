@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "charter_rule_prefilter.py"
+)
+SPEC = importlib.util.spec_from_file_location(
+    "charter_rule_prefilter",
+    SCRIPT,
+)
+assert SPEC and SPEC.loader
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+
+def prefilter_input(
+    *,
+    unit_id: str = "rsu_000000000000000000000001",
+    text: str = "学校地址位于长沙市。",
+    unit_role: str = "BODY",
+    hard_cue_kinds: tuple[str, ...] = (),
+):
+    return MODULE.RulePrefilterUnitInput(
+        unit_id=unit_id,
+        rule_group_id="rsg_000000000000000000000001",
+        section_path="第一章 总则",
+        unit_type="ARTICLE",
+        unit_role=unit_role,
+        text=text,
+        text_sha256="a" * 64,
+        context_text="",
+        hard_cue_kinds=hard_cue_kinds,
+    )
+
+
+class CharterRulePrefilterContractTests(unittest.TestCase):
+    def test_response_requires_exactly_one_route_per_request_unit(
+        self,
+    ) -> None:
+        request = MODULE.RulePrefilterBatchRequest(
+            request_id="req-1",
+            attempt_index=1,
+            source_snapshot_sha256="b" * 64,
+            school_name="测试大学",
+            application_year=2025,
+            units=(prefilter_input(),),
+            prompt_key=MODULE.RULE_PREFILTER_PROMPT_KEY,
+            prompt_version=MODULE.RULE_PREFILTER_PROMPT_VERSION,
+            schema_key=MODULE.RULE_PREFILTER_SCHEMA_KEY,
+            schema_version=MODULE.RULE_PREFILTER_SCHEMA_VERSION,
+            route_version=MODULE.RULE_PREFILTER_ROUTE_VERSION,
+        )
+        valid = {
+            "units": [
+                {
+                    "unit_id": "rsu_000000000000000000000001",
+                    "route": "SAFE_SKIP",
+                    "confidence": 0.99,
+                    "reason_code": "NO_ELIGIBILITY_CONTENT",
+                }
+            ]
+        }
+
+        decisions = MODULE.validate_prefilter_response(request, valid)
+
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(decisions[0].route, "SAFE_SKIP")
+        with self.assertRaisesRegex(
+            ValueError,
+            "RULE_PREFILTER_UNIT_SET_MISMATCH",
+        ):
+            MODULE.validate_prefilter_response(
+                request,
+                {"units": []},
+            )
+        with self.assertRaisesRegex(
+            ValueError,
+            "RULE_PREFILTER_ROUTE_INVALID",
+        ):
+            MODULE.validate_prefilter_response(
+                request,
+                {
+                    "units": [
+                        {
+                            "unit_id": "rsu_000000000000000000000001",
+                            "route": "RULE",
+                            "confidence": 0.99,
+                            "reason_code": "BAD",
+                        }
+                    ]
+                },
+            )
+
+    def test_deterministic_guards_force_main_extraction(self) -> None:
+        cases = (
+            (
+                prefilter_input(hard_cue_kinds=("PHYSICAL",)),
+                "HARD_CUE",
+            ),
+            (
+                prefilter_input(
+                    text="上述专业仅限英语语种考生。",
+                ),
+                "CONTEXT_DEPENDENCY",
+            ),
+            (
+                prefilter_input(unit_role="MAJOR_LIST"),
+                "CONTEXT_DEPENDENCY",
+            ),
+            (
+                prefilter_input(text="艺术类专业按综合成绩录取。"),
+                "V1_SCOPE_BOUNDARY",
+            ),
+            (
+                prefilter_input(text="原则上建议色弱考生谨慎报考。"),
+                "AMBIGUITY",
+            ),
+        )
+        for unit, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    MODULE.deterministic_force_main_reason(unit),
+                    expected,
+                )
+
+        self.assertEqual(
+            MODULE.deterministic_force_main_reason(
+                prefilter_input()
+            ),
+            "",
+        )
+
+    def test_shadow_observation_never_skips_main_extraction(self) -> None:
+        unit = prefilter_input()
+        decision = MODULE.RulePrefilterDecision(
+            unit_id=unit.unit_id,
+            route="SAFE_SKIP",
+            confidence=0.99,
+            reason_code="NO_ELIGIBILITY_CONTENT",
+        )
+
+        observation = MODULE.shadow_prefilter_observation(
+            unit,
+            decision,
+            prefilter_mode="SHADOW",
+        )
+
+        self.assertEqual(observation["proposed_route"], "SAFE_SKIP")
+        self.assertEqual(observation["effective_route"], "EXTRACT")
+        self.assertTrue(observation["safe_skip_eligible"])
+        self.assertEqual(observation["forced_main_reason"], "SHADOW_MODE")
+
+    def test_low_confidence_and_forced_units_fall_back_to_main(self) -> None:
+        low_unit = prefilter_input()
+        low = MODULE.shadow_prefilter_observation(
+            low_unit,
+            MODULE.RulePrefilterDecision(
+                unit_id=low_unit.unit_id,
+                route="SAFE_SKIP",
+                confidence=0.4,
+                reason_code="NO_ELIGIBILITY_CONTENT",
+            ),
+            prefilter_mode="SHADOW",
+        )
+
+        self.assertEqual(low["effective_route"], "EXTRACT")
+        self.assertFalse(low["safe_skip_eligible"])
+        self.assertEqual(low["forced_main_reason"], "LOW_CONFIDENCE")
+
+        hard_unit = prefilter_input(
+            hard_cue_kinds=("PHYSICAL",)
+        )
+        hard = MODULE.shadow_prefilter_observation(
+            hard_unit,
+            None,
+            prefilter_mode="SHADOW",
+        )
+        self.assertEqual(hard["effective_route"], "EXTRACT")
+        self.assertFalse(hard["safe_skip_eligible"])
+        self.assertEqual(hard["forced_main_reason"], "HARD_CUE")
+
+    def test_activation_gate_requires_existing_quality_and_zero_miss(
+        self,
+    ) -> None:
+        report = {
+            "gate_status": "PASS",
+            "dataset_version": "golden-v1",
+            "dataset_sha256": "c" * 64,
+            "source_snapshot_sha256": "d" * 64,
+            "prefilter_identity": {
+                "prompt_version": "v1",
+                "schema_version": "v1",
+                "route_version": "rule-prefilter-deepseek-flash-v1",
+            },
+            "prefilter": {
+                "proposed_safe_skip_count": 3,
+                "zero_miss": True,
+                "shadow_consistent": True,
+                "false_safe_skip_count": 0,
+                "missed_rule_count": 0,
+                "missed_evidence_count": 0,
+            },
+        }
+
+        allowed = MODULE.evaluate_prefilter_activation(report)
+
+        self.assertEqual(allowed["status"], "PASS")
+        self.assertEqual(allowed["blockers"], [])
+
+        blocked_report = {
+            **report,
+            "gate_status": "BLOCKED_PENDING_SIGNOFF",
+            "prefilter": {
+                **report["prefilter"],
+                "proposed_safe_skip_count": 3,
+                "zero_miss": False,
+                "shadow_consistent": False,
+                "false_safe_skip_count": 1,
+                "missed_rule_count": 1,
+                "missed_evidence_count": 1,
+            },
+        }
+        blocked = MODULE.evaluate_prefilter_activation(
+            blocked_report
+        )
+
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(
+            set(blocked["blockers"]),
+            {
+                "EXTRACTION_QUALITY_GATE_NOT_PASSED",
+                "PREFILTER_FALSE_SAFE_SKIP",
+                "PREFILTER_HARD_RULE_MISSED",
+                "PREFILTER_EVIDENCE_MISSED",
+                "PREFILTER_ZERO_MISS_NOT_PROVEN",
+                "PREFILTER_SHADOW_NOT_CONSISTENT",
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

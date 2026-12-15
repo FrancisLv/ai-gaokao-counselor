@@ -31,6 +31,10 @@ from charter_rule_extraction import (  # noqa: E402
     resolve_extraction_version,
 )
 from charter_rule_semantics import canonical_expression  # noqa: E402
+from charter_rule_prefilter import (  # noqa: E402
+    PREFILTER_MODE_DISABLED,
+    PREFILTER_MODE_SHADOW,
+)
 from canonical_json import sha256_json  # noqa: E402
 from province_adapter import load_province_adapter  # noqa: E402
 
@@ -250,6 +254,9 @@ def _build_request(
     case: dict[str, Any],
     manifest: dict[str, Any],
     model: ScriptedSourceUnitModel,
+    *,
+    prefilter_model=None,
+    prefilter_policy: dict[str, Any] | None = None,
 ) -> CharterRuleExtractionRequest:
     plan_rows = tuple(case.get("plan_rows") or ())
     source_text = str(case.get("source_text") or "")
@@ -257,6 +264,7 @@ def _build_request(
     parse_structure_sha256 = ""
     if isinstance(parse_structure, dict):
         parse_structure_sha256 = sha256_json(parse_structure)
+    prefilter = dict(prefilter_policy or {})
     return CharterRuleExtractionRequest(
         charter=ParsedCharter(
             source_revision_id=str(case["document_id"]),
@@ -286,8 +294,22 @@ def _build_request(
             ),
             prompt_version=str(manifest["prompt_version"]),
             schema_version=str(manifest["schema_version"]),
+            prefilter_mode=str(
+                prefilter.get("prefilter_mode")
+                or PREFILTER_MODE_DISABLED
+            ),
+            prefilter_prompt_version=str(
+                prefilter.get("prefilter_prompt_version") or ""
+            ),
+            prefilter_schema_version=str(
+                prefilter.get("prefilter_schema_version") or ""
+            ),
+            prefilter_route_version=str(
+                prefilter.get("prefilter_route_version") or ""
+            ),
         ),
         rule_model=model,
+        prefilter_model=prefilter_model,
     )
 
 
@@ -410,11 +432,25 @@ def _evidence_matches(
 def _evaluate_case(
     case: dict[str, Any],
     manifest: dict[str, Any],
+    *,
+    prefilter_model_factory=None,
+    prefilter_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     model = ScriptedSourceUnitModel(
         case.get("scripted_model_responses") or {}
     )
-    request = _build_request(case, manifest, model)
+    prefilter_model = (
+        prefilter_model_factory(case)
+        if prefilter_model_factory is not None
+        else None
+    )
+    request = _build_request(
+        case,
+        manifest,
+        model,
+        prefilter_model=prefilter_model,
+        prefilter_policy=prefilter_policy,
+    )
     result = resolve_extraction_version(
         "source-unit-v1"
     ).extractor.extract(request)
@@ -687,6 +723,71 @@ def _evaluate_case(
         outcome.disposition != "UNSUPPORTED"
         for outcome in result.unit_outcomes
     )
+    observations = list(
+        getattr(result, "prefilter_observations", ())
+    )
+    prefilter_summary = None
+    if observations:
+        proposed_safe_skips = {
+            str(item.get("unit_id") or "")
+            for item in observations
+            if item.get("proposed_route") == "SAFE_SKIP"
+        }
+        rule_unit_ids = {
+            outcome.unit_id
+            for outcome in result.unit_outcomes
+            if outcome.disposition in {"RULE", "ADVISORY"}
+            or outcome.rules
+            or outcome.advisories
+        }
+        evidence_unit_ids: set[str] = set()
+        for candidate in result.candidates:
+            if candidate.get("source_unit_id"):
+                evidence_unit_ids.add(
+                    str(candidate["source_unit_id"])
+                )
+            normalized = candidate.get("normalized_rule")
+            if not isinstance(normalized, dict):
+                continue
+            for evidence in normalized.get("evidence") or ():
+                if isinstance(evidence, dict) and evidence.get(
+                    "source_unit_id"
+                ):
+                    evidence_unit_ids.add(
+                        str(evidence["source_unit_id"])
+                    )
+        missed_rules = sorted(
+            proposed_safe_skips & rule_unit_ids
+        )
+        missed_evidence = sorted(
+            proposed_safe_skips & evidence_unit_ids
+        )
+        false_skips = sorted(
+            set(missed_rules) | set(missed_evidence)
+        )
+        route_counts: dict[str, int] = {}
+        for item in observations:
+            route = str(
+                item.get("proposed_route") or "BYPASSED"
+            )
+            route_counts[route] = route_counts.get(route, 0) + 1
+        prefilter_summary = {
+            "route_counts": route_counts,
+            "proposed_safe_skip_count": len(
+                proposed_safe_skips
+            ),
+            "true_safe_skip_count": (
+                len(proposed_safe_skips) - len(false_skips)
+            ),
+            "false_safe_skip_count": len(false_skips),
+            "false_safe_skip_unit_ids": false_skips,
+            "missed_rule_count": len(missed_rules),
+            "missed_rule_unit_ids": missed_rules,
+            "missed_evidence_count": len(missed_evidence),
+            "missed_evidence_unit_ids": missed_evidence,
+            "zero_miss": not false_skips,
+            "shadow_consistent": not false_skips,
+        }
     return {
         "case_id": str(case["case_id"]),
         "partition": _case_partition(case, manifest),
@@ -720,6 +821,7 @@ def _evaluate_case(
         "unsafe_scope_expansion_count": unsafe_expansion_count,
         "failures": failures,
         "criticality": str(case.get("criticality") or "NORMAL"),
+        "prefilter": prefilter_summary,
     }
 
 
@@ -918,9 +1020,18 @@ def _threshold_failures(
 
 def evaluate_dataset(
     dataset: CharterRuleExtractionDataset,
+    *,
+    prefilter_model_factory=None,
+    prefilter_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     case_results = [
-        _evaluate_case(case, dataset.manifest) for case in dataset.cases
+        _evaluate_case(
+            case,
+            dataset.manifest,
+            prefilter_model_factory=prefilter_model_factory,
+            prefilter_policy=prefilter_policy,
+        )
+        for case in dataset.cases
     ]
     expected_hard = sum(
         result["expected_hard_count"] for result in case_results
@@ -1005,7 +1116,7 @@ def evaluate_dataset(
         gate_status = "BLOCKED_PENDING_SIGNOFF"
     else:
         gate_status = "PASS"
-    return {
+    report = {
         "dataset_version": dataset.manifest["dataset_version"],
         "dataset_sha256": dataset.dataset_sha256,
         "cases_sha256": dataset.cases_sha256,
@@ -1027,3 +1138,74 @@ def evaluate_dataset(
         "threshold_failures": threshold_failures,
         "gate_status": gate_status,
     }
+    if prefilter_policy is not None or prefilter_model_factory is not None:
+        case_prefilter = [
+            result["prefilter"]
+            for result in case_results
+            if isinstance(result.get("prefilter"), dict)
+        ]
+        route_counts: dict[str, int] = {}
+        for summary in case_prefilter:
+            for route, count in (
+                summary.get("route_counts") or {}
+            ).items():
+                route_counts[route] = (
+                    route_counts.get(route, 0) + int(count)
+                )
+        false_safe_skip_count = sum(
+            int(summary.get("false_safe_skip_count") or 0)
+            for summary in case_prefilter
+        )
+        missed_rule_count = sum(
+            int(summary.get("missed_rule_count") or 0)
+            for summary in case_prefilter
+        )
+        missed_evidence_count = sum(
+            int(summary.get("missed_evidence_count") or 0)
+            for summary in case_prefilter
+        )
+        proposed_safe_skip_count = sum(
+            int(summary.get("proposed_safe_skip_count") or 0)
+            for summary in case_prefilter
+        )
+        zero_miss = (
+            false_safe_skip_count == 0
+            and missed_rule_count == 0
+            and missed_evidence_count == 0
+        )
+        policy = dict(prefilter_policy or {})
+        prompt_version = str(
+            policy.get("prefilter_prompt_version") or ""
+        )
+        schema_version = str(
+            policy.get("prefilter_schema_version") or ""
+        )
+        route_version = str(
+            policy.get("prefilter_route_version") or ""
+        )
+        report["prefilter_identity"] = {
+            "prompt_version": prompt_version,
+            "schema_version": schema_version,
+            "route_version": route_version,
+        }
+        report["source_snapshot_sha256"] = sha256_json(
+            sorted(
+                str(
+                    case.get("source_snapshot_sha256")
+                    or sha256_json(
+                        str(case.get("source_text") or "")
+                    )
+                )
+                for case in dataset.cases
+            )
+        )
+        report["prefilter"] = {
+            "route_counts": route_counts,
+            "proposed_safe_skip_count": proposed_safe_skip_count,
+            "false_safe_skip_count": false_safe_skip_count,
+            "missed_rule_count": missed_rule_count,
+            "missed_evidence_count": missed_evidence_count,
+            "zero_miss": zero_miss,
+            "shadow_consistent": zero_miss,
+        }
+    return report

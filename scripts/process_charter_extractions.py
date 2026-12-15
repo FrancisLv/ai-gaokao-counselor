@@ -66,6 +66,10 @@ from charter_rule_extraction_concurrency import validate_batch_concurrency
 from charter_rule_progress import (
     PostgresRuleExtractionProgressReporter,
 )
+from charter_rule_prefilter import (
+    PREFILTER_MODE_DISABLED,
+    validate_prefilter_mode,
+)
 from charter_rule_coverage_store import (
     persist_rule_source_coverage,
     persist_source_unit_extraction,
@@ -94,6 +98,7 @@ from extract_rule_candidates import (
     extract_source_units,
     finish_internal_run,
     persist_candidates,
+    prefilter_source_units,
     source_snapshot_sha256,
 )
 from charter_physical_rules import (
@@ -1707,6 +1712,36 @@ class GatewayRuleModelAdapter:
                 raise RuleModelOutputMalformed(str(error)) from error
             raise
 
+    def prefilter_units(
+        self,
+        request,
+    ) -> dict[str, Any]:
+        try:
+            return prefilter_source_units(
+                self._stub,
+                batch_id=self._batch_id,
+                config_release_id=self._config_release_id,
+                session_id=self._session_id,
+                run_id=self._run_id,
+                request=request,
+            )
+        except grpc.RpcError as error:
+            if error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+                raise RuleModelTimeout(str(error.details())) from error
+            if error.code() == grpc.StatusCode.UNAVAILABLE:
+                raise RuleModelUnavailable(str(error.details())) from error
+            if error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
+                raise RuleModelRateLimited(str(error.details())) from error
+            if is_rule_extract_schema_rejection(error):
+                raise RuleModelSchemaRejected(str(error.details())) from error
+            raise
+        except ValueError as error:
+            if "RULE_PREFILTER_OUTPUT_TRUNCATED" in str(error):
+                raise RuleModelOutputTruncated(str(error)) from error
+            if "structured output" in str(error):
+                raise RuleModelOutputMalformed(str(error)) from error
+            raise
+
 
 def is_retryable_infrastructure_exception(
     error: Exception | None,
@@ -1751,6 +1786,10 @@ def process_charter_batch(
     rollout_role: str = "CONTROL",
     shadow_of_batch_id: str = "",
     batch_concurrency: int = 1,
+    prefilter_mode: str = PREFILTER_MODE_DISABLED,
+    prefilter_prompt_version: str = "",
+    prefilter_schema_version: str = "",
+    prefilter_route_version: str = "",
     prompt_version: str = "",
     schema_version: str = "",
     unitization_version: str = "",
@@ -1760,6 +1799,9 @@ def process_charter_batch(
     selected_extraction = resolve_extraction_version(extraction_version)
     resolved_batch_concurrency = validate_batch_concurrency(
         batch_concurrency
+    )
+    resolved_prefilter_mode = validate_prefilter_mode(
+        prefilter_mode
     )
     is_source_unit_extraction = (
         selected_extraction.extraction_version
@@ -1972,6 +2014,13 @@ def process_charter_batch(
                 progress_reporter.record_running(
                     batch_id=extraction_batch_id
                 )
+            model_adapter = GatewayRuleModelAdapter(
+                stub,
+                batch_id=extraction_batch_id,
+                config_release_id=config_release_id,
+                session_id=session_id,
+                run_id=run_id,
+            )
             extraction_result = selected_extraction.extractor.extract(
                 CharterRuleExtractionRequest(
                     charter=ParsedCharter(
@@ -2011,6 +2060,16 @@ def process_charter_batch(
                         extraction_skill=extraction_skill,
                         profile_fields=profile_fields,
                         batch_concurrency=resolved_batch_concurrency,
+                        prefilter_mode=resolved_prefilter_mode,
+                        prefilter_prompt_version=(
+                            prefilter_prompt_version
+                        ),
+                        prefilter_schema_version=(
+                            prefilter_schema_version
+                        ),
+                        prefilter_route_version=(
+                            prefilter_route_version
+                        ),
                         prompt_version=(
                             prompt_version
                             or SOURCE_UNIT_PROMPT_VERSION
@@ -2033,12 +2092,12 @@ def process_charter_batch(
                             else ""
                         ),
                     ),
-                    rule_model=GatewayRuleModelAdapter(
-                        stub,
-                        batch_id=extraction_batch_id,
-                        config_release_id=config_release_id,
-                        session_id=session_id,
-                        run_id=run_id,
+                    rule_model=model_adapter,
+                    prefilter_model=(
+                        model_adapter
+                        if resolved_prefilter_mode
+                        != PREFILTER_MODE_DISABLED
+                        else None
                     ),
                     execution=(
                         CharterRuleExtractionExecutionContext(
@@ -3832,6 +3891,42 @@ def process_pending_once(
                         selection.batch_concurrency
                         if selection is not None
                         else 1
+                    ),
+                    prefilter_mode=(
+                        getattr(
+                            selection,
+                            "prefilter_mode",
+                            PREFILTER_MODE_DISABLED,
+                        )
+                        if selection is not None
+                        else PREFILTER_MODE_DISABLED
+                    ),
+                    prefilter_prompt_version=(
+                        getattr(
+                            selection,
+                            "prefilter_prompt_version",
+                            "",
+                        )
+                        if selection is not None
+                        else ""
+                    ),
+                    prefilter_schema_version=(
+                        getattr(
+                            selection,
+                            "prefilter_schema_version",
+                            "",
+                        )
+                        if selection is not None
+                        else ""
+                    ),
+                    prefilter_route_version=(
+                        getattr(
+                            selection,
+                            "prefilter_route_version",
+                            "",
+                        )
+                        if selection is not None
+                        else ""
                     ),
                     prompt_version=(
                         selection.prompt_version

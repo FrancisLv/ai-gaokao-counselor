@@ -33,6 +33,23 @@ from charter_rule_checkpoint import (
     RuleExtractionCheckpointStore,
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
+from charter_rule_prefilter import (
+    PREFILTER_MODE_DISABLED,
+    PREFILTER_MODE_ENABLED,
+    PREFILTER_MODE_SHADOW,
+    RULE_PREFILTER_PROMPT_KEY,
+    RULE_PREFILTER_PROMPT_VERSION,
+    RULE_PREFILTER_ROUTE_VERSION,
+    RULE_PREFILTER_SCHEMA_KEY,
+    RULE_PREFILTER_SCHEMA_VERSION,
+    RulePrefilterBatchRequest,
+    RulePrefilterModelAdapter,
+    RulePrefilterUnitInput,
+    deterministic_force_main_reason,
+    shadow_prefilter_observation,
+    validate_prefilter_mode,
+    validate_prefilter_response,
+)
 from charter_major_names import (
     canonical_major_name,
     merge_canonical_scope_items,
@@ -144,6 +161,10 @@ class CharterRuleExtractionPolicy:
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION
     source_snapshot_sha256: str = ""
     feedback_context: str = ""
+    prefilter_mode: str = PREFILTER_MODE_DISABLED
+    prefilter_prompt_version: str = RULE_PREFILTER_PROMPT_VERSION
+    prefilter_schema_version: str = RULE_PREFILTER_SCHEMA_VERSION
+    prefilter_route_version: str = RULE_PREFILTER_ROUTE_VERSION
 
 
 @dataclass(frozen=True)
@@ -311,6 +332,7 @@ class CharterRuleExtractionResult:
     failure: CharterRuleExtractionFailure | None = None
     interrupted: bool = False
     original_batch_count: int = 0
+    prefilter_observations: tuple[dict[str, Any], ...] = ()
 
     @property
     def succeeded(self) -> bool:
@@ -387,6 +409,7 @@ class CharterRuleExtractionRequest:
     plan: EnrollmentPlanSnapshot
     policy: CharterRuleExtractionPolicy
     rule_model: RuleModelAdapter | SourceUnitRuleModelAdapter
+    prefilter_model: RulePrefilterModelAdapter | None = None
     source_units: RuleSourceUnitSet | None = None
     hard_cue_inventory: HardCueInventory | None = None
     unit_ids: tuple[str, ...] = ()
@@ -1594,7 +1617,12 @@ class SourceUnitCharterRuleExtraction:
                 CharterRuleExtractionResult,
             ):
                 return extracted_units
-            outcomes, candidates, original_batch_count = extracted_units
+            (
+                outcomes,
+                candidates,
+                original_batch_count,
+                prefilter_observations,
+            ) = extracted_units
         except RuleExtractionCheckpointError as exc:
             failure_code = str(
                 getattr(exc, "code", "")
@@ -1662,6 +1690,9 @@ class SourceUnitCharterRuleExtraction:
             rule_templates=tuple(rule_templates),
             semantic_rules=tuple(semantic_rules),
             original_batch_count=original_batch_count,
+            prefilter_observations=tuple(
+                prefilter_observations
+            ),
         )
 
     def _derive_rule_templates(
@@ -1840,7 +1871,12 @@ class SourceUnitCharterRuleExtraction:
         *,
         source_units: RuleSourceUnitSet,
     ) -> (
-        tuple[list[RuleUnitOutcome], list[dict[str, Any]], int]
+        tuple[
+            list[RuleUnitOutcome],
+            list[dict[str, Any]],
+            int,
+            list[dict[str, Any]],
+        ]
         | CharterRuleExtractionResult
     ):
         max_units = request.policy.max_units_per_request
@@ -1872,6 +1908,12 @@ class SourceUnitCharterRuleExtraction:
             tuple(units),
             tuple(model_units),
             max_units=max_units,
+        )
+        prefilter_observations = self._run_prefilter_observations(
+            request,
+            tuple(model_units),
+            cue_kinds_by_unit,
+            snapshot,
         )
         execution = request.execution
         checkpoint_store = (
@@ -2092,6 +2134,7 @@ class SourceUnitCharterRuleExtraction:
                 cue_inventory=cue_inventory,
                 snapshot=snapshot,
                 original_batch_count=len(original_batches),
+                prefilter_observations=prefilter_observations,
             )
         outcomes: list[RuleUnitOutcome] = []
         candidates: list[dict[str, Any]] = []
@@ -2109,7 +2152,174 @@ class SourceUnitCharterRuleExtraction:
             outcomes=outcomes,
             candidates=candidates,
         )
-        return outcomes, candidates, len(original_batches)
+        return (
+            outcomes,
+            candidates,
+            len(original_batches),
+            prefilter_observations,
+        )
+
+    def _run_prefilter_observations(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        cue_kinds_by_unit: Mapping[str, list[str]],
+        snapshot: str,
+    ) -> list[dict[str, Any]]:
+        mode = validate_prefilter_mode(
+            request.policy.prefilter_mode
+        )
+        if mode == PREFILTER_MODE_DISABLED:
+            return []
+        if mode == PREFILTER_MODE_ENABLED:
+            raise ValueError(
+                "RULE_PREFILTER_SAFE_SKIP_NOT_IMPLEMENTED"
+            )
+        if mode != PREFILTER_MODE_SHADOW:
+            raise ValueError("RULE_PREFILTER_MODE_INVALID")
+        prefilter_model = request.prefilter_model
+        max_units = request.policy.max_units_per_request
+        if max_units < 1:
+            raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
+        prompt_version = (
+            request.policy.prefilter_prompt_version
+            or RULE_PREFILTER_PROMPT_VERSION
+        )
+        schema_version = (
+            request.policy.prefilter_schema_version
+            or RULE_PREFILTER_SCHEMA_VERSION
+        )
+        route_version = (
+            request.policy.prefilter_route_version
+            or RULE_PREFILTER_ROUTE_VERSION
+        )
+        prefilter_version = (
+            f"{RULE_PREFILTER_PROMPT_KEY}@{prompt_version}/"
+            f"{RULE_PREFILTER_SCHEMA_KEY}@{schema_version}/"
+            f"{route_version}"
+        )
+        unit_input_values = []
+        previous_context = ""
+        for unit in units:
+            unit_input_values.append(
+                RulePrefilterUnitInput(
+                    unit_id=unit.unit_id,
+                    rule_group_id=unit.clause_group_id,
+                    section_path=unit.source_section,
+                    unit_type=unit.unit_type,
+                    unit_role=unit.unit_role,
+                    text=unit.text,
+                    text_sha256=unit.text_sha256,
+                    context_text=previous_context,
+                    hard_cue_kinds=tuple(
+                        cue_kinds_by_unit.get(unit.unit_id, ())
+                    ),
+                )
+            )
+            previous_context = unit.text[:600]
+        unit_inputs = tuple(unit_input_values)
+        forced_ids = {
+            unit.unit_id
+            for unit in unit_inputs
+            if deterministic_force_main_reason(unit)
+        }
+        eligible = [
+            unit
+            for unit in unit_inputs
+            if unit.unit_id not in forced_ids
+        ]
+        decisions_by_id: dict[str, Any] = {}
+        if prefilter_model is not None and eligible:
+            chunks = [
+                tuple(eligible[start : start + max_units])
+                for start in range(0, len(eligible), max_units)
+            ]
+            batch_concurrency = validate_batch_concurrency(
+                request.policy.batch_concurrency
+            )
+
+            def evaluate_chunk(
+                chunk: tuple[RulePrefilterUnitInput, ...],
+            ):
+                execution = request.execution
+                if (
+                    execution is not None
+                    and execution.stop_event is not None
+                    and execution.stop_event.is_set()
+                ):
+                    return ()
+                batch_request = RulePrefilterBatchRequest(
+                    request_id=_json_digest(
+                        {
+                            "snapshot": snapshot,
+                            "policy": request.policy.version,
+                            "prefilter_version": prefilter_version,
+                            "unit_ids": [
+                                unit.unit_id for unit in chunk
+                            ],
+                        }
+                    ),
+                    attempt_index=1,
+                    source_snapshot_sha256=snapshot,
+                    school_name=request.charter.school_name,
+                    application_year=(
+                        request.charter.application_year
+                    ),
+                    units=chunk,
+                    prompt_key=RULE_PREFILTER_PROMPT_KEY,
+                    prompt_version=prompt_version,
+                    schema_key=RULE_PREFILTER_SCHEMA_KEY,
+                    schema_version=schema_version,
+                    route_version=route_version,
+                )
+                try:
+                    response = prefilter_model.prefilter_units(
+                        batch_request
+                    )
+                    return validate_prefilter_response(
+                        batch_request,
+                        response,
+                    )
+                except Exception:
+                    return ()
+
+            if batch_concurrency == 1:
+                decision_chunks = [
+                    evaluate_chunk(chunk) for chunk in chunks
+                ]
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=batch_concurrency
+                ) as executor:
+                    decision_chunks = list(
+                        executor.map(evaluate_chunk, chunks)
+                    )
+            for decisions in decision_chunks:
+                for decision in decisions:
+                    decisions_by_id[decision.unit_id] = decision
+
+        observations: list[dict[str, Any]] = []
+        for unit_input in unit_inputs:
+            decision = (
+                None
+                if unit_input.unit_id in forced_ids
+                else decisions_by_id.get(unit_input.unit_id)
+            )
+            observation = shadow_prefilter_observation(
+                unit_input,
+                decision,
+                prefilter_mode=mode,
+            )
+            observation["prefilter_version"] = prefilter_version
+            observation.update(
+                {
+                    "prefilter_prompt_version": prompt_version,
+                    "prefilter_schema_version": schema_version,
+                    "prefilter_route_version": route_version,
+                }
+            )
+            observations.append(observation)
+        return observations
 
     def _process_original_batch(
         self,
@@ -2498,6 +2708,7 @@ class SourceUnitCharterRuleExtraction:
         cue_inventory: HardCueInventory,
         snapshot: str,
         original_batch_count: int,
+        prefilter_observations: list[dict[str, Any]] | None = None,
     ) -> CharterRuleExtractionResult:
         return CharterRuleExtractionResult(
             source_revision_id=request.charter.source_revision_id,
@@ -2510,6 +2721,9 @@ class SourceUnitCharterRuleExtraction:
             source_unit_count=len(source_units.units),
             interrupted=True,
             original_batch_count=original_batch_count,
+            prefilter_observations=tuple(
+                prefilter_observations or ()
+            ),
         )
 
     def _merge_deterministic_drawing_foundation_rules(

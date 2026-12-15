@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+EXTRACTION_PATH = SCRIPT_DIR / "charter_rule_extraction.py"
+SPEC = importlib.util.spec_from_file_location(
+    "charter_rule_prefilter_extraction",
+    EXTRACTION_PATH,
+)
+assert SPEC and SPEC.loader
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+from charter_rule_prefilter import (  # noqa: E402
+    PREFILTER_MODE_DISABLED,
+    PREFILTER_MODE_SHADOW,
+)
+from charter_rule_source_units import (  # noqa: E402
+    UNITIZATION_VERSION,
+    HardCueInventory,
+    RuleSourceUnit,
+    RuleSourceUnitSet,
+    inventory_hard_cues,
+    sha256_text,
+)
+
+
+def make_unit(unit_id: str, text: str, *, role: str = "BODY"):
+    return RuleSourceUnit(
+        unit_id=unit_id,
+        clause_group_id="rsg_000000000000000000000001",
+        source_section="第一章 总则",
+        start=0,
+        end=len(text),
+        text=text,
+        text_sha256=sha256_text(text),
+        unit_type="ARTICLE",
+        unit_role=role,
+    )
+
+
+class ScriptedMainModel:
+    def __init__(self):
+        self.requests = []
+
+    def extract_units(self, request):
+        self.requests.append(request)
+        return {
+            "units": [
+                {
+                    "unit_id": unit.unit_id,
+                    "disposition": "NOT_RELEVANT",
+                    "rules": [],
+                    "review_note": "与资格规则无关。",
+                }
+                for unit in request.units
+            ]
+        }
+
+
+class ScriptedPrefilterModel:
+    def __init__(self, response_factory):
+        self.response_factory = response_factory
+        self.requests = []
+
+    def prefilter_units(self, request):
+        self.requests.append(request)
+        return self.response_factory(request)
+
+
+def route_response(route: str, confidence: float = 0.99):
+    return lambda request: {
+        "units": [
+            {
+                "unit_id": unit.unit_id,
+                "route": route,
+                "confidence": confidence,
+                "reason_code": "NO_ELIGIBILITY_CONTENT",
+            }
+            for unit in request.units
+        ]
+    }
+
+
+def build_request(
+    units,
+    *,
+    main_model,
+    prefilter_model=None,
+    prefilter_mode: str = PREFILTER_MODE_SHADOW,
+):
+    return MODULE.CharterRuleExtractionRequest(
+        charter=MODULE.ParsedCharter(
+            source_revision_id="revision-prefilter",
+            title="预筛测试大学2025年招生章程",
+            school_name="预筛测试大学",
+            school_id="prefilter-test",
+            university_id=1001,
+            application_year=2025,
+            provinces=("湖南",),
+            categories=("物理类", "历史类"),
+            batches=("本科批",),
+            text="\n".join(unit.text for unit in units),
+        ),
+        plan=MODULE.EnrollmentPlanSnapshot(rows=()),
+        policy=MODULE.CharterRuleExtractionPolicy(
+            version="source-unit-v3",
+            extraction_skill="只抽取资格规则。",
+            prefilter_mode=prefilter_mode,
+            batch_concurrency=1,
+        ),
+        rule_model=main_model,
+        prefilter_model=prefilter_model,
+        source_units=RuleSourceUnitSet(
+            revision_id="revision-prefilter",
+            unitization_version=UNITIZATION_VERSION,
+            units=tuple(units),
+        ),
+        hard_cue_inventory=inventory_hard_cues(tuple(units)),
+    )
+
+
+class CharterRulePrefilterExtractionTests(unittest.TestCase):
+    def _extract(self, request):
+        return MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+    def test_disabled_prefilter_never_calls_prefilter(self) -> None:
+        units = [
+            make_unit(
+                "rsu_000000000000000000000001",
+                "学校地址位于长沙市。",
+            ),
+            make_unit(
+                "rsu_000000000000000000000002",
+                "色盲不予录取。",
+            ),
+        ]
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_DISABLED,
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(prefilter.requests, [])
+        self.assertEqual(result.prefilter_observations, ())
+        main_unit_ids = {
+            unit.unit_id
+            for request in main.requests
+            for unit in request.units
+        }
+        self.assertEqual(
+            main_unit_ids,
+            {unit.unit_id for unit in units},
+        )
+
+    def test_shadow_records_safe_skip_but_still_sends_all_to_main(
+        self,
+    ) -> None:
+        ordinary = make_unit(
+            "rsu_000000000000000000000001",
+            "学校地址位于长沙市。",
+        )
+        hard = make_unit(
+            "rsu_000000000000000000000002",
+            "色盲不予录取。",
+        )
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            [ordinary, hard],
+            main_model=main,
+            prefilter_model=prefilter,
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(len(prefilter.requests), 1)
+        self.assertEqual(
+            {unit.unit_id for unit in prefilter.requests[0].units},
+            {ordinary.unit_id},
+        )
+        observations = {
+            item["unit_id"]: item
+            for item in result.prefilter_observations
+        }
+        self.assertEqual(
+            observations[ordinary.unit_id]["proposed_route"],
+            "SAFE_SKIP",
+        )
+        self.assertEqual(
+            observations[ordinary.unit_id]["effective_route"],
+            "EXTRACT",
+        )
+        self.assertTrue(
+            observations[ordinary.unit_id]["safe_skip_eligible"]
+        )
+        self.assertEqual(
+            observations[hard.unit_id]["forced_main_reason"],
+            "HARD_CUE",
+        )
+        main_unit_ids = {
+            unit.unit_id
+            for request in main.requests
+            for unit in request.units
+        }
+        self.assertEqual(
+            main_unit_ids,
+            {ordinary.unit_id, hard.unit_id},
+        )
+
+    def test_shadow_uses_configured_identity_and_previous_context(
+        self,
+    ) -> None:
+        first = make_unit(
+            "rsu_000000000000000000000001",
+            "第一条 学校地址位于长沙市。",
+        )
+        second = make_unit(
+            "rsu_000000000000000000000002",
+            "第二条 联系方式为招生办公室。",
+        )
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            [first, second],
+            main_model=main,
+            prefilter_model=prefilter,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_prompt_version="custom-prompt-v2",
+                prefilter_schema_version="custom-schema-v3",
+                prefilter_route_version="custom-route-v4",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(
+            prefilter.requests[0].units[1].context_text,
+            first.text[:600],
+        )
+        self.assertEqual(
+            result.prefilter_observations[0]["prefilter_version"],
+            "m8_rule_prefilter_units@custom-prompt-v2/"
+            "m8_rule_prefilter_units_v1@custom-schema-v3/"
+            "custom-route-v4",
+        )
+
+    def test_context_ambiguity_and_low_confidence_force_main(
+        self,
+    ) -> None:
+        context = make_unit(
+            "rsu_000000000000000000000001",
+            "上述专业仅限英语语种考生。",
+        )
+        ambiguous = make_unit(
+            "rsu_000000000000000000000002",
+            "原则上建议考生另行确认。",
+        )
+        low_confidence = make_unit(
+            "rsu_000000000000000000000003",
+            "学校联系电话为12345678。",
+        )
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP", confidence=0.4)
+        )
+        request = build_request(
+            [context, ambiguous, low_confidence],
+            main_model=main,
+            prefilter_model=prefilter,
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(len(prefilter.requests), 1)
+        self.assertEqual(
+            {unit.unit_id for unit in prefilter.requests[0].units},
+            {low_confidence.unit_id},
+        )
+        observations = {
+            item["unit_id"]: item
+            for item in result.prefilter_observations
+        }
+        self.assertEqual(
+            observations[context.unit_id]["forced_main_reason"],
+            "CONTEXT_DEPENDENCY",
+        )
+        self.assertEqual(
+            observations[ambiguous.unit_id]["forced_main_reason"],
+            "AMBIGUITY",
+        )
+        self.assertEqual(
+            observations[low_confidence.unit_id][
+                "forced_main_reason"
+            ],
+            "LOW_CONFIDENCE",
+        )
+        self.assertFalse(
+            observations[low_confidence.unit_id][
+                "safe_skip_eligible"
+            ]
+        )
+
+    def test_prefilter_failure_falls_back_without_failing_extraction(
+        self,
+    ) -> None:
+        ordinary = make_unit(
+            "rsu_000000000000000000000001",
+            "学校地址位于长沙市。",
+        )
+        main = ScriptedMainModel()
+
+        def fail(_request):
+            raise RuntimeError("prefilter unavailable")
+
+        prefilter = ScriptedPrefilterModel(fail)
+        request = build_request(
+            [ordinary],
+            main_model=main,
+            prefilter_model=prefilter,
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(len(main.requests), 1)
+        observation = result.prefilter_observations[0]
+        self.assertEqual(observation["effective_route"], "EXTRACT")
+        self.assertFalse(observation["safe_skip_eligible"])
+        self.assertEqual(
+            observation["forced_main_reason"],
+            "PREFILTER_UNAVAILABLE",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

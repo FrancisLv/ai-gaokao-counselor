@@ -311,6 +311,79 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         )
         self.assertEqual(selection.batch_concurrency, 4)
 
+    def test_worker_selection_reads_prefilter_shadow_versions(
+        self,
+    ) -> None:
+        selection = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-prefilter",
+                "mode": "SOURCE_UNIT",
+                "prefilter_mode": "SHADOW",
+                "prefilter_prompt_version": "v1",
+                "prefilter_schema_version": "v1",
+                "prefilter_route_version": (
+                    "rule-prefilter-deepseek-flash-v1"
+                ),
+            },
+            requested_policy_version="rollout-prefilter",
+        )
+
+        self.assertEqual(selection.prefilter_mode, "SHADOW")
+        self.assertEqual(
+            selection.prefilter_prompt_version,
+            "v1",
+        )
+        self.assertEqual(
+            selection.prefilter_route_version,
+            "rule-prefilter-deepseek-flash-v1",
+        )
+
+    def test_prefilter_policy_rejects_missing_versions(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_PREFILTER_POLICY_VERSION_MISSING",
+        ):
+            MODULE.select_new_batch_version(
+                {
+                    "policy_version": "rollout-prefilter-broken",
+                    "mode": "SOURCE_UNIT",
+                    "prefilter_mode": "SHADOW",
+                }
+            )
+
+    def test_safe_skip_activation_is_blocked_without_proof(self) -> None:
+        with patch.object(
+            MODULE,
+            "validate_prefilter_policy_activation",
+            return_value={
+                "status": "BLOCKED",
+                "blockers": [
+                    "PREFILTER_ATTESTATION_MISSING"
+                ],
+            },
+        ):
+            with self.assertRaisesRegex(
+                ValueError,
+                "CHARTER_RULE_PREFILTER_ACTIVATION_BLOCKED:"
+                "PREFILTER_ATTESTATION_MISSING",
+            ):
+                MODULE.activate_rollout_policy(
+                    "postgresql://test",
+                    policy_version="rollout-safe-skip",
+                    mode="SOURCE_UNIT",
+                    activated_by="Francis",
+                    evidence={},
+                    eval_run_identity={},
+                    eval_dataset_version="dataset",
+                    eval_dataset_sha256="a" * 64,
+                    prefilter_mode="ENABLED",
+                    prefilter_prompt_version="v1",
+                    prefilter_schema_version="v1",
+                    prefilter_route_version=(
+                        "rule-prefilter-deepseek-flash-v1"
+                    ),
+                )
+
     def test_activation_rejects_caller_supplied_pass_without_attestation(
         self,
     ) -> None:
