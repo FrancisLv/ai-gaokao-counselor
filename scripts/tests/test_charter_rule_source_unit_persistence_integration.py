@@ -33,6 +33,19 @@ class ScriptedUnitModel:
         response = self.response(*request.units)
         return {"units": response}
 
+    def prefilter_units(self, request):
+        return {
+            "units": [
+                {
+                    "unit_id": unit.unit_id,
+                    "route": "EXTRACT",
+                    "confidence": 0.99,
+                    "reason_code": "ELIGIBILITY_CONTENT",
+                }
+                for unit in request.units
+            ]
+        }
+
 
 class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
     def test_outcomes_candidates_and_coverage_are_persisted_atomically(
@@ -222,6 +235,7 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 },
             ]
 
+        model = ScriptedUnitModel(response)
         result = resolve_extraction_version(
             "source-unit-v2"
         ).extractor.extract(
@@ -257,6 +271,7 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 ),
                 policy=CharterRuleExtractionPolicy(
                     version="source-unit-v2",
+                    prefilter_mode="SHADOW",
                     prompt_version="v4",
                     schema_key="m8_rule_extract_units_v3",
                     profile_fields={
@@ -274,7 +289,8 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                         },
                     },
                 ),
-                rule_model=ScriptedUnitModel(response),
+                rule_model=model,
+                prefilter_model=model,
             )
         )
         self.assertTrue(result.succeeded)
@@ -456,6 +472,16 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     """,
                     (batch_id,),
                 ).fetchone()["count"]
+                prefilter_observations = conn.execute(
+                    """
+                    SELECT unit_id, proposed_route, effective_route,
+                           safe_skip_eligible, forced_main_reason
+                    FROM rule_extraction_prefilter_observation
+                    WHERE batch_id = %s::uuid
+                    ORDER BY unit_id
+                    """,
+                    (batch_id,),
+                ).fetchall()
                 contract_version = conn.execute(
                     """
                     SELECT extraction_contract_version
@@ -523,6 +549,16 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 ).fetchall()
 
             self.assertEqual(len(dispositions), 4)
+            self.assertEqual(
+                len(prefilter_observations),
+                len(result.prefilter_observations),
+            )
+            self.assertTrue(
+                all(
+                    row["effective_route"] == "EXTRACT"
+                    for row in prefilter_observations
+                )
+            )
             self.assertTrue(persisted_rules)
             self.assertTrue(
                 all(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any, Callable
 from uuid import NAMESPACE_URL, uuid5
 
@@ -552,7 +553,9 @@ def persist_source_unit_extraction(
     ) as conn:
         batch = conn.execute(
             """
-            SELECT source_snapshot_sha256
+            SELECT source_snapshot_sha256,
+                   COALESCE(rollout_policy_version, '')
+                       AS rollout_policy_version
             FROM rule_extraction_batch
             WHERE batch_id = %s::uuid
             """,
@@ -610,6 +613,74 @@ def persist_source_unit_extraction(
                     unit.structure_block_id,
                     result.source_units.parse_structure_sha256 or None,
                     result.source_units.quality_policy_version,
+                ),
+            )
+
+        known_unit_ids = {
+            unit.unit_id for unit in result.source_units.units
+        }
+        prefilter_observations = [
+            dict(item)
+            for item in getattr(
+                result,
+                "prefilter_observations",
+                (),
+            )
+            if isinstance(item, Mapping)
+        ]
+        for observation in prefilter_observations:
+            unit_id = str(observation.get("unit_id") or "")
+            if unit_id not in known_unit_ids:
+                raise ValueError(
+                    "RULE_PREFILTER_OBSERVATION_UNIT_UNKNOWN:"
+                    + unit_id
+                )
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_prefilter_observation (
+                    batch_id, unit_id, prefilter_policy_version,
+                    prefilter_mode, prefilter_version,
+                    proposed_route, effective_route, confidence,
+                    reason_code, safe_skip_eligible,
+                    forced_main_reason
+                ) VALUES (
+                    %s::uuid, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s
+                )
+                ON CONFLICT (batch_id, unit_id) DO NOTHING
+                """,
+                (
+                    batch_id,
+                    unit_id,
+                    str(
+                        batch.get("rollout_policy_version")
+                        or ""
+                    ),
+                    str(
+                        observation.get("prefilter_mode")
+                        or "DISABLED"
+                    ),
+                    str(
+                        observation.get("prefilter_version")
+                        or ""
+                    ),
+                    str(
+                        observation.get("proposed_route")
+                        or ""
+                    ),
+                    str(
+                        observation.get("effective_route")
+                        or "EXTRACT"
+                    ),
+                    observation.get("confidence"),
+                    str(observation.get("reason_code") or ""),
+                    bool(
+                        observation.get("safe_skip_eligible")
+                    ),
+                    str(
+                        observation.get("forced_main_reason")
+                        or ""
+                    ),
                 ),
             )
 

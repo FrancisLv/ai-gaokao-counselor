@@ -16,6 +16,12 @@ from charter_rule_source_units import (
     UNITIZATION_VERSION,
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
+from charter_rule_prefilter import (
+    PREFILTER_MODE_DISABLED,
+    PREFILTER_MODE_ENABLED,
+    validate_prefilter_policy_activation,
+    validate_prefilter_mode,
+)
 
 
 ROLLOUT_MODES = ("LEGACY", "SHADOW", "SOURCE_UNIT")
@@ -383,6 +389,10 @@ class NewBatchSelection:
     hard_cue_inventory_version: str = ""
     rollout_role: str = "CONTROL"
     batch_concurrency: int = 1
+    prefilter_mode: str = PREFILTER_MODE_DISABLED
+    prefilter_prompt_version: str = ""
+    prefilter_schema_version: str = ""
+    prefilter_route_version: str = ""
 
 
 def select_new_batch_version(
@@ -410,6 +420,26 @@ def select_new_batch_version(
     shadow_extraction_version = fallback["shadow"]
     if shadow_extraction_version and recorded_extraction_version:
         shadow_extraction_version = recorded_extraction_version
+    prefilter_mode = validate_prefilter_mode(
+        policy.get("prefilter_mode", PREFILTER_MODE_DISABLED)
+    )
+    prefilter_prompt_version = str(
+        policy.get("prefilter_prompt_version") or ""
+    )
+    prefilter_schema_version = str(
+        policy.get("prefilter_schema_version") or ""
+    )
+    prefilter_route_version = str(
+        policy.get("prefilter_route_version") or ""
+    )
+    if prefilter_mode != PREFILTER_MODE_DISABLED and not (
+        prefilter_prompt_version
+        and prefilter_schema_version
+        and prefilter_route_version
+    ):
+        raise ValueError(
+            "CHARTER_RULE_PREFILTER_POLICY_VERSION_MISSING"
+        )
     return NewBatchSelection(
         policy_version=version,
         mode=mode,
@@ -426,6 +456,10 @@ def select_new_batch_version(
         batch_concurrency=validate_batch_concurrency(
             policy.get("batch_concurrency", 1)
         ),
+        prefilter_mode=prefilter_mode,
+        prefilter_prompt_version=prefilter_prompt_version,
+        prefilter_schema_version=prefilter_schema_version,
+        prefilter_route_version=prefilter_route_version,
     )
 
 
@@ -435,6 +469,8 @@ def load_active_policy(conn) -> dict[str, Any]:
         SELECT policy_version, mode, extraction_version,
                prompt_version, schema_version, unitization_version,
                hard_cue_inventory_version, batch_concurrency,
+               prefilter_mode, prefilter_prompt_version,
+               prefilter_schema_version, prefilter_route_version,
                effective_from, activated_by,
                eval_run_identity, eval_dataset_version,
                eval_dataset_sha256, shadow_batch_id,
@@ -544,6 +580,10 @@ def _policy_payload(
     unitization_version: str = UNITIZATION_VERSION,
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
     batch_concurrency: int = 1,
+    prefilter_mode: str = PREFILTER_MODE_DISABLED,
+    prefilter_prompt_version: str = "",
+    prefilter_schema_version: str = "",
+    prefilter_route_version: str = "",
 ) -> dict[str, Any]:
     if mode not in ROLLOUT_MODES:
         raise ValueError(
@@ -554,6 +594,17 @@ def _policy_payload(
     validated_concurrency = validate_batch_concurrency(
         batch_concurrency
     )
+    normalized_prefilter_mode = validate_prefilter_mode(
+        prefilter_mode
+    )
+    if normalized_prefilter_mode != PREFILTER_MODE_DISABLED and not (
+        prefilter_prompt_version
+        and prefilter_schema_version
+        and prefilter_route_version
+    ):
+        raise ValueError(
+            "CHARTER_RULE_PREFILTER_POLICY_VERSION_MISSING"
+        )
     return {
         "policy_version": policy_version,
         "mode": mode,
@@ -563,6 +614,10 @@ def _policy_payload(
         "unitization_version": unitization_version,
         "hard_cue_inventory_version": hard_cue_inventory_version,
         "batch_concurrency": validated_concurrency,
+        "prefilter_mode": normalized_prefilter_mode,
+        "prefilter_prompt_version": prefilter_prompt_version,
+        "prefilter_schema_version": prefilter_schema_version,
+        "prefilter_route_version": prefilter_route_version,
         "activated_by": activated_by,
         "eval_run_identity": dict(eval_run_identity),
         "eval_dataset_version": eval_dataset_version,
@@ -593,8 +648,33 @@ def activate_rollout_policy(
     unitization_version: str = UNITIZATION_VERSION,
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
     batch_concurrency: int = 1,
+    prefilter_mode: str = PREFILTER_MODE_DISABLED,
+    prefilter_prompt_version: str = "",
+    prefilter_schema_version: str = "",
+    prefilter_route_version: str = "",
+    prefilter_attestation_id: str = "",
 ) -> dict[str, Any]:
     normalized_mode = str(mode or "").strip().upper()
+    normalized_prefilter_mode = validate_prefilter_mode(
+        prefilter_mode
+    )
+    if normalized_prefilter_mode == PREFILTER_MODE_ENABLED:
+        gate = validate_prefilter_policy_activation(
+            dsn,
+            prefilter_mode=normalized_prefilter_mode,
+            attestation_id=prefilter_attestation_id,
+            prompt_version=prefilter_prompt_version,
+            schema_version=prefilter_schema_version,
+            route_version=prefilter_route_version,
+        )
+        if gate["status"] != "PASS":
+            raise ValueError(
+                "CHARTER_RULE_PREFILTER_ACTIVATION_BLOCKED:"
+                + ",".join(gate["blockers"])
+            )
+        raise ValueError(
+            "CHARTER_RULE_PREFILTER_SAFE_SKIP_NOT_IMPLEMENTED"
+        )
     decision = evaluate_activation(mode=mode, evidence=evidence)
     if normalized_mode == "LEGACY" and decision["status"] != "PASS":
         raise ValueError(
@@ -666,6 +746,10 @@ def activate_rollout_policy(
             unitization_version=unitization_version,
             hard_cue_inventory_version=hard_cue_inventory_version,
             batch_concurrency=batch_concurrency,
+            prefilter_mode=prefilter_mode,
+            prefilter_prompt_version=prefilter_prompt_version,
+            prefilter_schema_version=prefilter_schema_version,
+            prefilter_route_version=prefilter_route_version,
         )
         conn.execute(
             """
@@ -673,6 +757,8 @@ def activate_rollout_policy(
                 policy_version, mode, extraction_version,
                 prompt_version, schema_version, unitization_version,
                 hard_cue_inventory_version, batch_concurrency,
+                prefilter_mode, prefilter_prompt_version,
+                prefilter_schema_version, prefilter_route_version,
                 activated_by,
                 eval_run_identity, eval_dataset_version,
                 eval_dataset_sha256, shadow_batch_id,
@@ -683,7 +769,11 @@ def activate_rollout_policy(
                 %(prompt_version)s, %(schema_version)s,
                 %(unitization_version)s,
                 %(hard_cue_inventory_version)s,
-                %(batch_concurrency)s, %(activated_by)s,
+                %(batch_concurrency)s,
+                %(prefilter_mode)s, %(prefilter_prompt_version)s,
+                %(prefilter_schema_version)s,
+                %(prefilter_route_version)s,
+                %(activated_by)s,
                 %(eval_run_identity)s, %(eval_dataset_version)s,
                 %(eval_dataset_sha256)s, %(shadow_batch_id)s,
                 %(shadow_review_sha256)s, %(predecessor_policy_version)s,

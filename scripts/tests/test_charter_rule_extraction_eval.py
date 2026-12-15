@@ -18,6 +18,13 @@ MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
+from charter_rule_prefilter import (  # noqa: E402
+    RULE_PREFILTER_PROMPT_VERSION,
+    RULE_PREFILTER_ROUTE_VERSION,
+    RULE_PREFILTER_SCHEMA_VERSION,
+    evaluate_prefilter_activation,
+)
+
 DATASET = (
     ROOT
     / "data"
@@ -35,6 +42,21 @@ SHADOW_SNAPSHOT = (
 
 
 class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
+    @staticmethod
+    def _prefilter_policy():
+        return {
+            "prefilter_mode": "SHADOW",
+            "prefilter_prompt_version": (
+                RULE_PREFILTER_PROMPT_VERSION
+            ),
+            "prefilter_schema_version": (
+                RULE_PREFILTER_SCHEMA_VERSION
+            ),
+            "prefilter_route_version": (
+                RULE_PREFILTER_ROUTE_VERSION
+            ),
+        }
+
     def test_checked_in_dataset_is_immutable_and_has_required_coverage(
         self,
     ) -> None:
@@ -194,6 +216,114 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
             1,
         )
         self.assertEqual(report["gate_status"], "FAILED_QUALITY")
+
+    def test_prefilter_evaluation_uses_existing_golden_gate_and_zero_miss(
+        self,
+    ) -> None:
+        class AlwaysSafeSkip:
+            def prefilter_units(self, request):
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "route": "SAFE_SKIP",
+                            "confidence": 0.99,
+                            "reason_code": (
+                                "NO_ELIGIBILITY_CONTENT"
+                            ),
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        class ConservativePrefilter:
+            def prefilter_units(self, request):
+                units = []
+                for unit in request.units:
+                    extract = any(
+                        marker in unit.text
+                        for marker in ("仅限", "语种", "须为")
+                    )
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "route": (
+                                "EXTRACT"
+                                if extract
+                                else "SAFE_SKIP"
+                            ),
+                            "confidence": 0.99,
+                            "reason_code": (
+                                "ELIGIBILITY_CONTENT"
+                                if extract
+                                else "NO_ELIGIBILITY_CONTENT"
+                            ),
+                        }
+                    )
+                return {"units": units}
+
+        dataset = MODULE.load_dataset(DATASET)
+        unsafe = MODULE.evaluate_dataset(
+            dataset,
+            prefilter_model_factory=lambda _case: AlwaysSafeSkip(),
+            prefilter_policy=self._prefilter_policy(),
+        )
+        self.assertFalse(unsafe["prefilter"]["zero_miss"])
+        self.assertGreater(
+            unsafe["prefilter"]["false_safe_skip_count"],
+            0,
+        )
+        self.assertEqual(
+            evaluate_prefilter_activation(unsafe)["status"],
+            "BLOCKED",
+        )
+
+        signed_manifest = dict(dataset.manifest)
+        signed_manifest["owner_status"] = "SIGNED_OFF"
+        signed_manifest["partition_policy_version"] = (
+            "debug-holdout-v1"
+        )
+        signed_manifest["case_partitions"] = {
+            str(dataset.cases[0]["case_id"]): "DEBUG",
+            str(dataset.cases[1]["case_id"]): "HOLDOUT",
+        }
+        signed_manifest["thresholds"] = {
+            "hard_recall_min": 1.0,
+            "hard_precision_min": 1.0,
+            "scope_accuracy_min": 1.0,
+            "evidence_span_accuracy_min": 1.0,
+            "schema_recovery_rate_min": 1.0,
+            "unit_closure_rate_min": 1.0,
+            "duplicate_rate_max": 0.0,
+        }
+        signed = replace(dataset, manifest=signed_manifest)
+        safe_report = MODULE.evaluate_dataset(
+            signed,
+            prefilter_model_factory=lambda _case: (
+                ConservativePrefilter()
+            ),
+            prefilter_policy=self._prefilter_policy(),
+        )
+
+        self.assertEqual(safe_report["gate_status"], "PASS")
+        self.assertGreater(
+            safe_report["prefilter"][
+                "proposed_safe_skip_count"
+            ],
+            0,
+        )
+        self.assertTrue(
+            safe_report["prefilter"]["zero_miss"]
+        )
+        self.assertTrue(
+            safe_report["prefilter"]["shadow_consistent"]
+        )
+        self.assertEqual(
+            evaluate_prefilter_activation(
+                safe_report
+            )["status"],
+            "PASS",
+        )
 
     def test_shadow_comparison_is_isolated_and_lists_failure_units(
         self,

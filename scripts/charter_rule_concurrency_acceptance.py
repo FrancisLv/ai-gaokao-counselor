@@ -887,7 +887,9 @@ def activate_batch_concurrency_policy(
             """
             SELECT policy_version, extraction_version, prompt_version,
                    schema_version, unitization_version,
-                   hard_cue_inventory_version, batch_concurrency
+                   hard_cue_inventory_version, batch_concurrency,
+                   prefilter_mode, prefilter_prompt_version,
+                   prefilter_schema_version, prefilter_route_version
             FROM charter_rule_extraction_rollout_policy
             WHERE status = 'ACTIVE'
             FOR UPDATE
@@ -945,18 +947,41 @@ def activate_batch_concurrency_policy(
                 acceptance["semantic_report_sha256"]
             ),
         }
+        prefilter_mode = (
+            str(existing_policy["prefilter_mode"])
+            if existing_policy is not None
+            else "DISABLED"
+        )
+        prefilter_prompt_version = (
+            str(existing_policy["prefilter_prompt_version"])
+            if existing_policy is not None
+            else ""
+        )
+        prefilter_schema_version = (
+            str(existing_policy["prefilter_schema_version"])
+            if existing_policy is not None
+            else ""
+        )
+        prefilter_route_version = (
+            str(existing_policy["prefilter_route_version"])
+            if existing_policy is not None
+            else ""
+        )
         conn.execute(
             """
             INSERT INTO charter_rule_extraction_rollout_policy (
                 policy_version, mode, extraction_version,
                 prompt_version, schema_version, unitization_version,
                 hard_cue_inventory_version, batch_concurrency,
+                prefilter_mode, prefilter_prompt_version,
+                prefilter_schema_version, prefilter_route_version,
                 activated_by, eval_run_identity,
                 eval_dataset_version, eval_dataset_sha256,
                 shadow_batch_id, shadow_review_sha256,
                 predecessor_policy_version, status
             ) VALUES (
                 %s, 'SOURCE_UNIT', %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s,
                 %s, %s, %s, %s, %s::uuid, %s, NULLIF(%s, ''), 'ACTIVE'
             )
             """,
@@ -968,6 +993,10 @@ def activate_batch_concurrency_policy(
                 identity["unitization_version"],
                 identity["hard_cue_inventory_version"],
                 int(acceptance["concurrent_concurrency"]),
+                prefilter_mode,
+                prefilter_prompt_version,
+                prefilter_schema_version,
+                prefilter_route_version,
                 activated_by,
                 Jsonb(eval_identity),
                 "concurrency-acceptance:"
@@ -983,6 +1012,8 @@ def activate_batch_concurrency_policy(
             SELECT policy_version, mode, extraction_version,
                    prompt_version, schema_version, unitization_version,
                    hard_cue_inventory_version, batch_concurrency,
+                   prefilter_mode, prefilter_prompt_version,
+                   prefilter_schema_version, prefilter_route_version,
                    predecessor_policy_version, status
             FROM charter_rule_extraction_rollout_policy
             WHERE policy_version = %s
@@ -1056,12 +1087,15 @@ def activate_serial_concurrency_rollback(
                 policy_version, mode, extraction_version,
                 prompt_version, schema_version, unitization_version,
                 hard_cue_inventory_version, batch_concurrency,
+                prefilter_mode, prefilter_prompt_version,
+                prefilter_schema_version, prefilter_route_version,
                 activated_by, eval_run_identity,
                 eval_dataset_version, eval_dataset_sha256,
                 shadow_batch_id, shadow_review_sha256,
                 predecessor_policy_version, status
             ) VALUES (
                 %s, %s, %s, %s, %s, %s, %s, 1,
+                %s, %s, %s, %s,
                 %s, %s, 'concurrency-rollback', %s,
                 NULL, %s, %s, 'ACTIVE'
             )
@@ -1074,6 +1108,10 @@ def activate_serial_concurrency_rollback(
                 active["schema_version"],
                 active["unitization_version"],
                 active["hard_cue_inventory_version"],
+                active["prefilter_mode"],
+                active["prefilter_prompt_version"],
+                active["prefilter_schema_version"],
+                active["prefilter_route_version"],
                 activated_by,
                 Jsonb(
                     {
@@ -1094,6 +1132,8 @@ def activate_serial_concurrency_rollback(
             SELECT policy_version, mode, extraction_version,
                    prompt_version, schema_version, unitization_version,
                    hard_cue_inventory_version, batch_concurrency,
+                   prefilter_mode, prefilter_prompt_version,
+                   prefilter_schema_version, prefilter_route_version,
                    predecessor_policy_version, status
             FROM charter_rule_extraction_rollout_policy
             WHERE policy_version = %s

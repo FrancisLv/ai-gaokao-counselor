@@ -408,6 +408,84 @@ def extract_source_units(
     )
 
 
+def prefilter_source_units(
+    stub,
+    *,
+    batch_id: str,
+    config_release_id: str,
+    session_id: str,
+    run_id: str,
+    request,
+) -> dict[str, Any]:
+    units = [
+        {
+            "unit_id": unit.unit_id,
+            "rule_group_id": unit.rule_group_id,
+            "section_path": unit.section_path,
+            "unit_type": unit.unit_type,
+            "unit_role": unit.unit_role,
+            "text": unit.text,
+            "text_sha256": unit.text_sha256,
+            "context_text": "",
+        }
+        for unit in request.units
+    ]
+    units_json = json.dumps(
+        units,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    chat_request = llmgw_pb2.ChatRequest(
+        trace=common_pb2.Trace(
+            trace_id=f"rule-prefilter-units:{batch_id}",
+            session_id=session_id,
+            node="rule_prefilter",
+        ),
+        role="rule_prefilter",
+        messages=(
+            llmgw_pb2.Msg(
+                role="user",
+                content="只判断来源单元是否需要主模型抽取资格规则。",
+            ),
+        ),
+        temperature=0,
+        max_tokens=2048,
+        timeout_ms=0,
+        session_id=session_id,
+        run_id=run_id,
+        release_id=config_release_id,
+        logical_call_id=(
+            f"rule-prefilter-units:{batch_id}:"
+            f"{request.request_id}:{request.attempt_index}"
+        ),
+        prompt_template_key=request.prompt_key,
+        prompt_template_version=request.prompt_version,
+        response_schema_key=request.schema_key,
+        response_schema_version=request.schema_version,
+        data_classification="PUBLIC_DATA",
+        data_class=llmgw_pb2.PUBLIC_DATA,
+        prompt_variables={
+            "school_name": str(request.school_name),
+            "application_year": str(request.application_year),
+            "units_json": units_json,
+        },
+    )
+    response = stub.Chat(
+        chat_request,
+        metadata=(("x-principal-id", PRINCIPAL),),
+    )
+    if response.finish_reason == "length":
+        raise ValueError("RULE_PREFILTER_OUTPUT_TRUNCATED")
+    if not response.HasField("structured_output"):
+        raise ValueError(
+            "rule_prefilter_units returned no structured output"
+        )
+    return MessageToDict(
+        response.structured_output,
+        preserving_proto_field_name=True,
+    )
+
+
 def candidate_rows(
     chunk: dict[str, Any],
     output: dict[str, Any],

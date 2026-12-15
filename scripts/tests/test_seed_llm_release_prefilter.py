@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+SCRIPT = SCRIPT_DIR / "seed_llm_release.py"
+SPEC = importlib.util.spec_from_file_location(
+    "seed_llm_release_prefilter",
+    SCRIPT,
+)
+assert SPEC and SPEC.loader
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+
+class RulePrefilterSeedTests(unittest.TestCase):
+    def test_prefilter_has_independent_prompt_schema_and_route(self) -> None:
+        schema = MODULE.rule_prefilter_units_schema()
+
+        self.assertEqual(
+            MODULE.RULE_PREFILTER_PROMPT_KEY,
+            "m8_rule_prefilter_units",
+        )
+        self.assertEqual(
+            MODULE.RULE_PREFILTER_PROMPT_VERSION,
+            "v1",
+        )
+        self.assertEqual(
+            MODULE.RULE_PREFILTER_SCHEMA_KEY,
+            "m8_rule_prefilter_units_v1",
+        )
+        self.assertFalse(schema["additionalProperties"])
+        unit_schema = schema["properties"]["units"]["items"]
+        self.assertEqual(
+            set(unit_schema["required"]),
+            {
+                "unit_id",
+                "route",
+                "confidence",
+                "reason_code",
+            },
+        )
+        self.assertEqual(
+            set(unit_schema["properties"]["route"]["enum"]),
+            {"EXTRACT", "SAFE_SKIP"},
+        )
+        self.assertFalse(unit_schema["additionalProperties"])
+        self.assertNotIn("rules", unit_schema["properties"])
+        self.assertNotIn("requirement", unit_schema["properties"])
+        self.assertNotIn("expression", unit_schema["properties"])
+        self.assertIn(
+            "不得生成规则",
+            MODULE.RULE_PREFILTER_SYSTEM,
+        )
+        self.assertIn(
+            "SAFE_SKIP 仅用于",
+            MODULE.RULE_PREFILTER_SYSTEM,
+        )
+
+        route = MODULE.prefilter_route_definition()
+        self.assertEqual(route[0], "rule_prefilter")
+        self.assertEqual(route[2], "deepseek-flash")
+        self.assertEqual(route[3], [])
+        self.assertEqual(route[4], 2048)
+        self.assertEqual(route[7], ("PUBLIC_DATA",))
+
+
+if __name__ == "__main__":
+    unittest.main()
