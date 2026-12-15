@@ -9735,6 +9735,18 @@ Schema、模型、Skill 和并发调度不变。
   `CHARTER_STORAGE_DIR` 继续指向原对象目录，避免迁移历史章程对象。
 - 三项服务均为 `running`，Gateway `127.0.0.1:18002` 与前端 `5173` 端口正常。
 
+### 页面 404 修复
+
+- 首次切换后访问前端根路径和所有管理页面均返回 404。检查进程参数发现：macOS
+  `plutil -replace` 对 `ProgramArguments` 数组索引执行的是插入而不是替换，导致前端把
+  旧 Vite 脚本路径当成第二个入口参数，Gateway 和 worker 也残留了旧路径参数。
+- 使用 PlistBuddy 分别删除三条残留旧参数，重新加载三个 launchd 服务；前端进程现在只
+  执行部署 worktree 中的唯一 Vite 入口。
+- 修正后 `/`、`/admin/rules.html`、`/admin/charter-rule-review.html`、
+  `/admin/materials.html` 均返回 HTTP 200。Playwright 真实打开
+  `http://127.0.0.1:5173/admin/rules.html` 返回 200，标题为“规则审核后台 · 知愿”，
+  工作台正常渲染；唯一 401 为未登录员工会话的预期响应。
+
 ### 部署后核对
 
 - 中国农业大学章程身份、修订版、导入、抽取批次和模板均为 0；招生计划仍为 175 条；其他
