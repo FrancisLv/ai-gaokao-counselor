@@ -153,10 +153,12 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO rule_extraction_batch_progress (
 			batch_id, state, recovery_count,
-			last_failure_code, last_failure_message, retryable
+			last_failure_code, last_failure_message, retryable,
+			active_call_count
 		) VALUES (
 			$1::uuid, 'RECOVERING', 2,
-			'RULE_MODEL_SCHEMA_REJECTED', 'schema rejected', FALSE
+			'RULE_MODEL_SCHEMA_REJECTED', 'schema rejected', FALSE,
+			2
 		)`,
 		batchID,
 	); err != nil {
@@ -202,7 +204,8 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 		batch.RecoveryCount != 2 ||
 		batch.Retryable ||
 		batch.LastFailureCode != "RULE_MODEL_SCHEMA_REJECTED" ||
-		batch.ContentFailureCount != 1 {
+		batch.ContentFailureCount != 1 ||
+		batch.ActiveCallCount != 2 {
 		t.Fatalf("progress = %#v", batch)
 	}
 
@@ -218,7 +221,8 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 		loaded.ProgressState != "RECOVERING" ||
 		loaded.RecoveryCount != 2 ||
 		loaded.Retryable ||
-		loaded.ContentFailureCount != 1 {
+		loaded.ContentFailureCount != 1 ||
+		loaded.ActiveCallCount != 2 {
 		t.Fatalf("loaded progress = %#v", loaded)
 	}
 

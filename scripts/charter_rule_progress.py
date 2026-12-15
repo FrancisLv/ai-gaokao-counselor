@@ -28,7 +28,55 @@ class PostgresRuleExtractionProgressReporter:
                     last_failure_code = '',
                     last_failure_message = '',
                     retryable = FALSE,
+                    active_call_count = 0,
                     updated_at = clock_timestamp()
+                """,
+                (batch_id,),
+            )
+            conn.commit()
+
+    def record_call_started(
+        self,
+        *,
+        batch_id: str,
+    ) -> None:
+        with psycopg.connect(
+            self._dsn,
+            autocommit=False,
+        ) as conn:
+            conn.execute(
+                """
+                INSERT INTO rule_extraction_batch_progress (
+                    batch_id, state, recovery_count,
+                    last_failure_code, last_failure_message,
+                    retryable, active_call_count, updated_at
+                ) VALUES (
+                    %s::uuid, 'RUNNING', 0, '', '', FALSE, 1,
+                    clock_timestamp()
+                )
+                ON CONFLICT (batch_id) DO UPDATE SET
+                    active_call_count =
+                        rule_extraction_batch_progress.active_call_count + 1,
+                    updated_at = clock_timestamp()
+                """,
+                (batch_id,),
+            )
+            conn.commit()
+
+    def record_call_finished(self, *, batch_id: str) -> None:
+        with psycopg.connect(
+            self._dsn,
+            autocommit=False,
+        ) as conn:
+            conn.execute(
+                """
+                UPDATE rule_extraction_batch_progress
+                SET active_call_count = GREATEST(
+                        active_call_count - 1,
+                        0
+                    ),
+                    updated_at = clock_timestamp()
+                WHERE batch_id = %s::uuid
                 """,
                 (batch_id,),
             )
@@ -100,6 +148,7 @@ class PostgresRuleExtractionProgressReporter:
                     last_failure_message =
                         EXCLUDED.last_failure_message,
                     retryable = TRUE,
+                    active_call_count = 0,
                     updated_at = clock_timestamp()
                 """,
                 (

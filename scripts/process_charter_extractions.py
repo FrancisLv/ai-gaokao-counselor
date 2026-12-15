@@ -62,6 +62,7 @@ from charter_rule_extraction import (
 from charter_rule_checkpoint import (
     PostgresRuleExtractionCheckpointStore,
 )
+from charter_rule_extraction_concurrency import validate_batch_concurrency
 from charter_rule_progress import (
     PostgresRuleExtractionProgressReporter,
 )
@@ -1742,6 +1743,7 @@ def process_charter_batch(
     rollout_policy_version: str = "",
     rollout_role: str = "CONTROL",
     shadow_of_batch_id: str = "",
+    batch_concurrency: int = 1,
     prompt_version: str = "",
     schema_version: str = "",
     unitization_version: str = "",
@@ -1749,6 +1751,9 @@ def process_charter_batch(
     stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     selected_extraction = resolve_extraction_version(extraction_version)
+    resolved_batch_concurrency = validate_batch_concurrency(
+        batch_concurrency
+    )
     is_source_unit_extraction = (
         selected_extraction.extraction_version
         in SOURCE_UNIT_EXTRACTION_VERSIONS
@@ -1996,6 +2001,7 @@ def process_charter_batch(
                         version=selected_extraction.extraction_version,
                         extraction_skill=extraction_skill,
                         profile_fields=profile_fields,
+                        batch_concurrency=resolved_batch_concurrency,
                         prompt_version=(
                             prompt_version
                             or SOURCE_UNIT_PROMPT_VERSION
@@ -3812,6 +3818,11 @@ def process_pending_once(
                         selection.rollout_role
                         if selection is not None
                         else "CONTROL"
+                    ),
+                    batch_concurrency=(
+                        selection.batch_concurrency
+                        if selection is not None
+                        else 1
                     ),
                     prompt_version=(
                         selection.prompt_version

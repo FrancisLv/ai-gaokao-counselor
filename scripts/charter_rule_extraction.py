@@ -7,8 +7,10 @@ import math
 import random
 import re
 import sys
+import threading
 import time
 from collections.abc import Mapping
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -30,6 +32,7 @@ from charter_rule_checkpoint import (
     RuleExtractionCheckpointPlan,
     RuleExtractionCheckpointStore,
 )
+from charter_rule_extraction_concurrency import validate_batch_concurrency
 from charter_major_names import (
     canonical_major_name,
     merge_canonical_scope_items,
@@ -130,6 +133,7 @@ class CharterRuleExtractionPolicy:
     model_attempt_headroom_ratio: float = 0.3
     model_attempt_min_headroom: int = 8
     max_model_attempts: int = 0
+    batch_concurrency: int = 1
     transport_retry_backoff_seconds: float = 0.25
     transport_retry_jitter_ratio: float = 0.2
     prompt_key: str = SOURCE_UNIT_PROMPT_KEY
@@ -204,6 +208,16 @@ class ExtractionStopSignal(Protocol):
 
 
 class RuleExtractionProgressReporter(Protocol):
+    def record_call_started(
+        self,
+        *,
+        batch_id: str,
+    ) -> None:
+        ...
+
+    def record_call_finished(self, *, batch_id: str) -> None:
+        ...
+
     def record_recovery(
         self,
         *,
@@ -321,16 +335,50 @@ class _OriginalRuleUnitBatch:
     previous_context: str
 
 
+class _ExtractionStopped(Exception):
+    pass
+
+
+class _SharedJobAttemptBudget:
+    def __init__(self, *, attempts: int, limit: int) -> None:
+        self._attempts = attempts
+        self._limit = limit
+        self._lock = threading.Lock()
+
+    def reserve(self) -> int | None:
+        with self._lock:
+            if self._attempts >= self._limit:
+                return None
+            self._attempts += 1
+            return self._attempts
+
+    def has_capacity(self) -> bool:
+        with self._lock:
+            return self._attempts < self._limit
+
+
 @dataclass
 class _OriginalBatchAttemptBudget:
-    job_attempts: int
-    job_limit: int
+    job_budget: _SharedJobAttemptBudget
     batch_limit: int
     unit_limit: int
     batch_attempts: int = 0
     transport_retries: int = 0
     unit_attempts: dict[str, int] = field(default_factory=dict)
     recovery_path: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _OriginalBatchRun:
+    batch_index: int
+    outcomes: tuple[RuleUnitOutcome, ...] = ()
+    candidates: tuple[dict[str, Any], ...] = ()
+    interrupted: bool = False
+    error: Exception | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+    )
 
 
 @dataclass(frozen=True)
@@ -1833,6 +1881,8 @@ class SourceUnitCharterRuleExtraction:
         )
         checkpoints: dict[int, RuleExtractionCheckpoint] = {}
         offset = 0
+        identity: RuleExtractionCheckpointIdentity | None = None
+        context_sha256 = ""
         if checkpoint_store is not None:
             if execution is None:
                 raise ValueError(
@@ -1878,11 +1928,8 @@ class SourceUnitCharterRuleExtraction:
                 offset=offset,
             )
 
-        outcomes: list[RuleUnitOutcome] = []
-        candidates: list[dict[str, Any]] = []
-        job_attempts = sum(
-            checkpoint.attempt_count
-            for checkpoint in checkpoints.values()
+        batch_concurrency = validate_batch_concurrency(
+            request.policy.batch_concurrency
         )
         attempt_limit = source_unit_model_attempt_limit(
             request.policy,
@@ -1894,6 +1941,17 @@ class SourceUnitCharterRuleExtraction:
             raise ValueError("RULE_MODEL_TRANSPORT_BACKOFF_INVALID")
         if request.policy.transport_retry_jitter_ratio < 0:
             raise ValueError("RULE_MODEL_TRANSPORT_JITTER_INVALID")
+        job_budget = _SharedJobAttemptBudget(
+            attempts=sum(
+                checkpoint.attempt_count
+                for checkpoint in checkpoints.values()
+            ),
+            limit=attempt_limit,
+        )
+        results_by_index: dict[int, _OriginalBatchRun] = {}
+        pending_batches: list[
+            tuple[int, _OriginalRuleUnitBatch]
+        ] = []
         for batch_index, original_batch in enumerate(original_batches):
             global_batch_index = offset + batch_index
             checkpoint = checkpoints.get(global_batch_index)
@@ -1913,37 +1971,184 @@ class SourceUnitCharterRuleExtraction:
                             "RULE_EXTRACTION_CHECKPOINT_OUTCOME_MISSING:"
                             + unit.unit_id
                         )
-                    outcomes.append(outcome)
-                candidates.extend(
-                    dict(candidate)
-                    for candidate in checkpoint.candidates
+                results_by_index[batch_index] = _OriginalBatchRun(
+                    batch_index=batch_index,
+                    outcomes=tuple(
+                        outcome_by_id[unit.unit_id]
+                        for unit in original_batch.model_units
+                    ),
+                    candidates=tuple(
+                        dict(candidate)
+                        for candidate in checkpoint.candidates
+                    ),
                 )
                 continue
-            if (
-                execution is not None
-                and execution.stop_event is not None
-                and execution.stop_event.is_set()
-            ):
-                return self._interrupted_result(
-                    request=request,
-                    source_units=source_units,
-                    cue_inventory=cue_inventory,
+            pending_batches.append((batch_index, original_batch))
+
+        checkpoint_lock = threading.Lock()
+        interrupted = False
+        errors_by_index: dict[int, Exception] = {}
+        if batch_concurrency == 1:
+            for batch_index, original_batch in pending_batches:
+                if (
+                    execution is not None
+                    and execution.stop_event is not None
+                    and execution.stop_event.is_set()
+                ):
+                    interrupted = True
+                    break
+                run = self._process_original_batch(
+                    request,
+                    original_batch,
+                    batch_index=batch_index,
+                    global_batch_index=offset + batch_index,
                     snapshot=snapshot,
-                    original_batch_count=len(original_batches),
+                    job_budget=job_budget,
+                    checkpoint_store=checkpoint_store,
+                    identity=identity,
+                    context_sha256=context_sha256,
+                    execution=execution,
+                    scoped_outcomes=scoped_outcomes,
+                    checkpoint_lock=checkpoint_lock,
                 )
-            batch_unit_count = len(original_batch.model_units)
-            budget = _OriginalBatchAttemptBudget(
-                job_attempts=job_attempts,
-                job_limit=attempt_limit,
-                batch_limit=source_unit_batch_attempt_limit(
-                    request.policy,
-                    batch_unit_count,
-                ),
-                unit_limit=source_unit_attempt_limit(
-                    request.policy,
-                    batch_unit_count,
-                ),
+                if run.error is not None:
+                    raise run.error
+                if run.interrupted:
+                    interrupted = True
+                    break
+                results_by_index[batch_index] = run
+        else:
+            next_pending = 0
+            running = {}
+            with ThreadPoolExecutor(
+                max_workers=batch_concurrency
+            ) as executor:
+                while next_pending < len(pending_batches) or running:
+                    while (
+                        not (
+                            execution is not None
+                            and execution.stop_event is not None
+                            and execution.stop_event.is_set()
+                        )
+                        and not errors_by_index
+                        and next_pending < len(pending_batches)
+                        and len(running) < batch_concurrency
+                    ):
+                        batch_index, original_batch = pending_batches[
+                            next_pending
+                        ]
+                        next_pending += 1
+                        future = executor.submit(
+                            self._process_original_batch,
+                            request,
+                            original_batch,
+                            batch_index=batch_index,
+                            global_batch_index=(
+                                offset + batch_index
+                            ),
+                            snapshot=snapshot,
+                            job_budget=job_budget,
+                            checkpoint_store=checkpoint_store,
+                            identity=identity,
+                            context_sha256=context_sha256,
+                            execution=execution,
+                            scoped_outcomes=scoped_outcomes,
+                            checkpoint_lock=checkpoint_lock,
+                        )
+                        running[future] = batch_index
+                    if not running:
+                        if next_pending < len(pending_batches):
+                            interrupted = True
+                        break
+                    completed, _ = wait(
+                        running,
+                        return_when=FIRST_COMPLETED,
+                    )
+                    for future in completed:
+                        batch_index = running.pop(future)
+                        try:
+                            run = future.result()
+                        except Exception as exc:
+                            errors_by_index[batch_index] = exc
+                            continue
+                        if run.error is not None:
+                            errors_by_index[batch_index] = run.error
+                        elif run.interrupted:
+                            interrupted = True
+                        else:
+                            results_by_index[batch_index] = run
+                if (
+                    not errors_by_index
+                    and next_pending < len(pending_batches)
+                ):
+                    interrupted = True
+
+        if errors_by_index:
+            raise errors_by_index[min(errors_by_index)]
+        if interrupted:
+            return self._interrupted_result(
+                request=request,
+                source_units=source_units,
+                cue_inventory=cue_inventory,
+                snapshot=snapshot,
+                original_batch_count=len(original_batches),
             )
+        outcomes: list[RuleUnitOutcome] = []
+        candidates: list[dict[str, Any]] = []
+        for batch_index in sorted(results_by_index):
+            run = results_by_index[batch_index]
+            outcomes.extend(run.outcomes)
+            candidates.extend(
+                dict(candidate) for candidate in run.candidates
+            )
+        outcomes, candidates = self._finalize_unit_extraction(
+            request=request,
+            units=tuple(units),
+            model_units=tuple(model_units),
+            scoped_outcomes=scoped_outcomes,
+            outcomes=outcomes,
+            candidates=candidates,
+        )
+        return outcomes, candidates, len(original_batches)
+
+    def _process_original_batch(
+        self,
+        request: CharterRuleExtractionRequest,
+        original_batch: _OriginalRuleUnitBatch,
+        *,
+        batch_index: int,
+        global_batch_index: int,
+        snapshot: str,
+        job_budget: _SharedJobAttemptBudget,
+        checkpoint_store: RuleExtractionCheckpointStore | None,
+        identity: RuleExtractionCheckpointIdentity | None,
+        context_sha256: str,
+        execution: CharterRuleExtractionExecutionContext | None,
+        scoped_outcomes: Mapping[str, RuleUnitOutcome],
+        checkpoint_lock: threading.Lock,
+    ) -> _OriginalBatchRun:
+        if (
+            execution is not None
+            and execution.stop_event is not None
+            and execution.stop_event.is_set()
+        ):
+            return _OriginalBatchRun(
+                batch_index=batch_index,
+                interrupted=True,
+            )
+        batch_unit_count = len(original_batch.model_units)
+        budget = _OriginalBatchAttemptBudget(
+            job_budget=job_budget,
+            batch_limit=source_unit_batch_attempt_limit(
+                request.policy,
+                batch_unit_count,
+            ),
+            unit_limit=source_unit_attempt_limit(
+                request.policy,
+                batch_unit_count,
+            ),
+        )
+        try:
             if original_batch.model_units:
                 (
                     batch_outcomes,
@@ -1959,10 +2164,11 @@ class SourceUnitCharterRuleExtraction:
                 )
             else:
                 batch_outcomes, batch_candidates = [], []
-            job_attempts = budget.job_attempts
-            outcomes.extend(batch_outcomes)
-            candidates.extend(batch_candidates)
-            if checkpoint_store is not None and execution is not None:
+            if (
+                checkpoint_store is not None
+                and execution is not None
+                and identity is not None
+            ):
                 checkpoint_outcomes = {
                     outcome.unit_id: outcome
                     for outcome in batch_outcomes
@@ -1982,37 +2188,46 @@ class SourceUnitCharterRuleExtraction:
                     ordered_checkpoint_outcomes.append(
                         self._outcome_to_checkpoint_dict(outcome)
                     )
-                checkpoint_store.save(
-                    RuleExtractionCheckpoint(
-                        batch_id=execution.batch_id,
-                        initial_batch_index=global_batch_index,
-                        source_revision_id=(
-                            request.charter.source_revision_id
-                        ),
-                        identity=identity,
-                        context_sha256=context_sha256,
-                        unit_ids=tuple(
-                            unit.unit_id
-                            for unit in original_batch.units
-                        ),
-                        outcomes=tuple(ordered_checkpoint_outcomes),
-                        candidates=tuple(
-                            dict(candidate)
-                            for candidate in batch_candidates
-                        ),
-                        attempt_count=budget.batch_attempts,
-                        recovery_path=tuple(budget.recovery_path),
-                    )
+                checkpoint = RuleExtractionCheckpoint(
+                    batch_id=execution.batch_id,
+                    initial_batch_index=global_batch_index,
+                    source_revision_id=(
+                        request.charter.source_revision_id
+                    ),
+                    identity=identity,
+                    context_sha256=context_sha256,
+                    unit_ids=tuple(
+                        unit.unit_id
+                        for unit in original_batch.units
+                    ),
+                    outcomes=tuple(ordered_checkpoint_outcomes),
+                    candidates=tuple(
+                        dict(candidate)
+                        for candidate in batch_candidates
+                    ),
+                    attempt_count=budget.batch_attempts,
+                    recovery_path=tuple(budget.recovery_path),
                 )
-        outcomes, candidates = self._finalize_unit_extraction(
-            request=request,
-            units=tuple(units),
-            model_units=tuple(model_units),
-            scoped_outcomes=scoped_outcomes,
-            outcomes=outcomes,
-            candidates=candidates,
+                with checkpoint_lock:
+                    checkpoint_store.save(checkpoint)
+        except _ExtractionStopped:
+            return _OriginalBatchRun(
+                batch_index=batch_index,
+                interrupted=True,
+            )
+        except Exception as exc:
+            return _OriginalBatchRun(
+                batch_index=batch_index,
+                error=exc,
+            )
+        return _OriginalBatchRun(
+            batch_index=batch_index,
+            outcomes=tuple(batch_outcomes),
+            candidates=tuple(
+                dict(candidate)
+                for candidate in batch_candidates
+            ),
         )
-        return outcomes, candidates, len(original_batches)
 
     def _original_unit_batches(
         self,
@@ -2972,18 +3187,6 @@ class SourceUnitCharterRuleExtraction:
     ]:
         singleton_attempts = 0
         while True:
-            if budget.job_attempts >= budget.job_limit:
-                return (
-                    self._batch_failure_outcomes(
-                        units,
-                        "RULE_MODEL_ATTEMPT_LIMIT",
-                        "RULE_MODEL_ATTEMPT_LIMIT",
-                        split_depth=depth,
-                        budget=budget,
-                    ),
-                    [],
-                    budget,
-                )
             if budget.batch_attempts >= budget.batch_limit:
                 return (
                     self._batch_failure_outcomes(
@@ -3030,21 +3233,35 @@ class SourceUnitCharterRuleExtraction:
                     remaining_candidates,
                     budget,
                 )
+            self._raise_if_stopped(request)
+            job_attempt = budget.job_budget.reserve()
+            if job_attempt is None:
+                return (
+                    self._batch_failure_outcomes(
+                        units,
+                        "RULE_MODEL_ATTEMPT_LIMIT",
+                        "RULE_MODEL_ATTEMPT_LIMIT",
+                        split_depth=depth,
+                        budget=budget,
+                    ),
+                    [],
+                    budget,
+                )
             if len(units) == 1:
                 singleton_attempts += 1
-            budget.job_attempts += 1
             budget.batch_attempts += 1
             for unit in units:
                 budget.unit_attempts[unit.unit_id] = (
                     budget.unit_attempts.get(unit.unit_id, 0) + 1
                 )
+            self._record_call_started(request)
             try:
                 outcomes, candidates = self._extract_complete_batch(
                     request,
                     units,
                     snapshot,
                     depth=depth,
-                    attempt_count=budget.job_attempts,
+                    attempt_count=job_attempt,
                     unit_attempts=budget.unit_attempts,
                     previous_context=previous_context,
                 )
@@ -3053,6 +3270,7 @@ class SourceUnitCharterRuleExtraction:
                 if (
                     budget.transport_retries >= 1
                     or not self._batch_can_attempt(units, budget)
+                    or not budget.job_budget.has_capacity()
                 ):
                     raise
                 failure_code = str(
@@ -3088,7 +3306,7 @@ class SourceUnitCharterRuleExtraction:
                 if len(units) > 1:
                     if (
                         depth >= request.policy.max_split_depth
-                        or budget.job_attempts >= budget.job_limit
+                        or not budget.job_budget.has_capacity()
                         or budget.batch_attempts >= budget.batch_limit
                     ):
                         return (
@@ -3150,6 +3368,7 @@ class SourceUnitCharterRuleExtraction:
                     singleton_attempts
                     < request.policy.max_singleton_attempts
                     and self._batch_can_attempt(units, budget)
+                    and budget.job_budget.has_capacity()
                 ):
                     self._record_recovery_progress(
                         request,
@@ -3181,14 +3400,14 @@ class SourceUnitCharterRuleExtraction:
                     [],
                     budget,
                 )
+            finally:
+                self._record_call_finished(request)
 
     @staticmethod
     def _batch_can_attempt(
         units: tuple[RuleSourceUnit, ...],
         budget: _OriginalBatchAttemptBudget,
     ) -> bool:
-        if budget.job_attempts >= budget.job_limit:
-            return False
         if budget.batch_attempts >= budget.batch_limit:
             return False
         return all(
@@ -3234,6 +3453,46 @@ class SourceUnitCharterRuleExtraction:
             raise ValueError("RULE_MODEL_TRANSPORT_JITTER_INVALID")
         base = backoff * (2 ** max(0, attempt_number - 1))
         return base + random.uniform(0, base * jitter_ratio)
+
+    @staticmethod
+    def _raise_if_stopped(
+        request: CharterRuleExtractionRequest,
+    ) -> None:
+        execution = request.execution
+        if (
+            execution is not None
+            and execution.stop_event is not None
+            and execution.stop_event.is_set()
+        ):
+            raise _ExtractionStopped()
+
+    @staticmethod
+    def _record_call_started(
+        request: CharterRuleExtractionRequest,
+    ) -> None:
+        execution = request.execution
+        if (
+            execution is None
+            or execution.progress_reporter is None
+        ):
+            return
+        execution.progress_reporter.record_call_started(
+            batch_id=execution.batch_id,
+        )
+
+    @staticmethod
+    def _record_call_finished(
+        request: CharterRuleExtractionRequest,
+    ) -> None:
+        execution = request.execution
+        if (
+            execution is None
+            or execution.progress_reporter is None
+        ):
+            return
+        execution.progress_reporter.record_call_finished(
+            batch_id=execution.batch_id,
+        )
 
     @staticmethod
     def _record_recovery_progress(

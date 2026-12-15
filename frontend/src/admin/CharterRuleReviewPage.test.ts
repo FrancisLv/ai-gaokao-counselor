@@ -502,6 +502,7 @@ describe("charter rule review page", () => {
       elapsedSeconds: 125,
       progressState: "RECOVERING",
       recoveryCount: 2,
+      activeCallCount: 2,
       retryable: false,
       lastFailureCode: "RULE_MODEL_SCHEMA_REJECTED",
     };
@@ -555,6 +556,13 @@ describe("charter rule review page", () => {
     expect(wrapper.text()).toContain("2 分 5 秒");
     expect(wrapper.text()).toContain("恢复次数");
     expect(wrapper.text()).toContain("2");
+    expect(wrapper.text()).toContain("在途调用");
+    const activeCallLabel = wrapper
+      .findAll("dt")
+      .find((item) => item.text() === "在途调用");
+    expect(
+      activeCallLabel?.element.nextElementSibling?.textContent?.trim(),
+    ).toBe("2");
     expect(wrapper.text()).toContain("model");
     expect(wrapper.text()).toContain("当前不会展示半成品规则");
     expect(reviewRequests).toBe(0);

@@ -159,6 +159,48 @@ class CharterRuleProgressIntegrationTests(unittest.TestCase):
         self.assertEqual(row["last_failure_code"], "")
         self.assertFalse(row["retryable"])
 
+    def test_progress_reporter_tracks_active_concurrent_calls(self) -> None:
+        reporter = PostgresRuleExtractionProgressReporter(self.dsn)
+        reporter.record_running(batch_id=self.batch_id)
+        reporter.record_call_started(
+            batch_id=self.batch_id,
+        )
+        reporter.record_call_started(
+            batch_id=self.batch_id,
+        )
+
+        with psycopg.connect(
+            self.dsn,
+            row_factory=dict_row,
+        ) as conn:
+            row = conn.execute(
+                """
+                SELECT active_call_count
+                FROM rule_extraction_batch_progress
+                WHERE batch_id = %s::uuid
+                """,
+                (self.batch_id,),
+            ).fetchone()
+        self.assertEqual(row["active_call_count"], 2)
+
+        reporter.record_call_finished(batch_id=self.batch_id)
+        reporter.record_call_finished(batch_id=self.batch_id)
+        reporter.record_call_finished(batch_id=self.batch_id)
+
+        with psycopg.connect(
+            self.dsn,
+            row_factory=dict_row,
+        ) as conn:
+            row = conn.execute(
+                """
+                SELECT active_call_count
+                FROM rule_extraction_batch_progress
+                WHERE batch_id = %s::uuid
+                """,
+                (self.batch_id,),
+            ).fetchone()
+        self.assertEqual(row["active_call_count"], 0)
+
     def test_worker_keeps_infrastructure_failure_retryable_without_coverage(
         self,
     ) -> None:
