@@ -1374,8 +1374,11 @@ export async function setAdminCharterRuleSourceUnitDisposition(input: {
   batchId: string;
   docId: string;
   unitId: string;
-  disposition: "NO_RULE_EXPLAINED" | "MANUAL_EXCLUSION";
-  reasonCode?: "PROFILE_FIELD_UNSUPPORTED" | "PLAN_MAJOR_NOT_OFFERED" | "OUT_OF_V1_SCOPE";
+  disposition:
+    | "NO_RULE_EXPLAINED"
+    | "OUT_OF_V1_SCOPE"
+    | "MANUAL_EXCLUSION";
+  reasonCode?: "PROFILE_FIELD_UNSUPPORTED" | "PLAN_MAJOR_NOT_OFFERED";
   rationale: string;
   affectedMajorNames?: string[];
   idempotencyKey: string;

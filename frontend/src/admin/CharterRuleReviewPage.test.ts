@@ -359,6 +359,126 @@ function eligibilityAdvisoryReviewPayload() {
   return payload;
 }
 
+function unsupportedSourceUnitReviewPayload() {
+  const payload = reviewPayload() as any;
+  const text = "第十九条 特殊条件\n婚姻状况须符合特殊要求。";
+  payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+  payload.batch.candidate_count = 0;
+  payload.review_validity = "STALE";
+  payload.review_blockers = [];
+  payload.candidates = [];
+  payload.full_text = text;
+  payload.documents[0].candidate_count = 0;
+  payload.selected_document.candidate_count = 0;
+  payload.source_units = [
+    {
+      unit_id: "rsu_eeeeeeeeeeeeeeeeeeeeeeee",
+      clause_group_id: "rsg_eeeeeeeeeeeeeeeeeeeeeeee",
+      source_section: "第二章 录取规则 > 第十九条 特殊条件",
+      start: 0,
+      end: text.length,
+      text,
+      text_sha256: "a".repeat(64),
+      unit_type: "ARTICLE",
+      unit_role: "BODY",
+      hard_cue: false,
+      hard_cue_kinds: [],
+      disposition: "UNSUPPORTED",
+      failure_code: "RULE_MODEL_SCHEMA_REJECTED",
+      failure_message: "供应商输出不符合已注册 response schema",
+      candidate_ids: [],
+    },
+  ];
+  payload.coverage = {
+    extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+    unitization_version: "source-units-v5",
+    hard_cue_inventory_version: "hard-cues-v4",
+    source_snapshot_sha256: "c".repeat(64),
+    unit_snapshot_sha256: "d".repeat(64),
+    ledger_sha256: "e".repeat(64),
+    total_units: 1,
+    hard_cue_units: 0,
+    disposed_units: 0,
+    unresolved_units: 1,
+    unresolved_zero_candidate_units: 0,
+    rule_units: 0,
+    advisory_units: 0,
+    not_relevant_units: 0,
+    out_of_v1_scope_units: 0,
+    unsupported_units: 1,
+    no_rule_explained_units: 0,
+    manual_exclusion_units: 0,
+    candidate_count: 0,
+  };
+  return payload;
+}
+
+function stubExceptionReviewFetch(
+  payload: any,
+  disposedRequests: Record<string, unknown>[],
+) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/v1/admin/auth/session") {
+        return jsonResponse({ roles: ["RULE_REVIEWER"] });
+      }
+      if (url.pathname === "/v1/admin/rule-extraction-batches") {
+        return jsonResponse({
+          batches: [
+            batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+          ],
+        });
+      }
+      if (
+        url.pathname ===
+        "/v1/admin/charter-rule-sets/available-provinces"
+      ) {
+        return jsonResponse({ provinces: ["湖南"] });
+      }
+      if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+        return jsonResponse({ rule_set: null });
+      }
+      if (
+        url.pathname === "/v1/admin/charter-rule-reviews/batch-1" &&
+        (!init?.method || init.method === "GET")
+      ) {
+        return jsonResponse(payload);
+      }
+      if (
+        url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1/source-units/rsu_eeeeeeeeeeeeeeeeeeeeeeee:dispose" &&
+        init?.method === "POST"
+      ) {
+        const body = JSON.parse(String(init.body || "{}"));
+        disposedRequests.push(body);
+        const unit = payload.source_units[0];
+        unit.disposition = body.disposition;
+        unit.disposition_source = "MANUAL_REVIEW";
+        unit.disposition_rationale = body.rationale;
+        unit.failure_code = "";
+        unit.failure_message = "";
+        if (body.disposition === "MANUAL_EXCLUSION") {
+          unit.exception_reason_code = body.reason_code;
+          unit.affected_major_names = body.affected_major_names ?? [];
+        }
+        payload.coverage.disposed_units = 1;
+        payload.coverage.unresolved_units = 0;
+        payload.coverage.unsupported_units = 0;
+        payload.coverage.no_rule_explained_units =
+          body.disposition === "NO_RULE_EXPLAINED" ? 1 : 0;
+        payload.coverage.out_of_v1_scope_units =
+          body.disposition === "OUT_OF_V1_SCOPE" ? 1 : 0;
+        payload.coverage.manual_exclusion_units =
+          body.disposition === "MANUAL_EXCLUSION" ? 1 : 0;
+        return jsonResponse(payload);
+      }
+      throw new Error(`unexpected request: ${url.toString()}`);
+    }),
+  );
+}
+
 describe("charter rule review page", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -2770,6 +2890,15 @@ describe("charter rule review page", () => {
     expect(resolve).toBeTruthy();
     await resolve!.trigger("click");
     const modal = wrapper.get(".charter-feedback-modal");
+    expect(modal.text()).toContain("请先选择处置类型");
+    expect(modal.findAll("textarea")).toHaveLength(0);
+    await modal
+      .get('input[type="radio"][value="MANUAL_EXCLUSION"]')
+      .setValue();
+    expect(
+      modal.find('option[value="OUT_OF_V1_SCOPE"]').exists(),
+    ).toBe(false);
+    expect(modal.text()).not.toContain("不属于当前 V1 可执行范围");
     await modal
       .findAll("textarea")[0]
       .setValue("特殊专业");
@@ -2786,6 +2915,100 @@ describe("charter rule review page", () => {
     );
     expect(wrapper.get(".charter-feedback-result").text()).toContain(
       "特殊专业",
+    );
+    wrapper.unmount();
+  });
+
+  it("records no-rule explained without affected majors", async () => {
+    const payload = unsupportedSourceUnitReviewPayload();
+    const requests: Record<string, unknown>[] = [];
+    stubExceptionReviewFetch(payload, requests);
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    const resolve = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "处理异常");
+    expect(resolve).toBeTruthy();
+    await resolve!.trigger("click");
+
+    const modal = wrapper.get(".charter-feedback-modal");
+    expect(modal.text()).toContain("无需规则");
+    expect(modal.text()).toContain("超出 V1 范围");
+    expect(modal.text()).toContain("人工排除");
+    expect(modal.findAll("textarea")).toHaveLength(0);
+
+    await modal
+      .get('input[type="radio"][value="MANUAL_EXCLUSION"]')
+      .setValue();
+    await modal
+      .findAll("textarea")[0]
+      .setValue("临时填写的专业");
+    await modal
+      .get('input[type="radio"][value="NO_RULE_EXPLAINED"]')
+      .setValue();
+
+    expect(modal.text()).not.toContain("受影响专业");
+    expect(modal.findAll("textarea")).toHaveLength(1);
+    await modal
+      .get("textarea")
+      .setValue("该条不构成报考资格要求。");
+    await modal
+      .findAll("button")
+      .find((button) => button.text() === "确认无需规则")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].disposition).toBe("NO_RULE_EXPLAINED");
+    expect(requests[0].rationale).toBe(
+      "该条不构成报考资格要求。",
+    );
+    expect(requests[0].reason_code).toBeUndefined();
+    expect(requests[0].affected_major_names).toBeUndefined();
+    expect(wrapper.get(".charter-feedback-result").text()).toContain(
+      "无需规则已记录",
+    );
+    expect(wrapper.get(".charter-feedback-result").text()).toContain(
+      "不会排除任何专业",
+    );
+    wrapper.unmount();
+  });
+
+  it("records out-of-v1 scope without affected majors", async () => {
+    const payload = unsupportedSourceUnitReviewPayload();
+    const requests: Record<string, unknown>[] = [];
+    stubExceptionReviewFetch(payload, requests);
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "处理异常")!
+      .trigger("click");
+    const modal = wrapper.get(".charter-feedback-modal");
+    await modal
+      .get('input[type="radio"][value="OUT_OF_V1_SCOPE"]')
+      .setValue();
+    expect(modal.text()).not.toContain("受影响专业");
+    expect(modal.findAll("textarea")).toHaveLength(1);
+    await modal
+      .get("textarea")
+      .setValue("艺术类招生不属于 V1 普通本科范围。");
+    await modal
+      .findAll("button")
+      .find((button) => button.text() === "确认 V1 范围外")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(requests[0].disposition).toBe("OUT_OF_V1_SCOPE");
+    expect(requests[0].reason_code).toBeUndefined();
+    expect(requests[0].affected_major_names).toBeUndefined();
+    expect(wrapper.get(".charter-feedback-result").text()).toContain(
+      "已标记为超出 V1 范围",
+    );
+    expect(wrapper.get(".charter-feedback-result").text()).toContain(
+      "不会生成规则",
     );
     wrapper.unmount();
   });

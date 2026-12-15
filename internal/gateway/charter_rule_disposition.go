@@ -53,6 +53,69 @@ type CharterRuleSourceUnitDispositionInput struct {
 	IdempotencyKey     string
 }
 
+func normalizeCharterRuleSourceUnitDispositionInput(
+	input CharterRuleSourceUnitDispositionInput,
+) (CharterRuleSourceUnitDispositionInput, error) {
+	input.BatchID = strings.TrimSpace(input.BatchID)
+	input.DocID = strings.TrimSpace(input.DocID)
+	input.UnitID = strings.TrimSpace(input.UnitID)
+	input.Disposition = strings.TrimSpace(input.Disposition)
+	input.ReasonCode = strings.TrimSpace(input.ReasonCode)
+	input.Rationale = strings.TrimSpace(input.Rationale)
+	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
+	if input.BatchID == "" ||
+		input.DocID == "" ||
+		input.UnitID == "" ||
+		input.IdempotencyKey == "" ||
+		input.Rationale == "" {
+		return CharterRuleSourceUnitDispositionInput{}, ErrAdminConflict
+	}
+	switch input.Disposition {
+	case "NO_RULE_EXPLAINED", "OUT_OF_V1_SCOPE":
+		input.ReasonCode = ""
+		input.AffectedMajorNames = nil
+	case "MANUAL_EXCLUSION":
+		switch input.ReasonCode {
+		case "PROFILE_FIELD_UNSUPPORTED",
+			"PLAN_MAJOR_NOT_OFFERED":
+		default:
+			return CharterRuleSourceUnitDispositionInput{}, ErrAdminConflict
+		}
+		names := make([]string, 0, len(input.AffectedMajorNames))
+		seen := map[string]bool{}
+		for _, name := range input.AffectedMajorNames {
+			name = strings.TrimSpace(name)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+		if len(names) == 0 {
+			return CharterRuleSourceUnitDispositionInput{}, ErrAdminConflict
+		}
+		input.AffectedMajorNames = names
+	default:
+		return CharterRuleSourceUnitDispositionInput{}, ErrAdminConflict
+	}
+	return input, nil
+}
+
+func validateCharterRuleSourceUnitDispositionTransition(
+	current string,
+	desired string,
+) error {
+	if current == "RULE" {
+		return ErrAdminConflict
+	}
+	if (desired == "MANUAL_EXCLUSION" ||
+		desired == "OUT_OF_V1_SCOPE") &&
+		current != "UNSUPPORTED" {
+		return ErrAdminConflict
+	}
+	return nil
+}
+
 type manualExclusionOffer struct {
 	Province        string `json:"province"`
 	ApplicationYear int    `json:"application_year"`
@@ -78,49 +141,13 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
 		return CharterRuleReview{}, err
 	}
-	input.BatchID = strings.TrimSpace(input.BatchID)
-	input.DocID = strings.TrimSpace(input.DocID)
-	input.UnitID = strings.TrimSpace(input.UnitID)
-	input.Disposition = strings.TrimSpace(input.Disposition)
-	input.ReasonCode = strings.TrimSpace(input.ReasonCode)
-	input.Rationale = strings.TrimSpace(input.Rationale)
-	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
-	if input.BatchID == "" ||
-		input.DocID == "" ||
-		input.UnitID == "" ||
-		input.IdempotencyKey == "" {
-		return CharterRuleReview{}, ErrAdminConflict
+	normalized, err := normalizeCharterRuleSourceUnitDispositionInput(
+		input,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
 	}
-	if input.Disposition != "NO_RULE_EXPLAINED" &&
-		input.Disposition != "MANUAL_EXCLUSION" {
-		return CharterRuleReview{}, ErrAdminConflict
-	}
-	if input.Rationale == "" {
-		return CharterRuleReview{}, ErrAdminConflict
-	}
-	if input.Disposition == "MANUAL_EXCLUSION" {
-		switch input.ReasonCode {
-		case "PROFILE_FIELD_UNSUPPORTED",
-			"PLAN_MAJOR_NOT_OFFERED",
-			"OUT_OF_V1_SCOPE":
-		default:
-			return CharterRuleReview{}, ErrAdminConflict
-		}
-		names := make([]string, 0, len(input.AffectedMajorNames))
-		seen := map[string]bool{}
-		for _, name := range input.AffectedMajorNames {
-			name = strings.TrimSpace(name)
-			if name == "" || seen[name] {
-				continue
-			}
-			seen[name] = true
-			names = append(names, name)
-		}
-		if len(names) == 0 {
-			return CharterRuleReview{}, ErrAdminConflict
-		}
-		input.AffectedMajorNames = names
-	}
+	input = normalized
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -166,12 +193,11 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 	} else if err != nil {
 		return CharterRuleReview{}, err
 	} else {
-		if currentDisposition == "RULE" {
-			return CharterRuleReview{}, ErrAdminConflict
-		}
-		if input.Disposition == "MANUAL_EXCLUSION" &&
-			currentDisposition != "UNSUPPORTED" {
-			return CharterRuleReview{}, ErrAdminConflict
+		if err := validateCharterRuleSourceUnitDispositionTransition(
+			currentDisposition,
+			input.Disposition,
+		); err != nil {
+			return CharterRuleReview{}, err
 		}
 		revision++
 	}

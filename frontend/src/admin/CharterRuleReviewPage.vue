@@ -113,14 +113,23 @@ const feedbackResult = ref<{
 const completeReviewConfirmOpen = ref(false);
 const completeReviewSubmitting = ref(false);
 const exceptionUnit = ref<CharterRuleReviewSourceUnit | null>(null);
+type ExceptionDisposition =
+  | "NO_RULE_EXPLAINED"
+  | "OUT_OF_V1_SCOPE"
+  | "MANUAL_EXCLUSION";
+const exceptionDisposition = ref<ExceptionDisposition | "">("");
 const exceptionReasonCode = ref<
-  "PROFILE_FIELD_UNSUPPORTED" | "PLAN_MAJOR_NOT_OFFERED" | "OUT_OF_V1_SCOPE"
+  "PROFILE_FIELD_UNSUPPORTED" | "PLAN_MAJOR_NOT_OFFERED"
 >("PROFILE_FIELD_UNSUPPORTED");
 const exceptionMajorNames = ref("");
 const exceptionNote = ref("");
 const exceptionSubmitting = ref(false);
 const exceptionError = ref("");
-const exceptionResult = ref<{ success: boolean; message: string } | null>(null);
+const exceptionResult = ref<{
+  success: boolean;
+  title: string;
+  message: string;
+} | null>(null);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInFlight = false;
 let advisoryReviewRefreshTimer: number | null = null;
@@ -1690,8 +1699,9 @@ function inferredAffectedMajorNames(text: string): string {
 
 function openExceptionResolution(unit: CharterRuleReviewSourceUnit): void {
   exceptionUnit.value = unit;
+  exceptionDisposition.value = "";
   exceptionReasonCode.value = "PROFILE_FIELD_UNSUPPORTED";
-  exceptionMajorNames.value = inferredAffectedMajorNames(unit.text);
+  exceptionMajorNames.value = "";
   exceptionNote.value = "";
   exceptionError.value = "";
   exceptionResult.value = null;
@@ -1700,6 +1710,7 @@ function openExceptionResolution(unit: CharterRuleReviewSourceUnit): void {
 function closeExceptionResolution(): void {
   if (exceptionSubmitting.value) return;
   exceptionUnit.value = null;
+  exceptionDisposition.value = "";
   exceptionReasonCode.value = "PROFILE_FIELD_UNSUPPORTED";
   exceptionMajorNames.value = "";
   exceptionNote.value = "";
@@ -1707,20 +1718,66 @@ function closeExceptionResolution(): void {
   exceptionResult.value = null;
 }
 
+function onExceptionDispositionChange(): void {
+  exceptionError.value = "";
+  if (
+    exceptionDisposition.value === "MANUAL_EXCLUSION" &&
+    !exceptionMajorNames.value &&
+    exceptionUnit.value
+  ) {
+    exceptionMajorNames.value = inferredAffectedMajorNames(
+      exceptionUnit.value.text,
+    );
+    return;
+  }
+  if (exceptionDisposition.value !== "MANUAL_EXCLUSION") {
+    exceptionMajorNames.value = "";
+  }
+}
+
+function exceptionSubmitLabel(): string {
+  switch (exceptionDisposition.value) {
+    case "NO_RULE_EXPLAINED":
+      return "确认无需规则";
+    case "OUT_OF_V1_SCOPE":
+      return "确认 V1 范围外";
+    case "MANUAL_EXCLUSION":
+      return "确认人工排除";
+    default:
+      return "确认处理";
+  }
+}
+
 async function submitExceptionResolution(): Promise<void> {
   const unit = exceptionUnit.value;
   if (!review.value || !unit) return;
-  const names = [
-    ...new Set(
-      exceptionMajorNames.value
-        .split(/[、,，\n]/)
-        .map((name) => name.trim())
-        .filter(Boolean),
-    ),
-  ];
-  if (!names.length || !exceptionNote.value.trim()) {
-    exceptionError.value = "请确认受影响专业，并填写处理说明。";
+  const disposition = exceptionDisposition.value;
+  if (!disposition) {
+    exceptionError.value = "请先选择处置类型。";
     return;
+  }
+  const rationale = exceptionNote.value.trim();
+  if (!rationale) {
+    exceptionError.value =
+      disposition === "MANUAL_EXCLUSION"
+        ? "请确认受影响专业，并填写处理说明。"
+        : "请填写处理说明。";
+    return;
+  }
+  let names: string[] = [];
+  if (disposition === "MANUAL_EXCLUSION") {
+    names = [
+      ...new Set(
+        exceptionMajorNames.value
+          .split(/[、,，\n]/)
+          .map((name) => name.trim())
+          .filter(Boolean),
+      ),
+    ];
+    if (!names.length) {
+      exceptionError.value = "请确认受影响专业，并填写处理说明。";
+      return;
+    }
   }
   exceptionSubmitting.value = true;
   exceptionError.value = "";
@@ -1729,19 +1786,39 @@ async function submitExceptionResolution(): Promise<void> {
       batchId: review.value.batch.batch_id,
       docId: review.value.selected_document.doc_id,
       unitId: unit.unit_id,
-      disposition: "MANUAL_EXCLUSION",
-      reasonCode: exceptionReasonCode.value,
-      rationale: exceptionNote.value.trim(),
-      affectedMajorNames: names,
+      disposition,
+      reasonCode:
+        disposition === "MANUAL_EXCLUSION"
+          ? exceptionReasonCode.value
+          : undefined,
+      rationale,
+      affectedMajorNames:
+        disposition === "MANUAL_EXCLUSION" ? names : undefined,
       idempotencyKey: newKey("source-unit-exception"),
     });
-    exceptionResult.value = {
-      success: true,
-      message: `已确认人工排除：${names.join("、")}。相关专业不会进入推荐。`,
-    };
+    if (disposition === "NO_RULE_EXPLAINED") {
+      exceptionResult.value = {
+        success: true,
+        title: "无需规则已记录",
+        message: "已记录为无需规则，不会排除任何专业或专业组。",
+      };
+    } else if (disposition === "OUT_OF_V1_SCOPE") {
+      exceptionResult.value = {
+        success: true,
+        title: "已标记为超出 V1 范围",
+        message: "该条款不会生成规则，也不会排除任何专业或专业组。",
+      };
+    } else {
+      exceptionResult.value = {
+        success: true,
+        title: "人工排除已记录",
+        message: `已确认人工排除：${names.join("、")}。相关专业不会进入推荐。`,
+      };
+    }
   } catch (cause) {
     exceptionResult.value = {
       success: false,
+      title: "未能处理异常",
       message:
         cause instanceof Error ? cause.message : String(cause),
     };
@@ -3007,8 +3084,23 @@ function parseDiagnosticLocation(
                 v-if="clause.sourceUnit?.disposition === 'OUT_OF_V1_SCOPE'"
                 class="admin-status"
                 data-tone="info"
+                :title="
+                  clause.sourceUnit.disposition_rationale || undefined
+                "
               >
                 超出当前支持范围
+              </span>
+              <span
+                v-if="
+                  clause.sourceUnit?.disposition === 'NO_RULE_EXPLAINED'
+                "
+                class="feedback-status"
+                data-tone="SUCCEEDED"
+                :title="
+                  clause.sourceUnit.disposition_rationale || undefined
+                "
+              >
+                无需规则
               </span>
               <span
                 v-if="clause.sourceUnit?.disposition === 'MANUAL_EXCLUSION'"
@@ -3883,11 +3975,7 @@ function parseDiagnosticLocation(
                 {{ exceptionResult.success ? "处理完成" : "处理失败" }}
               </span>
               <h2>
-                {{
-                  exceptionResult.success
-                    ? "人工排除已记录"
-                    : "未能处理异常"
-                }}
+                {{ exceptionResult.title }}
               </h2>
               <p>{{ exceptionResult.message }}</p>
             </div>
@@ -3901,7 +3989,7 @@ function parseDiagnosticLocation(
         <template v-else>
           <header>
             <div>
-              <span class="panel-kicker">处理无法结构化的资格要求</span>
+              <span class="panel-kicker">处理无法结构化的抽取异常</span>
               <h2>{{ exceptionUnit.source_section }}</h2>
             </div>
             <button
@@ -3914,45 +4002,110 @@ function parseDiagnosticLocation(
             </button>
           </header>
           <blockquote>{{ exceptionUnit.text }}</blockquote>
-          <label class="feedback-note-field">
-            <span class="feedback-note-heading">
-              <strong>处理原因</strong>
-              <small>选择为什么当前规则无法继续执行</small>
-            </span>
-            <select v-model="exceptionReasonCode">
-              <option value="PROFILE_FIELD_UNSUPPORTED">
-                当前画像字段无法判断
-              </option>
-              <option value="PLAN_MAJOR_NOT_OFFERED">
-                当前招生计划没有对应专业
-              </option>
-              <option value="OUT_OF_V1_SCOPE">
-                不属于当前 V1 可执行范围
-              </option>
-            </select>
-          </label>
-          <label class="feedback-note-field">
-            <span class="feedback-note-heading">
-              <strong>受影响专业</strong>
-              <small>这些专业及所在专业组不会进入推荐</small>
-            </span>
-            <textarea
-              v-model="exceptionMajorNames"
-              rows="3"
-              placeholder="多个专业使用顿号、逗号或换行分隔"
-            />
-          </label>
-          <label class="feedback-note-field">
-            <span class="feedback-note-heading">
-              <strong>处理说明</strong>
-              <small>必填，会绑定当前审核人和来源快照</small>
-            </span>
-            <textarea
-              v-model="exceptionNote"
-              rows="4"
-              placeholder="例如：当前画像没有乐器种类和唱法类型，确认排除音乐表演相关专业。"
-            />
-          </label>
+          <fieldset class="feedback-reason-list">
+            <legend>处置类型</legend>
+            <label class="feedback-reason-option">
+              <input
+                v-model="exceptionDisposition"
+                type="radio"
+                name="exception-disposition"
+                value="NO_RULE_EXPLAINED"
+                @change="onExceptionDispositionChange"
+              />
+              <span>
+                <strong>无需规则</strong>
+                <small>该条不应形成报考资格规则，不会排除任何专业</small>
+              </span>
+            </label>
+            <label class="feedback-reason-option">
+              <input
+                v-model="exceptionDisposition"
+                type="radio"
+                name="exception-disposition"
+                value="OUT_OF_V1_SCOPE"
+                @change="onExceptionDispositionChange"
+              />
+              <span>
+                <strong>超出 V1 范围</strong>
+                <small>属于艺术、体育等当前 V1 普通本科范围外条款</small>
+              </span>
+            </label>
+            <label class="feedback-reason-option">
+              <input
+                v-model="exceptionDisposition"
+                type="radio"
+                name="exception-disposition"
+                value="MANUAL_EXCLUSION"
+                @change="onExceptionDispositionChange"
+              />
+              <span>
+                <strong>人工排除</strong>
+                <small>这是真实资格要求，但当前无法执行；相关专业不会进入推荐</small>
+              </span>
+            </label>
+          </fieldset>
+          <p v-if="!exceptionDisposition" class="feedback-reason-help">
+            请先选择处置类型。
+          </p>
+          <template v-else>
+            <p
+              v-if="exceptionDisposition === 'MANUAL_EXCLUSION'"
+              class="feedback-reason-help"
+            >
+              将排除下列受影响专业及其所在专业组，请确认范围准确。
+            </p>
+            <p v-else class="feedback-reason-help">
+              不会生成规则，也不会排除任何专业或专业组。
+            </p>
+            <label
+              v-if="exceptionDisposition === 'MANUAL_EXCLUSION'"
+              class="feedback-note-field"
+            >
+              <span class="feedback-note-heading">
+                <strong>人工排除原因</strong>
+                <small>选择为什么当前资格要求无法继续执行</small>
+              </span>
+              <select v-model="exceptionReasonCode">
+                <option value="PROFILE_FIELD_UNSUPPORTED">
+                  当前受控画像字段无法判断
+                </option>
+                <option value="PLAN_MAJOR_NOT_OFFERED">
+                  当前招生计划没有对应专业
+                </option>
+              </select>
+            </label>
+            <label
+              v-if="exceptionDisposition === 'MANUAL_EXCLUSION'"
+              class="feedback-note-field"
+            >
+              <span class="feedback-note-heading">
+                <strong>受影响专业</strong>
+                <small>这些专业及所在专业组不会进入推荐</small>
+              </span>
+              <textarea
+                v-model="exceptionMajorNames"
+                rows="3"
+                placeholder="多个专业使用顿号、逗号或换行分隔"
+              />
+            </label>
+            <label class="feedback-note-field">
+              <span class="feedback-note-heading">
+                <strong>处理说明</strong>
+                <small>必填，会绑定当前审核人和来源快照</small>
+              </span>
+              <textarea
+                v-model="exceptionNote"
+                rows="4"
+                :placeholder="
+                  exceptionDisposition === 'MANUAL_EXCLUSION'
+                    ? '例如：当前画像没有乐器种类和唱法类型，确认排除音乐表演相关专业。'
+                    : exceptionDisposition === 'OUT_OF_V1_SCOPE'
+                      ? '例如：该条属于艺术类特殊招生，不在 V1 普通本科范围。'
+                      : '例如：该条仅说明培养安排，不构成报考资格限制。'
+                "
+              />
+            </label>
+          </template>
           <p v-if="exceptionError" class="admin-alert error">
             {{ exceptionError }}
           </p>
@@ -3967,10 +4120,14 @@ function parseDiagnosticLocation(
             </button>
             <button
               type="button"
-              :disabled="exceptionSubmitting"
+              :disabled="exceptionSubmitting || !exceptionDisposition"
               @click="submitExceptionResolution"
             >
-              {{ exceptionSubmitting ? "正在处理…" : "确认人工排除" }}
+              {{
+                exceptionSubmitting
+                  ? "正在处理…"
+                  : exceptionSubmitLabel()
+              }}
             </button>
           </footer>
         </template>
