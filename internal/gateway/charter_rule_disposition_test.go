@@ -7,11 +7,11 @@ import (
 
 func TestNormalizeCharterRuleSourceUnitDisposition(t *testing.T) {
 	tests := []struct {
-		name     string
-		input    CharterRuleSourceUnitDispositionInput
-		wantCode string
-		wantMajo int
-		wantErr  bool
+		name       string
+		input      CharterRuleSourceUnitDispositionInput
+		wantCode   string
+		wantMajors int
+		wantErr    bool
 	}{
 		{
 			name: "no rule explained requires only rationale",
@@ -25,8 +25,8 @@ func TestNormalizeCharterRuleSourceUnitDisposition(t *testing.T) {
 				AffectedMajorNames: []string{"不存在的专业"},
 				IdempotencyKey:     " key ",
 			},
-			wantCode: "",
-			wantMajo: 0,
+			wantCode:   "",
+			wantMajors: 0,
 		},
 		{
 			name: "out of v1 scope corrects without affected majors",
@@ -40,18 +40,18 @@ func TestNormalizeCharterRuleSourceUnitDisposition(t *testing.T) {
 				AffectedMajorNames: []string{"音乐表演"},
 				IdempotencyKey:     "key",
 			},
-			wantCode: "",
-			wantMajo: 0,
+			wantCode:   "",
+			wantMajors: 0,
 		},
 		{
 			name: "manual exclusion retains reason and majors",
 			input: CharterRuleSourceUnitDispositionInput{
-				BatchID:        "batch",
-				DocID:          "charter:doc",
-				UnitID:         "unit",
-				Disposition:    "MANUAL_EXCLUSION",
-				ReasonCode:     "PROFILE_FIELD_UNSUPPORTED",
-				Rationale:      "当前受控画像缺少乐器种类和唱法类型",
+				BatchID:     "batch",
+				DocID:       "charter:doc",
+				UnitID:      "unit",
+				Disposition: "MANUAL_EXCLUSION",
+				ReasonCode:  "PROFILE_FIELD_UNSUPPORTED",
+				Rationale:   "当前受控画像缺少乐器种类和唱法类型",
 				AffectedMajorNames: []string{
 					"音乐表演（器乐）",
 					"音乐表演（声乐）",
@@ -59,8 +59,8 @@ func TestNormalizeCharterRuleSourceUnitDisposition(t *testing.T) {
 				},
 				IdempotencyKey: "key",
 			},
-			wantCode: "PROFILE_FIELD_UNSUPPORTED",
-			wantMajo: 2,
+			wantCode:   "PROFILE_FIELD_UNSUPPORTED",
+			wantMajors: 2,
 		},
 		{
 			name: "manual exclusion rejects out of v1 scope reason",
@@ -124,11 +124,11 @@ func TestNormalizeCharterRuleSourceUnitDisposition(t *testing.T) {
 					tt.wantCode,
 				)
 			}
-			if len(got.AffectedMajorNames) != tt.wantMajo {
+			if len(got.AffectedMajorNames) != tt.wantMajors {
 				t.Fatalf(
 					"affected majors = %#v, want %d",
 					got.AffectedMajorNames,
-					tt.wantMajo,
+					tt.wantMajors,
 				)
 			}
 			if got.BatchID != "batch" ||
