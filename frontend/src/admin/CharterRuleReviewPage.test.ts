@@ -2815,7 +2815,7 @@ describe("charter rule review page", () => {
         prefilter_confidence: 0.99,
         prefilter_reason_code: "NO_ELIGIBILITY_CONTENT",
         prefilter_safe_skip_eligible: true,
-        prefilter_forced_main_reason: "",
+        prefilter_effective_reason: "",
         candidate_ids: [],
       },
     ];

@@ -9648,3 +9648,51 @@ Schema、模型、Skill 和并发调度不变。
   集成测试 5 项、Go 集成测试 1 项通过。
 - `make py-check py-test`（scripts 312 项，13 项独立 DSN 测试跳过）、
   `make build check test`、前端 172 项测试及生产构建均通过。
+
+## 329. 修复规则抽取效率方案的代码审查发现
+
+**日期与范围**：2026-12-15。完成规则抽取效率方案两轴代码审查后的集中修复，不扩大需求范围，
+不修改真实测试库。重点修复预筛证据可信性、并发恢复调度、策略身份、预算进度和跨层命名。
+
+### 规格与安全修复
+
+- 预筛 LLMGW 请求现在携带来源单元实际 `context_text`，不再在序列化时写死为空；回归测试
+  直接检查发送给 Gateway 的 `units_json`。
+- 预筛质量证明不再信任调用方提交的布尔 PASS。预筛证明必须引用已持久化的 golden eval
+  attestation 与真实 shadow attestation，并重新校验 owner 签核、真实模型、数据集、
+  来源快照、预筛版本、零漏抽和关键差异处置；缺失任一证明时 fail-closed。
+- 并发 policy 激活现在校验 `model_id` 与 `extraction_skill_sha256`，与抽取版本、Prompt、
+  Schema、unitization 和 hard-cue 一起构成同一抽取契约；worker 也会拒绝与 ACTIVE policy
+  不一致的模型或已发布 Skill。
+- 并发 policy 和并发回退不再把候选批次写入影子字段（`shadow_batch_id` /
+  `shadow_review_sha256`），统一使用专用并发验收记录与 `eval_run_identity`。
+- 预筛调用纳入任务级调用预算，并在调用前后更新在途调用进度；预算不足时回退主模型，
+  不会绕过任务硬上限。
+- 并发 Schema 二分后的左右子批次重新进入与正常批次共享的有界执行队列，不再在占用槽位的
+  线程内递归等待；新增测试验证二分后的两个子任务可同时取得并发槽位。
+
+### 标准与可维护性修复
+
+- 新增共享 policy store helper，统一 ACTIVE policy 读取、supersede 和新版本插入，避免
+  rollout、并发与预筛三处字段列表漂移；并发 policy 激活和维护逻辑统一使用该入口。
+- 共享 `canonical_json.jsonable` / `sha256_json`，移除预筛与并发验收模块中重复且行为已
+  开始分叉的规范化实现。
+- 将误命名为 `forced_main_reason` 的字段统一改为 `effective_reason`；迁移 125 重命名
+  数据库列，Go/TypeScript/API 同步为 `prefilter_effective_reason`，其含义覆盖硬提示、
+  上下文、影子、低置信和模型路由等最终生效原因。
+- Go 与 TypeScript 提取 `CharterRulePrefilterTrace` 值对象保存预筛追踪字段；Go 使用匿名
+  嵌入保持扁平 JSON 兼容，TypeScript 用 `extends` 复用字段定义。
+- 规则审核页把四组重复的 `switch` 收敛为统一的进展状态元数据表，保持原有标题、标签与
+  色调。
+
+### 迁移与验证
+
+- 新增迁移 `125_rule_extraction_policy_identity_and_prefilter_evidence.sql`：为 rollout
+  policy 增加模型与抽取 Skill 身份列，为预筛证明增加既有 eval/shadow 证据外键和 PASS
+  约束，清理历史并发 policy 的误用影子字段，并重命名 `effective_reason`。
+- 一次性 PostgreSQL 测试库从零按数值版本顺序应用全部迁移至 125；Python 集成测试覆盖
+  预筛证据门禁、安全跳过、并发 policy 模型/Skill 校验与回退、检查点、进度和持久化；
+  Go 集成测试覆盖预筛安全跳过追溯读取。
+- `make py-check py-test` 通过（320 项，14 项依赖独立 DSN 的测试按规则跳过）；
+  `make build check test` 通过；前端 172 项测试与生产构建通过。
+- 一次性测试库和临时依赖链接已清理；未修改真实测试库中的策略或业务数据。

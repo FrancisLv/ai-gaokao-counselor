@@ -1,8 +1,6 @@
 """Versioned rollout policy for charter rule extraction."""
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -11,11 +9,21 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from canonical_json import jsonable, sha256_json
 from charter_rule_source_units import (
     HARD_CUE_INVENTORY_VERSION,
     UNITIZATION_VERSION,
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
+from charter_rule_policy_store import (
+    insert_policy_row,
+    load_active_policy_row,
+    supersede_active_policy,
+)
+from charter_rule_rollout_evidence import (
+    verify_persisted_eval_attestation,
+    verify_persisted_shadow_attestation,
+)
 from charter_rule_prefilter import (
     PREFILTER_MODE_DISABLED,
     PREFILTER_MODE_ENABLED,
@@ -28,14 +36,7 @@ ROLLOUT_MODES = ("LEGACY", "SHADOW", "SOURCE_UNIT")
 
 
 def _sha256_json(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-    ).hexdigest()
+    return sha256_json(jsonable(value))
 
 
 def new_batch_versions(mode: str) -> dict[str, str]:
@@ -49,141 +50,6 @@ def new_batch_versions(mode: str) -> dict[str, str]:
     raise ValueError(
         f"UNSUPPORTED_CHARTER_RULE_EXTRACTION_ROLLOUT_MODE:{normalized}"
     )
-
-
-def verify_persisted_eval_attestation(
-    row: Mapping[str, Any],
-    eval_run_identity: Mapping[str, Any],
-) -> dict[str, Any]:
-    expected_id = str(
-        eval_run_identity.get("eval_attestation_id") or ""
-    )
-    expected_sha256 = str(
-        eval_run_identity.get("report_sha256") or ""
-    )
-    row_id = str(row.get("eval_attestation_id") or "")
-    report_sha256 = str(row.get("report_sha256") or "")
-    report = row.get("report")
-    if (
-        not expected_id
-        or not expected_sha256
-        or row_id != expected_id
-        or report_sha256 != expected_sha256
-        or not isinstance(report, Mapping)
-        or _sha256_json(report) != report_sha256
-    ):
-        raise ValueError("CHARTER_RULE_EVAL_ATTESTATION_INTEGRITY_FAILED")
-    if (
-        str(row.get("dataset_version") or "")
-        != str(report.get("dataset_version") or "")
-        or str(row.get("dataset_sha256") or "")
-        != str(report.get("dataset_sha256") or "")
-        or str(row.get("owner_status") or "")
-        != str(report.get("owner_status") or "")
-        or str(row.get("gate_status") or "")
-        != str(report.get("gate_status") or "")
-    ):
-        raise ValueError("CHARTER_RULE_EVAL_ATTESTATION_COLUMN_MISMATCH")
-    metrics = report.get("metrics")
-    if not isinstance(metrics, Mapping):
-        raise ValueError("CHARTER_RULE_EVAL_ATTESTATION_METRICS_MISSING")
-    identity = report.get("dataset_identity")
-    if not isinstance(identity, Mapping):
-        raise ValueError(
-            "CHARTER_RULE_EVAL_ATTESTATION_DATASET_IDENTITY_MISSING"
-        )
-    for key in (
-        "prompt_version",
-        "schema_version",
-        "unitization_version",
-        "hard_cue_inventory_version",
-    ):
-        expected = str(eval_run_identity.get(key) or "")
-        if expected and str(identity.get(key) or "") != expected:
-            raise ValueError(
-                "CHARTER_RULE_EVAL_ATTESTATION_VERSION_MISMATCH:"
-                f"{key}"
-            )
-    return {
-        "evidence_source": "PERSISTED_ATTESTATION",
-        "eval_attestation_id": row_id,
-        "eval_report_sha256": report_sha256,
-        "dataset_version": str(row.get("dataset_version") or ""),
-        "dataset_sha256": str(row.get("dataset_sha256") or ""),
-        "dataset_owner_status": str(row.get("owner_status") or ""),
-        "eval_gate_status": str(row.get("gate_status") or ""),
-        "quality_mode": str(report.get("quality_mode") or ""),
-        "authoritative_quality": bool(
-            report.get("authoritative_quality") is True
-        ),
-        "model_identity": dict(
-            report.get("model_identity")
-            if isinstance(report.get("model_identity"), Mapping)
-            else {}
-        ),
-        "partition_case_counts": dict(
-            report.get("partition_case_counts")
-            if isinstance(report.get("partition_case_counts"), Mapping)
-            else {}
-        ),
-        "high_risk_recall": float(metrics.get("high_risk_recall") or 0),
-        "unsafe_scope_expansion_count": int(
-            metrics.get("unsafe_scope_expansion_count") or 0
-        ),
-        "unlocatable_evidence_count": int(
-            metrics.get("unlocatable_evidence_count") or 0
-        ),
-        "unresolved_unit_count": int(
-            metrics.get("unresolved_unit_count") or 0
-        ),
-        "critical_failed_case_ids": list(
-            report.get("critical_failed_case_ids") or ()
-        ),
-        "rollback_drill_status": str(
-            report.get("rollback_drill_status") or ""
-        ),
-        "prompt_version": str(identity.get("prompt_version") or ""),
-        "schema_version": str(identity.get("schema_version") or ""),
-        "unitization_version": str(
-            identity.get("unitization_version") or ""
-        ),
-        "hard_cue_inventory_version": str(
-            identity.get("hard_cue_inventory_version") or ""
-        ),
-    }
-
-
-def verify_persisted_shadow_attestation(
-    row: Mapping[str, Any],
-    *,
-    shadow_batch_id: str,
-    shadow_review_sha256: str,
-) -> dict[str, Any]:
-    report = row.get("report")
-    report_sha256 = str(row.get("report_sha256") or "")
-    if (
-        str(row.get("batch_id") or "") != shadow_batch_id
-        or report_sha256 != shadow_review_sha256
-        or not isinstance(report, Mapping)
-        or _sha256_json(report) != report_sha256
-        or str(row.get("diff_sha256") or "")
-        != str(report.get("diff_sha256") or "")
-    ):
-        raise ValueError("CHARTER_RULE_SHADOW_ATTESTATION_INTEGRITY_FAILED")
-    if row.get("real_batch") is not True:
-        raise ValueError("CHARTER_RULE_SHADOW_ATTESTATION_NOT_REAL_BATCH")
-    if str(row.get("model_mode") or "") in {"", "SCRIPTED_FIXTURE"}:
-        raise ValueError("CHARTER_RULE_SHADOW_ATTESTATION_MODEL_NOT_REAL")
-    return {
-        "evidence_source": "PERSISTED_ATTESTATION",
-        "shadow_review_id": str(row.get("shadow_review_id") or ""),
-        "shadow_batch_id": str(row.get("batch_id") or ""),
-        "shadow_review_sha256": report_sha256,
-        "shadow_review_status": str(row.get("review_status") or ""),
-        "critical_diff_dispositions": list(
-            row.get("critical_diff_dispositions") or ()
-        ),
-    }
 
 
 def persist_eval_attestation(
@@ -387,6 +253,8 @@ class NewBatchSelection:
     schema_version: str = ""
     unitization_version: str = ""
     hard_cue_inventory_version: str = ""
+    model_id: str = ""
+    extraction_skill_sha256: str = "0" * 64
     rollout_role: str = "CONTROL"
     batch_concurrency: int = 1
     prefilter_mode: str = PREFILTER_MODE_DISABLED
@@ -457,6 +325,10 @@ def select_new_batch_version(
         hard_cue_inventory_version=str(
             policy.get("hard_cue_inventory_version") or ""
         ),
+        model_id=str(policy.get("model_id") or ""),
+        extraction_skill_sha256=str(
+            policy.get("extraction_skill_sha256") or "0" * 64
+        ),
         batch_concurrency=validate_batch_concurrency(
             policy.get("batch_concurrency", 1)
         ),
@@ -473,25 +345,12 @@ def select_new_batch_version(
 
 
 def load_active_policy(conn) -> dict[str, Any]:
-    rows = conn.execute(
-        """
-        SELECT policy_version, mode, extraction_version,
-               prompt_version, schema_version, unitization_version,
-               hard_cue_inventory_version, batch_concurrency,
-               prefilter_mode, prefilter_prompt_version,
-               prefilter_schema_version, prefilter_route_version,
-               prefilter_attestation_id,
-               effective_from, activated_by,
-               eval_run_identity, eval_dataset_version,
-               eval_dataset_sha256, shadow_batch_id,
-               shadow_review_sha256, predecessor_policy_version,
-               status, created_at
-        FROM charter_rule_extraction_rollout_policy
-        WHERE status = 'ACTIVE'
-        ORDER BY policy_version
-        """
-    ).fetchall()
-    return select_active_policy(rows)
+    policy = load_active_policy_row(conn)
+    if policy is None:
+        raise ValueError(
+            "CHARTER_RULE_ROLLOUT_ACTIVE_POLICY_MISSING"
+        )
+    return policy
 
 
 def load_persisted_activation_evidence(
@@ -590,6 +449,8 @@ def _policy_payload(
     unitization_version: str = UNITIZATION_VERSION,
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
     batch_concurrency: int = 1,
+    model_id: str = "",
+    extraction_skill_sha256: str = "0" * 64,
     prefilter_mode: str = PREFILTER_MODE_DISABLED,
     prefilter_prompt_version: str = "",
     prefilter_schema_version: str = "",
@@ -632,6 +493,8 @@ def _policy_payload(
         "unitization_version": unitization_version,
         "hard_cue_inventory_version": hard_cue_inventory_version,
         "batch_concurrency": validated_concurrency,
+        "model_id": model_id,
+        "extraction_skill_sha256": extraction_skill_sha256,
         "prefilter_mode": normalized_prefilter_mode,
         "prefilter_prompt_version": prefilter_prompt_version,
         "prefilter_schema_version": prefilter_schema_version,
@@ -671,6 +534,8 @@ def activate_rollout_policy(
     unitization_version: str = UNITIZATION_VERSION,
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
     batch_concurrency: int = 1,
+    model_id: str = "",
+    extraction_skill_sha256: str = "0" * 64,
     prefilter_mode: str = PREFILTER_MODE_DISABLED,
     prefilter_prompt_version: str = "",
     prefilter_schema_version: str = "",
@@ -731,25 +596,12 @@ def activate_rollout_policy(
                     "CHARTER_RULE_ROLLOUT_ACTIVATION_BLOCKED:"
                     + ",".join(decision["blockers"])
                 )
-        current = conn.execute(
-            """
-            SELECT policy_version
-            FROM charter_rule_extraction_rollout_policy
-            WHERE status = 'ACTIVE'
-            FOR UPDATE
-            """
-        ).fetchall()
-        predecessor = ""
+        current = load_active_policy_row(conn, for_update=True)
+        predecessor = (
+            str(current["policy_version"]) if current else ""
+        )
         if current:
-            predecessor = str(select_active_policy(current)["policy_version"])
-            conn.execute(
-                """
-                UPDATE charter_rule_extraction_rollout_policy
-                SET status = 'SUPERSEDED'
-                WHERE policy_version = %s AND status = 'ACTIVE'
-                """,
-                (predecessor,),
-            )
+            supersede_active_policy(conn, predecessor)
         payload = _policy_payload(
             policy_version=policy_version,
             mode=mode,
@@ -766,50 +618,15 @@ def activate_rollout_policy(
             unitization_version=unitization_version,
             hard_cue_inventory_version=hard_cue_inventory_version,
             batch_concurrency=batch_concurrency,
+            model_id=model_id,
+            extraction_skill_sha256=extraction_skill_sha256,
             prefilter_mode=prefilter_mode,
             prefilter_prompt_version=prefilter_prompt_version,
             prefilter_schema_version=prefilter_schema_version,
             prefilter_route_version=prefilter_route_version,
             prefilter_attestation_id=prefilter_attestation_id,
         )
-        conn.execute(
-            """
-            INSERT INTO charter_rule_extraction_rollout_policy (
-                policy_version, mode, extraction_version,
-                prompt_version, schema_version, unitization_version,
-                hard_cue_inventory_version, batch_concurrency,
-                prefilter_mode, prefilter_prompt_version,
-                prefilter_schema_version, prefilter_route_version,
-                prefilter_attestation_id,
-                activated_by,
-                eval_run_identity, eval_dataset_version,
-                eval_dataset_sha256, shadow_batch_id,
-                shadow_review_sha256, predecessor_policy_version,
-                status
-            ) VALUES (
-                %(policy_version)s, %(mode)s, %(extraction_version)s,
-                %(prompt_version)s, %(schema_version)s,
-                %(unitization_version)s,
-                %(hard_cue_inventory_version)s,
-                %(batch_concurrency)s,
-                %(prefilter_mode)s, %(prefilter_prompt_version)s,
-                %(prefilter_schema_version)s,
-                %(prefilter_route_version)s,
-                %(prefilter_attestation_id)s,
-                %(activated_by)s,
-                %(eval_run_identity)s, %(eval_dataset_version)s,
-                %(eval_dataset_sha256)s, %(shadow_batch_id)s,
-                %(shadow_review_sha256)s, %(predecessor_policy_version)s,
-                %(status)s
-            )
-            """,
-            {
-                **payload,
-                "eval_run_identity": Jsonb(
-                    payload["eval_run_identity"]
-                ),
-            },
-        )
+        insert_policy_row(conn, payload)
         conn.commit()
         return payload
 

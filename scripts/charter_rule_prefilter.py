@@ -1,7 +1,6 @@
 """Versioned lightweight prefilter contract for rule source units."""
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -11,6 +10,16 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from canonical_json import jsonable, sha256_json as canonical_sha256_json
+from charter_rule_policy_store import (
+    insert_policy_row,
+    load_active_policy_row,
+    policy_payload_from_active,
+    supersede_active_policy,
+)
+from charter_rule_rollout_evidence import (
+    verify_persisted_prefilter_evidence,
+)
 
 RULE_PREFILTER_ROLE = "rule_prefilter"
 RULE_PREFILTER_PROMPT_KEY = "m8_rule_prefilter_units"
@@ -219,7 +228,7 @@ def shadow_prefilter_observation(
         "confidence": confidence,
         "reason_code": reason_code,
         "safe_skip_eligible": safe_skip_eligible,
-        "forced_main_reason": effective_reason,
+        "effective_reason": effective_reason,
     }
 
 
@@ -267,90 +276,119 @@ def evaluate_prefilter_activation(
 
 
 def sha256_json(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-    ).hexdigest()
+    return canonical_sha256_json(jsonable(value))
 
 
 def _jsonable(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {
-            str(key): _jsonable(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
-    return value
+    return jsonable(value)
 
 
 def persist_prefilter_attestation(
     dsn: str,
     *,
-    report: Mapping[str, Any],
+    eval_attestation_id: str,
+    shadow_review_id: str,
     verified_by: str,
+    prompt_version: str = RULE_PREFILTER_PROMPT_VERSION,
+    schema_version: str = RULE_PREFILTER_SCHEMA_VERSION,
+    route_version: str = RULE_PREFILTER_ROUTE_VERSION,
 ) -> dict[str, Any]:
     if not verified_by.strip():
         raise ValueError("RULE_PREFILTER_VERIFIER_REQUIRED")
-    report_value = _jsonable(dict(report))
-    identity = report_value.get("prefilter_identity")
-    if not isinstance(identity, Mapping):
-        raise ValueError("RULE_PREFILTER_IDENTITY_MISSING")
-    prompt_version = str(
-        identity.get("prompt_version") or ""
-    )
-    schema_version = str(
-        identity.get("schema_version") or ""
-    )
-    route_version = str(
-        identity.get("route_version") or ""
-    )
-    if not prompt_version or not schema_version or not route_version:
-        raise ValueError("RULE_PREFILTER_IDENTITY_MISSING")
-    dataset_version = str(
-        report_value.get("dataset_version") or ""
-    )
-    dataset_sha256 = str(
-        report_value.get("dataset_sha256") or ""
-    )
-    source_snapshot_sha256 = str(
-        report_value.get("source_snapshot_sha256") or ""
-    )
     if (
-        not dataset_version
-        or not _HEX_64.fullmatch(dataset_sha256)
-        or not _HEX_64.fullmatch(source_snapshot_sha256)
+        not eval_attestation_id.strip()
+        or not shadow_review_id.strip()
     ):
-        raise ValueError(
-            "RULE_PREFILTER_REPORT_IDENTITY_INVALID"
-        )
-    prefilter = report_value.get("prefilter")
-    if not isinstance(prefilter, Mapping):
-        prefilter = {}
-    decision = evaluate_prefilter_activation(report_value)
-    gate_status = (
-        "PASS"
-        if decision["status"] == "PASS"
-        else "BLOCKED"
-    )
-    report_sha256 = sha256_json(report_value)
-    attestation_id = (
-        "chre_prefilter_" + report_sha256[:24]
-    )
-    prefilter_version = (
-        f"{RULE_PREFILTER_PROMPT_KEY}@{prompt_version}/"
-        f"{RULE_PREFILTER_SCHEMA_KEY}@{schema_version}/"
-        f"{route_version}"
-    )
+        raise ValueError("RULE_PREFILTER_EXISTING_EVIDENCE_REQUIRED")
     with psycopg.connect(
         dsn,
         row_factory=dict_row,
         autocommit=False,
     ) as conn:
+        verification = verify_persisted_prefilter_evidence(
+            conn,
+            eval_attestation_id=eval_attestation_id.strip(),
+            shadow_review_id=shadow_review_id.strip(),
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+            route_version=route_version,
+        )
+        data = verification["data"]
+        if not data:
+            raise ValueError(
+                "RULE_PREFILTER_EXISTING_EVIDENCE_NOT_FOUND"
+            )
+        prefilter = dict(data.get("prefilter") or {})
+        prompt_version = str(
+            data.get("prompt_version") or prompt_version
+        )
+        schema_version = str(
+            data.get("schema_version") or schema_version
+        )
+        route_version = str(
+            data.get("route_version") or route_version
+        )
+        dataset_version = str(
+            data.get("dataset_version") or ""
+        )
+        dataset_sha256 = str(
+            data.get("dataset_sha256") or ""
+        )
+        source_snapshot_sha256 = str(
+            data.get("source_snapshot_sha256") or ""
+        )
+        if (
+            not dataset_version
+            or not _HEX_64.fullmatch(dataset_sha256)
+            or not _HEX_64.fullmatch(source_snapshot_sha256)
+        ):
+            raise ValueError(
+                "RULE_PREFILTER_EXISTING_EVIDENCE_IDENTITY_INVALID"
+            )
+        gate_status = (
+            "PASS"
+            if verification["status"] == "PASS"
+            else "BLOCKED"
+        )
+        report_value = {
+            "acceptance_version": "prefilter-attestation-v1",
+            "gate_status": gate_status,
+            "blockers": verification["blockers"],
+            "dataset_version": dataset_version,
+            "dataset_sha256": dataset_sha256,
+            "source_snapshot_sha256": source_snapshot_sha256,
+            "prefilter_identity": {
+                "prompt_version": prompt_version,
+                "schema_version": schema_version,
+                "route_version": route_version,
+            },
+            "prefilter": prefilter,
+            "evidence": {
+                "eval_attestation_id": eval_attestation_id.strip(),
+                "shadow_review_id": shadow_review_id.strip(),
+                "eval_report_sha256": str(
+                    data.get("eval_evidence", {}).get(
+                        "eval_report_sha256"
+                    )
+                    or ""
+                ),
+                "shadow_review_sha256": str(
+                    data.get("shadow_evidence", {}).get(
+                        "shadow_review_sha256"
+                    )
+                    or ""
+                ),
+            },
+        }
+        report_sha256 = sha256_json(report_value)
+        attestation_id = (
+            "chre_prefilter_" + report_sha256[:24]
+        )
+        prefilter_version = (
+            f"{RULE_PREFILTER_PROMPT_KEY}@{prompt_version}/"
+            f"{RULE_PREFILTER_SCHEMA_KEY}@{schema_version}/"
+            f"{route_version}"
+        )
         conn.execute(
             """
             INSERT INTO charter_rule_extraction_prefilter_attestation (
@@ -360,10 +398,10 @@ def persist_prefilter_attestation(
                 report_sha256, zero_miss, shadow_consistent,
                 false_safe_skip_count, missed_rule_count,
                 missed_evidence_count, gate_status, report,
-                verified_by
+                verified_by, eval_attestation_id, shadow_review_id
             ) VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (attestation_id) DO NOTHING
             """,
@@ -391,6 +429,8 @@ def persist_prefilter_attestation(
                 gate_status,
                 Jsonb(report_value),
                 verified_by,
+                eval_attestation_id.strip(),
+                shadow_review_id.strip(),
             ),
         )
         row = conn.execute(
@@ -443,36 +483,73 @@ def validate_prefilter_policy_activation(
         row = conn.execute(
             """
             SELECT attestation_id, prompt_version, schema_version,
-                   route_version, gate_status, report
+                   route_version, prefilter_version,
+                   dataset_version, dataset_sha256,
+                   source_snapshot_sha256, gate_status,
+                   eval_attestation_id, shadow_review_id, report
             FROM charter_rule_extraction_prefilter_attestation
             WHERE attestation_id = %s
             """,
             (attestation_id,),
         ).fetchone()
-    if row is None:
-        return {
-            "status": "BLOCKED",
-            "blockers": ["PREFILTER_ATTESTATION_NOT_FOUND"],
-            "attestation_id": attestation_id,
-        }
-    blockers: list[str] = []
-    if (
-        str(row["prompt_version"]) != prompt_version
-        or str(row["schema_version"]) != schema_version
-        or str(row["route_version"]) != route_version
-    ):
-        blockers.append("PREFILTER_IDENTITY_MISMATCH")
-    if row["gate_status"] != "PASS":
-        blockers.append("PREFILTER_ATTESTATION_BLOCKED")
-    report = row["report"]
-    if isinstance(report, str):
-        report = json.loads(report)
-    if not isinstance(report, Mapping):
-        blockers.append("PREFILTER_REPORT_MISSING")
-    else:
-        blockers.extend(
-            evaluate_prefilter_activation(report)["blockers"]
+        if row is None:
+            return {
+                "status": "BLOCKED",
+                "blockers": ["PREFILTER_ATTESTATION_NOT_FOUND"],
+                "attestation_id": attestation_id,
+            }
+        blockers: list[str] = []
+        if (
+            str(row["prompt_version"]) != prompt_version
+            or str(row["schema_version"]) != schema_version
+            or str(row["route_version"]) != route_version
+        ):
+            blockers.append("PREFILTER_IDENTITY_MISMATCH")
+        if row["gate_status"] != "PASS":
+            blockers.append("PREFILTER_ATTESTATION_BLOCKED")
+        expected_prefilter_version = (
+            f"{RULE_PREFILTER_PROMPT_KEY}@{prompt_version}/"
+            f"{RULE_PREFILTER_SCHEMA_KEY}@{schema_version}/"
+            f"{route_version}"
         )
+        if str(row["prefilter_version"]) != expected_prefilter_version:
+            blockers.append("PREFILTER_VERSION_MISMATCH")
+        if (
+            not row["eval_attestation_id"]
+            or not row["shadow_review_id"]
+        ):
+            blockers.append(
+                "PREFILTER_EXISTING_EVIDENCE_MISSING"
+            )
+        else:
+            verification = verify_persisted_prefilter_evidence(
+                conn,
+                eval_attestation_id=str(row["eval_attestation_id"]),
+                shadow_review_id=str(row["shadow_review_id"]),
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+                route_version=route_version,
+            )
+            blockers.extend(verification["blockers"])
+            data = verification["data"]
+            if data and (
+                str(data.get("dataset_version") or "")
+                != str(row["dataset_version"] or "")
+                or str(data.get("dataset_sha256") or "")
+                != str(row["dataset_sha256"] or "")
+                or str(data.get("source_snapshot_sha256") or "")
+                != str(row["source_snapshot_sha256"] or "")
+            ):
+                blockers.append(
+                    "PREFILTER_EVIDENCE_IDENTITY_MISMATCH"
+                )
+        report = row["report"]
+        if isinstance(report, str):
+            report = json.loads(report)
+        if not isinstance(report, Mapping):
+            blockers.append("PREFILTER_REPORT_MISSING")
+        elif str(report.get("gate_status") or "") != "PASS":
+            blockers.append("PREFILTER_ATTESTATION_BLOCKED")
     return {
         "status": "PASS" if not blockers else "BLOCKED",
         "blockers": sorted(set(blockers)),
@@ -544,19 +621,7 @@ def activate_prefilter_policy(
         row_factory=dict_row,
         autocommit=False,
     ) as conn:
-        active = conn.execute(
-            """
-            SELECT policy_version, mode, extraction_version,
-                   prompt_version, schema_version, unitization_version,
-                   hard_cue_inventory_version, batch_concurrency,
-                   eval_run_identity, eval_dataset_version,
-                   eval_dataset_sha256, shadow_batch_id,
-                   shadow_review_sha256
-            FROM charter_rule_extraction_rollout_policy
-            WHERE status = 'ACTIVE'
-            FOR UPDATE
-            """
-        ).fetchone()
+        active = load_active_policy_row(conn, for_update=True)
         if active is None:
             raise ValueError(
                 "CHARTER_RULE_PREFILTER_BASE_POLICY_MISSING"
@@ -577,62 +642,24 @@ def activate_prefilter_policy(
             raise ValueError(
                 "CHARTER_RULE_PREFILTER_POLICY_ALREADY_EXISTS"
             )
-        conn.execute(
-            """
-            UPDATE charter_rule_extraction_rollout_policy
-            SET status = 'SUPERSEDED'
-            WHERE policy_version = %s
-              AND status = 'ACTIVE'
-            """,
-            (active["policy_version"],),
+        supersede_active_policy(conn, str(active["policy_version"]))
+        payload = policy_payload_from_active(
+            active,
+            policy_version=policy_version,
+            activated_by=activated_by,
+            prefilter_mode=mode,
+            prefilter_prompt_version=resolved_prompt_version,
+            prefilter_schema_version=resolved_schema_version,
+            prefilter_route_version=resolved_route_version,
+            prefilter_attestation_id=resolved_attestation_id,
         )
-        conn.execute(
-            """
-            INSERT INTO charter_rule_extraction_rollout_policy (
-                policy_version, mode, extraction_version,
-                prompt_version, schema_version, unitization_version,
-                hard_cue_inventory_version, batch_concurrency,
-                prefilter_mode, prefilter_prompt_version,
-                prefilter_schema_version, prefilter_route_version,
-                prefilter_attestation_id,
-                activated_by, eval_run_identity,
-                eval_dataset_version, eval_dataset_sha256,
-                shadow_batch_id, shadow_review_sha256,
-                predecessor_policy_version, status
-            ) VALUES (
-                %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, 'ACTIVE'
-            )
-            """,
-            (
-                policy_version,
-                active["mode"],
-                active["extraction_version"],
-                active["prompt_version"],
-                active["schema_version"],
-                active["unitization_version"],
-                active["hard_cue_inventory_version"],
-                int(active["batch_concurrency"]),
-                mode,
-                resolved_prompt_version,
-                resolved_schema_version,
-                resolved_route_version,
-                resolved_attestation_id,
-                activated_by,
-                Jsonb(active["eval_run_identity"]),
-                active["eval_dataset_version"],
-                active["eval_dataset_sha256"],
-                active["shadow_batch_id"],
-                active["shadow_review_sha256"],
-                active["policy_version"],
-            ),
-        )
+        insert_policy_row(conn, payload)
         row = conn.execute(
             """
             SELECT policy_version, mode, extraction_version,
                    prompt_version, schema_version, unitization_version,
                    hard_cue_inventory_version, batch_concurrency,
+                   model_id, extraction_skill_sha256,
                    prefilter_mode, prefilter_prompt_version,
                    prefilter_schema_version, prefilter_route_version,
                    prefilter_attestation_id,

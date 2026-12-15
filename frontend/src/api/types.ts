@@ -1210,7 +1210,21 @@ export interface CharterRuleScopeConfirmation {
   confirmed_at: string;
 }
 
-export interface CharterRuleReviewSourceUnit {
+export interface CharterRulePrefilterTrace {
+  prefilter_mode?: string;
+  prefilter_policy_version?: string;
+  prefilter_version?: string;
+  prefilter_attestation_id?: string;
+  prefilter_proposed_route?: string;
+  prefilter_effective_route?: string;
+  prefilter_confidence?: number;
+  prefilter_reason_code?: string;
+  prefilter_safe_skip_eligible?: boolean;
+  prefilter_effective_reason?: string;
+}
+
+export interface CharterRuleReviewSourceUnit
+  extends CharterRulePrefilterTrace {
   doc_id?: string;
   unit_id: string;
   clause_group_id: string;
@@ -1242,16 +1256,6 @@ export interface CharterRuleReviewSourceUnit {
     major_code: string;
     major_name: string;
   }>;
-  prefilter_mode?: string;
-  prefilter_policy_version?: string;
-  prefilter_version?: string;
-  prefilter_attestation_id?: string;
-  prefilter_proposed_route?: string;
-  prefilter_effective_route?: string;
-  prefilter_confidence?: number;
-  prefilter_reason_code?: string;
-  prefilter_safe_skip_eligible?: boolean;
-  prefilter_forced_main_reason?: string;
   structure_block_id?: string;
   parse_structure_sha256?: string;
   quality_policy_version?: string;

@@ -407,6 +407,61 @@ class CharterRuleExtractionCheckpointTests(unittest.TestCase):
         )
         self.assertIn("第一条", second_request.units[0].context_text)
 
+    def test_schema_split_reenters_shared_concurrent_queue(
+        self,
+    ) -> None:
+        text = (
+            "第一条 学校地址\n学校地址为长沙市。\n"
+            "第二条 招生电话\n联系电话为12345678。\n"
+        )
+
+        class SplittingModel:
+            def __init__(self):
+                self.requests = []
+                self._lock = threading.Lock()
+                self._active = 0
+                self.max_active = 0
+                self._barrier = threading.Barrier(2)
+
+            def extract_units(self, request):
+                with self._lock:
+                    self.requests.append(request)
+                    self._active += 1
+                    self.max_active = max(
+                        self.max_active,
+                        self._active,
+                    )
+                try:
+                    if len(request.units) > 1:
+                        raise RuleModelSchemaRejected(
+                            "schema rejected"
+                        )
+                    self._barrier.wait(timeout=2.0)
+                    return irrelevant_response(request)
+                finally:
+                    with self._lock:
+                        self._active -= 1
+
+        model = SplittingModel()
+        request = extraction_request(text, model)
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=2,
+                batch_concurrency=2,
+            ),
+        )
+        extractor = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor
+
+        result = extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(model.max_active, 2)
+
     def test_concurrent_recovery_shares_limit_with_checkpoints_and_progress(
         self,
     ) -> None:

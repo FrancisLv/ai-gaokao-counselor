@@ -204,6 +204,19 @@ type charterRuleEvidenceAssessment struct {
 	Blockers            []CharterRuleReviewBlocker
 }
 
+type CharterRulePrefilterTrace struct {
+	PrefilterMode             string  `json:"prefilter_mode"`
+	PrefilterPolicyVersion    string  `json:"prefilter_policy_version"`
+	PrefilterVersion          string  `json:"prefilter_version"`
+	PrefilterAttestationID    string  `json:"prefilter_attestation_id"`
+	PrefilterProposedRoute    string  `json:"prefilter_proposed_route"`
+	PrefilterEffectiveRoute   string  `json:"prefilter_effective_route"`
+	PrefilterConfidence       float64 `json:"prefilter_confidence"`
+	PrefilterReasonCode       string  `json:"prefilter_reason_code"`
+	PrefilterSafeSkipEligible bool    `json:"prefilter_safe_skip_eligible"`
+	PrefilterEffectiveReason  string  `json:"prefilter_effective_reason"`
+}
+
 type CharterRuleReviewSourceUnit struct {
 	DocID                     string                 `json:"doc_id"`
 	UnitID                    string                 `json:"unit_id"`
@@ -232,16 +245,7 @@ type CharterRuleReviewSourceUnit struct {
 	ParseStructureSHA256      string                 `json:"parse_structure_sha256"`
 	QualityPolicyVersion      string                 `json:"quality_policy_version"`
 	CandidateIDs              []string               `json:"candidate_ids"`
-	PrefilterMode             string                 `json:"prefilter_mode"`
-	PrefilterPolicyVersion    string                 `json:"prefilter_policy_version"`
-	PrefilterVersion          string                 `json:"prefilter_version"`
-	PrefilterAttestationID    string                 `json:"prefilter_attestation_id"`
-	PrefilterProposedRoute    string                 `json:"prefilter_proposed_route"`
-	PrefilterEffectiveRoute   string                 `json:"prefilter_effective_route"`
-	PrefilterConfidence       float64                `json:"prefilter_confidence"`
-	PrefilterReasonCode       string                 `json:"prefilter_reason_code"`
-	PrefilterSafeSkipEligible bool                   `json:"prefilter_safe_skip_eligible"`
-	PrefilterForcedMainReason string                 `json:"prefilter_forced_main_reason"`
+	CharterRulePrefilterTrace
 }
 
 type CharterRuleReviewCoverage struct {
@@ -2969,7 +2973,7 @@ func loadCharterRuleReviewSourceUnits(
 		       COALESCE(observation.confidence, 0),
 		       COALESCE(observation.reason_code, ''),
 		       COALESCE(observation.safe_skip_eligible, FALSE),
-		       COALESCE(observation.forced_main_reason, '')
+		       COALESCE(observation.effective_reason, '')
 		FROM rule_source_unit unit
 		LEFT JOIN rule_source_unit_disposition disposition
 		  ON disposition.batch_id = unit.batch_id
@@ -3043,7 +3047,7 @@ func loadCharterRuleReviewSourceUnits(
 			&unit.PrefilterConfidence,
 			&unit.PrefilterReasonCode,
 			&unit.PrefilterSafeSkipEligible,
-			&unit.PrefilterForcedMainReason,
+			&unit.PrefilterEffectiveReason,
 		); err != nil {
 			rows.Close()
 			return nil, nil, err

@@ -41,6 +41,149 @@ def prefilter_input(
 
 
 class CharterRulePrefilterContractTests(unittest.TestCase):
+    def _persisted_prefilter_evidence(
+        self,
+        *,
+        owner_status: str = "SIGNED_OFF",
+        model_mode: str = "GOVERNED_MODEL",
+    ):
+        eval_report = {
+            "dataset_version": "golden-prefilter-test",
+            "dataset_sha256": "d" * 64,
+            "owner_status": owner_status,
+            "gate_status": "PASS",
+            "quality_mode": "REAL_MODEL",
+            "authoritative_quality": True,
+            "model_identity": {
+                "model_route": "deepseek-v4-pro",
+                "release_id": "rel-test",
+            },
+            "partition_case_counts": {
+                "DEBUG": 2,
+                "HOLDOUT": 2,
+            },
+            "metrics": {
+                "high_risk_recall": 1.0,
+                "unsafe_scope_expansion_count": 0,
+                "unlocatable_evidence_count": 0,
+                "unresolved_unit_count": 0,
+            },
+            "critical_failed_case_ids": [],
+            "rollback_drill_status": "PASS",
+            "dataset_identity": {
+                "prompt_version": "v5",
+                "schema_version": "v1",
+                "unitization_version": "source-units-v5",
+                "hard_cue_inventory_version": "hard-cues-v4",
+            },
+            "prefilter_identity": {
+                "prompt_version": MODULE.RULE_PREFILTER_PROMPT_VERSION,
+                "schema_version": MODULE.RULE_PREFILTER_SCHEMA_VERSION,
+                "route_version": MODULE.RULE_PREFILTER_ROUTE_VERSION,
+            },
+            "prefilter": {
+                "proposed_safe_skip_count": 3,
+                "false_safe_skip_count": 0,
+                "missed_rule_count": 0,
+                "missed_evidence_count": 0,
+                "zero_miss": True,
+                "shadow_consistent": True,
+            },
+        }
+        eval_sha = MODULE.sha256_json(eval_report)
+        shadow_report = {"diff_sha256": "b" * 64}
+        shadow_sha = MODULE.sha256_json(shadow_report)
+        eval_row = {
+            "eval_attestation_id": "eval-1",
+            "report_sha256": eval_sha,
+            "dataset_version": "golden-prefilter-test",
+            "dataset_sha256": "d" * 64,
+            "owner_status": owner_status,
+            "gate_status": "PASS",
+            "report": eval_report,
+        }
+        shadow_row = {
+            "shadow_review_id": "shadow-1",
+            "batch_id": "batch-1",
+            "report_sha256": shadow_sha,
+            "diff_sha256": "b" * 64,
+            "source_snapshot_sha256": "e" * 64,
+            "model_mode": model_mode,
+            "real_batch": True,
+            "review_status": "PASS",
+            "critical_diff_dispositions": [],
+            "report": shadow_report,
+        }
+
+        class Cursor:
+            def __init__(self, row):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class Connection:
+            def execute(self, query, _params=None):
+                if "charter_rule_extraction_eval_attestation" in query:
+                    return Cursor(eval_row)
+                return Cursor(shadow_row)
+
+        return Connection(), eval_row, shadow_row
+
+    def test_prefilter_evidence_requires_signed_golden_and_real_shadow(
+        self,
+    ) -> None:
+        connection, _eval_row, _shadow_row = (
+            self._persisted_prefilter_evidence()
+        )
+
+        valid = MODULE.verify_persisted_prefilter_evidence(
+            connection,
+            eval_attestation_id="eval-1",
+            shadow_review_id="shadow-1",
+            prompt_version=MODULE.RULE_PREFILTER_PROMPT_VERSION,
+            schema_version=MODULE.RULE_PREFILTER_SCHEMA_VERSION,
+            route_version=MODULE.RULE_PREFILTER_ROUTE_VERSION,
+        )
+
+        self.assertEqual(valid["status"], "PASS")
+        self.assertEqual(valid["blockers"], [])
+
+        unsigned_connection, _eval, _shadow = (
+            self._persisted_prefilter_evidence(
+                owner_status="PENDING_SIGNOFF"
+            )
+        )
+        unsigned = MODULE.verify_persisted_prefilter_evidence(
+            unsigned_connection,
+            eval_attestation_id="eval-1",
+            shadow_review_id="shadow-1",
+            prompt_version=MODULE.RULE_PREFILTER_PROMPT_VERSION,
+            schema_version=MODULE.RULE_PREFILTER_SCHEMA_VERSION,
+            route_version=MODULE.RULE_PREFILTER_ROUTE_VERSION,
+        )
+        self.assertEqual(unsigned["status"], "BLOCKED")
+        self.assertIn("GOLDEN_SET_NOT_SIGNED", unsigned["blockers"])
+
+        fixture_connection, _eval, _shadow = (
+            self._persisted_prefilter_evidence(
+                model_mode="SCRIPTED_FIXTURE"
+            )
+        )
+        fixture = MODULE.verify_persisted_prefilter_evidence(
+            fixture_connection,
+            eval_attestation_id="eval-1",
+            shadow_review_id="shadow-1",
+            prompt_version=MODULE.RULE_PREFILTER_PROMPT_VERSION,
+            schema_version=MODULE.RULE_PREFILTER_SCHEMA_VERSION,
+            route_version=MODULE.RULE_PREFILTER_ROUTE_VERSION,
+        )
+        self.assertEqual(fixture["status"], "BLOCKED")
+        self.assertIn(
+            "CHARTER_RULE_SHADOW_ATTESTATION_MODEL_NOT_REAL",
+            fixture["blockers"],
+        )
+
     def test_response_requires_exactly_one_route_per_request_unit(
         self,
     ) -> None:
@@ -155,7 +298,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
         self.assertEqual(observation["proposed_route"], "SAFE_SKIP")
         self.assertEqual(observation["effective_route"], "EXTRACT")
         self.assertTrue(observation["safe_skip_eligible"])
-        self.assertEqual(observation["forced_main_reason"], "SHADOW_MODE")
+        self.assertEqual(observation["effective_reason"], "SHADOW_MODE")
 
     def test_enabled_observation_requires_attestation_for_safe_skip(
         self,
@@ -190,11 +333,11 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
         self.assertTrue(enabled["safe_skip_eligible"])
         self.assertEqual(missing_proof["effective_route"], "EXTRACT")
         self.assertEqual(
-            missing_proof["forced_main_reason"],
+            missing_proof["effective_reason"],
             "PREFILTER_ATTESTATION_MISSING",
         )
         self.assertEqual(hard["effective_route"], "EXTRACT")
-        self.assertEqual(hard["forced_main_reason"], "HARD_CUE")
+        self.assertEqual(hard["effective_reason"], "HARD_CUE")
 
     def test_low_confidence_and_forced_units_fall_back_to_main(self) -> None:
         low_unit = prefilter_input()
@@ -211,7 +354,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
 
         self.assertEqual(low["effective_route"], "EXTRACT")
         self.assertFalse(low["safe_skip_eligible"])
-        self.assertEqual(low["forced_main_reason"], "LOW_CONFIDENCE")
+        self.assertEqual(low["effective_reason"], "LOW_CONFIDENCE")
 
         hard_unit = prefilter_input(
             hard_cue_kinds=("PHYSICAL",)
@@ -223,7 +366,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
         )
         self.assertEqual(hard["effective_route"], "EXTRACT")
         self.assertFalse(hard["safe_skip_eligible"])
-        self.assertEqual(hard["forced_main_reason"], "HARD_CUE")
+        self.assertEqual(hard["effective_reason"], "HARD_CUE")
 
     def test_activation_gate_requires_existing_quality_and_zero_miss(
         self,

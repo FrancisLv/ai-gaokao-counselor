@@ -193,7 +193,7 @@ class CharterRuleCheckpointIntegrationTests(unittest.TestCase):
                         "confidence": 0.99,
                         "reason_code": "NO_ELIGIBILITY_CONTENT",
                         "safe_skip_eligible": True,
-                        "forced_main_reason": "",
+                        "effective_reason": "",
                     },
                 ),
             )
