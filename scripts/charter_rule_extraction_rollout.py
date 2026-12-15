@@ -508,6 +508,25 @@ def resolve_worker_policy(
     )
 
 
+def resolve_optional_worker_policy(
+    conn,
+    *,
+    requested_policy_version: str = "",
+) -> NewBatchSelection | None:
+    if requested_policy_version:
+        return resolve_worker_policy(
+            conn,
+            requested_policy_version=requested_policy_version,
+        )
+    try:
+        policy = load_active_policy(conn)
+    except ValueError as exc:
+        if str(exc) != "CHARTER_RULE_ROLLOUT_ACTIVE_POLICY_MISSING":
+            raise
+        return None
+    return select_new_batch_version(policy)
+
+
 def _policy_payload(
     *,
     policy_version: str,

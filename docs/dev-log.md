@@ -9494,3 +9494,59 @@ EXTRACTION_ABORTED ... timeout_ms 超过服务端或 run 剩余时间`；不改�
 - 一次性 PostgreSQL 16 实例按版本顺序应用全部迁移至 121；检查点与进度集成测试 5 项、
   Gateway 进度查询集成测试通过。
 - `make py-check py-test`、`make build check test`、前端 171 项测试和生产构建均通过。
+
+## 326. 长沙理工大学并发抽取等价验证与安全切换
+
+**日期与范围**：2026-12-15。实现 issue #90，在真实测试库和真实模型链路上验证并发 1 与
+并发 4 的规范语义等价和端到端耗时，并在通过后启用并发 4 policy。迁移前备份位于
+`/private/tmp/ai-gaokao-migration-2025-pre-rule-efficiency-20261215.dump`。
+
+### 为什么增加独立并发门禁
+
+- 现有 rollout policy 激活门禁面向抽取契约、Prompt、Schema 和模型的版本切换，要求已签字
+  golden set 与影子证明；测试库当前没有该签核。批次内并发只改变调度，不应伪造或复用
+  抽取版本的 golden 签核。
+- 真实模型对无关说明的 rationale 措辞和重复非代表候选存在随机差异；该差异与并发无关。
+  因此真实验收比较规范语义，确定性模型夹具继续验证完整结构逐字一致。
+
+### 实现
+
+- 新增迁移 `122_rule_extraction_concurrency_acceptance.sql`：抽取批次记录实际
+  `batch_concurrency`，新增不可变并发验收表和并发策略激活证据。
+- 新增并发验收模块与命令入口：支持运行指定并发度的真实批次、比较串行与并发批次、
+  持久化验收证据、基于通过证据创建并发 policy，以及创建并发 1 的回退 policy。
+- 语义比较覆盖来源单元、每批检查点输入身份和上下文、处置分类、覆盖计数、语义规则组、
+  代表候选、证据、专业范围编译和资格提醒；逐条 rationale、模型自由文本和重复非代表
+  候选不影响规范语义结论。
+- 并发 policy 激活验证来源批次、抽取契约、Prompt、Schema、unitization、hard-cue 和
+  Skill，禁止借并发策略切换抽取版本。rollback 保持同一抽取契约，只把并发度恢复为 1。
+- worker 自动读取当前 ACTIVE policy；没有 policy 时继续按并发 1 运行，policy 切换和
+  回退不需要修改 worker 命令行或重启代码。
+
+### 长沙理工大学真实验收
+
+- 来源导入：`charter_import_69c4c865d086175f`；764 个规则来源单元，64 个原始批次。
+- 串行基线批次 `64a5148d-4e4a-42de-9c8f-90e8be5a6f66`：并发 1，耗时 506.792 秒，
+  68 次调用，2 次恢复，0 条永久失败。
+- 并发候选批次 `203b8eaa-3ab7-4dc8-8ff4-ed90a19740e8`：并发 4，耗时 138.288 秒，
+  64 次调用，0 次恢复，0 条永久失败。
+- 两批次规范语义完全一致：764 个来源单元、64 个批次输入、覆盖计数、4 条语义规则、
+  语义代表、证据、专业范围编译和 1 条资格提醒均相同。原始候选 6 与 5 的差异来自模型
+  重复抽取和一条非代表 `NEEDS_REVIEW` 候选，不改变规范语义组。
+- 验收记录 `chre_concurrency_8afafaf7d00a7683aab3bed9` 状态 `PASS`，发布报告哈希
+  `8afafaf7d00a7683aab3bed9379018121b10bd9ab16ed4bb998e4e3252bfdd9c`。
+
+### 策略与回退演练
+
+- 通过验收后激活 `rule_extract_2025_c4_20261215`（并发 4）；随后创建
+  `rule_extract_2025_c1_rollback_drill_20261215` 验证无需代码回滚即可切回并发 1，
+  再创建 `rule_extract_2025_c4_restored_20261215` 恢复并发 4。
+- 当前 ACTIVE policy 为 `rule_extract_2025_c4_restored_20261215`，抽取契约保持
+  `source-unit-v3`、Prompt v5、Schema v1、`source-units-v5`、`hard-cues-v4`；真实库
+  解析结果为并发 4。
+
+### 文档与验证
+
+- 新增 ADR-0090 说明独立并发门禁与不复用 golden 签核的原因；规格第 5 节同步规范语义
+  口径、验收记录和自动读取 ACTIVE policy 的行为。
+- 新模块和相关 rollout/worker 单测通过；迁移已在备份后的测试库按序应用至 122。

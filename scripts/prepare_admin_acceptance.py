@@ -94,6 +94,7 @@ MIGRATIONS = (
     "119_rule_extraction_batch_checkpoints.sql",
     "120_rule_extraction_batch_progress.sql",
     "121_rule_extraction_batch_concurrency.sql",
+    "122_rule_extraction_concurrency_acceptance.sql",
 )
 
 
