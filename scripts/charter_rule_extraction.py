@@ -1500,7 +1500,7 @@ def source_unit_batch_attempt_limit(
         return 0
     depth = _original_batch_split_depth(policy, unit_count)
     singleton_extra = max(0, policy.max_singleton_attempts - 1)
-    return 1 + (2 * depth) + singleton_extra + 1
+    return 1 + (2 * depth) + singleton_extra + 3
 
 
 def source_unit_attempt_limit(
