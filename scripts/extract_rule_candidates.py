@@ -27,6 +27,7 @@ from import_rule_extraction_candidates import (
     profile_field_catalog_text,
     validate_candidate,
 )
+from charter_rule_extraction_concurrency import validate_batch_concurrency
 
 
 PRINCIPAL = "rule-extract-service"
@@ -159,7 +160,11 @@ def create_batch(
     rollout_policy_version: str = "",
     rollout_role: str = "CONTROL",
     shadow_of_batch_id: str = "",
+    batch_concurrency: int = 1,
 ) -> tuple[str, str, str]:
+    resolved_batch_concurrency = validate_batch_concurrency(
+        batch_concurrency
+    )
     session_id = str(uuid4())
     run_id = str(uuid4())
     with psycopg.connect(dsn, autocommit=False) as conn:
@@ -183,10 +188,10 @@ def create_batch(
                     prompt_template_key, prompt_template_version,
                     response_schema_key, response_schema_version,
                     model_id, created_by, rollout_policy_version,
-                    rollout_role, shadow_of_batch_id
+                    rollout_role, shadow_of_batch_id, batch_concurrency
                 ) VALUES (
                     %s, %s, 'EXTRACTING', %s, %s, %s, %s, %s, %s,
-                    NULLIF(%s, ''), %s, NULLIF(%s, '')::uuid
+                    NULLIF(%s, ''), %s, NULLIF(%s, '')::uuid, %s
                 )
                 RETURNING batch_id
                 """,
@@ -202,6 +207,7 @@ def create_batch(
                     rollout_policy_version,
                     rollout_role,
                     shadow_of_batch_id,
+                    resolved_batch_concurrency,
                 ),
             ).fetchone()[0]
         )

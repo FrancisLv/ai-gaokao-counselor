@@ -246,6 +246,44 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         )
         self.assertEqual(selection.batch_concurrency, 4)
 
+    def test_worker_auto_uses_current_active_policy(self) -> None:
+        class Connection:
+            def execute(self, _query):
+                return self
+
+            def fetchall(self):
+                return [
+                    {
+                        "policy_version": "rollout-auto",
+                        "mode": "SOURCE_UNIT",
+                        "status": "ACTIVE",
+                        "batch_concurrency": 4,
+                    }
+                ]
+
+        selection = MODULE.resolve_optional_worker_policy(
+            Connection()
+        )
+
+        self.assertIsNotNone(selection)
+        assert selection is not None
+        self.assertEqual(selection.policy_version, "rollout-auto")
+        self.assertEqual(selection.batch_concurrency, 4)
+
+    def test_worker_keeps_serial_default_without_active_policy(
+        self,
+    ) -> None:
+        class Connection:
+            def execute(self, _query):
+                return self
+
+            def fetchall(self):
+                return []
+
+        self.assertIsNone(
+            MODULE.resolve_optional_worker_policy(Connection())
+        )
+
     def test_worker_selection_uses_every_version_recorded_by_policy(
         self,
     ) -> None:

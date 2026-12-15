@@ -71,7 +71,10 @@ from charter_rule_coverage_store import (
     persist_source_unit_extraction,
     persist_source_unit_reextraction,
 )
-from charter_rule_extraction_rollout import resolve_worker_policy
+from charter_rule_extraction_rollout import (
+    resolve_optional_worker_policy,
+    resolve_worker_policy,
+)
 from charter_rule_source_units import (
     HARD_CUE_INVENTORY_VERSION,
     UNITIZATION_VERSION,
@@ -780,6 +783,7 @@ def find_resumable_extraction_batch(
     rollout_policy_version: str,
     rollout_role: str,
     shadow_of_batch_id: str,
+    batch_concurrency: int = 1,
 ) -> tuple[str, str, str] | None:
     with psycopg.connect(
         dsn,
@@ -793,7 +797,8 @@ def find_resumable_extraction_batch(
                    response_schema_version, model_id,
                    COALESCE(rollout_policy_version, '') AS rollout_policy_version,
                    rollout_role,
-                   COALESCE(shadow_of_batch_id::text, '') AS shadow_of_batch_id
+                   COALESCE(shadow_of_batch_id::text, '') AS shadow_of_batch_id,
+                   batch_concurrency
             FROM rule_extraction_batch
             WHERE status = 'EXTRACTING'
               AND release_id = %s
@@ -820,6 +825,7 @@ def find_resumable_extraction_batch(
             rollout_policy_version,
             rollout_role,
             shadow_of_batch_id,
+            validate_batch_concurrency(batch_concurrency),
         )
         actual = (
             str(batch["prompt_template_key"]),
@@ -830,6 +836,7 @@ def find_resumable_extraction_batch(
             str(batch["rollout_policy_version"] or ""),
             str(batch["rollout_role"]),
             str(batch["shadow_of_batch_id"] or ""),
+            int(batch["batch_concurrency"]),
         )
         if actual != expected:
             message = (
@@ -1888,6 +1895,7 @@ def process_charter_batch(
                 rollout_policy_version=rollout_policy_version,
                 rollout_role=rollout_role,
                 shadow_of_batch_id=shadow_of_batch_id,
+                batch_concurrency=resolved_batch_concurrency,
             )
         if existing_batch is not None:
             extraction_batch_id, session_id, run_id = (
@@ -1908,6 +1916,7 @@ def process_charter_batch(
                 rollout_policy_version=rollout_policy_version,
                 rollout_role=rollout_role,
                 shadow_of_batch_id=shadow_of_batch_id,
+                batch_concurrency=resolved_batch_concurrency,
             )
     except Exception as exc:
         if (
@@ -3784,7 +3793,7 @@ def process_pending_once(
                     requested_policy_version=requested_policy_version,
                 )
                 if requested_policy_version
-                else None
+                else resolve_optional_worker_policy(conn)
             )
             if args.reprocess_import_id:
                 pending = load_import_items(

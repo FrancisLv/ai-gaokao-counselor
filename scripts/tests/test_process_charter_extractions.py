@@ -1568,6 +1568,93 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             4,
         )
 
+    def test_worker_uses_active_policy_without_cli_policy_version(
+        self,
+    ) -> None:
+        class Cursor:
+            def __init__(self, row):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, query, _params=None):
+                if "pg_try_advisory_lock" in query:
+                    return Cursor({"locked": True})
+                if "pg_advisory_unlock" in query:
+                    return Cursor({"pg_advisory_unlock": True})
+                raise AssertionError(query)
+
+        args = SimpleNamespace(
+            dsn="postgresql://test",
+            extraction_version="source-unit-v3",
+            rollout_policy_version="",
+            reprocess_import_id="",
+            limit=1,
+            gateway="127.0.0.1:9001",
+            config_release_id="config-release",
+            created_by="worker",
+            model_id="deepseek-v4-pro",
+        )
+        selection = SimpleNamespace(
+            policy_version="policy-active",
+            extraction_version="source-unit-v3",
+            rollout_role="CONTROL",
+            batch_concurrency=4,
+            prompt_version="v5",
+            schema_version="v1",
+            unitization_version="source-units-v5",
+            hard_cue_inventory_version="hard-cues-v1",
+        )
+        process_batch = Mock(
+            return_value={
+                "processed": 1,
+                "results": [],
+                "failures": [],
+            }
+        )
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "resolve_optional_worker_policy",
+                return_value=selection,
+            ) as resolve,
+            patch.object(
+                MODULE,
+                "load_pending",
+                return_value=[{"revision_id": "revision-1"}],
+            ),
+            patch.object(
+                MODULE,
+                "process_charter_batch",
+                process_batch,
+            ),
+        ):
+            result = MODULE.process_pending_once(args)
+
+        self.assertEqual(result["processed"], 1)
+        resolve.assert_called_once()
+        self.assertEqual(
+            process_batch.call_args.kwargs["batch_concurrency"],
+            4,
+        )
+        self.assertEqual(
+            process_batch.call_args.kwargs["rollout_policy_version"],
+            "policy-active",
+        )
+
     def test_source_unit_infrastructure_failure_remains_retryable(
         self,
     ) -> None:
