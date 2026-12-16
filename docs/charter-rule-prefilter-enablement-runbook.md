@@ -8,13 +8,15 @@
 
 ## 1. 审阅并签核 golden 草稿
 
-待审阅目录：
+已签字目录：
 
 ```text
-data/golden/charter-rule-extraction-hunan-2025-v0.5.0-draft/
+data/golden/charter-rule-extraction-hunan-2025-v0.5.0/
 ```
 
-该草稿共 21 条，统一使用当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
+Francis 已于 2026-12-16 签署该版本，原
+`charter-rule-extraction-hunan-2025-v0.5.0-draft/` 保留为不可变草稿。
+该版本共 21 条，统一使用当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
 source-units-v5 / hard-cues-v4`，分区为 14 个 `DEBUG`、7 个 `HOLDOUT`。
 学校级规则抽取不含科类、省份、批次和招生计划；loader 会拒绝重新混入这些字段。
 
@@ -27,7 +29,6 @@ Francis 需要逐条确认：
 省份、科类和招生计划映射单独审阅
 `data/golden/charter-rule-set-mapping-hunan-2025-v0.1.0-draft/`，不混入规则抽取答案卷。
 
-签核后复制为独立的 `SIGNED_OFF` 版本目录并更新 manifest；不得原地修改草稿。
 真实模型入口只接受 `owner_status=SIGNED_OFF` 的版本，避免未签字数据消耗付费预算。
 
 ## 2. 执行真实模型评测

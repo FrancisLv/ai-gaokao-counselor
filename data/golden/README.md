@@ -33,13 +33,17 @@ profile-intake-hunan-2025-v0.1.0/
 预期当成模型质量基线。定标理由和逐条审阅见
 `profile-intake-hunan-2025-v0.1.0-review.md`。
 
-当前规则抽取草稿（预筛正式启用准备版）：
+当前规则抽取签字版本（预筛正式启用准备版）：
 
 ```text
-charter-rule-extraction-hunan-2025-v0.5.0-draft/
+charter-rule-extraction-hunan-2025-v0.5.0/
   cases.jsonl
   manifest.json
 ```
+
+该版本由 Francis 于 2026-12-16 签署，`owner_status=SIGNED_OFF`；内容与
+`charter-rule-extraction-hunan-2025-v0.5.0-draft/` 完全一致，仅 dataset 版本、签字状态
+和 dataset 哈希不同。草稿继续保留，不得覆盖。
 
 v0.5 把学校级规则抽取与省份规则集映射彻底拆开，共 21 条：
 
@@ -51,8 +55,7 @@ v0.5 把学校级规则抽取与省份规则集映射彻底拆开，共 21 条�
 全部 case 统一到当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
 source-units-v5 / hard-cues-v4`；规则输出使用 `requirement` 语义契约，不再使用旧
 `expression` 契约。`evaluation_stage=SCHOOL_LEVEL_RULE_EXTRACTION`；
-manifest 显式固定 `debug-holdout-v1` 分区。`owner_status` 仍为 `PENDING_SIGNOFF`，
-须由 Francis 审阅后另建签字版本，不能原地修改草稿。
+manifest 显式固定 `debug-holdout-v1` 分区。
 
 v0.2、v0.3、v0.4 草稿继续保留作为历史版本，不得覆盖。v0.4 仍包含科类和计划输入，
 不用于预筛正式启用签核。
