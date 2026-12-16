@@ -10231,3 +10231,33 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 
 - 累计真实评测用量：123/200 次 provider attempt、约 4.18/10 元，未知费用 0。
 - 当前仍未写证明、策略仍为 `SHADOW`；结构补全已提交，待最后一次真实评测确认 PASS。
+
+## 343. v0.5.1 最终真实评测 PASS
+
+**日期与范围**：2026-12-16。在累计 attempt 上限调整为 200 后，完成 v0.5.1 的最后一次
+真实模型评测，取得 `PASS`。
+
+### 最终结果
+
+- 数据集：`charter-rule-extraction-hunan-2025-v0.5.1`（`SIGNED_OFF`，21 条，
+  `DEBUG=14`、`HOLDOUT=7`）。
+- 运行：`fbc9b39c-9384-474d-965d-b91feae884ee`；最终
+  `state=SUCCEEDED / stage=CHARTER_RULE_EVAL_COMPLETE`，租约已释放。
+- 配置 release：`rel_charter_extract_2025_v19`；主模型 `deepseek-v4-pro`，预筛
+  `deepseek-flash`。
+- 质量门禁：`gate_status=PASS`、`quality_mode=REAL_MODEL`、
+  `authoritative_quality=true`。
+- 指标：`hard_recall=1.0`、`hard_precision=1.0`、`scope_accuracy=1.0`、
+  `evidence_span_accuracy=1.0`、`high_risk_recall=1.0`、`unit_closure_rate=1.0`；
+  越界/不可定位/未闭合均为 0，`failed_case_ids=[]`。
+- 预筛：38 个 `SAFE_SKIP` 建议，`false_safe_skip_count=0`、漏规则/漏证据均为 0，
+  `zero_miss=true`、`shadow_consistent=true`。
+- 本轮 40 次 provider attempt、178675 microUSD（约 1.38 元），未知费用 0。
+- 四轮累计：163/200 次 provider attempt、721918 microUSD（约 5.56/10 元），
+  未知费用 0。
+
+### 当前边界
+
+- 本报告尚未通过 `persist_eval_attestation` 写入不可变证明，等待 Francis 确认报告。
+- 预筛策略仍为 `SHADOW`，未切换 `ENABLED`；下一步仍需真实影子人工核对、影子证明和
+  预筛质量证明。
