@@ -33,18 +33,18 @@ profile-intake-hunan-2025-v0.1.0/
 预期当成模型质量基线。定标理由和逐条审阅见
 `profile-intake-hunan-2025-v0.1.0-review.md`。
 
-当前规则抽取待签核修正草稿（预筛正式启用准备版）：
+当前规则抽取签字版本（预筛正式启用准备版）：
 
 ```text
-charter-rule-extraction-hunan-2025-v0.5.1-draft/
+charter-rule-extraction-hunan-2025-v0.5.1/
   cases.jsonl
   manifest.json
 ```
 
-该版本基于已签字的 `charter-rule-extraction-hunan-2025-v0.5.0/`，修正真实模型评测
-暴露的规则类型枚举、`rule-007` 证据角色、`rule-012` 无限制说明和 `rule-013` 命名专业
-范围；共 21 条的学校级业务规则和 14/7 分区不变。`owner_status` 为 `PENDING_SIGNOFF`，
-需由 Francis 重新签核后再用于真实评测与预筛证明。
+Francis 于 2026-12-16 签署该版本，`owner_status=SIGNED_OFF`。该版本基于已签字的
+`charter-rule-extraction-hunan-2025-v0.5.0/`，修正真实模型评测暴露的规则类型枚举、
+`rule-007` 证据角色、`rule-012` 无限制说明和 `rule-013` 命名专业范围；共 21 条的
+学校级业务规则和 14/7 分区不变。v0.5.1-draft 保留为不可变草稿。
 
 v0.5.0 签字版本继续保留为历史；其真实评测因旧标签约定未通过门禁，不用于预筛正式启用。
 

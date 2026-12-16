@@ -15,10 +15,10 @@
 
 ## 2. 不可变 golden set
 
-当前草稿目录（预筛正式启用准备版）：
+当前签字版本（预筛正式启用准备版）：
 
 ```text
-data/golden/charter-rule-extraction-hunan-2025-v0.5.1-draft/
+data/golden/charter-rule-extraction-hunan-2025-v0.5.1/
   cases.jsonl
   manifest.json
 ```
