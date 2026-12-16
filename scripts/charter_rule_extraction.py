@@ -86,7 +86,10 @@ from charter_rule_templates import (
     derive_physical_rule_templates,
 )
 from extract_rule_candidates import candidate_rows
-from import_rule_extraction_candidates import validate_candidate
+from import_rule_extraction_candidates import (
+    normalize_integral_numbers,
+    validate_candidate,
+)
 
 LEGACY_EXTRACTION_VERSION = "legacy-v1"
 SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
@@ -813,16 +816,20 @@ def _compile_semantic_requirement(
         raise RuleModelOutputMalformed(
             "RULE_MODEL_OUTPUT_MALFORMED: requirement is required"
         )
+    requirement = normalize_integral_numbers(
+        rule.get("requirement")
+    )
+    rule["requirement"] = requirement
     try:
         compiled = compile_admission_requirement(
-            rule.get("requirement"),
+            requirement,
             profile_fields,
         )
     except RequirementCompilationError as error:
         _mark_requirement_needs_review(rule, error.errors)
         return
     evidence_errors = validate_requirement_evidence(
-        rule.get("requirement"),
+        requirement,
         evidence_text,
     )
     if evidence_errors:

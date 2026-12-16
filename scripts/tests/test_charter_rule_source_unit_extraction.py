@@ -4128,6 +4128,90 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             },
         )
 
+    def test_semantic_requirement_normalizes_integral_float_before_compiling(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 英语成绩要求\n"
+            "英语专业英语成绩不低于120分。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "english-score-float",
+                                "rule_type": "SINGLE_SUBJECT_MIN",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语"],
+                                "required_profile_fields": [
+                                    "single_subject_scores.英语"
+                                ],
+                                "requirement": {
+                                    "kind": "MIN_VALUE",
+                                    "field": (
+                                        "single_subject_scores.英语"
+                                    ),
+                                    "value": 120.0,
+                                },
+                                "reason_code": (
+                                    "ENGLISH_SCORE_BELOW_MINIMUM"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v3",
+                prompt_version="v5",
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidate = result.candidates[0]
+        self.assertEqual(
+            candidate["normalized_rule"]["requirement_compilation"],
+            {"status": "COMPILED", "errors": []},
+        )
+        self.assertEqual(
+            candidate["normalized_rule"]["expression"],
+            {
+                "op": "NOT",
+                "child": {
+                    "op": "GTE",
+                    "field": "single_subject_scores.英语",
+                    "value": 120,
+                },
+            },
+        )
+
     def test_only_female_clause_compiles_to_reject_other_genders(
         self,
     ) -> None:

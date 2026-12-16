@@ -42,6 +42,9 @@ from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_SHADOW,
 )
 from canonical_json import sha256_json  # noqa: E402
+from import_rule_extraction_candidates import (  # noqa: E402
+    DEFAULT_PROFILE_FIELDS,
+)
 from province_adapter import load_province_adapter  # noqa: E402
 
 
@@ -394,6 +397,7 @@ def _build_request(
         policy=CharterRuleExtractionPolicy(
             version=extraction_version,
             extraction_skill="按规则来源单元完整提取，并给出逐字证据。",
+            profile_fields=dict(DEFAULT_PROFILE_FIELDS),
             max_units_per_request=int(
                 case.get("max_units_per_request") or 12
             ),

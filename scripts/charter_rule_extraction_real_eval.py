@@ -54,6 +54,7 @@ DEFAULT_TOKEN_LIMIT = 5_000_000
 # extract_source_units/prefilter_source_units send this principal in
 # x-principal-id; the isolated evaluation run must use the same identity.
 REAL_EVAL_PRINCIPAL_ID = "rule-extract-service"
+REAL_EVAL_LEASE_OWNER = "charter-rule-eval-runtime"
 
 
 @dataclass(frozen=True)
@@ -461,10 +462,12 @@ class RealEvaluationRuntime:
                 INSERT INTO run (
                     run_id, session_id, principal_id, task_kind,
                     task_input, state, stage, release_id,
-                    active_execution_started_at
+                    active_execution_started_at, lease_owner,
+                    lease_expires_at
                 ) VALUES (
                     %s, %s, %s, 'POLICY_QA', %s,
-                    'RUNNING', 'CHARTER_RULE_EVAL', %s, NOW()
+                    'RUNNING', 'CHARTER_RULE_EVAL', %s, NOW(),
+                    %s, NOW() + INTERVAL '6 hours'
                 )
                 """,
                 (
@@ -481,6 +484,7 @@ class RealEvaluationRuntime:
                         }
                     ),
                     self.config_release_id,
+                    REAL_EVAL_LEASE_OWNER,
                 ),
             )
             conn.execute(
@@ -675,6 +679,8 @@ class RealEvaluationRuntime:
                     stage = %s,
                     terminal_reason = NULLIF(%s, ''),
                     active_execution_started_at = NULL,
+                    lease_owner = NULL,
+                    lease_expires_at = NULL,
                     updated_at = NOW()
                 WHERE run_id = %s
                 """,

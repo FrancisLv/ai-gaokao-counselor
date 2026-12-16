@@ -10085,3 +10085,55 @@ Schema、模型、Skill 和并发调度不变。
 - `make py-check py-test` 通过：orchestrator 509 项（234 项按独立 DSN 跳过），
   scripts 345 项（14 项按独立 DSN 跳过）。
 - 本轮未修改数据库策略、未写证明、未触发付费真实评测；当前预筛仍为 `SHADOW`。
+
+## 339. 签署 v0.5 并执行首次真实模型评测
+
+**日期与范围**：2026-12-16。Francis 确认签署学校级规则抽取 golden v0.5 后，复制为
+`charter-rule-extraction-hunan-2025-v0.5.0`（`owner_status=SIGNED_OFF`）并首次执行真实
+模型评测。评测没有自动写证明，也没有切换预筛策略。
+
+### 首次真实评测结果
+
+- 数据集：`charter-rule-extraction-hunan-2025-v0.5.0`。
+- 配置 release：`rel_charter_extract_2025_v19`；主模型 `deepseek-v4-pro`，预筛
+  `deepseek-flash`。
+- 运行：`d0145427-7cc7-4267-a0d8-3867b0187485`；43 次 provider attempt、43 次逻辑调用，
+  费用 185893 microUSD（约 1.43 元），未知费用 0，预算未超限。
+- 预筛：38 个 `SAFE_SKIP` 建议，`false_safe_skip_count=0`、漏规则/漏证据均为 0，
+  `zero_miss=true`。
+- 规则抽取质量门禁未通过：`hard_recall=0.294`、`hard_precision=0.294`、11 条 case
+  失败、1 个来源单元未闭合。
+
+### 失败归因
+
+1. **评测运行器问题（已修复）**
+   - real eval run 最初使用 `charter-rule-eval`，而 Gateway 适配器固定发送
+     `rule-extract-service`，请求被主体校验拒绝；0 次 provider attempt，已对齐主体并补测试。
+   - 评测请求未注入 `DEFAULT_PROFILE_FIELDS`，导致模型合法返回的 `ADVISORY` 因
+     `audience_field` 不在空目录中被拒绝为 `UNSUPPORTED`。
+   - Protobuf 结构化输出把整数阈值返回为浮点数（例如 `120.0`），
+     `AdmissionRequirement` 编译前未归一化，导致 `SINGLE_SUBJECT_MIN` 被误判为非法。
+   - 评测 run 初始没有 scheduler lease，后台编排曾短暂将 `POLICY_QA` 评测 run 改成
+     `FAILED/RETRIEVING_QUERY_REQUIRED`；现改为持有隔离 lease，结束时释放。
+2. **已签字 golden 的技术标签不一致（待 v0.5.1 修正后重签）**
+   - 真实模型与最近生产批次对 `foreign_language` 使用 `SUBJECT_REQUIREMENT`；v0.5 多个
+     期望规则仍写 `OTHER_HARD`。
+   - 性别限制应为 `GENDER_RESTRICTION`，英语单科门槛应为 `SINGLE_SUBJECT_MIN`；v0.5
+     对应期望分别写成 `OTHER_HARD`、`SUBJECT_REQUIREMENT`。
+   - `rule-007` 的明确条件句使用 `SUPPORT`，与模型和当前语义更一致的 `CONDITION`
+     不一致。
+3. **真实模型待改进项**
+   - `rule-003` 未把跨单元的“中外合作办学项目除外”纳入 `EXCEPTION` 证据。
+   - `rule-004` 证据 quote 省略了原文句末标点，严格 span 比对不通过。
+   - `rule-012` 的“往届生与应届生一视同仁，不作附加要求”被模型判为 `NOT_RELEVANT`，
+     需确认继续标为 `ADVISORY` 还是改标为 `NOT_RELEVANT`。
+   - `rule-013` 的“食品科学与工程（中外合作办学）专业...”被模型标为 `NAMED_MAJORS`，
+     需确认继续保持 `SPECIAL_PLAN` 还是按命名专业收录。
+
+### 验证与状态
+
+- `make py-check py-test` 通过：orchestrator 509 项（234 项按独立 DSN 跳过），
+  scripts 348 项（14 项按独立 DSN 跳过）。
+- 当前仍保留已签字 v0.5 不动；真实评测报告未持久化、策略仍为 `SHADOW`。
+- 下一步应基于上述标签修正生成新草稿，由 Francis 重签后再使用剩余预算（累计已用 43/100
+  次 provider attempt、约 1.43/10 元）重新评测。

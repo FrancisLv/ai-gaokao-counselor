@@ -383,6 +383,14 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
                 for request in seen_rule_requests
             )
         )
+        self.assertTrue(
+            all(
+                "physical_exam.color_vision" in request.profile_fields
+                and "single_subject_scores.英语"
+                in request.profile_fields
+                for request in seen_rule_requests
+            )
+        )
         self.assertTrue(seen_prefilter_units)
         self.assertTrue(
             all(

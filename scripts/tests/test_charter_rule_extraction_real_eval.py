@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +57,90 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             real_module.REAL_EVAL_PRINCIPAL_ID,
             gateway_module.PRINCIPAL,
         )
+
+    def test_real_eval_run_holds_lease_for_background_scheduler(
+        self,
+    ) -> None:
+        real_module = load_script(
+            "charter_rule_extraction_real_eval_lease",
+            REAL_MODULE_PATH,
+        )
+        calls: list[tuple[str, object]] = []
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def execute(self, sql, params=None):
+                calls.append((str(sql), params))
+                return self
+
+            def commit(self):
+                pass
+
+        class DummyChannel:
+            def unary_unary(self, *args, **kwargs):
+                return lambda *call_args, **call_kwargs: None
+
+            def unary_stream(self, *args, **kwargs):
+                return lambda *call_args, **call_kwargs: None
+
+            def close(self):
+                pass
+
+        runtime = real_module.RealEvaluationRuntime(
+            dsn="postgresql://unused",
+            llm_gateway="127.0.0.1:9001",
+            config_release_id="rel-unused",
+            limits=real_module.RealEvalLimits(),
+            dataset=SimpleNamespace(
+                manifest={"dataset_version": "test"},
+                dataset_sha256="a" * 64,
+            ),
+        )
+        with (
+            mock.patch.object(
+                real_module.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            mock.patch.object(
+                real_module.grpc,
+                "insecure_channel",
+                return_value=DummyChannel(),
+            ),
+        ):
+            runtime.start()
+            runtime.finish(succeeded=True)
+            runtime.close()
+
+        insert_sql = next(
+            sql
+            for sql, _params in calls
+            if "INSERT INTO run" in sql
+        )
+        finish_sql = next(
+            sql
+            for sql, _params in calls
+            if "UPDATE run" in sql
+        )
+        self.assertIn("lease_owner", insert_sql)
+        self.assertIn("lease_expires_at", insert_sql)
+        self.assertIn(
+            real_module.REAL_EVAL_LEASE_OWNER,
+            str(
+                next(
+                    params
+                    for sql, params in calls
+                    if "INSERT INTO run" in sql
+                )
+            ),
+        )
+        self.assertIn("lease_owner = NULL", finish_sql)
+        self.assertIn("lease_expires_at = NULL", finish_sql)
 
     def test_real_mode_requires_explicit_mode_and_complete_config(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
