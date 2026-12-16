@@ -67,6 +67,9 @@ v0.2、v0.3、v0.4 草稿继续保留作为历史版本，不得覆盖。v0.4 �
 [`charter-rule-extraction-hunan-2025-v0.5.1-draft-review.md`](charter-rule-extraction-hunan-2025-v0.5.1-draft-review.md)，
 不需要直接阅读 `cases.jsonl`。
 
+真实模型评测结果说明见
+[`charter-rule-extraction-hunan-2025-v0.5.1-real-eval-summary.md`](charter-rule-extraction-hunan-2025-v0.5.1-real-eval-summary.md)。
+
 配套省份规则集映射草稿：
 
 ```text
