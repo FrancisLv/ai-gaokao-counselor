@@ -51,7 +51,9 @@ DEFAULT_PROVIDER_ATTEMPT_LIMIT = 100
 DEFAULT_COST_LIMIT_CNY = 10.0
 DEFAULT_CNY_PER_USD = 7.7
 DEFAULT_TOKEN_LIMIT = 5_000_000
-REAL_EVAL_PRINCIPAL_ID = "charter-rule-eval"
+# extract_source_units/prefilter_source_units send this principal in
+# x-principal-id; the isolated evaluation run must use the same identity.
+REAL_EVAL_PRINCIPAL_ID = "rule-extract-service"
 
 
 @dataclass(frozen=True)

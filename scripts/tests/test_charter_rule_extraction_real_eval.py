@@ -39,6 +39,23 @@ def load_script(name: str, path: Path):
 
 
 class CharterRuleExtractionRealEvalTests(unittest.TestCase):
+    def test_real_eval_principal_matches_gateway_adapter_identity(
+        self,
+    ) -> None:
+        real_module = load_script(
+            "charter_rule_extraction_real_eval_principal",
+            REAL_MODULE_PATH,
+        )
+        gateway_module = load_script(
+            "extract_rule_candidates_for_real_eval_principal",
+            ROOT / "scripts" / "extract_rule_candidates.py",
+        )
+
+        self.assertEqual(
+            real_module.REAL_EVAL_PRINCIPAL_ID,
+            gateway_module.PRINCIPAL,
+        )
+
     def test_real_mode_requires_explicit_mode_and_complete_config(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "report.json"
