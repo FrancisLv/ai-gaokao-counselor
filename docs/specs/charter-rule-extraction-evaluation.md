@@ -18,7 +18,7 @@
 当前草稿目录（预筛正式启用准备版）：
 
 ```text
-data/golden/charter-rule-extraction-hunan-2025-v0.5.0-draft/
+data/golden/charter-rule-extraction-hunan-2025-v0.5.1-draft/
   cases.jsonl
   manifest.json
 ```
@@ -35,10 +35,11 @@ hard-cue 版本、阶段、分区和显式阈值。修改任何 case 必须复�
 体检限制、语种、单科成绩、性别、毕业状态、特殊计划、HTML/PDF 文本/表格异常、Schema/缺单元
 恢复，以及三类预筛专项场景：明显无关条款、硬规则与无关段落混合、不可跳过的语言风险提醒。
 
-v0.5 共 21 条，统一使用 `source-unit-v3 / Prompt v5 / Schema v1 / source-units-v5 /
+v0.5.1 共 21 条，统一使用 `source-unit-v3 / Prompt v5 / Schema v1 / source-units-v5 /
 hard-cues-v4`；规则脚本响应使用 `requirement` 语义契约。manifest 固化
-`debug-holdout-v1` 的 14/7 分区，并保证两个分区都包含预筛专项 case。v0.4 及更早版本
-只作历史留存，不再用于预筛正式启用签核。
+`debug-holdout-v1` 的 14/7 分区，并保证两个分区都包含预筛专项 case。v0.5.1 基于
+已签字的 v0.5.0 修正真实评测发现的规则类型枚举与证据角色标注；v0.5.0 与 v0.4 及更早
+版本只作历史留存，不再用于预筛正式启用签核。
 
 ## 3. 指标
 

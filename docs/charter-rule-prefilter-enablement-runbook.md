@@ -8,14 +8,16 @@
 
 ## 1. 审阅并签核 golden 草稿
 
-已签字目录：
+待签核修正草稿：
 
 ```text
-data/golden/charter-rule-extraction-hunan-2025-v0.5.0/
+data/golden/charter-rule-extraction-hunan-2025-v0.5.1-draft/
 ```
 
-Francis 已于 2026-12-16 签署该版本，原
-`charter-rule-extraction-hunan-2025-v0.5.0-draft/` 保留为不可变草稿。
+`v0.5.0` 已签字并完成首次真实评测；评测发现规则类型枚举和两处标注需要修正，
+因此保留为历史，不再作为预筛证明输入。`v0.5.1-draft` 只修正这些技术标签，
+21 条学校级业务规则和分区不变。
+
 该版本共 21 条，统一使用当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
 source-units-v5 / hard-cues-v4`，分区为 14 个 `DEBUG`、7 个 `HOLDOUT`。
 学校级规则抽取不含科类、省份、批次和招生计划；loader 会拒绝重新混入这些字段。
@@ -103,7 +105,9 @@ Route rule-prefilter-deepseek-flash-v1
 
 已完成：
 
-- `v0.5.0-draft` 学校级规则抽取拆分、21 条用例和 14/7 分区；
+- `v0.5.0` 学校级规则抽取签字与首次真实评测（暴露旧规则类型标注问题）；
+- `v0.5.1-draft` 技术标签修正、21 条用例和 14/7 分区；
+- 真实评测器画像字段目录、浮点整数归一化、隔离 run lease 修复；
 - `charter-rule-set-mapping-hunan-2025-v0.1.0-draft` 独立映射用例和确定性评测；
 - v0.5 规则抽取评测请求不再传入招生计划；抽取器已支持无计划运行，确定性体检规则可在无计划时先产出学校级规则；
 - `evaluate_dataset` 的模型工厂注入边界；
@@ -112,7 +116,7 @@ Route rule-prefilter-deepseek-flash-v1
 
 尚未执行：
 
-- Francis 签字；
-- 付费真实模型评测；
+- Francis 对 `v0.5.1-draft` 签核；
+- 使用修正版重跑真实模型评测；
 - 真实影子人工核对与三类不可变证明落库；
 - 创建并激活 `ENABLED` policy。

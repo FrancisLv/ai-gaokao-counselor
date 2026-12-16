@@ -52,6 +52,12 @@ DATASET_V05 = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.5.0-draft"
 )
+DATASET_V051 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.5.1-draft"
+)
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
     ROOT
@@ -445,6 +451,126 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
                 "CHARTER_RULE_GOLDEN_MAPPING_INPUT_FORBIDDEN",
             ):
                 MODULE.load_dataset(target)
+
+    def test_v051_aligns_rule_types_and_approved_review_corrections(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V051)
+        by_id = {
+            case["case_id"]: case for case in dataset.cases
+        }
+
+        self.assertEqual(
+            dataset.manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.5.1-draft",
+        )
+        self.assertEqual(
+            dataset.manifest["owner_status"],
+            "PENDING_SIGNOFF",
+        )
+        self.assertEqual(len(dataset.cases), 21)
+
+        rule_007 = by_id["rule-007-unscoped-all"]
+        self.assertEqual(
+            rule_007["expected_rules"][0]["rule_type"],
+            "GENDER_RESTRICTION",
+        )
+        self.assertEqual(
+            rule_007["expected_rules"][0]["expected_evidence"][0][
+                "role"
+            ],
+            "CONDITION",
+        )
+        self.assertNotIn(
+            "不符合者",
+            rule_007["scripted_model_responses"]["units"],
+        )
+
+        rule_012 = by_id["rule-012-gender-graduate-advisory"]
+        dispositions = {
+            item["text_contains"]: item["disposition"]
+            for item in rule_012["expected_units"]
+        }
+        self.assertEqual(dispositions["男生身高"], "ADVISORY")
+        self.assertEqual(dispositions["往届生"], "NOT_RELEVANT")
+
+        rule_013 = by_id["rule-013-special-plan"]
+        self.assertEqual(
+            rule_013["expected_rules"][0]["scope_basis"],
+            "NAMED_MAJORS",
+        )
+        self.assertEqual(
+            rule_013["expected_rules"][0]["rule_type"],
+            "SUBJECT_REQUIREMENT",
+        )
+
+        expected_types = {
+            "foreign_language": "SUBJECT_REQUIREMENT",
+            "gender": "GENDER_RESTRICTION",
+        }
+        for case in dataset.cases:
+            for rule in case.get("expected_rules") or ():
+                expression = rule["normalized_expression"]
+                field = str(
+                    expression.get("field")
+                    or (expression.get("child") or {}).get(
+                        "field"
+                    )
+                    or ""
+                )
+                expected_type = expected_types.get(field)
+                if field.startswith("single_subject_scores."):
+                    expected_type = "SINGLE_SUBJECT_MIN"
+                elif field.startswith("physical_exam."):
+                    expected_type = "PHYSICAL_RESTRICTION"
+                if expected_type is not None:
+                    self.assertEqual(
+                        rule["rule_type"],
+                        expected_type,
+                        msg=case["case_id"],
+                    )
+
+    def test_v051_fixture_evaluation_passes_with_consistent_labels(
+        self,
+    ) -> None:
+        class MarkerPrefilter:
+            def prefilter_units(self, request):
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "route": (
+                                "SAFE_SKIP"
+                                if "食堂" in unit.text
+                                else "EXTRACT"
+                            ),
+                            "confidence": 0.99,
+                            "reason_code": (
+                                "NO_ELIGIBILITY_CONTENT"
+                                if "食堂" in unit.text
+                                else "ELIGIBILITY_CONTENT"
+                            ),
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        dataset = MODULE.load_dataset(DATASET_V051)
+        report = MODULE.evaluate_dataset(
+            dataset,
+            prefilter_model_factory=lambda _case: MarkerPrefilter(),
+            prefilter_policy=self._prefilter_policy(),
+        )
+
+        self.assertEqual(report["failed_case_ids"], [])
+        self.assertEqual(report["metrics"]["hard_recall"], 1.0)
+        self.assertEqual(report["metrics"]["hard_precision"], 1.0)
+        self.assertEqual(report["metrics"]["high_risk_recall"], 1.0)
+        self.assertTrue(report["prefilter"]["zero_miss"])
+        self.assertEqual(
+            report["gate_status"],
+            "BLOCKED_PENDING_SIGNOFF",
+        )
 
     def test_evaluate_dataset_accepts_injected_rule_model_factory(
         self,

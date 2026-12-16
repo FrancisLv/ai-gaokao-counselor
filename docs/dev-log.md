@@ -10137,3 +10137,33 @@ Schema、模型、Skill 和并发调度不变。
 - 当前仍保留已签字 v0.5 不动；真实评测报告未持久化、策略仍为 `SHADOW`。
 - 下一步应基于上述标签修正生成新草稿，由 Francis 重签后再使用剩余预算（累计已用 43/100
   次 provider attempt、约 1.43/10 元）重新评测。
+
+## 340. 生成 v0.5.1 修正草稿：对齐规则类型与已确认标注
+
+**日期与范围**：2026-12-16。根据首次真实评测结果和 Francis 同意的修正方案，基于已签字的
+v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 签字版本，
+不消耗模型预算，不重新签字。
+
+### 修正内容
+
+- `foreign_language` 规则统一为 `SUBJECT_REQUIREMENT`；
+- `gender` 规则统一为 `GENDER_RESTRICTION`；
+- `single_subject_scores.*` 规则统一为 `SINGLE_SUBJECT_MIN`；
+- `rule-007` 的明确资格条件证据角色由 `SUPPORT` 改为 `CONDITION`，并清理脚本响应中
+  遗留的旧“不符合者”标记；
+- `rule-012` 中“往届生与应届生一视同仁，不作附加要求”改为 `NOT_RELEVANT`，
+  “男生身高建议”仍为 `ADVISORY`；
+- `rule-013` 的命名专业“食品科学与工程（中外合作办学）”改为 `NAMED_MAJORS`。
+- `rule-003` 的跨单元 `EXCEPTION` 证据要求和 `rule-004` 的完整句末标点要求保持不变，
+  继续作为模型待修复项。
+
+### 验证与状态
+
+- v0.5.1-draft 仍为 21 条、`DEBUG=14`、`HOLDOUT=7`，不含科类/省份/批次/招生计划。
+- fixture：21/21 无失败，`hard_recall=1.0`、`hard_precision=1.0`、
+  `evidence_span_accuracy=1.0`、`high_risk_recall=1.0`；因未签字为
+  `BLOCKED_PENDING_SIGNOFF`。
+- `make py-check py-test` 通过：orchestrator 509 项（234 项按独立 DSN 跳过），
+  scripts 350 项（14 项按独立 DSN 跳过）。
+- 当前累计真实评测用量保持 43/100 次 provider attempt、约 1.43/10 元；策略仍为
+  `SHADOW`，未写证明。待 Francis 签核 v0.5.1 后再重跑真实评测。

@@ -360,7 +360,7 @@
 - `migrations/75_rule_scope_verification.sql` / `internal/gateway/rule_scope_verification.go` — 四层范围预审、证据快照、人工签署和发布门禁
 - `internal/gateway/rule_scope_verification_store.go` — 核验组、成员、不可变 signoff 与候选批准门禁
 - `migrations/50_wishlist_deletion.sql` / `services/orchestrator/app/run_lifecycle/service.py` — “我的志愿表”列表、状态、历史、恢复、删除与长期保留
-- `data/golden/charter-rule-extraction-hunan-2025-v0.5.0-draft/` — 21 case 学校级规则抽取不可变草稿（v0.2～v0.4 保留）、不含科类/省份/批次/招生计划、`source-unit-v3` 契约、14/7 分区、预筛专项 case、双 hash、显式证据 span 和阈值
+- `data/golden/charter-rule-extraction-hunan-2025-v0.5.1-draft/` — 21 case 学校级规则抽取修正草稿（v0.2～v0.5.0 保留）、对齐 rule_type/证据角色、不含科类/省份/批次/招生计划、`source-unit-v3` 契约、14/7 分区、预筛专项 case、双 hash、显式证据 span 和阈值
 - `data/golden/charter-rule-set-mapping-hunan-2025-v0.1.0-draft/` / `scripts/charter_rule_set_mapping_eval.py` — 独立省份规则集映射用例，覆盖代码撞号、专业缺失、专业组歧义和特殊计划排除
 - `scripts/charter_rule_extraction_eval.py` / `scripts/charter_rule_extraction_real_eval.py` / `scripts/run_charter_rule_extraction_eval.py` — 规则抽取指标、阶段边界校验、高风险绝对门禁、模型注入边界、真实模型预算评测与离线 baseline
 - `data/golden/charter-rule-extraction-shadow-xiangtan-2025-v0.1.0/` / `scripts/charter_rule_extraction_shadow.py` — 湘潭大学真实章程快照、隔离新旧差异和失败单元
