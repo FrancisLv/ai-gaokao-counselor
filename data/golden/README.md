@@ -57,6 +57,10 @@ v0.2、v0.3 草稿继续保留作为历史版本，不得覆盖。v0.4 的 manif
 dataset 双哈希、文档数、抽取/Prompt/Schema/unitization/hard-cue 版本、覆盖标签、
 分区和显式阈值；期望证据仍固化来源单元文本标记与字符偏移。
 
+面向人工签字的中文逐条说明见
+[`charter-rule-extraction-hunan-2025-v0.4.0-draft-review.md`](charter-rule-extraction-hunan-2025-v0.4.0-draft-review.md)，
+不需要直接阅读 `cases.jsonl`。
+
 fixture 基线命令：
 
 ```bash
