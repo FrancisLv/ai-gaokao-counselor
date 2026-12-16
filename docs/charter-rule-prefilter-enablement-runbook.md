@@ -84,6 +84,11 @@ PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
 
 人工 `PASS` 后调用 `persist_shadow_attestation` 写入不可变影子证明。
 
+当前待确认的真实影子批次清单见
+[`charter-rule-prefilter-shadow-review-20261216.md`](charter-rule-prefilter-shadow-review-20261216.md)：
+东北大学 2025 招生章程批次 `43175181-7ad2-4c26-aac1-45d14028d996` 的 7 个
+`SAFE_SKIP` 建议全部与主模型最终处置一致，尚未写入影子证明。
+
 ## 4. 生成预筛质量证明并启用
 
 调用 `persist_prefilter_attestation`，绑定：

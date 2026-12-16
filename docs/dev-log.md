@@ -10261,3 +10261,36 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 - 本报告尚未通过 `persist_eval_attestation` 写入不可变证明，等待 Francis 确认报告。
 - 预筛策略仍为 `SHADOW`，未切换 `ENABLED`；下一步仍需真实影子人工核对、影子证明和
   预筛质量证明。
+
+## 344. 持久化评测证明并准备真实影子核对
+
+**日期与范围**：2026-12-16。Francis 确认最终 PASS 报告后，将评测报告写入不可变证明表，
+并基于东北大学真实抽取批次准备影子人工核对材料。
+
+### 评测证明
+
+- 写入函数：`persist_eval_attestation`，`persisted_by=Francis`。
+- `eval_attestation_id`：`chre_eval_a42d15fef0656c0db1a229db`。
+- `report_sha256`：`a42d15fef0656c0db1a229db8734d3e0b45894c66a1a2747da70d0795a3a7af1`。
+- 回读校验通过：`dataset_version=charter-rule-extraction-hunan-2025-v0.5.1`、
+  `owner_status=SIGNED_OFF`、`gate_status=PASS`、`quality_mode=REAL_MODEL`。
+- `evaluate_prefilter_activation(report)` 结果为 `PASS`，无阻断项。
+
+### 真实影子核对候选
+
+- 批次：`43175181-7ad2-4c26-aac1-45d14028d996`；东北大学 2025 年全日制普通本科生招生章程。
+- 预筛政策：`rule_extract_2025_c4_prefilter_shadow_20261215`（策略 `mode=SOURCE_UNIT`、
+  `prefilter_mode=SHADOW`）。
+- 25 个来源单元：2 个确定性 `OUT_OF_V1_SCOPE`，23 个有预筛观察；其中 7 个
+  `SAFE_SKIP`、6 个 `EXTRACT`、10 个确定性门禁回主模型。
+- 7 个 `SAFE_SKIP` 建议在主模型结果中全部为 `NOT_RELEVANT`，无规则/提醒、无活跃候选、
+  无证据引用；`critical_diff_count=0`、错误安全跳过 0。
+- 主模型产生的 4 条规则只来自第十条和第十八条，两者均命中硬提示，不属于安全跳过候选。
+- 待确认报告差异哈希：`bd9a6440db9fcf0e4b761e52785e1a9b37d51d5446adeeab5e17018e886e9270`。
+- 中文核对清单：`docs/charter-rule-prefilter-shadow-review-20261216.md`。
+
+### 当前边界
+
+- 影子证明和预筛质量证明尚未写入；当前策略仍为 `SHADOW`，没有切换 `ENABLED`。
+- 等待 Francis 确认影子核对清单后，方可调用 `persist_shadow_attestation` 和
+  `persist_prefilter_attestation`。
