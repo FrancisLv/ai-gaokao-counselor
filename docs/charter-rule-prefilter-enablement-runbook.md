@@ -11,17 +11,21 @@
 待审阅目录：
 
 ```text
-data/golden/charter-rule-extraction-hunan-2025-v0.4.0-draft/
+data/golden/charter-rule-extraction-hunan-2025-v0.5.0-draft/
 ```
 
-该草稿共 22 条，统一使用当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
-source-units-v5 / hard-cues-v4`，分区为 15 个 `DEBUG`、7 个 `HOLDOUT`。
+该草稿共 21 条，统一使用当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
+source-units-v5 / hard-cues-v4`，分区为 14 个 `DEBUG`、7 个 `HOLDOUT`。
+学校级规则抽取不含科类、省份、批次和招生计划；loader 会拒绝重新混入这些字段。
 
 Francis 需要逐条确认：
 
-- 每条期望规则的条件、专业范围、offer 映射和证据引用；
+- 每条期望规则的条件、原文专业范围和证据引用；
 - 高风险 case 的 criticality；
 - 3 条预筛专项 case 的预期：明显无关条款可跳过，硬规则和语言风险提醒不可跳过。
+
+省份、科类和招生计划映射单独审阅
+`data/golden/charter-rule-set-mapping-hunan-2025-v0.1.0-draft/`，不混入规则抽取答案卷。
 
 签核后复制为独立的 `SIGNED_OFF` 版本目录并更新 manifest；不得原地修改草稿。
 真实模型入口只接受 `owner_status=SIGNED_OFF` 的版本，避免未签字数据消耗付费预算。
@@ -56,6 +60,15 @@ PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
 真实评测脚本只输出报告，不自动写入质量证明。报告经人工确认后，才可调用
 `persist_eval_attestation` 写入不可变评测证明。
 
+规则集映射可用独立 fixture 前瞻验证：
+
+```bash
+PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
+  /Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3 \
+  scripts/run_charter_rule_set_mapping_eval.py \
+  --output /private/tmp/charter-rule-set-mapping.json
+```
+
 ## 3. 补齐真实影子证据
 
 预筛质量证明同时绑定评测证明和真实影子人工核对证明。需要基于真实模型批次（包括
@@ -89,7 +102,9 @@ Route rule-prefilter-deepseek-flash-v1
 
 已完成：
 
-- `v0.4.0-draft` 数据迁移、预筛专项 case 和 15/7 分区；
+- `v0.5.0-draft` 学校级规则抽取拆分、21 条用例和 14/7 分区；
+- `charter-rule-set-mapping-hunan-2025-v0.1.0-draft` 独立映射用例和确定性评测；
+- v0.5 规则抽取评测请求不再传入招生计划；抽取器已支持无计划运行，确定性体检规则可在无计划时先产出学校级规则；
 - `evaluate_dataset` 的模型工厂注入边界；
 - 真实模型评测 CLI、预算门禁和未签字 fail-closed 保护；
 - 本地测试库 v19 路由/Prompt/Schema/模型白名单只读预检。

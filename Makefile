@@ -160,6 +160,9 @@ py-test: api-py ## Python 离线逻辑与导入测试，不下载模型、不入
 charter-rule-eval: api-py ## 规则抽取 golden set 的离线 fixture 评测
 	$(PY) scripts/run_charter_rule_extraction_eval.py --fixture --output /tmp/charter-rule-extraction-eval.json
 
+rule-set-mapping-eval: api-py ## 规则集省份映射 golden set 的离线评测
+	$(PY) scripts/run_charter_rule_set_mapping_eval.py --output /tmp/charter-rule-set-mapping-eval.json
+
 charter-rule-shadow: api-py ## 真实章程快照上的隔离旧版/新版影子对比
 	$(PY) scripts/run_charter_rule_extraction_shadow.py --fixture --output /tmp/charter-rule-extraction-shadow.json
 

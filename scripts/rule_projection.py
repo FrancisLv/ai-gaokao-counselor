@@ -6,6 +6,7 @@ import json
 from dataclasses import asdict
 from typing import Any, Callable
 
+import charter_physical_rules as physical
 import major_class_resolution
 from charter_major_names import canonical_major_name, ordered_canonical_major_names
 from charter_rule_templates import (
@@ -30,8 +31,44 @@ QUALITY_HIGH_RISK = "HIGH_RISK"
 QUALITY_NOT_APPLICABLE = "NOT_APPLICABLE"
 QUALITY_UNSUPPORTED_SPECIAL_PLAN = "UNSUPPORTED_SPECIAL_PLAN"
 
+BLOCKING_MAJOR_GROUP_CONTEXT_AMBIGUOUS = (
+    "MAJOR_GROUP_CONTEXT_AMBIGUOUS"
+)
+BLOCKING_UNSUPPORTED_SPECIAL_PLAN = "UNSUPPORTED_SPECIAL_PLAN"
+
 SAMPLE_PENDING = "PENDING"
 SAMPLE_NOT_REQUIRED = "NOT_REQUIRED"
+
+
+def _distinct_major_groups(
+    rows: list[dict[str, Any]],
+) -> set[str]:
+    groups: set[str] = set()
+    for row in rows:
+        normalized = physical._normalized_name(
+            str(row.get("major_group") or "")
+        )
+        if normalized:
+            groups.add(normalized)
+    return groups
+
+
+def _major_group_requires_single_context(
+    template: dict[str, Any],
+) -> bool:
+    return (
+        str(
+            template.get("source_scope_basis")
+            or template.get("scope_basis")
+            or ""
+        )
+        == "MAJOR_GROUP"
+        and not [
+            name
+            for name in template.get("major_names") or ()
+            if str(name).strip()
+        ]
+    )
 
 
 def _sha256_json(value: Any) -> str:
@@ -521,12 +558,38 @@ def project_rule_template(
                 for row in rows
             )
         )
+        major_group_context_ambiguous = (
+            not unsupported_special_plan_only
+            and _major_group_requires_single_context(template)
+            and len(_distinct_major_groups(binding_rows)) > 1
+        )
         if unsupported_special_plan_only:
+            binding["status"] = "NO_MATCH"
+            binding["matched_major_codes"] = []
             binding["matched_offers"] = []
+            binding["matched_major_names"] = []
             binding["missing_major_names"] = []
             binding["ambiguous_major_names"] = []
             binding["exception_clusters"] = []
+            binding["blocking_reason"] = (
+                BLOCKING_UNSUPPORTED_SPECIAL_PLAN
+            )
             quality_status = QUALITY_UNSUPPORTED_SPECIAL_PLAN
+            sample_status = SAMPLE_NOT_REQUIRED
+        elif major_group_context_ambiguous:
+            binding["status"] = "NO_MATCH"
+            binding["matched_major_codes"] = []
+            binding["matched_offers"] = []
+            binding["matched_major_names"] = []
+            binding["missing_major_names"] = []
+            binding["ambiguous_major_names"] = []
+            binding["missing_reason"] = ""
+            binding["ambiguous_reason"] = ""
+            binding["exception_clusters"] = []
+            binding["blocking_reason"] = (
+                BLOCKING_MAJOR_GROUP_CONTEXT_AMBIGUOUS
+            )
+            quality_status = "PENDING"
             sample_status = SAMPLE_NOT_REQUIRED
         else:
             if unresolved_class_names:

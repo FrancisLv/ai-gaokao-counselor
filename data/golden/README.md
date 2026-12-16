@@ -36,44 +36,66 @@ profile-intake-hunan-2025-v0.1.0/
 当前规则抽取草稿（预筛正式启用准备版）：
 
 ```text
-charter-rule-extraction-hunan-2025-v0.4.0-draft/
+charter-rule-extraction-hunan-2025-v0.5.0-draft/
   cases.jsonl
   manifest.json
 ```
 
-v0.4 从 v0.3 的 19 个 case 迁移而来，并新增 3 条预筛专项 case，共 22 条：
+v0.5 把学校级规则抽取与省份规则集映射彻底拆开，共 21 条：
 
-- 明显无关条款，作为 `SAFE_SKIP` 候选；
-- 硬规则与无关段落同文档，硬提示必须强制进入主模型；
-- 英语授课风险提醒，提醒不能由预筛跳过。
+- 不含 `categories`、`provinces`、`batches`、`plan_rows`、`expected_offers`；
+- 主模型请求的 `candidate_plan_text` 为空，预筛和主抽取都不接触招生计划；
+- `DEBUG` 14 条、`HOLDOUT` 7 条，其中包含 3 条预筛专项 case；
+- 代码撞号、专业缺失、专业组歧义和特殊计划移到独立规则集映射 golden。
 
 全部 case 统一到当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
 source-units-v5 / hard-cues-v4`；规则输出使用 `requirement` 语义契约，不再使用旧
-`expression` 契约。manifest 显式固定 `debug-holdout-v1` 分区：15 个 `DEBUG`、
-7 个 `HOLDOUT`，两个分区都包含预筛专项 case。`owner_status` 仍为
-`PENDING_SIGNOFF`，须由 Francis 审阅后另建签字版本，不能原地修改草稿。
+`expression` 契约。`evaluation_stage=SCHOOL_LEVEL_RULE_EXTRACTION`；
+manifest 显式固定 `debug-holdout-v1` 分区。`owner_status` 仍为 `PENDING_SIGNOFF`，
+须由 Francis 审阅后另建签字版本，不能原地修改草稿。
 
-v0.2、v0.3 草稿继续保留作为历史版本，不得覆盖。v0.4 的 manifest 固化 case 与
-dataset 双哈希、文档数、抽取/Prompt/Schema/unitization/hard-cue 版本、覆盖标签、
-分区和显式阈值；期望证据仍固化来源单元文本标记与字符偏移。
+v0.2、v0.3、v0.4 草稿继续保留作为历史版本，不得覆盖。v0.4 仍包含科类和计划输入，
+不用于预筛正式启用签核。
 
 面向人工签字的中文逐条说明见
-[`charter-rule-extraction-hunan-2025-v0.4.0-draft-review.md`](charter-rule-extraction-hunan-2025-v0.4.0-draft-review.md)，
+[`charter-rule-extraction-hunan-2025-v0.5.0-draft-review.md`](charter-rule-extraction-hunan-2025-v0.5.0-draft-review.md)，
 不需要直接阅读 `cases.jsonl`。
 
-fixture 基线命令：
+配套省份规则集映射草稿：
+
+```text
+charter-rule-set-mapping-hunan-2025-v0.1.0-draft/
+  cases.jsonl
+  manifest.json
+```
+
+该版本只接收已抽取规则模板和招生计划，验证代码撞号按科类隔离、专业缺失、
+“本专业组”存在多个候选时失败关闭，以及特殊计划排除。它使用
+`charter_rule_set_mapping_eval.py` 和
+`run_charter_rule_set_mapping_eval.py` 独立评测。
+
+规则抽取 fixture 基线命令：
 
 ```bash
 PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
   /Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3 \
   scripts/run_charter_rule_extraction_eval.py \
   --fixture \
-  --output /tmp/charter-rule-extraction-v04-fixture.json
+  --output /tmp/charter-rule-extraction-v05-fixture.json
+```
+
+规则集映射基线命令：
+
+```bash
+PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
+  /Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3 \
+  scripts/run_charter_rule_set_mapping_eval.py \
+  --output /tmp/charter-rule-set-mapping-v01.json
 ```
 
 真实模型评测入口已支持显式 `--execute-real`，只在数据集 `SIGNED_OFF` 后执行，
-默认限制为 100 次 provider attempt、10 元人民币；真实模式不会自动持久化证明或
-激活预筛策略。具体验收顺序见
+并要求 `evaluation_stage=SCHOOL_LEVEL_RULE_EXTRACTION`。默认限制为 100 次
+provider attempt、10 元人民币；真实模式不会自动持久化证明或激活预筛策略。具体验收顺序见
 `docs/charter-rule-prefilter-enablement-runbook.md`。
 
 真实章程影子快照位于

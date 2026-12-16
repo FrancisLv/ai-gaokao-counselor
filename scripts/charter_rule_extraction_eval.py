@@ -10,6 +10,11 @@ from typing import Any
 
 
 DATASET_VERSION = "charter-rule-extraction-v1"
+SCHOOL_LEVEL_RULE_EXTRACTION = "SCHOOL_LEVEL_RULE_EXTRACTION"
+LEGACY_FULL_RULE_CANDIDATE = "FULL_RULE_CANDIDATE"
+MAPPING_INPUT_FIELDS = frozenset(
+    {"categories", "provinces", "batches", "plan_rows"}
+)
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
 ORCHESTRATOR_DIR = ROOT / "services" / "orchestrator"
@@ -62,6 +67,7 @@ def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
     for key in (
         "partition_policy_version",
         "case_partitions",
+        "evaluation_stage",
     ):
         if key in manifest:
             identity[key] = manifest.get(key)
@@ -212,6 +218,7 @@ def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
         raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_MISSING")
     if len(set(case_ids)) != len(case_ids):
         raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_DUPLICATE")
+    _validate_evaluation_stage(manifest, cases)
     manifest_versions = {
         str(version)
         for version in manifest.get("extraction_versions") or ()
@@ -254,6 +261,40 @@ def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
     )
 
 
+def _validate_evaluation_stage(
+    manifest: dict[str, Any],
+    cases: tuple[dict[str, Any], ...],
+) -> None:
+    if (
+        manifest.get("evaluation_stage")
+        != SCHOOL_LEVEL_RULE_EXTRACTION
+    ):
+        return
+    for case in cases:
+        forbidden = sorted(MAPPING_INPUT_FIELDS.intersection(case))
+        if forbidden:
+            raise ValueError(
+                "CHARTER_RULE_GOLDEN_MAPPING_INPUT_FORBIDDEN:"
+                f"{case.get('case_id')}:"
+                + ",".join(forbidden)
+            )
+        for rule in case.get("expected_rules") or ():
+            rule_mapping_fields = [
+                key
+                for key in (
+                    "expected_offers",
+                    "expected_scope_status",
+                )
+                if key in rule
+            ]
+            if rule_mapping_fields:
+                raise ValueError(
+                    "CHARTER_RULE_GOLDEN_MAPPING_INPUT_FORBIDDEN:"
+                    f"{case.get('case_id')}:"
+                    + ",".join(rule_mapping_fields)
+                )
+
+
 def _case_partition(
     case: dict[str, Any],
     manifest: dict[str, Any],
@@ -285,7 +326,15 @@ def _build_request(
     prefilter_model=None,
     prefilter_policy: dict[str, Any] | None = None,
 ) -> CharterRuleExtractionRequest:
-    plan_rows = tuple(case.get("plan_rows") or ())
+    school_level = (
+        manifest.get("evaluation_stage")
+        == SCHOOL_LEVEL_RULE_EXTRACTION
+    )
+    plan_rows = (
+        ()
+        if school_level
+        else tuple(case.get("plan_rows") or ())
+    )
     source_text = str(case.get("source_text") or "")
     extraction_version = str(
         case.get("extraction_version")
@@ -313,18 +362,34 @@ def _build_request(
             school_id=str(case.get("school_id") or "golden-school"),
             university_id=int(case.get("university_id") or 1001),
             application_year=int(case.get("application_year") or 2025),
-            provinces=tuple(case.get("provinces") or ("湖南",)),
-            categories=tuple(
-                case.get("categories") or ("物理类", "历史类")
+            provinces=(
+                ()
+                if school_level
+                else tuple(case.get("provinces") or ("湖南",))
             ),
-            batches=tuple(case.get("batches") or ("本科批",)),
+            categories=(
+                ()
+                if school_level
+                else tuple(
+                    case.get("categories") or ("物理类", "历史类")
+                )
+            ),
+            batches=(
+                ()
+                if school_level
+                else tuple(case.get("batches") or ("本科批",))
+            ),
             text=source_text,
             parse_structure=parse_structure,
             parse_structure_sha256=parse_structure_sha256,
         ),
         plan=EnrollmentPlanSnapshot(
             rows=plan_rows,
-            province_adapter=load_province_adapter("湖南", 2025),
+            province_adapter=(
+                None
+                if school_level
+                else load_province_adapter("湖南", 2025)
+            ),
         ),
         policy=CharterRuleExtractionPolicy(
             version=extraction_version,
@@ -864,6 +929,11 @@ def _evaluate_case(
         "evidence_by_type": evidence_by_type,
         "high_risk_expected_count": high_risk_expected,
         "high_risk_matched_count": high_risk_matched,
+        "plan_binding_evaluated": any(
+            "expected_offers" in rule
+            or "expected_scope_status" in rule
+            for rule in expected_rules
+        ),
         "scope_matches": scope_matches,
         "evidence_matches": evidence_matches,
         "duplicate_count": duplicate_count,
@@ -1180,6 +1250,22 @@ def evaluate_dataset(
         "cases_sha256": dataset.cases_sha256,
         "dataset_identity": dataset_identity(dataset.manifest),
         "owner_status": dataset.manifest.get("owner_status"),
+        "evaluation_stage": str(
+            dataset.manifest.get("evaluation_stage")
+            or LEGACY_FULL_RULE_CANDIDATE
+        ),
+        "plan_binding_evaluated": any(
+            bool(result.get("plan_binding_evaluated"))
+            for result in case_results
+        ),
+        "scope_metric_basis": (
+            "PLAN_OFFERS"
+            if any(
+                bool(result.get("plan_binding_evaluated"))
+                for result in case_results
+            )
+            else "SOURCE_SCOPE"
+        ),
         "metrics": metrics,
         "metrics_by_rule_type": _metrics_by_rule_type(case_results),
         "metrics_by_document_format": _metrics_by_document_format(

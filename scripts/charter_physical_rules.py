@@ -321,51 +321,82 @@ def _candidates_for_condition(
 ) -> list[dict[str, Any]]:
     if not names:
         return []
-    matched = _matched_plan_rows(names, plan_rows, province_adapter)
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for row in matched:
-        category = str(row.get("category") or "")
-        if province_adapter:
-            category = province_adapter.normalize_category(category) or ""
-        if category:
-            grouped.setdefault(category, []).append(row)
-    rows = []
-    for category in sorted(grouped):
-        codes = sorted(
-            {
-                str(row.get("major_code") or "")
-                for row in grouped[category]
-                if str(row.get("major_code") or "")
-            },
-            key=lambda value: (
-                0,
-                int(value),
-            )
-            if value.isdigit()
-            else (1, value),
+    contexts: list[tuple[str, list[str]]] = []
+    if plan_rows:
+        matched = _matched_plan_rows(
+            names,
+            plan_rows,
+            province_adapter,
         )
-        if not codes:
-            continue
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in matched:
+            category = str(row.get("category") or "")
+            if province_adapter:
+                category = (
+                    province_adapter.normalize_category(category)
+                    or ""
+                )
+            if category:
+                grouped.setdefault(category, []).append(row)
+        for category in sorted(grouped):
+            codes = sorted(
+                {
+                    str(row.get("major_code") or "")
+                    for row in grouped[category]
+                    if str(row.get("major_code") or "")
+                },
+                key=lambda value: (
+                    0,
+                    int(value),
+                )
+                if value.isdigit()
+                else (1, value),
+            )
+            if codes:
+                contexts.append((category, codes))
+    else:
+        # School-level extraction keeps only source-level major scope.
+        # Province/category/code binding happens in rule-set projection.
+        contexts.append(("", []))
+
+    rows = []
+    for category, codes in contexts:
+        scope: dict[str, Any] = {
+            "application_year": int(chunk["application_year"]),
+            "university_id": int(chunk["university_id"]),
+        }
+        if category:
+            scope.update(
+                {
+                    "province": str(chunk["province"]),
+                    "category": category,
+                    "batch": (
+                        province_adapter.normalize_batch(
+                            str(chunk["batch"])
+                        )
+                        if province_adapter
+                        else str(chunk["batch"])
+                    ),
+                    "major_codes": codes,
+                }
+            )
         rule = {
-            "rule_key": _rule_key(
-                condition,
-                int(chunk["university_id"]),
-                int(chunk["application_year"]),
-                category,
+            "rule_key": (
+                _rule_key(
+                    condition,
+                    int(chunk["university_id"]),
+                    int(chunk["application_year"]),
+                    category,
+                )
+                if category
+                else (
+                    f"charter_{condition}_"
+                    f"{int(chunk['university_id'])}_"
+                    f"{int(chunk['application_year'])}"
+                )
             ),
             "rule_type": "PHYSICAL_RESTRICTION",
-            "scope": {
-                "province": str(chunk["province"]),
-                "application_year": int(chunk["application_year"]),
-                "category": category,
-                "batch": (
-                    province_adapter.normalize_batch(str(chunk["batch"]))
-                    if province_adapter
-                    else str(chunk["batch"])
-                ),
-                "university_id": int(chunk["university_id"]),
-                "major_codes": codes,
-            },
+            "scope": scope,
             "required_profile_fields": [field_key],
             "expression": {
                 "op": "EQ",

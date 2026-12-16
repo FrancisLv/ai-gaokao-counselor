@@ -111,7 +111,62 @@ class RuleProjectionTests(unittest.TestCase):
             result["bindings"][0]["quality_status"],
             rule_projection.QUALITY_UNSUPPORTED_SPECIAL_PLAN,
         )
+        self.assertEqual(result["bindings"][0]["status"], "NO_MATCH")
+        self.assertEqual(result["bindings"][0]["matched_major_codes"], [])
+        self.assertEqual(result["bindings"][0]["matched_major_names"], [])
         self.assertEqual(result["bindings"][0]["matched_offers"], [])
+        self.assertEqual(
+            result["bindings"][0]["blocking_reason"],
+            "UNSUPPORTED_SPECIAL_PLAN",
+        )
+
+    def test_major_group_without_group_identity_is_blocked_when_ambiguous(
+        self,
+    ) -> None:
+        result = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="MAJOR_GROUP",
+                major_names=[],
+            ),
+            release_id="release-2025",
+            plan_rows=[
+                plan_row("湖南", "物理类", "105", "16", "农学"),
+                plan_row("湖南", "物理类", "106", "17", "园艺"),
+            ],
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["status"], "NO_MATCH")
+        self.assertEqual(binding["quality_status"], "PENDING")
+        self.assertEqual(
+            binding["blocking_reason"],
+            "MAJOR_GROUP_CONTEXT_AMBIGUOUS",
+        )
+        self.assertEqual(binding["matched_offers"], [])
+
+    def test_single_major_group_binds_without_manual_blocking(
+        self,
+    ) -> None:
+        result = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="MAJOR_GROUP",
+                major_names=[],
+                rule_type="PHYSICAL_RESTRICTION",
+            ),
+            release_id="release-2025",
+            plan_rows=[
+                plan_row("湖南", "物理类", "105", "16", "农学"),
+                plan_row("湖南", "物理类", "105", "17", "园艺"),
+            ],
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["status"], "COMPLETE")
+        self.assertEqual(binding["quality_status"], "HIGH_RISK")
+        self.assertEqual(
+            [offer["major_code"] for offer in binding["matched_offers"]],
+            ["16", "17"],
+        )
 
     def test_applicability_modes_filter_plan_provinces(self) -> None:
         rows = [

@@ -21,6 +21,12 @@ DATASET_V04 = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.4.0-draft"
 )
+DATASET_V05 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.5.0-draft"
+)
 
 
 def load_script(name: str, path: Path):
@@ -89,7 +95,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
                 )
                 self.assertFalse(output.exists())
 
-    def test_real_evaluation_rejects_unsigned_v04_before_network(
+    def test_real_evaluation_rejects_unsigned_v05_before_network(
         self,
     ) -> None:
         module = load_script(
@@ -100,7 +106,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             "charter_rule_extraction_eval_for_real_contract",
             ROOT / "scripts" / "charter_rule_extraction_eval.py",
         )
-        dataset = eval_module.load_dataset(DATASET_V04)
+        dataset = eval_module.load_dataset(DATASET_V05)
 
         with self.assertRaisesRegex(
             ValueError,
@@ -113,6 +119,27 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
         module.validate_real_eval_dataset(
             replace(dataset, manifest=signed_manifest)
         )
+
+    def test_real_evaluation_requires_school_level_v05_stage(self) -> None:
+        module = load_script(
+            "charter_rule_extraction_real_eval_stage",
+            REAL_MODULE_PATH,
+        )
+        eval_module = load_script(
+            "charter_rule_extraction_eval_for_real_stage",
+            ROOT / "scripts" / "charter_rule_extraction_eval.py",
+        )
+        dataset = eval_module.load_dataset(DATASET_V04)
+        signed_manifest = dict(dataset.manifest)
+        signed_manifest["owner_status"] = "SIGNED_OFF"
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_EVAL_REAL_EVALUATION_STAGE_INVALID",
+        ):
+            module.validate_real_eval_dataset(
+                replace(dataset, manifest=signed_manifest)
+            )
 
     def test_budget_guard_fails_closed_on_attempt_cost_and_unknown(self) -> None:
         module = load_script(
@@ -165,7 +192,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             self.assertFalse(result["allowed"])
             self.assertEqual(result["stop_reason"], reason)
 
-    def test_fixture_cli_writes_v04_report_with_current_version(
+    def test_fixture_cli_writes_v05_report_with_current_version(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -176,7 +203,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
                     str(CLI_PATH),
                     "--fixture",
                     "--dataset",
-                    str(DATASET_V04),
+                    str(DATASET_V05),
                     "--output",
                     str(output),
                 ],
@@ -192,6 +219,11 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             report = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(report["mode"], "FIXTURE")
             self.assertEqual(report["extraction_version"], "source-unit-v3")
+            self.assertEqual(
+                report["dataset_version"],
+                "charter-rule-extraction-hunan-2025-v0.5.0-draft",
+            )
+            self.assertFalse(report["plan_binding_evaluated"])
             self.assertEqual(
                 report["gate_status"],
                 "BLOCKED_PENDING_SIGNOFF",

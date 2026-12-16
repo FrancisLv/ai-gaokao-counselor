@@ -29,7 +29,7 @@ DEFAULT_DATASET = (
     ROOT
     / "data"
     / "golden"
-    / "charter-rule-extraction-hunan-2025-v0.4.0-draft"
+    / "charter-rule-extraction-hunan-2025-v0.5.0-draft"
 )
 
 

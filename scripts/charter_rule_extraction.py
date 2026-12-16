@@ -602,6 +602,8 @@ def source_snapshot_sha256(rows: list[dict[str, Any]]) -> str:
 
 
 def _candidate_plan_text(rows: tuple[Mapping[str, Any], ...]) -> str:
+    if not rows:
+        return ""
     return "\n".join(
         [
             "省份|报考年|科类|批次|专业组|专业代码|专业名称|专业备注",
@@ -4117,8 +4119,19 @@ class SourceUnitCharterRuleExtraction:
                     normalized_rule,
                 )
             )
-            if candidate["scope_compilation"]["status"] == "COMPILED":
+            school_level_scope_deferred = (
+                not request.plan.rows
+                and request.plan.province_adapter is None
+                and self.semantic_identity_version
+                in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
+                and candidate.get("compile_status") != "NEEDS_REVIEW"
+            )
+            if (
+                candidate["scope_compilation"]["status"] == "COMPILED"
+                or school_level_scope_deferred
+            ):
                 candidate["compile_status"] = "VALID"
+                candidate["requires_manual_review"] = False
             else:
                 candidate["compile_status"] = "NEEDS_REVIEW"
                 candidate["requires_manual_review"] = True

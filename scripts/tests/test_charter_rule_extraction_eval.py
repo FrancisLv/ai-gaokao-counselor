@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -42,6 +45,12 @@ DATASET_V04 = (
     / "data"
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.4.0-draft"
+)
+DATASET_V05 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.5.0-draft"
 )
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
@@ -267,6 +276,167 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         self.assertFalse(
             any("色盲" in text for text in seen_texts)
         )
+
+    def test_v05_golden_is_school_level_and_plan_independent(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V05)
+        manifest = dataset.manifest
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.5.0-draft",
+        )
+        self.assertEqual(
+            manifest["evaluation_stage"],
+            "SCHOOL_LEVEL_RULE_EXTRACTION",
+        )
+        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertEqual(manifest["extraction_versions"], ["source-unit-v3"])
+        self.assertEqual(manifest["case_count"], 21)
+        self.assertEqual(
+            {
+                partition: sum(
+                    value == partition
+                    for value in manifest["case_partitions"].values()
+                )
+                for partition in ("DEBUG", "HOLDOUT")
+            },
+            {"DEBUG": 14, "HOLDOUT": 7},
+        )
+        self.assertNotIn(
+            "code_collision",
+            manifest["required_coverage_tags"],
+        )
+        for case in dataset.cases:
+            self.assertTrue(
+                {"categories", "provinces", "batches", "plan_rows"}.isdisjoint(
+                    case
+                )
+            )
+            for rule in case.get("expected_rules") or ():
+                self.assertNotIn("expected_offers", rule)
+                self.assertNotIn("expected_scope_status", rule)
+
+    def test_v05_fixture_evaluation_has_no_plan_in_model_requests(
+        self,
+    ) -> None:
+        seen_rule_requests = []
+        seen_prefilter_units = []
+
+        class CapturingRuleModel:
+            def __init__(self, script):
+                self.inner = MODULE.ScriptedSourceUnitModel(script)
+
+            def extract_units(self, request):
+                seen_rule_requests.append(request)
+                return self.inner.extract_units(request)
+
+        class MarkerPrefilter:
+            def prefilter_units(self, request):
+                seen_prefilter_units.extend(request.units)
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "route": (
+                                "SAFE_SKIP"
+                                if "食堂" in unit.text
+                                else "EXTRACT"
+                            ),
+                            "confidence": 0.99,
+                            "reason_code": (
+                                "NO_ELIGIBILITY_CONTENT"
+                                if "食堂" in unit.text
+                                else "ELIGIBILITY_CONTENT"
+                            ),
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        dataset = MODULE.load_dataset(DATASET_V05)
+        report = MODULE.evaluate_dataset(
+            dataset,
+            rule_model_factory=lambda case: CapturingRuleModel(
+                case.get("scripted_model_responses") or {}
+            ),
+            prefilter_model_factory=lambda _case: MarkerPrefilter(),
+            prefilter_policy=self._prefilter_policy(),
+        )
+
+        self.assertEqual(report["failed_case_ids"], [])
+        self.assertEqual(report["metrics"]["hard_recall"], 1.0)
+        self.assertEqual(report["metrics"]["hard_precision"], 1.0)
+        self.assertEqual(report["metrics"]["high_risk_recall"], 1.0)
+        self.assertEqual(
+            report["evaluation_stage"],
+            "SCHOOL_LEVEL_RULE_EXTRACTION",
+        )
+        self.assertFalse(report["plan_binding_evaluated"])
+        self.assertEqual(report["scope_metric_basis"], "SOURCE_SCOPE")
+        self.assertTrue(report["prefilter"]["zero_miss"])
+        self.assertTrue(seen_rule_requests)
+        self.assertTrue(
+            all(
+                request.candidate_plan_text == ""
+                for request in seen_rule_requests
+            )
+        )
+        self.assertTrue(seen_prefilter_units)
+        self.assertTrue(
+            all(
+                not hasattr(unit, "category")
+                and not hasattr(unit, "plan_rows")
+                for unit in seen_prefilter_units
+            )
+        )
+
+    def test_v05_loader_rejects_plan_bound_inputs(self) -> None:
+        dataset = MODULE.load_dataset(DATASET_V05)
+        leaked_cases = [dict(case) for case in dataset.cases]
+        leaked_cases[0]["plan_rows"] = [
+            {
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（01）",
+                "major_code": "11",
+                "major_name": "英语",
+            }
+        ]
+        cases_bytes = (
+            "\n".join(
+                json.dumps(
+                    case,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                for case in leaked_cases
+            )
+            + "\n"
+        ).encode("utf-8")
+        manifest = dict(dataset.manifest)
+        manifest["cases_sha256"] = hashlib.sha256(
+            cases_bytes
+        ).hexdigest()
+        manifest["dataset_sha256"] = MODULE.expected_dataset_sha256(
+            manifest
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            (target / "cases.jsonl").write_bytes(cases_bytes)
+            (target / "manifest.json").write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "CHARTER_RULE_GOLDEN_MAPPING_INPUT_FORBIDDEN",
+            ):
+                MODULE.load_dataset(target)
 
     def test_evaluate_dataset_accepts_injected_rule_model_factory(
         self,

@@ -18,23 +18,27 @@
 当前草稿目录（预筛正式启用准备版）：
 
 ```text
-data/golden/charter-rule-extraction-hunan-2025-v0.4.0-draft/
+data/golden/charter-rule-extraction-hunan-2025-v0.5.0-draft/
   cases.jsonl
   manifest.json
 ```
 
-每个 case 自包含来源文本、可选解析结构、招生计划快照、脚本化模型响应、期望单元处置、
-期望规则、期望 offer 和证据。manifest 固化 `cases_sha256`、`dataset_sha256`、case/document
-数量、抽取/Prompt/Schema/unitization/hard-cue 版本和显式阈值。修改任何 case 必须复制到新版本。
+每个 case 自包含来源文本、可选解析结构、脚本化模型响应、期望单元处置、期望规则和证据。
+学校级规则抽取阶段不得包含 `categories`、`provinces`、`batches`、`plan_rows`、
+`expected_offers` 或 `expected_scope_status`；loader 对
+`evaluation_stage=SCHOOL_LEVEL_RULE_EXTRACTION` 直接拒绝这些字段。manifest 固化
+`cases_sha256`、`dataset_sha256`、case/document 数量、抽取/Prompt/Schema/unitization/
+hard-cue 版本、阶段、分区和显式阈值。修改任何 case 必须复制到新版本。
 
 当前覆盖标签包括：硬规则与提醒同块、25 项长目录、跨单元条件/范围/例外、重复概述、
-代码碰撞、精确“商务英语”、无依据全专业、同条件不同范围、第二十四条、中国农业大学多编号
+精确“商务英语”、无依据全专业、同条件不同范围、第二十四条、中国农业大学多编号
 体检限制、语种、单科成绩、性别、毕业状态、特殊计划、HTML/PDF 文本/表格异常、Schema/缺单元
 恢复，以及三类预筛专项场景：明显无关条款、硬规则与无关段落混合、不可跳过的语言风险提醒。
 
-v0.4 共 22 条，统一使用 `source-unit-v3 / Prompt v5 / Schema v1 / source-units-v5 /
+v0.5 共 21 条，统一使用 `source-unit-v3 / Prompt v5 / Schema v1 / source-units-v5 /
 hard-cues-v4`；规则脚本响应使用 `requirement` 语义契约。manifest 固化
-`debug-holdout-v1` 的 15/7 分区，并保证两个分区都包含预筛专项 case。
+`debug-holdout-v1` 的 14/7 分区，并保证两个分区都包含预筛专项 case。v0.4 及更早版本
+只作历史留存，不再用于预筛正式启用签核。
 
 ## 3. 指标
 
@@ -43,7 +47,9 @@ hard-cues-v4`；规则脚本响应使用 `requirement` 语义契约。manifest �
 
 - `hard_recall = 匹配期望硬规则数 / 期望硬规则数`
 - `hard_precision = 匹配规则数 / 预测语义代表规则数`
-- `scope_accuracy = offer 集合完全相等且期望状态一致的匹配规则数 / 匹配规则数`
+- 规则匹配本身已经包含 `scope_basis` 与原文专业名称集合；v0.5 的
+  `scope_metric_basis=SOURCE_SCOPE`、`plan_binding_evaluated=false`，不再比较 offer。
+  旧版全链路草稿仍按 `scope_metric_basis=PLAN_OFFERS` 比较 offer 集合与范围状态。
 - `evidence_span_accuracy = 必需证据角色、quote、来源单元标记和显式偏移全部正确的规则数 / 匹配规则数`
 - `duplicate_rate = 预测语义代表中的重复身份数 / 预测规则数`
 - `schema_recovery_rate = 注入恢复后完整恢复的 case 数 / 注入恢复 case 数`
@@ -89,10 +95,11 @@ PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
 真实模式在调用任何模型前依次校验：
 
 1. 数据集 `owner_status=SIGNED_OFF`，且抽取/Prompt/Schema/unitization/hard-cue 与当前契约一致；
-2. `DEBUG` 与 `HOLDOUT` 分区均非空；
-3. 配置 release 已发布且未撤销；
-4. `rule_extract` 与 `rule_prefilter` 路由、Prompt、Schema 和模型白名单齐全；
-5. 预算上限有效。
+2. `evaluation_stage=SCHOOL_LEVEL_RULE_EXTRACTION`，不接受 v0.4 等含计划输入的版本；
+3. `DEBUG` 与 `HOLDOUT` 分区均非空；
+4. 配置 release 已发布且未撤销；
+5. `rule_extract` 与 `rule_prefilter` 路由、Prompt、Schema 和模型白名单齐全；
+6. 预算上限有效。
 
 运行时只创建隔离的 `chat_session`、`run` 与 `llm_budget_scope`，不创建正式抽取批次。
 每次模型调用前按 provider attempt 与账本费用做预算门禁，默认上限为 100 次 provider
@@ -100,6 +107,35 @@ attempt、10 元人民币；触发任一上限、费率换算未知或 `PARTIAL_
 输出 `gate_status=BLOCKED_BUDGET`，不得作为质量证明。正常完成后输出 `quality_mode=REAL_MODEL`、
 `authoritative_quality=true`、模型路由与账本汇总，但不自动持久化 attestation，也不自动把
 预筛策略切换为 `ENABLED`。
+
+## 4.2 省份规则集映射入口
+
+省份绑定、科类隔离和招生计划匹配不再混在规则抽取 golden 中，独立保存在：
+
+```text
+data/golden/charter-rule-set-mapping-hunan-2025-v0.1.0-draft/
+  cases.jsonl
+  manifest.json
+```
+
+每条 case 只包含已抽取的规则模板和招生计划，不允许包含 `source_text`。评测实现为
+`scripts/charter_rule_set_mapping_eval.py`，执行当前生产投影 seam
+`rule_projection.project_rule_template`，覆盖：
+
+- 同一专业代码跨物理类/历史类时按科类隔离；
+- 规则专业在计划中不存在时只产生不适用映射，不改写学校规则；
+- “本专业组”在当前科类对应多个专业组时返回
+  `quality_status=PENDING`、`blocking_reason=MAJOR_GROUP_CONTEXT_AMBIGUOUS`；
+- 只有 V1 不支持的特殊计划时返回不可执行的 `UNSUPPORTED_SPECIAL_PLAN`。
+
+运行入口：
+
+```bash
+PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
+  /Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3 \
+  scripts/run_charter_rule_set_mapping_eval.py \
+  --output /tmp/charter-rule-set-mapping.json
+```
 
 ## 5. 影子对比
 

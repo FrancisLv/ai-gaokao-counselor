@@ -38,6 +38,7 @@ TEST_DSN = os.getenv("ORCHESTRATOR_TEST_DSN")
 AS_OF = date(2025, 11, 19)
 
 _CHARTER_EVAL_MODULE = "checked_in_charter_rule_extraction_eval"
+_MAPPING_EVAL_MODULE = "checked_in_charter_rule_set_mapping_eval"
 
 
 def _load_checked_in_golden_dataset(dataset_dir: Path):
@@ -46,6 +47,29 @@ def _load_checked_in_golden_dataset(dataset_dir: Path):
     )
     if manifest.get("dataset_kind") == "PROFILE_INTAKE":
         return None
+    if (
+        manifest.get("evaluation_stage")
+        == "PROVINCE_RULE_SET_MAPPING"
+    ):
+        module = sys.modules.get(_MAPPING_EVAL_MODULE)
+        if module is None:
+            script = (
+                ROOT / "scripts" / "charter_rule_set_mapping_eval.py"
+            )
+            spec = importlib.util.spec_from_file_location(
+                _MAPPING_EVAL_MODULE,
+                script,
+            )
+            if spec is None or spec.loader is None:
+                raise RuntimeError(
+                    "rule-set mapping golden loader is unavailable"
+                )
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[_MAPPING_EVAL_MODULE] = module
+            spec.loader.exec_module(module)
+        return "CHARTER_RULE_SET_MAPPING", module.load_mapping_dataset(
+            dataset_dir
+        )
     if (
         manifest.get("cases_file") == "cases.jsonl"
         and "extraction_versions" in manifest
@@ -308,6 +332,11 @@ class RetrievalDatasetTests(unittest.TestCase):
                 self.assertGreaterEqual(len(dataset.retrieval_cases), 30)
                 self.assertEqual(len(dataset.e2e_cases), 10)
             elif kind == "CHARTER_RULE_EXTRACTION":
+                self.assertEqual(
+                    len(dataset.cases),
+                    dataset.manifest["case_count"],
+                )
+            elif kind == "CHARTER_RULE_SET_MAPPING":
                 self.assertEqual(
                     len(dataset.cases),
                     dataset.manifest["case_count"],

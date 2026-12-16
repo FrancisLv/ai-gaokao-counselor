@@ -26,6 +26,7 @@ from charter_rule_extraction import (  # noqa: E402
     SOURCE_UNIT_SCHEMA_VERSION,
 )
 from charter_rule_extraction_eval import (  # noqa: E402
+    SCHOOL_LEVEL_RULE_EXTRACTION,
     CharterRuleExtractionDataset,
     evaluate_dataset,
 )
@@ -162,6 +163,13 @@ def validate_real_eval_dataset(
     if manifest.get("owner_status") != "SIGNED_OFF":
         raise ValueError(
             "CHARTER_RULE_EVAL_REAL_DATASET_NOT_SIGNED"
+        )
+    if (
+        manifest.get("evaluation_stage")
+        != SCHOOL_LEVEL_RULE_EXTRACTION
+    ):
+        raise ValueError(
+            "CHARTER_RULE_EVAL_REAL_EVALUATION_STAGE_INVALID"
         )
     if manifest.get("immutable") is not True:
         raise ValueError(

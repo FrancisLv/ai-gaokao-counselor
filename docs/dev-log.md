@@ -10039,3 +10039,49 @@ Schema、模型、Skill 和并发调度不变。
 - 当前 `rule_extract_2025_c4_prefilter_shadow_20261215` 仍为 `SHADOW`，真实模型评测、
   影子人工核对和三类不可变证明尚未执行；启用顺序见
   `docs/charter-rule-prefilter-enablement-runbook.md`。
+
+## 338. 拆分规则抽取与省份映射：生成 v0.5 学校级 golden
+
+**日期与范围**：2026-12-16。根据审阅反馈，把物理类/历史类、省份、批次、招生计划
+和专业代码从规则抽取 golden 中移除，新增独立省份规则集映射 golden。规则抽取与预筛
+只处理学校级规则、原文专业范围与证据。
+
+### 分层与数据
+
+- 新增 `charter-rule-extraction-hunan-2025-v0.5.0-draft`：21 条，`DEBUG=14`、
+  `HOLDOUT=7`，`evaluation_stage=SCHOOL_LEVEL_RULE_EXTRACTION`。
+- v0.5 所有 case 均不含 `categories / provinces / batches / plan_rows /
+  expected_offers / expected_scope_status`；loader 对这些映射输入直接失败关闭。
+- v0.2～v0.4 保持不可变；v0.4 标记为历史草稿，不再用于预筛正式启用签核。
+- “代码撞号/专业组歧义”从学校级抽取用例中移出，新增
+  `charter-rule-set-mapping-hunan-2025-v0.1.0-draft`，共 4 条：
+  - 同一专业代码在物理类/历史类重复时按科类隔离；
+  - 规则专业不在当前计划时只产生不适用映射；
+  - “本专业组”在当前科类存在多个专业组时失败关闭；
+  - 只有 V1 不支持的特殊计划时返回不可执行映射。
+
+### 实现
+
+- 规则抽取评测报告新增 `evaluation_stage`、`plan_binding_evaluated` 与
+  `scope_metric_basis`；v0.5 固定为 `false` / `SOURCE_SCOPE`。
+- 无招生计划时，主抽取请求 `candidate_plan_text` 为空；预筛请求继续不包含科类或计划。
+- 确定性体检规则不再要求先命中招生计划：色弱、色盲、颜色识别障碍可先形成学校级规则，
+  仍可在无计划条件下纠正 LLM 把“颜色识别障碍”误写成色盲。
+- 新增 `charter_rule_set_mapping_eval.py` 与 `run_charter_rule_set_mapping_eval.py`，
+  直接调用生产投影 seam `rule_projection.project_rule_template`。
+- 省份投影对 `source_scope_basis=MAJOR_GROUP` 且无具体专业身份的情况：同科类多专业组
+  返回 `NO_MATCH + PENDING + MAJOR_GROUP_CONTEXT_AMBIGUOUS`；单专业组正常绑定。
+  仅特殊计划时改为 `NO_MATCH + UNSUPPORTED_SPECIAL_PLAN`，不再保留 `COMPLETE` 状态。
+- 新增 ADR-0094，明确学校级规则抽取与省份计划映射分层；更新 golden README、评测契约、
+  预筛启用清单和中文审阅清单。
+
+### 验证与当前状态
+
+- v0.5 fixture：21/21 无失败，`hard_recall=1.0`、`hard_precision=1.0`、
+  `evidence_span_accuracy=1.0`、`high_risk_recall=1.0`；越界/不可定位/未闭合均为 0，
+  且全部主模型请求无招生计划文本。
+- 映射 fixture：4/4 通过，`case_pass_rate=1.0`；两类报告因草稿未签字均为
+  `BLOCKED_PENDING_SIGNOFF`。
+- `make py-check py-test` 通过：orchestrator 509 项（234 项按独立 DSN 跳过），
+  scripts 345 项（14 项按独立 DSN 跳过）。
+- 本轮未修改数据库策略、未写证明、未触发付费真实评测；当前预筛仍为 `SHADOW`。
