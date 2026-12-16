@@ -33,21 +33,44 @@ profile-intake-hunan-2025-v0.1.0/
 预期当成模型质量基线。定标理由和逐条审阅见
 `profile-intake-hunan-2025-v0.1.0-review.md`。
 
-当前规则抽取草稿：
+当前规则抽取草稿（预筛正式启用准备版）：
 
 ```text
-charter-rule-extraction-hunan-2025-v0.2.0-draft/
+charter-rule-extraction-hunan-2025-v0.4.0-draft/
   cases.jsonl
   manifest.json
 ```
 
-该版本含 18 个自包含 case，覆盖硬规则/提醒同块、25 项长目录、跨单元条件/范围/例外、重复概述、
-代码碰撞、“商务英语”、无依据全专业、同条件不同范围、第二十四条、中国农业大学多编号体检、
-语种、单科成绩、性别、毕业状态、特殊计划、HTML/PDF 文本/表格异常和 Schema/缺单元恢复。
-manifest 固化 case 与 dataset 双哈希、文档数、抽取/Prompt/Schema/unitization/hard-cue 版本、
-覆盖标签和显式阈值；期望证据还固化来源单元文本标记与字符偏移。任何修改必须新建版本目录。
-当前 `owner_status=PENDING_SIGNOFF`，
-fixture baseline 的 `authoritative_quality=false`，不能宣告质量门禁通过。
+v0.4 从 v0.3 的 19 个 case 迁移而来，并新增 3 条预筛专项 case，共 22 条：
+
+- 明显无关条款，作为 `SAFE_SKIP` 候选；
+- 硬规则与无关段落同文档，硬提示必须强制进入主模型；
+- 英语授课风险提醒，提醒不能由预筛跳过。
+
+全部 case 统一到当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
+source-units-v5 / hard-cues-v4`；规则输出使用 `requirement` 语义契约，不再使用旧
+`expression` 契约。manifest 显式固定 `debug-holdout-v1` 分区：15 个 `DEBUG`、
+7 个 `HOLDOUT`，两个分区都包含预筛专项 case。`owner_status` 仍为
+`PENDING_SIGNOFF`，须由 Francis 审阅后另建签字版本，不能原地修改草稿。
+
+v0.2、v0.3 草稿继续保留作为历史版本，不得覆盖。v0.4 的 manifest 固化 case 与
+dataset 双哈希、文档数、抽取/Prompt/Schema/unitization/hard-cue 版本、覆盖标签、
+分区和显式阈值；期望证据仍固化来源单元文本标记与字符偏移。
+
+fixture 基线命令：
+
+```bash
+PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
+  /Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3 \
+  scripts/run_charter_rule_extraction_eval.py \
+  --fixture \
+  --output /tmp/charter-rule-extraction-v04-fixture.json
+```
+
+真实模型评测入口已支持显式 `--execute-real`，只在数据集 `SIGNED_OFF` 后执行，
+默认限制为 100 次 provider attempt、10 元人民币；真实模式不会自动持久化证明或
+激活预筛策略。具体验收顺序见
+`docs/charter-rule-prefilter-enablement-runbook.md`。
 
 真实章程影子快照位于
 `charter-rule-extraction-shadow-xiangtan-2025-v0.1.0/snapshot.json`，来自已提交湘潭大学

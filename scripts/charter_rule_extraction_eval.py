@@ -212,6 +212,21 @@ def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
         raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_MISSING")
     if len(set(case_ids)) != len(case_ids):
         raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_DUPLICATE")
+    manifest_versions = {
+        str(version)
+        for version in manifest.get("extraction_versions") or ()
+        if str(version).strip()
+    }
+    if manifest_versions:
+        for case in cases:
+            version = str(
+                case.get("extraction_version")
+                or _default_extraction_version(manifest)
+            )
+            if version not in manifest_versions:
+                raise ValueError(
+                    "CHARTER_RULE_GOLDEN_EXTRACTION_VERSION_MISMATCH"
+                )
     partitions = {
         case_id: _case_partition(case, manifest)
         for case_id, case in zip(case_ids, cases, strict=True)
@@ -251,10 +266,21 @@ def _case_partition(
     return str(case.get("partition") or "DEBUG").strip().upper()
 
 
+def _default_extraction_version(manifest: dict[str, Any]) -> str:
+    versions = [
+        str(version)
+        for version in manifest.get("extraction_versions") or ()
+        if str(version).strip()
+    ]
+    if len(versions) == 1:
+        return versions[0]
+    return "source-unit-v1"
+
+
 def _build_request(
     case: dict[str, Any],
     manifest: dict[str, Any],
-    model: ScriptedSourceUnitModel,
+    model: Any,
     *,
     prefilter_model=None,
     prefilter_policy: dict[str, Any] | None = None,
@@ -262,7 +288,8 @@ def _build_request(
     plan_rows = tuple(case.get("plan_rows") or ())
     source_text = str(case.get("source_text") or "")
     extraction_version = str(
-        case.get("extraction_version") or "source-unit-v1"
+        case.get("extraction_version")
+        or _default_extraction_version(manifest)
     )
     prompt_version = str(
         case.get("prompt_version") or manifest["prompt_version"]
@@ -454,11 +481,16 @@ def _evaluate_case(
     case: dict[str, Any],
     manifest: dict[str, Any],
     *,
+    rule_model_factory=None,
     prefilter_model_factory=None,
     prefilter_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    model = ScriptedSourceUnitModel(
-        case.get("scripted_model_responses") or {}
+    model = (
+        rule_model_factory(case)
+        if rule_model_factory is not None
+        else ScriptedSourceUnitModel(
+            case.get("scripted_model_responses") or {}
+        )
     )
     prefilter_model = (
         prefilter_model_factory(case)
@@ -473,7 +505,10 @@ def _evaluate_case(
         prefilter_policy=prefilter_policy,
     )
     result = resolve_extraction_version(
-        str(case.get("extraction_version") or "source-unit-v1")
+        str(
+            case.get("extraction_version")
+            or _default_extraction_version(manifest)
+        )
     ).extractor.extract(request)
     source_unit_by_id = {
         unit.unit_id: unit.text for unit in result.source_units.units
@@ -1042,6 +1077,7 @@ def _threshold_failures(
 def evaluate_dataset(
     dataset: CharterRuleExtractionDataset,
     *,
+    rule_model_factory=None,
     prefilter_model_factory=None,
     prefilter_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -1049,6 +1085,7 @@ def evaluate_dataset(
         _evaluate_case(
             case,
             dataset.manifest,
+            rule_model_factory=rule_model_factory,
             prefilter_model_factory=prefilter_model_factory,
             prefilter_policy=prefilter_policy,
         )

@@ -37,6 +37,12 @@ DATASET_V03 = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.3.0-draft"
 )
+DATASET_V04 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.4.0-draft"
+)
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
     ROOT
@@ -144,6 +150,144 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         self.assertEqual(case_result["failures"], [])
         self.assertEqual(case_result["matched_count"], 1)
         self.assertEqual(case_result["predicted_count"], 1)
+
+    def test_v04_golden_uses_current_contract_and_balanced_partitions(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V04)
+        manifest = dataset.manifest
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.4.0-draft",
+        )
+        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertEqual(manifest["extraction_versions"], ["source-unit-v3"])
+        self.assertEqual(manifest["prompt_version"], "v5")
+        self.assertEqual(manifest["schema_version"], "v1")
+        self.assertEqual(
+            manifest["unitization_version"],
+            "source-units-v5",
+        )
+        self.assertEqual(
+            manifest["hard_cue_inventory_version"],
+            "hard-cues-v4",
+        )
+        self.assertEqual(manifest["case_count"], 22)
+        self.assertEqual(
+            set(manifest["case_partitions"].values()),
+            {"DEBUG", "HOLDOUT"},
+        )
+        self.assertEqual(
+            {
+                partition: sum(
+                    value == partition
+                    for value in manifest["case_partitions"].values()
+                )
+                for partition in ("DEBUG", "HOLDOUT")
+            },
+            {"DEBUG": 15, "HOLDOUT": 7},
+        )
+        self.assertTrue(
+            all(
+                case.get("extraction_version") in (None, "source-unit-v3")
+                for case in dataset.cases
+            )
+        )
+        partition_by_case = manifest["case_partitions"]
+        for partition in ("DEBUG", "HOLDOUT"):
+            tags = {
+                tag
+                for case in dataset.cases
+                if partition_by_case.get(case["case_id"]) == partition
+                for tag in case.get("tags", [])
+            }
+            self.assertTrue(
+                {
+                    "prefilter_safe_skip_candidate",
+                    "prefilter_hard_cue_protection",
+                    "prefilter_advisory_protection",
+                }
+                & tags
+            )
+
+    def test_v04_fixture_evaluation_proves_prefilter_zero_miss(
+        self,
+    ) -> None:
+        seen_texts: list[str] = []
+
+        class MarkerPrefilter:
+            def prefilter_units(self, request):
+                seen_texts.extend(unit.text for unit in request.units)
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "route": (
+                                "SAFE_SKIP"
+                                if "食堂" in unit.text
+                                else "EXTRACT"
+                            ),
+                            "confidence": 0.99,
+                            "reason_code": (
+                                "NO_ELIGIBILITY_CONTENT"
+                                if "食堂" in unit.text
+                                else "ELIGIBILITY_CONTENT"
+                            ),
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        dataset = MODULE.load_dataset(DATASET_V04)
+
+        report = MODULE.evaluate_dataset(
+            dataset,
+            prefilter_model_factory=lambda _case: MarkerPrefilter(),
+            prefilter_policy=self._prefilter_policy(),
+        )
+
+        self.assertEqual(report["failed_case_ids"], [])
+        self.assertEqual(report["metrics"]["hard_recall"], 1.0)
+        self.assertEqual(report["metrics"]["hard_precision"], 1.0)
+        self.assertEqual(report["metrics"]["high_risk_recall"], 1.0)
+        self.assertEqual(report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
+        self.assertGreater(
+            report["prefilter"]["proposed_safe_skip_count"],
+            0,
+        )
+        self.assertTrue(report["prefilter"]["zero_miss"])
+        self.assertTrue(report["prefilter"]["shadow_consistent"])
+        self.assertTrue(
+            any("食堂" in text for text in seen_texts)
+        )
+        self.assertTrue(
+            any("英语授课" in text for text in seen_texts)
+        )
+        self.assertFalse(
+            any("色盲" in text for text in seen_texts)
+        )
+
+    def test_evaluate_dataset_accepts_injected_rule_model_factory(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET)
+        seen: list[str] = []
+
+        def factory(case):
+            seen.append(str(case["case_id"]))
+            return MODULE.ScriptedSourceUnitModel(
+                case.get("scripted_model_responses") or {}
+            )
+
+        report = MODULE.evaluate_dataset(
+            dataset,
+            rule_model_factory=factory,
+        )
+
+        self.assertEqual(seen, [case["case_id"] for case in dataset.cases])
+        self.assertEqual(report["metrics"]["hard_recall"], 1.0)
+        self.assertEqual(report["failed_case_ids"], [])
 
     def test_evidence_requires_explicit_source_unit_and_offsets(self) -> None:
         dataset = MODULE.load_dataset(DATASET)

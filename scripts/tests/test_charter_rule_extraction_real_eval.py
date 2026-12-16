@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+REAL_MODULE_PATH = (
+    ROOT / "scripts" / "charter_rule_extraction_real_eval.py"
+)
+CLI_PATH = ROOT / "scripts" / "run_charter_rule_extraction_eval.py"
+DATASET_V04 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.4.0-draft"
+)
+
+
+def load_script(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class CharterRuleExtractionRealEvalTests(unittest.TestCase):
+    def test_real_mode_requires_explicit_mode_and_complete_config(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            no_mode = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--dataset",
+                    str(DATASET_V04),
+                    "--output",
+                    str(output),
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(no_mode.returncode, 0)
+            self.assertIn(
+                "CHARTER_RULE_EVAL_REQUIRES_EXPLICIT_MODE",
+                no_mode.stderr,
+            )
+
+            for missing in ("--dsn", "--llm-gateway", "--config-release-id"):
+                args = [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--execute-real",
+                    "--dataset",
+                    str(DATASET_V04),
+                    "--output",
+                    str(output),
+                ]
+                if missing != "--dsn":
+                    args.extend(["--dsn", "postgresql://unused"])
+                if missing != "--llm-gateway":
+                    args.extend(["--llm-gateway", "127.0.0.1:19001"])
+                if missing != "--config-release-id":
+                    args.extend(
+                        [
+                            "--config-release-id",
+                            "rel_charter_extract_2025_v19",
+                        ]
+                    )
+                missing_run = subprocess.run(
+                    args,
+                    cwd=ROOT,
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertNotEqual(missing_run.returncode, 0)
+                self.assertIn(
+                    "CHARTER_RULE_EVAL_REAL_CONFIG_REQUIRED",
+                    missing_run.stderr,
+                )
+                self.assertFalse(output.exists())
+
+    def test_real_evaluation_rejects_unsigned_v04_before_network(
+        self,
+    ) -> None:
+        module = load_script(
+            "charter_rule_extraction_real_eval_contract",
+            REAL_MODULE_PATH,
+        )
+        eval_module = load_script(
+            "charter_rule_extraction_eval_for_real_contract",
+            ROOT / "scripts" / "charter_rule_extraction_eval.py",
+        )
+        dataset = eval_module.load_dataset(DATASET_V04)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_EVAL_REAL_DATASET_NOT_SIGNED",
+        ):
+            module.validate_real_eval_dataset(dataset)
+
+        signed_manifest = dict(dataset.manifest)
+        signed_manifest["owner_status"] = "SIGNED_OFF"
+        module.validate_real_eval_dataset(
+            replace(dataset, manifest=signed_manifest)
+        )
+
+    def test_budget_guard_fails_closed_on_attempt_cost_and_unknown(self) -> None:
+        module = load_script(
+            "charter_rule_extraction_real_eval_budget",
+            REAL_MODULE_PATH,
+        )
+        limits = module.RealEvalLimits(
+            provider_attempt_limit=100,
+            cost_limit_cny=10.0,
+            cny_per_usd=7.7,
+            token_limit=5_000_000,
+        )
+
+        allowed = module.evaluate_budget_guard(
+            provider_attempts=98,
+            cost_micro_usd=0,
+            unknown_cost_count=0,
+            max_attempts_per_call=2,
+            limits=limits,
+        )
+        attempt_stop = module.evaluate_budget_guard(
+            provider_attempts=99,
+            cost_micro_usd=0,
+            unknown_cost_count=0,
+            max_attempts_per_call=2,
+            limits=limits,
+        )
+        cost_stop = module.evaluate_budget_guard(
+            provider_attempts=0,
+            cost_micro_usd=limits.cost_limit_micro_usd,
+            unknown_cost_count=0,
+            max_attempts_per_call=2,
+            limits=limits,
+        )
+        unknown_stop = module.evaluate_budget_guard(
+            provider_attempts=0,
+            cost_micro_usd=0,
+            unknown_cost_count=1,
+            max_attempts_per_call=2,
+            limits=limits,
+        )
+
+        self.assertTrue(allowed["allowed"])
+        self.assertEqual(allowed["stop_reason"], "")
+        for result, reason in (
+            (attempt_stop, "PROVIDER_ATTEMPT_LIMIT"),
+            (cost_stop, "COST_LIMIT"),
+            (unknown_stop, "PARTIAL_UNKNOWN_COST"),
+        ):
+            self.assertFalse(result["allowed"])
+            self.assertEqual(result["stop_reason"], reason)
+
+    def test_fixture_cli_writes_v04_report_with_current_version(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--fixture",
+                    "--dataset",
+                    str(DATASET_V04),
+                    "--output",
+                    str(output),
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                msg=completed.stderr,
+            )
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(report["mode"], "FIXTURE")
+            self.assertEqual(report["extraction_version"], "source-unit-v3")
+            self.assertEqual(
+                report["gate_status"],
+                "BLOCKED_PENDING_SIGNOFF",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9987,3 +9987,55 @@ Schema、模型、Skill 和并发调度不变。
 - 迁移 `127_advisory_language_kind.sql` 已应用到测试库；`llm-gateway` 已切换到集成分支
   并重启，抽取 worker 已恢复常驻运行，Gateway、前端、LLM Gateway、worker 均为 `running`。
 - 关键提交：`842c4c1`、`1a12a0b`、`99f6d2b`、`9ded3bf`。
+
+## 337. 准备预筛正式启用：v0.4 golden 草稿与真实模型评测入口
+
+**日期与范围**：2026-12-16。为把规则抽取预筛从 `SHADOW` 提升到 `ENABLED` 准备
+可审计的真实模型评测链路。本轮只完成数据与工具准备，不消耗付费模型额度、不写入证明、
+不切换当前策略。
+
+### 数据与契约
+
+- 新增 `charter-rule-extraction-hunan-2025-v0.4.0-draft`，保留 v0.2/v0.3 历史目录不变。
+  v0.4 共 22 条，全部统一到当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
+  source-units-v5 / hard-cues-v4`，脚本响应使用 `requirement` 语义契约。
+- 新增 3 条预筛专项 case：明显无关的校园生活条款可作为 `SAFE_SKIP` 候选；硬规则与无关
+  段落同文档时硬提示必须强制进入主模型；非硬提示的语言风险提醒可进入预筛判断且不能被
+  错误跳过。
+- manifest 固化 `debug-holdout-v1` 分区，共 15 个 `DEBUG`、7 个 `HOLDOUT`；两个分区
+  均覆盖预筛专项场景。`owner_status` 保持 `PENDING_SIGNOFF`，须由 Francis 审阅后另建
+  签字版本。
+- 迁移中发现两处旧 fixture 与新语义契约不一致：`rule-007` 的旧条件值与原文证据不匹配，
+  `rule-013` 的专业名全/半角括号在规范化后不同。v0.4 只修正新草稿，不改历史 v0.2/v0.3。
+
+### 评测与预算边界
+
+- `evaluate_dataset` 新增 `rule_model_factory` 注入点，fixture 默认行为不变；真实运行时
+  可注入绑定 release 的 Gateway 模型适配器，并同时保留影子预筛观测。
+- 新增 `charter_rule_extraction_real_eval.py` 与 `run_charter_rule_extraction_eval.py`
+  的真实模式。CLI 必须显式指定 `--fixture` 或 `--execute-real`；真实模式还要求
+  `--dsn`、`--llm-gateway`、`--config-release-id` 和 `owner_status=SIGNED_OFF`，缺项
+  在联网或消耗额度前失败关闭。
+- 真实运行时只创建隔离的 `chat_session`、`run` 和 `llm_budget_scope`，不创建正式抽取
+  批次。模型调用前按 run 账本检查 provider attempt、费用和未知费用；默认上限 100 次
+  provider attempt、10 元人民币，`PARTIAL_UNKNOWN` 或触及上限时输出
+  `gate_status=BLOCKED_BUDGET`，不得作为质量证明。
+- 实时报告记录配置 release、主模型/预筛路由、实际观测模型、账本费用和环境契约；脚本
+  不自动持久化 eval/shadow/prefilter attestation，也不自动创建 `ENABLED` policy。
+
+### 验证与当前状态
+
+- v0.4 fixture 评测 22 个 case：`DEBUG=15`、`HOLDOUT=7`，`hard_recall=1.0`、
+  `hard_precision=1.0`、`scope_accuracy=1.0`、`evidence_span_accuracy=1.0`、
+  `high_risk_recall=1.0`，越界/不可定位/未闭合均为 0；因未签字仍为
+  `BLOCKED_PENDING_SIGNOFF`。
+- 通过注入预筛替身验证：明显无关条款产生 `SAFE_SKIP` 建议且 `zero_miss=true`；
+  语言风险提醒进入预筛判断；命中硬规则的色盲条款由确定性门禁强制进入主模型。
+- 本地测试库 v19 只读预检通过：主模型路由 `rule-extract-deepseek-v1` 指向
+  `deepseek-v4-pro`，预筛路由 `rule-prefilter-deepseek-flash-v1` 指向
+  `deepseek-flash`，Prompt、Schema、模型白名单和默认费率换算均可用。
+- `make py-check py-test` 通过；orchestrator 509 项通过（234 项按独立 DSN 跳过），
+  scripts 336 项通过（14 项按独立 DSN 跳过）。
+- 当前 `rule_extract_2025_c4_prefilter_shadow_20261215` 仍为 `SHADOW`，真实模型评测、
+  影子人工核对和三类不可变证明尚未执行；启用顺序见
+  `docs/charter-rule-prefilter-enablement-runbook.md`。

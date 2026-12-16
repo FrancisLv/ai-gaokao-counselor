@@ -15,10 +15,10 @@
 
 ## 2. 不可变 golden set
 
-当前草稿目录：
+当前草稿目录（预筛正式启用准备版）：
 
 ```text
-data/golden/charter-rule-extraction-hunan-2025-v0.2.0-draft/
+data/golden/charter-rule-extraction-hunan-2025-v0.4.0-draft/
   cases.jsonl
   manifest.json
 ```
@@ -29,8 +29,12 @@ data/golden/charter-rule-extraction-hunan-2025-v0.2.0-draft/
 
 当前覆盖标签包括：硬规则与提醒同块、25 项长目录、跨单元条件/范围/例外、重复概述、
 代码碰撞、精确“商务英语”、无依据全专业、同条件不同范围、第二十四条、中国农业大学多编号
-体检限制、语种、单科成绩、性别、毕业状态、特殊计划、HTML/PDF 文本/表格异常，以及 Schema、
-缺单元恢复。
+体检限制、语种、单科成绩、性别、毕业状态、特殊计划、HTML/PDF 文本/表格异常、Schema/缺单元
+恢复，以及三类预筛专项场景：明显无关条款、硬规则与无关段落混合、不可跳过的语言风险提醒。
+
+v0.4 共 22 条，统一使用 `source-unit-v3 / Prompt v5 / Schema v1 / source-units-v5 /
+hard-cues-v4`；规则脚本响应使用 `requirement` 语义契约。manifest 固化
+`debug-holdout-v1` 的 15/7 分区，并保证两个分区都包含预筛专项 case。
 
 ## 3. 指标
 
@@ -73,6 +77,29 @@ PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
 ```
 
 入口拒绝覆盖已有输出。fixture 使用脚本化模型边界替身，不调用付费模型。
+
+## 4.1 真实模型入口
+
+真实评测必须显式传入 `--execute-real`，并同时提供 `--dsn`、`--llm-gateway` 和
+`--config-release-id`；缺任一参数立即失败关闭。默认配置 release 为
+`rel_charter_extract_2025_v19`，主模型路由使用 `deepseek-v4-pro`，预筛路由使用
+`deepseek-flash`，预筛以 `SHADOW` 模式运行，因此所有来源单元仍交给主模型，预筛只产生
+可核对的 `SAFE_SKIP` 建议。
+
+真实模式在调用任何模型前依次校验：
+
+1. 数据集 `owner_status=SIGNED_OFF`，且抽取/Prompt/Schema/unitization/hard-cue 与当前契约一致；
+2. `DEBUG` 与 `HOLDOUT` 分区均非空；
+3. 配置 release 已发布且未撤销；
+4. `rule_extract` 与 `rule_prefilter` 路由、Prompt、Schema 和模型白名单齐全；
+5. 预算上限有效。
+
+运行时只创建隔离的 `chat_session`、`run` 与 `llm_budget_scope`，不创建正式抽取批次。
+每次模型调用前按 provider attempt 与账本费用做预算门禁，默认上限为 100 次 provider
+attempt、10 元人民币；触发任一上限、费率换算未知或 `PARTIAL_UNKNOWN` 费用时立即停止，
+输出 `gate_status=BLOCKED_BUDGET`，不得作为质量证明。正常完成后输出 `quality_mode=REAL_MODEL`、
+`authoritative_quality=true`、模型路由与账本汇总，但不自动持久化 attestation，也不自动把
+预筛策略切换为 `ENABLED`。
 
 ## 5. 影子对比
 

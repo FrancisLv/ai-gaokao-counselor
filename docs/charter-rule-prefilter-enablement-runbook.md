@@ -1,0 +1,102 @@
+# 章程规则预筛正式启用准备清单
+
+日期：2026-12-16
+
+当前测试环境策略 `rule_extract_2025_c4_prefilter_shadow_20261215` 为 `SHADOW`：
+预筛模型会实际运行并记录建议，但所有来源单元仍交给主抽取模型，不发生安全跳过。
+把策略切到 `ENABLED` 前，必须按本清单形成不可变证明链；任一步缺失都保持 `SHADOW`。
+
+## 1. 审阅并签核 golden 草稿
+
+待审阅目录：
+
+```text
+data/golden/charter-rule-extraction-hunan-2025-v0.4.0-draft/
+```
+
+该草稿共 22 条，统一使用当前契约 `source-unit-v3 / Prompt v5 / Schema v1 /
+source-units-v5 / hard-cues-v4`，分区为 15 个 `DEBUG`、7 个 `HOLDOUT`。
+
+Francis 需要逐条确认：
+
+- 每条期望规则的条件、专业范围、offer 映射和证据引用；
+- 高风险 case 的 criticality；
+- 3 条预筛专项 case 的预期：明显无关条款可跳过，硬规则和语言风险提醒不可跳过。
+
+签核后复制为独立的 `SIGNED_OFF` 版本目录并更新 manifest；不得原地修改草稿。
+真实模型入口只接受 `owner_status=SIGNED_OFF` 的版本，避免未签字数据消耗付费预算。
+
+## 2. 执行真实模型评测
+
+在签字版本上运行：
+
+```bash
+PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
+  /Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3 \
+  scripts/run_charter_rule_extraction_eval.py \
+  --execute-real \
+  --dataset data/golden/<signed-version> \
+  --dsn "$ORCHESTRATOR_TEST_DSN" \
+  --llm-gateway 127.0.0.1:9001 \
+  --config-release-id rel_charter_extract_2025_v19 \
+  --provider-attempt-limit 100 \
+  --cost-limit-cny 10 \
+  --output /private/tmp/charter-rule-extraction-real-eval.json
+```
+
+门禁要求：
+
+- `gate_status=PASS`；
+- `quality_mode=REAL_MODEL` 且 `authoritative_quality=true`；
+- 高风险规则 recall 为 1.0，越界扩围、不可定位证据、未闭合单元均为 0；
+- `DEBUG` 与 `HOLDOUT` 均通过，critical case 无失败；
+- 预筛至少产生一个 `SAFE_SKIP` 候选，假跳过、漏规则、漏证据均为 0；
+- 无 `PARTIAL_UNKNOWN` 费用，预算未超限。
+
+真实评测脚本只输出报告，不自动写入质量证明。报告经人工确认后，才可调用
+`persist_eval_attestation` 写入不可变评测证明。
+
+## 3. 补齐真实影子证据
+
+预筛质量证明同时绑定评测证明和真实影子人工核对证明。需要基于真实模型批次（包括
+`rule_extraction_prefilter_observation` 的模型建议与实际执行结果）逐项核对
+`SAFE_SKIP` 候选：
+
+- 主模型最终处置确实为 `NOT_RELEVANT`；
+- 不产生规则、不携带提醒、不被任何规则引用为证据；
+- critical diff 全部为 `ACCEPTED` 或 `RESOLVED`；
+- 记录核对人、时间、真实批次 ID、模型模式和 `PASS/FAIL`。
+
+人工 `PASS` 后调用 `persist_shadow_attestation` 写入不可变影子证明。
+
+## 4. 生成预筛质量证明并启用
+
+调用 `persist_prefilter_attestation`，绑定：
+
+```text
+eval_attestation_id
+shadow_review_id
+Prompt m8_rule_prefilter_units@v1
+Schema m8_rule_prefilter_units_v1@v1
+Route rule-prefilter-deepseek-flash-v1
+```
+
+只有服务端重新验证评测证明、影子证明、分区覆盖、模型真实性、零漏抽和全部绝对门禁后，
+才会写入 `gate_status=PASS` 的预筛证明。随后调用 `activate_prefilter_policy` 创建新的
+`ENABLED` 策略并绑定该证明 ID；不得直接改数据库状态，也不得用 fixture 报告替代真实证明。
+
+## 5. 当前完成度
+
+已完成：
+
+- `v0.4.0-draft` 数据迁移、预筛专项 case 和 15/7 分区；
+- `evaluate_dataset` 的模型工厂注入边界；
+- 真实模型评测 CLI、预算门禁和未签字 fail-closed 保护；
+- 本地测试库 v19 路由/Prompt/Schema/模型白名单只读预检。
+
+尚未执行：
+
+- Francis 签字；
+- 付费真实模型评测；
+- 真实影子人工核对与三类不可变证明落库；
+- 创建并激活 `ENABLED` policy。
