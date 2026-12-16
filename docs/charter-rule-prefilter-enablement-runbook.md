@@ -84,10 +84,11 @@ PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
 
 人工 `PASS` 后调用 `persist_shadow_attestation` 写入不可变影子证明。
 
-当前待确认的真实影子批次清单见
+当前已确认的真实影子批次清单见
 [`charter-rule-prefilter-shadow-review-20261216.md`](charter-rule-prefilter-shadow-review-20261216.md)：
 东北大学 2025 招生章程批次 `43175181-7ad2-4c26-aac1-45d14028d996` 的 7 个
-`SAFE_SKIP` 建议全部与主模型最终处置一致，尚未写入影子证明。
+`SAFE_SKIP` 建议全部与主模型最终处置一致。影子证明为
+`chre_shadow_33897d80bceb70ab54b1469a`，状态 `PASS`。
 
 ## 4. 生成预筛质量证明并启用
 
@@ -105,6 +106,10 @@ Route rule-prefilter-deepseek-flash-v1
 才会写入 `gate_status=PASS` 的预筛证明。随后调用 `activate_prefilter_policy` 创建新的
 `ENABLED` 策略并绑定该证明 ID；不得直接改数据库状态，也不得用 fixture 报告替代真实证明。
 
+当前已写入的预筛证明为 `chre_prefilter_9e2247ad1e6e01a778d98a9d`，绑定评测证明
+`chre_eval_a42d15fef0656c0db1a229db` 和影子证明
+`chre_shadow_33897d80bceb70ab54b1469a`；激活前门禁校验为 `PASS`。
+
 ## 5. 当前完成度
 
 已完成：
@@ -116,6 +121,9 @@ Route rule-prefilter-deepseek-flash-v1
 - 证据 quote 确定性补回紧邻句末标点，真实失败模式回归测试通过；
 - 同条款组单一规则的独立例外句确定性补全 `EXCEPTION` 证据；
 - v0.5.1 最终真实评测 `PASS`：21/21 全通过，预筛 38 个安全跳过且零漏判；
+- 不可变评测证明 `chre_eval_a42d15fef0656c0db1a229db` 已落库；
+- 真实影子核对 `PASS`，影子证明 `chre_shadow_33897d80bceb70ab54b1469a` 已落库；
+- 预筛质量证明 `chre_prefilter_9e2247ad1e6e01a778d98a9d` 已落库，激活门禁为 `PASS`；
 - `charter-rule-set-mapping-hunan-2025-v0.1.0-draft` 独立映射用例和确定性评测；
 - v0.5 规则抽取评测请求不再传入招生计划；抽取器已支持无计划运行，确定性体检规则可在无计划时先产出学校级规则；
 - `evaluate_dataset` 的模型工厂注入边界；
@@ -124,7 +132,4 @@ Route rule-prefilter-deepseek-flash-v1
 
 尚未执行：
 
-- 持久化真实模型评测证明（需 Francis 确认 PASS 报告）；
-- 真实影子人工核对并写入影子证明；
-- 生成并持久化预筛质量证明；
 - 创建并激活 `ENABLED` policy。

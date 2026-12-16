@@ -10294,3 +10294,31 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 - 影子证明和预筛质量证明尚未写入；当前策略仍为 `SHADOW`，没有切换 `ENABLED`。
 - 等待 Francis 确认影子核对清单后，方可调用 `persist_shadow_attestation` 和
   `persist_prefilter_attestation`。
+
+## 345. 写入真实影子证明和预筛质量证明，完成激活前门禁
+
+**日期与范围**：2026-12-16。Francis 确认真实影子核对通过后，基于东北大学真实批次
+`43175181-7ad2-4c26-aac1-45d14028d996` 写入不可变影子证明，并联合已持久化的真实
+模型评测证明生成预筛质量证明。
+
+### 证明链
+
+- 评测证明：`chre_eval_a42d15fef0656c0db1a229db`（`PASS`）。
+- 影子证明：`chre_shadow_33897d80bceb70ab54b1469a`（`PASS`、`real_batch=true`、
+  `model_mode=GOVERNED_MODEL`）。
+  - 报告差异哈希：
+    `bd9a6440db9fcf0e4b761e52785e1a9b37d51d5446adeeab5e17018e886e9270`。
+  - 7 个 `SAFE_SKIP` 建议与主模型最终处置全部一致，critical diff 为 0。
+- 预筛质量证明：`chre_prefilter_9e2247ad1e6e01a778d98a9d`。
+  - 绑定评测证明和影子证明，`gate_status=PASS`、`zero_miss=true`、
+    `shadow_consistent=true`。
+  - 预筛身份保持 Prompt v1 / Schema v1 / `rule-prefilter-deepseek-flash-v1`。
+- `validate_prefilter_policy_activation(..., prefilter_mode=ENABLED)` 返回 `PASS`，
+  blockers 为空。
+
+### 当前状态
+
+- 三类不可变证明各 1 条。
+- 当前 ACTIVE 策略仍是 `rule_extract_2025_c4_prefilter_shadow_20261215`：
+  `mode=SOURCE_UNIT`、`prefilter_mode=SHADOW`、`prefilter_attestation_id=NULL`。
+- 尚未调用 `activate_prefilter_policy` 创建 `ENABLED` 策略；需要 Francis 最后确认后再切换。
