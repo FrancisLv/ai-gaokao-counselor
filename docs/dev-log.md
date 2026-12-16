@@ -10201,3 +10201,33 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 - 当前仍为 `SHADOW`，未写证明。修复已完成但尚未重新调用模型，正式质量证明仍不能生成。
 - 完整重跑预计约 40 次 provider attempt、1.4 元；若继续执行，累计会超过 100 次 attempt
   上限，需 Francis 明确允许放宽 attempt 预算后再做最后一次真实评测。
+
+## 342. 第三次真实评测与同条款例外证据结构补全
+
+**日期与范围**：2026-12-16。Francis 将累计 provider attempt 上限调整为 200 后，
+执行 v0.5.1 的第三次真实评测。本轮实际 40 次 provider attempt / 约 1.37 元。
+
+### 结果
+
+- 运行：`272f11d6-b084-486c-b4ee-a703fad4e8a7`。
+- `hard_recall=1.0`、`hard_precision=1.0`、`high_risk_recall=1.0`、
+  `unit_closure_rate=1.0`、`scope_accuracy=1.0`、越界/未闭合均为 0。
+- 预筛 38 个 `SAFE_SKIP` 建议，`zero_miss=true`。
+- 唯一失败仍为 `rule-003-cross-unit`：上轮模型返回了漏掉句末标点的 3 条证据，本轮
+  2 条条件/范围证据已由标点闭合修复通过；模型这次完全没有把同组
+  “（三）中外合作办学项目除外。”补为规则的 `EXCEPTION` 证据，产生 1 条
+  `EVIDENCE_MISMATCH`。
+
+### 修复
+
+- 新增同条款组的确定性例外证据补全：仅当该来源条款组只有一个规则候选、且同组存在
+  独立的“……除外/不适用/不含/不包括”兄弟单元时，按原句补入 `EXCEPTION` 证据并写入
+  来源单元 ID、偏移和哈希。
+- 同组存在多个规则候选时不做自动猜测，避免把只适用于某条规则的例外错误扩大。
+- `docs/algorithms.md` 同步记录该边界；新增真实失败模式回归测试。
+- 全量验证通过：orchestrator 509 项（234 项跳过），scripts 352 项（14 项跳过）。
+
+### 预算与状态
+
+- 累计真实评测用量：123/200 次 provider attempt、约 4.18/10 元，未知费用 0。
+- 当前仍未写证明、策略仍为 `SHADOW`；结构补全已提交，待最后一次真实评测确认 PASS。

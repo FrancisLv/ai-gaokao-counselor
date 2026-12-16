@@ -112,6 +112,16 @@ SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
 SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v5"
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 TERMINAL_EVIDENCE_PUNCTUATION = frozenset("。！？；.!?;")
+_CLAUSE_ITEM_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:[（(][一二三四五六七八九十百]+[）)])|"
+    r"(?:[0-9]{1,3}[.、])|(?:[（(][0-9]{1,3}[）)]))\s*"
+)
+_EXCEPTION_SUFFIX_RE = re.compile(
+    r"(?:除外|不适用|不含|不包括)[。；;]?$"
+)
+_EXCEPTION_FORBIDDEN_CUES_RE = re.compile(
+    r"限招|限报|只招|仅招|不得|须|不予录取|不能录取"
+)
 
 
 def sha256_text(text: str) -> str:
@@ -130,6 +140,31 @@ def _complete_evidence_quote(source_text: str, quote: str) -> str:
     ):
         return quote + source_text[end]
     return quote
+
+
+def _structural_exception_quote(
+    text: str,
+) -> tuple[str, int, int] | None:
+    for line_match in re.finditer(r"(?m)^[^\r\n]+", text):
+        line = line_match.group(0)
+        prefix = _CLAUSE_ITEM_PREFIX_RE.match(line)
+        body_start = prefix.end() if prefix else 0
+        body = line[body_start:].strip()
+        if not body or len(body) > 120:
+            continue
+        if not _EXCEPTION_SUFFIX_RE.search(body):
+            continue
+        if _EXCEPTION_FORBIDDEN_CUES_RE.search(body):
+            continue
+        core = _EXCEPTION_SUFFIX_RE.sub("", body).strip()
+        if len(core) < 2:
+            continue
+        start_in_line = line.find(body, body_start)
+        if start_in_line < 0:
+            continue
+        start = line_match.start() + start_in_line
+        return body, start, start + len(body)
+    return None
 
 
 @dataclass(frozen=True)
@@ -1733,6 +1768,10 @@ class SourceUnitCharterRuleExtraction:
                 str(exc),
                 cause=exc,
             )
+        candidates = self._attach_clause_group_exception_evidence(
+            source_units,
+            candidates,
+        )
         if (
             self.semantic_identity_version
             in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
@@ -1864,6 +1903,75 @@ class SourceUnitCharterRuleExtraction:
             templates_by_id[template_id]
             for template_id in sorted(templates_by_id)
         ]
+
+    def _attach_clause_group_exception_evidence(
+        self,
+        source_units: RuleSourceUnitSet,
+        candidates: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        units_by_id = {
+            unit.unit_id: unit for unit in source_units.units
+        }
+        candidates_by_group: dict[str, list[dict[str, Any]]] = {}
+        for candidate in candidates:
+            unit = units_by_id.get(
+                str(candidate.get("source_unit_id") or "")
+            )
+            if unit is None or not isinstance(
+                candidate.get("normalized_rule"),
+                dict,
+            ):
+                continue
+            candidates_by_group.setdefault(
+                unit.clause_group_id,
+                [],
+            ).append(candidate)
+        for group_id, group_candidates in candidates_by_group.items():
+            if len(group_candidates) != 1:
+                continue
+            candidate = group_candidates[0]
+            rule = candidate["normalized_rule"]
+            if str(rule.get("scope_basis") or "") in {"", "UNKNOWN"}:
+                continue
+            evidence = rule.get("evidence")
+            if not isinstance(evidence, list) or any(
+                isinstance(item, Mapping)
+                and str(item.get("role") or "") == "EXCEPTION"
+                for item in evidence
+            ):
+                continue
+            if not any(
+                isinstance(item, Mapping)
+                and str(item.get("role") or "")
+                in {"CONDITION", "SUPPORT"}
+                for item in evidence
+            ):
+                continue
+            primary_unit_id = str(
+                candidate.get("source_unit_id") or ""
+            )
+            for unit in source_units.units:
+                if (
+                    unit.clause_group_id != group_id
+                    or unit.unit_id == primary_unit_id
+                ):
+                    continue
+                recovered = _structural_exception_quote(unit.text)
+                if recovered is None:
+                    continue
+                quote, start, end = recovered
+                evidence.append(
+                    {
+                        "source_unit_id": unit.unit_id,
+                        "quote": quote,
+                        "role": "EXCEPTION",
+                        "start_offset": start,
+                        "end_offset": end,
+                        "quote_sha256": sha256_text(quote),
+                        "source_unit_sha256": unit.text_sha256,
+                    }
+                )
+        return candidates
 
     def _template_for_candidate(
         self,

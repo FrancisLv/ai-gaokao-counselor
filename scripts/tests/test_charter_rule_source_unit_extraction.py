@@ -2833,6 +2833,114 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             ["CONDITION", "MAJOR_SCOPE"],
         )
 
+    def test_single_rule_group_recovers_structural_exception_evidence(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 范围与例外\n"
+            "（一）仅限商务英语专业。\n"
+            "（二）考生外语语种须为英语。\n"
+            "（三）中外合作办学项目除外。\n"
+        )
+
+        def respond(request):
+            scope_unit = next(
+                unit
+                for unit in request.units
+                if "仅限商务英语专业" in unit.text
+            )
+            condition_unit = next(
+                unit
+                for unit in request.units
+                if "考生外语语种须为英语" in unit.text
+            )
+            units = []
+            for unit in request.units:
+                if unit.unit_id != condition_unit.unit_id:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "非独立条件。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "business-english-language",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["商务英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "requirement": {
+                                    "kind": "ALLOWED_VALUES",
+                                    "field": "foreign_language",
+                                    "values": ["英语"],
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "考生外语语种须为英语。",
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": scope_unit.unit_id,
+                                        "quote": "仅限商务英语专业。",
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "条件与范围分属不同项。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v3",
+                prompt_version="v5",
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        evidence = result.candidates[0]["normalized_rule"]["evidence"]
+        exception_evidence = [
+            item for item in evidence if item["role"] == "EXCEPTION"
+        ]
+        self.assertEqual(len(exception_evidence), 1)
+        self.assertEqual(
+            exception_evidence[0]["quote"],
+            "中外合作办学项目除外。",
+        )
+        exception_unit = next(
+            unit
+            for unit in result.source_units.units
+            if "中外合作办学项目除外" in unit.text
+        )
+        self.assertEqual(
+            exception_evidence[0]["source_unit_id"],
+            exception_unit.unit_id,
+        )
+        self.assertEqual(exception_evidence[0]["start_offset"], 3)
+        self.assertEqual(exception_evidence[0]["end_offset"], 14)
+
     def test_named_major_scope_requires_major_scope_evidence(self) -> None:
         text = "第一条 外语要求\n商务英语专业限招英语语种考生。\n"
 
