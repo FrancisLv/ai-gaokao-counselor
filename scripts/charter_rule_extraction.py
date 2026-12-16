@@ -111,10 +111,25 @@ SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
 SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v5"
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
+TERMINAL_EVIDENCE_PUNCTUATION = frozenset("。！？；.!?;")
 
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _complete_evidence_quote(source_text: str, quote: str) -> str:
+    if not quote or quote[-1] in TERMINAL_EVIDENCE_PUNCTUATION:
+        return quote
+    if source_text.count(quote) != 1:
+        return quote
+    end = source_text.index(quote) + len(quote)
+    if (
+        end < len(source_text)
+        and source_text[end] in TERMINAL_EVIDENCE_PUNCTUATION
+    ):
+        return quote + source_text[end]
+    return quote
 
 
 @dataclass(frozen=True)
@@ -5378,6 +5393,10 @@ class SourceUnitCharterRuleExtraction:
                     "RULE_MODEL_OUTPUT_MALFORMED: evidence quote is not "
                     f"inside source unit {source_unit_id}"
                 )
+            quote = _complete_evidence_quote(
+                source_unit.text,
+                quote,
+            )
             if role not in {
                 "CONDITION",
                 "MAJOR_SCOPE",

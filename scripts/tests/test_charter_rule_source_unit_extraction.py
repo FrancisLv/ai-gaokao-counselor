@@ -2689,6 +2689,74 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(len(model.requests), 2)
 
+    def test_evidence_quote_keeps_immediate_terminal_punctuation(
+        self,
+    ) -> None:
+        text = "第一条 外语要求\n英语专业限招英语语种考生。\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "english-language",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "UNKNOWN",
+                                "major_names": [],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "英语专业限招英语语种考生"
+                                        ),
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "明确语种限制。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        evidence = result.candidates[0]["normalized_rule"]["evidence"][0]
+        self.assertEqual(
+            evidence["quote"],
+            "英语专业限招英语语种考生。",
+        )
+        self.assertEqual(
+            evidence["end_offset"] - evidence["start_offset"],
+            len(evidence["quote"]),
+        )
+        self.assertEqual(
+            result.source_units.units[0].text[
+                evidence["start_offset"] : evidence["end_offset"]
+            ],
+            evidence["quote"],
+        )
+
     def test_rule_can_reference_evidence_from_multiple_units(self) -> None:
         text = (
             "第一条 专业范围\n仅限商务英语专业。\n"

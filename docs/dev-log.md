@@ -10167,3 +10167,37 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
   scripts 350 项（14 项按独立 DSN 跳过）。
 - 当前累计真实评测用量保持 43/100 次 provider attempt、约 1.43/10 元；策略仍为
   `SHADOW`，未写证明。待 Francis 签核 v0.5.1 后再重跑真实评测。
+
+## 341. 签署 v0.5.1 并重跑真实评测：仅剩证据句末标点问题
+
+**日期与范围**：2026-12-16。Francis 签核修正版
+`charter-rule-extraction-hunan-2025-v0.5.1` 后，使用修复后的真实评测器重跑。本轮预算
+限制为 57 次 provider attempt / 8 元，实际使用 40 次 / 约 1.38 元。
+
+### 第二轮真实评测
+
+- 数据集：`charter-rule-extraction-hunan-2025-v0.5.1`。
+- 运行：`d53dbb31-7b3a-43d2-a4ca-1f2e7dca6a55`；run 保持 `RUNNING/CHARTER_RULE_EVAL`
+  直至结束，租约正常释放，最终 `SUCCEEDED/CHARTER_RULE_EVAL_COMPLETE`。
+- `hard_recall=1.0`、`hard_precision=1.0`、`high_risk_recall=1.0`、
+  `unit_closure_rate=1.0`、`unsafe_scope_expansion_count=0`、`unresolved_unit_count=0`。
+- 预筛 38 个 `SAFE_SKIP` 建议，`false_safe_skip_count=0`、漏规则/漏证据均为 0。
+- 唯一失败 case 为 `rule-003-cross-unit`：模型正确返回三部分证据，但把 3 条 quote 的
+  句末“。”全部省略，严格 span 比对得到 `evidence_span_accuracy=0.9412`、
+  `unlocatable_evidence_count=3`，门禁仍为 `FAILED_QUALITY`。
+
+### 修复
+
+- 证据校验新增确定性标点闭合：quote 在所属来源单元中唯一出现时，若其紧邻句末标点
+  `。！？；.!?;`，补回该标点；不补其他文字，不改变起始偏移。
+- 新增回归覆盖真实失败模式（模型引文不带句号、原文紧跟句号）。
+- `docs/algorithms.md` 同步记录浮点整数归一化和证据标点闭环。
+- 全量验证通过：orchestrator 509 项（234 项跳过），scripts 351 项（14 项跳过）。
+
+### 预算与下一步
+
+- 累计真实评测用量：83/100 次 provider attempt、365194 microUSD（约 2.81/10 元），
+  未知费用 0。
+- 当前仍为 `SHADOW`，未写证明。修复已完成但尚未重新调用模型，正式质量证明仍不能生成。
+- 完整重跑预计约 40 次 provider attempt、1.4 元；若继续执行，累计会超过 100 次 attempt
+  上限，需 Francis 明确允许放宽 attempt 预算后再做最后一次真实评测。
