@@ -10322,3 +10322,28 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 - 当前 ACTIVE 策略仍是 `rule_extract_2025_c4_prefilter_shadow_20261215`：
   `mode=SOURCE_UNIT`、`prefilter_mode=SHADOW`、`prefilter_attestation_id=NULL`。
 - 尚未调用 `activate_prefilter_policy` 创建 `ENABLED` 策略；需要 Francis 最后确认后再切换。
+
+## 346. 正式激活预筛 ENABLED 策略
+
+**日期与范围**：2026-12-16。Francis 最后确认启用后，创建并激活绑定预筛质量证明的新策略。
+
+### 激活结果
+
+- 新策略：`rule_extract_2025_c4_prefilter_enabled_20261216`，状态 `ACTIVE`。
+- `mode=SOURCE_UNIT`、`extraction_version=source-unit-v3`、`prompt_version=v5`、
+  `schema_version=v1`、`unitization_version=source-units-v5`、
+  `hard_cue_inventory_version=hard-cues-v4`、`batch_concurrency=4`。
+- `prefilter_mode=ENABLED`、Prompt v1 / Schema v1 / 路由
+  `rule-prefilter-deepseek-flash-v1`。
+- 绑定预筛质量证明 `chre_prefilter_9e2247ad1e6e01a778d98a9d`；
+  `validate_prefilter_policy_activation` 返回 `PASS`。
+- 原策略 `rule_extract_2025_c4_prefilter_shadow_20261215` 已标记为 `SUPERSEDED`。
+- 激活前确认无在途抽取批次；重启常驻 worker 加载最新版代码。worker 启动参数不含固定
+  policy 版本，每次轮询读取 ACTIVE policy；重启后状态 `running`，当前处理数为 0。
+
+### 当前状态
+
+- 后续新创建的抽取批次会使用 `ENABLED` 预筛；历史批次及既有结果不变。
+- 新批次验收时应看到安全跳过单元的 `effective_route=SAFE_SKIP`、
+  `disposition_source=PREFILTER_SAFE_SKIP_V1`，并确认未调用主模型；硬提示、上下文依赖、
+  歧义、低置信和预筛故障仍必须回退主模型。

@@ -2,9 +2,11 @@
 
 日期：2026-12-16
 
-当前测试环境策略 `rule_extract_2025_c4_prefilter_shadow_20261215` 为 `SHADOW`：
-预筛模型会实际运行并记录建议，但所有来源单元仍交给主抽取模型，不发生安全跳过。
-把策略切到 `ENABLED` 前，必须按本清单形成不可变证明链；任一步缺失都保持 `SHADOW`。
+**当前状态：已正式启用。** 测试环境 ACTIVE 策略为
+`rule_extract_2025_c4_prefilter_enabled_20261216`，`prefilter_mode=ENABLED`，绑定预筛
+质量证明 `chre_prefilter_9e2247ad1e6e01a778d98a9d`。原 `SHADOW` 策略
+`rule_extract_2025_c4_prefilter_shadow_20261215` 已变为 `SUPERSEDED`。
+后续新创建的抽取批次才会使用 `SAFE_SKIP`，历史批次不受影响。
 
 ## 1. 审阅并签核 golden 草稿
 
@@ -124,12 +126,18 @@ Route rule-prefilter-deepseek-flash-v1
 - 不可变评测证明 `chre_eval_a42d15fef0656c0db1a229db` 已落库；
 - 真实影子核对 `PASS`，影子证明 `chre_shadow_33897d80bceb70ab54b1469a` 已落库；
 - 预筛质量证明 `chre_prefilter_9e2247ad1e6e01a778d98a9d` 已落库，激活门禁为 `PASS`；
+- `rule_extract_2025_c4_prefilter_enabled_20261216` 已创建并激活，绑定
+  `chre_prefilter_9e2247ad1e6e01a778d98a9d`，`activated_by=Francis`；
+- 常驻抽取 worker 已重启并加载最新版，当前空闲运行、无在途批次；
 - `charter-rule-set-mapping-hunan-2025-v0.1.0-draft` 独立映射用例和确定性评测；
 - v0.5 规则抽取评测请求不再传入招生计划；抽取器已支持无计划运行，确定性体检规则可在无计划时先产出学校级规则；
 - `evaluate_dataset` 的模型工厂注入边界；
 - 真实模型评测 CLI、预算门禁和未签字 fail-closed 保护；
 - 本地测试库 v19 路由/Prompt/Schema/模型白名单只读预检。
 
-尚未执行：
+后续验收：
 
-- 创建并激活 `ENABLED` policy。
+- 新建一份章程抽取批次，确认预筛产生的安全跳过单元实际使用
+  `effective_route=SAFE_SKIP`、`disposition_source=PREFILTER_SAFE_SKIP_V1`，且不调用主模型；
+- 硬提示、上下文依赖、歧义、低置信和预筛失败仍必须回退主模型；
+- 历史批次的 `SHADOW` 观察和结果保持不变。
