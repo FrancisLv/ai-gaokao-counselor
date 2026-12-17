@@ -214,6 +214,7 @@ function fieldLabel(key: string): string {
     "physical_exam.corrected_vision_right_tenths": "右眼矫正视力",
     "physical_exam.hearing": "两耳听力",
     "physical_exam.speech": "口吃情况",
+    "aptitude.drawing_foundation": "绘画基础（考生自述）",
     tuition_budget: "学费预算",
     foreign_language: "外语语种",
     gender: "性别",
@@ -269,6 +270,14 @@ function fieldValue(key: string, field: ProfileFieldView): string {
           conservative: "偏稳妥",
           balanced: "均衡",
           aggressive: "偏冲刺",
+        }[field.stringValue] ?? field.stringValue
+      );
+    }
+    if (key === "aptitude.drawing_foundation") {
+      return (
+        {
+          CONFIRMED: "具备",
+          NOT_CONFIRMED: "不具备",
         }[field.stringValue] ?? field.stringValue
       );
     }

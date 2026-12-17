@@ -649,6 +649,27 @@ describe("conversation-first plan flow", () => {
     wrapper.unmount();
   });
 
+  it("shows drawing foundation confirmation in Chinese", async () => {
+    history.replaceState({}, "", "/?run=run-1");
+    const run = waitingRunView();
+    (run.currentInterrupt.fields as Record<string, unknown>)[
+      "aptitude.drawing_foundation"
+    ] = {
+      state: "PROVIDED",
+      source: "USER_FORM",
+      stringValue: "CONFIRMED",
+    };
+    vi.stubGlobal("fetch", routeFetch({ run }));
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("绘画基础（考生自述）");
+    expect(wrapper.text()).toContain("具备");
+    expect(wrapper.text()).not.toContain("aptitude.drawing foundation");
+    expect(wrapper.text()).not.toContain("CONFIRMED");
+    wrapper.unmount();
+  });
+
   it("resolves an ambiguous macro region before confirmation", async () => {
     history.replaceState({}, "", "/?run=run-region");
     const fetchMock = routeFetch({ run: regionRunView() });
