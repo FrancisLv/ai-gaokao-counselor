@@ -95,6 +95,8 @@ const parseDiagnosticFilter = ref<"ALL" | "BLOCKER" | "WARNING" | "INFO">(
 );
 const skillOpen = ref(false);
 const samplingOpen = ref(false);
+const samplingProvince = ref("");
+const samplingApplicationYear = ref(0);
 const busy = ref(false);
 const error = ref("");
 const ruleSetContextFailed = ref(false);
@@ -596,6 +598,19 @@ onUnmounted(() => {
 
 function newKey(prefix: string): string {
   return `${prefix}:${crypto.randomUUID()}`;
+}
+
+function openSampling(province = "", applicationYear = 0): void {
+  samplingProvince.value = province;
+  samplingApplicationYear.value = applicationYear;
+  samplingOpen.value = true;
+}
+
+async function closeSampling(): Promise<void> {
+  samplingOpen.value = false;
+  samplingProvince.value = "";
+  samplingApplicationYear.value = 0;
+  if (selectedBatch.value) await run(loadRuleSetContext);
 }
 
 function sourceUnitClause(
@@ -2453,7 +2468,7 @@ function parseDiagnosticLocation(
             type="button"
             class="secondary"
             :disabled="busy || !latestRuleSet"
-            @click="samplingOpen = true"
+            @click="openSampling()"
           >
             省份投影与抽样
           </button>
@@ -3043,6 +3058,28 @@ function parseDiagnosticLocation(
               v-model="provinceReasons[province.province]"
               placeholder="填写启用或暂停说明"
             />
+            <button
+              v-if="
+                latestRuleSet.status === 'PUBLISHED' &&
+                province.activation_status !== 'ACTIVE' &&
+                province.blocking_reasons.includes('SAMPLE_NOT_PASSED')
+              "
+              type="button"
+              class="secondary"
+              :disabled="busy || !canReview"
+              @click="
+                openSampling(
+                  province.province,
+                  province.application_year,
+                )
+              "
+            >
+              {{
+                canReview
+                  ? "去完成抽样"
+                  : "需要审核员完成抽样"
+              }}
+            </button>
             <button
               v-if="province.activation_status !== 'ACTIVE'"
               type="button"
@@ -4531,7 +4568,9 @@ function parseDiagnosticLocation(
       v-if="samplingOpen && latestRuleSet"
       :rule-set-id="latestRuleSet.rule_set_id"
       :can-review="canReview"
-      @close="samplingOpen = false"
+      :initial-province="samplingProvince"
+      :initial-application-year="samplingApplicationYear"
+      @close="closeSampling"
     />
   </main>
 </template>

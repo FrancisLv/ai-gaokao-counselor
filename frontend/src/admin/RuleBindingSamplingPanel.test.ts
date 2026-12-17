@@ -113,4 +113,74 @@ describe("rule binding sampling panel", () => {
     expect(wrapper.text()).toContain("抽样已通过");
     wrapper.unmount();
   });
+
+  it("preselects the requested province and loads its samples", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requests.push(url);
+        if (url.startsWith("/v1/admin/rule-province-projections?")) {
+          return jsonResponse({
+            provinces: [
+              {
+                rule_set_id: "rule-set-1",
+                province: "湖北",
+                application_year: 2025,
+                projection_count: 1,
+                not_applicable_count: 0,
+                clean_count: 1,
+                high_risk_count: 0,
+                exception_count: 0,
+                pending_count: 0,
+                stale_count: 0,
+                sample_pending_count: 1,
+                sample_failed_count: 0,
+                activation_status: "PENDING",
+              },
+              {
+                rule_set_id: "rule-set-1",
+                province: "湖南",
+                application_year: 2025,
+                projection_count: 4,
+                not_applicable_count: 2,
+                clean_count: 2,
+                high_risk_count: 2,
+                exception_count: 0,
+                pending_count: 0,
+                stale_count: 0,
+                sample_pending_count: 2,
+                sample_failed_count: 0,
+                activation_status: "PENDING",
+              },
+            ],
+          });
+        }
+        if (url.startsWith("/v1/admin/rule-binding-samples?")) {
+          return jsonResponse({ samples: [] });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(RuleBindingSamplingPanel, {
+      props: {
+        ruleSetId: "rule-set-1",
+        canReview: true,
+        initialProvince: "湖南",
+        initialApplicationYear: 2025,
+      },
+    });
+    await flushPromises();
+
+    expect(
+      wrapper.get(".rule-sampling-province.active").text(),
+    ).toContain("湖南 · 2025");
+    expect(wrapper.text()).toContain("待抽样 2");
+    expect(requests).toContain(
+      "/v1/admin/rule-binding-samples?rule_set_id=rule-set-1&province=%E6%B9%96%E5%8D%97&application_year=2025",
+    );
+    wrapper.unmount();
+  });
 });

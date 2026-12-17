@@ -4083,6 +4083,157 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("offers direct sampling access and refreshes activation readiness on close", async () => {
+    let readinessCalls = 0;
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        requests.push(url.pathname + url.search);
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({
+            roles: [
+              "RULE_REVIEWER",
+              "RULE_PUBLISHER",
+              "DATA_GOVERNANCE",
+            ],
+          });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches:
+              url.searchParams.get("status") === "REVIEW_READY"
+                ? [batchPayload({ batchId: "batch-1", status: "REVIEW_READY" })]
+                : [],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({
+            rule_set: {
+              rule_set_id: "rule-set-1",
+              batch_id: "batch-1",
+              doc_id: "charter:00000000-0000-0000-0000-000000000001",
+              revision: 1,
+              status: "PUBLISHED",
+              selected_provinces: ["湖南"],
+              rule_count: 2,
+              rules_sha256: "a".repeat(64),
+              approved_by: "reviewer",
+              approved_at: "2026-12-04T10:00:00Z",
+              error_message: "",
+            },
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/rule-set-1/readiness"
+        ) {
+          readinessCalls += 1;
+          const sampled = readinessCalls > 1;
+          return jsonResponse({
+            rule_set_id: "rule-set-1",
+            status: "PUBLISHED",
+            publish_ready: true,
+            blocking_reasons: [],
+            view_confirmed: true,
+            view_confirmed_by: "reviewer",
+            view_confirmed_at: "2026-12-04T10:00:00Z",
+            provinces: [
+              {
+                province: "湖南",
+                application_year: 2025,
+                projection_count: 4,
+                not_applicable_count: 2,
+                clean_count: 2,
+                high_risk_count: 2,
+                exception_count: 0,
+                pending_count: 0,
+                stale_count: 0,
+                sample_passed_count: sampled ? 2 : 0,
+                sample_pending_count: sampled ? 0 : 2,
+                sample_failed_count: 0,
+                high_risk_passed_count: 2,
+                activation_status: "PENDING",
+                adapter_version: "hunan-2025-v1",
+                adapter_sha256: "b".repeat(64),
+                plan_snapshot_sha256: "c".repeat(64),
+                ready_for_publish: true,
+                ready_for_activation: sampled,
+                blocking_reasons: sampled ? [] : ["SAMPLE_NOT_PASSED"],
+              },
+            ],
+          });
+        }
+        if (url.pathname === "/v1/admin/rule-province-projections") {
+          return jsonResponse({
+            provinces: [
+              {
+                rule_set_id: "rule-set-1",
+                province: "湖南",
+                application_year: 2025,
+                projection_count: 4,
+                not_applicable_count: 2,
+                clean_count: 2,
+                high_risk_count: 2,
+                exception_count: 0,
+                pending_count: 0,
+                stale_count: 0,
+                sample_pending_count: 2,
+                sample_failed_count: 0,
+                activation_status: "PENDING",
+              },
+            ],
+          });
+        }
+        if (url.pathname === "/v1/admin/rule-binding-samples") {
+          return jsonResponse({ samples: [] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(reviewPayload());
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const samplingButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "去完成抽样");
+    expect(samplingButton).toBeTruthy();
+    expect(samplingButton!.attributes("disabled")).toBeUndefined();
+
+    await samplingButton!.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("投影与抽样管理");
+    expect(requests).toContain(
+      "/v1/admin/rule-province-projections?rule_set_id=rule-set-1",
+    );
+
+    const close = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "关闭");
+    expect(close).toBeTruthy();
+    await close!.trigger("click");
+    await flushPromises();
+
+    expect(readinessCalls).toBe(2);
+    const enable = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "启用省份");
+    expect(enable).toBeTruthy();
+    expect(enable!.attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("retries readiness and clears a stale storage error after recovery", async () => {
     vi.useFakeTimers();
     let readinessCalls = 0;

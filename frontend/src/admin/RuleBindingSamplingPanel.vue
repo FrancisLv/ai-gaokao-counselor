@@ -16,10 +16,18 @@ import {
   sampleStatusLabel,
 } from "./charterRuleReviewModel";
 
-const props = defineProps<{
-  ruleSetId: string;
-  canReview: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    ruleSetId: string;
+    canReview: boolean;
+    initialProvince?: string;
+    initialApplicationYear?: number;
+  }>(),
+  {
+    initialProvince: "",
+    initialApplicationYear: 0,
+  },
+);
 const emit = defineEmits<{ close: [] }>();
 
 const projections = ref<AdminRuleProvinceProjection[]>([]);
@@ -31,7 +39,7 @@ const busy = ref(false);
 const error = ref("");
 const notice = ref("");
 
-onMounted(loadProjections);
+onMounted(initialize);
 
 function newKey(prefix: string): string {
   return `${prefix}:${crypto.randomUUID()}`;
@@ -49,16 +57,32 @@ async function run(action: () => Promise<void>): Promise<void> {
   }
 }
 
+async function initialize(): Promise<void> {
+  await loadProjections();
+  if (selectedProvince.value) await loadSamples();
+}
+
 async function loadProjections(): Promise<void> {
   await run(async () => {
     projections.value = await listAdminRuleProvinceProjections(props.ruleSetId);
-    if (selectedProvince.value) {
-      selectedProvince.value =
-        projections.value.find(
-          (item) =>
-            item.province === selectedProvince.value?.province &&
-            item.application_year === selectedProvince.value?.application_year,
-        ) ?? null;
+    const current = selectedProvince.value;
+    selectedProvince.value =
+      (current
+        ? projections.value.find(
+            (item) =>
+              item.province === current.province &&
+              item.application_year === current.application_year,
+          )
+        : null) ??
+      projections.value.find(
+        (item) =>
+          item.province === props.initialProvince &&
+          (props.initialApplicationYear <= 0 ||
+            item.application_year === props.initialApplicationYear),
+      ) ??
+      (projections.value.length === 1 ? projections.value[0] : null);
+    if (!selectedProvince.value) {
+      samples.value = [];
     }
   });
 }
