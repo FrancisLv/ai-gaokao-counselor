@@ -369,6 +369,27 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             "PROVINCE_BINDING_DEFERRED:安徽:2025",
         )
 
+    def test_projected_candidate_backfill_binds_rule_set_to_both_keys(
+        self,
+    ) -> None:
+        calls = []
+
+        class RecordingConnection:
+            def execute(self, query, params):
+                calls.append((query, params))
+
+        MODULE.backfill_projected_candidate_bindings(
+            RecordingConnection(),
+            "rule-set-id",
+        )
+
+        self.assertEqual(len(calls), 1)
+        query, params = calls[0]
+        self.assertEqual(query.count("%s"), len(params))
+        self.assertEqual(params, ("rule-set-id", "rule-set-id"))
+        self.assertIn("member.rule_set_id = %s::uuid", query)
+        self.assertIn("binding.rule_set_id = %s::uuid", query)
+
     def test_invalid_province_adapter_still_fails_closed(self) -> None:
         with patch.object(
             MODULE,

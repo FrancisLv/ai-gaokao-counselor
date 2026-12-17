@@ -2709,6 +2709,64 @@ def load_rule_set_templates(
     ]
 
 
+def backfill_projected_candidate_bindings(
+    conn,
+    rule_set_id: str,
+) -> None:
+    """Backfill legacy scope-bound candidate links.
+
+    School-level candidates intentionally keep ``rule_binding_id`` empty when
+    one template projects to multiple province/category bindings.
+    """
+    conn.execute(
+        """
+        UPDATE rule_extraction_candidate candidate
+        SET rule_binding_id = binding.binding_id,
+            mapping_summary = jsonb_build_object(
+                'status', binding.status,
+                'matched_major_codes', binding.matched_offers,
+                'missing_major_names',
+                    binding.missing_major_names,
+                'ambiguous_major_names',
+                    binding.ambiguous_major_names,
+                'unresolved_major_class_names',
+                    binding.unresolved_major_class_names,
+                'major_class_diagnostics',
+                    binding.major_class_diagnostics,
+                'major_class_resolution_ids',
+                    binding.major_class_resolution_ids,
+                'adapter_version',
+                    binding.adapter_version,
+                'adapter_sha256', binding.adapter_sha256
+            )
+        FROM charter_rule_set_candidate member,
+             rule_template_plan_binding binding
+        WHERE member.rule_set_id = %s::uuid
+          AND member.candidate_id = candidate.candidate_id
+          AND candidate.rule_template_id = binding.template_id
+          AND binding.rule_set_id = %s::uuid
+          AND binding.province =
+              candidate.normalized_rule->'scope'->>'province'
+          AND binding.category =
+              candidate.normalized_rule->'scope'->>'category'
+          AND binding.data_revision_id = (
+              SELECT current.revision_id
+              FROM admission_data_current_revision current
+              WHERE current.province =
+                    candidate.normalized_rule->'scope'->>'province'
+                AND current.application_year =
+                    (candidate.normalized_rule->'scope'
+                     ->>'application_year')::int
+                AND current.category =
+                    candidate.normalized_rule->'scope'->>'category'
+                AND current.batch =
+                    candidate.normalized_rule->'scope'->>'batch'
+          )
+        """,
+        (rule_set_id, rule_set_id),
+    )
+
+
 def process_charter_rule_projection_jobs_once(
     args: argparse.Namespace,
     stub,
@@ -2913,52 +2971,9 @@ def process_charter_rule_projection_jobs_once(
                 job=job,
             )
             with psycopg.connect(args.dsn, autocommit=False) as conn:
-                conn.execute(
-                    """
-                    UPDATE rule_extraction_candidate candidate
-                    SET rule_binding_id = binding.binding_id,
-                        mapping_summary = jsonb_build_object(
-                            'status', binding.status,
-                            'matched_major_codes', binding.matched_offers,
-                            'missing_major_names',
-                                binding.missing_major_names,
-                            'ambiguous_major_names',
-                                binding.ambiguous_major_names,
-                            'unresolved_major_class_names',
-                                binding.unresolved_major_class_names,
-                            'major_class_diagnostics',
-                                binding.major_class_diagnostics,
-                            'major_class_resolution_ids',
-                                binding.major_class_resolution_ids,
-                            'adapter_version',
-                                binding.adapter_version,
-                            'adapter_sha256', binding.adapter_sha256
-                        )
-                    FROM charter_rule_set_candidate member,
-                         rule_template_plan_binding binding
-                    WHERE member.rule_set_id = %s::uuid
-                      AND member.candidate_id = candidate.candidate_id
-                      AND candidate.rule_template_id = binding.template_id
-                      AND binding.rule_set_id = %s::uuid
-                      AND binding.province =
-                          candidate.normalized_rule->'scope'->>'province'
-                      AND binding.category =
-                          candidate.normalized_rule->'scope'->>'category'
-                      AND binding.data_revision_id = (
-                          SELECT current.revision_id
-                          FROM admission_data_current_revision current
-                          WHERE current.province =
-                                candidate.normalized_rule->'scope'->>'province'
-                            AND current.application_year =
-                                (candidate.normalized_rule->'scope'
-                                 ->>'application_year')::int
-                            AND current.category =
-                                candidate.normalized_rule->'scope'->>'category'
-                            AND current.batch =
-                                candidate.normalized_rule->'scope'->>'batch'
-                      )
-                    """,
-                    (job["rule_set_id"],),
+                backfill_projected_candidate_bindings(
+                    conn,
+                    str(job["rule_set_id"]),
                 )
                 completed = conn.execute(
                     """
