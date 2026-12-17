@@ -1009,9 +1009,6 @@ func applyCharterProvinceReadiness(item *CharterRuleSetProvinceReadiness) {
 			"HIGH_RISK_REVIEW_REQUIRED",
 		)
 	}
-	if item.SamplePassedCount != item.CleanCount {
-		item.BlockingReasons = append(item.BlockingReasons, "SAMPLE_NOT_PASSED")
-	}
 	item.ReadyForPublish = item.ProjectionCount+item.NotApplicableCount > 0 &&
 		item.ExceptionCount == 0 &&
 		item.PendingCount == 0 &&
@@ -1019,7 +1016,7 @@ func applyCharterProvinceReadiness(item *CharterRuleSetProvinceReadiness) {
 	item.ReadyForActivation = item.ProjectionCount > 0 &&
 		item.ReadyForPublish &&
 		item.HighRiskPassedCount == item.HighRiskCount &&
-		item.SamplePassedCount == item.CleanCount
+		item.SampleFailedCount == 0
 }
 
 type charterExecutableBinding struct {

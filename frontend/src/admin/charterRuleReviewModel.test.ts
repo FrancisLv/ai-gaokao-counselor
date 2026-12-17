@@ -16,7 +16,6 @@ import {
   majorScopeHybridStatusLabel,
   majorScopeStatusLabel,
   mapCandidatesToClauses,
-  outstandingRuleSampleCount,
   parseDiagnosticLabel,
   parseQualityNeedsAttention,
   policyClausePathLabel,
@@ -205,18 +204,11 @@ describe("charter rule review model", () => {
   });
 
   it("translates technical review states for reviewers", () => {
-    expect(ruleSetStatusLabel("REVIEW_READY", 0)).toBe("待发布");
-    expect(ruleSetStatusLabel("REVIEW_READY", 2)).toBe("待抽样");
-    expect(
-      outstandingRuleSampleCount([
-        { clean_count: 2, sample_passed_count: 0 },
-        { clean_count: 1, sample_passed_count: 1 },
-        { clean_count: 0, sample_passed_count: 0 },
-      ]),
-    ).toBe(2);
+    expect(ruleSetStatusLabel("REVIEW_READY")).toBe("待发布");
     expect(ruleSetStatusLabel("PUBLISHED")).toBe("已发布");
     expect(activationStatusLabel("SUSPENDED")).toBe("已暂停");
     expect(sampleStatusLabel("PENDING")).toBe("待复核");
+    expect(sampleStatusLabel("NOT_REQUIRED")).toBe("未抽检");
     expect(readinessBlockingLabel("SAMPLE_NOT_PASSED")).toBe(
       "抽样尚未全部通过",
     );

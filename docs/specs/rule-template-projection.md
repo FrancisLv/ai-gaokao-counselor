@@ -54,7 +54,7 @@ LLM 建议写入 `rule_binding_alias_suggestion`，初始状态为 `PENDING`。�
 ## 4. 质量分类
 
 ```text
-CLEAN      完整匹配、无缺失、无歧义、无异常；普通规则进入抽样
+CLEAN      完整匹配、无缺失、无歧义、无异常；普通规则可按需质量抽检
 HIGH_RISK  完整匹配，但属于体检、单科、性别等高风险规则；人工处理
 EXCEPTION  无匹配、部分匹配、歧义、缺失或异常簇；全量人工处理
 PENDING    尚未完成确定性分类
@@ -67,14 +67,17 @@ STALE      依赖变化后旧投影不再可执行
 NOT_REQUIRED | PENDING | PASSED | FAILED
 ```
 
-只有 `CLEAN` 投影可进入普通抽样；异常和高风险投影不能通过抽样旁路。
+普通 `CLEAN` 投影默认 `NOT_REQUIRED`。只有 `CLEAN` 投影可进入可选质量抽检；异常和
+高风险投影不能通过抽检旁路，仍须全量人工处理。
 
-抽样记录保存于 `rule_binding_sample`：
+质量抽检记录保存于 `rule_binding_sample`：
 
 - 初始阶段：抽取 10%，每省至少 5 条；
 - 稳定阶段：抽取 2%，每省至少 2 条；
-- 抽样按投影哈希确定性选取，重复生成不会创建同一投影的重复样本；
-- 抽样失败会同步把对应绑定标记为 `sample_status=FAILED`，并暂停已激活省份。
+- 抽检按投影哈希确定性选取，重复生成不会创建同一投影的重复样本；
+- 未抽检或待复核不阻断省份启用；
+- 实际抽检失败会把对应绑定标记为 `sample_status=FAILED`，阻断该规则集启用并暂停已激活
+  省份。
 
 ## 5. 依赖与失效
 
@@ -102,12 +105,16 @@ PENDING | ACTIVE | SUSPENDED
 激活门禁：
 
 - 该省至少存在一条投影；
-- 全部投影质量均为 `CLEAN`；
-- 不存在 `sample_status=FAILED`；
+- 投影质量只允许 `CLEAN`、`HIGH_RISK`（人工复核通过）及 `NOT_APPLICABLE`；
+- 不存在异常、待处理或失效投影；
+- 高风险投影已全部完成当前执行快照的具名复核；
+- 不存在实际质量抽检的 `sample_status=FAILED`；
+- 规则集已发布且当前执行快照已完成发布前查看确认；
 - 适配器版本和 SHA-256 完整且一致；
 - 计划快照依赖完整。
 
-异常或高风险投影存在时必须阻断激活。
+未生成抽检、抽样待复核或 `CLEAN` 投影默认 `NOT_REQUIRED` 均不阻断启用；异常投影或未
+完成复核的高风险投影存在时必须阻断激活。
 
 运行期资格加载必须检查 `rule_province_activation`。没有 `ACTIVE` 记录的省份返回
 `RULE_PROVINCE_NOT_ACTIVE`，不得回退加载该 release 下其他省份的规则。

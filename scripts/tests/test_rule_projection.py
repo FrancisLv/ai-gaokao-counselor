@@ -217,7 +217,7 @@ class RuleProjectionTests(unittest.TestCase):
         )
         self.assertEqual(
             result["bindings"][0]["sample_status"],
-            rule_projection.SAMPLE_PENDING,
+            rule_projection.SAMPLE_NOT_REQUIRED,
         )
         self.assertEqual(result["deferred"][0]["province"], "安徽")
 

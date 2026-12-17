@@ -23,7 +23,7 @@ const readiness = {
   pending_count: 0,
   stale_count: 0,
   sample_passed_count: 0,
-  sample_pending_count: 1,
+  sample_pending_count: 2,
   sample_failed_count: 0,
   activation_status: "PENDING",
   adapter_version: "hunan-2025-v1",
@@ -31,7 +31,7 @@ const readiness = {
   plan_snapshot_sha256: "c".repeat(64),
   ready_for_publish: true,
   ready_for_activation: false,
-  blocking_reasons: ["SAMPLE_NOT_PASSED"],
+  blocking_reasons: ["HIGH_RISK_REVIEW_REQUIRED"],
 };
 
 const view = {

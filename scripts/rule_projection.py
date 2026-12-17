@@ -367,7 +367,8 @@ def projection_quality(
         return QUALITY_NOT_APPLICABLE, SAMPLE_NOT_REQUIRED
     if rule_type != "SUBJECT_REQUIREMENT":
         return QUALITY_HIGH_RISK, SAMPLE_NOT_REQUIRED
-    return QUALITY_CLEAN, SAMPLE_PENDING
+    # 质量抽检是可选的发布后审计，不阻断省份启用。
+    return QUALITY_CLEAN, SAMPLE_NOT_REQUIRED
 
 
 def apply_confirmed_no_plan_matches(

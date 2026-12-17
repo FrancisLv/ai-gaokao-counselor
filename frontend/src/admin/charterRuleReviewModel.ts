@@ -233,26 +233,9 @@ export function filterRuleSourceUnits(
   });
 }
 
-export function outstandingRuleSampleCount(
-  provinces: Array<{
-    clean_count: number;
-    sample_passed_count: number;
-  }>,
-): number {
-  return provinces.reduce(
-    (total, province) =>
-      total +
-      Math.max(province.clean_count - province.sample_passed_count, 0),
-    0,
-  );
-}
-
-export function ruleSetStatusLabel(
-  status: string,
-  outstandingSampleCount = 0,
-): string {
+export function ruleSetStatusLabel(status: string): string {
   if (status === "REVIEW_READY") {
-    return outstandingSampleCount > 0 ? "待抽样" : "待发布";
+    return "待发布";
   }
   return (
     {
@@ -315,7 +298,7 @@ export function sampleStatusLabel(status: string): string {
       PENDING: "待复核",
       PASSED: "已通过",
       FAILED: "未通过",
-      NOT_REQUIRED: "无需抽样",
+      NOT_REQUIRED: "未抽检",
     }[status] ?? "状态未知"
   );
 }
@@ -376,7 +359,7 @@ export function readinessBlockingLabel(reason: string): string {
       PROJECTION_EXCEPTION: "存在专业映射异常",
       PROJECTION_PENDING: "省份投影尚未完成",
       PROJECTION_STALE: "省份投影已失效",
-      SAMPLE_FAILED: "抽样未通过",
+      SAMPLE_FAILED: "质量抽检未通过",
       HIGH_RISK_REVIEW_REQUIRED: "高风险规则需要人工复核",
       SAMPLE_NOT_PASSED: "抽样尚未全部通过",
       PROVINCE_PROJECTION_NOT_READY: "省份投影尚未全部就绪",

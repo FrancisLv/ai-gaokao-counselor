@@ -4054,8 +4054,8 @@ describe("charter rule review page", () => {
                 adapter_sha256: "b".repeat(64),
                 plan_snapshot_sha256: "c".repeat(64),
                 ready_for_publish: true,
-                ready_for_activation: false,
-                blocking_reasons: ["SAMPLE_NOT_PASSED"],
+                ready_for_activation: true,
+                blocking_reasons: [],
               },
             ],
           });
@@ -4083,7 +4083,7 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
-  it("offers direct sampling access and refreshes activation readiness on close", async () => {
+  it("treats quality sampling as optional and refreshes readiness after audit", async () => {
     let readinessCalls = 0;
     const requests: string[] = [];
     vi.stubGlobal(
@@ -4136,7 +4136,6 @@ describe("charter rule review page", () => {
           "/v1/admin/charter-rule-sets/rule-set-1/readiness"
         ) {
           readinessCalls += 1;
-          const sampled = readinessCalls > 1;
           return jsonResponse({
             rule_set_id: "rule-set-1",
             status: "PUBLISHED",
@@ -4156,8 +4155,8 @@ describe("charter rule review page", () => {
                 exception_count: 0,
                 pending_count: 0,
                 stale_count: 0,
-                sample_passed_count: sampled ? 2 : 0,
-                sample_pending_count: sampled ? 0 : 2,
+                sample_passed_count: 0,
+                sample_pending_count: 2,
                 sample_failed_count: 0,
                 high_risk_passed_count: 2,
                 activation_status: "PENDING",
@@ -4165,8 +4164,8 @@ describe("charter rule review page", () => {
                 adapter_sha256: "b".repeat(64),
                 plan_snapshot_sha256: "c".repeat(64),
                 ready_for_publish: true,
-                ready_for_activation: sampled,
-                blocking_reasons: sampled ? [] : ["SAMPLE_NOT_PASSED"],
+                ready_for_activation: true,
+                blocking_reasons: [],
               },
             ],
           });
@@ -4205,15 +4204,25 @@ describe("charter rule review page", () => {
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
 
-    const samplingButton = wrapper
+    expect(
+      wrapper
+        .findAll("button")
+        .some((button) => button.text() === "去完成抽样"),
+    ).toBe(false);
+    const enable = wrapper
       .findAll("button")
-      .find((button) => button.text() === "去完成抽样");
-    expect(samplingButton).toBeTruthy();
-    expect(samplingButton!.attributes("disabled")).toBeUndefined();
+      .find((button) => button.text() === "启用省份");
+    expect(enable).toBeTruthy();
+    expect(enable!.attributes("disabled")).toBeUndefined();
 
-    await samplingButton!.trigger("click");
+    const qualityAuditButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "投影与质量抽检");
+    expect(qualityAuditButton).toBeTruthy();
+
+    await qualityAuditButton!.trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("投影与抽样管理");
+    expect(wrapper.text()).toContain("投影与质量抽检");
     expect(requests).toContain(
       "/v1/admin/rule-province-projections?rule_set_id=rule-set-1",
     );
@@ -4226,11 +4235,12 @@ describe("charter rule review page", () => {
     await flushPromises();
 
     expect(readinessCalls).toBe(2);
-    const enable = wrapper
-      .findAll("button")
-      .find((button) => button.text() === "启用省份");
-    expect(enable).toBeTruthy();
-    expect(enable!.attributes("disabled")).toBeUndefined();
+    expect(
+      wrapper
+        .findAll("button")
+        .find((button) => button.text() === "启用省份")!
+        .attributes("disabled"),
+    ).toBeUndefined();
     wrapper.unmount();
   });
 

@@ -115,7 +115,7 @@ async function generateSamples(): Promise<void> {
       policyVersion: policyVersion.value,
       idempotencyKey: newKey("binding-sample"),
     });
-    notice.value = `已生成 ${samples.value.length} 条抽样记录。`;
+    notice.value = `已生成 ${samples.value.length} 条质量抽检记录。`;
     await loadProjections();
   });
 }
@@ -126,7 +126,7 @@ async function reviewSample(
 ): Promise<void> {
   const reason = (sampleReasons.value[sample.sample_id] ?? "").trim();
   if (!reason) {
-    error.value = "请填写抽样复核说明。";
+    error.value = "请填写质量抽检复核说明。";
     return;
   }
   await run(async () => {
@@ -136,7 +136,10 @@ async function reviewSample(
       reason,
       idempotencyKey: newKey("binding-sample-review"),
     });
-    notice.value = decision === "PASSED" ? "抽样已通过。" : "抽样失败，省份已进入暂停检查。";
+    notice.value =
+      decision === "PASSED"
+        ? "质量抽检已通过。"
+        : "质量抽检未通过，省份已进入暂停检查。";
     sampleReasons.value[sample.sample_id] = "";
     await loadSamples();
     await loadProjections();
@@ -173,8 +176,11 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
       <header class="rule-sampling-header">
         <div>
           <span class="panel-kicker">省份绑定质量</span>
-          <h2>投影与抽样管理</h2>
-          <p>异常和高风险投影不进入抽样；普通完整投影按风险政策抽取。</p>
+          <h2>投影与质量抽检</h2>
+          <p>
+            异常和高风险投影全量人工处理；普通投影可按需抽检，未抽检不阻断启用，
+            抽检未通过会暂停对应省份。
+          </p>
         </div>
         <button type="button" class="secondary" @click="emit('close')">关闭</button>
       </header>
@@ -216,19 +222,19 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
                 <h3>{{ selectedProvince.province }} 投影质量</h3>
                 <p>
                   共 {{ selectedProvince.projection_count }} 条 ·
-                  待抽样 {{ selectedProvince.sample_pending_count }} ·
-                  抽样失败 {{ selectedProvince.sample_failed_count }} ·
+                  待复核 {{ selectedProvince.sample_pending_count }} ·
+                  抽检失败 {{ selectedProvince.sample_failed_count }} ·
                   本省不招生 {{ selectedProvince.not_applicable_count }}
                 </p>
               </div>
               <label>
-                抽样阶段
+                抽检阶段
                 <select v-model="policyVersion">
                   <option value="rule-binding-sampling-initial-v1">
-                    初始：10%，每省至少 5 条
+                    初始抽检：10%，每省至少 5 条（不足全检）
                   </option>
                   <option value="rule-binding-sampling-stable-v1">
-                    稳定：2%，每省至少 2 条
+                    稳定抽检：2%，每省至少 2 条（不足全检）
                   </option>
                 </select>
               </label>
@@ -237,7 +243,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
                 :disabled="busy || !canReview || selectedProvince.clean_count === 0"
                 @click="generateSamples"
               >
-                生成抽样
+                生成抽检样本
               </button>
             </header>
             <div class="rule-sampling-metrics">
@@ -251,9 +257,9 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
           </article>
 
           <article class="admin-panel">
-            <h3>抽样复核</h3>
+            <h3>质量抽检复核</h3>
             <p v-if="!samples.length" class="admin-empty-state compact">
-              尚无抽样记录。只有已完整匹配且无异常的投影可以生成抽样。
+              尚无质量抽检记录。可按需生成抽检样本，未抽检不影响省份启用。
             </p>
             <article
               v-for="sample in samples"
@@ -283,7 +289,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
                 <textarea
                   v-model="sampleReasons[sample.sample_id]"
                   rows="2"
-                  placeholder="填写抽样复核依据"
+                  placeholder="填写质量抽检复核依据"
                 />
                 <footer>
                   <button
@@ -291,7 +297,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
                     :disabled="busy || !canReview"
                     @click="reviewSample(sample, 'PASSED')"
                   >
-                    抽样通过
+                    抽检通过
                   </button>
                   <button
                     type="button"
@@ -299,7 +305,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
                     :disabled="busy || !canReview"
                     @click="reviewSample(sample, 'FAILED')"
                   >
-                    抽样失败
+                    抽检未通过
                   </button>
                 </footer>
               </template>

@@ -99,7 +99,7 @@ describe("rule binding sampling panel", () => {
     await wrapper.get("textarea").setValue("专业范围与原文一致");
     const pass = wrapper
       .findAll("button")
-      .find((button) => button.text() === "抽样通过");
+      .find((button) => button.text() === "抽检通过");
     expect(pass).toBeTruthy();
     await pass!.trigger("click");
     await flushPromises();
@@ -110,7 +110,7 @@ describe("rule binding sampling panel", () => {
     expect(requests[0]).toContain(
       "/v1/admin/rule-province-projections?rule_set_id=rule-set-1",
     );
-    expect(wrapper.text()).toContain("抽样已通过");
+    expect(wrapper.text()).toContain("质量抽检已通过");
     wrapper.unmount();
   });
 
@@ -177,7 +177,7 @@ describe("rule binding sampling panel", () => {
     expect(
       wrapper.get(".rule-sampling-province.active").text(),
     ).toContain("湖南 · 2025");
-    expect(wrapper.text()).toContain("待抽样 2");
+    expect(wrapper.text()).toContain("待复核 2");
     expect(requests).toContain(
       "/v1/admin/rule-binding-samples?rule_set_id=rule-set-1&province=%E6%B9%96%E5%8D%97&application_year=2025",
     );

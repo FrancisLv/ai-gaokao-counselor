@@ -384,7 +384,6 @@ func TestNotApplicableProjectionDoesNotBlockPublish(t *testing.T) {
 		ProjectionCount:    1,
 		NotApplicableCount: 11,
 		CleanCount:         1,
-		SamplePassedCount:  1,
 	}
 
 	applyCharterProvinceReadiness(&item)
@@ -423,7 +422,6 @@ func TestHighRiskReviewUnlocksActivationWithoutChangingRisk(t *testing.T) {
 		ProjectionCount:     2,
 		CleanCount:          1,
 		HighRiskCount:       1,
-		SamplePassedCount:   1,
 		HighRiskPassedCount: 0,
 	}
 
@@ -442,6 +440,35 @@ func TestHighRiskReviewUnlocksActivationWithoutChangingRisk(t *testing.T) {
 	applyCharterProvinceReadiness(&item)
 	if !item.ReadyForActivation || item.HighRiskCount != 1 {
 		t.Fatalf("reviewed readiness = %#v", item)
+	}
+}
+
+func TestOptionalQualitySamplingDoesNotBlockActivationUnlessFailed(
+	t *testing.T,
+) {
+	item := CharterRuleSetProvinceReadiness{
+		Province:           "湖南",
+		ProjectionCount:    2,
+		CleanCount:         2,
+		SamplePendingCount: 2,
+	}
+
+	applyCharterProvinceReadiness(&item)
+
+	if !item.ReadyForActivation {
+		t.Fatalf("pending optional samples blocked activation: %#v", item)
+	}
+	if slices.Contains(item.BlockingReasons, "SAMPLE_NOT_PASSED") {
+		t.Fatalf("blocking reasons = %#v", item.BlockingReasons)
+	}
+
+	item.SampleFailedCount = 1
+	applyCharterProvinceReadiness(&item)
+	if item.ReadyForActivation {
+		t.Fatalf("failed quality sample did not block activation: %#v", item)
+	}
+	if !slices.Contains(item.BlockingReasons, "SAMPLE_FAILED") {
+		t.Fatalf("blocking reasons = %#v", item.BlockingReasons)
 	}
 }
 
