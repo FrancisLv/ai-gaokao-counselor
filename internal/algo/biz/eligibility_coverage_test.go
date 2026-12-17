@@ -52,6 +52,88 @@ func TestEvaluateEligibility_BroadCoverageCannotCoverSchoolCandidate(t *testing.
 	}
 }
 
+func TestEvaluateEligibility_CoverageTypesStayScopedToTheirUniversity(t *testing.T) {
+	set := EligibilityRuleSet{
+		ReleaseStatus: "PUBLISHED",
+		Coverage: []RuleCoverage{
+			{
+				RuleType:           RuleTypeSubjectRequirement,
+				Scope:              RuleScope{UniversityID: 1},
+				Status:             CoverageFull,
+				CoveredDataSources: []string{"enrollment_plan"},
+			},
+			{
+				RuleType:           "PHYSICAL_RESTRICTION",
+				Scope:              RuleScope{UniversityID: 1},
+				Status:             CoverageFull,
+				CoveredDataSources: []string{"enrollment_plan"},
+			},
+			{
+				RuleType:           RuleTypeSubjectRequirement,
+				Scope:              RuleScope{UniversityID: 2},
+				Status:             CoverageFull,
+				CoveredDataSources: []string{"enrollment_plan"},
+			},
+			{
+				RuleType:           "OTHER_HARD",
+				Scope:              RuleScope{UniversityID: 2},
+				Status:             CoverageFull,
+				CoveredDataSources: []string{"enrollment_plan"},
+			},
+		},
+	}
+	request := eligibilityFixtureRequest()
+	request.CandidateGroups = append(
+		request.CandidateGroups,
+		CandidateGroup{
+			UniversityID: 2, UniversityCode: "1002",
+			UniversityName: "测试大学二", MajorGroup: "02",
+			Majors: []CandidateMajor{{
+				MajorCode: "080901", MajorName: "计算机科学与技术",
+				SubjectRequirement: "首选物理，再选化学",
+				InCurrentPlan:      true,
+			}},
+		},
+	)
+
+	result, err := NewEligibilityUsecase(
+		fakeEligibilityRepo{set: set},
+	).EvaluateEligibility(context.Background(), request)
+	if err != nil {
+		t.Fatalf("EvaluateEligibility: %v", err)
+	}
+	if result.Status != EligibilityComplete {
+		t.Fatalf("status = %q, groups = %#v", result.Status, result.Groups)
+	}
+	if len(result.Groups) != 2 {
+		t.Fatalf("groups = %d, want 2", len(result.Groups))
+	}
+	for _, group := range result.Groups {
+		if group.GroupStatus != GroupPass {
+			t.Fatalf("group %s status = %q, want PASS", group.GroupKey, group.GroupStatus)
+		}
+	}
+}
+
+func TestEvaluateEligibility_OtherSchoolCoverageGapDoesNotBlockCandidate(t *testing.T) {
+	set := eligibilityFixtureRuleSet()
+	set.Coverage = append(set.Coverage, RuleCoverage{
+		RuleType: "PHYSICAL_RESTRICTION",
+		Scope:    RuleScope{UniversityID: 2},
+		Status:   CoveragePartial,
+		Notes:    "另一所学校的覆盖缺口",
+	})
+
+	result := evaluateCoverageFixture(t, set)
+
+	if result.Status != EligibilityComplete {
+		t.Fatalf("status = %q, groups = %#v", result.Status, result.Groups)
+	}
+	if got := result.Groups[0].Majors[0].Status; got != MajorPass {
+		t.Fatalf("major status = %q, want PASS", got)
+	}
+}
+
 func TestEvaluateEligibility_UsesMostSpecificApplicableCoverage(t *testing.T) {
 	t.Run("specific partial overrides broad full", func(t *testing.T) {
 		set := eligibilityFixtureRuleSet()

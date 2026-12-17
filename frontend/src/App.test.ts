@@ -766,6 +766,32 @@ describe("conversation-first plan flow", () => {
     wrapper.unmount();
   });
 
+  it("explains a rule-coverage terminal reason", async () => {
+    history.replaceState({}, "", "/?run=run-coverage-blocked");
+    vi.stubGlobal(
+      "fetch",
+      routeFetch({
+        run: {
+          runId: "run-coverage-blocked",
+          sessionId: "session-coverage-blocked",
+          taskKind: "GENERATE_PLAN",
+          state: "FAILED",
+          stage: "PROFILE_CONFIRMED",
+          terminalReason: "RULE_COVERAGE_BLOCKED",
+          stateVersion: 9,
+          releaseId: "release-2025",
+        },
+      }),
+    );
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("缺少完整的资格规则覆盖");
+    expect(wrapper.text()).not.toContain("历史录取或招生计划数据");
+    expect(wrapper.text()).not.toContain("RULE_COVERAGE_BLOCKED");
+    wrapper.unmount();
+  });
+
   it("explains an unsatisfied target-allocation revision", async () => {
     history.replaceState({}, "", "/?run=run-allocation-failed");
     vi.stubGlobal(

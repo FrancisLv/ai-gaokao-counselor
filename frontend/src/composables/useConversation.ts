@@ -1921,6 +1921,8 @@ function terminalErrorMessage(
       return "选科组合与科类不一致，请重新选择一门首选和两门再选科目。";
     case "NO_RELIABLE_DATA":
       return "当前选择的省份、年份、科类或批次没有完整可用的历史录取或招生计划数据，无法生成可核验方案。";
+    case "RULE_COVERAGE_BLOCKED":
+      return "当前候选院校缺少完整的资格规则覆盖，暂时无法生成可核验方案。请先完成相关院校招生章程的规则审核，或调整报考范围后重试。";
     case "MISSING_ENROLLMENT_PLAN":
       return "当前选择的省份、年份、科类或批次没有可用招生计划，无法生成方案。";
     case "TARGET_ALLOCATION_UNSATISFIED":

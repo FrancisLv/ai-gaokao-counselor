@@ -296,6 +296,34 @@ class EligibilityRunLifecycleTests(RunLifecyclePostgresTest):
         self.assertIsNone(completed.result)
         self.assertIsNone(completed.formal_result)
 
+    async def test_coverage_blocked_candidates_use_specific_terminal_reason(self):
+        source = _candidate("U001")
+        reply = algo_pb2.EvaluateEligibilityReply(
+            status=algo_pb2.EligibilityResultStatus.ELIGIBILITY_RESULT_STATUS_PARTIAL,
+            groups=[
+                _group(
+                    "U001",
+                    algo_pb2.GroupEligibilityStatus.GROUP_ELIGIBILITY_STATUS_UNKNOWN,
+                    [
+                        algo_pb2.MajorEligibility(
+                            major_code="M01",
+                            status=algo_pb2.MajorEligibilityStatus.MAJOR_ELIGIBILITY_STATUS_UNKNOWN,
+                            unknown_reasons=["RULE_COVERAGE_MISSING"],
+                        )
+                    ],
+                )
+            ],
+            diagnostics=algo_pb2.EligibilityDiagnostics(unknown_count=1),
+        )
+        algo = EligibilityAlgo([source], reply)
+
+        _, _, _, completed = await self._run_preview(algo, "coverage-blocked")
+
+        self.assertEqual(completed.state, "FAILED")
+        self.assertEqual(completed.terminal_reason, "RULE_COVERAGE_BLOCKED")
+        self.assertIsNone(completed.result)
+        self.assertNotIn("OptimizeWishlist", [name for name, _ in algo.calls])
+
     async def test_current_plan_membership_comes_from_algorithm_candidate(self):
         source = _candidate("U001", in_current_plan=False)
         reply = algo_pb2.EvaluateEligibilityReply(

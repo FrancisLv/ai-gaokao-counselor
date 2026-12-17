@@ -6758,6 +6758,16 @@ class RunLifecycle:
             for declaration in eligibility.coverage
         )
         if not eligible_keys:
+            coverage_blocked = any(
+                "RULE_COVERAGE_MISSING" in major.unknown_reasons
+                for key in unknown_keys
+                for major in result_by_key[key].majors
+            )
+            if coverage_blocked:
+                raise RunLifecycleError(
+                    "RULE_COVERAGE_BLOCKED",
+                    "没有通过资格的候选组：缺少适用的资格规则覆盖",
+                )
             raise RunLifecycleError(
                 "NO_RELIABLE_DATA",
                 "没有通过资格的候选组",
@@ -7131,6 +7141,7 @@ class RunLifecycle:
                         "PROFILE_NOT_CONFIRMED",
                         "RELEASE_REVOKED",
                         "NO_RELIABLE_DATA",
+                        "RULE_COVERAGE_BLOCKED",
                         "TARGET_ALLOCATION_UNSATISFIED",
                         "BUDGET_EXHAUSTED",
                         "EXECUTION_TIMEOUT",

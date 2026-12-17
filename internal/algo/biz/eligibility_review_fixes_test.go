@@ -8,10 +8,11 @@ import (
 	errs "github.com/choucisan/ai-gaokao-counselor/internal/pkg/errors"
 )
 
-func TestEvaluateEligibility_AnyDeclaredCoverageGapMakesResultPartial(t *testing.T) {
+func TestEvaluateEligibility_ApplicableCoverageGapMakesResultPartial(t *testing.T) {
 	set := eligibilityFixtureRuleSet()
 	set.Coverage = append(set.Coverage, RuleCoverage{
 		RuleType: "GENDER_RESTRICTION",
+		Scope:    RuleScope{UniversityID: 1},
 		Status:   CoverageNone,
 		Notes:    "gender source not published",
 	})

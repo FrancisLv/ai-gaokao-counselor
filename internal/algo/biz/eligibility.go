@@ -613,7 +613,14 @@ func evaluateMajor(
 	}
 
 	invalidatedRuleTypes := invalidatedRuleTypesFor(revokedRules, scope, group, major)
-	for _, ruleType := range requiredRuleTypes(applicable, invalidatedRuleTypes, coverage) {
+	for _, ruleType := range requiredRuleTypes(
+		scope,
+		group,
+		major,
+		applicable,
+		invalidatedRuleTypes,
+		coverage,
+	) {
 		declaration, found, _ := resolveCoverage(coverage, ruleType, scope, group, major)
 		if containsString(invalidatedRuleTypes, ruleType) ||
 			!found ||
@@ -899,6 +906,9 @@ func invalidatedRuleTypesFor(
 }
 
 func requiredRuleTypes(
+	scope EligibilityScope,
+	group CandidateGroup,
+	major CandidateMajor,
 	applicable []RuleVersion,
 	invalidated []string,
 	coverage []RuleCoverage,
@@ -908,7 +918,9 @@ func requiredRuleTypes(
 		required = append(required, rule.RuleType)
 	}
 	for _, declaration := range coverage {
-		required = append(required, declaration.RuleType)
+		if declaration.Scope.AppliesAsCoverage(scope, group, major) {
+			required = append(required, declaration.RuleType)
+		}
 	}
 	return stableStrings(required)
 }
@@ -933,7 +945,14 @@ func countCoverageConflicts(
 				}
 			}
 			invalidated := invalidatedRuleTypesFor(revokedRules, req.Scope, group, major)
-			for _, ruleType := range requiredRuleTypes(applicable, invalidated, coverage) {
+			for _, ruleType := range requiredRuleTypes(
+				req.Scope,
+				group,
+				major,
+				applicable,
+				invalidated,
+				coverage,
+			) {
 				_, _, conflict := resolveCoverage(
 					coverage,
 					ruleType,
