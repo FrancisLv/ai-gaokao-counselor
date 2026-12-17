@@ -9,6 +9,7 @@ import {
   pdfFilename,
   rankPercentile,
   reportVerificationLabel,
+  riskNoticeParagraphs,
   renderHistoricalScope,
   visibleMajorAdvisories,
 } from "./model";
@@ -35,6 +36,29 @@ describe("历史范围展示", () => {
     expect(html).toContain("来源版本：source");
     expect(html).toContain("&lt;script&gt;测试&lt;/script&gt;：（101）");
     expect(html).not.toContain("<script>");
+  });
+});
+
+describe("风险提示段落", () => {
+  const risk =
+    "录取概率为历史估计，存在滑档风险；含硬性资格不合格专业的院校专业组已整组排除。";
+  const disclaimer =
+    "本方案仅供志愿参考，不构成录取保证。若专业适用绘画基础要求，判断依据为考生自述，最终录取仍以学校审核为准。";
+
+  it("does not repeat a disclaimer already contained in the risk section", () => {
+    expect(
+      riskNoticeParagraphs(
+        `${risk}${disclaimer}不保证录取。`,
+        disclaimer,
+      ),
+    ).toEqual([`${risk}${disclaimer}不保证录取。`]);
+  });
+
+  it("appends the top-level disclaimer for legacy reports that omit it", () => {
+    expect(riskNoticeParagraphs(risk, disclaimer)).toEqual([
+      risk,
+      disclaimer,
+    ]);
   });
 });
 

@@ -25,6 +25,7 @@ import {
   pdfExportLabel,
   pdfFilename,
   reportVerificationLabel,
+  riskNoticeParagraphs,
   renderHistoricalScope,
   schoolDisplayTitle,
   visibleMajorAdvisories,
@@ -389,8 +390,12 @@ function paintReport(): void {
                 ? `<p><strong>需要核实：</strong>${escapeHtml(dataGapText)}</p>`
                 : ""
             }
-            <p>${escapeHtml(risk?.body || formal.riskNotice)}</p>
-            <p>${escapeHtml(formal.disclaimer)}</p>
+            ${riskNoticeParagraphs(
+              risk?.body || formal.riskNotice,
+              formal.disclaimer,
+            )
+              .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
+              .join("")}
           </div>
         </section>
       </article>

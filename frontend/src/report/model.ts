@@ -29,6 +29,23 @@ export function reportVerificationLabel(status: string): string {
   return status === "PASS" ? "已通过" : "请查看说明";
 }
 
+export function riskNoticeParagraphs(
+  riskBody: string | undefined,
+  disclaimer: string | undefined,
+): string[] {
+  const body = (riskBody ?? "").trim();
+  const disclaimerText = (disclaimer ?? "").trim();
+  if (!body) return disclaimerText ? [disclaimerText] : [];
+  const compact = (value: string) => value.replace(/\s+/gu, "");
+  if (
+    !disclaimerText ||
+    compact(body).includes(compact(disclaimerText))
+  ) {
+    return [body];
+  }
+  return [body, disclaimerText];
+}
+
 export type CandidateHistoryRow = {
   year: number;
   minScore: number | null;
