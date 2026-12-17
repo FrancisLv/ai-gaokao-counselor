@@ -56,7 +56,10 @@ export type CandidateTierGroup = {
 };
 
 export function visibleMajorAdvisories(
-  major: NonNullable<FormalReportSection["majors"]>[number],
+  major: Pick<
+    NonNullable<FormalReportSection["majors"]>[number],
+    "advisories"
+  >,
 ): NonNullable<
   NonNullable<FormalReportSection["majors"]>[number]["advisories"]
 > {

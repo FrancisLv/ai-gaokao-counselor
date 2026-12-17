@@ -42,10 +42,13 @@ import {
   renderPolicyReferences,
   renderPrintAdvisories,
 } from "./policy";
+import { renderMajorAdvisoryIndicator } from "./advisory";
+import { bindAdvisoryTooltips } from "./advisoryTooltip";
 
 const rootElement = document.querySelector<HTMLDivElement>("#report");
 if (!rootElement) throw new Error("REPORT_ROOT_MISSING");
 const root: HTMLDivElement = rootElement;
+bindAdvisoryTooltips();
 
 let currentRun: RunView | null = null;
 let currentDraft: WishlistDraft | null = null;
@@ -745,39 +748,6 @@ function renderSchoolGroup(
   `;
 }
 
-function renderMajorAdvisoryBadge(major: ReportMajor): string {
-  const advisories = visibleMajorAdvisories(major);
-  if (!advisories.length) return "";
-  const label =
-    advisories.length === 1
-      ? advisories[0].label
-      : `${advisories.length} 项体检提醒`;
-  return `<details class="major-advisory">
-    <summary class="major-advisory-badge">${escapeHtml(label)}</summary>
-    <div class="major-advisory-body">
-      ${advisories
-        .map(
-          (advisory) => `<p>
-            <strong>${escapeHtml(advisory.conditionText)}</strong>：
-            ${escapeHtml(advisory.message)}
-            ${
-              advisory.displayState === "MATCHED"
-                ? "<span>与你的信息相关</span>"
-                : ""
-            }
-          </p>
-          ${
-            advisory.evidenceQuote
-              ? `<blockquote>${escapeHtml(advisory.evidenceQuote)}</blockquote>`
-              : ""
-          }`,
-        )
-        .join("")}
-      <small>该提醒不表示系统判定你不符合报考资格，最终以学校审核为准。</small>
-    </div>
-  </details>`;
-}
-
 function renderPrintMajorAdvisory(major: ReportMajor): string {
   const advisories = visibleMajorAdvisories(major);
   if (!advisories.length) return "";
@@ -851,8 +821,8 @@ function renderMajorTable(
                   <td data-label="专业代码">${escapeHtml(major.majorCode)}</td>
                   <td data-label="专业名称">
                     ${escapeHtml(major.majorName)}
+                    ${renderMajorAdvisoryIndicator(major)}
                     ${major.recommended ? '<span class="major-badge">默认</span>' : ""}
-                    ${renderMajorAdvisoryBadge(major)}
                     ${!major.selectable ? `<small class="major-reason">${escapeHtml(major.unavailableReason || "不可填报")}</small>` : ""}
                   </td>
                   <td data-label="选科要求">${escapeHtml(major.subjectReq || "暂无数据")}</td>

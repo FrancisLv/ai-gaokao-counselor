@@ -14,10 +14,13 @@ import {
   schoolDisplayTitle,
 } from "../report/model";
 import { mergeDraftWithDefaults } from "../report/draft";
+import { renderMajorAdvisoryIndicator } from "../report/advisory";
+import { bindAdvisoryTooltips } from "../report/advisoryTooltip";
 
 const rootElement = document.querySelector<HTMLDivElement>("#school");
 if (!rootElement) throw new Error("SCHOOL_ROOT_MISSING");
 const root: HTMLDivElement = rootElement;
+bindAdvisoryTooltips();
 
 void loadSchool();
 
@@ -179,35 +182,7 @@ function renderSelectedMajors(
                   <td>${escapeHtml(major.majorCode)}</td>
                   <td>
                     ${escapeHtml(major.majorName)}
-                    ${
-                      (major.advisories ?? []).some(
-                        (advisory) =>
-                          advisory.displayState !== "SUPPRESSED",
-                      )
-                        ? `<details class="major-advisory">
-                            <summary class="major-advisory-badge">
-                              ${
-                                (major.advisories ?? []).filter(
-                                  (advisory) =>
-                                    advisory.displayState !== "SUPPRESSED",
-                                ).length
-                              } 项体检提醒
-                            </summary>
-                            <div class="major-advisory-body">
-                              ${(major.advisories ?? [])
-                                .filter(
-                                  (advisory) =>
-                                    advisory.displayState !== "SUPPRESSED",
-                                )
-                                .map(
-                                  (advisory) => `<p><strong>${escapeHtml(advisory.conditionText)}</strong>：${escapeHtml(advisory.message)}</p>`,
-                                )
-                                .join("")}
-                              <small>该提醒不表示系统判定你不符合报考资格。</small>
-                            </div>
-                          </details>`
-                        : ""
-                    }
+                    ${renderMajorAdvisoryIndicator(major)}
                   </td>
                   <td>${escapeHtml(major.subjectReq || "暂无数据")}</td>
                   <td>${major.minScore ?? "暂无数据"}${major.referenceYear ? `<small>${major.referenceYear}年</small>` : ""}</td>
