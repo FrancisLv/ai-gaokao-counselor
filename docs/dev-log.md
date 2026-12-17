@@ -11119,3 +11119,17 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
   返回成功。
 - `make build check test` 通过；Gateway 已重新构建并重启，进程状态为 `running`，
   前端页面返回 200，规则集 readiness 路由保持预期鉴权。
+
+## 372. 用户画像确认页绘画基础展示中文化
+
+**日期**：2026-12-17。
+
+**问题**：当资格规则要求补问 `aptitude.drawing_foundation` 时，用户画像确认卡片
+缺少该字段与枚举值的展示映射，页面直接显示 `aptitude drawing foundation` 和
+`CONFIRMED`。
+
+**修复**：在画像确认展示层将字段名映射为“绘画基础（考生自述）”，并将
+`CONFIRMED`、`NOT_CONFIRMED` 分别映射为“具备”“不具备”。
+
+**验证**：新增前端回归测试覆盖中文标签与枚举值；完整前端测试 24 个文件、189 项
+通过，`npm run build` 通过。前端服务已重启，页面返回 200。
