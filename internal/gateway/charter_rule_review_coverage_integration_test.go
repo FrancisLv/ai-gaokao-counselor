@@ -765,6 +765,19 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		ruleSetReadiness.ApprovalSnapshotSHA256 == "" {
 		t.Fatalf("rule set readiness = %#v", ruleSetReadiness)
 	}
+	provinceView, err := admin.GetCharterRuleSetProvinceView(
+		ctx,
+		reviewerID,
+		approved.RuleSetID,
+		"湖南",
+	)
+	if err != nil {
+		t.Fatalf("rule set province view: %v", err)
+	}
+	if provinceView.View.RuleSetID != approved.RuleSetID ||
+		provinceView.View.Province != "湖南" {
+		t.Fatalf("rule set province view = %#v", provinceView.View)
+	}
 	var legacyBatchID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO rule_extraction_batch (

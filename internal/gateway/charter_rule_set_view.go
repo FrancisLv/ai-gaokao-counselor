@@ -548,8 +548,8 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		FROM rule_template template
 		JOIN rule_template_plan_binding binding
 		  ON binding.template_id = template.template_id
-		 AND binding.rule_set_id = $3::uuid
-		 AND binding.province = $2
+			 AND binding.rule_set_id = $2::uuid
+			 AND binding.province = $1
 		 AND binding.data_revision_id = (
 		     SELECT current.revision_id
 		     FROM admission_data_current_revision current
@@ -564,7 +564,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		    FROM charter_rule_set_candidate member
 		    JOIN rule_extraction_candidate candidate
 		      ON candidate.candidate_id = member.candidate_id
-		    WHERE member.rule_set_id = $3::uuid
+			    WHERE member.rule_set_id = $2::uuid
 		      AND candidate.rule_template_id = template.template_id
 		    ORDER BY candidate.created_at, candidate.candidate_id
 		    LIMIT 1
@@ -574,7 +574,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		    FROM charter_rule_set_candidate member
 		    JOIN rule_extraction_candidate candidate
 		      ON candidate.candidate_id = member.candidate_id
-		    WHERE member.rule_set_id = $3::uuid
+			    WHERE member.rule_set_id = $2::uuid
 		      AND candidate.rule_template_id = template.template_id
 		)
 		ORDER BY template.template_id, binding.category, binding.batch,
