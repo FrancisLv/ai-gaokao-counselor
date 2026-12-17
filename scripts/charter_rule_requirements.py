@@ -50,7 +50,13 @@ _VALUE_EVIDENCE_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "physical_exam.color_discrimination": {
         "NORMAL": ("颜色识别正常", "色觉正常"),
-        "IMPAIRED": ("不能准确识别", "识别颜色", "颜色识别"),
+        "IMPAIRED": (
+            "不能准确识别",
+            "识别颜色",
+            "颜色识别",
+            "单色识别不全",
+            "单色识别",
+        ),
     },
     "physical_exam.hearing": {
         "NORMAL": ("听力正常", "两耳听力正常"),

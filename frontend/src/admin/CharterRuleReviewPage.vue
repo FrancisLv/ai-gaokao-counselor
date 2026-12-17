@@ -50,17 +50,21 @@ import {
   activationStatusLabel,
   groupReviewBlockers,
   humanizeReviewMessage,
+  outstandingRuleSampleCount,
   parseDiagnosticLabel,
   parseQualityNeedsAttention,
   policyClausePathLabel,
   readinessBlockingLabel,
+  reextractableSourceUnits,
   ruleSetStatusLabel,
   splitCharterClauses,
+  summarizeFeedbackThread,
   visibleRuleCandidates,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
   majorScopeHybridStatusLabel,
   type CharterClause,
+  type FeedbackThread,
   type RuleSourceUnitFilter,
 } from "./charterRuleReviewModel";
 import { explainRule } from "./ruleExplanation";
@@ -96,9 +100,12 @@ const error = ref("");
 const ruleSetContextFailed = ref(false);
 const notice = ref("");
 const authRequired = ref(false);
-const feedbackKind = ref<"WRONG_RULE" | "MISSING_RULE" | "">("");
+const feedbackKind = ref<
+  "WRONG_RULE" | "MISSING_RULE" | "MISSING_ADVISORY" | ""
+>("");
 const feedbackCandidate = ref<CharterRuleReviewCandidate | null>(null);
 const feedbackClause = ref<CharterClause | null>(null);
+const feedbackSourceUnitID = ref("");
 const feedbackReasonCode = ref("");
 const feedbackNote = ref("");
 const feedbackEvidenceIDs = ref<string[]>([]);
@@ -285,8 +292,22 @@ function mergeSourceUnitsWithFullCharter(
       unmatched.push(sourceClause);
       continue;
     }
-    target.sourceUnit = sourceClause.sourceUnit;
-    target.sourceUnitIDs = sourceClause.sourceUnitIDs;
+    const mergedSourceUnits = Array.from(
+      new Map(
+        [
+          ...(target.sourceUnits ?? []),
+          ...(sourceClause.sourceUnits ?? []),
+        ].map((unit) => [unit.unit_id, unit]),
+      ).values(),
+    );
+    target.sourceUnits = mergedSourceUnits;
+    target.sourceUnit = sourceUnitClause(
+      mergedSourceUnits,
+      target.index,
+    ).sourceUnit;
+    target.sourceUnitIDs = mergedSourceUnits.map(
+      (unit) => unit.unit_id,
+    );
     target.candidateIDs = [
       ...new Set([
         ...target.candidateIDs,
@@ -337,8 +358,12 @@ function mergeAttachmentClauses(
     const end = Math.max(...group.map((clause) => clause.end));
     const text = fullText.slice(start, end).trim();
     const sourceUnits = group
-      .map((clause) => clause.sourceUnit)
-      .filter((unit): unit is CharterRuleReviewSourceUnit => Boolean(unit));
+      .flatMap((clause) => clause.sourceUnits ?? [])
+      .filter(
+        (unit, index, items) =>
+          items.findIndex((item) => item.unit_id === unit.unit_id) ===
+          index,
+      );
     const first = sourceUnits[0];
     const candidateIDs = [
       ...new Set(group.flatMap((clause) => clause.candidateIDs)),
@@ -386,6 +411,7 @@ function mergeAttachmentClauses(
       candidateIDs,
       sourceUnitIDs,
       sourceUnit,
+      sourceUnits,
     };
   });
 }
@@ -469,8 +495,31 @@ const selectedReasonDescription = computed(
       (option) => option.code === feedbackReasonCode.value,
     )?.description ?? "",
 );
+const feedbackSourceUnits = computed(() => {
+  if (feedbackKind.value !== "MISSING_ADVISORY") return [];
+  const clause = feedbackClause.value;
+  if (!clause) return [];
+  return reextractableSourceUnits(
+    clause.sourceUnits ??
+      (clause.sourceUnit ? [clause.sourceUnit] : []),
+  );
+});
+const feedbackTargetText = computed(() => {
+  if (feedbackKind.value === "MISSING_ADVISORY") {
+    return (
+      feedbackSourceUnits.value.find(
+        (unit) => unit.unit_id === feedbackSourceUnitID.value,
+      )?.text ??
+      feedbackClause.value?.text ??
+      ""
+    );
+  }
+  return feedbackClause.value?.text ?? "";
+});
 const feedbackTitle = computed(() =>
-  feedbackReasonCode.value === "MISSING_SCOPE"
+  feedbackKind.value === "MISSING_ADVISORY"
+    ? "重新抽取资格风险提醒"
+    : feedbackReasonCode.value === "MISSING_SCOPE"
     ? "重新抽取提醒范围"
     : feedbackKind.value === "WRONG_RULE"
     ? "反馈这条规则抽取错误"
@@ -527,6 +576,9 @@ const canPublishRuleSet = computed(
     latestRuleSet.value?.status === "REVIEW_READY" &&
     ruleSetReadiness.value?.publish_ready === true &&
     ruleSetReadiness.value?.view_confirmed === true,
+);
+const ruleSetOutstandingSampleCount = computed(() =>
+  outstandingRuleSampleCount(ruleSetReadiness.value?.provinces ?? []),
 );
 const ruleSetViewURL = computed(() => {
   if (!latestRuleSet.value || !selectedBatch.value) return "";
@@ -594,6 +646,7 @@ function sourceUnitClause(
     candidateIDs,
     sourceUnitIDs: units.map((item) => item.unit_id),
     sourceUnit,
+    sourceUnits: units,
   };
 }
 
@@ -1669,6 +1722,7 @@ function openMissingFeedback(clause: CharterClause): void {
   feedbackKind.value = "MISSING_RULE";
   feedbackCandidate.value = null;
   feedbackClause.value = clause;
+  feedbackSourceUnitID.value = "";
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
   feedbackValidationError.value = "";
@@ -1676,9 +1730,46 @@ function openMissingFeedback(clause: CharterClause): void {
   feedbackEvidenceIDs.value = [];
 }
 
-function openAdvisoryScopeReextract(clause: CharterClause): void {
+function advisoryReextractionUnits(
+  clause: CharterClause,
+): CharterRuleReviewSourceUnit[] {
+  return reextractableSourceUnits(
+    clause.sourceUnits ??
+      (clause.sourceUnit ? [clause.sourceUnit] : []),
+  );
+}
+
+function exceptionResolutionUnit(
+  clause: CharterClause,
+): CharterRuleReviewSourceUnit | null {
+  const unsupported = (
+    clause.sourceUnits ??
+    (clause.sourceUnit ? [clause.sourceUnit] : [])
+  ).filter((unit) => unit.disposition === "UNSUPPORTED");
+  return (
+    unsupported.find(
+      (unit) => reextractableSourceUnits([unit]).length === 0,
+    ) ??
+    unsupported[0] ??
+    null
+  );
+}
+
+function openAdvisoryReextract(clause: CharterClause): void {
+  const units = advisoryReextractionUnits(clause);
+  if (!units.length) {
+    notice.value = "这条内容需要人工处理异常，不能重新抽取。";
+    return;
+  }
   openMissingFeedback(clause);
-  feedbackReasonCode.value = "MISSING_SCOPE";
+  feedbackKind.value = "MISSING_ADVISORY";
+  feedbackSourceUnitID.value = units[0].unit_id;
+  feedbackReasonCode.value = "ADVISORY_NOT_EXTRACTED";
+}
+
+function openClauseExceptionResolution(clause: CharterClause): void {
+  const unit = exceptionResolutionUnit(clause);
+  if (unit) openExceptionResolution(unit);
 }
 
 function inferredAffectedMajorNames(text: string): string {
@@ -1832,6 +1923,7 @@ function closeFeedback(): void {
   feedbackKind.value = "";
   feedbackCandidate.value = null;
   feedbackClause.value = null;
+  feedbackSourceUnitID.value = "";
   feedbackReasonCode.value = "";
   feedbackNote.value = "";
   feedbackValidationError.value = "";
@@ -1852,7 +1944,14 @@ async function submitFeedback(): Promise<void> {
   if (
     !currentReview ||
     !clause ||
-    (kind !== "WRONG_RULE" && kind !== "MISSING_RULE") ||
+    (kind !== "WRONG_RULE" &&
+      kind !== "MISSING_RULE" &&
+      kind !== "MISSING_ADVISORY") ||
+    (kind === "MISSING_ADVISORY" &&
+      (!feedbackSourceUnitID.value ||
+        !feedbackSourceUnits.value.some(
+          (unit) => unit.unit_id === feedbackSourceUnitID.value,
+        ))) ||
     (kind === "WRONG_RULE" &&
       currentReview.batch.extraction_contract_version ===
         "SOURCE_UNIT_COVERAGE_V1" &&
@@ -1891,7 +1990,12 @@ async function submitFeedback(): Promise<void> {
               source_unit_ids:
                 kind === "WRONG_RULE"
                   ? evidenceSourceUnitIDs
-                  : (clause.sourceUnitIDs ?? [clause.clauseId]),
+                  : kind === "MISSING_ADVISORY"
+                  ? [feedbackSourceUnitID.value]
+                  : (clause.sourceUnitIDs ??
+                    (clause.sourceUnit?.unit_id
+                      ? [clause.sourceUnit.unit_id]
+                      : [clause.clauseId])),
               evidence_ids:
                 kind === "WRONG_RULE"
                   ? feedbackEvidenceIDs.value
@@ -1919,6 +2023,7 @@ async function submitFeedback(): Promise<void> {
     feedbackKind.value = "";
     feedbackCandidate.value = null;
     feedbackClause.value = null;
+    feedbackSourceUnitID.value = "";
     feedbackEvidenceIDs.value = [];
     notice.value =
       "审核反馈已提交，后台正在重新抽取；处理完成后会自动刷新。";
@@ -1981,6 +2086,39 @@ function feedbackForClause(clause: CharterClause): CharterRuleReviewFeedback[] {
         (clause.sourceUnitIDs ?? [clause.clauseId]).includes(unitID),
       ),
   );
+}
+
+function feedbackThreadsForClause(
+  clause: CharterClause,
+): FeedbackThread[] {
+  const thread = summarizeFeedbackThread(
+    feedbackForClause(clause),
+  );
+  return thread ? [thread] : [];
+}
+
+function feedbackThreadsForCandidate(
+  candidateID: string,
+): FeedbackThread[] {
+  const thread = summarizeFeedbackThread(
+    feedbackForCandidate(candidateID),
+  );
+  return thread ? [thread] : [];
+}
+
+function canRetryLatestFeedback(
+  feedback: CharterRuleReviewFeedback,
+  clause?: CharterClause,
+): boolean {
+  if (feedback.reextraction_status !== "FAILED") return false;
+  if (
+    clause &&
+    feedback.feedback_kind === "MISSING_RULE" &&
+    advisoryReextractionUnits(clause).length > 0
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function candidateRulePresentation(
@@ -2748,7 +2886,7 @@ function parseDiagnosticLocation(
           v-if="latestRuleSet"
           class="admin-chip"
         >
-          第 {{ latestRuleSet.revision }} 版，{{ ruleSetStatusLabel(latestRuleSet.status) }}
+          第 {{ latestRuleSet.revision }} 版，{{ ruleSetStatusLabel(latestRuleSet.status, ruleSetOutstandingSampleCount) }}
         </span>
       </summary>
       <div class="charter-province-options">
@@ -2828,6 +2966,15 @@ function parseDiagnosticLocation(
           </li>
         </ul>
       </div>
+      <div
+        v-if="availableProvinces.length && !selectedProvinces.length"
+        class="admin-alert warning"
+      >
+        <strong>请先选择适用省份</strong>
+        <p>
+          批准整份章程前，至少勾选一个当前学校当年有招生计划的省份。
+        </p>
+      </div>
       <p v-if="latestRuleSet?.error_message" class="admin-alert error">
         {{ latestRuleSet.error_message }}
       </p>
@@ -2851,7 +2998,7 @@ function parseDiagnosticLocation(
           </div>
           <div>
             <small>规则集状态</small>
-            <strong>{{ ruleSetStatusLabel(latestRuleSet.status) }}</strong>
+            <strong>{{ ruleSetStatusLabel(latestRuleSet.status, ruleSetOutstandingSampleCount) }}</strong>
           </div>
           <button
             type="button"
@@ -3063,22 +3210,22 @@ function parseDiagnosticLocation(
             </div>
             <div class="charter-clause-actions">
               <button
-                v-if="clause.sourceUnit?.disposition === 'UNSUPPORTED'"
+                v-if="exceptionResolutionUnit(clause)"
                 type="button"
                 class="secondary compact-button"
                 :disabled="busy"
-                @click.stop="openExceptionResolution(clause.sourceUnit)"
+                @click.stop="openClauseExceptionResolution(clause)"
               >
                 处理异常
               </button>
               <button
-                v-if="clause.sourceUnit?.disposition === 'UNSUPPORTED'"
+                v-if="advisoryReextractionUnits(clause).length"
                 type="button"
                 class="secondary compact-button"
                 :disabled="busy"
-                @click.stop="openAdvisoryScopeReextract(clause)"
+                @click.stop="openAdvisoryReextract(clause)"
               >
-                重新抽取
+                重新抽取提醒
               </button>
               <span
                 v-if="clause.sourceUnit?.disposition === 'OUT_OF_V1_SCOPE'"
@@ -3122,27 +3269,47 @@ function parseDiagnosticLocation(
               >
                 预筛安全跳过
               </span>
-              <span
-                v-for="feedback in feedbackForClause(clause)"
-                :key="feedback.feedback_id"
-                class="feedback-status"
-                :data-tone="feedback.reextraction_status"
+              <template
+                v-for="thread in feedbackThreadsForClause(clause)"
+                :key="thread.latest.feedback_id"
               >
-                {{ feedback.reason_label }} ·
-                {{ jobStatusLabel(feedback.reextraction_status) }}
-              </span>
-              <button
-                v-for="feedback in feedbackForClause(clause).filter(
-                  (item) => item.reextraction_status === 'FAILED',
-                )"
-                :key="`retry-${feedback.feedback_id}`"
-                type="button"
-                class="secondary compact-button"
-                :disabled="busy"
-                @click.stop="retryJob(feedback.reextraction_job_id)"
-              >
-                重试任务
-              </button>
+                <span
+                  class="feedback-status"
+                  :data-tone="thread.latest.reextraction_status"
+                  :title="`最近原因：${thread.latest.reason_label}`"
+                >
+                  最近重抽 ·
+                  {{ jobStatusLabel(thread.latest.reextraction_status) }}
+                </span>
+                <button
+                  v-if="canRetryLatestFeedback(thread.latest, clause)"
+                  type="button"
+                  class="secondary compact-button"
+                  :disabled="busy"
+                  @click.stop="retryJob(thread.latest.reextraction_job_id)"
+                >
+                  重试最近任务
+                </button>
+                <details
+                  v-if="thread.all.length > 1"
+                  class="technical-details compact-details feedback-history-details"
+                >
+                  <summary>
+                    查看历史记录（{{ thread.all.length }}）
+                  </summary>
+                  <ul class="feedback-history-list">
+                    <li
+                      v-for="feedback in thread.all"
+                      :key="feedback.feedback_id"
+                    >
+                      <strong>{{ feedback.reason_label }}</strong>
+                      <span>
+                        {{ jobStatusLabel(feedback.reextraction_status) }}
+                      </span>
+                    </li>
+                  </ul>
+                </details>
+              </template>
               <button
                 v-if="
                   clause.sourceUnit?.disposition !== 'OUT_OF_V1_SCOPE'
@@ -3364,26 +3531,49 @@ function parseDiagnosticLocation(
               >
                 这条不应当抽取
               </button>
-              <span
-                v-for="feedback in feedbackForCandidate(candidate.candidate_id)"
-                :key="feedback.feedback_id"
-                class="feedback-status"
-                :data-tone="feedback.reextraction_status"
-              >
-                {{ feedback.reason_label }} · {{ jobStatusLabel(feedback.reextraction_status) }}
-              </span>
-              <button
-                v-for="feedback in feedbackForCandidate(
+              <template
+                v-for="thread in feedbackThreadsForCandidate(
                   candidate.candidate_id,
-                ).filter((item) => item.reextraction_status === 'FAILED')"
-                :key="`retry-${feedback.feedback_id}`"
-                type="button"
-                class="secondary compact-button"
-                :disabled="busy"
-                @click.stop="retryJob(feedback.reextraction_job_id)"
+                )"
+                :key="thread.latest.feedback_id"
               >
-                重试任务
-              </button>
+                <span
+                  class="feedback-status"
+                  :data-tone="thread.latest.reextraction_status"
+                  :title="`最近原因：${thread.latest.reason_label}`"
+                >
+                  最近重抽 ·
+                  {{ jobStatusLabel(thread.latest.reextraction_status) }}
+                </span>
+                <button
+                  v-if="canRetryLatestFeedback(thread.latest)"
+                  type="button"
+                  class="secondary compact-button"
+                  :disabled="busy"
+                  @click.stop="retryJob(thread.latest.reextraction_job_id)"
+                >
+                  重试最近任务
+                </button>
+                <details
+                  v-if="thread.all.length > 1"
+                  class="technical-details compact-details feedback-history-details"
+                >
+                  <summary>
+                    查看历史记录（{{ thread.all.length }}）
+                  </summary>
+                  <ul class="feedback-history-list">
+                    <li
+                      v-for="feedback in thread.all"
+                      :key="feedback.feedback_id"
+                    >
+                      <strong>{{ feedback.reason_label }}</strong>
+                      <span>
+                        {{ jobStatusLabel(feedback.reextraction_status) }}
+                      </span>
+                    </li>
+                  </ul>
+                </details>
+              </template>
             </div>
           </article>
           <div v-if="!candidates.length" class="admin-empty-state compact">
@@ -4176,7 +4366,31 @@ function parseDiagnosticLocation(
             </div>
             <button type="button" class="secondary compact-button" @click="closeFeedback">关闭</button>
           </header>
-          <blockquote>{{ feedbackClause?.text }}</blockquote>
+          <blockquote>{{ feedbackTargetText }}</blockquote>
+          <fieldset
+            v-if="
+              feedbackKind === 'MISSING_ADVISORY' &&
+              feedbackSourceUnits.length > 1
+            "
+            class="feedback-reason-list"
+          >
+            <legend>选择要重新抽取的来源单元</legend>
+            <label
+              v-for="(unit, index) in feedbackSourceUnits"
+              :key="unit.unit_id"
+              class="feedback-reason-option"
+            >
+              <input
+                v-model="feedbackSourceUnitID"
+                type="radio"
+                :value="unit.unit_id"
+              />
+              <span>
+                <strong>来源单元 {{ index + 1 }}</strong>
+                <small>{{ unit.text }}</small>
+              </span>
+            </label>
+          </fieldset>
           <fieldset
             v-if="
               feedbackKind === 'WRONG_RULE' &&

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 
 	jsonschema "github.com/google/jsonschema-go/jsonschema"
@@ -94,7 +95,71 @@ func validateStructuredOutput(schema *responseSchema, content string) (map[strin
 		return nil, err
 	}
 	if err := schema.compiled.Validate(output); err != nil {
-		return nil, err
+		return nil, &schemaValidationError{
+			cause:          err,
+			invalidUnitIDs: invalidSchemaUnitIDs(schema, output),
+		}
 	}
 	return output, nil
+}
+
+type schemaValidationError struct {
+	cause          error
+	invalidUnitIDs []string
+}
+
+func (e *schemaValidationError) Error() string {
+	return e.cause.Error()
+}
+
+func (e *schemaValidationError) Unwrap() error {
+	return e.cause
+}
+
+var safeSchemaUnitIDPattern = regexp.MustCompile(
+	`^rsu_[0-9a-f]{24}$`,
+)
+
+// invalidSchemaUnitIDs 只返回满足固定模式的匿名来源单元 ID，不返回任何
+// 模型生成的内容。只有在至少一个单单元副本可以通过同一 Schema 时，
+// 才把失败项归类为单元级错误，避免把根级校验失败误判成所有单元错误。
+func invalidSchemaUnitIDs(
+	schema *responseSchema,
+	output map[string]any,
+) []string {
+	rawUnits, ok := output["units"].([]any)
+	if !ok || len(rawUnits) < 2 {
+		return nil
+	}
+	validCount := 0
+	invalid := make([]string, 0, 1)
+	seen := make(map[string]struct{}, 1)
+	for _, rawUnit := range rawUnits {
+		unit, ok := rawUnit.(map[string]any)
+		if !ok {
+			return nil
+		}
+		candidate := make(map[string]any, len(output))
+		for key, value := range output {
+			candidate[key] = value
+		}
+		candidate["units"] = []any{unit}
+		if err := schema.compiled.Validate(candidate); err == nil {
+			validCount++
+			continue
+		}
+		unitID, _ := unit["unit_id"].(string)
+		if !safeSchemaUnitIDPattern.MatchString(unitID) {
+			return nil
+		}
+		if _, exists := seen[unitID]; exists {
+			continue
+		}
+		seen[unitID] = struct{}{}
+		invalid = append(invalid, unitID)
+	}
+	if validCount == 0 || len(invalid) == 0 {
+		return nil
+	}
+	return invalid
 }

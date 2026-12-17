@@ -87,20 +87,79 @@ def source_unit_request(
     )
 
 
+def semantic_rule_output(
+    unit,
+    *,
+    major_names,
+    requirement,
+    required_profile_fields,
+    rule_key="semantic-rule",
+    rule_type="PHYSICAL_RESTRICTION",
+    reason_code="SEMANTIC_RULE",
+):
+    return {
+        "units": [
+            {
+                "unit_id": unit.unit_id,
+                "disposition": "RULE",
+                "rules": [
+                    {
+                        "rule_key": rule_key,
+                        "rule_type": rule_type,
+                        "scope_basis": "NAMED_MAJORS",
+                        "major_names": list(major_names),
+                        "major_scope_items": [
+                            {
+                                "relation": "DIRECT",
+                                "source_name": name,
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                    }
+                                ],
+                            }
+                            for name in major_names
+                        ],
+                        "required_profile_fields": list(
+                            required_profile_fields
+                        ),
+                        "requirement": requirement,
+                        "reason_code": reason_code,
+                        "evidence": [
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text,
+                                "role": "CONDITION",
+                            },
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text,
+                                "role": "MAJOR_SCOPE",
+                            },
+                        ],
+                    }
+                ],
+                "review_note": "语义规则测试。",
+            }
+        ]
+    }
+
+
 class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
     def test_default_policy_uses_semantic_requirement_contract(self) -> None:
         policy = MODULE.CharterRuleExtractionPolicy(
             version="source-unit-v3"
         )
 
-        self.assertEqual(policy.prompt_version, "v5")
+        self.assertEqual(policy.prompt_version, "v6")
         self.assertEqual(
             policy.schema_key,
             "m8_rule_extract_units_v4",
         )
         self.assertEqual(
             MODULE.SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
-            "v5",
+            "v7",
         )
 
     def test_attempt_budget_adds_recovery_headroom_from_batch_count(
@@ -611,22 +670,185 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             )
         )
 
-    def test_model_plan_context_is_limited_to_relevant_offers(self) -> None:
+    def test_repeated_identical_schema_failure_does_not_retry_singleton(
+        self,
+    ) -> None:
+        text = (
+            "第一条 正常说明\n学校地址在长沙。\n"
+            "第二条 坏规则\n某项尚不受支持的资格要求。\n"
+            "第三条 正常说明\n学校地址在广州。\n"
+        )
+        bad_singleton_calls = 0
+
+        def respond(request):
+            nonlocal bad_singleton_calls
+            if len(request.units) > 1:
+                raise MODULE.RuleModelSchemaRejected(
+                    "same schema failure"
+                )
+            if "坏规则" in request.units[0].text:
+                bad_singleton_calls += 1
+                raise MODULE.RuleModelSchemaRejected(
+                    "same schema failure"
+                )
+            return {
+                "units": [
+                    {
+                        "unit_id": request.units[0].unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "一般说明。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        failed = next(
+            outcome
+            for outcome in result.unit_outcomes
+            if outcome.failure_code == "RULE_MODEL_SCHEMA_REJECTED"
+        )
+        self.assertEqual(failed.disposition, "UNSUPPORTED")
+        self.assertEqual(bad_singleton_calls, 1)
+
+    def test_repeated_identical_evidence_failure_does_not_retry_singleton(
+        self,
+    ) -> None:
+        text = (
+            "第一条 正常说明\n学校地址在长沙。\n"
+            "第二条 坏证据\n某条证据无法唯一定位。\n"
+            "第三条 正常说明\n学校地址在广州。\n"
+        )
+        bad_singleton_calls = 0
+
+        def respond(request):
+            nonlocal bad_singleton_calls
+            if len(request.units) > 1:
+                raise MODULE.RuleEvidenceAmbiguous(
+                    "same evidence failure"
+                )
+            if "坏证据" in request.units[0].text:
+                bad_singleton_calls += 1
+                raise MODULE.RuleEvidenceAmbiguous(
+                    "same evidence failure"
+                )
+            return {
+                "units": [
+                    {
+                        "unit_id": request.units[0].unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "一般说明。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        failed = next(
+            outcome
+            for outcome in result.unit_outcomes
+            if outcome.failure_code == "EVIDENCE_QUOTE_AMBIGUOUS"
+        )
+        self.assertEqual(failed.disposition, "UNSUPPORTED")
+        self.assertEqual(bad_singleton_calls, 1)
+
+    def test_schema_failure_isolates_reported_unit_without_binary_split(
+        self,
+    ) -> None:
+        text = (
+            "第一条 正常说明\n学校地址在长沙。\n"
+            "第二条 坏规则\n某项尚不受支持的资格要求。\n"
+            "第三条 正常说明\n学校地址在广州。\n"
+        )
+
+        def respond(request):
+            bad = next(
+                (
+                    unit
+                    for unit in request.units
+                    if "坏规则" in unit.text
+                ),
+                None,
+            )
+            if bad is not None:
+                raise MODULE.RuleModelSchemaRejected(
+                    "供应商输出不符合已注册 response schema",
+                    invalid_unit_ids=(bad.unit_id,),
+                )
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "一般说明。",
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        for concurrency in (1, 2):
+            with self.subTest(concurrency=concurrency):
+                model = ScriptedUnitModel(respond)
+                request = source_unit_request(text, model)
+                request = replace(
+                    request,
+                    policy=replace(
+                        request.policy,
+                        batch_concurrency=concurrency,
+                    ),
+                )
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v1"
+                ).extractor.extract(request)
+
+                self.assertTrue(result.succeeded, result.failure)
+                self.assertEqual(
+                    [
+                        len(model_request.units)
+                        for model_request in model.requests
+                    ],
+                    [3, 2],
+                )
+                failed = next(
+                    outcome
+                    for outcome in result.unit_outcomes
+                    if outcome.failure_code
+                    == "RULE_MODEL_SCHEMA_REJECTED"
+                )
+                self.assertEqual(
+                    {
+                        outcome.disposition
+                        for outcome in result.unit_outcomes
+                        if outcome.unit_id != failed.unit_id
+                    },
+                    {"NOT_RELEVANT"},
+                )
+                self.assertIn("坏规则", next(
+                    unit.text
+                    for unit in result.source_units.units
+                    if unit.unit_id == failed.unit_id
+                ))
+
+    def test_school_level_model_request_does_not_receive_plan_context(
+        self,
+    ) -> None:
         text = "第一条 外语要求\n商务英语专业限招英语语种考生。\n"
 
         def respond(request):
-            self.assertIn("商务英语", request.candidate_plan_text)
-            self.assertNotIn(
-                "计算机科学与技术",
-                request.candidate_plan_text,
-            )
-            self.assertFalse(
-                any(
-                    "|英语|" in f"|{line}|"
-                    for line in request.candidate_plan_text.splitlines()
-                ),
-                request.candidate_plan_text,
-            )
+            self.assertEqual(request.candidate_plan_text, "")
             unit = request.units[0]
             return {
                 "units": [
@@ -994,6 +1216,275 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(advisory["major_names"], ["农学", "园艺"])
         self.assertTrue(advisory["advisory_key"].startswith("advisory_"))
         self.assertEqual(result.candidates, ())
+
+    def test_named_advisory_rebuilds_incomplete_major_scope_evidence(
+        self,
+    ) -> None:
+        raw_major_names = [
+            "生物工程",
+            "动物科学",
+            "动物医学",
+            "应用心理学",
+            "生态学",
+            "食品科学与工程（含中外合作办学）",
+            "农学",
+            "园艺",
+            "植物保护",
+            "茶学",
+            "农业资源与环境",
+            "水产养殖学",
+            "材料化学",
+            "环境工程",
+            "体育教育",
+            "视觉传达设计",
+            "环境设计",
+            "产品设计",
+        ]
+        text = (
+            "第一章 招生专业及录取要求\n"
+            "第十六条 体检提醒\n"
+            "2、色盲、色弱谨慎填报的专业："
+            + "、".join(raw_major_names)
+            + "。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "谨慎填报" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "章节标题。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": "色盲、色弱",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": list(raw_major_names),
+                                "audience_field": (
+                                    "physical_exam.color_vision"
+                                ),
+                                "audience_values": [
+                                    "COLOR_WEAK",
+                                    "COLOR_BLIND",
+                                ],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "生物工程、动物科学",
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "学校体检提醒。",
+                    }
+                )
+            return {
+                "units": units,
+            }
+
+        model = ScriptedUnitModel(respond)
+        request = source_unit_request(
+            text,
+            model,
+            extraction_version="source-unit-v3",
+            prompt_version="v5",
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                profile_fields={
+                    "physical_exam.color_vision": {
+                        "value_type": "STRING",
+                        "allowed_values": [
+                            "NORMAL",
+                            "COLOR_WEAK",
+                            "COLOR_BLIND",
+                        ],
+                    },
+                },
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        outcome = next(
+            outcome
+            for outcome in result.unit_outcomes
+            if outcome.disposition == "ADVISORY"
+        )
+        self.assertEqual(outcome.disposition, "ADVISORY")
+        advisory = outcome.advisories[0]
+        self.assertEqual(
+            advisory["major_names"],
+            [
+                *raw_major_names[:5],
+                "食品科学与工程",
+                *raw_major_names[6:],
+            ],
+        )
+        scope_evidence = next(
+            item
+            for item in advisory["evidence"]
+            if item["role"] == "MAJOR_SCOPE"
+        )
+        source_unit = next(
+            unit
+            for unit in model.requests[0].units
+            if "谨慎填报" in unit.text
+        )
+        self.assertEqual(
+            scope_evidence["quote"],
+            source_unit.text[
+                scope_evidence["start_offset"]:
+                scope_evidence["end_offset"]
+            ],
+        )
+        for name in raw_major_names:
+            self.assertIn(name, scope_evidence["quote"])
+        self.assertEqual(len(model.requests), 1)
+
+    def test_partial_batch_reuses_valid_unit_and_isolates_bad_advisory(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 学校地址\n"
+            "学校地址在长沙。\n"
+            "第二条 体检提醒\n"
+            "色盲、色弱谨慎填报的专业：农学、园艺。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "谨慎填报" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "地址与资格无关。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": "色盲、色弱",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["农学", "不存在的专业"],
+                                "audience_field": (
+                                    "physical_exam.color_vision"
+                                ),
+                                "audience_values": [
+                                    "COLOR_WEAK",
+                                    "COLOR_BLIND",
+                                ],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "体检提醒。",
+                    }
+                )
+            return {"units": units}
+
+        for concurrency in (1, 2):
+            with self.subTest(concurrency=concurrency):
+                model = ScriptedUnitModel(respond)
+                request = source_unit_request(
+                    text,
+                    model,
+                    extraction_version="source-unit-v3",
+                    prompt_version="v5",
+                )
+                request = replace(
+                    request,
+                    policy=replace(
+                        request.policy,
+                        batch_concurrency=concurrency,
+                        profile_fields={
+                            "physical_exam.color_vision": {
+                                "value_type": "STRING",
+                                "allowed_values": [
+                                    "NORMAL",
+                                    "COLOR_WEAK",
+                                    "COLOR_BLIND",
+                                ],
+                            },
+                        },
+                    ),
+                )
+
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v3"
+                ).extractor.extract(request)
+
+                self.assertTrue(result.succeeded, result.failure)
+                self.assertEqual(
+                    [len(item.units) for item in model.requests],
+                    [2, 1],
+                )
+                outcomes = {
+                    outcome.unit_id: outcome
+                    for outcome in result.unit_outcomes
+                }
+                good = next(
+                    outcome
+                    for outcome in outcomes.values()
+                    if outcome.disposition == "NOT_RELEVANT"
+                )
+                failed = next(
+                    outcome
+                    for outcome in outcomes.values()
+                    if outcome.unit_id != good.unit_id
+                )
+                self.assertEqual(failed.disposition, "UNSUPPORTED")
+                self.assertEqual(
+                    failed.failure_code,
+                    "RULE_MODEL_OUTPUT_MALFORMED",
+                )
+                self.assertIn("不存在的专业", failed.failure_message)
+                self.assertIn(failed.unit_id, failed.failure_message)
 
     def test_rule_and_language_advisory_can_coexist_in_one_unit(self) -> None:
         text = (
@@ -1568,6 +2059,78 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             advisory["evidence"][1]["quote"],
         )
 
+    def test_named_major_advisory_survives_deferred_province_binding(
+        self,
+    ) -> None:
+        text = (
+            "第一章 录取规则\n"
+            "第一条 外语授课提醒\n"
+            "交通运输类部分课程采用英语授课，"
+            "非英语考生慎重报考。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            quote = unit.text
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "LANGUAGE",
+                                "condition_text": "非英语考生慎重报考",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["交通运输类"],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "外语授课提醒。",
+                    }
+                ]
+            }
+
+        request = source_unit_request(text, ScriptedUnitModel(respond))
+        request = replace(
+            request,
+            charter=replace(request.charter, provinces=("广东",)),
+            plan=replace(
+                request.plan,
+                rows=(),
+                province_adapter=None,
+                binding_deferred_reason=(
+                    "PROVINCE_BINDING_DEFERRED:广东:2025"
+                ),
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = next(
+            advisory
+            for outcome in result.unit_outcomes
+            for advisory in outcome.advisories
+        )
+        self.assertEqual(advisory["major_names"], ["交通运输类"])
+
     def test_unscoped_health_enforcement_is_not_reclassified_as_irrelevant(
         self,
     ) -> None:
@@ -1606,6 +2169,10 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(outcome.disposition, "UNSUPPORTED")
         self.assertEqual(outcome.failure_code, "RULE_MODEL_UNSUPPORTED")
+        self.assertEqual(
+            outcome.disposition_source,
+            "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT",
+        )
         self.assertIn("未明确可执行条件与专业范围", outcome.review_note)
         self.assertEqual(outcome.advisories, ())
 
@@ -1866,6 +2433,90 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         ]
         self.assertEqual(len(requested_texts), 1)
         self.assertIn("英语专业限招英语语种考生", requested_texts[0])
+
+    def test_public_funded_teacher_plan_skips_model_as_out_of_scope(
+        self,
+    ) -> None:
+        text = (
+            "第十六条 通过广东省公费定向培养粤东粤西粤北地区中小学教师"
+            "专项计划招生录取至学校的定向培养考生，单独院校专业组招生。"
+            "毕业后由培养计划来源地教育行政部门派遣到定向县（市、区）"
+            "定向服务单位任教不少于6年。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda _request: self.fail("model must not be called")
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertIn(
+            "公费定向",
+            result.unit_outcomes[0].review_note,
+        )
+        self.assertEqual(model.requests, [])
+
+    def test_high_level_sports_team_skips_model_as_out_of_scope(
+        self,
+    ) -> None:
+        text = (
+            "第二十五条 高水平运动队考生，体育专业全国统测成绩入围，"
+            "高考文化课成绩达到生源省份普通类本科批次录取控制分数线"
+            "的80%，根据招生计划按体育专业全国统测成绩择优录取至"
+            "体育教育专业。更多详情见学校招生简章。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda _request: self.fail("model must not be called")
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertIn(
+            "高水平运动队",
+            result.unit_outcomes[0].review_note,
+        )
+        self.assertEqual(model.requests, [])
+
+    def test_application_preference_only_rule_skips_model_as_not_relevant(
+        self,
+    ) -> None:
+        text = (
+            "第二十六条 特殊教育（师范）专业仅招收有填报该专业志愿的"
+            "考生。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda _request: self.fail("model must not be called")
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "NOT_RELEVANT",
+        )
+        self.assertIn(
+            "填报该专业志愿",
+            result.unit_outcomes[0].review_note,
+        )
+        self.assertEqual(model.requests, [])
 
     def test_special_admission_referral_types_are_out_of_v1_scope(
         self,
@@ -2274,6 +2925,201 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertIsNone(advisory["audience_field"])
         self.assertEqual(result.candidates, ())
 
+    def test_school_wide_language_advisory_accepts_explicit_school_scope(
+        self,
+    ) -> None:
+        text = (
+            "第二十七条 学校公共外语必修课为英语，新生入学后修读的外语"
+            "仅限英语，请非英语语种考生慎重报考。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": unit.text,
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "全校外语培养提醒。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(advisory["kind"], "LANGUAGE")
+        self.assertEqual(
+            advisory["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
+        self.assertEqual(advisory["major_names"], [])
+        self.assertEqual(
+            [item["role"] for item in advisory["evidence"]],
+            ["CONDITION", "MAJOR_SCOPE"],
+        )
+
+    def test_evidence_quote_disambiguates_complete_list_items(self) -> None:
+        text = (
+            "第三十条 外语要求\n"
+            "限招英语语种考生的专业：人文地理与城乡规划、城乡规划、"
+            "化学、化学工程与工艺。\n"
+        )
+        major_names = [
+            "人文地理与城乡规划",
+            "城乡规划",
+            "化学",
+            "化学工程与工艺",
+        ]
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "overlapping-major-names",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": major_names,
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": name,
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": name,
+                                            }
+                                        ],
+                                    }
+                                    for name in major_names
+                                ],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "限招英语语种考生的专业",
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "人文地理与城乡规划、城乡规划、"
+                                            "化学、化学工程与工艺"
+                                        ),
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "专业清单包含重叠名称。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        rule = result.candidates[0]["normalized_rule"]
+        scope_items = {
+            item["source_name"]: item
+            for item in rule["major_scope_items"]
+        }
+        unit_text = next(
+            unit.text
+            for unit in result.source_units.units
+            if "人文地理与城乡规划" in unit.text
+        )
+        self.assertEqual(
+            scope_items["城乡规划"]["evidence"][0]["start_offset"],
+            unit_text.index("、城乡规划、") + 1,
+        )
+        self.assertEqual(
+            scope_items["化学"]["evidence"][0]["start_offset"],
+            unit_text.index("、化学、") + 1,
+        )
+
+    def test_lens_degree_soft_rule_becomes_advisory_without_model(
+        self,
+    ) -> None:
+        text = (
+            "第三十条 4.任何一眼矫正到4.8镜片度数大于800度的，"
+            "不宜就读地理科学、人文地理与城乡规划、地理信息科学专业。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda _request: self.fail("model must not be called")
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(source_unit_request(text, model))
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(outcome.disposition, "ADVISORY")
+        advisory = outcome.advisories[0]
+        self.assertEqual(advisory["kind"], "HEALTH")
+        self.assertEqual(
+            advisory["condition_text"],
+            "任何一眼矫正到4.8镜片度数大于800度",
+        )
+        self.assertEqual(
+            advisory["major_names"],
+            [
+                "地理科学",
+                "人文地理与城乡规划",
+                "地理信息科学",
+            ],
+        )
+        self.assertEqual(advisory["scope_basis"], "NAMED_MAJORS")
+        self.assertIsNone(advisory["audience_field"])
+        self.assertEqual(advisory["audience_values"], [])
+
     def test_policy_scoped_health_advisory_requires_no_major_scope(
         self,
     ) -> None:
@@ -2561,7 +3407,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertTrue(result.succeeded)
         self.assertEqual(
             [len(request.units) for request in model.requests],
-            [2, 1, 1],
+            [2, 1],
         )
         self.assertEqual(
             [outcome.disposition for outcome in result.unit_outcomes],
@@ -5487,6 +6333,201 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(
             candidate["scope_compilation"]["offers"],
             [],
+        )
+
+    def test_school_level_semantic_rule_ignores_deferred_province_binding(
+        self,
+    ) -> None:
+        text = (
+            "第二十四条 体检要求\n"
+            "不招色盲的专业：美术学、城乡规划。\n"
+        )
+
+        def respond(request):
+            return semantic_rule_output(
+                request.units[0],
+                major_names=["美术学", "城乡规划"],
+                requirement={
+                    "kind": "FORBIDDEN_VALUES",
+                    "field": "physical_exam.color_vision",
+                    "values": ["COLOR_BLIND"],
+                },
+                required_profile_fields=[
+                    "physical_exam.color_vision"
+                ],
+                rule_key="guangdong-color-blind",
+                reason_code="COLOR_BLIND_RESTRICTED",
+            )
+
+        request = source_unit_request(
+            text,
+            ScriptedUnitModel(respond),
+            extraction_version="source-unit-v3",
+            prompt_version="v6",
+            schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+        )
+        request = replace(
+            request,
+            charter=replace(request.charter, provinces=("广东",)),
+            plan=MODULE.EnrollmentPlanSnapshot(
+                rows=(),
+                province_adapter=None,
+                binding_deferred_reason=(
+                    "PROVINCE_BINDING_DEFERRED:广东:2025"
+                ),
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertFalse(candidate["requires_manual_review"])
+        self.assertTrue(candidate.get("rule_template_id"))
+        self.assertEqual(len(result.rule_templates), 1)
+        self.assertNotIn(
+            "province",
+            candidate["normalized_rule"]["scope"],
+        )
+
+    def test_semantic_color_discrimination_accepts_single_color_text(
+        self,
+    ) -> None:
+        text = (
+            "第二十四条 体检要求\n"
+            "不招单色识别不全者的专业：计算机科学与技术。\n"
+        )
+
+        def respond(request):
+            return semantic_rule_output(
+                request.units[0],
+                major_names=["计算机科学与技术"],
+                requirement={
+                    "kind": "FORBIDDEN_VALUES",
+                    "field": "physical_exam.color_discrimination",
+                    "values": ["IMPAIRED"],
+                },
+                required_profile_fields=[
+                    "physical_exam.color_discrimination"
+                ],
+                rule_key="single-color-impaired",
+                reason_code="COLOR_DISCRIMINATION_IMPAIRED",
+            )
+
+        request = source_unit_request(
+            text,
+            ScriptedUnitModel(respond),
+            extraction_version="source-unit-v3",
+            prompt_version="v6",
+            schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertEqual(
+            candidate["normalized_rule"]["expression"],
+            {
+                "op": "EQ",
+                "field": "physical_exam.color_discrimination",
+                "value": "IMPAIRED",
+            },
+        )
+        self.assertEqual(len(result.rule_templates), 1)
+
+    def test_semantic_required_fields_are_derived_from_requirement(
+        self,
+    ) -> None:
+        text = (
+            "第二十四条 体检要求\n"
+            "不招色盲色弱的专业：化学。\n"
+        )
+
+        def respond(request):
+            return semantic_rule_output(
+                request.units[0],
+                major_names=["化学"],
+                requirement={
+                    "kind": "ALL",
+                    "requirements": [
+                        {
+                            "kind": "FORBIDDEN_VALUES",
+                            "field": "physical_exam.color_vision",
+                            "values": ["COLOR_BLIND"],
+                        },
+                        {
+                            "kind": "FORBIDDEN_VALUES",
+                            "field": "physical_exam.color_vision",
+                            "values": ["COLOR_WEAK"],
+                        },
+                    ],
+                },
+                required_profile_fields=[
+                    "physical_exam.color_vision",
+                    "physical_exam.color_discrimination",
+                ],
+                rule_key="color-blind-or-weak",
+                reason_code="COLOR_VISION_RESTRICTED",
+            )
+
+        request = source_unit_request(
+            text,
+            ScriptedUnitModel(respond),
+            extraction_version="source-unit-v3",
+            prompt_version="v6",
+            schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertFalse(candidate["requires_manual_review"])
+        self.assertEqual(
+            candidate["normalized_rule"]["required_profile_fields"],
+            ["physical_exam.color_vision"],
+        )
+        self.assertEqual(len(result.rule_templates), 1)
+
+    def test_named_art_subject_score_is_out_of_v1_scope(self) -> None:
+        text = (
+            "其中播音与主持艺术专业在广东省招生要求术科成绩"
+            "不低于230分。"
+        )
+        model = ScriptedUnitModel(
+            lambda _request: self.fail("model must not be called")
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v3",
+                prompt_version="v6",
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertIn(
+            "艺术",
+            result.unit_outcomes[0].review_note,
         )
 
     def test_v3_merges_llm_and_deterministic_major_name_variants(

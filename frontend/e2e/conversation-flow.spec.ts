@@ -126,6 +126,45 @@ test("collects a profile, confirms it and opens the formal report", async ({
       });
       return;
     }
+    if (url.pathname === "/v1/profile-scope:resolve") {
+      const input = request.postDataJSON() as {
+        text?: string;
+        province?: string;
+        category?: string;
+        batch?: string;
+      };
+      const province =
+        input.province || (/湖南/.test(input.text ?? "") ? "湖南" : "");
+      const category =
+        input.category || (province === "湖南" ? "物理类" : "");
+      const batch =
+        input.batch || (province === "湖南" ? "本科批" : "");
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          session_id: "00000000-0000-0000-0000-000000000101",
+          status: province ? "READY" : "NEED_PROVINCE",
+          message: province
+            ? "当前报考范围可用。"
+            : "请提供你在哪个省市参加高考。",
+          province,
+          application_year: 2025,
+          category,
+          batch,
+          supported_year: 2025,
+          available_scopes: [
+            {
+              province: "湖南",
+              application_year: 2025,
+              category: "物理类",
+              batch: "本科批",
+            },
+          ],
+        }),
+      });
+      return;
+    }
     if (url.pathname === "/v1/sessions" && request.method() === "GET") {
       await route.fulfill({
         status: 200,
@@ -210,6 +249,14 @@ test("collects a profile, confirms it and opens the formal report", async ({
         body: JSON.stringify(
           confirmed ? formalRunView("run-conversation") : waitingRunView(),
         ),
+      });
+      return;
+    }
+    if (url.pathname === "/v1/runs/run-conversation/events") {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: "",
       });
       return;
     }
@@ -762,6 +809,11 @@ function waitingRunView() {
           state: "PROVIDED",
           source: "USER",
           stringValue: "湖南",
+        },
+        application_year: {
+          state: "PROVIDED",
+          source: "USER",
+          intValue: 2025,
         },
         category: {
           state: "PROVIDED",

@@ -105,11 +105,17 @@ SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
     SEMANTIC_RULES_VERSION_V3,
 }
 SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
-SOURCE_UNIT_PROMPT_VERSION = "v5"
+SOURCE_UNIT_PROMPT_VERSION = "v6"
 SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v4"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
-SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v5"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v7"
+DETERMINISTIC_LENS_DEGREE_DISPOSITION_SOURCE = (
+    "DETERMINISTIC_LENS_DEGREE_ADVISORY_V1"
+)
+DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT_DISPOSITION_SOURCE = (
+    "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT"
+)
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 TERMINAL_EVIDENCE_PUNCTUATION = frozenset("。！？；.!?;")
 _CLAUSE_ITEM_PREFIX_RE = re.compile(
@@ -126,6 +132,36 @@ _EXCEPTION_FORBIDDEN_CUES_RE = re.compile(
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+_EVIDENCE_BOUNDARY_CHARS = frozenset(
+    " \t\r\n、，,。；;：:!?！？()（）[]【】{}<>《》“”\"'·/|"
+)
+
+
+def _unique_boundary_evidence_start(
+    source_text: str,
+    quote: str,
+) -> int | None:
+    starts: list[int] = []
+    cursor = 0
+    while True:
+        start = source_text.find(quote, cursor)
+        if start < 0:
+            break
+        end = start + len(quote)
+        before_ok = (
+            start == 0
+            or source_text[start - 1] in _EVIDENCE_BOUNDARY_CHARS
+        )
+        after_ok = (
+            end == len(source_text)
+            or source_text[end] in _EVIDENCE_BOUNDARY_CHARS
+        )
+        if before_ok and after_ok:
+            starts.append(start)
+        cursor = start + 1
+    return starts[0] if len(starts) == 1 else None
 
 
 def _complete_evidence_quote(source_text: str, quote: str) -> str:
@@ -320,6 +356,15 @@ class RuleModelTransportError(RuleModelInfrastructureError):
 class RuleModelSchemaRejected(RuleModelRecoverableError):
     code = "RULE_MODEL_SCHEMA_REJECTED"
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        invalid_unit_ids: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.invalid_unit_ids = tuple(invalid_unit_ids)
+
 
 class RuleModelTimeout(RuleModelTransportError):
     code = "RULE_MODEL_TIMEOUT"
@@ -468,7 +513,118 @@ class _OriginalBatchAttemptBudget:
     batch_attempts: int = 0
     transport_retries: int = 0
     unit_attempts: dict[str, int] = field(default_factory=dict)
+    deterministic_failure_attempts: dict[tuple[str, str, str], int] = field(
+        default_factory=dict
+    )
     recovery_path: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _deterministic_failure_fingerprint(
+    exc: Exception,
+    code: str,
+) -> tuple[str, str] | None:
+    if not isinstance(
+        exc,
+        (
+            RuleModelSchemaRejected,
+            RuleEvidenceAmbiguous,
+            RuleModelOutputMalformed,
+            RuleUnitSetMismatch,
+        ),
+    ):
+        return None
+    return (
+        code or type(exc).__name__,
+        str(exc),
+    )
+
+
+def _record_deterministic_failure_attempt(
+    budget: _OriginalBatchAttemptBudget,
+    units: tuple[RuleSourceUnit, ...],
+    exc: Exception,
+    code: str,
+) -> None:
+    if isinstance(exc, RulePartialModelOutput):
+        allowed = {unit.unit_id for unit in units}
+        for unit_id, failure_code, failure_message, _, _ in exc.failures:
+            if unit_id not in allowed:
+                continue
+            key = (
+                unit_id,
+                failure_code or "RULE_MODEL_OUTPUT_MALFORMED",
+                failure_message,
+            )
+            budget.deterministic_failure_attempts[key] = (
+                budget.deterministic_failure_attempts.get(key, 0) + 1
+            )
+        return
+    fingerprint = _deterministic_failure_fingerprint(exc, code)
+    if fingerprint is None:
+        return
+    for unit in units:
+        key = (unit.unit_id, *fingerprint)
+        budget.deterministic_failure_attempts[key] = (
+            budget.deterministic_failure_attempts.get(key, 0) + 1
+        )
+
+
+def _deterministic_failure_repeated_for_unit(
+    budget: _OriginalBatchAttemptBudget,
+    unit_id: str,
+    exc: Exception,
+    code: str,
+) -> bool:
+    fingerprint = _deterministic_failure_fingerprint(exc, code)
+    if fingerprint is None:
+        return False
+    return (
+        budget.deterministic_failure_attempts.get(
+            (unit_id, *fingerprint),
+            0,
+        )
+        >= 2
+    )
+
+
+def _matched_schema_unit_ids(
+    exc: Exception,
+    units: tuple[RuleSourceUnit, ...],
+) -> tuple[str, ...]:
+    if not isinstance(exc, RuleModelSchemaRejected):
+        return ()
+    invalid = set(exc.invalid_unit_ids)
+    if not invalid:
+        return ()
+    return tuple(
+        unit.unit_id
+        for unit in units
+        if unit.unit_id in invalid
+    )
+
+
+def _partial_model_output_units(
+    units: tuple[RuleSourceUnit, ...],
+    partial: RulePartialModelOutput,
+) -> tuple[
+    tuple[RuleSourceUnit, ...],
+    tuple[RuleUnitOutcome, ...],
+    tuple[RuleSourceUnit, ...],
+]:
+    outcomes_by_id = {
+        outcome.unit_id: outcome
+        for outcome in partial.outcomes
+    }
+    valid_units = tuple(
+        unit for unit in units if unit.unit_id in outcomes_by_id
+    )
+    valid_outcomes = tuple(
+        outcomes_by_id[unit.unit_id] for unit in valid_units
+    )
+    failed_units = tuple(
+        unit for unit in units if unit.unit_id not in outcomes_by_id
+    )
+    return valid_units, valid_outcomes, failed_units
 
 
 @dataclass(frozen=True)
@@ -889,16 +1045,16 @@ def _compile_semantic_requirement(
     if (
         not isinstance(declared_fields, list)
         or any(not isinstance(field, str) for field in declared_fields)
-        or set(declared_fields) != set(compiled.required_fields)
     ):
         _mark_requirement_needs_review(
             rule,
             [
-                "required_profile_fields must match requirement fields: "
-                + ", ".join(compiled.required_fields)
+                "required_profile_fields must be an array of strings"
             ],
         )
         return
+    # requirement 是受控语义事实，所需画像字段由确定性编译器推导。
+    # 模型给出的字段清单只能作为输入声明，不能覆盖或阻断编译结果。
     rule["required_profile_fields"] = list(compiled.required_fields)
     rule["expression"] = compiled.expression
     rule["semantic_compilation"] = compiled.semantic_compilation
@@ -932,6 +1088,7 @@ def _uses_semantic_requirement_contract(
         policy.schema_key == SOURCE_UNIT_SCHEMA_KEY
         and policy.prompt_version
         in {
+            "v5",
             SOURCE_UNIT_PROMPT_VERSION,
             SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
         }
@@ -1198,7 +1355,9 @@ def _rule_has_subject_match(rule: Any) -> bool:
 
 
 _SPECIAL_ADMISSION_TYPE = re.compile(
-    r"国家专项计划|地方专项计划|高校专项计划|公费定向师范生|"
+    r"国家专项计划|地方专项计划|高校专项计划|"
+    r"公费定向(?:培养|师范生)|教师专项计划|"
+    r"高水平运动(?:员|队)|"
     r"运动训练|足球运动|保送录取优秀运动员|港澳台考生|台湾学测|"
     r"定向就业(?:生)?|内地新疆高中班|内地西藏班|"
     r"少数民族预科(?:班|生)?"
@@ -1215,8 +1374,8 @@ def _out_of_v1_scope_reason(
     hard_cue_kinds: tuple[str, ...] = (),
 ) -> str:
     if re.search(
-        r"(?<!设计)艺术类专业[^。；]{0,120}"
-        r"(?:联考|统考|校考|专业成绩|艺术类投档成绩)",
+        r"(?<!设计)艺术[^。；]{0,30}专业[^。；]{0,120}"
+        r"(?:联考|统考|校考|术科成绩|专业成绩|艺术类投档成绩)",
         text,
     ):
         return (
@@ -1224,7 +1383,8 @@ def _out_of_v1_scope_reason(
             "不形成资格规则。"
         )
     if re.search(
-        r"体育类专业.{0,80}(?:联考|专业成绩|体育类投档成绩)",
+        r"体育类专业.{0,80}"
+        r"(?:联考|统考|术科成绩|专业成绩|体育类投档成绩)",
         text,
     ):
         return (
@@ -1232,11 +1392,24 @@ def _out_of_v1_scope_reason(
             "不形成资格规则。"
         )
     if re.search(
-        r"高水平运动员.{0,120}(?:统一测试|阳光高考平台|招生政策)",
+        r"高水平运动(?:员|队).{0,160}"
+        r"(?:全国统测|统一测试|体育专业统测|"
+        r"阳光高考平台|招生简章|招生政策|录取至)",
         text,
     ):
         return (
-            "高水平运动员特殊类型招生不在 V1 普通本科招生范围内，"
+            "高水平运动队/高水平运动员特殊类型招生不在 V1 普通本科"
+            "招生范围内，"
+            "不形成资格规则。"
+        )
+    if re.search(
+        r"(?:公费定向(?:培养|师范生)|(?:中小学)?教师专项计划)"
+        r".{0,180}"
+        r"(?:专项计划|单独院校专业组|招生录取至|定向服务|任教不少于)",
+        text,
+    ):
+        return (
+            "公费定向教师专项计划属于 V1 普通本科范围外的特殊类型招生，"
             "不形成资格规则。"
         )
     special_types = set(_SPECIAL_ADMISSION_TYPE.findall(text))
@@ -1256,12 +1429,92 @@ def _out_of_v1_scope_reason(
     return ""
 
 
+_APPLICATION_PREFERENCE_ONLY = re.compile(
+    r"(?:仅|只)(?:招收|录取)[^。；]{0,40}"
+    r"(?:填报|报考)[^。；]{0,20}专业(?:志愿)?(?:的考生)?"
+)
+
+
+def _deterministic_not_relevant_reason(text: str) -> str:
+    if _APPLICATION_PREFERENCE_ONLY.search(text):
+        return (
+            "该条款仅约束填报该专业志愿的申请行为，不形成可由考生画像"
+            "判断的资格规则。"
+        )
+    return ""
+
+
+_LENS_DEGREE_SOFT_ADVISORY = re.compile(
+    r"(?P<condition>"
+    r"(?:任何一眼矫正[^。；]{0,30}?)?"
+    r"镜片度数(?:大于|超过|不低于)\s*\d+\s*度"
+    r")"
+    r"(?:的)?[，,]?\s*(?:不宜就读|不宜报考|慎重报考)"
+    r"(?P<majors>[^。；]+)"
+)
+
+
+def _lens_degree_advisory_raw(
+    unit: RuleSourceUnit,
+) -> dict[str, Any] | None:
+    if re.search(
+        r"不招|不予录取|不得录取|不得报考|不能录取|限报|限招|仅招|只招",
+        unit.text,
+    ):
+        return None
+    match = _LENS_DEGREE_SOFT_ADVISORY.search(unit.text)
+    if match is None:
+        return None
+    scope_text = re.sub(
+        r"(?:等)?专业$",
+        "",
+        re.sub(r"[。；;]+$", "", match.group("majors").strip()),
+    )
+    major_names = list(dict.fromkeys(
+        name
+        for name in (
+            re.sub(r"(?:等)?专业$", "", item.strip()).strip()
+            for item in re.split(r"[、，,]", scope_text)
+        )
+        if name
+    ))
+    if not major_names:
+        return None
+    return {
+        "kind": "HEALTH",
+        "condition_text": match.group("condition"),
+        "scope_basis": "NAMED_MAJORS",
+        "major_names": major_names,
+        "audience_field": None,
+        "audience_values": [],
+        "evidence": [
+            {
+                "source_unit_id": unit.unit_id,
+                "quote": unit.text,
+                "role": "CONDITION",
+            },
+            {
+                "source_unit_id": unit.unit_id,
+                "quote": unit.text,
+                "role": "MAJOR_SCOPE",
+            },
+        ],
+    }
+
+
 _ADVISORY_SCOPE_INHERITANCE = re.compile(
     r"除[^。；;]{0,80}(?:列出)?专业外"
 )
 
+_ALL_MAJOR_ADVISORY_SCOPE = re.compile(
+    r"所有专业|全校专业|全部专业|不限专业|"
+    r"学校(?:公共)?外语(?:必修)?课?|"
+    r"新生入学后|全体(?:新生|学生)|全部(?:新生|学生)"
+)
+
 _LANGUAGE_ADVISORY = re.compile(
-    r"外语语种|英语授课|英文教材|英语或法语|全英文|双语教学"
+    r"外语语种|公共外语|修读的外语|外语仅限|"
+    r"英语授课|英文教材|英语或法语|全英文|双语教学"
 )
 
 _UNSCOPED_HEALTH_ENFORCEMENT = re.compile(
@@ -1287,6 +1540,86 @@ def _advisory_key(unit_id: str, advisory: Mapping[str, Any]) -> str:
         )
     )
     return "advisory_" + sha256_text(identity)[:24]
+
+
+def _advisory_major_scope_evidence_from_source(
+    unit: RuleSourceUnit,
+    major_names: Sequence[str],
+) -> dict[str, Any] | None:
+    """Locate the shortest exact source span covering all verified majors."""
+    required = list(dict.fromkeys(
+        str(name).strip()
+        for name in major_names
+        if str(name).strip()
+    ))
+    if not required:
+        return None
+    occurrences: list[tuple[int, int, str]] = []
+    for name in required:
+        start = 0
+        found = False
+        while True:
+            index = unit.text.find(name, start)
+            if index < 0:
+                break
+            occurrences.append((index, index + len(name), name))
+            found = True
+            start = index + 1
+        if not found:
+            return None
+
+    occurrences.sort(key=lambda item: (item[0], item[1], item[2]))
+    counts: dict[str, int] = {}
+    covered = 0
+    left = 0
+    best: tuple[int, int, int] | None = None
+    for right, (_, _, name) in enumerate(occurrences):
+        counts[name] = counts.get(name, 0) + 1
+        if counts[name] == 1:
+            covered += 1
+        while covered == len(required):
+            window = occurrences[left:right + 1]
+            start = min(item[0] for item in window)
+            end = max(item[1] for item in window)
+            candidate = (end - start, start, end)
+            if best is None or candidate < best:
+                best = candidate
+            left_name = occurrences[left][2]
+            counts[left_name] -= 1
+            if counts[left_name] == 0:
+                covered -= 1
+            left += 1
+
+    if best is None:
+        return None
+    _, start, end = best
+    quote = unit.text[start:end]
+    return {
+        "source_unit_id": unit.unit_id,
+        "quote": quote,
+        "role": "MAJOR_SCOPE",
+        "start_offset": start,
+        "end_offset": end,
+        "quote_sha256": sha256_text(quote),
+        "source_unit_sha256": unit.text_sha256,
+    }
+
+
+def _previous_unit_context(
+    units: Sequence[RuleSourceUnit],
+    unit_id: str,
+    fallback: str,
+) -> str:
+    for index, unit in enumerate(units):
+        if unit.unit_id != unit_id:
+            continue
+        if index == 0:
+            return fallback[-600:]
+        previous = units[index - 1]
+        return (
+            f"{previous.source_section}\n{previous.text}"
+        ).strip()[:600]
+    return fallback[-600:]
 
 
 def _inherit_advisory_major_scope(
@@ -1360,6 +1693,7 @@ def _inherit_advisory_major_scope(
             attempt_count=outcome.attempt_count,
             split_depth=outcome.split_depth,
             advisories=tuple(revised_advisories),
+            disposition_source=outcome.disposition_source,
         )
     return [
         outcome_by_unit[outcome.unit_id]
@@ -2093,7 +2427,28 @@ class SourceUnitCharterRuleExtraction:
                     review_note=reason,
                 )
             else:
-                model_units.append(unit)
+                not_relevant_reason = (
+                    _deterministic_not_relevant_reason(unit.text)
+                )
+                if not_relevant_reason:
+                    scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
+                        unit_id=unit.unit_id,
+                        disposition="NOT_RELEVANT",
+                        rules=(),
+                        evidence=(),
+                        review_note=not_relevant_reason,
+                    )
+                else:
+                    lens_outcome = (
+                        self._deterministic_lens_degree_outcome(
+                            request,
+                            unit,
+                        )
+                    )
+                    if lens_outcome is not None:
+                        scoped_outcomes[unit.unit_id] = lens_outcome
+                    else:
+                        model_units.append(unit)
         partition_units = tuple(model_units)
         original_batches = self._original_unit_batches(
             tuple(units),
@@ -3109,6 +3464,184 @@ class SourceUnitCharterRuleExtraction:
             code = str(
                 getattr(exc, "code", "RULE_MODEL_RECOVERABLE_ERROR")
             )
+            if (
+                isinstance(exc, RulePartialModelOutput)
+                and len(task.units) > 1
+            ):
+                (
+                    valid_units,
+                    valid_outcomes,
+                    failed_units,
+                ) = _partial_model_output_units(task.units, exc)
+                _record_deterministic_failure_attempt(
+                    budget,
+                    failed_units,
+                    exc,
+                    code,
+                )
+                can_retry_failed_units = bool(
+                    failed_units
+                    and task.depth
+                    < request.policy.max_split_depth
+                    and budget.job_budget.has_capacity()
+                    and budget.batch_attempts < budget.batch_limit
+                )
+                if not can_retry_failed_units:
+                    record_partial_failure(task, exc)
+                    return
+                if valid_units:
+                    positions_by_id = {
+                        unit.unit_id: position
+                        for unit, position in zip(
+                            task.units,
+                            task.positions,
+                        )
+                    }
+                    candidates_by_unit: dict[
+                        str,
+                        list[dict[str, Any]],
+                    ] = {}
+                    for candidate in exc.candidates:
+                        candidates_by_unit.setdefault(
+                            str(candidate.get("source_unit_id") or ""),
+                            [],
+                        ).append(dict(candidate))
+                    for valid_unit, valid_outcome in zip(
+                        valid_units,
+                        valid_outcomes,
+                    ):
+                        record_fragment(
+                            _ConcurrentUnitTask(
+                                batch_index=task.batch_index,
+                                units=(valid_unit,),
+                                positions=(
+                                    positions_by_id[valid_unit.unit_id],
+                                ),
+                                depth=task.depth,
+                                previous_context=task.previous_context,
+                            ),
+                            (valid_outcome,),
+                            tuple(
+                                candidates_by_unit.get(
+                                    valid_unit.unit_id,
+                                    (),
+                                )
+                            ),
+                        )
+                self._record_recovery_progress(
+                    request,
+                    code,
+                    str(exc),
+                )
+                budget.recovery_path.append(
+                    {
+                        "kind": "UNIT_ISOLATION",
+                        "failure_code": code,
+                        "depth": task.depth,
+                        "unit_ids": [
+                            unit.unit_id for unit in failed_units
+                        ],
+                    }
+                )
+                positions_by_id = {
+                    unit.unit_id: position
+                    for unit, position in zip(
+                        task.units,
+                        task.positions,
+                    )
+                }
+                for failed_unit in failed_units:
+                    enqueue(
+                        _ConcurrentUnitTask(
+                            batch_index=task.batch_index,
+                            units=(failed_unit,),
+                            positions=(
+                                positions_by_id[failed_unit.unit_id],
+                            ),
+                            depth=task.depth + 1,
+                            previous_context=_previous_unit_context(
+                                task.units,
+                                failed_unit.unit_id,
+                                task.previous_context,
+                            ),
+                        )
+                    )
+                return
+            _record_deterministic_failure_attempt(
+                budget,
+                task.units,
+                exc,
+                code,
+            )
+            matched_invalid_ids = _matched_schema_unit_ids(
+                exc,
+                task.units,
+            )
+            if len(task.units) > 1 and matched_invalid_ids:
+                invalid_id_set = set(matched_invalid_ids)
+                invalid_units = tuple(
+                    unit
+                    for unit in task.units
+                    if unit.unit_id in invalid_id_set
+                )
+                invalid_positions = tuple(
+                    task.positions[index]
+                    for index, unit in enumerate(task.units)
+                    if unit.unit_id in invalid_id_set
+                )
+                record_fragment(
+                    _ConcurrentUnitTask(
+                        batch_index=task.batch_index,
+                        units=invalid_units,
+                        positions=invalid_positions,
+                        depth=task.depth,
+                        previous_context=task.previous_context,
+                    ),
+                    self._batch_failure_outcomes(
+                        invalid_units,
+                        code,
+                        str(exc),
+                        split_depth=task.depth,
+                        budget=budget,
+                    ),
+                    (),
+                )
+                remaining_units = tuple(
+                    unit
+                    for unit in task.units
+                    if unit.unit_id not in invalid_id_set
+                )
+                remaining_positions = tuple(
+                    task.positions[index]
+                    for index, unit in enumerate(task.units)
+                    if unit.unit_id not in invalid_id_set
+                )
+                if remaining_units:
+                    self._record_recovery_progress(
+                        request,
+                        code,
+                        str(exc),
+                    )
+                    budget.recovery_path.append(
+                        {
+                            "kind": "SCHEMA_UNIT_ISOLATION",
+                            "failure_code": code,
+                            "depth": task.depth,
+                            "unit_ids": list(matched_invalid_ids),
+                        }
+                    )
+                    enqueue(
+                        _ConcurrentUnitTask(
+                            batch_index=task.batch_index,
+                            units=remaining_units,
+                            positions=remaining_positions,
+                            depth=task.depth + 1,
+                            previous_context=task.previous_context,
+                        )
+                    )
+                else:
+                    finish_batch_if_done(task.batch_index)
+                return
             if len(task.units) > 1:
                 if (
                     stop_requested()
@@ -3178,6 +3711,12 @@ class SourceUnitCharterRuleExtraction:
                 and units_with_remaining_budget(task)
                 and budget.batch_attempts < budget.batch_limit
                 and budget.job_budget.has_capacity()
+                and not _deterministic_failure_repeated_for_unit(
+                    budget,
+                    task.units[0].unit_id,
+                    exc,
+                    code,
+                )
                 and not self._unit_has_deterministic_physical_rules(
                     request,
                     task.units[0],
@@ -3802,6 +4341,7 @@ class SourceUnitCharterRuleExtraction:
                 attempt_count=outcome.attempt_count,
                 split_depth=outcome.split_depth,
                 advisories=outcome.advisories,
+                disposition_source=outcome.disposition_source,
             )
         order = {unit.unit_id: index for index, unit in enumerate(units)}
         merged.sort(
@@ -3862,6 +4402,7 @@ class SourceUnitCharterRuleExtraction:
                 attempt_count=outcome.attempt_count,
                 split_depth=outcome.split_depth,
                 advisories=outcome.advisories,
+                disposition_source=outcome.disposition_source,
             )
         return (
             [outcome_by_unit[outcome.unit_id] for outcome in outcomes],
@@ -4019,6 +4560,7 @@ class SourceUnitCharterRuleExtraction:
                 attempt_count=outcome.attempt_count,
                 split_depth=outcome.split_depth,
                 advisories=outcome.advisories,
+                disposition_source=outcome.disposition_source,
             )
         order = {unit.unit_id: index for index, unit in enumerate(units)}
         merged.sort(
@@ -4535,6 +5077,170 @@ class SourceUnitCharterRuleExtraction:
                 continue
             except RuleModelRecoverableError as exc:
                 code = str(getattr(exc, "code", "RULE_MODEL_RECOVERABLE_ERROR"))
+                if (
+                    isinstance(exc, RulePartialModelOutput)
+                    and len(units) > 1
+                ):
+                    (
+                        _valid_units,
+                        valid_outcomes,
+                        failed_units,
+                    ) = _partial_model_output_units(units, exc)
+                    _record_deterministic_failure_attempt(
+                        budget,
+                        failed_units,
+                        exc,
+                        code,
+                    )
+                    can_retry_failed_units = bool(
+                        failed_units
+                        and depth < request.policy.max_split_depth
+                        and budget.job_budget.has_capacity()
+                        and budget.batch_attempts < budget.batch_limit
+                    )
+                    if can_retry_failed_units:
+                        self._record_recovery_progress(
+                            request,
+                            code,
+                            str(exc),
+                        )
+                        budget.recovery_path.append(
+                            {
+                                "kind": "UNIT_ISOLATION",
+                                "failure_code": code,
+                                "depth": depth,
+                                "unit_ids": [
+                                    unit.unit_id
+                                    for unit in failed_units
+                                ],
+                            }
+                        )
+                        outcomes_by_id = {
+                            outcome.unit_id: outcome
+                            for outcome in valid_outcomes
+                        }
+                        merged_candidates = list(exc.candidates)
+                        for failed_unit in failed_units:
+                            (
+                                retry_outcomes,
+                                retry_candidates,
+                                budget,
+                            ) = self._extract_batch(
+                                request,
+                                (failed_unit,),
+                                snapshot,
+                                depth=depth + 1,
+                                previous_context=_previous_unit_context(
+                                    units,
+                                    failed_unit.unit_id,
+                                    previous_context,
+                                ),
+                                budget=budget,
+                            )
+                            outcomes_by_id.update(
+                                {
+                                    outcome.unit_id: outcome
+                                    for outcome in retry_outcomes
+                                }
+                            )
+                            merged_candidates.extend(retry_candidates)
+                        ordered_outcomes = tuple(
+                            outcomes_by_id[unit.unit_id]
+                            for unit in units
+                            if unit.unit_id in outcomes_by_id
+                        )
+                        if len(ordered_outcomes) == len(units):
+                            return (
+                                ordered_outcomes,
+                                merged_candidates,
+                                budget,
+                            )
+                    partial_outcomes, partial_candidates = (
+                        self._partial_model_output_result(units, exc)
+                    )
+                    return (
+                        partial_outcomes,
+                        partial_candidates,
+                        budget,
+                    )
+                _record_deterministic_failure_attempt(
+                    budget,
+                    units,
+                    exc,
+                    code,
+                )
+                matched_invalid_ids = _matched_schema_unit_ids(
+                    exc,
+                    units,
+                )
+                if len(units) > 1 and matched_invalid_ids:
+                    invalid_id_set = set(matched_invalid_ids)
+                    failures_by_id = {
+                        unit.unit_id: self._failure_outcome(
+                            unit.unit_id,
+                            code,
+                            str(exc),
+                            attempt_count=budget.unit_attempts.get(
+                                unit.unit_id,
+                                0,
+                            ),
+                            split_depth=depth,
+                        )
+                        for unit in units
+                        if unit.unit_id in invalid_id_set
+                    }
+                    remaining_units = tuple(
+                        unit
+                        for unit in units
+                        if unit.unit_id not in invalid_id_set
+                    )
+                    remaining_outcomes: tuple[
+                        RuleUnitOutcome, ...
+                    ] = ()
+                    remaining_candidates: list[dict[str, Any]] = []
+                    if remaining_units:
+                        self._record_recovery_progress(
+                            request,
+                            code,
+                            str(exc),
+                        )
+                        budget.recovery_path.append(
+                            {
+                                "kind": "SCHEMA_UNIT_ISOLATION",
+                                "failure_code": code,
+                                "depth": depth,
+                                "unit_ids": list(
+                                    matched_invalid_ids
+                                ),
+                            }
+                        )
+                        (
+                            remaining_outcomes,
+                            remaining_candidates,
+                            budget,
+                        ) = self._extract_batch(
+                            request,
+                            remaining_units,
+                            snapshot,
+                            depth=depth + 1,
+                            previous_context=previous_context,
+                            budget=budget,
+                        )
+                    outcomes_by_id = {
+                        outcome.unit_id: outcome
+                        for outcome in remaining_outcomes
+                    }
+                    outcomes_by_id.update(failures_by_id)
+                    return (
+                        tuple(
+                            outcomes_by_id[
+                                unit.unit_id
+                            ]
+                            for unit in units
+                        ),
+                        remaining_candidates,
+                        budget,
+                    )
                 if len(units) > 1:
                     if (
                         depth >= request.policy.max_split_depth
@@ -4613,6 +5319,12 @@ class SourceUnitCharterRuleExtraction:
                     < request.policy.max_singleton_attempts
                     and self._batch_can_attempt(units, budget)
                     and budget.job_budget.has_capacity()
+                    and not _deterministic_failure_repeated_for_unit(
+                        budget,
+                        units[0].unit_id,
+                        exc,
+                        code,
+                    )
                     and not self._unit_has_deterministic_physical_rules(
                         request,
                         units[0],
@@ -4810,9 +5522,9 @@ class SourceUnitCharterRuleExtraction:
                 application_year=request.charter.application_year,
                 units=tuple(model_units),
                 profile_fields=request.policy.profile_fields,
-                candidate_plan_text=_candidate_plan_text(
-                    _relevant_plan_rows(units, request.plan.rows)
-                ),
+                # 学校级规则抽取只处理原文条件和专业范围语义；省份计划
+                # 绑定必须留到规则集投影阶段。
+                candidate_plan_text="",
                 extraction_skill=request.policy.extraction_skill,
                 prompt_key=request.policy.prompt_key,
                 prompt_version=request.policy.prompt_version,
@@ -5256,8 +5968,42 @@ class SourceUnitCharterRuleExtraction:
                 attempt_count=attempt_count,
                 split_depth=split_depth,
                 advisories=tuple(advisories),
+                disposition_source=(
+                    DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT_DISPOSITION_SOURCE
+                    if forced_unscoped_health_exception
+                    else ""
+                ),
             ),
             candidates,
+        )
+
+    def _deterministic_lens_degree_outcome(
+        self,
+        request: CharterRuleExtractionRequest,
+        unit: RuleSourceUnit,
+    ) -> RuleUnitOutcome | None:
+        raw = _lens_degree_advisory_raw(unit)
+        if raw is None:
+            return None
+        advisory = self._validated_advisory(
+            request,
+            unit,
+            raw,
+            {unit.unit_id: unit},
+        )
+        return RuleUnitOutcome(
+            unit_id=unit.unit_id,
+            disposition="ADVISORY",
+            rules=(),
+            evidence=(),
+            review_note=(
+                "镜片度数缺少精确受控画像字段，按原文保留为"
+                "不参与确定性资格过滤的健康提醒。"
+            ),
+            advisories=(advisory,),
+            disposition_source=(
+                DETERMINISTIC_LENS_DEGREE_DISPOSITION_SOURCE
+            ),
         )
 
     def _validated_advisory(
@@ -5365,23 +6111,73 @@ class SourceUnitCharterRuleExtraction:
             if item["role"] == "MAJOR_SCOPE"
         ]
         if scope_basis == "NAMED_MAJORS":
+            missing_source_names = [
+                name for name in major_names if name not in unit.text
+            ]
+            if missing_source_names:
+                displayed = "、".join(missing_source_names[:10])
+                suffix = (
+                    f"等 {len(missing_source_names)} 个"
+                    if len(missing_source_names) > 10
+                    else ""
+                )
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "advisory major_names not verbatim in source "
+                    f"({unit.unit_id}): {displayed}{suffix}"
+                )
             if not scope_quotes or any(
                 not any(name in quote for quote in scope_quotes)
                 for name in major_names
             ):
-                raise RuleModelOutputMalformed(
-                    "RULE_MODEL_OUTPUT_MALFORMED: "
-                    "advisory major scope evidence is invalid"
+                repaired = _advisory_major_scope_evidence_from_source(
+                    unit,
+                    major_names,
                 )
-        elif (
-            scope_basis == "ALL_MAJORS_EXPLICIT"
-            and not any("所有专业" in quote for quote in scope_quotes)
-        ):
-            raise RuleModelOutputMalformed(
-                "RULE_MODEL_OUTPUT_MALFORMED: "
-                "all-major advisory requires explicit scope evidence"
+                if repaired is None:
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: "
+                        "advisory major scope evidence cannot be located "
+                        f"in source ({unit.unit_id})"
+                    )
+                evidence = [
+                    item
+                    for item in evidence
+                    if item["role"] != "MAJOR_SCOPE"
+                ]
+                evidence.append(repaired)
+        elif scope_basis == "ALL_MAJORS_EXPLICIT":
+            explicit_scope = any(
+                _ALL_MAJOR_ADVISORY_SCOPE.search(quote)
+                for quote in scope_quotes
             )
-        if scope_basis == "NAMED_MAJORS":
+            if not explicit_scope:
+                school_wide_evidence = next(
+                    (
+                        item
+                        for item in evidence
+                        if item["role"] == "CONDITION"
+                        and _ALL_MAJOR_ADVISORY_SCOPE.search(
+                            item["quote"]
+                        )
+                    ),
+                    None,
+                )
+                if school_wide_evidence is None:
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: "
+                        "all-major advisory requires explicit scope evidence"
+                    )
+                evidence.append(
+                    {
+                        **school_wide_evidence,
+                        "role": "MAJOR_SCOPE",
+                    }
+                )
+        if (
+            scope_basis == "NAMED_MAJORS"
+            and request.plan.province_adapter is not None
+        ):
             major_names = list(
                 dict.fromkeys(
                     request.plan.province_adapter.alias_major_name(name)
@@ -5492,15 +6288,22 @@ class SourceUnitCharterRuleExtraction:
                 )
             occurrences = source_unit.text.count(quote)
             if occurrences > 1:
-                raise RuleEvidenceAmbiguous(
-                    "EVIDENCE_QUOTE_AMBIGUOUS:"
-                    f"{source_unit_id}:{quote}"
+                start_offset = _unique_boundary_evidence_start(
+                    source_unit.text,
+                    quote,
                 )
+                if start_offset is None:
+                    raise RuleEvidenceAmbiguous(
+                        "EVIDENCE_QUOTE_AMBIGUOUS:"
+                        f"{source_unit_id}:{quote}"
+                    )
             if occurrences == 0:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: evidence quote is not "
                     f"inside source unit {source_unit_id}"
                 )
+            if occurrences == 1:
+                start_offset = source_unit.text.index(quote)
             quote = _complete_evidence_quote(
                 source_unit.text,
                 quote,
@@ -5514,7 +6317,6 @@ class SourceUnitCharterRuleExtraction:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: invalid evidence role"
                 )
-            start_offset = source_unit.text.index(quote)
             evidence.append(
                 {
                     "source_unit_id": source_unit_id,
@@ -5751,20 +6553,27 @@ class SourceUnitCharterRuleExtraction:
             normalized_rule.pop("_requirement_compile_error", "") or ""
         )
         scope = normalized_rule.setdefault("scope", {})
+        school_level_semantic = (
+            self.semantic_identity_version
+            in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
+        )
         defaults = {
-            "province": (
-                request.charter.provinces[0]
-                if len(request.charter.provinces) == 1
-                else ""
-            ),
             "application_year": request.charter.application_year,
-            "batch": (
-                request.charter.batches[0]
-                if len(request.charter.batches) == 1
-                else ""
-            ),
             "university_id": request.charter.university_id,
         }
+        if not school_level_semantic:
+            defaults.update({
+                "province": (
+                    request.charter.provinces[0]
+                    if len(request.charter.provinces) == 1
+                    else ""
+                ),
+                "batch": (
+                    request.charter.batches[0]
+                    if len(request.charter.batches) == 1
+                    else ""
+                ),
+            })
         for key, value in defaults.items():
             if value not in (None, ""):
                 scope[key] = value

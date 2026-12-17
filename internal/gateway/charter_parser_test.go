@@ -257,6 +257,74 @@ func TestDefaultCharterTextParserAnnotatesPlainTextArticles(t *testing.T) {
 	}
 }
 
+func TestDefaultCharterTextParserKeepsInlineArticleBodyOutOfContext(
+	t *testing.T,
+) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"第一章 录取规则\n"+
+				"第二十四条 艺术类、体育类专业分档时，"+
+				"采用分数优先的录取原则。\n"+
+				"其中播音与主持艺术专业在广东省招生要求"+
+				"术科成绩不低于230分。\n"+
+				"第二十七条 学校公共外语必修课为英语，"+
+				"新生入学后修读的外语仅限英语，请非英语语种考生慎重报考。\n"+
+				"第三十条 学校录取考生的体检标准按照有关规定执行。\n"+
+				"学校招生专业对考生身体素质的具体要求详见生源省（\n"+
+				"区、市）招生办公室公布的招生专业目录。\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	var art, artContinuation, language, physical *CharterStructureBlock
+	for index := range result.Structure.Blocks {
+		block := &result.Structure.Blocks[index]
+		if strings.Contains(block.Text, "第二十四条") {
+			art = block
+		}
+		if strings.Contains(block.Text, "其中播音与主持艺术") {
+			artContinuation = block
+		}
+		if strings.Contains(block.Text, "第二十七条") {
+			language = block
+		}
+		if strings.Contains(block.Text, "具体要求详见") {
+			physical = block
+		}
+	}
+	if art == nil ||
+		art.Role != "BODY" ||
+		art.ArticleLabel != "第二十四条" ||
+		artContinuation == nil ||
+		artContinuation.Role != "BODY" ||
+		artContinuation.ArticleLabel != "第二十四条" {
+		t.Fatalf(
+			"multi-paragraph article = %#v / %#v",
+			art,
+			artContinuation,
+		)
+	}
+	if language == nil ||
+		language.Role != "BODY" ||
+		language.ArticleLabel != "第二十七条" {
+		t.Fatalf("inline language article = %#v", language)
+	}
+	if physical == nil ||
+		physical.Role != "BODY" ||
+		physical.ArticleLabel != "第三十条" ||
+		!strings.Contains(physical.Text, "生源省（区、市）") {
+		t.Fatalf("continued physical article = %#v", physical)
+	}
+}
+
 func TestDefaultCharterTextParserInfersPlainTextMajorTable(t *testing.T) {
 	parser := DefaultCharterTextParser{}
 	result, err := parser.Parse(

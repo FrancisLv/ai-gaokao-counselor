@@ -508,6 +508,32 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		manualReview.Coverage.NoRuleExplainedUnits != 1 {
 		t.Fatalf("manual disposition coverage = %#v", manualReview.Coverage)
 	}
+	advisoryID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO eligibility_advisory (
+			advisory_id, batch_id, doc_id, revision_id, source_unit_id,
+			advisory_key, kind, condition_text, message, severity,
+			scope_basis, major_names, audience_field, audience_values,
+			review_status, reviewed_by, reviewed_at, review_note,
+			content_sha256
+		) VALUES (
+			$1::uuid, $2::uuid, $3, $4::uuid, $5,
+			$6, 'HEALTH', '镜片度数大于800度', '请谨慎填报。',
+			'CAUTION', 'NAMED_MAJORS', ARRAY['地理科学'], NULL,
+			ARRAY[]::text[], 'APPROVED', $7, clock_timestamp(),
+			'测试提醒', $8
+		)`,
+		advisoryID,
+		batchID,
+		docID,
+		revisionID,
+		unitOneID,
+		"advisory_"+strings.Repeat("3", 24),
+		reviewerID,
+		testSHA256("镜片度数大于800度"),
+	); err != nil {
+		t.Fatal(err)
+	}
 	completed, err := admin.CompleteCharterRuleExtractionReview(
 		ctx,
 		reviewerID,
@@ -683,6 +709,18 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var advisoryBindings int
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM eligibility_advisory_binding
+		WHERE rule_set_id = $1::uuid`,
+		approved.RuleSetID,
+	).Scan(&advisoryBindings); err != nil {
+		t.Fatal(err)
+	}
+	if advisoryBindings != 0 {
+		t.Fatalf("advisory bindings = %d, want 0", advisoryBindings)
 	}
 	var approvalSnapshots int
 	if err := pool.QueryRow(ctx, `

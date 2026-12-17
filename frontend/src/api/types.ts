@@ -35,6 +35,33 @@ export interface CreatePlanReply {
   status: string;
 }
 
+export interface ProfileScopeOption {
+  province: string;
+  application_year: number;
+  category: string;
+  batch: string;
+}
+
+export interface ProfileScopeResolution {
+  session_id: string;
+  status:
+    | "NEED_PROVINCE"
+    | "NEED_CATEGORY"
+    | "NEED_BATCH"
+    | "READY"
+    | "UNSUPPORTED_YEAR"
+    | "PROVINCE_UNAVAILABLE"
+    | "SCOPE_UNAVAILABLE"
+    | "UNAVAILABLE";
+  message: string;
+  province: string;
+  application_year: number;
+  category: string;
+  batch: string;
+  supported_year: number;
+  available_scopes: ProfileScopeOption[];
+}
+
 export interface ProfileFieldView {
   state: ProfileFieldState;
   source: string;
@@ -1016,7 +1043,7 @@ export interface CharterParseQuality {
 }
 
 export interface RuleFeedbackReasonOption {
-  kind: "WRONG_RULE" | "MISSING_RULE";
+  kind: "WRONG_RULE" | "MISSING_RULE" | "MISSING_ADVISORY";
   code: string;
   label: string;
   description: string;
@@ -1026,7 +1053,7 @@ export interface CharterRuleReviewFeedback {
   feedback_id: string;
   doc_id: string;
   candidate_id: string;
-  feedback_kind: "WRONG_RULE" | "MISSING_RULE";
+  feedback_kind: "WRONG_RULE" | "MISSING_RULE" | "MISSING_ADVISORY";
   reason_code: string;
   reason_label: string;
   review_note: string;

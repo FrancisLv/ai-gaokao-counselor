@@ -180,7 +180,6 @@ def validate_real_eval_dataset(
         )
     expected_versions = {
         "extraction_versions": [SOURCE_UNIT_EXTRACTION_VERSION_V3],
-        "prompt_version": SOURCE_UNIT_PROMPT_VERSION,
         "schema_version": SOURCE_UNIT_SCHEMA_VERSION,
         "unitization_version": UNITIZATION_VERSION,
         "hard_cue_inventory_version": HARD_CUE_INVENTORY_VERSION,
@@ -191,6 +190,23 @@ def validate_real_eval_dataset(
                 "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
                 f"{key}"
             )
+    # v0.5.x 已签字证明固定在 Prompt v5；新数据集必须使用当前
+    # Prompt v6，不能把历史证明的版本豁免无限延续到新数据集。
+    dataset_version = str(manifest.get("dataset_version") or "")
+    expected_prompt_version = (
+        "v5"
+        if dataset_version.startswith(
+            "charter-rule-extraction-hunan-2025-v0.5"
+        )
+        else SOURCE_UNIT_PROMPT_VERSION
+    )
+    if (
+        str(manifest.get("prompt_version") or "")
+        != expected_prompt_version
+    ):
+        raise ValueError(
+            "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:prompt_version"
+        )
     partition_counts = {
         str(partition): sum(
             (

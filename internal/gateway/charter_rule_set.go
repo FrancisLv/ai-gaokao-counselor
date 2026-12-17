@@ -1098,6 +1098,15 @@ type eligibilityAdvisoryPlanBinding struct {
 	DependencySHA256 string
 }
 
+type eligibilityAdvisoryPlanBindingKey struct {
+	Province   string
+	Year       int
+	Category   string
+	Batch      string
+	MajorGroup string
+	MajorCode  string
+}
+
 func charterExecutionSnapshotIdentity(
 	ruleSet CharterRuleSet,
 	releaseID string,
@@ -1617,7 +1626,22 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		readiness.ExecutionSnapshotSHA256 {
 		return CharterRuleSetReadiness{}, ErrAdminConflict
 	}
-	ruleTypes := map[string]bool{}
+	if err := ensureCharterRuntimeReleaseSnapshot(
+		ctx,
+		tx,
+		releaseID,
+		ruleSet.SelectedProvinces,
+		bindingApplicationYear(bindings),
+		accountID,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
+	ruleTypes := map[string]bool{
+		// 选科/外语语种来自 SUBJECT_REQUIREMENT。整份章程通过人工完整性
+		// 确认后，即使没有抽到此类型，也必须明确声明该类型已完整核对；
+		// 否则资格算法会因缺少覆盖而把全部候选保持为 UNKNOWN。
+		"SUBJECT_REQUIREMENT": true,
+	}
 	for _, binding := range bindings {
 		ruleTypes[binding.RuleType] = true
 	}
@@ -2819,6 +2843,16 @@ func createEligibilityAdvisoryPublications(
 	); err != nil {
 		return ErrAdminConflict
 	}
+	planReleaseID, _, err := resolveCharterPlanSnapshotRelease(
+		ctx,
+		tx,
+		releaseID,
+		selectedProvinces,
+		applicationYear,
+	)
+	if err != nil {
+		return err
+	}
 	for _, advisory := range advisories {
 		if advisory.ReviewStatus != "APPROVED" {
 			continue
@@ -2841,7 +2875,8 @@ func createEligibilityAdvisoryPublications(
 			SELECT province, year, category, batch, major_group,
 			       major_code, major_name
 			FROM enrollment_plan
-			WHERE university_id = $1
+			WHERE release_id = $5
+			  AND university_id = $1
 			  AND year = $2
 			  AND province = ANY($3::text[])
 			  AND major_name = ANY($4::text[])
@@ -2851,11 +2886,13 @@ func createEligibilityAdvisoryPublications(
 			applicationYear,
 			selectedProvinces,
 			advisory.MajorNames,
+			planReleaseID,
 		)
 		if err != nil {
 			return err
 		}
 		planBindings := []eligibilityAdvisoryPlanBinding{}
+		seenBindings := map[eligibilityAdvisoryPlanBindingKey]struct{}{}
 		for rows.Next() {
 			var province, category, batch, majorGroup, majorCode, majorName string
 			var year int
@@ -2871,6 +2908,18 @@ func createEligibilityAdvisoryPublications(
 				rows.Close()
 				return err
 			}
+			key := eligibilityAdvisoryPlanBindingKey{
+				Province:   province,
+				Year:       year,
+				Category:   category,
+				Batch:      batch,
+				MajorGroup: majorGroup,
+				MajorCode:  majorCode,
+			}
+			if _, exists := seenBindings[key]; exists {
+				continue
+			}
+			seenBindings[key] = struct{}{}
 			dependency, err := json.Marshal(map[string]any{
 				"version":          "eligibility-advisory-binding-v1",
 				"advisory_sha256":  advisory.ContentSHA256,
@@ -2907,7 +2956,9 @@ func createEligibilityAdvisoryPublications(
 		}
 		rows.Close()
 		if len(planBindings) == 0 {
-			return ErrAdminConflict
+			// 该提醒在所选的这些省份没有对应招生计划专业，省份投影
+			// 将标记为 NOT_APPLICABLE，而不是阻断整份章程批准。
+			continue
 		}
 		for _, binding := range planBindings {
 			if _, err := tx.Exec(ctx, `

@@ -18,8 +18,28 @@ SPEC.loader.exec_module(MODULE)
 
 
 class RuleUnitsSchemaTests(unittest.TestCase):
+    def test_rule_units_prompt_decouples_school_rules_from_plan_mapping(
+        self,
+    ) -> None:
+        self.assertNotIn(
+            "{{candidate_plan}}",
+            MODULE.RULE_EXTRACT_UNITS_USER,
+        )
+        self.assertNotIn(
+            "招生计划候选专业映射",
+            MODULE.RULE_EXTRACT_UNITS_USER,
+        )
+        self.assertIn(
+            "不得因为缺少专业代码、专业组或招生计划专业",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "镜片度数没有对应受控画像字段",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+
     def test_rule_units_schema_requires_one_structured_unit_result(self) -> None:
-        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v5")
+        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v6")
         self.assertEqual(
             MODULE.RULE_EXTRACT_UNITS_SCHEMA_KEY,
             "m8_rule_extract_units_v4",
@@ -68,6 +88,7 @@ class RuleUnitsSchemaTests(unittest.TestCase):
                 "ANY",
             },
         )
+
         evidence_schema = rule_schema["properties"]["evidence"]["items"]
         self.assertEqual(
             set(evidence_schema["properties"]["role"]["enum"]),
@@ -110,6 +131,22 @@ class RuleUnitsSchemaTests(unittest.TestCase):
                 "audience_values",
                 "evidence",
             },
+        )
+
+    def test_reextract_units_prompt_separates_advisory_from_missing_rule(
+        self,
+    ) -> None:
+        self.assertEqual(
+            MODULE.RULE_REEXTRACT_UNITS_PROMPT_VERSION,
+            "v7",
+        )
+        self.assertIn(
+            "MISSING_ADVISORY",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "不得强行形成 RULE",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM,
         )
 
 

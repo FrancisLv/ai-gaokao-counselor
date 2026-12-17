@@ -180,6 +180,111 @@ class SubmitRunTests(RunLifecyclePostgresTest):
 
         self.assertEqual(raised.exception.reason, "RELEASE_UNAVAILABLE")
 
+    async def test_submit_selects_release_by_requested_scope(self):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+
+        hunan_release = await self.seed_release(
+            status="PUBLISHED",
+            release_id="rel-scope-hunan",
+        )
+        guangdong_release = await self.seed_release(
+            status="STAGING",
+            release_id="rel-scope-guangdong",
+        )
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                UPDATE release
+                SET status = 'PUBLISHED', published_at = NOW() + INTERVAL '1 second'
+                WHERE release_id = %s
+                """,
+                (guangdong_release,),
+            )
+            await conn.execute(
+                """
+                INSERT INTO release_scope (
+                    release_id, province, application_year, category, batch
+                ) VALUES (%s, '广东', 2025, '物理类', '本科批')
+                """,
+                (guangdong_release,),
+            )
+        finally:
+            await conn.close()
+
+        lifecycle = RunLifecycle(self.dsn)
+        self.addAsyncCleanup(lifecycle.close)
+        guangdong = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-a",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=StructuredProfileInput(
+                    province="广东",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    score=600,
+                    subjects=("物理", "化学", "生物"),
+                ),
+                idempotency_key="scope-guangdong",
+            )
+        )
+        run_view = await lifecycle.GetRun(
+            principal_id="principal-a",
+            run_id=guangdong.run_id,
+        )
+        self.assertEqual(run_view.release_id, guangdong_release)
+
+        hunan = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-a",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=StructuredProfileInput(
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    score=600,
+                    subjects=("物理", "化学", "生物"),
+                ),
+                idempotency_key="scope-hunan",
+            )
+        )
+        hunan_view = await lifecycle.GetRun(
+            principal_id="principal-a",
+            run_id=hunan.run_id,
+        )
+        self.assertEqual(hunan_view.release_id, hunan_release)
+
+        with self.assertRaises(RunLifecycleError) as raised:
+            await lifecycle.SubmitRun(
+                SubmitRunCommand(
+                    principal_id="principal-a",
+                    session_id=None,
+                    task_kind="GENERATE_PLAN",
+                    input=StructuredProfileInput(
+                        province="北京",
+                        application_year=2025,
+                        category="物理类",
+                        batch="本科批",
+                        score=600,
+                        subjects=("物理", "化学", "生物"),
+                    ),
+                    idempotency_key="scope-unsupported",
+                )
+            )
+        self.assertEqual(
+            raised.exception.reason,
+            "RELEASE_SCOPE_UNAVAILABLE",
+        )
+
     async def test_submit_cannot_attach_to_another_principals_session(self):
         from app.run_lifecycle import (
             RunLifecycle,

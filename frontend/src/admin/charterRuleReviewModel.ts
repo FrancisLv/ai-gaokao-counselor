@@ -2,6 +2,7 @@ import type {
   CharterMajorScopeCompilation,
   CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
+  CharterRuleReviewFeedback,
   CharterRuleReviewSourceUnit,
 } from "../api/types";
 
@@ -16,6 +17,45 @@ export interface CharterClause {
   candidateIDs: string[];
   sourceUnitIDs?: string[];
   sourceUnit?: CharterRuleReviewSourceUnit;
+  sourceUnits?: CharterRuleReviewSourceUnit[];
+}
+
+export interface FeedbackThread {
+  latest: CharterRuleReviewFeedback;
+  all: CharterRuleReviewFeedback[];
+}
+
+export function summarizeFeedbackThread(
+  feedbacks: CharterRuleReviewFeedback[],
+): FeedbackThread | null {
+  if (!feedbacks.length) return null;
+  const timestamp = (value: string): number => {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const sorted = [...feedbacks].sort(
+    (left, right) =>
+      timestamp(right.created_at) - timestamp(left.created_at) ||
+      right.feedback_id.localeCompare(left.feedback_id),
+  );
+  return {
+    latest: sorted[0],
+    all: sorted,
+  };
+}
+
+export const DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT_DISPOSITION_SOURCE =
+  "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT";
+
+export function reextractableSourceUnits(
+  units: CharterRuleReviewSourceUnit[],
+): CharterRuleReviewSourceUnit[] {
+  return units.filter(
+    (unit) =>
+      unit.disposition === "UNSUPPORTED" &&
+      unit.disposition_source !==
+        DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT_DISPOSITION_SOURCE,
+  );
 }
 
 export interface RuleTextSegment {
@@ -193,11 +233,30 @@ export function filterRuleSourceUnits(
   });
 }
 
-export function ruleSetStatusLabel(status: string): string {
+export function outstandingRuleSampleCount(
+  provinces: Array<{
+    clean_count: number;
+    sample_passed_count: number;
+  }>,
+): number {
+  return provinces.reduce(
+    (total, province) =>
+      total +
+      Math.max(province.clean_count - province.sample_passed_count, 0),
+    0,
+  );
+}
+
+export function ruleSetStatusLabel(
+  status: string,
+  outstandingSampleCount = 0,
+): string {
+  if (status === "REVIEW_READY") {
+    return outstandingSampleCount > 0 ? "待抽样" : "待发布";
+  }
   return (
     {
       PROJECTING: "正在生成省份投影",
-      REVIEW_READY: "待抽样",
       PUBLISHED: "已发布",
       FAILED: "生成失败",
       STALE: "已失效",

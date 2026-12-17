@@ -332,16 +332,9 @@ func eligibilityAdvisoryBindingBlockers(
 			return nil, err
 		}
 		if count == 0 {
-			blockers = append(
-				blockers,
-				charterReadinessBlocker(
-					"ADVISORY_BINDING_UNRESOLVED",
-					"资格风险提醒的专业范围无法绑定当前省份招生计划，不能批准规则集。",
-					charterRuleReviewStageApproval,
-					"",
-					advisory.SourceUnitID,
-				),
-			)
+			// 当前省份计划中没有提醒点名的专业，按省份投影规则视为
+			// NOT_APPLICABLE；不创建绑定，也不阻断整份章程批准。
+			continue
 		}
 	}
 	return blockers, nil

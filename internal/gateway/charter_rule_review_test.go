@@ -297,7 +297,7 @@ func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 	promptKey, promptVersion, schemaKey, schemaVersion :=
 		reextractionRetryVersions(ruleReextractionSourceUnit)
 	if promptKey != "m8_rule_reextract_units" ||
-		promptVersion != "v5" ||
+		promptVersion != "v7" ||
 		schemaKey != "m8_rule_extract_units_v4" ||
 		schemaVersion != "v1" {
 		t.Fatalf(
@@ -324,7 +324,33 @@ func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 	}
 }
 
-func TestAssessCharterRuleEvidenceRejectsAmbiguousAndCrossUnitQuotes(
+func TestMissingAdvisoryFeedbackHasDedicatedReasonsAndEligibility(
+	t *testing.T,
+) {
+	if label, ok := ruleFeedbackReasonLabel(
+		ruleFeedbackMissingAdvisory,
+		"ADVISORY_NOT_EXTRACTED",
+	); !ok || label != "漏掉了资格风险提醒" {
+		t.Fatalf("advisory reason = %q, %v", label, ok)
+	}
+	if !canReextractMissingAdvisory(
+		"UNSUPPORTED",
+		"MODEL_SOURCE_UNIT_V1",
+	) {
+		t.Fatal("ordinary unsupported model failure must allow advisory reextraction")
+	}
+	if canReextractMissingAdvisory(
+		"UNSUPPORTED",
+		deterministicUnscopedHealthDispositionSource,
+	) {
+		t.Fatal("deterministic health fallback must not allow reextraction")
+	}
+	if canReextractMissingAdvisory("ADVISORY", "MODEL_SOURCE_UNIT_V1") {
+		t.Fatal("resolved advisory must not be reextracted as missing")
+	}
+}
+
+func TestAssessCharterRuleEvidenceRejectsMismatchedOffsetsDespiteRepeatedText(
 	t *testing.T,
 ) {
 	units := []CharterRuleReviewSourceUnit{
@@ -383,11 +409,82 @@ func TestAssessCharterRuleEvidenceRejectsAmbiguousAndCrossUnitQuotes(
 		evidence,
 	)
 
-	if !hasCharterReviewBlocker(assessment.Blockers, "EVIDENCE_QUOTE_AMBIGUOUS") {
+	if hasCharterReviewBlocker(assessment.Blockers, "EVIDENCE_QUOTE_AMBIGUOUS") {
+		t.Fatalf("persisted offsets must not be reclassified as ambiguous: %#v", assessment.Blockers)
+	}
+	mismatches := 0
+	for _, blocker := range assessment.Blockers {
+		if blocker.Code == "EVIDENCE_QUOTE_MISMATCH" {
+			mismatches++
+		}
+	}
+	if mismatches != 2 {
 		t.Fatalf("blockers = %#v", assessment.Blockers)
 	}
-	if !hasCharterReviewBlocker(assessment.Blockers, "EVIDENCE_QUOTE_MISMATCH") {
+}
+
+func TestAssessCharterRuleEvidenceAcceptsOffsetDisambiguatedSubstring(
+	t *testing.T,
+) {
+	text := "1.不招色盲的专业：人文地理与城乡规划、城乡规划。"
+	byteStart := strings.LastIndex(text, "城乡规划")
+	start := len([]rune(text[:byteStart]))
+	unit := CharterRuleReviewSourceUnit{
+		UnitID:     "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+		DocID:      "charter:doc",
+		Text:       text,
+		TextSHA256: sha256Hex(text),
+		UnitType:   "ITEM",
+	}
+	condition := "不招色盲的专业"
+	conditionStart := len([]rune(text[:strings.Index(text, condition)]))
+	candidate := CharterRuleReviewCandidate{
+		CandidateID:          "candidate-1",
+		DocID:                unit.DocID,
+		ClauseClassification: "HARD_REQUIREMENT",
+		ReviewStatus:         "PENDING",
+		NormalizedRuleJSON: `{
+			"scope_basis":"NAMED_MAJORS",
+			"major_names":["城乡规划"]
+		}`,
+	}
+
+	assessment := assessCharterRuleEvidence(
+		[]CharterRuleReviewSourceUnit{unit},
+		[]CharterRuleReviewCandidate{candidate},
+		[]persistedCharterRuleEvidence{
+			{
+				CandidateID:      candidate.CandidateID,
+				EvidenceID:       "ev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				SourceUnitID:     unit.UnitID,
+				Quote:            condition,
+				Start:            conditionStart,
+				End:              conditionStart + len([]rune(condition)),
+				QuoteSHA256:      sha256Hex(condition),
+				SourceUnitSHA256: unit.TextSHA256,
+				Role:             "CONDITION",
+				Ordinal:          0,
+			},
+			{
+				CandidateID:      candidate.CandidateID,
+				EvidenceID:       "ev_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				SourceUnitID:     unit.UnitID,
+				Quote:            "城乡规划",
+				Start:            start,
+				End:              start + len([]rune("城乡规划")),
+				QuoteSHA256:      sha256Hex("城乡规划"),
+				SourceUnitSHA256: unit.TextSHA256,
+				Role:             "MAJOR_SCOPE",
+				Ordinal:          1,
+			},
+		},
+	)
+
+	if len(assessment.Blockers) != 0 {
 		t.Fatalf("blockers = %#v", assessment.Blockers)
+	}
+	if assessment.EvidenceSetSHA256 == "" {
+		t.Fatal("evidence set hash is empty")
 	}
 }
 

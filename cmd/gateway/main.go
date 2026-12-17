@@ -8,6 +8,8 @@ import (
 	"context"
 	"log"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-kratos/kratos/v2"
@@ -41,6 +43,16 @@ func main() {
 	var admin *gateway.PostgresAdmin
 	var charters *gateway.PostgresCharterImports
 	var employees *gateway.PostgresEmployeeIdentity
+	supportedApplicationYear := gateway.DefaultSupportedApplicationYear
+	if raw := strings.TrimSpace(
+		os.Getenv("SUPPORTED_APPLICATION_YEAR"),
+	); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			log.Fatal("SUPPORTED_APPLICATION_YEAR 必须是正整数")
+		}
+		supportedApplicationYear = parsed
+	}
 	mfaMode, err := gateway.ParseEmployeeMFAMode(os.Getenv("ADMIN_MFA_MODE"))
 	if err != nil {
 		log.Fatal(err)
@@ -119,6 +131,12 @@ func main() {
 		service.SetCharterRuleSets(admin)
 		service.SetMajorClassResolutions(admin)
 		service.SetCharterRulePlanCheck(admin)
+		service.SetProfileScopeResolver(
+			gateway.NewPostgresProfileScopeResolver(
+				pool,
+				supportedApplicationYear,
+			),
+		)
 		if employees != nil {
 			service.SetEmployeeIdentity(employees, employeeAuthOptions)
 		}
@@ -133,6 +151,7 @@ func main() {
 		gateway.EventStreamOptions{},
 	)
 	gateway.RegisterCharterAdminRoutes(hs, service)
+	gateway.RegisterProfileScopeRoutes(hs, service)
 	gateway.RegisterEmployeeAdminAuthRoutes(hs, service)
 	if identity != nil {
 		go func() {

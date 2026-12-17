@@ -30,6 +30,7 @@ import type {
   EnrollmentPlanQueryResult,
   PolicyQueryForm,
   ProfileFieldView,
+  ProfileScopeResolution,
   RegionAnswer,
   RuleExtractionSkill,
   RunEvent,
@@ -1181,7 +1182,10 @@ export async function submitAdminRuleExtractionFeedback(
   input: {
     doc_id: string;
     candidate_id?: string;
-    feedback_kind: "WRONG_RULE" | "MISSING_RULE";
+    feedback_kind:
+      | "WRONG_RULE"
+      | "MISSING_RULE"
+      | "MISSING_ADVISORY";
     reason_code: string;
     review_note: string;
     clause_id?: string;
@@ -1665,6 +1669,7 @@ export async function createPlan(
   profile: StructuredProfileForm,
   idempotencyKey: string,
   messages: ChatMessageView[] = [],
+  sessionId = "",
 ): Promise<CreatePlanReply> {
   const response = await fetch("/v1/plans", {
     method: "POST",
@@ -1672,6 +1677,7 @@ export async function createPlan(
     body: JSON.stringify({
       user_text: JSON.stringify({
         task_kind: "GENERATE_PLAN",
+        session_id: sessionId,
         profile_input: {
           province: profile.province,
           application_year: profile.applicationYear,
@@ -1706,6 +1712,31 @@ export async function createPlan(
     }),
   });
   return parseResponse<CreatePlanReply>(response);
+}
+
+export async function resolveProfileScope(input: {
+  sessionId?: string;
+  text?: string;
+  province?: string;
+  applicationYear?: number;
+  category?: string;
+  batch?: string;
+  profile?: unknown;
+}): Promise<ProfileScopeResolution> {
+  const response = await fetch("/v1/profile-scope:resolve", {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({
+      session_id: input.sessionId ?? "",
+      text: input.text ?? "",
+      province: input.province ?? "",
+      application_year: input.applicationYear ?? 0,
+      category: input.category ?? "",
+      batch: input.batch ?? "",
+      profile: input.profile ?? null,
+    }),
+  });
+  return parseResponse<ProfileScopeResolution>(response);
 }
 
 export async function createNaturalLanguagePlan(

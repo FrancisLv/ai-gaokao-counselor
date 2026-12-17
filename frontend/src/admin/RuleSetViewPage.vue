@@ -20,6 +20,7 @@ import AdminHeader from "./AdminHeader.vue";
 import {
   bindingQualityLabel,
   humanizeReviewMessage,
+  outstandingRuleSampleCount,
   ruleSetStatusLabel,
   sampleStatusLabel,
 } from "./charterRuleReviewModel";
@@ -593,7 +594,7 @@ function formatTime(value: string | null): string {
               class="admin-status"
               :data-tone="statusTone(item.status)"
             >
-              {{ ruleSetStatusLabel(item.status) }}
+              {{ ruleSetStatusLabel(item.status, outstandingRuleSampleCount([item.readiness])) }}
             </span>
           </header>
           <p>
@@ -628,7 +629,7 @@ function formatTime(value: string | null): string {
             class="admin-status"
             :data-tone="statusTone(detail.view.status)"
           >
-            {{ ruleSetStatusLabel(detail.view.status) }}
+            {{ ruleSetStatusLabel(detail.view.status, outstandingRuleSampleCount([detail.view.readiness])) }}
           </span>
         </header>
 

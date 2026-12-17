@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
 	"golang.org/x/net/html"
@@ -787,11 +789,12 @@ func charterParseStructuredText(value string, format string) CharterParseResult 
 		})
 	}
 	blocks, diagnostics := inferCharterPlainTextMajorTables(blocks)
+	blocks = coalesceCharterParagraphContinuations(blocks)
 	structure := buildCharterStructure(
 		format,
 		CharterParserIdentity{
 			Name:    "charter-" + strings.ToLower(format),
-			Version: "4",
+			Version: "5",
 		},
 		blocks,
 		nil,
@@ -802,6 +805,118 @@ func charterParseStructuredText(value string, format string) CharterParseResult 
 		Metadata:  parsed.Metadata,
 		Structure: structure,
 	}
+}
+
+var charterPlainTextListMarkerPattern = regexp.MustCompile(
+	`^[ \t]*(?:[（(]?(?:[0-9]+|[一二三四五六七八九十]+)[）)、.．]|[-*•])`,
+)
+
+var charterPlainTextFieldLabelPattern = regexp.MustCompile(
+	`^[^，。；：:]{1,16}[：:]`,
+)
+
+func coalesceCharterParagraphContinuations(
+	blocks []CharterStructureBlock,
+) []CharterStructureBlock {
+	if len(blocks) < 2 {
+		return blocks
+	}
+	result := make([]CharterStructureBlock, 0, len(blocks))
+	for _, block := range blocks {
+		if len(result) == 0 ||
+			!charterParagraphsAreContinuation(
+				result[len(result)-1],
+				block,
+			) {
+			result = append(result, block)
+			continue
+		}
+		current := &result[len(result)-1]
+		current.Text = joinCharterContinuation(
+			current.Text,
+			block.Text,
+		)
+		current.TextSHA256 = charterTextSHA256(current.Text)
+	}
+	return result
+}
+
+func charterParagraphsAreContinuation(
+	previous CharterStructureBlock,
+	next CharterStructureBlock,
+) bool {
+	if previous.Kind != CharterBlockParagraph ||
+		next.Kind != CharterBlockParagraph ||
+		previous.Table != nil ||
+		next.Table != nil ||
+		previous.List != nil ||
+		next.List != nil {
+		return false
+	}
+	left := strings.TrimSpace(previous.Text)
+	right := strings.TrimSpace(next.Text)
+	if left == "" || right == "" ||
+		charterPlainTextStartsStructure(right) {
+		return false
+	}
+	if charterChapterHeadingPattern.MatchString(left) {
+		return false
+	}
+	if _, ok := charterAppendixHeading(left); ok {
+		return false
+	}
+	if matches := charterArticleHeadingPattern.FindStringSubmatchIndex(
+		left,
+	); len(matches) > 0 && matches[0] == 0 {
+		remainder := strings.TrimSpace(left[matches[1]:])
+		if remainder == "" ||
+			charterLooksLikeArticleTitle(remainder) {
+			return false
+		}
+	}
+	leftLast, _ := utf8.DecodeLastRuneInString(left)
+	rightFirst, _ := utf8.DecodeRuneInString(right)
+	if strings.ContainsRune("（(《【[、，,：:", leftLast) ||
+		strings.ContainsRune("）)》】]，。；、：:", rightFirst) {
+		return true
+	}
+	return !strings.ContainsRune("。！？!?；;", leftLast)
+}
+
+func charterPlainTextStartsStructure(value string) bool {
+	if charterArticleHeadingPattern.MatchString(value) ||
+		charterChapterHeadingPattern.MatchString(value) {
+		return true
+	}
+	if _, ok := charterAppendixHeading(value); ok {
+		return true
+	}
+	return charterPlainTextListMarkerPattern.MatchString(value) ||
+		charterPlainTextFieldLabelPattern.MatchString(value)
+}
+
+func joinCharterContinuation(left string, right string) string {
+	left = strings.TrimSpace(left)
+	right = strings.TrimSpace(right)
+	if left == "" {
+		return right
+	}
+	if right == "" {
+		return left
+	}
+	leftLast, _ := utf8.DecodeLastRuneInString(left)
+	rightFirst, _ := utf8.DecodeRuneInString(right)
+	if isASCIIAlphaNumeric(leftLast) &&
+		isASCIIAlphaNumeric(rightFirst) {
+		return left + " " + right
+	}
+	return left + right
+}
+
+func isASCIIAlphaNumeric(value rune) bool {
+	return value >= '0' && value <= '9' ||
+		value >= 'A' && value <= 'Z' ||
+		value >= 'a' && value <= 'z'
 }
 
 func inferCharterPlainTextMajorTables(

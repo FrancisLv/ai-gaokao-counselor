@@ -145,7 +145,12 @@ class ProfileLifecycleTests(RunLifecyclePostgresTest):
         )
 
     async def test_complete_profile_opens_a_versioned_confirmation_interrupt(self):
-        from app.run_lifecycle import RunLifecycle, StructuredProfileInput, SubmitRunCommand
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
 
         await self.seed_release()
         lifecycle = RunLifecycle(self.dsn, auto_profile=True)
@@ -159,7 +164,7 @@ class ProfileLifecycleTests(RunLifecyclePostgresTest):
                     province="湖南",
                     application_year=2025,
                     category="物理类",
-                    batch=None,
+                    batch="本科批",
                     score=600,
                     subjects=("物理", "化学", "生物"),
                 ),
@@ -177,7 +182,7 @@ class ProfileLifecycleTests(RunLifecyclePostgresTest):
         self.assertEqual(interrupt.kind, "PROFILE_CONFIRM")
         self.assertEqual(interrupt.state, "OPEN")
         self.assertEqual(interrupt.payload["fields"]["batch"]["value"], "本科批")
-        self.assertEqual(interrupt.payload["fields"]["batch"]["state"], "DEFAULT")
+        self.assertEqual(interrupt.payload["fields"]["batch"]["state"], "PROVIDED")
         self.assertIn("profile_version", interrupt.payload)
 
     async def test_confirm_profile_resumes_the_exact_revision(self):
@@ -787,37 +792,37 @@ class ProfileLifecycleTests(RunLifecyclePostgresTest):
         self.assertNotIn("score", asking.current_interrupt.payload["fields"])
 
     async def test_scope_outside_the_bound_release_is_not_silently_fallback_adjusted(self):
-        from app.run_lifecycle import RunLifecycle, StructuredProfileInput, SubmitRunCommand
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
 
         await self.seed_release()
         lifecycle = RunLifecycle(self.dsn, auto_profile=True)
         self.addAsyncCleanup(lifecycle.close)
-        submitted = await lifecycle.SubmitRun(
-            SubmitRunCommand(
-                principal_id="principal-a",
-                session_id=None,
-                task_kind="GENERATE_PLAN",
-                input=StructuredProfileInput(
-                    province="湖南",
-                    application_year=2026,
-                    category="物理类",
-                    batch="本科批",
-                    score=600,
-                    subjects=("物理", "化学", "生物"),
-                ),
-                idempotency_key="unsupported-year-submit",
+        with self.assertRaises(RunLifecycleError) as raised:
+            await lifecycle.SubmitRun(
+                SubmitRunCommand(
+                    principal_id="principal-a",
+                    session_id=None,
+                    task_kind="GENERATE_PLAN",
+                    input=StructuredProfileInput(
+                        province="湖南",
+                        application_year=2026,
+                        category="物理类",
+                        batch="本科批",
+                        score=600,
+                        subjects=("物理", "化学", "生物"),
+                    ),
+                    idempotency_key="unsupported-year-submit",
+                )
             )
-        )
 
-        asking = await self._wait_for_interrupt(lifecycle, submitted.run_id)
-        self.assertEqual(asking.current_interrupt.kind, "INTAKE_ASK")
-        self.assertIn(
-            "PROFILE_UNSUPPORTED_SCOPE",
-            {finding["code"] for finding in asking.current_interrupt.payload["findings"]},
-        )
         self.assertEqual(
-            asking.current_interrupt.payload["fields"]["application_year"]["value"],
-            2026,
+            raised.exception.reason,
+            "APPLICATION_YEAR_UNSUPPORTED",
         )
 
     async def test_watch_run_replays_the_interrupt_after_a_contiguous_event_history(self):

@@ -688,6 +688,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			}
 			offers, majorGroups, err := p.charterRuleSetViewOffers(
 				ctx,
+				releaseID,
 				expandedBinding,
 				scopeValue.MajorCodes,
 				row.MajorSelectors,
@@ -767,6 +768,7 @@ func expandCharterRuleSetViewBindings(
 
 func (p *PostgresAdmin) charterRuleSetViewOffers(
 	ctx context.Context,
+	releaseID string,
 	binding charterExecutableBinding,
 	majorCodes []string,
 	majorSelectors []string,
@@ -786,13 +788,15 @@ func (p *PostgresAdmin) charterRuleSetViewOffers(
 		  AND plan.province = $3
 		  AND plan.category = $4
 		  AND plan.batch = $5
-		  AND plan.major_code = ANY($6::text[])`,
+		  AND plan.major_code = ANY($6::text[])
+		  AND plan.release_id = $7`,
 		binding.UniversityID,
 		binding.ApplicationYear,
 		binding.Province,
 		binding.Category,
 		binding.Batch,
 		majorCodes,
+		releaseID,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -853,6 +857,7 @@ func (p *PostgresAdmin) charterRuleSetViewOffers(
 		  AND plan.category = $4
 		  AND plan.batch = $5
 		  AND plan.major_group = ANY($6::text[])
+		  AND plan.release_id = $7
 		ORDER BY plan.major_group, plan.major_code`,
 		binding.UniversityID,
 		binding.ApplicationYear,
@@ -860,6 +865,7 @@ func (p *PostgresAdmin) charterRuleSetViewOffers(
 		binding.Category,
 		binding.Batch,
 		groups,
+		releaseID,
 	)
 	if err != nil {
 		return nil, nil, err

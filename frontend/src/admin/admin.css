@@ -4881,6 +4881,44 @@ details[open] > .charter-details-summary::after {
   color: #8a2929;
 }
 
+.feedback-history-details {
+  flex-basis: 100%;
+  width: 100%;
+  margin: 2px 0 0;
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.feedback-history-details > summary {
+  font-size: 10px;
+}
+
+.feedback-history-list {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.feedback-history-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 7px;
+  border: 1px solid #e4e9f0;
+  border-radius: 7px;
+  background: #f8fafc;
+  color: #536176;
+  font-size: 10px;
+}
+
+.feedback-history-list strong {
+  color: #34445b;
+  font-weight: 650;
+}
+
 .charter-rule-card {
   display: grid;
   gap: 2px;

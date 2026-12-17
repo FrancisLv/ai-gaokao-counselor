@@ -543,6 +543,7 @@ class PreviewGateLifecycleTests(RunLifecyclePostgresTest):
     async def test_incomplete_profile_never_reaches_algo_or_success(self):
         from app.run_lifecycle import (
             RunLifecycle,
+            RunLifecycleError,
             StructuredProfileInput,
             SubmitRunCommand,
         )
@@ -591,6 +592,7 @@ class PreviewGateLifecycleTests(RunLifecyclePostgresTest):
     async def test_unsupported_scope_never_reaches_algo(self):
         from app.run_lifecycle import (
             RunLifecycle,
+            RunLifecycleError,
             StructuredProfileInput,
             SubmitRunCommand,
         )
@@ -608,37 +610,28 @@ class PreviewGateLifecycleTests(RunLifecyclePostgresTest):
         worker = RunLifecycleWorker(lifecycle, poll_interval=0.01)
         await worker.start()
         self.addAsyncCleanup(worker.stop)
-        submitted = await lifecycle.SubmitRun(
-            SubmitRunCommand(
-                principal_id="principal-a",
-                session_id=None,
-                task_kind="GENERATE_PLAN",
-                input=StructuredProfileInput(
-                    province="湖南",
-                    application_year=2024,
-                    category="物理类",
-                    batch="本科批",
-                    score=600,
-                    subjects=("物理", "化学", "生物"),
-                ),
-                idempotency_key="unsupported-scope-submit",
+        with self.assertRaises(RunLifecycleError) as raised:
+            await lifecycle.SubmitRun(
+                SubmitRunCommand(
+                    principal_id="principal-a",
+                    session_id=None,
+                    task_kind="GENERATE_PLAN",
+                    input=StructuredProfileInput(
+                        province="湖南",
+                        application_year=2024,
+                        category="物理类",
+                        batch="本科批",
+                        score=600,
+                        subjects=("物理", "化学", "生物"),
+                    ),
+                    idempotency_key="unsupported-scope-submit",
+                )
             )
+        self.assertEqual(
+            raised.exception.reason,
+            "APPLICATION_YEAR_UNSUPPORTED",
         )
-
-        waiting = await self._wait_for_state(
-            lifecycle,
-            submitted.run_id,
-            "WAITING_HITL",
-        )
-
-        finding_codes = {
-            finding["code"]
-            for finding in waiting.current_interrupt.payload["findings"]
-        }
-        self.assertEqual(waiting.current_interrupt.kind, "INTAKE_ASK")
-        self.assertIn("PROFILE_UNSUPPORTED_SCOPE", finding_codes)
         self.assertEqual(algo.calls, [])
-        self.assertIsNone(waiting.result)
 
     async def test_empty_optimized_wishlist_fails_without_result(self):
         class EmptyWishlistAlgo(FakeAlgoClient):

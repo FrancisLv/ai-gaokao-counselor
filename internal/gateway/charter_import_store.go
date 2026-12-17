@@ -1856,7 +1856,9 @@ func (p *PostgresCharterImports) StartCharterExtraction(
 	if err != nil {
 		return CharterImportBatch{}, err
 	}
-	if status != "PARSED" && status != "PARTIAL" {
+	if status != "PARSED" &&
+		status != "PARTIAL" &&
+		status != "FAILED" {
 		return CharterImportBatch{}, ErrAdminConflict
 	}
 	var parseBlocked int

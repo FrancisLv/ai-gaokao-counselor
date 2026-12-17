@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
@@ -85,6 +86,7 @@ from charter_rule_source_units import (
     RuleSourceUnit,
     RuleSourceUnitSet,
     build_outcome_coverage_plan,
+    enumerate_rule_source_units,
     inventory_hard_cues,
 )
 from extract_rule_candidates import (
@@ -351,11 +353,15 @@ def validate_worker_roles(roles: set[str]) -> None:
 
 
 def validate_worker_prompts(prompts: set[tuple[str, str]]) -> None:
-    missing = [
-        f"{key}@{version}"
-        for key, version in REQUIRED_WORKER_PROMPTS
-        if (key, version) not in prompts
-    ]
+    legacy_versions = {
+        SOURCE_UNIT_PROMPT_KEY: {"v5"},
+        SOURCE_UNIT_REEXTRACT_PROMPT_KEY: {"v5"},
+    }
+    missing = []
+    for key, version in REQUIRED_WORKER_PROMPTS:
+        accepted = {version} | legacy_versions.get(key, set())
+        if not any((key, item) in prompts for item in accepted):
+            missing.append(f"{key}@{version}")
     if missing:
         raise ValueError(
             "CONFIG_RELEASE_MISSING_PROMPTS:" + ",".join(missing)
@@ -1512,6 +1518,24 @@ def attach_rule_template_bindings(
         }
 
 
+def _province_adapter_for_binding(
+    province: str,
+    application_year: int,
+):
+    if not province or application_year <= 0:
+        return None, ""
+    try:
+        return load_province_adapter(province, application_year), ""
+    except ValueError as exc:
+        missing_prefix = "PROVINCE_ADAPTER_MISSING:"
+        if str(exc).startswith(missing_prefix):
+            return (
+                None,
+                f"PROVINCE_BINDING_DEFERRED:{province}:{application_year}",
+            )
+        raise
+
+
 def _province_adapter_for_prepared(
     prepared: dict[str, Any],
 ):
@@ -1529,18 +1553,7 @@ def _province_adapter_for_prepared(
         or prepared["chunk_rows"][0].get("application_year")
         or 0
     )
-    if not province or application_year <= 0:
-        return None, ""
-    try:
-        return load_province_adapter(province, application_year), ""
-    except ValueError as exc:
-        missing_prefix = "PROVINCE_ADAPTER_MISSING:"
-        if str(exc).startswith(missing_prefix):
-            return (
-                None,
-                f"PROVINCE_BINDING_DEFERRED:{province}:{application_year}",
-            )
-        raise
+    return _province_adapter_for_binding(province, application_year)
 
 
 def load_binding_alias_resolutions(
@@ -1638,6 +1651,26 @@ def projection_adapter_loader(dsn: str, release_id: str):
     return load
 
 
+_SCHEMA_INVALID_UNIT_IDS = re.compile(
+    r"\s*\[invalid_unit_ids=([a-z0-9_,]+)\]\s*$"
+)
+
+
+def schema_rejection_message(
+    details: str,
+) -> tuple[str, tuple[str, ...]]:
+    message = str(details or "")
+    match = _SCHEMA_INVALID_UNIT_IDS.search(message)
+    if match is None:
+        return message, ()
+    invalid_ids = tuple(
+        item
+        for item in match.group(1).split(",")
+        if item
+    )
+    return message[:match.start()].strip(), invalid_ids
+
+
 class GatewayRuleModelAdapter:
     def __init__(
         self,
@@ -1679,7 +1712,13 @@ class GatewayRuleModelAdapter:
             )
         except grpc.RpcError as error:
             if is_rule_extract_schema_rejection(error):
-                raise RuleModelSchemaRejected(str(error.details())) from error
+                message, invalid_unit_ids = schema_rejection_message(
+                    error.details()
+                )
+                raise RuleModelSchemaRejected(
+                    message,
+                    invalid_unit_ids=invalid_unit_ids,
+                ) from error
             raise
 
     def extract_units(
@@ -1703,7 +1742,13 @@ class GatewayRuleModelAdapter:
             if error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
                 raise RuleModelRateLimited(str(error.details())) from error
             if is_rule_extract_schema_rejection(error):
-                raise RuleModelSchemaRejected(str(error.details())) from error
+                message, invalid_unit_ids = schema_rejection_message(
+                    error.details()
+                )
+                raise RuleModelSchemaRejected(
+                    message,
+                    invalid_unit_ids=invalid_unit_ids,
+                ) from error
             raise
         except ValueError as error:
             if "RULE_MODEL_OUTPUT_TRUNCATED" in str(error):
@@ -1733,7 +1778,13 @@ class GatewayRuleModelAdapter:
             if error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
                 raise RuleModelRateLimited(str(error.details())) from error
             if is_rule_extract_schema_rejection(error):
-                raise RuleModelSchemaRejected(str(error.details())) from error
+                message, invalid_unit_ids = schema_rejection_message(
+                    error.details()
+                )
+                raise RuleModelSchemaRejected(
+                    message,
+                    invalid_unit_ids=invalid_unit_ids,
+                ) from error
             raise
         except ValueError as error:
             if "RULE_PREFILTER_OUTPUT_TRUNCATED" in str(error):
@@ -3140,11 +3191,6 @@ def validate_reextraction_outcome(
     outcomes = tuple(getattr(result, "unit_outcomes", ()) or ())
     if not outcomes:
         raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
-    if any(
-        str(outcome.disposition) == "UNSUPPORTED"
-        for outcome in outcomes
-    ):
-        raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
     valid_candidates = [
         candidate
         for candidate in tuple(getattr(result, "candidates", ()) or ())
@@ -3155,10 +3201,37 @@ def validate_reextraction_outcome(
         and not bool(candidate.get("requires_manual_review"))
         and isinstance(candidate.get("normalized_rule"), dict)
     ]
-    if job.get("feedback_kind") == "MISSING_RULE":
+    feedback_kind = str(job.get("feedback_kind") or "")
+    if feedback_kind == "MISSING_RULE":
         if not valid_candidates:
             raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
         return
+    if feedback_kind == "MISSING_ADVISORY":
+        structured_advisories = [
+            advisory
+            for outcome in outcomes
+            if str(outcome.disposition) in {"ADVISORY", "RULE"}
+            for advisory in tuple(
+                getattr(outcome, "advisories", ()) or ()
+            )
+            if isinstance(advisory, Mapping)
+            and str(advisory.get("kind") or "") in {"HEALTH", "LANGUAGE"}
+            and str(advisory.get("condition_text") or "").strip()
+        ]
+        has_rule_outcome = any(
+            str(outcome.disposition) == "RULE"
+            for outcome in outcomes
+        )
+        if not structured_advisories or (
+            has_rule_outcome and not valid_candidates
+        ):
+            raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
+        return
+    if any(
+        str(outcome.disposition) == "UNSUPPORTED"
+        for outcome in outcomes
+    ):
+        raise ValueError("REEXTRACTION_FEEDBACK_UNRESOLVED")
     if any(
         str(outcome.disposition) == "RULE"
         for outcome in outcomes
@@ -3185,6 +3258,11 @@ def build_skill_principle(
     rows: list[dict[str, Any]],
 ) -> str:
     classification = str(output.get("clause_classification") or "")
+    if job.get("feedback_kind") == "MISSING_ADVISORY":
+        return (
+            "原文使用建议、慎重或风险提醒等非禁止性表述时，"
+            "应恢复结构化资格风险提醒，不得强行生成硬性资格规则。"
+        )
     if job.get("feedback_kind") == "WRONG_RULE":
         if classification in {"ADVISORY", "NOT_RELEVANT"} or not rows:
             return (
@@ -3401,6 +3479,59 @@ def persist_reextraction_success(
     return result_json
 
 
+def _restore_reextraction_unit_set(
+    *,
+    job: Mapping[str, Any],
+    unit_set: RuleSourceUnitSet,
+    unit_rows: list[dict[str, Any]],
+    parse_structure: Mapping[str, Any],
+) -> RuleSourceUnitSet:
+    full_text = str(job.get("full_text") or "")
+    if not full_text:
+        raise ValueError("REEXTRACTION_UNIT_SNAPSHOT_MISMATCH")
+    rebuilt = enumerate_rule_source_units(
+        revision_id=unit_set.revision_id,
+        text=full_text,
+        structure=parse_structure or None,
+        structure_sha256=str(
+            unit_rows[0].get("parse_structure_sha256") or ""
+        ),
+        unitization_version=unit_set.unitization_version,
+    )
+
+    def snapshot_identity(value: RuleSourceUnitSet) -> tuple[Any, ...]:
+        return (
+            value.revision_id,
+            value.unitization_version,
+            value.parse_structure_sha256,
+            value.quality_policy_version,
+            value.quality_codes,
+            tuple(
+                (
+                    unit.unit_id,
+                    unit.clause_group_id,
+                    unit.source_section,
+                    unit.start,
+                    unit.end,
+                    unit.text_sha256,
+                    unit.unit_type,
+                    unit.unit_role,
+                    unit.structure_block_id,
+                )
+                for unit in value.units
+            ),
+        )
+
+    if snapshot_identity(unit_set) != snapshot_identity(rebuilt):
+        raise ValueError("REEXTRACTION_UNIT_SNAPSHOT_MISMATCH")
+    return replace(
+        unit_set,
+        excluded_plan_backed_subject_units=(
+            rebuilt.excluded_plan_backed_subject_units
+        ),
+    )
+
+
 def load_reextraction_source_units(
     dsn: str,
     job: dict[str, Any],
@@ -3453,7 +3584,7 @@ def load_reextraction_source_units(
             }
         )
     )
-    return RuleSourceUnitSet(
+    unit_set = RuleSourceUnitSet(
         revision_id=str(job["revision_id"]),
         unitization_version=str(
             job.get("unitization_version") or "source-units-v1"
@@ -3466,6 +3597,12 @@ def load_reextraction_source_units(
             unit_rows[0]["quality_policy_version"] or ""
         ),
         quality_codes=quality_codes,
+    )
+    return _restore_reextraction_unit_set(
+        job=job,
+        unit_set=unit_set,
+        unit_rows=unit_rows,
+        parse_structure=parse_structure,
     )
 
 
@@ -3510,18 +3647,26 @@ def process_source_unit_reextraction(
         raise ValueError("REEXTRACTION_UNIT_SNAPSHOT_MISMATCH")
 
     province_adapter = None
+    binding_deferred_reason = ""
     with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
         profile_fields = load_profile_fields(
             conn,
             job["target_release_id"],
         )
-        plan_rows, _ = load_candidate_plan(conn, job)
         provinces = tuple(job.get("provinces") or ())
         if len(provinces) == 1:
-            province_adapter = load_province_adapter(
+            (
+                province_adapter,
+                binding_deferred_reason,
+            ) = _province_adapter_for_binding(
                 provinces[0],
                 int(job["application_year"]),
             )
+        if binding_deferred_reason:
+            plan_rows = []
+        else:
+            plan_rows, _ = load_candidate_plan(conn, job)
+        if province_adapter is not None:
             province_adapter = province_adapter.with_major_aliases(
                 load_binding_alias_resolutions(
                     conn,
@@ -3567,6 +3712,7 @@ def process_source_unit_reextraction(
             plan=EnrollmentPlanSnapshot(
                 rows=tuple(dict(row) for row in plan_rows),
                 province_adapter=province_adapter,
+                binding_deferred_reason=binding_deferred_reason,
             ),
             policy=CharterRuleExtractionPolicy(
                 version=str(job["extraction_version"]),

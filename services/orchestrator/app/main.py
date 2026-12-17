@@ -34,6 +34,11 @@ async def _serve() -> None:
         else None
     )
     llm_gateway_addr = os.getenv("LLM_GATEWAY_ADDR")
+    supported_application_year = int(
+        os.getenv("SUPPORTED_APPLICATION_YEAR", "2025")
+    )
+    if supported_application_year <= 0:
+        raise ValueError("SUPPORTED_APPLICATION_YEAR 必须为正整数")
     llm_gateway_channel = (
         grpc.aio.insecure_channel(llm_gateway_addr)
         if llm_gateway_addr
@@ -54,6 +59,7 @@ async def _serve() -> None:
             dsn,
             auto_profile=False,
             historical_demo_release_id=os.getenv("HISTORICAL_DEMO_RELEASE_ID"),
+            supported_application_year=supported_application_year,
             intake_parser=(
                 GrpcIntakeParser(llm_gateway_channel)
                 if llm_gateway_channel is not None

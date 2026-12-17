@@ -1010,11 +1010,24 @@ def persist_source_unit_reextraction(
                 batch_id=job["batch_id"],
                 unit_id=unit_id,
                 outcome=outcome,
-                disposition_source=REEXTRACTION_DISPOSITION_SOURCE,
+                disposition_source=(
+                    getattr(outcome, "disposition_source", "")
+                    or REEXTRACTION_DISPOSITION_SOURCE
+                ),
                 decided_by=job_row["reviewed_by"],
                 extraction_version=result.extraction_version,
                 job_id=job["job_id"],
             )
+            if outcome.advisories:
+                for advisory in outcome.advisories:
+                    _persist_eligibility_advisory(
+                        conn,
+                        batch_id=job["batch_id"],
+                        doc_id=doc_id,
+                        revision_id=result.source_units.revision_id,
+                        unit=unit,
+                        advisory=dict(advisory),
+                    )
             unit_candidates = candidates_by_unit.get(unit_id, [])
             if not unit_candidates and outcome.disposition == "UNSUPPORTED":
                 unit_candidates = [

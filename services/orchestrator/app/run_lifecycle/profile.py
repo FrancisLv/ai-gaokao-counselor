@@ -35,8 +35,6 @@ def build_profile_fields(profile: StructuredProfileInput) -> ProfileFields:
         fields["category"] = {"state": "PROVIDED", "source": "USER_FORM", "value": profile.category}
     if profile.batch:
         fields["batch"] = {"state": "PROVIDED", "source": "USER_FORM", "value": profile.batch}
-    else:
-        fields["batch"] = {"state": "DEFAULT", "source": "SYSTEM_DEFAULT", "value": "本科批"}
     if profile.score is not None and profile.score != 0:
         fields["score"] = {"state": "PROVIDED", "source": "USER_FORM", "value": profile.score}
     if profile.subjects:
@@ -102,6 +100,7 @@ async def validate_profile(
     *,
     release_id: str,
     fields: ProfileFields,
+    supported_application_year: int = 2025,
 ) -> ProfileValidation:
     findings: list[dict[str, Any]] = []
     required = ("province", "application_year", "category", "batch", "score", "subjects")
@@ -127,13 +126,17 @@ async def validate_profile(
             }
         )
 
-    if fields.get("province", {}).get("value") not in (None, "湖南"):
+    application_year_value = fields.get("application_year", {}).get("value")
+    if (
+        application_year_value is not None
+        and application_year_value != supported_application_year
+    ):
         findings.append(
             {
-                "code": "PROFILE_UNSUPPORTED_SCOPE",
-                "field_keys": ["province"],
+                "code": "APPLICATION_YEAR_UNSUPPORTED",
+                "field_keys": ["application_year"],
                 "blocking": True,
-                "message_key": "profile.scope.unsupported",
+                "message_key": "profile.application_year.unsupported",
             }
         )
     if fields.get("category", {}).get("value") not in (None, "物理类", "历史类"):
@@ -143,15 +146,6 @@ async def validate_profile(
                 "field_keys": ["category"],
                 "blocking": True,
                 "message_key": "profile.category.invalid",
-            }
-        )
-    if fields.get("batch", {}).get("value") not in (None, "本科批"):
-        findings.append(
-            {
-                "code": "PROFILE_UNSUPPORTED_SCOPE",
-                "field_keys": ["batch"],
-                "blocking": True,
-                "message_key": "profile.batch.unsupported",
             }
         )
     score = fields.get("score", {}).get("value")
@@ -339,8 +333,20 @@ class ProfileRuntime:
             based_on=base_profile_version,
         )
 
-    async def Validate(self, conn, *, release_id, fields):
-        return await validate_profile(conn, release_id=release_id, fields=fields)
+    async def Validate(
+        self,
+        conn,
+        *,
+        release_id,
+        fields,
+        supported_application_year=2025,
+    ):
+        return await validate_profile(
+            conn,
+            release_id=release_id,
+            fields=fields,
+            supported_application_year=supported_application_year,
+        )
 
     async def Confirm(
         self,

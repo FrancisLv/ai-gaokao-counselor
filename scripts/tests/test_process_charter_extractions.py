@@ -1,6 +1,7 @@
 import importlib.util
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
@@ -577,6 +578,29 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         MODULE.validate_worker_prompts(set(MODULE.REQUIRED_WORKER_PROMPTS))
         MODULE.validate_worker_schemas(set(MODULE.REQUIRED_WORKER_SCHEMAS))
 
+    def test_worker_accepts_v5_unit_prompts_during_rollout_upgrade(
+        self,
+    ) -> None:
+        prompts = set(MODULE.REQUIRED_WORKER_PROMPTS)
+        prompts.discard(
+            (
+                MODULE.SOURCE_UNIT_PROMPT_KEY,
+                MODULE.SOURCE_UNIT_PROMPT_VERSION,
+            )
+        )
+        prompts.discard(
+            (
+                MODULE.SOURCE_UNIT_REEXTRACT_PROMPT_KEY,
+                MODULE.SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+            )
+        )
+        prompts.add((MODULE.SOURCE_UNIT_PROMPT_KEY, "v5"))
+        prompts.add(
+            (MODULE.SOURCE_UNIT_REEXTRACT_PROMPT_KEY, "v5")
+        )
+
+        MODULE.validate_worker_prompts(prompts)
+
     def test_reextraction_builds_draft_skill_without_overwriting_published(self) -> None:
         principle, draft, changed = MODULE.build_skill_draft(
             "# 已发布 Skill\n- 原规则",
@@ -670,6 +694,77 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             "慎重报考不是硬规则。",
         )
 
+    def test_reextraction_restores_excluded_plan_backed_subject_units(
+        self,
+    ) -> None:
+        text = (
+            "第一章 总则\n"
+            "第一条 学校地址\n学校地址在长沙。\n"
+            "第二条 招生专业选科要求\n首选物理，再选化学。\n"
+        )
+        original = MODULE.enumerate_rule_source_units(
+            revision_id="00000000-0000-0000-0000-000000000001",
+            text=text,
+            unitization_version="source-units-v5",
+        )
+        self.assertEqual(original.excluded_plan_backed_subject_units, 1)
+        unit_rows = [
+            {
+                "unit_id": unit.unit_id,
+                "clause_group_id": unit.clause_group_id,
+                "source_section": unit.source_section,
+                "start_offset": unit.start,
+                "end_offset": unit.end,
+                "text_content": unit.text,
+                "text_sha256": unit.text_sha256,
+                "unit_type": unit.unit_type,
+                "unit_role": unit.unit_role,
+                "structure_block_id": unit.structure_block_id,
+                "parse_structure_sha256": "",
+                "quality_policy_version": "",
+            }
+            for unit in original.units
+        ]
+
+        restored = MODULE._restore_reextraction_unit_set(
+            job={
+                "full_text": text,
+                "revision_id": original.revision_id,
+                "unitization_version": original.unitization_version,
+            },
+            unit_set=replace(
+                original,
+                excluded_plan_backed_subject_units=0,
+            ),
+            unit_rows=unit_rows,
+            parse_structure={},
+        )
+
+        self.assertEqual(
+            restored.excluded_plan_backed_subject_units,
+            1,
+        )
+        self.assertEqual(
+            MODULE.build_outcome_coverage_plan(
+                restored,
+                MODULE.inventory_hard_cues(
+                    restored.units,
+                    version=MODULE.HARD_CUE_INVENTORY_VERSION,
+                ),
+                {},
+                {},
+            ).unit_snapshot_sha256,
+            MODULE.build_outcome_coverage_plan(
+                original,
+                MODULE.inventory_hard_cues(
+                    original.units,
+                    version=MODULE.HARD_CUE_INVENTORY_VERSION,
+                ),
+                {},
+                {},
+            ).unit_snapshot_sha256,
+        )
+
     def test_missing_rule_reextraction_requires_a_valid_rule_candidate(
         self,
     ) -> None:
@@ -702,6 +797,79 @@ class CharterExtractionWorkerTests(unittest.TestCase):
 
         MODULE.validate_reextraction_outcome(
             {"feedback_kind": "WRONG_RULE"},
+            result,
+        )
+
+    def test_missing_advisory_reextraction_accepts_structured_advisory(
+        self,
+    ) -> None:
+        result = SimpleNamespace(
+            succeeded=True,
+            unit_outcomes=(
+                SimpleNamespace(
+                    disposition="ADVISORY",
+                    advisories=(
+                        {
+                            "kind": "HEALTH",
+                            "condition_text": "色盲、色弱",
+                        },
+                    ),
+                ),
+            ),
+            candidates=(),
+            failure=None,
+        )
+
+        MODULE.validate_reextraction_outcome(
+            {"feedback_kind": "MISSING_ADVISORY"},
+            result,
+        )
+
+    def test_missing_advisory_reextraction_requires_structured_advisory(
+        self,
+    ) -> None:
+        result = SimpleNamespace(
+            succeeded=True,
+            unit_outcomes=(
+                SimpleNamespace(
+                    disposition="NOT_RELEVANT",
+                    advisories=(),
+                ),
+            ),
+            candidates=(),
+            failure=None,
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "REEXTRACTION_FEEDBACK_UNRESOLVED",
+        ):
+            MODULE.validate_reextraction_outcome(
+                {"feedback_kind": "MISSING_ADVISORY"},
+                result,
+            )
+
+    def test_missing_rule_reextraction_accepts_rule_with_unsupported_sibling(
+        self,
+    ) -> None:
+        result = SimpleNamespace(
+            succeeded=True,
+            unit_outcomes=(
+                SimpleNamespace(disposition="RULE", advisories=()),
+                SimpleNamespace(disposition="UNSUPPORTED", advisories=()),
+            ),
+            candidates=(
+                {
+                    "clause_classification": "HARD_REQUIREMENT",
+                    "compile_status": "VALID",
+                    "requires_manual_review": False,
+                    "normalized_rule": {"rule_key": "english-only"},
+                },
+            ),
+            failure=None,
+        )
+
+        MODULE.validate_reextraction_outcome(
+            {"feedback_kind": "MISSING_RULE"},
             result,
         )
 
@@ -1150,6 +1318,25 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             candidate["compile_reason"],
         )
         self.assertEqual(candidate["source_text"], chunk["text"])
+
+    def test_schema_rejection_parses_safe_invalid_unit_ids(self) -> None:
+        message, invalid_ids = MODULE.schema_rejection_message(
+            "供应商输出不符合已注册 response schema "
+            "[invalid_unit_ids=rsu_111111111111111111111111,"
+            "rsu_222222222222222222222222]"
+        )
+
+        self.assertEqual(
+            message,
+            "供应商输出不符合已注册 response schema",
+        )
+        self.assertEqual(
+            invalid_ids,
+            (
+                "rsu_111111111111111111111111",
+                "rsu_222222222222222222222222",
+            ),
+        )
 
     def test_gateway_model_adapter_maps_schema_rejection_to_seam_error(
         self,

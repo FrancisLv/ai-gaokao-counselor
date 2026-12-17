@@ -12,6 +12,7 @@ import {
   getRun,
   grantSensitiveConsent,
   listSessions,
+  resolveProfileScope,
   sendConversationMessage,
   submitRegionAnswer,
   subscribeRunEvents,
@@ -22,6 +23,8 @@ import type {
   BackfillFieldSpec,
   InterruptView,
   ProfileFieldView,
+  ProfileScopeOption,
+  ProfileScopeResolution,
   RegionAnswer,
   RegionClarification,
   RunView,
@@ -29,14 +32,20 @@ import type {
   SessionSummary,
   StructuredProfileForm,
 } from "../api/types";
+import {
+  stableIdempotencyAttempt,
+  type IdempotencyAttempt,
+} from "../idempotency";
 
 type Category = "物理类" | "历史类";
 type Stage =
   | "welcome"
+  | "province"
   | "category"
   | "score"
   | "subjects"
   | "preferences"
+  | "batch"
   | "region"
   | "running"
   | "confirm"
@@ -75,7 +84,7 @@ const ACTIVE_RUN_KEY = "counselor.chat.activeRun";
 const CRISIS_PATTERN =
   /自杀|轻生|不想活|结束生命|伤害自己|伤害他人|杀人|有生命危险|活不下去/;
 const OUT_OF_SCOPE_PATTERN =
-  /考研|研究生|留学|国外读研|艺术类|体育类|专科|北京高考|上海高考/;
+  /考研|研究生|留学|国外读研|艺术类|体育类|专科/;
 const OFF_TOPIC_PATTERN =
   /天气|新闻|股票|Python|编程|游戏|电影|笑话|菜谱|彩票/;
 
@@ -194,6 +203,11 @@ export function useConversation() {
   const stage = ref<Stage>("welcome");
   const messages = ref<ChatMessage[]>([]);
   const prompt = ref("");
+  const province = ref("");
+  const applicationYear = ref<number | null>(null);
+  const batch = ref("");
+  const supportedApplicationYear = ref<number | null>(null);
+  const availableScopes = ref<ProfileScopeOption[]>([]);
   const category = ref<Category | "">("");
   const score = ref<number | null>(null);
   const subjects = ref<string[]>([]);
@@ -234,15 +248,18 @@ export function useConversation() {
   );
   const profileReady = computed(
     () =>
+      province.value.trim() !== "" &&
+      applicationYear.value !== null &&
+      batch.value.trim() !== "" &&
       category.value !== "" &&
       score.value !== null &&
       subjects.value.length === 3,
   );
   const profileFields = computed(() => ({
-    province: "湖南",
-    applicationYear: 2025,
+    province: province.value || "待补充",
+    applicationYear: applicationYear.value ?? "待补充",
     category: category.value || "待补充",
-    batch: "本科批",
+    batch: batch.value || "待补充",
     score: score.value ?? "待补充",
     subjects: subjects.value.length
       ? subjects.value.join(" + ")
@@ -255,48 +272,92 @@ export function useConversation() {
       : "暂未确定",
     risk: riskPreference.value,
   }));
+  const availableProvinces = computed(() =>
+    Array.from(
+      new Set(availableScopes.value.map((option) => option.province)),
+    ),
+  );
+  const availableBatches = computed(() =>
+    Array.from(
+      new Set(
+        availableScopes.value
+          .filter(
+            (option) =>
+              option.province === province.value &&
+              option.application_year === applicationYear.value &&
+              option.category === category.value,
+          )
+          .map((option) => option.batch),
+      ),
+    ),
+  );
 
   let pollTimer: number | null = null;
   let stream: { runId: string; controller: AbortController } | null = null;
   let disposed = false;
-  let submitKey = newKey("submit");
-  let confirmKey = newKey("confirm");
-  let regionKey = newKey("region");
-  let backfillKey = newKey("backfill");
+  let planSubmitAttempt: IdempotencyAttempt | null = null;
+  let confirmAttempt: IdempotencyAttempt | null = null;
+  let regionAttempt: IdempotencyAttempt | null = null;
+  let backfillAttempt: IdempotencyAttempt | null = null;
   let lastInterruptId = "";
-  let intakeAttempt: { payload: string; key: string } | null = null;
+  let intakeAttempt: IdempotencyAttempt | null = null;
   const canAnswerIntake = computed(() =>
     run.value?.state === "WAITING_HITL" &&
     ["INTAKE_ASK", "PROFILE_CONFIRM"].includes(currentInterrupt.value?.kind ?? "") &&
     !currentInterrupt.value?.regionClarification &&
-    (serverIntakeEnabled || Boolean(currentInterrupt.value?.intakeParse)),
+    (serverIntakeEnabled ||
+      Boolean(currentInterrupt.value?.intakeParse) ||
+      (currentInterrupt.value?.kind === "INTAKE_ASK" &&
+        Boolean(currentInterrupt.value?.profileVersion))),
   );
 
   function newKey(prefix: string): string {
     return `${prefix}-${crypto.randomUUID()}`;
   }
 
+  function profileFieldText(field: ProfileFieldView | undefined): string {
+    if (!field) return "";
+    if (field.state !== "PROVIDED" && field.state !== "DEFAULT") return "";
+    if (field.stringValue !== undefined) return field.stringValue;
+    if (field.intValue !== undefined) return String(field.intValue);
+    return field.stringList?.values.join("、") ?? "";
+  }
+
   function profileFindingText(
     finding: NonNullable<InterruptView["findings"]>[number],
+    fields: Record<string, ProfileFieldView> = {},
   ): string {
-    const fields = [
+    const fieldLabels = [
       ...new Set(
         finding.fieldKeys.map((key) => PROFILE_FIELD_LABELS[key] ?? key),
       ),
     ].join("、");
     if (finding.code === "PROFILE_REQUIRED_MISSING") {
-      return `还需要提供${fields}。`;
+      return `还需要提供${fieldLabels}。`;
     }
     if (finding.code === "PROFILE_INVALID_VALUE") {
-      return `${fields}填写不合法或存在冲突，请核对后重新回答。`;
+      return `${fieldLabels}填写不合法或存在冲突，请核对后重新回答。`;
     }
     if (finding.code === "PROFILE_UNSUPPORTED_SCOPE") {
-      return "当前仅支持湖南 2025 本科批物理类或历史类，请调整省份、年份、科类或批次。";
+      const scope = [
+        profileFieldText(fields.province),
+        profileFieldText(fields.application_year)
+          ? `${profileFieldText(fields.application_year)} 年`
+          : "",
+        profileFieldText(fields.category),
+        profileFieldText(fields.batch),
+      ].filter(Boolean);
+      return scope.length
+        ? `当前没有“${scope.join(" / ")}”对应的可用招生计划或规则数据，请核对或调整报考范围后重试。`
+        : "当前选择的省份、年份、科类或批次缺少可用招生计划或规则数据，请核对后调整。";
     }
     if (finding.code === "PROFILE_UNSUPPORTED_INPUT") {
       return "当前需要高考分数，不能只提供位次；请补充分数。";
     }
-    return `请核对${fields}后重新回答。`;
+    if (finding.code === "APPLICATION_YEAR_UNSUPPORTED") {
+      return `当前系统仅支持 ${supportedApplicationYear.value ?? "配置的"} 年。`;
+    }
+    return `请核对${fieldLabels}后重新回答。`;
   }
 
   function addMessage(
@@ -309,10 +370,10 @@ export function useConversation() {
 
   function currentProfile(): StructuredProfileForm {
     return {
-      province: "湖南",
-      applicationYear: 2025,
+      province: province.value,
+      applicationYear: applicationYear.value ?? 0,
       category: category.value as Category,
-      batch: "本科批",
+      batch: batch.value,
       score: score.value as number,
       subjects: [...subjects.value],
       riskAppetite:
@@ -373,6 +434,12 @@ export function useConversation() {
     if (restoredCategory === "物理类" || restoredCategory === "历史类") {
       category.value = restoredCategory;
     }
+    const restoredProvince = text("province");
+    if (restoredProvince) province.value = restoredProvince;
+    const restoredYear = integer("application_year");
+    if (restoredYear !== null) applicationYear.value = restoredYear;
+    const restoredBatch = text("batch");
+    if (restoredBatch) batch.value = restoredBatch;
     const restoredScore = integer("score");
     if (restoredScore !== null) score.value = restoredScore;
     const restoredSubjects = list("subjects");
@@ -415,16 +482,22 @@ export function useConversation() {
   function startConversation(initialText = ""): void {
     if (stage.value !== "welcome") return;
     history.replaceState({}, "", location.pathname);
-    stage.value = serverIntakeEnabled ? "intake" : "category";
+    stage.value = serverIntakeEnabled ? "intake" : "province";
     addMessage(
       "assistant",
       serverIntakeEnabled
         ? "请描述分数、科类、选科和偏好。服务端会整理画像并补问，所有信息都需要你确认。请勿输入体检、证件或密钥。"
-        : "你好，我会一步步了解你的分数、选科和偏好，再生成一份可查看的志愿报告。先确认：你是物理类还是历史类？",
+        : "你好，我会一步步了解你的报考范围和分数、选科、偏好，再生成一份可查看的志愿报告。先告诉我你在哪个省市参加高考。",
     );
     if (initialText.trim()) {
       prompt.value = initialText.trim();
       void sendPrompt();
+      return;
+    }
+    if (!serverIntakeEnabled) {
+      void resolveScope("").catch(() => {
+        // The next user submission will surface a retryable server error.
+      });
     }
   }
 
@@ -455,7 +528,7 @@ export function useConversation() {
     if (OUT_OF_SCOPE_PATTERN.test(text)) {
       addMessage(
         "assistant",
-        "当前仅支持湖南 2025 本科批物理类/历史类志愿规划，其他省份、年份、升学类型或艺术体育等范围还不能可靠处理。你可以继续问本范围内的院校专业、录取规则，或调整当前方案。",
+        "当前版本暂不支持该升学类型或招生范围。请调整报考类型和范围后重试。",
       );
       advanceCollection();
       return;
@@ -463,11 +536,36 @@ export function useConversation() {
     if (OFF_TOPIC_PATTERN.test(text)) {
       addMessage(
         "assistant",
-        "我主要负责湖南 2025 本科批的志愿规划、院校专业和报告解释，不能可靠回答这个问题。你可以继续问录取规则、专业方向，或让我调整当前志愿方案。",
+        "我主要负责高考志愿规划、院校专业和报告解释，不能可靠回答这个问题。你可以继续问录取规则、专业方向，或让我调整当前志愿方案。",
       );
       advanceCollection();
       return;
     }
+    try {
+      const resolution = await resolveScope(text);
+      if (resolution.status === "READY") {
+        applyLocalProfileText(text);
+        advanceCollection();
+        return;
+      }
+      if (
+        resolution.status === "NEED_PROVINCE" ||
+        resolution.status === "NEED_CATEGORY" ||
+        resolution.status === "NEED_BATCH"
+      ) {
+        applyLocalProfileText(text);
+      }
+      handleScopeResolution(resolution);
+      return;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return;
+    }
+    applyLocalProfileText(text);
+    advanceCollection();
+  }
+
+  function applyLocalProfileText(text: string): void {
     const parsed = parseProfileText(text);
     if (parsed.category) category.value = parsed.category;
     if (parsed.score !== null) score.value = parsed.score;
@@ -495,14 +593,82 @@ export function useConversation() {
       requiredMajorNames.value = [];
       addMessage("assistant", "已记录：接受物理学及相关专业，仍按软兴趣参与排序。");
     }
-    advanceCollection();
   }
 
   function intakeKey(payload: string): string {
-    if (intakeAttempt?.payload !== payload) {
-      intakeAttempt = { payload, key: newKey("intake") };
-    }
+    intakeAttempt = stableIdempotencyAttempt(
+      intakeAttempt,
+      payload,
+      () => newKey("intake"),
+    );
     return intakeAttempt.key;
+  }
+
+  function planSubmitKey(payload: string): string {
+    planSubmitAttempt = stableIdempotencyAttempt(
+      planSubmitAttempt,
+      payload,
+      () => newKey("submit"),
+    );
+    return planSubmitAttempt.key;
+  }
+
+  async function resolveScope(
+    text = "",
+    overrides: Partial<{
+      province: string;
+      applicationYear: number;
+      category: string;
+      batch: string;
+    }> = {},
+  ): Promise<ProfileScopeResolution> {
+    const result = await resolveProfileScope({
+      sessionId: sessionId.value,
+      text,
+      province: overrides.province ?? "",
+      applicationYear: overrides.applicationYear ?? 0,
+      category: overrides.category ?? "",
+      batch: overrides.batch ?? "",
+      profile: currentProfile(),
+    });
+    sessionId.value = result.session_id || sessionId.value;
+    supportedApplicationYear.value = result.supported_year || null;
+    availableScopes.value = result.available_scopes ?? [];
+    if (result.province) province.value = result.province;
+    if (result.status === "UNSUPPORTED_YEAR" && result.supported_year) {
+      applicationYear.value = result.supported_year;
+    } else if (result.application_year) {
+      applicationYear.value = result.application_year;
+    }
+    if (result.category === "物理类" || result.category === "历史类") {
+      category.value = result.category;
+    }
+    if (result.batch) batch.value = result.batch;
+    return result;
+  }
+
+  function handleScopeResolution(
+    resolution: ProfileScopeResolution,
+    preserveTextParsing = false,
+  ): boolean {
+    if (resolution.status === "READY") return true;
+    if (
+      preserveTextParsing &&
+      ["NEED_CATEGORY", "NEED_BATCH"].includes(resolution.status)
+    ) {
+      return true;
+    }
+    if (resolution.status === "NEED_PROVINCE") {
+      stage.value = "province";
+    } else if (resolution.status === "NEED_CATEGORY") {
+      stage.value = "category";
+    } else if (resolution.status === "NEED_BATCH") {
+      stage.value = "batch";
+    } else {
+      stage.value = "province";
+    }
+    addMessage("assistant", resolution.message);
+    return false;
   }
 
   async function startIntake(text: string): Promise<void> {
@@ -535,14 +701,20 @@ export function useConversation() {
     busy.value = true;
     error.value = "";
     const previousStage = stage.value;
-    try {
-      await resumeIntake({
+    const request = {
         runId: active.runId,
         interruptId: interrupt.interruptId,
         profileVersion: interrupt.profileVersion,
         expectedStateVersion: Number(active.stateVersion),
-        idempotencyKey: intakeKey(JSON.stringify([interrupt.interruptId, answer])),
-      }, answer);
+    };
+    try {
+      await resumeIntake(
+        {
+          ...request,
+          idempotencyKey: intakeKey(JSON.stringify({ ...request, answer })),
+        },
+        answer,
+      );
       intakeFormVisible.value = false;
       stage.value = "running";
       addMessage("assistant", "补充信息已受理，处理后仍需再次确认画像。");
@@ -612,10 +784,61 @@ export function useConversation() {
     }
   }
 
-  function chooseCategory(value: Category): void {
+  async function chooseProvince(value: string): Promise<void> {
+    if (busy.value) return;
+    const selected = value.trim();
+    if (!selected) return;
+    addMessage("user", selected);
+    busy.value = true;
+    error.value = "";
+    try {
+      const resolution = await resolveScope("", { province: selected });
+      if (handleScopeResolution(resolution)) {
+        advanceCollection();
+      }
+    } catch (cause) {
+      error.value = errorMessage(cause);
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  async function chooseCategory(value: Category): Promise<void> {
+    if (busy.value) return;
     category.value = value;
     addMessage("user", value);
-    advanceCollection();
+    busy.value = true;
+    error.value = "";
+    try {
+      const resolution = await resolveScope("", { category: value });
+      if (handleScopeResolution(resolution)) {
+        advanceCollection();
+      }
+    } catch (cause) {
+      error.value = errorMessage(cause);
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  async function chooseBatch(value: string): Promise<void> {
+    if (busy.value) return;
+    const selected = value.trim();
+    if (!selected) return;
+    batch.value = selected;
+    addMessage("user", selected);
+    busy.value = true;
+    error.value = "";
+    try {
+      const resolution = await resolveScope("", { batch: selected });
+      if (handleScopeResolution(resolution)) {
+        advanceCollection();
+      }
+    } catch (cause) {
+      error.value = errorMessage(cause);
+    } finally {
+      busy.value = false;
+    }
   }
 
   function submitScore(): void {
@@ -674,7 +897,10 @@ export function useConversation() {
     }
     if (score.value === null) {
       stage.value = "score";
-      addMessage("assistant", "你的高考分数是多少？我会按湖南 2025 本科批处理。");
+      addMessage(
+        "assistant",
+        `你的高考分数是多少？我会按${province.value} ${applicationYear.value} 年${batch.value}处理。`,
+      );
       return;
     }
     if (subjects.value.length !== 3) {
@@ -697,17 +923,31 @@ export function useConversation() {
     stage.value = "running";
     busy.value = true;
     error.value = "";
-    const profile = currentProfile();
     try {
+      const resolved = await resolveScope("", {
+        province: province.value,
+        applicationYear: applicationYear.value ?? 0,
+        category: category.value,
+        batch: batch.value,
+      });
+      if (!handleScopeResolution(resolved)) {
+        return;
+      }
+      const profile = currentProfile();
+      const requestMessages = messages.value.map((message) => ({
+        messageId: message.id,
+        role:
+          message.role === "user"
+            ? ("USER" as const)
+            : ("ASSISTANT" as const),
+        kind: message.kind,
+        content: message.text,
+      }));
       receipt.value = await createPlan(
         profile,
-        submitKey,
-        messages.value.map((message) => ({
-          messageId: message.id,
-          role: message.role === "user" ? "USER" : "ASSISTANT",
-          kind: message.kind,
-          content: message.text,
-        })),
+        planSubmitKey(JSON.stringify({ profile, messages: requestMessages })),
+        requestMessages,
+        sessionId.value,
       );
       sessionId.value = receipt.value.sessionId;
       rememberRun(receipt.value);
@@ -741,8 +981,10 @@ export function useConversation() {
         nextRun.currentInterrupt.interruptId !== lastInterruptId
       ) {
         lastInterruptId = nextRun.currentInterrupt.interruptId;
-        confirmKey = newKey("confirm");
+        confirmAttempt = null;
         intakeAttempt = null;
+        regionAttempt = null;
+        backfillAttempt = null;
         intakeFormVisible.value = false;
         restoreProfile(nextRun.currentInterrupt.fields ?? {});
         if (nextRun.currentInterrupt.regionClarification) {
@@ -779,8 +1021,9 @@ export function useConversation() {
           } else {
             const questions = parseView?.questions ?? [];
             const unsupported = parseView?.unsupportedRequirements ?? [];
+            const findingFields = nextRun.currentInterrupt.fields ?? {};
             const findings = (nextRun.currentInterrupt.findings ?? []).map(
-              profileFindingText,
+              (finding) => profileFindingText(finding, findingFields),
             );
             const details = [
               ...questions,
@@ -866,12 +1109,20 @@ export function useConversation() {
     busy.value = true;
     error.value = "";
     try {
-      await confirmProfile(run.value.sessionId, {
+      const request = {
         runId: run.value.runId,
         interruptId: currentInterrupt.value.interruptId,
         expectedStateVersion: Number(run.value.stateVersion),
         profileVersion: currentInterrupt.value.profileVersion,
-        idempotencyKey: confirmKey,
+      };
+      confirmAttempt = stableIdempotencyAttempt(
+        confirmAttempt,
+        JSON.stringify(request),
+        () => newKey("confirm"),
+      );
+      await confirmProfile(run.value.sessionId, {
+        ...request,
+        idempotencyKey: confirmAttempt.key,
       });
       addMessage("user", "确认画像");
       addMessage(
@@ -966,13 +1217,21 @@ export function useConversation() {
       if (requiresHealthConsent) {
         await grantSensitiveConsent();
       }
-      await answerEligibilityBackfill(run.value.sessionId, {
+      const request = {
         runId: run.value.runId,
         interruptId: currentInterrupt.value.interruptId,
         expectedStateVersion: Number(run.value.stateVersion),
         profileVersion: currentInterrupt.value.profileVersion,
-        idempotencyKey: backfillKey,
         fields,
+      };
+      backfillAttempt = stableIdempotencyAttempt(
+        backfillAttempt,
+        JSON.stringify(request),
+        () => newKey("backfill"),
+      );
+      await answerEligibilityBackfill(run.value.sessionId, {
+        ...request,
+        idempotencyKey: backfillAttempt.key,
       });
       addMessage("user", "已提交资格核验所需信息");
       addMessage(
@@ -981,7 +1240,7 @@ export function useConversation() {
       );
       backfillValues.value = {};
       backfillHealthConsent.value = false;
-      backfillKey = newKey("backfill");
+      backfillAttempt = null;
       stage.value = "running";
       schedulePoll(run.value.runId, 0);
     } catch (cause) {
@@ -1004,13 +1263,21 @@ export function useConversation() {
     busy.value = true;
     error.value = "";
     try {
-      await answerEligibilityBackfill(run.value.sessionId, {
+      const request = {
         runId: run.value.runId,
         interruptId: currentInterrupt.value.interruptId,
         expectedStateVersion: Number(run.value.stateVersion),
         profileVersion: currentInterrupt.value.profileVersion,
-        idempotencyKey: backfillKey,
         declineFieldKeys: fieldKeys,
+      };
+      backfillAttempt = stableIdempotencyAttempt(
+        backfillAttempt,
+        JSON.stringify(request),
+        () => newKey("backfill"),
+      );
+      await answerEligibilityBackfill(run.value.sessionId, {
+        ...request,
+        idempotencyKey: backfillAttempt.key,
       });
       addMessage("user", "这些信息暂不提供");
       addMessage(
@@ -1019,7 +1286,7 @@ export function useConversation() {
       );
       backfillValues.value = {};
       backfillHealthConsent.value = false;
-      backfillKey = newKey("backfill");
+      backfillAttempt = null;
       stage.value = "running";
       schedulePoll(run.value.runId, 0);
     } catch (cause) {
@@ -1034,6 +1301,11 @@ export function useConversation() {
     stage.value = "welcome";
     messages.value = [];
     prompt.value = "";
+    province.value = "";
+    applicationYear.value = null;
+    batch.value = "";
+    supportedApplicationYear.value = null;
+    availableScopes.value = [];
     category.value = "";
     score.value = null;
     subjects.value = [];
@@ -1065,10 +1337,10 @@ export function useConversation() {
     backfillHealthConsent.value = false;
     error.value = "";
     busy.value = false;
-    submitKey = newKey("submit");
-    confirmKey = newKey("confirm");
-    regionKey = newKey("region");
-    backfillKey = newKey("backfill");
+    planSubmitAttempt = null;
+    confirmAttempt = null;
+    regionAttempt = null;
+    backfillAttempt = null;
     lastInterruptId = "";
     sessionStorage.removeItem(ACTIVE_RUN_KEY);
     history.replaceState({}, "", location.pathname);
@@ -1176,13 +1448,21 @@ export function useConversation() {
         ) {
           throw new Error("地域澄清状态已失效，请刷新后重试。");
         }
-        await submitRegionAnswer(run.value.sessionId, {
+        const request = {
           runId: run.value.runId,
           interruptId: currentInterrupt.value.interruptId,
           expectedStateVersion: Number(run.value.stateVersion),
           profileVersion: currentInterrupt.value.profileVersion,
-          idempotencyKey: regionKey,
           answer,
+        };
+        regionAttempt = stableIdempotencyAttempt(
+          regionAttempt,
+          JSON.stringify(request),
+          () => newKey("region"),
+        );
+        await submitRegionAnswer(run.value.sessionId, {
+          ...request,
+          idempotencyKey: regionAttempt.key,
         });
         addMessage(
           "user",
@@ -1206,20 +1486,32 @@ export function useConversation() {
         ? "先不管这个地域限制"
         : selectedText;
       addMessage("user", text);
+      const request = {
+        sessionId: sessionId.value,
+        profile: currentProfile(),
+        parentResultVersion: formalRun.formalResult.resultVersion,
+        messageText: text,
+        regionAnswer: answer,
+      };
+      regionAttempt = stableIdempotencyAttempt(
+        regionAttempt,
+        JSON.stringify(request),
+        () => newKey("region"),
+      );
       const reply = await sendConversationMessage(
-        sessionId.value,
-        currentProfile(),
-        formalRun.formalResult.resultVersion,
-        text,
-        regionKey,
-        answer,
+        request.sessionId,
+        request.profile,
+        request.parentResultVersion,
+        request.messageText,
+        regionAttempt.key,
+        request.regionAnswer,
       );
       addMessage("assistant", reply.assistantMessage);
       regionClarification.value = null;
       regionMode.value = null;
       selectedRegionPresetIds.value = [];
       selectedRegionProvinces.value = [];
-      regionKey = newKey("region");
+      regionAttempt = null;
       if (!reply.runId) {
         stage.value = "done";
         await syncSession();
@@ -1249,6 +1541,10 @@ export function useConversation() {
     lastInterruptId = "";
     intakeFormVisible.value = false;
     intakeAttempt = null;
+    planSubmitAttempt = null;
+    confirmAttempt = null;
+    regionAttempt = null;
+    backfillAttempt = null;
     const url = new URL(location.href);
     url.searchParams.set("session", entry.sessionId);
     if (entry.latestRunId) url.searchParams.set("run", entry.latestRunId);
@@ -1328,7 +1624,13 @@ export function useConversation() {
 
   function ensureEventStream(current: RunView): void {
     if (stream?.runId === current.runId) return;
-    if (!serverIntakeEnabled && !current.currentInterrupt?.intakeParse) return;
+    if (
+      !serverIntakeEnabled &&
+      !current.currentInterrupt?.intakeParse &&
+      !current.currentInterrupt?.profileVersion
+    ) {
+      return;
+    }
     stream?.controller.abort();
     const controller = new AbortController();
     stream = { runId: current.runId, controller };
@@ -1446,6 +1748,13 @@ export function useConversation() {
     stage,
     messages,
     prompt,
+    province,
+    applicationYear,
+    batch,
+    supportedApplicationYear,
+    availableScopes,
+    availableProvinces,
+    availableBatches,
     category,
     score,
     subjects,
@@ -1485,7 +1794,9 @@ export function useConversation() {
     allSubjects: ALL_SUBJECTS,
     startConversation,
     sendPrompt,
+    chooseProvince,
     chooseCategory,
+    chooseBatch,
     submitScore,
     toggleSubject,
     submitSubjects,
@@ -1589,6 +1900,9 @@ function errorMessage(cause: unknown): string {
     if (cause.message.includes("SPECIAL_PLAN_UNSUPPORTED")) {
       return "当前版本暂不支持国家专项、地方专项和高校专项计划，请确认是否改看普通本科计划后重新生成。";
     }
+    if (cause.message.includes("RELEASE_SCOPE_UNAVAILABLE")) {
+      return "当前选择的省份、年份、科类或批次缺少可用招生计划或规则数据，请核对报考范围后重试。";
+    }
     return `${cause.status}: ${cause.message}`;
   }
   return cause instanceof Error ? cause.message : String(cause);
@@ -1600,13 +1914,15 @@ function terminalErrorMessage(
 ): string {
   switch (reason) {
     case "SCORE_BELOW_CONTROL_LINE":
-      return "分数低于湖南 2025 本科批控制线。当前版本仅支持本科批，请调整分数后重新开始。";
+      return "分数低于当前报考范围的本科批控制线，请检查分数或报考范围后重新开始。";
     case "SCORE_ABOVE_MAX":
       return "分数超过 750 分上限，请检查输入后重新开始。";
     case "INVALID_SUBJECTS":
       return "选科组合与科类不一致，请重新选择一门首选和两门再选科目。";
     case "NO_RELIABLE_DATA":
-      return "当前条件下没有可靠的历史数据，无法生成可核验方案。";
+      return "当前选择的省份、年份、科类或批次没有完整可用的历史录取或招生计划数据，无法生成可核验方案。";
+    case "MISSING_ENROLLMENT_PLAN":
+      return "当前选择的省份、年份、科类或批次没有可用招生计划，无法生成方案。";
     case "TARGET_ALLOCATION_UNSATISFIED":
       return "当前画像下没有更多目标档候选，已保留原报告。请放宽城市、专业或其他硬筛选后重试。";
     case "VALIDATION_FAILED":

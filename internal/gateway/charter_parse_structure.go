@@ -44,7 +44,7 @@ var charterChapterHeadingPattern = regexp.MustCompile(
 )
 
 var charterArticleHeadingPattern = regexp.MustCompile(
-	`(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+条[^\r\n]*)$`,
+	`(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+条)`,
 )
 
 var charterAppendixHeadingPattern = regexp.MustCompile(
@@ -314,7 +314,10 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 				continue
 			}
 			if match := charterArticleHeadingPattern.FindStringSubmatch(text); match != nil {
-				articleLabel = match[1]
+				articleLabel = charterArticleSectionLabel(
+					text,
+					match[1],
+				)
 				inAppendix = false
 				block.SectionPath = append(
 					append([]string(nil), sectionPath...),
@@ -345,13 +348,19 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 			label := text[matches[2]:matches[3]]
 			remainder := strings.TrimSpace(text[matches[1]:])
 			articleLabel = label
+			isHeadingOnly := remainder == ""
+			if remainder != "" &&
+				charterLooksLikeArticleTitle(remainder) {
+				articleLabel = charterArticleSectionLabel(text, label)
+				isHeadingOnly = true
+			}
 			inAppendix = false
 			block.SectionPath = append(
 				append([]string(nil), sectionPath...),
 				articleLabel,
 			)
 			block.ArticleLabel = articleLabel
-			if remainder == "" {
+			if isHeadingOnly {
 				block.Role = "CONTEXT"
 			} else {
 				block.Role = "BODY"
@@ -374,6 +383,25 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 		block.ArticleLabel = articleLabel
 		block.Role = "BODY"
 	}
+}
+
+func charterArticleSectionLabel(text string, label string) string {
+	trimmed := strings.TrimSpace(text)
+	remainder := strings.TrimSpace(
+		strings.TrimPrefix(trimmed, label),
+	)
+	if remainder == "" ||
+		!charterLooksLikeArticleTitle(remainder) {
+		return label
+	}
+	return label + " " + remainder
+}
+
+func charterLooksLikeArticleTitle(remainder string) bool {
+	if len([]rune(strings.TrimSpace(remainder))) > 32 {
+		return false
+	}
+	return !strings.ContainsAny(remainder, "。；;！？!?")
 }
 
 func charterAppendixHeading(value string) (string, bool) {

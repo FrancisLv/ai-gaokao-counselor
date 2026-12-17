@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type {
   CharterMajorScopeCompilation,
+  CharterRuleReviewFeedback,
   CharterRuleReviewSourceUnit,
 } from "../api/types";
 import {
@@ -15,6 +16,7 @@ import {
   majorScopeHybridStatusLabel,
   majorScopeStatusLabel,
   mapCandidatesToClauses,
+  outstandingRuleSampleCount,
   parseDiagnosticLabel,
   parseQualityNeedsAttention,
   policyClausePathLabel,
@@ -24,6 +26,7 @@ import {
   sampleStatusLabel,
   selectRuleClauseExcerpt,
   summarizeMajorScope,
+  summarizeFeedbackThread,
   splitCharterClauses,
   visibleRuleCandidates,
 } from "./charterRuleReviewModel";
@@ -202,7 +205,15 @@ describe("charter rule review model", () => {
   });
 
   it("translates technical review states for reviewers", () => {
-    expect(ruleSetStatusLabel("REVIEW_READY")).toBe("待抽样");
+    expect(ruleSetStatusLabel("REVIEW_READY", 0)).toBe("待发布");
+    expect(ruleSetStatusLabel("REVIEW_READY", 2)).toBe("待抽样");
+    expect(
+      outstandingRuleSampleCount([
+        { clean_count: 2, sample_passed_count: 0 },
+        { clean_count: 1, sample_passed_count: 1 },
+        { clean_count: 0, sample_passed_count: 0 },
+      ]),
+    ).toBe(2);
     expect(ruleSetStatusLabel("PUBLISHED")).toBe("已发布");
     expect(activationStatusLabel("SUSPENDED")).toBe("已暂停");
     expect(sampleStatusLabel("PENDING")).toBe("待复核");
@@ -769,6 +780,25 @@ describe("charter rule review model", () => {
     expect(visible.map((item) => item.candidate_id)).toEqual([
       "physical",
       "history",
+    ]);
+  });
+
+  it("keeps only the newest feedback as the active thread entry", () => {
+    const thread = summarizeFeedbackThread([
+      {
+        feedback_id: "feedback-older",
+        created_at: "2026-12-16T22:18:37+08:00",
+      } as CharterRuleReviewFeedback,
+      {
+        feedback_id: "feedback-newer",
+        created_at: "2026-12-16T23:04:27+08:00",
+      } as CharterRuleReviewFeedback,
+    ]);
+
+    expect(thread?.latest.feedback_id).toBe("feedback-newer");
+    expect(thread?.all.map((feedback) => feedback.feedback_id)).toEqual([
+      "feedback-newer",
+      "feedback-older",
     ]);
   });
 });

@@ -287,6 +287,7 @@ class RunLifecycle:
         conversation_intent_classifier: ConversationIntentClassifier | None = None,
         historical_demo_release_id: str | None = None,
         intake_parser: IntakeParser | None = None,
+        supported_application_year: int = 2025,
     ) -> None:
         if not dsn:
             raise ValueError("RunLifecycle 需要 PostgreSQL DSN")
@@ -306,6 +307,9 @@ class RunLifecycle:
         self._conversation_intent_classifier = conversation_intent_classifier
         self._intake_parser = intake_parser
         self._historical_demo_release_id = (historical_demo_release_id or "").strip() or None
+        if supported_application_year <= 0:
+            raise ValueError("supported_application_year 必须为正整数")
+        self._supported_application_year = supported_application_year
         if not consent_policy_version.strip():
             raise ValueError("consent_policy_version 不能为空")
         self._consent_policy_version = consent_policy_version
@@ -442,9 +446,12 @@ class RunLifecycle:
                 if release is None:
                     release = await self._select_active_release(
                         conn,
-                        policy_input=(
+                        scope_input=(
                             command.input
-                            if isinstance(command.input, PolicyQaInput)
+                            if isinstance(
+                                command.input,
+                                (PolicyQaInput, StructuredProfileInput),
+                            )
                             else None
                         ),
                     )
@@ -2085,15 +2092,16 @@ class RunLifecycle:
                     "clarification_required",
                 ),
                 "OFF_TOPIC": (
-                    "我主要负责湖南 2025 本科批的志愿规划、院校专业和"
+                    "我主要负责高考志愿规划、院校专业和"
                     "报告解释，不能可靠回答这个问题。你可以继续问录取规则、"
                     "专业方向，或让我调整当前志愿方案。",
                     "off_topic",
                 ),
                 "OUT_OF_SCOPE": (
-                    "当前仅支持湖南 2025 本科批物理类/历史类志愿规划，"
-                    "其他省份、年份、升学类型或艺术体育等范围还不能可靠处理。"
-                    "你可以继续问本范围内的院校专业、录取规则，或调整当前方案。",
+                    f"当前系统仅支持 {self._supported_application_year} 年"
+                    "已有完整数据的高考志愿规划；其他年份、升学类型或"
+                    "艺术体育等范围还不能可靠处理。请先确认报考省份是否"
+                    "已有可用数据，或调整当前方案。",
                     "out_of_scope",
                 ),
             }[decision]
@@ -6968,7 +6976,7 @@ class RunLifecycle:
             if row["working_profile_version"] is None:
                 input_data = dict(row["task_input"])
                 if input_data.get("input_kind") == "NATURAL_LANGUAGE":
-                    fields = default_fields()
+                    fields = default_fields(self._supported_application_year)
                     outcome = await self._parse_intake_text(
                         conn, row, text=input_data["text"], fields=fields, call_suffix="initial",
                     )
@@ -7043,6 +7051,7 @@ class RunLifecycle:
                     conn,
                     release_id=row["release_id"],
                     fields=fields,
+                    supported_application_year=self._supported_application_year,
                 )
             else:
                 revision_row = await (
@@ -7061,6 +7070,7 @@ class RunLifecycle:
                     conn,
                     release_id=row["release_id"],
                     fields=revision_row["fields"],
+                    supported_application_year=self._supported_application_year,
                 )
                 revision = revision_row
 
@@ -7662,6 +7672,7 @@ class RunLifecycle:
                 conn,
                 release_id=run_row["release_id"],
                 fields=revision["fields"],
+                supported_application_year=self._supported_application_year,
             )
             if validation.readiness != "READY_FOR_CONFIRMATION":
                 raise RunLifecycleError("PROFILE_VERSION_CONFLICT")
@@ -8375,11 +8386,34 @@ class RunLifecycle:
         self,
         conn: psycopg.AsyncConnection,
         *,
-        policy_input: PolicyQaInput | None = None,
+        scope_input: PolicyQaInput | StructuredProfileInput | None = None,
     ) -> str:
         if self._historical_demo_release_id:
             return await select_historical_release(conn, self._historical_demo_release_id)
-        if policy_input is None:
+        province = ""
+        category = ""
+        batch = ""
+        application_year: int | None = None
+        if scope_input is not None:
+            province = str(getattr(scope_input, "province", "") or "").strip()
+            category = str(getattr(scope_input, "category", "") or "").strip()
+            batch = str(getattr(scope_input, "batch", "") or "").strip() or "不限"
+            raw_year = getattr(scope_input, "application_year", None)
+            application_year = (
+                int(raw_year) if raw_year not in (None, "") else None
+            )
+        scope_complete = bool(
+            province and category and application_year is not None
+        )
+        if (
+            scope_complete
+            and application_year != self._supported_application_year
+        ):
+            raise RunLifecycleError(
+                "APPLICATION_YEAR_UNSUPPORTED",
+                f"当前系统仅支持 {self._supported_application_year} 年。",
+            )
+        if not scope_complete:
             row = await (
                 await conn.execute(
                     """
@@ -8422,16 +8456,36 @@ class RunLifecycle:
                     FOR SHARE
                     """,
                     (
-                        policy_input.province,
-                        policy_input.application_year,
-                        policy_input.category,
-                        policy_input.category,
-                        policy_input.batch,
-                        policy_input.batch,
+                        province,
+                        application_year,
+                        category,
+                        category,
+                        batch,
+                        batch,
                     ),
                 )
             ).fetchone()
         if row is None:
+            if scope_complete:
+                existence = await (
+                    await conn.execute(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM release
+                            WHERE status = 'PUBLISHED'
+                              AND revoked_at IS NULL
+                        )"""
+                    )
+                ).fetchone()
+                if existence and existence["exists"]:
+                    raise RunLifecycleError(
+                        "RELEASE_SCOPE_UNAVAILABLE",
+                        (
+                            f"当前没有可用于{province} {application_year}年"
+                            f"{category} {batch}的已发布数据版本"
+                        ),
+                    )
             raise RunLifecycleError("RELEASE_UNAVAILABLE")
         return row["release_id"]
 

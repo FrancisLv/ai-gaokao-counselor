@@ -241,6 +241,19 @@ function reviewPayload() {
         label: "漏掉了硬性资格要求",
         description: "原文明确存在不得录取、限报或退档条件。",
       },
+      {
+        kind: "MISSING_ADVISORY",
+        code: "ADVISORY_NOT_EXTRACTED",
+        label: "漏掉了资格风险提醒",
+        description:
+          "原文只是建议、慎重或提醒类表述，应保留为资格风险提醒。",
+      },
+      {
+        kind: "MISSING_ADVISORY",
+        code: "ADVISORY_SCOPE_INCOMPLETE",
+        label: "提醒的专业范围不完整",
+        description: "提醒存在，但适用专业或条件没有完整抽取。",
+      },
     ],
   };
 }
@@ -2504,6 +2517,7 @@ describe("charter rule review page", () => {
     );
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
+    expect(wrapper.text()).toContain("请先选择适用省份");
     await wrapper.get(".charter-province-option input").trigger("change");
 
     expect(wrapper.text()).toContain("暂不能批准整份章程");
@@ -3105,6 +3119,298 @@ describe("charter rule review page", () => {
     expect(clause!.text()).not.toContain("处理异常");
     expect(clause!.text()).not.toContain("R0");
     expect(wrapper.text()).toContain("超出 V1 范围");
+    wrapper.unmount();
+  });
+
+  it("reextracts only the selected advisory source unit with a dedicated feedback kind", async () => {
+    const payload = unsupportedSourceUnitReviewPayload();
+    const reminderText =
+      "2、色盲、色弱谨慎填报的专业：生物工程、动物科学。";
+    const fallbackText =
+      "学校原则上不予录取健康状况不符合相关专业录取要求的考生。";
+    const fullText = `第十六条 体检要求\n${reminderText}\n${fallbackText}`;
+    payload.full_text = fullText;
+    payload.source_units = [
+      {
+        unit_id: "rsu_advisory_target",
+        clause_group_id: "rsg_health_advisory",
+        source_section: "第二章 录取规则 > 第十六条 体检要求",
+        start: fullText.indexOf(reminderText),
+        end: fullText.indexOf(reminderText) + reminderText.length,
+        text: reminderText,
+        text_sha256: "a".repeat(64),
+        unit_type: "ITEM",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["PHYSICAL_EXAM"],
+        disposition: "UNSUPPORTED",
+        disposition_source: "MODEL_SOURCE_UNIT_V1",
+        failure_code: "RULE_MODEL_OUTPUT_MALFORMED",
+        failure_message: "提醒证据结构不完整",
+        candidate_ids: [],
+      },
+      {
+        unit_id: "rsu_health_fallback",
+        clause_group_id: "rsg_health_advisory",
+        source_section: "第二章 录取规则 > 第十六条 体检要求",
+        start: fullText.indexOf(fallbackText),
+        end: fullText.indexOf(fallbackText) + fallbackText.length,
+        text: fallbackText,
+        text_sha256: "b".repeat(64),
+        unit_type: "PARAGRAPH",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["PHYSICAL_EXAM"],
+        disposition: "UNSUPPORTED",
+        disposition_source:
+          "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT",
+        failure_code: "RULE_MODEL_UNSUPPORTED",
+        failure_message:
+          "原文未明确可执行条件与专业范围，需要人工处理。",
+        candidate_ids: [],
+      },
+    ];
+    payload.coverage = {
+      ...payload.coverage,
+      total_units: 2,
+      hard_cue_units: 2,
+      unresolved_units: 2,
+      unsupported_units: 2,
+    };
+    let postedFeedback: Record<string, unknown> | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        if (
+          url.pathname ===
+            "/v1/admin/charter-rule-reviews/batch-1/feedback" &&
+          init?.method === "POST"
+        ) {
+          postedFeedback = JSON.parse(String(init.body));
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    const clause = wrapper
+      .findAll(".charter-clause")
+      .find((item) => item.text().includes("第十六条"));
+    expect(clause).toBeDefined();
+    const reextract = clause!
+      .findAll("button")
+      .find((button) => button.text() === "重新抽取提醒");
+    expect(reextract).toBeTruthy();
+    await reextract!.trigger("click");
+
+    const modal = wrapper.get(".charter-feedback-modal");
+    expect(modal.text()).toContain("重新抽取资格风险提醒");
+    expect(modal.get("blockquote").text()).toContain(reminderText);
+    expect(modal.get("blockquote").text()).not.toContain(fallbackText);
+    expect(
+      (
+        modal.get(
+          'input[type="radio"][value="ADVISORY_NOT_EXTRACTED"]',
+        ).element as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    await modal
+      .get("textarea")
+      .setValue("该句是谨慎填报提醒，应恢复为资格风险提醒。");
+    await modal
+      .findAll("button")
+      .find((button) => button.text() === "提交并重新抽取")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(postedFeedback).toMatchObject({
+      feedback_kind: "MISSING_ADVISORY",
+      reason_code: "ADVISORY_NOT_EXTRACTED",
+      source_unit_ids: ["rsu_advisory_target"],
+      target_contract_version: "SOURCE_UNIT_FEEDBACK_V1",
+    });
+    expect(postedFeedback).not.toHaveProperty("candidate_id");
+    wrapper.unmount();
+  });
+
+  it("does not offer reextraction for the deterministic unscoped health fallback", async () => {
+    const payload = unsupportedSourceUnitReviewPayload();
+    payload.source_units[0].disposition_source =
+      "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT";
+    payload.source_units[0].failure_code = "RULE_MODEL_UNSUPPORTED";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    expect(wrapper.text()).toContain("处理异常");
+    expect(wrapper.text()).not.toContain("重新抽取提醒");
+    wrapper.unmount();
+  });
+
+  it("collapses duplicate failed feedback history and hides obsolete retry actions", async () => {
+    const payload = unsupportedSourceUnitReviewPayload();
+    payload.feedbacks = [
+      {
+        feedback_id: "feedback-newer",
+        doc_id: payload.selected_document.doc_id,
+        candidate_id: "",
+        feedback_kind: "MISSING_RULE",
+        reason_code: "OTHER",
+        reason_label: "其他漏抽原因",
+        review_note: "重新抽取",
+        clause_id: payload.source_units[0].unit_id,
+        clause_section: payload.source_units[0].source_section,
+        clause_start: 0,
+        clause_end: payload.source_units[0].text.length,
+        clause_text: payload.source_units[0].text,
+        clause_sha256: "a".repeat(64),
+        semantic_rule_id: "",
+        source_unit_ids: [payload.source_units[0].unit_id],
+        clause_group_id: payload.source_units[0].clause_group_id,
+        evidence_ids: [],
+        target_contract_version: "SOURCE_UNIT_FEEDBACK_V1",
+        reviewed_by: "reviewer",
+        created_at: "2026-12-16T23:04:27+08:00",
+        reextraction_job_id: "job-newer",
+        reextraction_status: "FAILED",
+      },
+      {
+        feedback_id: "feedback-older",
+        doc_id: payload.selected_document.doc_id,
+        candidate_id: "",
+        feedback_kind: "MISSING_RULE",
+        reason_code: "OTHER",
+        reason_label: "其他漏抽原因",
+        review_note: "这是一条提醒规则",
+        clause_id: payload.source_units[0].unit_id,
+        clause_section: payload.source_units[0].source_section,
+        clause_start: 0,
+        clause_end: payload.source_units[0].text.length,
+        clause_text: payload.source_units[0].text,
+        clause_sha256: "a".repeat(64),
+        semantic_rule_id: "",
+        source_unit_ids: [payload.source_units[0].unit_id],
+        clause_group_id: payload.source_units[0].clause_group_id,
+        evidence_ids: [],
+        target_contract_version: "SOURCE_UNIT_FEEDBACK_V1",
+        reviewed_by: "reviewer",
+        created_at: "2026-12-16T22:18:37+08:00",
+        reextraction_job_id: "job-older",
+        reextraction_status: "FAILED",
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+    const clause = wrapper
+      .findAll(".charter-clause")
+      .find((item) => item.text().includes("第十九条"));
+    expect(clause).toBeDefined();
+
+    const statuses = clause!.findAll(".feedback-status");
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0].text()).toContain("最近重抽");
+    expect(statuses[0].text()).not.toContain("其他漏抽原因");
+    expect(
+      clause!
+        .findAll("button")
+        .filter((button) => button.text().includes("重试")),
+    ).toHaveLength(0);
+
+    const history = clause!.get(".feedback-history-details");
+    expect(history.text()).toContain("查看历史记录（2）");
+    expect(history.findAll("li")).toHaveLength(2);
     wrapper.unmount();
   });
 

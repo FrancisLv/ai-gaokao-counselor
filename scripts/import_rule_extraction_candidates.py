@@ -140,7 +140,8 @@ FIELD_SOURCE_PATTERNS = {
         r"色盲|色弱|色觉|辨色|单色识别"
     ),
     "physical_exam.color_discrimination": re.compile(
-        r"不能准确识别.*颜色|不能准确.*显示器.*颜色"
+        r"不能准确识别.*颜色|不能准确.*显示器.*颜色|"
+        r"单色识别不全|单色识别"
     ),
     "physical_exam.corrected_vision_left_tenths": re.compile(
         r"矫正.*视力|视力.*矫正"

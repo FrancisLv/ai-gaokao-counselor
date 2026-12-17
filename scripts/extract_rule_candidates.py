@@ -351,6 +351,22 @@ def extract_source_units(
         )
     except (TypeError, ValueError) as error:
         raise ValueError("rule_extract_units request is not JSON serializable") from error
+    prompt_variables = {
+        "school_name": str(request.school_name),
+        "application_year": str(request.application_year),
+        "extraction_skill": str(request.extraction_skill or ""),
+        "profile_fields": profile_field_catalog_text(
+            dict(request.profile_fields)
+        ),
+        "units_json": units_json,
+        "feedback_context": str(
+            getattr(request, "feedback_context", "") or ""
+        ),
+    }
+    if request.prompt_version != "v6":
+        # v6 之前的 Prompt 仍包含该占位符；新训练/抽取阶段不再提供计划，
+        # 因而只传空值保持历史批次可恢复。
+        prompt_variables["candidate_plan"] = request.candidate_plan_text
     chat_request = llmgw_pb2.ChatRequest(
         trace=common_pb2.Trace(
             trace_id=f"rule-extract-units:{batch_id}",
@@ -380,19 +396,7 @@ def extract_source_units(
         response_schema_version=request.schema_version,
         data_classification="PUBLIC_DATA",
         data_class=llmgw_pb2.PUBLIC_DATA,
-        prompt_variables={
-            "school_name": str(request.school_name),
-            "application_year": str(request.application_year),
-            "extraction_skill": str(request.extraction_skill or ""),
-            "profile_fields": profile_field_catalog_text(
-                dict(request.profile_fields)
-            ),
-            "candidate_plan": request.candidate_plan_text,
-            "units_json": units_json,
-            "feedback_context": str(
-                getattr(request, "feedback_context", "") or ""
-            ),
-        },
+        prompt_variables=prompt_variables,
     )
     response = stub.Chat(
         chat_request,

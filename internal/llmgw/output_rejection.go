@@ -2,6 +2,8 @@ package llmgw
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	llmgwdb "github.com/choucisan/ai-gaokao-counselor/internal/llmgw/dbgen"
 	"github.com/jackc/pgx/v5"
@@ -16,10 +18,17 @@ func (s *Service) settleSchemaFailure(
 	actualTokens int64,
 	schemaErr error,
 ) error {
+	message := "供应商输出不符合已注册 response schema"
+	var unitError *schemaValidationError
+	if errors.As(schemaErr, &unitError) &&
+		len(unitError.invalidUnitIDs) > 0 {
+		message += " [invalid_unit_ids=" +
+			strings.Join(unitError.invalidUnitIDs, ",") + "]"
+	}
 	return s.settleRejectedProviderResult(
 		ctx, prepared, result, actualCostMicroUSD, actualTokens,
 		ReasonSchemaValidationFailed,
-		"供应商输出不符合已注册 response schema",
+		message,
 		providerErrorDetail(schemaErr),
 	)
 }

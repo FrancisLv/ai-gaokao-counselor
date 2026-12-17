@@ -198,7 +198,7 @@ function choosePrompt(text: string): void {
 
 function fieldLabel(key: string): string {
   const labels: Record<string, string> = {
-    province: "省份",
+    province: "高考省份",
     application_year: "报考年份",
     category: "科类",
     batch: "批次",
@@ -330,8 +330,12 @@ function showConfirmationField(
     <main class="chat-main">
       <header class="chat-topbar">
         <div>
-          <strong>{{ isWelcome ? "新的志愿规划" : "湖南 2025 志愿方案" }}</strong>
-          <small>湖南 · 2025 · 本科批</small>
+          <strong>{{ isWelcome ? "新的志愿规划" : `${chat.province || "报考范围"}志愿方案` }}</strong>
+          <small>
+            {{ chat.province || "待确认省份" }} ·
+            {{ chat.applicationYear || "待确认年份" }} ·
+            {{ chat.batch || "待确认批次" }}
+          </small>
         </div>
         <nav class="session-actions" aria-label="账户与志愿表">
           <a class="session-badge" href="/wishlists.html">我的志愿表</a>
@@ -346,7 +350,7 @@ function showConfirmationField(
         <div class="welcome-prompts">
           <button
             type="button"
-            @click="choosePrompt('我物理类 612 分，选的是物化生，帮我看看能报什么学校')"
+            @click="choosePrompt('我是湖南考生，物理类 612 分，选的是物化生，帮我看看能报什么学校')"
           >
             <b>帮我生成志愿方案</b>
             <span>从分数和选科开始</span>
@@ -401,6 +405,34 @@ function showConfirmationField(
             </div>
           </template>
 
+          <div v-if="chat.stage === 'province'" class="chat-message assistant">
+            <div class="avatar">愿</div>
+            <div class="bubble">
+              <p>
+                请先确认你在哪个省市参加高考。当前系统仅支持
+                {{ chat.supportedApplicationYear || "配置中" }} 年。
+              </p>
+              <p v-if="chat.availableProvinces.length" class="muted">
+                当前已有完整数据的省份：
+              </p>
+              <div v-if="chat.availableProvinces.length" class="choice-row">
+                <button
+                  v-for="province in chat.availableProvinces"
+                  :key="province"
+                  class="choice-chip"
+                  :class="{ primary: chat.province === province }"
+                  type="button"
+                  @click="chat.chooseProvince(province)"
+                >
+                  {{ province }}
+                </button>
+              </div>
+              <p class="muted">
+                也可以在下方直接输入“我是北京考生”等自然语言，系统会先检查该地区是否有数据。
+              </p>
+            </div>
+          </div>
+
           <div v-if="chat.stage === 'category'" class="chat-message assistant">
             <div class="avatar">愿</div>
             <div class="bubble">
@@ -411,6 +443,25 @@ function showConfirmationField(
                 </button>
                 <button class="choice-chip" @click="chat.chooseCategory('历史类')">
                   历史类
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="chat.stage === 'batch'" class="chat-message assistant">
+            <div class="avatar">愿</div>
+            <div class="bubble">
+              <p>请选择报考批次。</p>
+              <div class="choice-row">
+                <button
+                  v-for="batch in chat.availableBatches"
+                  :key="batch"
+                  class="choice-chip"
+                  :class="{ primary: chat.batch === batch }"
+                  type="button"
+                  @click="chat.chooseBatch(batch)"
+                >
+                  {{ batch }}
                 </button>
               </div>
             </div>
@@ -838,7 +889,14 @@ function showConfirmationField(
       <p>右侧展示系统当前理解，生成前必须由你确认。</p>
       <section class="inspector-section">
         <h3>当前画像</h3>
-        <div class="inspector-kv"><span>地区</span><strong>湖南 · 2025</strong></div>
+        <div class="inspector-kv">
+          <span>报考范围</span>
+          <strong>
+            {{ chat.profileFields.province }} ·
+            {{ chat.profileFields.applicationYear }} ·
+            {{ chat.profileFields.batch }}
+          </strong>
+        </div>
         <div class="inspector-kv"><span>科类</span><strong>{{ chat.profileFields.category }}</strong></div>
         <div class="inspector-kv"><span>分数</span><strong>{{ chat.profileFields.score }}</strong></div>
         <div class="inspector-kv"><span>选科</span><strong>{{ chat.profileFields.subjects }}</strong></div>
@@ -857,7 +915,7 @@ function showConfirmationField(
       <section class="inspector-section">
         <h3>数据说明</h3>
         <p class="muted">
-          固定使用湖南 2025 本科批。报告中的概率是历史数据估算，不构成录取承诺。
+          仅使用当前确认报考范围内已发布且完整的数据。报告中的概率是历史数据估算，不构成录取承诺。
         </p>
       </section>
     </aside>

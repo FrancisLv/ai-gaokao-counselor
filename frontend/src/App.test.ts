@@ -1,5 +1,5 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.vue";
 import { subscribeRunEvents } from "./api/gateway";
@@ -8,6 +8,87 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json" },
+  });
+}
+
+function profileScopeResponse(init?: RequestInit): Response {
+  const request = JSON.parse(String(init?.body ?? "{}"));
+  const profile = request.profile ?? {};
+  const text = String(request.text ?? "");
+  let province = String(request.province || profile.province || "");
+  if (/(?:北京(?:市)?(?:的)?(?:考生|高考)|我是北京考生)/.test(text)) {
+    province = "北京";
+  } else if (
+    /(?:湖南(?:省)?(?:的)?(?:考生|高考)|我是湖南考生)/.test(text)
+  ) {
+    province = "湖南";
+  }
+  const category =
+    request.category ||
+    profile.category ||
+    (/物理类|物化生/.test(text)
+      ? "物理类"
+      : /历史类|史政地/.test(text)
+        ? "历史类"
+        : "");
+  const year =
+    request.application_year || profile.application_year || 2025;
+  const batch = request.batch || profile.batch || "本科批";
+  const base = {
+    session_id:
+      request.session_id || "00000000-0000-0000-0000-000000000101",
+    supported_year: 2025,
+    province,
+    application_year: year,
+    category,
+    batch,
+    available_scopes: [
+      {
+        province: "湖南",
+        application_year: 2025,
+        category: "物理类",
+        batch: "本科批",
+      },
+      {
+        province: "湖南",
+        application_year: 2025,
+        category: "历史类",
+        batch: "本科批",
+      },
+    ],
+  };
+  if (year !== 2025) {
+    return jsonResponse({
+      ...base,
+      status: "UNSUPPORTED_YEAR",
+      message: "当前系统仅支持 2025 年。",
+    });
+  }
+  if (!province) {
+    return jsonResponse({
+      ...base,
+      status: "NEED_PROVINCE",
+      message: "请提供你在哪个省市参加高考。",
+    });
+  }
+  if (province !== "湖南") {
+    return jsonResponse({
+      ...base,
+      status: "PROVINCE_UNAVAILABLE",
+      message: `当前系统没有${province} ${year} 年的高考数据。`,
+    });
+  }
+  if (!category) {
+    return jsonResponse({
+      ...base,
+      status: "NEED_CATEGORY",
+      message: "请选择科类：历史类、物理类。",
+    });
+  }
+  return jsonResponse({
+    ...base,
+    status: "READY",
+    message: "当前报考范围可用。",
   });
 }
 
@@ -121,6 +202,44 @@ describe("服务端自然语言采集", () => {
     wrapper.unmount();
   });
 
+  it("旧版逐步采集模式也会把服务端补问发送回原 run", async () => {
+    vi.stubEnv("VITE_PROFILE_INTAKE_ENABLED", "false");
+    history.replaceState({}, "", "/?run=run-1");
+    vi.useFakeTimers();
+    const run = waitingRunView();
+    run.stage = "INTAKE_ASK";
+    run.currentInterrupt.kind = "INTAKE_ASK";
+    const baseFetch = routeFetch({ run });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith(":resume")
+        ? jsonResponse({
+            runId: "run-1",
+            sessionId: "session-1",
+            status: "accepted",
+          })
+        : baseFetch(input, init));
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const textarea = wrapper.get('textarea[aria-label="输入消息"]');
+    await textarea.setValue("湖南 2025 年本科批物理类");
+    await textarea.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    const call = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith(":resume"),
+    );
+    expect(call).toBeTruthy();
+    expect(JSON.parse(call![1]!.body as string)).toMatchObject({
+      runId: "run-1",
+      interruptId: "interrupt-1",
+      naturalLanguageAnswer: { text: "湖南 2025 年本科批物理类" },
+    });
+    expect(wrapper.text()).not.toContain("开始生成方案");
+    wrapper.unmount();
+  });
+
   it("模型失败显示表单并要求显式放弃未执行要求，刷新不丢编辑", async () => {
     history.replaceState({}, "", "/?run=run-1");
     vi.useFakeTimers();
@@ -192,6 +311,22 @@ describe("服务端自然语言采集", () => {
 });
 
 describe("conversation-first plan flow", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/profile-scope:resolve") {
+          return profileScopeResponse(init);
+        }
+        if (url === "/v1/sessions?limit=20") {
+          return jsonResponse({ sessions: [] });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+  });
+
   it("groups wishlist and account settings in the conversation top bar", () => {
     const wrapper = mount(App);
     const actions = wrapper.get(".chat-topbar .session-actions");
@@ -214,6 +349,7 @@ describe("conversation-first plan flow", () => {
 
     expect(wrapper.text()).toContain("把复杂的志愿填报，聊明白");
     await wrapper.findAll(".welcome-prompts button")[0].trigger("click");
+    await flushPromises();
 
     expect(wrapper.text()).toContain("再补充城市、专业兴趣和风险偏好");
     expect(wrapper.text()).toContain("物理类");
@@ -225,7 +361,11 @@ describe("conversation-first plan flow", () => {
   it("interprets wanting to study physics as a major interest, not a category", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => jsonResponse({ sessions: [] })),
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input) === "/v1/profile-scope:resolve"
+          ? profileScopeResponse(init)
+          : jsonResponse({ sessions: [] }),
+      ),
     );
     const wrapper = mount(App);
     const textarea = wrapper.get('textarea[aria-label="输入消息"]');
@@ -244,7 +384,7 @@ describe("conversation-first plan flow", () => {
       .findAll(".chat-inspector .inspector-kv")
       .find((item) => item.text().includes("选科"));
     expect(subjects?.get("strong").text()).toBe("待补充");
-    expect(wrapper.text()).toContain("先确认你的科类");
+    expect(wrapper.text()).toContain("请提供你在哪个省市参加高考");
 
     await textarea.setValue("也接受相关专业");
     await textarea.trigger("keydown", { key: "Enter" });
@@ -260,6 +400,7 @@ describe("conversation-first plan flow", () => {
     const wrapper = mount(App);
 
     await wrapper.findAll(".welcome-prompts button")[0].trigger("click");
+    await flushPromises();
     const majorSection = wrapper
       .findAll(".preference-card section")
       .find((item) => item.text().includes("专业兴趣"));
@@ -303,7 +444,7 @@ describe("conversation-first plan flow", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("不能可靠回答这个问题");
-    expect(wrapper.text()).toContain("湖南 2025 本科批");
+    expect(wrapper.text()).toContain("我主要负责高考志愿规划");
 
     await textarea.setValue("我不想活了");
     await textarea.trigger("keydown", { key: "Enter" });
@@ -318,6 +459,9 @@ describe("conversation-first plan flow", () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input);
+      if (url === "/v1/profile-scope:resolve") {
+        return profileScopeResponse(_init);
+      }
       if (url === "/v1/plans") {
         return jsonResponse({
           runId: "run-1",
@@ -336,6 +480,7 @@ describe("conversation-first plan flow", () => {
     const wrapper = mount(App);
 
     await wrapper.findAll(".welcome-prompts button")[0].trigger("click");
+    await flushPromises();
     await wrapper.get(".preference-card .primary-button").trigger("click");
     await flushPromises();
 
@@ -367,10 +512,50 @@ describe("conversation-first plan flow", () => {
     wrapper.unmount();
   });
 
+  it("reports the exact missing province-year-category-batch scope", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/v1/profile-scope:resolve") {
+        return jsonResponse({
+          session_id: "00000000-0000-0000-0000-000000000101",
+          status: "PROVINCE_UNAVAILABLE",
+          message: "当前系统没有北京 2025 年的高考数据。",
+          province: "北京",
+          application_year: 2025,
+          category: "",
+          batch: "",
+          supported_year: 2025,
+          available_scopes: [],
+        });
+      }
+      if (url === "/v1/sessions?limit=20") {
+        return jsonResponse({ sessions: [] });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App);
+
+    const textarea = wrapper.get('textarea[aria-label="输入消息"]');
+    await textarea.setValue("我是北京考生");
+    await textarea.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("当前系统没有北京 2025 年的高考数据");
+    expect(wrapper.text()).not.toContain("当前仅支持湖南");
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input) === "/v1/plans"),
+    ).toBe(false);
+    wrapper.unmount();
+  });
+
   it("submits an explicit exact physics restriction from conversation", async () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, _init?: RequestInit) => {
         const url = String(input);
+        if (url === "/v1/profile-scope:resolve") {
+          return profileScopeResponse(_init);
+        }
         if (url === "/v1/plans") {
           return jsonResponse({
             runId: "run-physics",
@@ -389,10 +574,11 @@ describe("conversation-first plan flow", () => {
     const wrapper = mount(App);
     const textarea = wrapper.get('textarea[aria-label="输入消息"]');
 
-    await textarea.setValue("我只想看物理学");
+    await textarea.setValue("我是湖南考生，我只想看物理学");
     await textarea.trigger("keydown", { key: "Enter" });
     await flushPromises();
     await wrapper.get(".choice-chip.primary").trigger("click");
+    await flushPromises();
     const scoreInput = wrapper.get('input[type="number"]');
     await scoreInput.setValue("612");
     await wrapper.get(".inline-card .primary-button").trigger("click");
@@ -554,7 +740,7 @@ describe("conversation-first plan flow", () => {
     const wrapper = mount(App);
     await flushPromises();
 
-    expect(wrapper.text()).toContain("分数低于湖南 2025 本科批控制线");
+    expect(wrapper.text()).toContain("分数低于当前报考范围的本科批控制线");
     expect(wrapper.text()).not.toContain("SCORE_BELOW_CONTROL_LINE");
     wrapper.unmount();
   });

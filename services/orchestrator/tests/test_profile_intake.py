@@ -238,7 +238,10 @@ class IntakeValidationTests(unittest.TestCase):
         fields = {**default_fields(), "rank": {"value": 1234},
                   "physical_exam.color_vision": {"value": "NORMAL"},
                   "consent": {"value": "secret"}, "score": {"value": 580}}
-        self.assertEqual(set(safe_profile(fields)), {"province", "application_year", "batch", "risk_appetite", "score"})
+        self.assertEqual(
+            set(safe_profile(fields)),
+            {"application_year", "risk_appetite", "score"},
+        )
 
     def test_invalid_text_rejected_before_acceptance(self):
         for text in ("", "  ", "a" * 2001, None):
@@ -344,7 +347,7 @@ class IntakeAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("虚构专业", result.view["questions"][0])
         self.assertEqual(
             conn.execute.call_args.args[1],
-            ("rel", 2025, "湖南", "物理类", "本科批", ["虚构专业"]),
+            ("rel", 2025, None, "物理类", None, ["虚构专业"]),
         )
 
 

@@ -506,6 +506,77 @@ func TestPostgresCharterImportRevisionAndParsing(t *testing.T) {
 		t.Fatalf("retried batch = %#v", retried)
 	}
 
+	singleRetryDocument := partialDocument
+	singleRetryDocument.ApplicationYear = 2026
+	singleRetryDocument.SourceURI = "https://example.edu.cn/retry-all-failed"
+	singleRetryDocument.FileName = "retry-all-failed.txt"
+	allFailed, err := store.ImportCharterBatch(
+		ctx,
+		"reviewer-1",
+		CharterImportRequest{
+			SourceChannel: "MANUAL_UPLOAD",
+			Actor:         "reviewer-1",
+			Manifest: CharterImportManifest{
+				SchemaVersion: 1,
+				Documents: []CharterManifestDocument{
+					singleRetryDocument,
+				},
+			},
+			Files: map[string]CharterSourceFile{
+				"retry-all-failed.txt": {
+					MediaType: "text/plain",
+					Content:   []byte("有效期章程重试"),
+				},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allFailed.Status != "PARSED" ||
+		allFailed.Items[0].Status != "PARSED" {
+		t.Fatalf("all-failed retry fixture = %#v", allFailed)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_import_batch
+		SET status = 'FAILED'
+		WHERE import_id = $1`,
+		allFailed.ImportID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_import_item
+		SET status = 'FAILED',
+		    error_code = 'EXTRACTION_FAILED',
+		    error_message = 'temporary provider error'
+		WHERE import_id = $1`,
+		allFailed.ImportID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE charter_revision
+		SET status = 'FAILED'
+		WHERE revision_id = $1::uuid`,
+		allFailed.Items[0].RevisionID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	retriedAllFailed, err := store.StartCharterExtraction(
+		ctx,
+		"reviewer-1",
+		allFailed.ImportID,
+	)
+	if err != nil {
+		t.Fatalf("retry all-failed extraction: %v", err)
+	}
+	if retriedAllFailed.Status != "EXTRACTING" ||
+		retriedAllFailed.Items[0].Status != "EXTRACTING" ||
+		retriedAllFailed.Items[0].ErrorMessage != "" {
+		t.Fatalf("retried all-failed batch = %#v", retriedAllFailed)
+	}
+
 	legacyDuplicateImportID := "charter_import_ffffffffffffffff"
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO charter_import_batch (

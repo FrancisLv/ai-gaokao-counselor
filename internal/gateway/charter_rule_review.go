@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	ruleFeedbackWrongRule   = "WRONG_RULE"
-	ruleFeedbackMissingRule = "MISSING_RULE"
+	ruleFeedbackWrongRule       = "WRONG_RULE"
+	ruleFeedbackMissingRule     = "MISSING_RULE"
+	ruleFeedbackMissingAdvisory = "MISSING_ADVISORY"
 
 	ruleFeedbackTargetLegacy        = "LEGACY_CLAUSE_V1"
 	ruleFeedbackTargetSourceUnit    = "SOURCE_UNIT_FEEDBACK_V1"
@@ -25,10 +26,12 @@ const (
 	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
 	sourceUnitExtractionVersion     = "source-unit-v3"
 	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer    = "v5"
+	sourceUnitReextractPromptVer    = "v7"
 	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v4"
 	sourceUnitExtractionSchemaVer   = "v1"
 	sourceUnitFeedbackEvidenceLimit = 64
+
+	deterministicUnscopedHealthDispositionSource = "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT"
 )
 
 type RuleFeedbackReasonOption struct {
@@ -218,33 +221,33 @@ type CharterRulePrefilterTrace struct {
 }
 
 type CharterRuleReviewSourceUnit struct {
-	DocID                     string                 `json:"doc_id"`
-	UnitID                    string                 `json:"unit_id"`
-	ClauseGroupID             string                 `json:"clause_group_id"`
-	SourceSection             string                 `json:"source_section"`
-	Start                     int                    `json:"start"`
-	End                       int                    `json:"end"`
-	Text                      string                 `json:"text"`
-	TextSHA256                string                 `json:"text_sha256"`
-	UnitType                  string                 `json:"unit_type"`
-	UnitRole                  string                 `json:"unit_role"`
-	HardCue                   bool                   `json:"hard_cue"`
-	HardCueKinds              []string               `json:"hard_cue_kinds"`
-	Disposition               string                 `json:"disposition"`
-	DispositionSource         string                 `json:"disposition_source"`
-	DispositionRationale      string                 `json:"disposition_rationale"`
-	DecidedBy                 string                 `json:"decided_by"`
-	FailureCode               string                 `json:"failure_code"`
-	FailureMessage            string                 `json:"failure_message"`
-	AttemptCount              int                    `json:"attempt_count"`
-	SplitDepth                int                    `json:"split_depth"`
-	ExceptionReasonCode       string                 `json:"exception_reason_code"`
-	AffectedMajorNames        []string               `json:"affected_major_names"`
-	AffectedOffers            []manualExclusionOffer `json:"affected_offers"`
-	StructureBlockID          string                 `json:"structure_block_id"`
-	ParseStructureSHA256      string                 `json:"parse_structure_sha256"`
-	QualityPolicyVersion      string                 `json:"quality_policy_version"`
-	CandidateIDs              []string               `json:"candidate_ids"`
+	DocID                string                 `json:"doc_id"`
+	UnitID               string                 `json:"unit_id"`
+	ClauseGroupID        string                 `json:"clause_group_id"`
+	SourceSection        string                 `json:"source_section"`
+	Start                int                    `json:"start"`
+	End                  int                    `json:"end"`
+	Text                 string                 `json:"text"`
+	TextSHA256           string                 `json:"text_sha256"`
+	UnitType             string                 `json:"unit_type"`
+	UnitRole             string                 `json:"unit_role"`
+	HardCue              bool                   `json:"hard_cue"`
+	HardCueKinds         []string               `json:"hard_cue_kinds"`
+	Disposition          string                 `json:"disposition"`
+	DispositionSource    string                 `json:"disposition_source"`
+	DispositionRationale string                 `json:"disposition_rationale"`
+	DecidedBy            string                 `json:"decided_by"`
+	FailureCode          string                 `json:"failure_code"`
+	FailureMessage       string                 `json:"failure_message"`
+	AttemptCount         int                    `json:"attempt_count"`
+	SplitDepth           int                    `json:"split_depth"`
+	ExceptionReasonCode  string                 `json:"exception_reason_code"`
+	AffectedMajorNames   []string               `json:"affected_major_names"`
+	AffectedOffers       []manualExclusionOffer `json:"affected_offers"`
+	StructureBlockID     string                 `json:"structure_block_id"`
+	ParseStructureSHA256 string                 `json:"parse_structure_sha256"`
+	QualityPolicyVersion string                 `json:"quality_policy_version"`
+	CandidateIDs         []string               `json:"candidate_ids"`
 	CharterRulePrefilterTrace
 }
 
@@ -431,6 +434,8 @@ var ruleFeedbackReasonOptions = []RuleFeedbackReasonOption{
 	{ruleFeedbackMissingRule, "MISSING_SCOPE", "漏掉了专业适用范围", "规则存在，但专业或招生计划范围没有完整抽取。"},
 	{ruleFeedbackMissingRule, "MISSING_PROFILE_FIELD", "漏掉了需要的考生信息", "资格条件对应的受控考生字段没有进入规则表达。"},
 	{ruleFeedbackMissingRule, "OTHER", "其他漏抽原因", "请在下方的审核说明中写清楚原因。"},
+	{ruleFeedbackMissingAdvisory, "ADVISORY_NOT_EXTRACTED", "漏掉了资格风险提醒", "原文只是建议、慎重或提醒类表述，应保留为资格风险提醒。"},
+	{ruleFeedbackMissingAdvisory, "ADVISORY_SCOPE_INCOMPLETE", "提醒的专业范围不完整", "提醒存在，但适用专业或条件没有完整抽取。"},
 }
 
 func assessCharterRuleEvidence(
@@ -501,21 +506,10 @@ func assessCharterRuleEvidence(
 			continue
 		}
 		quote := item.Quote
-		if quote == "" || strings.Count(unit.Text, quote) > 1 {
-			assessment.Blockers = append(
-				assessment.Blockers,
-				charterRuleReviewBlocker(
-					"EVIDENCE_QUOTE_AMBIGUOUS",
-					"证据原文在来源单元内出现多次，无法唯一定位。",
-					item.CandidateID,
-					item.SourceUnitID,
-				),
-			)
-			continue
-		}
 		unitRunes := []rune(unit.Text)
 		start, end := item.Start, item.End
-		if start < 0 || end <= start || end > len(unitRunes) ||
+		if quote == "" ||
+			start < 0 || end <= start || end > len(unitRunes) ||
 			string(unitRunes[start:end]) != quote {
 			assessment.Blockers = append(
 				assessment.Blockers,
@@ -2090,52 +2084,14 @@ func loadSourceUnitFeedback(
 		}
 	} else {
 		if input.CandidateID != "" || input.SemanticRuleID != "" ||
-			len(input.EvidenceIDs) != 0 ||
-			(len(input.SourceUnitIDs) > 0) ==
-				(strings.TrimSpace(input.ClauseGroupID) != "") {
+			len(input.EvidenceIDs) != 0 {
 			return result, ErrAdminConflict
 		}
-		if input.ClauseGroupID != "" {
-			rows, err := tx.Query(ctx, `
-				SELECT unit_id, doc_id, clause_group_id, ordinal,
-				       source_section, start_offset, end_offset, text_content
-				FROM rule_source_unit
-				WHERE batch_id = $1::uuid
-				  AND doc_id = $2
-				  AND clause_group_id = $3
-				ORDER BY ordinal`,
-				input.BatchID,
-				input.DocID,
-				input.ClauseGroupID,
-			)
-			if err != nil {
-				return result, err
-			}
-			for rows.Next() {
-				var unit sourceUnitFeedbackUnit
-				if err := rows.Scan(
-					&unit.UnitID,
-					&unit.DocID,
-					&unit.ClauseGroupID,
-					&unit.Ordinal,
-					&unit.SourceSection,
-					&unit.Start,
-					&unit.End,
-					&unit.Text,
-				); err != nil {
-					rows.Close()
-					return result, err
-				}
-				units = append(units, unit)
-			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
-				return result, err
-			}
-			rows.Close()
-		} else {
+		switch input.FeedbackKind {
+		case ruleFeedbackMissingAdvisory:
 			unitIDs := normalizedFeedbackStrings(input.SourceUnitIDs)
-			if len(unitIDs) == 0 {
+			if strings.TrimSpace(input.ClauseGroupID) != "" ||
+				len(unitIDs) != 1 {
 				return result, ErrAdminConflict
 			}
 			var err error
@@ -2149,6 +2105,101 @@ func loadSourceUnitFeedback(
 			if err != nil || len(units) != len(unitIDs) {
 				return result, ErrAdminConflict
 			}
+			var disposition, dispositionSource string
+			err = tx.QueryRow(ctx, `
+				SELECT COALESCE(disposition.disposition, ''),
+				       COALESCE(
+				           disposition.disposition_source,
+				           ''
+				       )
+				FROM rule_source_unit unit
+				LEFT JOIN rule_source_unit_disposition disposition
+				  ON disposition.batch_id = unit.batch_id
+				 AND disposition.unit_id = unit.unit_id
+				WHERE unit.batch_id = $1::uuid
+				  AND unit.doc_id = $2
+				  AND unit.unit_id = $3
+				FOR UPDATE OF unit`,
+				input.BatchID,
+				input.DocID,
+				unitIDs[0],
+			).Scan(&disposition, &dispositionSource)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return result, ErrAdminConflict
+			} else if err != nil {
+				return result, err
+			}
+			if !canReextractMissingAdvisory(
+				disposition,
+				dispositionSource,
+			) {
+				return result, ErrAdminConflict
+			}
+		case ruleFeedbackMissingRule:
+			if (len(input.SourceUnitIDs) > 0) ==
+				(strings.TrimSpace(input.ClauseGroupID) != "") {
+				return result, ErrAdminConflict
+			}
+			if input.ClauseGroupID != "" {
+				rows, err := tx.Query(ctx, `
+					SELECT unit_id, doc_id, clause_group_id, ordinal,
+					       source_section, start_offset, end_offset,
+					       text_content
+					FROM rule_source_unit
+					WHERE batch_id = $1::uuid
+					  AND doc_id = $2
+					  AND clause_group_id = $3
+					ORDER BY ordinal`,
+					input.BatchID,
+					input.DocID,
+					input.ClauseGroupID,
+				)
+				if err != nil {
+					return result, err
+				}
+				for rows.Next() {
+					var unit sourceUnitFeedbackUnit
+					if err := rows.Scan(
+						&unit.UnitID,
+						&unit.DocID,
+						&unit.ClauseGroupID,
+						&unit.Ordinal,
+						&unit.SourceSection,
+						&unit.Start,
+						&unit.End,
+						&unit.Text,
+					); err != nil {
+						rows.Close()
+						return result, err
+					}
+					units = append(units, unit)
+				}
+				if err := rows.Err(); err != nil {
+					rows.Close()
+					return result, err
+				}
+				rows.Close()
+			} else {
+				unitIDs := normalizedFeedbackStrings(
+					input.SourceUnitIDs,
+				)
+				if len(unitIDs) == 0 {
+					return result, ErrAdminConflict
+				}
+				var err error
+				units, err = loadSourceUnitFeedbackUnits(
+					ctx,
+					tx,
+					input.BatchID,
+					input.DocID,
+					unitIDs,
+				)
+				if err != nil || len(units) != len(unitIDs) {
+					return result, ErrAdminConflict
+				}
+			}
+		default:
+			return result, ErrAdminConflict
 		}
 	}
 	if len(units) == 0 {
@@ -2170,6 +2221,15 @@ func loadSourceUnitFeedback(
 	result.ClauseText = strings.Join(texts, "\n")
 	result.ClauseSHA256 = sha256Hex(result.ClauseText)
 	return result, nil
+}
+
+func canReextractMissingAdvisory(
+	disposition string,
+	dispositionSource string,
+) bool {
+	return disposition == "UNSUPPORTED" &&
+		dispositionSource !=
+			deterministicUnscopedHealthDispositionSource
 }
 
 func loadSourceUnitFeedbackUnits(

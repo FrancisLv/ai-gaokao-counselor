@@ -29,6 +29,7 @@ from charter_rule_extraction import (
 )
 from province_adapter import load_province_adapter
 from process_charter_extractions import claim_reextraction_job
+from process_charter_extractions import validate_reextraction_outcome
 
 
 class ScriptedUnitModel:
@@ -40,6 +41,388 @@ class ScriptedUnitModel:
 
 
 class SourceUnitReextractionIntegrationTests(unittest.TestCase):
+    def test_advisory_reextraction_persists_structured_advisory(self) -> None:
+        dsn = os.environ.get(
+            "RULE_SOURCE_COVERAGE_TEST_DSN",
+            "",
+        ).strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        text = (
+            "第一章 录取规则\n"
+            "第十六条 体检提醒\n"
+            "色盲、色弱谨慎填报的专业：农学、园艺。\n"
+        )
+        revision_id = str(uuid4())
+        batch_id = str(uuid4())
+        release_id = f"rel_advisory_{uuid4().hex[:12]}"
+        university_id = 0
+        charter_id = ""
+        advisory_job_id = ""
+        try:
+            initial = self._extract(
+                text,
+                revision_id,
+                lambda request: [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "初次抽取未识别提醒。",
+                    }
+                    for unit in request.units
+                ],
+            )
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                university_id = conn.execute(
+                    "SELECT nextval('university_id_seq') AS id"
+                ).fetchone()["id"]
+                conn.execute(
+                    """
+                    INSERT INTO university (id, school_id, name, province)
+                    VALUES (%s, %s, '提醒重抽测试大学', '湖南')
+                    """,
+                    (university_id, f"ra{uuid4().hex[:12]}"),
+                )
+                charter_id = conn.execute(
+                    """
+                    INSERT INTO charter_identity (
+                        university_id, application_year, document_type
+                    ) VALUES (%s, 2025, 'charter')
+                    RETURNING charter_id::text
+                    """,
+                    (university_id,),
+                ).fetchone()["charter_id"]
+                conn.execute(
+                    """
+                    INSERT INTO charter_revision (
+                        revision_id, charter_id, revision_number,
+                        university_id, school_id, application_year,
+                        title, provinces, categories, batches,
+                        acquired_at, acquired_method, effective_from,
+                        file_uri, file_sha256, file_size, media_type,
+                        provenance_status, status, created_by
+                    ) VALUES (
+                        %s::uuid, %s::uuid, 1, %s, %s, 2025,
+                        '提醒重抽测试章程', ARRAY['湖南'],
+                        ARRAY['历史类'], ARRAY['本科批'],
+                        clock_timestamp(), 'TEST', CURRENT_DATE,
+                        'test://advisory-reextraction', %s, 1, 'text/plain',
+                        'SOURCE_DECLARED', 'REVIEW_READY', 'test'
+                    )
+                    """,
+                    (
+                        revision_id,
+                        charter_id,
+                        university_id,
+                        f"school-{uuid4().hex[:8]}",
+                        "a" * 64,
+                    ),
+                )
+                conn.execute(
+                    """
+                    UPDATE charter_identity
+                    SET current_revision_id = %s::uuid
+                    WHERE charter_id = %s::uuid
+                    """,
+                    (revision_id, charter_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO charter_processing_artifact (
+                        revision_id, artifact_kind, artifact_id,
+                        content_sha256, text_content
+                    ) VALUES (
+                        %s::uuid, 'PARSED_TEXT', 'parsed-text-v1',
+                        %s, %s
+                    )
+                    """,
+                    (revision_id, sha256_text(text), text),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO release (
+                        release_id, status, manifest, manifest_sha256
+                    ) VALUES (%s, 'STAGING', '{}'::jsonb, %s)
+                    """,
+                    (release_id, "b" * 64),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO rule_extraction_batch (
+                        batch_id, release_id, source_snapshot_sha256,
+                        prompt_template_key, prompt_template_version,
+                        response_schema_key, response_schema_version,
+                        model_id, created_by
+                    ) VALUES (
+                        %s::uuid, %s, %s, 'm8_rule_extract_units', 'v6',
+                        'm8_rule_extract_units_v4', 'v1',
+                        'test-model', 'test'
+                    )
+                    """,
+                    (batch_id, release_id, initial.source_snapshot_sha256),
+                )
+                conn.commit()
+
+            persist_source_unit_extraction(
+                dsn,
+                batch_id=batch_id,
+                result=initial,
+            )
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                unit = conn.execute(
+                    """
+                    SELECT unit_id
+                    FROM rule_source_unit
+                    WHERE batch_id = %s::uuid
+                      AND text_content LIKE '%%谨慎填报的专业%%'
+                    """,
+                    (batch_id,),
+                ).fetchone()
+                coverage = conn.execute(
+                    """
+                    SELECT source_snapshot_sha256,
+                           unit_snapshot_sha256
+                    FROM rule_extraction_coverage
+                    WHERE batch_id = %s::uuid
+                    """,
+                    (batch_id,),
+                ).fetchone()
+                skill = conn.execute(
+                    """
+                    SELECT skill_version_id, content_sha256
+                    FROM rule_extraction_skill_version
+                    ORDER BY created_at
+                    LIMIT 1
+                    """
+                ).fetchone()
+                feedback_id = conn.execute(
+                    """
+                    INSERT INTO rule_extraction_feedback (
+                        batch_id, doc_id, feedback_kind, reason_code,
+                        reason_label, review_note, source_snapshot_sha256,
+                        reviewed_by, idempotency_key,
+                        target_contract_version
+                    ) VALUES (
+                        %s::uuid, %s, 'MISSING_ADVISORY',
+                        'ADVISORY_NOT_EXTRACTED', '漏掉了资格风险提醒',
+                        '该条应恢复为谨慎填报提醒。', %s,
+                        'reviewer', %s, 'SOURCE_UNIT_FEEDBACK_V1'
+                    )
+                    RETURNING feedback_id::text
+                    """,
+                    (
+                        batch_id,
+                        f"charter:{revision_id}",
+                        coverage["source_snapshot_sha256"],
+                        f"feedback-{uuid4().hex}",
+                    ),
+                ).fetchone()["feedback_id"]
+                advisory_job_id = conn.execute(
+                    """
+                    INSERT INTO rule_reextraction_job (
+                        feedback_id, skill_version_id, status,
+                        attempt_count, source_snapshot_sha256,
+                        unit_snapshot_sha256, skill_content_sha256,
+                        extraction_version, prompt_key, prompt_version,
+                        schema_key, schema_version,
+                        reextraction_contract_version
+                    ) VALUES (
+                        %s::uuid, %s, 'QUEUED', 0, %s, %s, %s,
+                        'source-unit-v1', 'm8_rule_reextract_units', 'v7',
+                        'm8_rule_extract_units_v4', 'v1',
+                        'SOURCE_UNIT_REEXTRACT_V1'
+                    )
+                    RETURNING job_id::text
+                    """,
+                    (
+                        feedback_id,
+                        skill["skill_version_id"],
+                        coverage["source_snapshot_sha256"],
+                        coverage["unit_snapshot_sha256"],
+                        skill["content_sha256"],
+                    ),
+                ).fetchone()["job_id"]
+                conn.execute(
+                    """
+                    INSERT INTO rule_reextraction_job_unit (
+                        job_id, batch_id, unit_id, original_ordinal
+                    ) VALUES (%s::uuid, %s::uuid, %s, 0)
+                    """,
+                    (advisory_job_id, batch_id, unit["unit_id"]),
+                )
+                conn.execute(
+                    """
+                    UPDATE rule_reextraction_job
+                    SET status = 'RUNNING',
+                        attempt_count = 1,
+                        started_at = clock_timestamp(),
+                        lease_owner = 'advisory-reextract-test',
+                        lease_epoch = 1,
+                        lease_expires_at =
+                            clock_timestamp() + interval '1 minute',
+                        heartbeat_at = clock_timestamp()
+                    WHERE job_id = %s::uuid
+                    """,
+                    (advisory_job_id,),
+                )
+                conn.commit()
+
+            reextracted = self._extract(
+                text,
+                revision_id,
+                lambda request: [
+                    {
+                        "unit_id": requested.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": "色盲、色弱",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["农学", "园艺"],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": (
+                                            requested.unit_id
+                                        ),
+                                        "quote": requested.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": (
+                                            requested.unit_id
+                                        ),
+                                        "quote": requested.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "恢复资格风险提醒。",
+                    }
+                    for requested in request.units
+                    if requested.unit_id == unit["unit_id"]
+                ],
+                unit_ids=(unit["unit_id"],),
+            )
+            claimed = {
+                "job_id": advisory_job_id,
+                "batch_id": batch_id,
+                "feedback_kind": "MISSING_ADVISORY",
+                "lease_owner": "advisory-reextract-test",
+                "lease_epoch": 1,
+            }
+            validate_reextraction_outcome(claimed, reextracted)
+            result_json = persist_source_unit_reextraction(
+                dsn,
+                job=claimed,
+                result=reextracted,
+                requested_unit_ids=(unit["unit_id"],),
+                success_payload={
+                    "candidate_count": 0,
+                    "clause_classification": "ADVISORY",
+                    "review_note": "恢复资格风险提醒。",
+                    "requested_unit_count": 1,
+                },
+            )
+
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                persisted = conn.execute(
+                    """
+                    SELECT advisory.kind, advisory.condition_text,
+                           advisory.major_names, advisory.review_status,
+                           job.status
+                    FROM eligibility_advisory advisory
+                    JOIN rule_reextraction_job job
+                      ON job.job_id = %s::uuid
+                    WHERE advisory.batch_id = %s::uuid
+                      AND advisory.source_unit_id = %s
+                    """,
+                    (advisory_job_id, batch_id, unit["unit_id"]),
+                ).fetchall()
+                evidence_count = conn.execute(
+                    """
+                    SELECT count(*) AS count
+                    FROM eligibility_advisory_evidence
+                    WHERE batch_id = %s::uuid
+                    """,
+                    (batch_id,),
+                ).fetchone()["count"]
+
+            self.assertEqual(result_json["candidate_ids"], [])
+            self.assertEqual(len(persisted), 1)
+            self.assertEqual(persisted[0]["kind"], "HEALTH")
+            self.assertEqual(persisted[0]["condition_text"], "色盲、色弱")
+            self.assertEqual(persisted[0]["major_names"], ["农学", "园艺"])
+            self.assertEqual(persisted[0]["review_status"], "PENDING")
+            self.assertEqual(persisted[0]["status"], "SUCCEEDED")
+            self.assertEqual(evidence_count, 2)
+        finally:
+            if university_id:
+                with psycopg.connect(dsn) as conn:
+                    conn.execute(
+                        """
+                        DELETE FROM rule_source_unit_disposition_revision
+                        WHERE batch_id = %s::uuid
+                        """,
+                        (batch_id,),
+                    )
+                    conn.execute(
+                        """
+                        DELETE FROM rule_extraction_candidate
+                        WHERE batch_id = %s::uuid
+                        """,
+                        (batch_id,),
+                    )
+                    if advisory_job_id:
+                        conn.execute(
+                            """
+                            DELETE FROM rule_reextraction_job
+                            WHERE job_id = %s::uuid
+                            """,
+                            (advisory_job_id,),
+                        )
+                    conn.execute(
+                        """
+                        DELETE FROM rule_extraction_batch
+                        WHERE batch_id = %s::uuid
+                        """,
+                        (batch_id,),
+                    )
+                    conn.execute(
+                        "DELETE FROM release WHERE release_id = %s",
+                        (release_id,),
+                    )
+                    if charter_id:
+                        conn.execute(
+                            """
+                            UPDATE charter_identity
+                            SET current_revision_id = NULL
+                            WHERE charter_id = %s::uuid
+                            """,
+                            (charter_id,),
+                        )
+                        conn.execute(
+                            """
+                            DELETE FROM charter_revision
+                            WHERE revision_id = %s::uuid
+                            """,
+                            (revision_id,),
+                        )
+                        conn.execute(
+                            """
+                            DELETE FROM charter_identity
+                            WHERE charter_id = %s::uuid
+                            """,
+                            (charter_id,),
+                        )
+                    conn.execute(
+                        "DELETE FROM university WHERE id = %s",
+                        (university_id,),
+                    )
+
     def test_reextraction_persists_templates_before_success(
         self,
     ) -> None:

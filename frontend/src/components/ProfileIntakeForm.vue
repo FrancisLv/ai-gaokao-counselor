@@ -14,7 +14,7 @@ const values = ref<Record<string, string>>({});
 const acknowledged = ref(false);
 const error = ref("");
 const scalarFields = [
-  ["province", "省份"], ["application_year", "报考年份"],
+  ["province", "高考省份"], ["application_year", "报考年份"],
   ["category", "科类"], ["batch", "批次"], ["score", "高考分数"],
   ["preferences.risk_appetite", "风险偏好（conservative / balanced / aggressive）"],
 ] as const;
@@ -37,7 +37,6 @@ const listFields = [
 function initialize(): void {
   const fields = props.fields;
   const defaults: Record<string, string> = {
-    province: "湖南", application_year: "2025", batch: "本科批",
     "preferences.risk_appetite": "balanced",
   };
   values.value = Object.fromEntries([...scalarFields, ...listFields].map(([key]) => {

@@ -65,6 +65,7 @@ type Service struct {
 	ruleBindingSampling   RuleBindingSamplingStore
 	charterRuleSets       CharterRuleSetStore
 	majorClassResolutions MajorClassResolutionStore
+	profileScopes         ProfileScopeResolver
 	charterRulePlanCheck  CharterRulePlanCheckStore
 	authOptions           AuthOptions
 	employeeAuthOptions   EmployeeAuthOptions
@@ -98,6 +99,10 @@ func (s *Service) SetMajorClassResolutions(
 	store MajorClassResolutionStore,
 ) {
 	s.majorClassResolutions = store
+}
+
+func (s *Service) SetProfileScopeResolver(resolver ProfileScopeResolver) {
+	s.profileScopes = resolver
 }
 
 func (s *Service) SetCharterRulePlanCheck(
@@ -188,6 +193,7 @@ func NewServiceForOrchestratorWithIdentityAndAdmin(
 func registerGatewayRoutes(server *khttp.Server, service *Service) {
 	gatewayv1.RegisterGatewayHTTPServer(server, service)
 	RegisterRunEventStream(server, service, EventStreamOptions{})
+	RegisterProfileScopeRoutes(server, service)
 }
 
 // EventStreamOptions 只控制传输层心跳；业务事件序号仍由 orchestrator 决定。

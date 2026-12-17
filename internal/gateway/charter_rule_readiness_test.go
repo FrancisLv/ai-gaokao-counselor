@@ -1,9 +1,54 @@
 package gateway
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
+
+type advisoryBindingTestRow struct {
+	values []any
+}
+
+func (r advisoryBindingTestRow) Scan(dest ...any) error {
+	for index := range dest {
+		switch target := dest[index].(type) {
+		case *int64:
+			*target = r.values[index].(int64)
+		case *int:
+			*target = r.values[index].(int)
+		default:
+			return fmt.Errorf("unsupported scan destination %T", dest[index])
+		}
+	}
+	return nil
+}
+
+type advisoryBindingTestQuerier struct {
+	rows []pgx.Row
+	next int
+}
+
+func (q *advisoryBindingTestQuerier) Query(
+	context.Context,
+	string,
+	...any,
+) (pgx.Rows, error) {
+	return nil, fmt.Errorf("unexpected Query")
+}
+
+func (q *advisoryBindingTestQuerier) QueryRow(
+	context.Context,
+	string,
+	...any,
+) pgx.Row {
+	row := q.rows[q.next]
+	q.next++
+	return row
+}
 
 func TestCharterRuleReadinessBlocksUnresolvedSourceUnits(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
@@ -73,6 +118,41 @@ func TestEligibilityAdvisoryPlanBindingRequirementByScope(t *testing.T) {
 	}
 	if !eligibilityAdvisoryRequiresPlanBinding("NAMED_MAJORS") {
 		t.Fatal("named-major advisory must require a plan-major binding")
+	}
+}
+
+func TestEligibilityAdvisoryMissingPlanMajorDoesNotBlockApproval(
+	t *testing.T,
+) {
+	querier := &advisoryBindingTestQuerier{
+		rows: []pgx.Row{
+			advisoryBindingTestRow{
+				values: []any{int64(1), 2025},
+			},
+			advisoryBindingTestRow{
+				values: []any{0},
+			},
+		},
+	}
+
+	blockers, err := eligibilityAdvisoryBindingBlockers(
+		context.Background(),
+		querier,
+		"00000000-0000-0000-0000-000000000001",
+		[]string{"湖南"},
+		[]CharterEligibilityAdvisory{{
+			AdvisoryID:   "advisory-1",
+			SourceUnitID: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			ScopeBasis:   "NAMED_MAJORS",
+			MajorNames:   []string{"地理科学"},
+			ReviewStatus: "APPROVED",
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blockers) != 0 {
+		t.Fatalf("blockers = %#v", blockers)
 	}
 }
 
