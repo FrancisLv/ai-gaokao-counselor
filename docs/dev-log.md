@@ -10993,3 +10993,26 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 - 部署后验证：前端首页及规则、规则审核、材料管理页面返回 200；Gateway 和 Vite
   代理下的管理登录模式接口返回 200，受保护章程管理接口返回预期 401；抽取 worker
   轮询无失败记录。
+
+## 366. 规则投影候选回填缺少规则集参数
+
+**日期**：2026-12-17。
+
+**问题**：批准整份章程后，规则投影任务失败并提示
+`the query has 2 placeholders but 1 parameters were passed`。失败任务
+`f1763c3a-656c-4ca6-93e3-3750f15f051d` 已写入 6 条投影绑定，但规则集
+`bd33b7d0-65a4-46cc-a4a5-d8e3b6d63c68` 最终变为 `FAILED`。
+
+**原因**：ADR-0097 将候选回填 SQL 的第二个条件从
+`binding.release_id = %s` 改为 `binding.rule_set_id = %s::uuid`，但参数元组仍只传
+入了一个 `rule_set_id`。SQL 保留两个占位符，导致 psycopg 在执行收尾更新时拒绝。
+
+**修复**：将候选回填 SQL 提取为
+`backfill_projected_candidate_bindings(conn, rule_set_id)`，向两个规则集占位符都传入
+当前 `rule_set_id`。新增回归测试校验 SQL 占位符数量等于参数数量，并确认两个参数均为
+当前规则集 ID。v0.5 校级候选可对应多个省份/科类投影，因此候选自身可不保存单一
+`rule_binding_id`；规则集视图读取权威的 `rule_template_plan_binding`。
+
+**验证**：全量 Python 离线测试通过（编排器 511 项、scripts 378 项，依赖数据库用例
+按约定跳过）；对验收库失败任务重置重跑后，任务状态变为 `SUCCEEDED`，结果
+`binding_count=6`、`deferred=[]`，规则集恢复为 `REVIEW_READY`，worker 日志无失败。
