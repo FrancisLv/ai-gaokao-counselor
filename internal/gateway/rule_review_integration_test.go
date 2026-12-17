@@ -30,7 +30,7 @@ func TestPostgresRuleReviewEndToEnd(t *testing.T) {
 	err = pool.QueryRow(ctx, `
 		SELECT batch_id::text
 		FROM rule_extraction_batch
-		WHERE release_id = 'rel_admin_acceptance_2025'
+		WHERE created_by = 'acceptance-seed'
 		ORDER BY created_at DESC
 		LIMIT 1`,
 	).Scan(&batchID)
@@ -259,6 +259,35 @@ func TestPostgresRuleReviewEndToEnd(t *testing.T) {
 	}
 	if plan.ExceptionCount != 3 {
 		t.Fatalf("exception count after audit rule = %d", plan.ExceptionCount)
+	}
+	for {
+		pending := (*RuleScopeVerification)(nil)
+		for index := range plan.ScopeVerifications {
+			if plan.ScopeVerifications[index].Signoff == nil &&
+				plan.ScopeVerifications[index].MachineStatus ==
+					ruleScopeStatusNeedsReview {
+				pending = &plan.ScopeVerifications[index]
+				break
+			}
+		}
+		if pending == nil {
+			break
+		}
+		plan, err = admin.ConfirmRuleScopeVerification(
+			ctx,
+			reviewerEmployeeID,
+			plan.PlanID,
+			pending.VerificationID,
+			plan.PlanSHA256,
+			plan.Revision,
+			"VERIFIED",
+			"integration data governance range confirmation after revision",
+			"scope-confirm-after-revision-"+
+				pending.VerificationID,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	decisions = make([]RuleReviewDecision, 0, len(plan.Tasks))
 	for _, task := range plan.Tasks {

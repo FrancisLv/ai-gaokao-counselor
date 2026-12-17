@@ -150,6 +150,7 @@ type RuleCandidateRevision struct {
 
 type BindingExceptionCluster struct {
 	ClusterID                 string
+	DataRevisionID            string
 	ReleaseID                 string
 	Province                  string
 	ApplicationYear           int
@@ -366,19 +367,19 @@ func (p *PostgresAdmin) ListBatches(
 		     GROUP BY candidate.batch_id
 		 ),
 		 batch_scopes AS (
-		     SELECT link.release_id,
+		     SELECT plan.batch_id,
 		            array_agg(DISTINCT university.name ORDER BY university.name)
 		              AS school_names,
 		            array_agg(
 		                DISTINCT revision.application_year
 		                ORDER BY revision.application_year
 		            ) AS application_years
-		     FROM release_charter_revision link
+		     FROM rule_extraction_batch_plan plan
 		     JOIN charter_revision revision
-		       ON revision.revision_id = link.revision_id
+		       ON revision.revision_id = plan.source_revision_id
 		     JOIN university
 		       ON university.id = revision.university_id
-		     GROUP BY link.release_id
+		     GROUP BY plan.batch_id
 		 ),
 		 latest_plan AS (
 		     SELECT DISTINCT ON (batch_id) batch_id, status
@@ -441,7 +442,7 @@ func (p *PostgresAdmin) ListBatches(
 		            last_failure_code, retryable, active_call_count
 		     FROM rule_extraction_batch_progress
 		 )
-		 SELECT batch.batch_id::text, batch.release_id, batch.status,
+		 SELECT batch.batch_id::text, batch.status,
 		        batch.extraction_contract_version,
 		        batch.source_snapshot_sha256,
 		        batch.prompt_template_key, batch.prompt_template_version,
@@ -516,7 +517,7 @@ func (p *PostgresAdmin) ListBatches(
 		 LEFT JOIN candidate_stats stats
 		   ON stats.batch_id = batch.batch_id
 		 LEFT JOIN batch_scopes scopes
-		   ON scopes.release_id = batch.release_id
+		   ON scopes.batch_id = batch.batch_id
 		 LEFT JOIN latest_plan plan
 		   ON plan.batch_id = batch.batch_id
 		 LEFT JOIN batch_progress_plan progress_plan
@@ -541,7 +542,6 @@ func (p *PostgresAdmin) ListBatches(
 		var batch AdminBatch
 		if err := rows.Scan(
 			&batch.BatchID,
-			&batch.ReleaseID,
 			&batch.Status,
 			&batch.ExtractionContractVersion,
 			&batch.SourceSnapshotSHA256,
@@ -608,19 +608,19 @@ func (p *PostgresAdmin) GetBatch(
 		     GROUP BY candidate.batch_id
 		 ),
 		 batch_scopes AS (
-		     SELECT link.release_id,
+		     SELECT plan.batch_id,
 		            array_agg(DISTINCT university.name ORDER BY university.name)
 		              AS school_names,
 		            array_agg(
 		                DISTINCT revision.application_year
 		                ORDER BY revision.application_year
 		            ) AS application_years
-		     FROM release_charter_revision link
+		     FROM rule_extraction_batch_plan plan
 		     JOIN charter_revision revision
-		       ON revision.revision_id = link.revision_id
+		       ON revision.revision_id = plan.source_revision_id
 		     JOIN university
 		       ON university.id = revision.university_id
-		     GROUP BY link.release_id
+		     GROUP BY plan.batch_id
 		 ),
 		 latest_plan AS (
 		     SELECT DISTINCT ON (batch_id) batch_id, status
@@ -683,7 +683,7 @@ func (p *PostgresAdmin) GetBatch(
 		            last_failure_code, retryable, active_call_count
 		     FROM rule_extraction_batch_progress
 		 )
-		 SELECT batch.batch_id::text, batch.release_id, batch.status,
+		 SELECT batch.batch_id::text, batch.status,
 		        batch.extraction_contract_version,
 		        batch.source_snapshot_sha256,
 		        batch.prompt_template_key, batch.prompt_template_version,
@@ -758,7 +758,7 @@ func (p *PostgresAdmin) GetBatch(
 		 LEFT JOIN candidate_stats stats
 		   ON stats.batch_id = batch.batch_id
 		 LEFT JOIN batch_scopes scopes
-		   ON scopes.release_id = batch.release_id
+		   ON scopes.batch_id = batch.batch_id
 		 LEFT JOIN latest_plan plan
 		   ON plan.batch_id = batch.batch_id
 		 LEFT JOIN batch_progress_plan progress_plan
@@ -772,7 +772,6 @@ func (p *PostgresAdmin) GetBatch(
 		batchID,
 	).Scan(
 		&batch.BatchID,
-		&batch.ReleaseID,
 		&batch.Status,
 		&batch.ExtractionContractVersion,
 		&batch.SourceSnapshotSHA256,
@@ -999,23 +998,22 @@ func (p *PostgresAdmin) PromoteCandidate(
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
 		return "", 0, err
 	}
-	var releaseID, chunkID, sourceSHA, reviewStatus string
+	var batchID, chunkID, sourceSHA, reviewStatus string
 	var normalized []byte
 	var promotedID *string
 	var promotedVersion *int
 	err := p.pool.QueryRow(
 		ctx,
-		`SELECT batch.release_id, COALESCE(candidate.chunk_id, ''),
+		`SELECT candidate.batch_id::text,
+		        COALESCE(candidate.chunk_id, ''),
 		        candidate.source_sha256, candidate.review_status,
 		        COALESCE(candidate.normalized_rule::text, 'null'),
 		        candidate.promoted_rule_id, candidate.promoted_rule_version
 		 FROM rule_extraction_candidate candidate
-		 JOIN rule_extraction_batch batch
-		   ON batch.batch_id = candidate.batch_id
 		 WHERE candidate.candidate_id = $1::uuid`,
 		candidateID,
 	).Scan(
-		&releaseID,
+		&batchID,
 		&chunkID,
 		&sourceSHA,
 		&reviewStatus,
@@ -1034,6 +1032,10 @@ func (p *PostgresAdmin) PromoteCandidate(
 	}
 	if reviewStatus != "APPROVED" {
 		return "", 0, ErrAdminConflict
+	}
+	releaseID, err := ensureRuleReviewDraftRelease(ctx, p.pool, batchID)
+	if err != nil {
+		return "", 0, err
 	}
 	var payload struct {
 		RuleKey               string             `json:"rule_key"`
@@ -1161,19 +1163,7 @@ func (p *PostgresAdmin) ListRules(
 		            ELSE 'UNVERIFIED'
 		        END
 		 FROM rule_version rule
-		 WHERE (
-		     $1 = ''
-		     OR rule.release_id = $1
-		     OR EXISTS (
-		         SELECT 1
-		         FROM rule_extraction_candidate candidate
-		         JOIN rule_extraction_batch batch
-		           ON batch.batch_id = candidate.batch_id
-		         WHERE batch.release_id = $1
-		           AND candidate.promoted_rule_id = rule.rule_id
-		           AND candidate.promoted_rule_version = rule.version
-		     )
-		 )
+		 WHERE ($1 = '' OR rule.release_id = $1)
 		 ORDER BY rule.created_at DESC, rule.rule_id, rule.version
 		 LIMIT $2 OFFSET $3`,
 		releaseID,
@@ -1236,6 +1226,17 @@ func (p *PostgresAdmin) TransitionRule(
 	}
 	if err := p.RequireRole(ctx, accountID, requiredRole); err != nil {
 		return err
+	}
+	if target == "PUBLISHED" && strings.TrimSpace(releaseID) == "" {
+		if err := p.pool.QueryRow(ctx, `
+			SELECT COALESCE(source_evidence->0->>'release_id', '')
+			FROM rule_version
+			WHERE rule_id = $1 AND version = $2`,
+			ruleID,
+			version,
+		).Scan(&releaseID); err != nil {
+			return ErrAdminConflict
+		}
 	}
 	err := p.lifecycle.Transition(ctx, data.RuleTransition{
 		RuleID:        ruleID,

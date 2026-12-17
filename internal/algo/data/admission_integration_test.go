@@ -96,30 +96,45 @@ func TestIntegration_CurrentPlanMembershipUsesReportYearPlan(t *testing.T) {
 	t.Cleanup(pool.Close)
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	releaseID := "rel_m4b_membership_" + suffix
 	universityCode := "T" + suffix
 	majorGroup := "G" + suffix
-	if _, err := pool.Exec(context.Background(), `
-		INSERT INTO release (release_id, status, manifest, manifest_sha256, published_at)
-		VALUES ($1, 'STAGING', '{}'::jsonb, 'sha256:m4b-membership', NULL)`,
-		releaseID,
-	); err != nil {
-		t.Fatalf("insert release: %v", err)
-	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM major_admission WHERE release_id = $1`, releaseID)
-		_, _ = pool.Exec(context.Background(), `DELETE FROM enrollment_plan WHERE release_id = $1`, releaseID)
-		_, _ = pool.Exec(context.Background(), `DELETE FROM major WHERE release_id = $1`, releaseID)
-		_, _ = pool.Exec(context.Background(), `DELETE FROM university WHERE release_id = $1`, releaseID)
-		_, _ = pool.Exec(context.Background(), `DELETE FROM release WHERE release_id = $1`, releaseID)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM admission_group_lineage
+			WHERE target_university_code = $1`,
+			universityCode,
+		)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM major_admission
+			WHERE university_code = $1 AND major_group = $2`,
+			universityCode,
+			majorGroup,
+		)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM enrollment_plan
+			WHERE university_code = $1 AND major_group = $2`,
+			universityCode,
+			majorGroup,
+		)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM major
+			WHERE university_id = (
+				SELECT id FROM university WHERE enrollment_code = $1
+			)`,
+			universityCode,
+		)
+		_, _ = pool.Exec(context.Background(), `
+			DELETE FROM university WHERE enrollment_code = $1`,
+			universityCode,
+		)
 	})
 	var universityID int64
 	if err := pool.QueryRow(context.Background(), `
 		INSERT INTO university (
-			school_id, enrollment_code, name, province, release_id
-		) VALUES ($1, $2, $3, '湖南', $4)
+			school_id, enrollment_code, name, province
+		) VALUES ($1, $2, $3, '湖南')
 		RETURNING id`,
-		"s"+suffix, universityCode, "成员核验测试大学", releaseID,
+		"s"+suffix, universityCode, "成员核验测试大学",
 	).Scan(&universityID); err != nil {
 		t.Fatalf("insert university: %v", err)
 	}
@@ -128,10 +143,10 @@ func TestIntegration_CurrentPlanMembershipUsesReportYearPlan(t *testing.T) {
 		var majorID int64
 		if err := pool.QueryRow(context.Background(), `
 			INSERT INTO major (
-				university_id, major_code, major_name, major_group, release_id
-			) VALUES ($1, $2, $3, $4, $5)
+				university_id, major_code, major_name, major_group
+			) VALUES ($1, $2, $3, $4)
 			RETURNING id`,
-			universityID, code, name, majorGroup, releaseID,
+			universityID, code, name, majorGroup,
 		).Scan(&majorID); err != nil {
 			t.Fatalf("insert major %s: %v", code, err)
 		}
@@ -150,15 +165,15 @@ func TestIntegration_CurrentPlanMembershipUsesReportYearPlan(t *testing.T) {
 	} {
 		if _, err := pool.Exec(context.Background(), `
 			INSERT INTO major_admission (
-				university_id, major_id, release_id, province, year, category, batch,
+				university_id, major_id, province, year, category, batch,
 				university_code, university_name, major_group, major_code, major_name,
 				min_score, min_rank, subject_req
 			) VALUES (
-				$1, $2, $3, '湖南', 2024, '物理类', '本科批',
-				$4, '成员核验测试大学', $5, $6, $7,
+				$1, $2, '湖南', 2024, '物理类', '本科批',
+				$3, '成员核验测试大学', $4, $5, $6,
 				600, 10000, '首选物理，再选不限'
 			)`,
-			universityID, row.majorID, releaseID, universityCode,
+			universityID, row.majorID, universityCode,
 			majorGroup, row.code, row.name,
 		); err != nil {
 			t.Fatalf("insert historical major %s: %v", row.code, err)
@@ -166,19 +181,18 @@ func TestIntegration_CurrentPlanMembershipUsesReportYearPlan(t *testing.T) {
 	}
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO enrollment_plan (
-			university_id, major_id, release_id, province, year, category, batch,
+			university_id, major_id, province, year, category, batch,
 			university_code, university_name, major_group, major_code, major_name,
 			plan_count
 		) VALUES (
-			$1, $2, $3, '湖南', 2025, '物理类', '本科批',
-			$4, '成员核验测试大学', $5, 'M01', '当年计划专业', 10
+			$1, $2, '湖南', 2025, '物理类', '本科批',
+			$3, '成员核验测试大学', $4, 'M01', '当年计划专业', 10
 		), (
-			$1, $6, $3, '湖南', 2025, '物理类', '本科批',
-			$4, '成员核验测试大学', $5, 'M03', '新计划专业', 8
+			$1, $5, '湖南', 2025, '物理类', '本科批',
+			$3, '成员核验测试大学', $4, 'M03', '新计划专业', 8
 		)`,
 		universityID,
 		currentMajorID,
-		releaseID,
 		universityCode,
 		majorGroup,
 		newPlanMajorID,
@@ -187,7 +201,7 @@ func TestIntegration_CurrentPlanMembershipUsesReportYearPlan(t *testing.T) {
 	}
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO admission_group_lineage (
-			release_id, target_year, target_category, target_batch,
+			target_year, target_category, target_batch,
 			target_university_code, target_major_group,
 			history_year, history_university_code, history_major_group,
 			mapping_method, confidence,
@@ -196,8 +210,8 @@ func TestIntegration_CurrentPlanMembershipUsesReportYearPlan(t *testing.T) {
 			target_major_count, history_major_count, matched_major_count,
 			mapping_version
 		) VALUES (
-			$1, 2025, '物理类', '本科批', $2, $3,
-			2024, $2, $3, 'EXACT_CODE', 1,
+			2025, '物理类', '本科批', $1, $2,
+			2024, $1, $2, 'EXACT_CODE', 1,
 			'首选物理', '首选物理',
 			ARRAY['当年计划专业','新计划专业'],
 			ARRAY['当年计划专业','仅历史专业'],
@@ -205,7 +219,6 @@ func TestIntegration_CurrentPlanMembershipUsesReportYearPlan(t *testing.T) {
 			2, 2, 1, 'test-lineage-v1'
 		)
 		`,
-		releaseID,
 		universityCode,
 		majorGroup,
 	); err != nil {
@@ -214,7 +227,7 @@ func TestIntegration_CurrentPlanMembershipUsesReportYearPlan(t *testing.T) {
 
 	repo := setupRepo(t)
 	candidates, err := repo.LoadCandidates(
-		context.Background(), releaseID, "湖南", "物理类", "本科批", 2025,
+		context.Background(), itRelease, "湖南", "物理类", "本科批", 2025,
 	)
 	if err != nil {
 		t.Fatalf("LoadCandidates: %v", err)

@@ -343,8 +343,7 @@ func (r *PostgresProfileScopeResolver) availableScopes(
 		      AND EXISTS (
 		          SELECT 1
 		          FROM enrollment_plan plan
-		          WHERE plan.release_id = r.release_id
-		            AND plan.province = scope.province
+		          WHERE plan.province = scope.province
 		            AND plan.year = scope.application_year
 		            AND plan.category = scope.category
 		            AND plan.batch = scope.batch
@@ -352,8 +351,7 @@ func (r *PostgresProfileScopeResolver) availableScopes(
 		      AND EXISTS (
 		          SELECT 1
 		          FROM score_rank_map score
-		          WHERE score.release_id = r.release_id
-		            AND score.province = scope.province
+		          WHERE score.province = scope.province
 		            AND score.year = scope.application_year
 		            AND score.category = scope.category
 		            AND score.batch = scope.batch
@@ -361,8 +359,7 @@ func (r *PostgresProfileScopeResolver) availableScopes(
 		      AND EXISTS (
 		          SELECT 1
 		          FROM major_admission admission
-		          WHERE admission.release_id = r.release_id
-		            AND admission.province = scope.province
+		          WHERE admission.province = scope.province
 		            AND admission.category = scope.category
 		            AND admission.batch = scope.batch
 		            AND admission.year < scope.application_year
@@ -370,8 +367,7 @@ func (r *PostgresProfileScopeResolver) availableScopes(
 		      AND EXISTS (
 		          SELECT 1
 		          FROM admission_group_lineage lineage
-		          WHERE lineage.release_id = r.release_id
-		            AND lineage.target_year = scope.application_year
+		          WHERE lineage.target_year = scope.application_year
 		            AND lineage.target_category = scope.category
 		            AND lineage.target_batch = scope.batch
 		      )

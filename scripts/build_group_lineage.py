@@ -1,4 +1,4 @@
-"""Build release-bound cross-year admission group lineage mappings."""
+"""Build cross-year admission group lineage from the current valid data."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +33,6 @@ class LineageMatch:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dsn", required=True)
-    parser.add_argument("--release-id", default="rel_legacy_v1")
     parser.add_argument("--target-year", type=int, default=2025)
     parser.add_argument("--province", default="湖南")
     parser.add_argument("--category", default="物理类")
@@ -60,7 +59,6 @@ def load_groups(
     conn,
     *,
     table: str,
-    release_id: str,
     province: str,
     category: str,
     batch: str,
@@ -72,8 +70,7 @@ def load_groups(
                array_agg(DISTINCT subject_req) AS subjects,
                array_agg(DISTINCT major_name) AS names
         FROM {table}
-        WHERE release_id = %s
-          AND province = %s
+        WHERE province = %s
           AND category = %s
           AND batch = %s
           AND year = %s
@@ -83,7 +80,7 @@ def load_groups(
            AND COUNT(DISTINCT university_name) = 1
         ORDER BY university_code, major_group
         """,
-        (release_id, province, category, batch, year),
+        (province, category, batch, year),
     ).fetchall()
     result = {}
     for row in rows:
@@ -184,17 +181,9 @@ def main() -> None:
             for marker in ("test", "acceptance")
         ):
             raise SystemExit(f"拒绝重建非测试/验收数据库: {database}")
-        release = conn.execute(
-            "SELECT status FROM release WHERE release_id = %s",
-            (args.release_id,),
-        ).fetchone()
-        if release is None:
-            raise SystemExit(f"release 不存在: {args.release_id}")
-
         targets = load_groups(
             conn,
             table="enrollment_plan",
-            release_id=args.release_id,
             province=args.province,
             category=args.category,
             batch=args.batch,
@@ -204,7 +193,6 @@ def main() -> None:
             year: load_groups(
                 conn,
                 table="major_admission",
-                release_id=args.release_id,
                 province=args.province,
                 category=args.category,
                 batch=args.batch,
@@ -266,13 +254,11 @@ def main() -> None:
             conn.execute(
                 """
                 DELETE FROM admission_group_lineage
-                WHERE release_id = %s
-                  AND target_year = %s
+                WHERE target_year = %s
                   AND target_category = %s
                   AND target_batch = %s
                 """,
                 (
-                    args.release_id,
                     args.target_year,
                     args.category,
                     args.batch,
@@ -282,7 +268,7 @@ def main() -> None:
             cursor.executemany(
                 """
                 INSERT INTO admission_group_lineage (
-                    release_id, target_year, target_category, target_batch,
+                    target_year, target_category, target_batch,
                     target_university_code, target_major_group,
                     history_year, history_university_code,
                     history_major_group, mapping_method, confidence,
@@ -293,7 +279,7 @@ def main() -> None:
                     mapping_version
                 )
                 VALUES (
-                    %(release_id)s, %(target_year)s, %(target_category)s,
+                    %(target_year)s, %(target_category)s,
                     %(target_batch)s, %(target_university_code)s,
                     %(target_major_group)s, %(history_year)s,
                     %(history_university_code)s, %(history_major_group)s,
@@ -305,7 +291,7 @@ def main() -> None:
                     %(mapping_version)s
                 )
                 ON CONFLICT (
-                    release_id, target_year, target_category, target_batch,
+                    target_year, target_category, target_batch,
                     target_university_code, target_major_group, history_year
                 ) DO UPDATE SET
                     history_university_code = EXCLUDED.history_university_code,
@@ -324,6 +310,19 @@ def main() -> None:
                 """,
                 mappings,
             )
+        conn.execute(
+            """
+            SELECT ensure_admission_data_revision(
+                %s, %s, %s, %s, 'group-lineage-v2'
+            )
+            """,
+            (
+                args.province,
+                args.target_year,
+                args.category,
+                args.batch,
+            ),
+        )
         conn.commit()
 
         mapped_years: dict[tuple[str, str], set[int]] = defaultdict(set)
@@ -342,7 +341,6 @@ def main() -> None:
         print(
             json.dumps(
                 {
-                    "release_id": args.release_id,
                     "target_groups": len(targets),
                     "mapped_target_groups": len(mapped_years),
                     "full_window_groups": full_three,
@@ -370,7 +368,6 @@ def mapping_row(
 ) -> dict:
     common_subjects = sorted(target.subjects & historical.subjects)
     return {
-        "release_id": args.release_id,
         "target_year": args.target_year,
         "target_category": args.category,
         "target_batch": args.batch,

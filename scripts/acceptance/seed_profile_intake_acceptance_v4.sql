@@ -28,12 +28,11 @@ VALUES (
 WITH inserted AS (
     INSERT INTO university (
         school_id, enrollment_code, name, short_name, province, city,
-        type, nature, level, release_id
+        type, nature, level
     )
     VALUES (
         'ACC401', 'ACC401', '画像验收测试大学', '验收测试',
-        '湖南', '长沙', '普通本科', '公办', '本科',
-        'rel_profile_intake_acceptance_v4_20261206'
+        '湖南', '长沙', '普通本科', '公办', '本科'
     )
     RETURNING id
 )
@@ -98,22 +97,24 @@ VALUES (
 INSERT INTO enrollment_plan (
     university_id, province, year, category, batch,
     university_code, university_name, major_group,
-    major_code, major_name, plan_count, release_id
+    major_code, major_name, plan_count
 )
 SELECT
     id, '湖南', 2025, '物理类', '本科批',
     'ACC401', '画像验收测试大学', 'ACC41',
-    major_code, major_name, 10,
-    'rel_profile_intake_acceptance_v4_20261206'
+    major_code, major_name, 10
 FROM university
 CROSS JOIN (
     VALUES
         ('ACC4101', '计算机科学与技术'),
         ('ACC4102', '物理学')
 ) AS fixture(major_code, major_name)
-WHERE release_id = 'rel_profile_intake_acceptance_v4_20261206'
-  AND school_id = 'ACC401';
+WHERE school_id = 'ACC401';
 
 SELECT ensure_region_preset_catalog('rel_profile_intake_acceptance_v4_20261206');
+SELECT ensure_admission_data_revision(
+    '湖南', 2025, '物理类', '本科批',
+    'PROFILE_INTAKE_V4_ACCEPTANCE'
+);
 
 COMMIT;

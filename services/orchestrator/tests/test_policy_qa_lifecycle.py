@@ -131,7 +131,7 @@ class PolicyQaLifecycleTests(RunLifecyclePostgresTest):
 
         self.assertEqual(
             raised.exception.reason,
-            "RELEASE_UNAVAILABLE",
+            "APPLICATION_YEAR_UNSUPPORTED",
         )
 
     async def test_policy_qa_publishes_a_retrievable_evidence_result(self):

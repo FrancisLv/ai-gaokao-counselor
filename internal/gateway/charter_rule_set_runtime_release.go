@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -30,186 +32,389 @@ type charterCarriedRule struct {
 	NewVersion        int
 }
 
-// ensureCharterRuntimeReleaseSnapshot ensures that publishing a rule set never
-// promotes a charter-only release over the active enrollment-plan snapshot.
-// The staged release is still mutable, so missing runtime data and previously
-// published rules are copied into it before the same transaction publishes it.
-func ensureCharterRuntimeReleaseSnapshot(
+func charterRuntimeReleaseID(ruleSetID string) string {
+	digest := sha256.Sum256([]byte("rule-set-runtime-v1\x00" + ruleSetID))
+	return "rel_rule_set_" + hex.EncodeToString(digest[:10])
+}
+
+// ensureRuleReviewDraftRelease is used only by the legacy candidate-promotion
+// workflow. New charter rule extraction and rule-set approval never create a
+// release here; the legacy lifecycle needs a staging identity before a draft
+// rule can later be published.
+func ensureRuleReviewDraftRelease(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	batchID string,
+) (string, error) {
+	digest := sha256.Sum256([]byte("rule-review-draft-v1\x00" + batchID))
+	releaseID := "rel_rule_review_" + hex.EncodeToString(digest[:10])
+	manifestJSON, err := json.Marshal(map[string]any{
+		"kind":     "RULE_REVIEW_DRAFT",
+		"batch_id": batchID,
+	})
+	if err != nil {
+		return "", err
+	}
+	manifestDigest := sha256.Sum256(manifestJSON)
+	if _, err := q.Exec(ctx, `
+		INSERT INTO release (
+			release_id, status, manifest, manifest_sha256
+		) VALUES ($1, 'STAGING', $2::jsonb, $3)
+		ON CONFLICT (release_id) DO NOTHING`,
+		releaseID,
+		string(manifestJSON),
+		hex.EncodeToString(manifestDigest[:]),
+	); err != nil {
+		return "", err
+	}
+	if _, err := q.Exec(ctx, `
+		SELECT ensure_region_preset_catalog($1)`,
+		releaseID,
+	); err != nil {
+		return "", err
+	}
+	return releaseID, nil
+}
+
+// prepareCharterRuntimeRelease creates a lightweight release for running rules
+// and configuration. Admission data is deliberately not copied: current
+// admission rows are read from the global current tables and identified by
+// admission_data_revision.
+func prepareCharterRuntimeRelease(
 	ctx context.Context,
 	tx pgx.Tx,
-	targetReleaseID string,
+	ruleSetID string,
+	projectionIdentity string,
+	sourceSnapshotSHA256 string,
 	selectedProvinces []string,
 	applicationYear int,
 	actor string,
-) error {
-	baseReleaseID, needsCopy, err := resolveCharterPlanSnapshotRelease(
+) (string, error) {
+	ruleBaseReleaseID, err := latestPublishedRuleRuntimeRelease(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	llmConfigReleaseID, err := latestPublishedLLMConfigurationRelease(
 		ctx,
 		tx,
-		targetReleaseID,
-		selectedProvinces,
-		applicationYear,
 	)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !needsCopy {
-		return ensureCharterRuntimeReleaseScopesFromPlans(
+	policyConfigReleaseID, err := latestPublishedPolicyConfigurationRelease(
+		ctx,
+		tx,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	targetReleaseID := charterRuntimeReleaseID(
+		ruleSetID + "\x00" + projectionIdentity,
+	)
+	manifest := map[string]any{
+		"kind":                     "RULE_SET_RUNTIME",
+		"rule_set_id":              ruleSetID,
+		"rule_base_release_id":     ruleBaseReleaseID,
+		"llm_config_release_id":    llmConfigReleaseID,
+		"policy_config_release_id": policyConfigReleaseID,
+		"source_snapshot_sha256":   sourceSnapshotSHA256,
+	}
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		return "", err
+	}
+	manifestDigest := sha256.Sum256(manifestJSON)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO release (
+			release_id, status, manifest, manifest_sha256
+		) VALUES ($1, 'STAGING', $2::jsonb, $3)`,
+		targetReleaseID,
+		string(manifestJSON),
+		hex.EncodeToString(manifestDigest[:]),
+	); err != nil {
+		return "", err
+	}
+
+	if err := copyCharterRuntimeConfiguration(
+		ctx,
+		tx,
+		llmConfigReleaseID,
+		policyConfigReleaseID,
+		targetReleaseID,
+	); err != nil {
+		return "", err
+	}
+
+	if ruleBaseReleaseID != "" {
+		excludeRuleIDs, err := charterRuleSetBindingRuleIDs(
 			ctx,
 			tx,
-			targetReleaseID,
-			normalizedRuleSetProvinces(selectedProvinces),
-			applicationYear,
+			ruleSetID,
+			ruleBaseReleaseID,
 		)
-	}
-	selectedProvinces = normalizedRuleSetProvinces(selectedProvinces)
-
-	if err := copyCharterRuntimeData(
-		ctx,
-		tx,
-		baseReleaseID,
-		targetReleaseID,
-		selectedProvinces,
-		applicationYear,
-	); err != nil {
-		return err
-	}
-	if err := copyCharterRuntimeReleaseScopes(
-		ctx,
-		tx,
-		baseReleaseID,
-		targetReleaseID,
-		selectedProvinces,
-		applicationYear,
-	); err != nil {
-		return err
-	}
-	if err := carryPublishedCharterRules(
-		ctx,
-		tx,
-		baseReleaseID,
-		targetReleaseID,
-		selectedProvinces,
-		applicationYear,
-		actor,
-	); err != nil {
-		return err
+		if err != nil {
+			return "", err
+		}
+		if err := carryPublishedCharterRules(
+			ctx,
+			tx,
+			ruleBaseReleaseID,
+			targetReleaseID,
+			selectedProvinces,
+			applicationYear,
+			actor,
+			excludeRuleIDs,
+		); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO release_charter_rule_set (
+				release_id, rule_set_id
+			)
+			SELECT $2, link.rule_set_id
+			FROM release_charter_rule_set link
+			JOIN charter_rule_set ruleset
+			  ON ruleset.rule_set_id = link.rule_set_id
+			WHERE link.release_id = $1
+			  AND ruleset.status = 'PUBLISHED'
+			ON CONFLICT DO NOTHING`,
+			ruleBaseReleaseID,
+			targetReleaseID,
+		); err != nil {
+			return "", err
+		}
 	}
 
-	var copiedPlans int
-	if err := tx.QueryRow(ctx, `
-		SELECT COUNT(DISTINCT province)
-		FROM enrollment_plan
-		WHERE release_id = $1
-		  AND year = $2
-		  AND province = ANY($3::text[])`,
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO release_charter_rule_set (release_id, rule_set_id)
+		VALUES ($1, $2::uuid)
+		ON CONFLICT DO NOTHING`,
 		targetReleaseID,
-		applicationYear,
-		selectedProvinces,
-	).Scan(&copiedPlans); err != nil {
-		return err
+		ruleSetID,
+	); err != nil {
+		return "", err
 	}
-	if copiedPlans != len(selectedProvinces) {
-		return ErrAdminConflict
+
+	// release_scope declares which target scopes the published runtime
+	// configuration supports. It does not own or copy admission data.
+	if ruleBaseReleaseID != "" {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO release_scope (
+				release_id, province, application_year, category, batch
+			)
+			SELECT $2, province, application_year, category, batch
+			FROM release_scope
+			WHERE release_id = $1
+			ON CONFLICT DO NOTHING`,
+			ruleBaseReleaseID,
+			targetReleaseID,
+		); err != nil {
+			return "", err
+		}
 	}
-	var scoped int
-	if err := tx.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM release_scope
-		WHERE release_id = $1
-		  AND province = ANY($2::text[])
-		  AND application_year = $3
-		  AND category IN ('物理类', '历史类')
-		  AND batch = '本科批'`,
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO release_scope (
+			release_id, province, application_year, category, batch
+		)
+		SELECT DISTINCT
+		       $1, binding.province, binding.application_year,
+		       binding.category, binding.batch
+		FROM rule_template_plan_binding binding
+		WHERE binding.rule_set_id = $2::uuid
+		  AND binding.province = ANY($3::text[])
+		  AND binding.application_year = $4
+		  AND binding.quality_status IN ('CLEAN', 'HIGH_RISK')
+		  AND binding.data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = binding.province
+		        AND current.application_year =
+		            binding.application_year
+		        AND current.category = binding.category
+		        AND current.batch = binding.batch
+		  )
+		ON CONFLICT DO NOTHING`,
 		targetReleaseID,
-		selectedProvinces,
+		ruleSetID,
+		normalizedRuleSetProvinces(selectedProvinces),
 		applicationYear,
-	).Scan(&scoped); err != nil {
-		return err
+	); err != nil {
+		return "", err
 	}
-	if scoped == 0 {
-		return ErrAdminConflict
-	}
-	return nil
+	return targetReleaseID, nil
 }
 
-func resolveCharterPlanSnapshotRelease(
+func latestPublishedRuleRuntimeRelease(
 	ctx context.Context,
-	q charterReadinessQuerier,
-	targetReleaseID string,
-	selectedProvinces []string,
-	applicationYear int,
-) (string, bool, error) {
-	selectedProvinces = normalizedRuleSetProvinces(selectedProvinces)
-	if targetReleaseID == "" ||
-		len(selectedProvinces) == 0 ||
-		applicationYear <= 0 {
-		return "", false, ErrAdminConflict
-	}
-	var plannedProvinces int
-	if err := q.QueryRow(ctx, `
-		SELECT COUNT(DISTINCT province)
-		FROM enrollment_plan
-		WHERE release_id = $1
-		  AND year = $2
-		  AND province = ANY($3::text[])`,
-		targetReleaseID,
-		applicationYear,
-		selectedProvinces,
-	).Scan(&plannedProvinces); err != nil {
-		return "", false, err
-	}
-	if plannedProvinces == len(selectedProvinces) {
-		return targetReleaseID, false, nil
-	}
-	if plannedProvinces != 0 {
-		return "", false, ErrAdminConflict
-	}
-
-	var baseReleaseID string
-	if err := q.QueryRow(ctx, `
-		SELECT candidate.release_id
-		FROM release candidate
-		WHERE candidate.release_id <> $1
-		  AND candidate.status = 'PUBLISHED'
-		  AND candidate.revoked_at IS NULL
-		  AND (
-		      SELECT COUNT(DISTINCT plan.province)
-		      FROM enrollment_plan plan
-		      WHERE plan.release_id = candidate.release_id
-		        AND plan.year = $2
-		        AND plan.province = ANY($3::text[])
-		  ) = $4
+	q charterSnapshotQuerier,
+) (string, error) {
+	var releaseID string
+	err := q.QueryRow(ctx, `
+		SELECT release.release_id
+		FROM release
+		WHERE release.status = 'PUBLISHED'
+		  AND release.revoked_at IS NULL
 		  AND EXISTS (
 		      SELECT 1
-		      FROM score_rank_map score
-		      WHERE score.release_id = candidate.release_id
-		        AND score.year = $2
-		        AND score.province = ANY($3::text[])
+		      FROM release_charter_rule_set link
+		      WHERE link.release_id = release.release_id
 		  )
-		ORDER BY candidate.published_at DESC NULLS LAST,
-		         candidate.created_at DESC,
-		         candidate.release_id DESC
+		ORDER BY release.published_at DESC NULLS LAST,
+		         release.created_at DESC,
+		         release.release_id DESC
 		LIMIT 1`,
-		targetReleaseID,
-		applicationYear,
-		selectedProvinces,
-		len(selectedProvinces),
-	).Scan(&baseReleaseID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", false, ErrAdminConflict
-		}
-		return "", false, err
+	).Scan(&releaseID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
 	}
-	return baseReleaseID, true, nil
+	return releaseID, err
 }
 
-func copyCharterRuntimeData(
+func latestPublishedLLMConfigurationRelease(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+) (string, error) {
+	var releaseID string
+	err := q.QueryRow(ctx, `
+		SELECT release.release_id
+		FROM release
+		WHERE release.status = 'PUBLISHED'
+		  AND release.revoked_at IS NULL
+		  AND (
+		      EXISTS (
+		          SELECT 1
+		          FROM llm_role_route route
+		          WHERE route.release_id = release.release_id
+		      )
+		      OR EXISTS (
+		          SELECT 1
+		          FROM llm_model_allowlist allowlist
+		          WHERE allowlist.release_id = release.release_id
+		      )
+		  )
+		ORDER BY CASE
+		             WHEN EXISTS (
+		                 SELECT 1
+		                 FROM llm_role_route route
+		                 WHERE route.release_id = release.release_id
+		             ) THEN 0
+		             ELSE 1
+		         END,
+		         release.published_at DESC NULLS LAST,
+		         release.created_at DESC,
+		         release.release_id DESC
+		LIMIT 1`,
+	).Scan(&releaseID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return releaseID, err
+}
+
+func latestPublishedPolicyConfigurationRelease(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+) (string, error) {
+	var releaseID string
+	err := q.QueryRow(ctx, `
+		SELECT release.release_id
+		FROM release
+		WHERE release.status = 'PUBLISHED'
+		  AND release.revoked_at IS NULL
+		  AND (
+		      EXISTS (
+		          SELECT 1
+		          FROM release_policy_doc document
+		          WHERE document.release_id = release.release_id
+		      )
+		      OR EXISTS (
+		          SELECT 1
+		          FROM release_policy_index index_config
+		          WHERE index_config.release_id = release.release_id
+		      )
+		  )
+		ORDER BY CASE
+		             WHEN EXISTS (
+		                 SELECT 1
+		                 FROM release_policy_index index_config
+		                 WHERE index_config.release_id = release.release_id
+		             ) THEN 0
+		             ELSE 1
+		         END,
+		         release.published_at DESC NULLS LAST,
+		         release.created_at DESC,
+		         release.release_id DESC
+		LIMIT 1`,
+	).Scan(&releaseID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return releaseID, err
+}
+
+func charterRuleSetBindingRuleIDs(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	ruleSetID string,
+	baseReleaseID string,
+) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `
+		SELECT binding.template_id, binding.province,
+		       binding.category, binding.batch,
+		       binding.matched_offers
+		FROM rule_template_plan_binding binding
+		WHERE binding.rule_set_id = $1::uuid
+		   OR EXISTS (
+		       SELECT 1
+		       FROM release_charter_rule_set link
+		       JOIN charter_rule_set ruleset
+		         ON ruleset.rule_set_id = link.rule_set_id
+		       WHERE link.release_id = $2
+		         AND ruleset.rule_set_id = binding.rule_set_id
+		         AND ruleset.status <> 'PUBLISHED'
+		   )`,
+		ruleSetID,
+		baseReleaseID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := map[string]bool{}
+	for rows.Next() {
+		var binding charterExecutableBinding
+		if err := rows.Scan(
+			&binding.TemplateID,
+			&binding.Province,
+			&binding.Category,
+			&binding.Batch,
+			&binding.MatchedOffers,
+		); err != nil {
+			return nil, err
+		}
+		expanded, err := expandCharterExecutableBindings(
+			[]charterExecutableBinding{binding},
+		)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range expanded {
+			result[executableRuleID(ruleSetID, item)] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func copyCharterRuntimeConfiguration(
 	ctx context.Context,
 	tx pgx.Tx,
-	baseReleaseID string,
+	llmBaseReleaseID string,
+	policyBaseReleaseID string,
 	targetReleaseID string,
-	selectedProvinces []string,
-	applicationYear int,
 ) error {
 	statements := []struct {
 		sql  string
@@ -217,131 +422,25 @@ func copyCharterRuntimeData(
 	}{
 		{
 			sql: `
-				INSERT INTO enrollment_plan (
-					university_id, major_id, province, year, category, batch,
-					university_code, university_name, major_group, major_code,
-					major_name, plan_count, subject_req, duration, tuition,
-					created_at, release_id, plan_program_type
+				INSERT INTO region_preset_catalog (
+					release_id, catalog_version, provinces, presets
 				)
-				SELECT university_id, major_id, province, year, category, batch,
-				       university_code, university_name, major_group, major_code,
-				       major_name, plan_count, subject_req, duration, tuition,
-				       created_at, $2, plan_program_type
-				FROM enrollment_plan
+				SELECT $2, catalog_version, provinces, presets
+				FROM region_preset_catalog
 				WHERE release_id = $1
-				  AND province = ANY($3::text[])
-				  AND year <= $4
 				ON CONFLICT DO NOTHING`,
-			args: []any{
-				baseReleaseID,
-				targetReleaseID,
-				selectedProvinces,
-				applicationYear,
-			},
+			args: []any{llmBaseReleaseID, targetReleaseID},
 		},
 		{
 			sql: `
-				INSERT INTO major_admission (
-					university_id, major_id, province, year, category, batch,
-					university_code, university_name, major_group, major_code,
-					major_name, min_score, max_score, avg_score, min_rank,
-					admit_count, subject_req, major_note, school_province,
-					school_nature, is_985, is_211, created_at, release_id
+				INSERT INTO region_preset_catalog (
+					release_id, catalog_version, provinces, presets
 				)
-				SELECT university_id, major_id, province, year, category, batch,
-				       university_code, university_name, major_group, major_code,
-				       major_name, min_score, max_score, avg_score, min_rank,
-				       admit_count, subject_req, major_note, school_province,
-				       school_nature, is_985, is_211, created_at, $2
-				FROM major_admission
+				SELECT $2, catalog_version, provinces, presets
+				FROM region_preset_catalog
 				WHERE release_id = $1
-				  AND province = ANY($3::text[])
-				  AND year <= $4
 				ON CONFLICT DO NOTHING`,
-			args: []any{
-				baseReleaseID,
-				targetReleaseID,
-				selectedProvinces,
-				applicationYear,
-			},
-		},
-		{
-			sql: `
-				INSERT INTO school_admission (
-					university_id, province, year, category, batch,
-					university_code, university_name, major_group, min_score,
-					min_rank, control_score, score_diff, subject_req,
-					school_province, school_nature, is_985, is_211,
-					created_at, release_id
-				)
-				SELECT university_id, province, year, category, batch,
-				       university_code, university_name, major_group, min_score,
-				       min_rank, control_score, score_diff, subject_req,
-				       school_province, school_nature, is_985, is_211,
-				       created_at, $2
-				FROM school_admission
-				WHERE release_id = $1
-				  AND province = ANY($3::text[])
-				  AND year <= $4
-				ON CONFLICT DO NOTHING`,
-			args: []any{
-				baseReleaseID,
-				targetReleaseID,
-				selectedProvinces,
-				applicationYear,
-			},
-		},
-		{
-			sql: `
-				INSERT INTO score_rank_map (
-					province, year, category, batch, control_score, score,
-					score_range, segment_count, cumulative_count, rank_range,
-					release_id
-				)
-				SELECT province, year, category, batch, control_score, score,
-				       score_range, segment_count, cumulative_count, rank_range,
-				       $2
-				FROM score_rank_map
-				WHERE release_id = $1
-				  AND province = ANY($3::text[])
-				  AND year <= $4
-				ON CONFLICT DO NOTHING`,
-			args: []any{
-				baseReleaseID,
-				targetReleaseID,
-				selectedProvinces,
-				applicationYear,
-			},
-		},
-		{
-			sql: `
-				INSERT INTO admission_group_lineage (
-					release_id, target_year, target_category, target_batch,
-					target_university_code, target_major_group, history_year,
-					history_university_code, history_major_group,
-					mapping_method, confidence, target_primary_subject,
-					history_primary_subject, target_major_names,
-					history_major_names, matched_major_names,
-					target_major_count, history_major_count,
-					matched_major_count, mapping_version, created_at
-				)
-				SELECT $2, target_year, target_category, target_batch,
-				       target_university_code, target_major_group, history_year,
-				       history_university_code, history_major_group,
-				       mapping_method, confidence, target_primary_subject,
-				       history_primary_subject, target_major_names,
-				       history_major_names, matched_major_names,
-				       target_major_count, history_major_count,
-				       matched_major_count, mapping_version, created_at
-				FROM admission_group_lineage
-				WHERE release_id = $1
-				  AND target_year = $3
-				ON CONFLICT DO NOTHING`,
-			args: []any{
-				baseReleaseID,
-				targetReleaseID,
-				applicationYear,
-			},
+			args: []any{policyBaseReleaseID, targetReleaseID},
 		},
 		{
 			sql: `
@@ -352,7 +451,7 @@ func copyCharterRuntimeData(
 				FROM release_policy_doc
 				WHERE release_id = $1
 				ON CONFLICT DO NOTHING`,
-			args: []any{baseReleaseID, targetReleaseID},
+			args: []any{policyBaseReleaseID, targetReleaseID},
 		},
 		{
 			sql: `
@@ -363,7 +462,7 @@ func copyCharterRuntimeData(
 				FROM release_policy_index
 				WHERE release_id = $1
 				ON CONFLICT DO NOTHING`,
-			args: []any{baseReleaseID, targetReleaseID},
+			args: []any{policyBaseReleaseID, targetReleaseID},
 		},
 		{
 			sql: `
@@ -376,7 +475,7 @@ func copyCharterRuntimeData(
 				FROM release_policy_relevance
 				WHERE release_id = $1
 				ON CONFLICT DO NOTHING`,
-			args: []any{baseReleaseID, targetReleaseID},
+			args: []any{policyBaseReleaseID, targetReleaseID},
 		},
 		{
 			sql: `
@@ -387,7 +486,7 @@ func copyCharterRuntimeData(
 				FROM release_policy_rerank
 				WHERE release_id = $1
 				ON CONFLICT DO NOTHING`,
-			args: []any{baseReleaseID, targetReleaseID},
+			args: []any{policyBaseReleaseID, targetReleaseID},
 		},
 		{
 			sql: `
@@ -400,7 +499,84 @@ func copyCharterRuntimeData(
 				FROM release_component
 				WHERE release_id = $1
 				ON CONFLICT DO NOTHING`,
-			args: []any{baseReleaseID, targetReleaseID},
+			args: []any{policyBaseReleaseID, targetReleaseID},
+		},
+		{
+			sql: `
+				INSERT INTO release_component (
+					release_id, component_type, dataset_key,
+					component_version, content_sha256
+				)
+				SELECT $2, component_type, dataset_key,
+				       component_version, content_sha256
+				FROM release_component
+				WHERE release_id = $1
+				ON CONFLICT DO NOTHING`,
+			args: []any{llmBaseReleaseID, targetReleaseID},
+		},
+		{
+			sql: `
+				INSERT INTO llm_prompt_template (
+					release_id, prompt_template_key,
+					prompt_template_version, system_template,
+					user_template, template_sha256, status,
+					published_at, revoked_at, created_at
+				)
+				SELECT $2, prompt_template_key,
+				       prompt_template_version, system_template,
+				       user_template, template_sha256, status,
+				       published_at, revoked_at, created_at
+				FROM llm_prompt_template
+				WHERE release_id = $1
+				ON CONFLICT DO NOTHING`,
+			args: []any{llmBaseReleaseID, targetReleaseID},
+		},
+		{
+			sql: `
+				INSERT INTO llm_response_schema (
+					release_id, response_schema_key,
+					response_schema_version, schema_json,
+					schema_sha256, status, published_at,
+					revoked_at, created_at
+				)
+				SELECT $2, response_schema_key,
+				       response_schema_version, schema_json,
+				       schema_sha256, status, published_at,
+				       revoked_at, created_at
+				FROM llm_response_schema
+				WHERE release_id = $1
+				ON CONFLICT DO NOTHING`,
+			args: []any{llmBaseReleaseID, targetReleaseID},
+		},
+		{
+			sql: `
+				INSERT INTO llm_model_allowlist (
+					release_id, model_id, provider, enabled, created_at
+				)
+				SELECT $2, model_id, provider, enabled, created_at
+				FROM llm_model_allowlist
+				WHERE release_id = $1
+				ON CONFLICT DO NOTHING`,
+			args: []any{llmBaseReleaseID, targetReleaseID},
+		},
+		{
+			sql: `
+				INSERT INTO llm_role_route (
+					release_id, role, route_version, primary_model_id,
+					fallback_model_ids, max_output_tokens, timeout_ms,
+					max_attempts, price_table_version, created_at,
+					requires_response_schema, allowed_data_classes,
+					allow_result_cache
+				)
+				SELECT $2, role, route_version, primary_model_id,
+				       fallback_model_ids, max_output_tokens, timeout_ms,
+				       max_attempts, price_table_version, created_at,
+				       requires_response_schema, allowed_data_classes,
+				       allow_result_cache
+				FROM llm_role_route
+				WHERE release_id = $1
+				ON CONFLICT DO NOTHING`,
+			args: []any{llmBaseReleaseID, targetReleaseID},
 		},
 	}
 	for _, statement := range statements {
@@ -408,94 +584,25 @@ func copyCharterRuntimeData(
 			return err
 		}
 	}
+
+	var catalogCount int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM region_preset_catalog
+		WHERE release_id = $1`,
+		targetReleaseID,
+	).Scan(&catalogCount); err != nil {
+		return err
+	}
+	if catalogCount == 0 {
+		if _, err := tx.Exec(ctx, `
+			SELECT ensure_region_preset_catalog($1)`,
+			targetReleaseID,
+		); err != nil {
+			return err
+		}
+	}
 	return nil
-}
-
-func copyCharterRuntimeReleaseScopes(
-	ctx context.Context,
-	tx pgx.Tx,
-	baseReleaseID string,
-	releaseID string,
-	selectedProvinces []string,
-	applicationYear int,
-) error {
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM release_scope
-		WHERE release_id = $1`,
-		releaseID,
-	); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO release_scope (
-			release_id, province, application_year, category, batch
-		)
-		SELECT $2, province, application_year, category, batch
-		FROM release_scope
-		WHERE release_id = $1
-		  AND province = ANY($3::text[])
-		  AND application_year = $4
-		ON CONFLICT DO NOTHING`,
-		baseReleaseID,
-		releaseID,
-		selectedProvinces,
-		applicationYear,
-	)
-	return err
-}
-
-func ensureCharterRuntimeReleaseScopesFromPlans(
-	ctx context.Context,
-	tx pgx.Tx,
-	releaseID string,
-	selectedProvinces []string,
-	applicationYear int,
-) error {
-	var selected int
-	if err := tx.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM release_scope
-		WHERE release_id = $1
-		  AND province = ANY($2::text[])
-		  AND application_year = $3`,
-		releaseID,
-		selectedProvinces,
-		applicationYear,
-	).Scan(&selected); err != nil {
-		return err
-	}
-	if selected > 0 {
-		return nil
-	}
-	var total int
-	if err := tx.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM release_scope
-		WHERE release_id = $1`,
-		releaseID,
-	).Scan(&total); err != nil {
-		return err
-	}
-	if total > 0 {
-		return ErrAdminConflict
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO release_scope (
-			release_id, province, application_year, category, batch
-		)
-		SELECT DISTINCT $1, province, year, category, batch
-		FROM enrollment_plan
-		WHERE release_id = $1
-		  AND province = ANY($2::text[])
-		  AND year = $3
-		  AND category IN ('物理类', '历史类')
-		  AND batch = '本科批'
-		ON CONFLICT DO NOTHING`,
-		releaseID,
-		selectedProvinces,
-		applicationYear,
-	)
-	return err
 }
 
 func carryPublishedCharterRules(
@@ -506,6 +613,7 @@ func carryPublishedCharterRules(
 	selectedProvinces []string,
 	applicationYear int,
 	actor string,
+	excludeRuleIDs map[string]bool,
 ) error {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO rule_coverage (
@@ -590,6 +698,9 @@ func carryPublishedCharterRules(
 			rows.Close()
 			return err
 		}
+		if excludeRuleIDs[item.RuleID] {
+			continue
+		}
 		carried = append(carried, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -597,9 +708,6 @@ func carryPublishedCharterRules(
 		return err
 	}
 	rows.Close()
-	if len(carried) == 0 {
-		return nil
-	}
 
 	for index := range carried {
 		item := &carried[index]
@@ -697,44 +805,7 @@ func carryPublishedCharterRules(
 			return err
 		}
 	}
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO rule_manual_exclusion (
-			exclusion_id, release_id, source_resolution_id,
-			university_id, province, application_year, category,
-			batch, major_group, major_code, major_name,
-			reason_code, notes, reviewed_by, created_at
-		)
-		SELECT gen_random_uuid(), $2, source_resolution_id,
-		       university_id, province, application_year, category,
-		       batch, major_group, major_code, major_name,
-		       reason_code, notes, reviewed_by, created_at
-		FROM rule_manual_exclusion
-		WHERE release_id = $1
-		ON CONFLICT DO NOTHING`,
-		baseReleaseID,
-		targetReleaseID,
-	); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO eligibility_advisory_binding (
-			advisory_binding_id, rule_set_id, advisory_id, release_id,
-			province, application_year, category, batch,
-			major_group, major_code, major_name, dependency_sha256,
-			created_at
-		)
-		SELECT gen_random_uuid(), rule_set_id, advisory_id, $2,
-		       province, application_year, category, batch,
-		       major_group, major_code, major_name, dependency_sha256,
-		       created_at
-		FROM eligibility_advisory_binding
-		WHERE release_id = $1
-		ON CONFLICT DO NOTHING`,
-		baseReleaseID,
-		targetReleaseID,
-	)
-	return err
+	return nil
 }
 
 func charterEvidenceForRelease(raw []byte, releaseID string) ([]byte, error) {

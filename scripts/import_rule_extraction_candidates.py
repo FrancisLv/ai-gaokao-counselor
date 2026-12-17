@@ -808,17 +808,16 @@ def main() -> None:
         batch_id = conn.execute(
             """
             INSERT INTO rule_extraction_batch (
-                release_id, source_snapshot_sha256, status,
+                source_snapshot_sha256, status,
                 prompt_template_key, prompt_template_version,
                 response_schema_key, response_schema_version,
                 model_id, created_by, completed_at
             ) VALUES (
-                %s, %s, 'REVIEW_READY', %s, %s, %s, %s, %s, %s, NOW()
+                %s, 'REVIEW_READY', %s, %s, %s, %s, %s, %s, NOW()
             )
             RETURNING batch_id
             """,
             (
-                args.release_id,
                 document["source_snapshot_sha256"],
                 batch["prompt_template_key"],
                 batch["prompt_template_version"],

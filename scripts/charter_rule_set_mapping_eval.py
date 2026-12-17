@@ -196,12 +196,14 @@ def _evaluate_mapping_case(
     case: Mapping[str, Any],
     manifest: Mapping[str, Any],
 ) -> dict[str, Any]:
-    release_id = str(
-        case.get("release_id") or manifest["release_id"]
+    rule_set_id = str(
+        case.get("rule_set_id")
+        or manifest.get("rule_set_id")
+        or ""
     )
     result = project_rule_template(
         dict(case["template"]),
-        release_id=release_id,
+        rule_set_id=rule_set_id,
         plan_rows=[dict(row) for row in case["plan_rows"]],
     )
     actual_bindings = sorted(

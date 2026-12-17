@@ -224,14 +224,24 @@ class FreshSchemaTests(RunLifecyclePostgresTest):
                 """,
                 (result_version, receipt.run_id),
             )
-            await self._apply_sql_file(
-                conn,
-                "migrations/27_formal_evidence_results.sql",
-            )
-            await self._apply_sql_file(
-                conn,
-                "migrations/28_authoritative_formal_gate.sql",
-            )
+            formal_tables = await (
+                await conn.execute(
+                    """
+                    SELECT to_regclass(
+                        'public.run_evidence_package'
+                    ) IS NOT NULL AS present
+                    """
+                )
+            ).fetchone()
+            if not formal_tables["present"]:
+                await self._apply_sql_file(
+                    conn,
+                    "migrations/27_formal_evidence_results.sql",
+                )
+                await self._apply_sql_file(
+                    conn,
+                    "migrations/28_authoritative_formal_gate.sql",
+                )
             tables = await (
                 await conn.execute(
                     """

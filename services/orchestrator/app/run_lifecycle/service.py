@@ -464,6 +464,32 @@ class RunLifecycle:
                         ):
                             if getattr(command.input, key, None) not in (None, "", expected):
                                 raise RunLifecycleError("HISTORICAL_DEMO_SCOPE_MISMATCH")
+                data_revision_set_id = ""
+                if isinstance(
+                    command.input,
+                    (PolicyQaInput, StructuredProfileInput),
+                ):
+                    data_revision_set_id = (
+                        await self._scope_data_revision_set_id(
+                            conn,
+                            province=str(
+                                getattr(command.input, "province", "")
+                                or ""
+                            ),
+                            application_year=getattr(
+                                command.input,
+                                "application_year",
+                                None,
+                            ),
+                            category=str(
+                                getattr(command.input, "category", "")
+                                or ""
+                            ),
+                            batch=str(
+                                getattr(command.input, "batch", "") or ""
+                            ),
+                        )
+                    )
                 session_id = await self._resolve_session(conn, command)
                 if command.parent_result_version is not None:
                     await self._validate_parent_result(
@@ -478,9 +504,13 @@ class RunLifecycle:
                     INSERT INTO run (
                         run_id, session_id, principal_id, parent_result_version,
                         task_kind, task_input,
-                        state, stage, state_version, release_id
+                        state, stage, state_version, release_id,
+                        data_revision_set_id
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, 'QUEUED', 'INTAKE', 1, %s)
+                    VALUES (
+                        %s, %s, %s, %s, %s, %s,
+                        'QUEUED', 'INTAKE', 1, %s, %s
+                    )
                     """,
                     (
                         run_id,
@@ -490,6 +520,7 @@ class RunLifecycle:
                         command.task_kind,
                         Jsonb(asdict(command.input)),
                         release,
+                        data_revision_set_id,
                     ),
                 )
                 if command.user_message.strip() and not any(
@@ -574,6 +605,7 @@ class RunLifecycle:
                     """
                     SELECT r.run_id, r.session_id, r.task_kind, r.state, r.stage,
                            r.terminal_reason, r.state_version, r.release_id,
+                           r.data_revision_set_id,
                            r.confirmed_profile_version,
                            r.parent_result_version,
                            r.active_execution_remaining_ms, r.cancel_requested_at,
@@ -697,6 +729,7 @@ class RunLifecycle:
                 terminal_reason=row["terminal_reason"],
                 state_version=row["state_version"],
                 release_id=row["release_id"],
+                data_revision_set_id=row["data_revision_set_id"],
                 confirmed_profile_version=row["confirmed_profile_version"],
                 active_execution_remaining_ms=row["active_execution_remaining_ms"],
                 cancel_requested_at=row["cancel_requested_at"],
@@ -2085,6 +2118,13 @@ class RunLifecycle:
                                 )
 
         if decision in {"CLARIFY", "OFF_TOPIC", "OUT_OF_SCOPE"}:
+            off_topic_scope = (
+                f"当前范围：{profile.province} "
+                f"{profile.application_year or ''} "
+                f"{profile.batch or ''}。"
+                if profile.province
+                else ""
+            )
             assistant_message, status = {
                 "CLARIFY": (
                     "你是想解释当前报告中的排序和概率，还是按冲稳保比例、"
@@ -2092,13 +2132,14 @@ class RunLifecycle:
                     "clarification_required",
                 ),
                 "OFF_TOPIC": (
-                    "我主要负责高考志愿规划、院校专业和"
+                    off_topic_scope
+                    + "我主要负责高考志愿规划、院校专业和"
                     "报告解释，不能可靠回答这个问题。你可以继续问录取规则、"
                     "专业方向，或让我调整当前志愿方案。",
                     "off_topic",
                 ),
                 "OUT_OF_SCOPE": (
-                    f"当前系统仅支持 {self._supported_application_year} 年"
+                    f"当前仅支持 {self._supported_application_year} 年"
                     "已有完整数据的高考志愿规划；其他年份、升学类型或"
                     "艺术体育等范围还不能可靠处理。请先确认报考省份是否"
                     "已有可用数据，或调整当前方案。",
@@ -3437,6 +3478,7 @@ class RunLifecycle:
                         """
                         SELECT run_id, session_id, state, stage, state_version,
                                release_id, confirmed_profile_version,
+                               data_revision_set_id,
                                lease_owner, lease_epoch, cancel_requested_at,
                                active_execution_remaining_ms,
                                active_execution_started_at
@@ -3449,6 +3491,57 @@ class RunLifecycle:
                 ).fetchone()
                 if run is None:
                     raise RunLifecycleError("RUN_NOT_FOUND")
+                package_scope = command.package.scope
+                current_revision_set_id = (
+                    await self._scope_data_revision_set_id(
+                        conn,
+                        province=str(package_scope.province),
+                        application_year=package_scope.application_year,
+                        category=str(package_scope.category),
+                        batch=str(package_scope.batch),
+                    )
+                )
+                stored_revision_set_id = str(
+                    run["data_revision_set_id"] or ""
+                )
+                if not current_revision_set_id:
+                    raise RunLifecycleError(
+                        "RELEASE_SCOPE_UNAVAILABLE",
+                        "当前没有可用于正式发布的招生数据范围",
+                    )
+                if (
+                    stored_revision_set_id
+                    and stored_revision_set_id
+                    != current_revision_set_id
+                ):
+                    await self._mark_run_data_revision_stale(
+                        conn,
+                        run_id=command.run_id,
+                        stored_revision_set_id=stored_revision_set_id,
+                        current_revision_set_id=current_revision_set_id,
+                    )
+                    return FormalPublication(
+                        accepted=False,
+                        reason="ADMISSION_DATA_REVISION_CHANGED",
+                        run_id=command.run_id,
+                        result_version=result_version,
+                        result_kind=None,
+                        verification_status=report.status,
+                        evidence_package_sha256="",
+                        verification_report_sha256=report_sha256,
+                        stripped_claim_ids=(),
+                    )
+                if not stored_revision_set_id:
+                    await conn.execute(
+                        """
+                        UPDATE run
+                        SET data_revision_set_id = %s,
+                            updated_at = NOW()
+                        WHERE run_id = %s
+                          AND data_revision_set_id = ''
+                        """,
+                        (current_revision_set_id, command.run_id),
+                    )
                 remaining = run["active_execution_remaining_ms"]
                 if run["active_execution_started_at"] is not None:
                     remaining = max(
@@ -3611,6 +3704,9 @@ class RunLifecycle:
                     result_summary["historical_demo"] = demo.payload()
                     published_report["historical_demo"] = demo.payload()
                 next_version = run["state_version"] + 1
+                result_summary["data_revision_set_id"] = (
+                    current_revision_set_id
+                )
                 inserted_result = await (
                     await conn.execute(
                         """
@@ -3619,11 +3715,12 @@ class RunLifecycle:
                             confirmed_profile_version, result_kind, payload,
                             verification_summary, unverified_conditions,
                             source_package_sha256, evidence_package_sha256,
-                            verification_report_sha256
+                            verification_report_sha256,
+                            data_revision_set_id
                         )
                         VALUES (
                             %s, %s, %s, %s, 'V1_FORMAL',
-                            %s, %s, %s, %s, %s, %s
+                            %s, %s, %s, %s, %s, %s, %s
                         )
                         ON CONFLICT DO NOTHING
                         RETURNING result_version
@@ -3639,6 +3736,7 @@ class RunLifecycle:
                             source_package_sha256,
                             package_sha256,
                             report_sha256,
+                            current_revision_set_id,
                         ),
                     )
                 ).fetchone()
@@ -3649,9 +3747,13 @@ class RunLifecycle:
                     INSERT INTO run_evidence_package (
                         result_version, run_id, release_id,
                         confirmed_profile_version, result_kind,
-                        source_package_sha256, package_sha256, package_json
+                        source_package_sha256, package_sha256, package_json,
+                        data_revision_set_id
                     )
-                    VALUES (%s, %s, %s, %s, 'V1_FORMAL', %s, %s, %s)
+                    VALUES (
+                        %s, %s, %s, %s, 'V1_FORMAL',
+                        %s, %s, %s, %s
+                    )
                     """,
                     (
                         result_version,
@@ -3661,6 +3763,7 @@ class RunLifecycle:
                         source_package_sha256,
                         package_sha256,
                         Jsonb(canonical_payload(published_package)),
+                        current_revision_set_id,
                     ),
                 )
                 await conn.execute(
@@ -4495,6 +4598,7 @@ class RunLifecycle:
                            task_input, state, stage,
                            state_version, release_id, working_profile_version,
                            confirmed_profile_version, lease_owner, lease_epoch,
+                           data_revision_set_id,
                            lease_expires_at, active_execution_remaining_ms,
                            active_execution_started_at, created_at
                     FROM run
@@ -4555,6 +4659,7 @@ class RunLifecycle:
                               task_input, state, stage,
                               state_version, release_id, working_profile_version,
                               confirmed_profile_version, lease_owner, lease_epoch,
+                              data_revision_set_id,
                               lease_expires_at, active_execution_remaining_ms,
                               active_execution_started_at, created_at
                     """,
@@ -5043,7 +5148,8 @@ class RunLifecycle:
                 await conn.execute(
                     """
                     SELECT state, state_version, lease_owner, lease_epoch,
-                           release_id, cancel_requested_at
+                           release_id, data_revision_set_id,
+                           cancel_requested_at
                     FROM run
                     WHERE run_id = %s
                     FOR UPDATE
@@ -5066,9 +5172,13 @@ class RunLifecycle:
                 INSERT INTO run_result (
                     result_version, run_id, release_id,
                     confirmed_profile_version, result_kind, payload,
-                    verification_summary, unverified_conditions
+                    verification_summary, unverified_conditions,
+                    data_revision_set_id
                 )
-                VALUES (%s, %s, %s, NULL, 'POLICY_EVIDENCE', %s, %s, %s)
+                VALUES (
+                    %s, %s, %s, NULL, 'POLICY_EVIDENCE',
+                    %s, %s, %s, %s
+                )
                 """,
                 (
                     result_version,
@@ -5077,6 +5187,7 @@ class RunLifecycle:
                     Jsonb(payload),
                     Jsonb([]),
                     Jsonb([]),
+                    current["data_revision_set_id"],
                 ),
             )
             updated = await (
@@ -5376,10 +5487,10 @@ class RunLifecycle:
                        school.enrollment_code AS university_code,
                        COALESCE(policy.references, '[]'::jsonb)
                            AS policy_references
-                FROM charter_rule_set ruleset
-                JOIN rule_extraction_batch batch
-                  ON batch.batch_id = ruleset.batch_id
-                 AND batch.release_id = %s
+                FROM release_charter_rule_set release_rule_set
+                JOIN charter_rule_set ruleset
+                  ON ruleset.rule_set_id =
+                     release_rule_set.rule_set_id
                 JOIN charter_rule_set_advisory member
                   ON member.rule_set_id = ruleset.rule_set_id
                 JOIN eligibility_advisory advisory
@@ -5389,14 +5500,20 @@ class RunLifecycle:
                   ON ruleset.doc_id = 'charter:' || charter.revision_id::text
                 JOIN university school
                   ON school.id = charter.university_id
+                JOIN admission_data_current_revision current
+                  ON current.province = %s
+                 AND current.application_year = %s
+                 AND current.category = %s
+                 AND current.batch = %s
                 LEFT JOIN eligibility_advisory_binding binding
                   ON binding.rule_set_id = ruleset.rule_set_id
                  AND binding.advisory_id = advisory.advisory_id
-                 AND binding.release_id = %s
-                 AND binding.province = %s
-                 AND binding.application_year = %s
-                 AND binding.category = %s
-                 AND binding.batch = %s
+                 AND binding.data_revision_id = current.revision_id
+                 AND binding.province = current.province
+                 AND binding.application_year =
+                     current.application_year
+                 AND binding.category = current.category
+                 AND binding.batch = current.batch
                 LEFT JOIN LATERAL (
                     SELECT quote
                     FROM eligibility_advisory_evidence evidence
@@ -5454,7 +5571,8 @@ class RunLifecycle:
                     WHERE reference.advisory_id = advisory.advisory_id
                       AND reference.review_status = 'APPROVED'
                 ) policy ON TRUE
-                WHERE ruleset.status = 'PUBLISHED'
+                WHERE release_rule_set.release_id = %s
+                  AND ruleset.status = 'PUBLISHED'
                   AND (
                       advisory.scope_basis IN (
                           'ALL_MAJORS_EXPLICIT',
@@ -5466,12 +5584,11 @@ class RunLifecycle:
                          binding.major_code
                 """,
                 (
-                    release_id,
-                    release_id,
                     str(fields["province"]["value"]),
                     int(fields["application_year"]["value"]),
                     str(fields["category"]["value"]),
                     str(fields["batch"]["value"]),
+                    release_id,
                 ),
             )
         ).fetchall()
@@ -5557,6 +5674,23 @@ class RunLifecycle:
         return tuple(result)
 
     async def _process_algorithm_preview(self, conn, row: dict[str, Any]) -> None:
+        revision = await (
+            await conn.execute(
+                """
+                SELECT fields
+                FROM profile_revision
+                WHERE profile_version = %s
+                """,
+                (row["confirmed_profile_version"],),
+            )
+        ).fetchone()
+        if revision is None:
+            raise RunLifecycleError("PROFILE_NOT_CONFIRMED")
+        await self._ensure_run_admission_revision(
+            conn,
+            row,
+            fields=revision["fields"],
+        )
         config = {"configurable": {"thread_id": str(row["run_id"])}}
         snapshot = await self._profile_graph.aget_state(config)
         pending = self._pending_interrupt(snapshot)
@@ -5593,6 +5727,11 @@ class RunLifecycle:
         ).fetchone()
         if revision is None:
             raise RunLifecycleError("PROFILE_NOT_CONFIRMED")
+        await self._ensure_run_admission_revision(
+            conn,
+            row,
+            fields=revision["fields"],
+        )
         await require_sensitive_consent(
             conn,
             principal_id=row["principal_id"],
@@ -5750,6 +5889,7 @@ class RunLifecycle:
                            task_kind, task_input, state, stage, state_version,
                            release_id, working_profile_version,
                            confirmed_profile_version, lease_owner, lease_epoch,
+                           data_revision_set_id,
                            lease_expires_at, active_execution_remaining_ms,
                            active_execution_started_at, created_at
                     FROM run
@@ -5782,6 +5922,11 @@ class RunLifecycle:
         ).fetchone()
         if revision is None:
             raise RunLifecycleError("PROFILE_NOT_CONFIRMED")
+        await self._ensure_run_admission_revision(
+            conn,
+            row,
+            fields=revision["fields"],
+        )
         await require_sensitive_consent(
             conn,
             principal_id=row["principal_id"],
@@ -6729,6 +6874,10 @@ class RunLifecycle:
             "wishlist": MessageToDict(optimized.wishlist, **message_options),
             "algorithm_method": estimate.basis.method,
             "algorithm_config_version": row["release_id"],
+            "data_revision_set_id": row.get(
+                "data_revision_set_id",
+                "",
+            ),
             "verification_summary": verification_summary,
             "unverified_conditions": unverified_conditions,
             "allocation_warning": allocation_warning,
@@ -6752,12 +6901,30 @@ class RunLifecycle:
     ) -> None:
         result_version = UUID(preview["result_version"])
         now = self._clock()
+        revision = await (
+            await conn.execute(
+                """
+                SELECT fields
+                FROM profile_revision
+                WHERE profile_version = %s
+                """,
+                (row["confirmed_profile_version"],),
+            )
+        ).fetchone()
+        if revision is None:
+            raise RunLifecycleError("PROFILE_NOT_CONFIRMED")
+        await self._ensure_run_admission_revision(
+            conn,
+            row,
+            fields=revision["fields"],
+        )
         async with conn.transaction():
             current = await (
                 await conn.execute(
                     """
                     SELECT state, state_version, lease_owner, lease_epoch,
                            release_id, confirmed_profile_version,
+                           data_revision_set_id,
                            active_execution_remaining_ms,
                            active_execution_started_at, cancel_requested_at
                     FROM run
@@ -6774,6 +6941,8 @@ class RunLifecycle:
                 or current["lease_epoch"] != row["lease_epoch"]
                 or current["confirmed_profile_version"]
                 != row["confirmed_profile_version"]
+                or current["data_revision_set_id"]
+                != row["data_revision_set_id"]
             ):
                 raise RunLifecycleError("RUN_STATE_CONFLICT")
             if current["cancel_requested_at"] is not None:
@@ -6819,9 +6988,13 @@ class RunLifecycle:
                 INSERT INTO run_result (
                     result_version, run_id, release_id,
                     confirmed_profile_version, result_kind, payload,
-                    verification_summary, unverified_conditions
+                    verification_summary, unverified_conditions,
+                    data_revision_set_id
                 )
-                VALUES (%s, %s, %s, %s, 'ALGORITHM_PREVIEW', %s, %s, %s)
+                VALUES (
+                    %s, %s, %s, %s, 'ALGORITHM_PREVIEW',
+                    %s, %s, %s, %s
+                )
                 """,
                 (
                     result_version,
@@ -6831,6 +7004,7 @@ class RunLifecycle:
                     Jsonb(preview),
                     Jsonb(preview["verification_summary"]),
                     Jsonb(preview["unverified_conditions"]),
+                    current["data_revision_set_id"],
                 ),
             )
             updated = await (
@@ -6946,6 +7120,8 @@ class RunLifecycle:
                 try:
                     await self._process_algorithm_preview(conn, row)
                 except RunLifecycleError as exc:
+                    if exc.reason == "ADMISSION_DATA_REVISION_CHANGED":
+                        return
                     if exc.reason == "RUN_STATE_CONFLICT":
                         if await self._stop_if_cancelled(conn, row):
                             return
@@ -7343,6 +7519,7 @@ class RunLifecycle:
                 """
                 SELECT rr.result_version, rr.run_id, rr.result_kind,
                        rr.payload, rr.confirmed_profile_version,
+                       rr.data_revision_set_id,
                        r.session_id, r.principal_id,
                        state.status AS result_state
                 FROM run_result rr
@@ -7425,9 +7602,13 @@ class RunLifecycle:
                 INSERT INTO run_result (
                     result_version, run_id, release_id,
                     confirmed_profile_version, result_kind, payload,
-                    verification_summary, unverified_conditions
+                    verification_summary, unverified_conditions,
+                    data_revision_set_id
                 )
-                VALUES (%s, %s, %s, %s, 'EXPLAIN_RESULT', %s, %s, %s)
+                VALUES (
+                    %s, %s, %s, %s, 'EXPLAIN_RESULT',
+                    %s, %s, %s, %s
+                )
                 """,
                 (
                     result_version,
@@ -7437,6 +7618,7 @@ class RunLifecycle:
                     Jsonb(result_payload),
                     Jsonb([]),
                     Jsonb([]),
+                    parent["data_revision_set_id"],
                 ),
             )
             updated = await (
@@ -8382,6 +8564,180 @@ class RunLifecycle:
         finally:
             await conn.close()
 
+    async def _scope_data_revision_set_id(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        province: str,
+        application_year: Any,
+        category: str,
+        batch: str,
+    ) -> str:
+        province = str(province or "").strip()
+        category = str(category or "").strip()
+        batch = str(batch or "").strip()
+        try:
+            year = int(application_year)
+        except (TypeError, ValueError):
+            return ""
+        if not province or not category or not batch or year <= 0:
+            return ""
+        current = await (
+            await conn.execute(
+                """
+                SELECT revision_id
+                FROM admission_data_current_revision
+                WHERE province = %s
+                  AND application_year = %s
+                  AND category = %s
+                  AND batch = %s
+                """,
+                (province, year, category, batch),
+            )
+        ).fetchone()
+        if current is None:
+            return ""
+        revision_set = await (
+            await conn.execute(
+                """
+                SELECT admission_data_province_revision_set_id(
+                    %s, %s
+                ) AS revision_set_id
+                """,
+                (province, year),
+            )
+        ).fetchone()
+        return str(revision_set["revision_set_id"] or "") if revision_set else ""
+
+    async def _ensure_run_admission_revision(
+        self,
+        conn: psycopg.AsyncConnection,
+        row: dict[str, Any],
+        *,
+        fields: dict[str, Any],
+    ) -> str:
+        def value(key: str) -> Any:
+            item = fields.get(key) or {}
+            return item.get("value") if isinstance(item, dict) else item
+
+        current = await self._scope_data_revision_set_id(
+            conn,
+            province=str(value("province") or ""),
+            application_year=value("application_year"),
+            category=str(value("category") or ""),
+            batch=str(value("batch") or ""),
+        )
+        if not current:
+            raise RunLifecycleError(
+                "RELEASE_SCOPE_UNAVAILABLE",
+                "当前没有可用的招生数据范围",
+            )
+        stored = str(row.get("data_revision_set_id") or "")
+        if stored and stored != current:
+            await self._mark_run_data_revision_stale(
+                conn,
+                run_id=row["run_id"],
+                stored_revision_set_id=stored,
+                current_revision_set_id=current,
+            )
+            raise RunLifecycleError(
+                "ADMISSION_DATA_REVISION_CHANGED",
+                "招生数据已更新，本次运行结果已失效，请重新发起。",
+            )
+        if not stored:
+            await conn.execute(
+                """
+                UPDATE run
+                SET data_revision_set_id = %s,
+                    updated_at = NOW()
+                WHERE run_id = %s
+                  AND data_revision_set_id = ''
+                """,
+                (current, row["run_id"]),
+            )
+            row["data_revision_set_id"] = current
+        return current
+
+    async def _mark_run_data_revision_stale(
+        self,
+        conn: psycopg.AsyncConnection,
+        *,
+        run_id: UUID,
+        stored_revision_set_id: str,
+        current_revision_set_id: str,
+    ) -> None:
+        async with conn.transaction():
+            updated = await (
+                await conn.execute(
+                    """
+                    UPDATE run
+                    SET state = 'STALE',
+                        stage = 'DATA_REVISION_STALE',
+                        terminal_reason = 'ADMISSION_DATA_REVISION_CHANGED',
+                        state_version = state_version + 1,
+                        lease_owner = NULL,
+                        lease_expires_at = NULL,
+                        active_execution_started_at = NULL,
+                        updated_at = NOW()
+                    WHERE run_id = %s
+                      AND state IN ('QUEUED', 'RUNNING', 'WAITING_HITL')
+                    RETURNING state_version
+                    """,
+                    (run_id,),
+                )
+            ).fetchone()
+            if updated is not None:
+                next_seq = await self._next_event_seq(conn, run_id)
+                await conn.execute(
+                    """
+                    INSERT INTO run_event (
+                        run_id, event_seq, event_type, stage, state_version,
+                        payload_version, payload
+                    ) VALUES (%s, %s, 'STATE_CHANGED',
+                              'DATA_REVISION_STALE', %s, 1, %s)
+                    """,
+                    (
+                        run_id,
+                        next_seq,
+                        updated["state_version"],
+                        Jsonb(
+                            {
+                                "from_state": "RUNNING",
+                                "to_state": "STALE",
+                                "reason": (
+                                    "ADMISSION_DATA_REVISION_CHANGED"
+                                ),
+                                "stored_data_revision_set_id": (
+                                    stored_revision_set_id
+                                ),
+                                "current_data_revision_set_id": (
+                                    current_revision_set_id
+                                ),
+                            }
+                        ),
+                    ),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO run_result_state_event (
+                        result_version, status, reason
+                    )
+                    SELECT result_version, 'STALE',
+                           'ADMISSION_DATA_REVISION_CHANGED'
+                    FROM run_result
+                    WHERE run_id = %s
+                      AND COALESCE((
+                          SELECT event.status
+                          FROM run_result_state_event event
+                          WHERE event.result_version =
+                                run_result.result_version
+                          ORDER BY event.event_id DESC
+                          LIMIT 1
+                      ), 'ACTIVE') <> 'STALE'
+                    """,
+                    (run_id,),
+                )
+
     async def _select_active_release(
         self,
         conn: psycopg.AsyncConnection,
@@ -8413,6 +8769,52 @@ class RunLifecycle:
                 "APPLICATION_YEAR_UNSUPPORTED",
                 f"当前系统仅支持 {self._supported_application_year} 年。",
             )
+        if scope_complete:
+            current_data = await (
+                await conn.execute(
+                    """
+                    SELECT revision_id
+                    FROM admission_data_current_revision
+                    WHERE province = %s
+                      AND application_year = %s
+                      AND (%s = '不限' OR category = %s)
+                      AND (%s = '不限' OR batch = %s)
+                    LIMIT 1
+                    """,
+                    (
+                        province,
+                        application_year,
+                        category,
+                        category,
+                        batch,
+                        batch,
+                    ),
+                )
+            ).fetchone()
+            if current_data is None:
+                any_active_release = await (
+                    await conn.execute(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM release
+                            WHERE status = 'PUBLISHED'
+                              AND revoked_at IS NULL
+                        ) AS present
+                        """
+                    )
+                ).fetchone()
+                if not any_active_release or not any_active_release[
+                    "present"
+                ]:
+                    raise RunLifecycleError("RELEASE_UNAVAILABLE")
+                raise RunLifecycleError(
+                    "RELEASE_SCOPE_UNAVAILABLE",
+                    (
+                        f"当前没有{province} {application_year}年"
+                        f"{category} {batch}的有效招生数据"
+                    ),
+                )
         if not scope_complete:
             row = await (
                 await conn.execute(

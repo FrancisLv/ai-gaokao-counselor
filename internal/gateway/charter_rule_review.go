@@ -1317,7 +1317,6 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	documents, err := p.loadCharterRuleReviewDocuments(
 		ctx,
 		batchID,
-		batch.ReleaseID,
 		candidates,
 	)
 	if err != nil {
@@ -2917,7 +2916,6 @@ func (p *PostgresAdmin) PublishRuleExtractionSkill(
 func (p *PostgresAdmin) loadCharterRuleReviewDocuments(
 	ctx context.Context,
 	batchID string,
-	releaseID string,
 	candidates []AdminCandidate,
 ) ([]CharterRuleReviewDocument, error) {
 	docs := map[string]CharterRuleReviewDocument{}
@@ -2928,13 +2926,12 @@ func (p *PostgresAdmin) loadCharterRuleReviewDocuments(
 			FROM rule_source_unit
 			WHERE batch_id = $1::uuid
 			UNION
-			SELECT 'charter:' || revision_id::text
-			FROM release_charter_revision
-			WHERE release_id = $2
+			SELECT 'charter:' || source_revision_id::text
+			FROM rule_extraction_batch_plan
+			WHERE batch_id = $1::uuid
 		) document_ids
 		ORDER BY doc_id`,
 		batchID,
-		releaseID,
 	)
 	if err != nil {
 		return nil, err

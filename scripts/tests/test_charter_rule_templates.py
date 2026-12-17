@@ -216,7 +216,7 @@ class CharterRuleTemplateTests(unittest.TestCase):
                 plan_row("湖南", "物理类", "01", "16", "农学"),
                 plan_row("湖南", "物理类", "01", "20", "计算机科学与技术"),
             ],
-            release_id="release-hunan",
+            rule_set_id="release-hunan", data_revision_id="revision-1",
             province="湖南",
             category="物理类",
             batch="本科批",
@@ -300,7 +300,7 @@ class CharterRuleTemplateTests(unittest.TestCase):
         hunan = MODULE.bind_rule_template(
             template,
             plan_rows=hunan_rows,
-            release_id="release-hunan",
+            rule_set_id="release-hunan", data_revision_id="revision-1",
             province="湖南",
             category="物理类",
             batch="本科批",
@@ -341,7 +341,7 @@ class CharterRuleTemplateTests(unittest.TestCase):
         jiangsu = MODULE.bind_rule_template(
             template,
             plan_rows=jiangsu_rows,
-            release_id="release-jiangsu",
+            rule_set_id="release-jiangsu", data_revision_id="revision-1",
             province="江苏",
             category="物理类",
             batch="本科批",

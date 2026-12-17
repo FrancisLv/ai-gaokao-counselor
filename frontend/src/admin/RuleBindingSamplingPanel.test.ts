@@ -26,7 +26,7 @@ describe("rule binding sampling panel", () => {
           return jsonResponse({
             provinces: [
               {
-                release_id: "release-1",
+                rule_set_id: "rule-set-1",
                 province: "湖南",
                 application_year: 2025,
                 projection_count: 12,
@@ -49,7 +49,8 @@ describe("rule binding sampling panel", () => {
               {
                 sample_id: "sample-1",
                 binding_id: "binding-1",
-                release_id: "release-1",
+                rule_set_id: "rule-set-1",
+                data_revision_id: "adr_000000000000000000000001",
                 template_id: "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
                 province: "湖南",
                 application_year: 2025,
@@ -83,7 +84,7 @@ describe("rule binding sampling panel", () => {
       }),
     );
     const wrapper = mount(RuleBindingSamplingPanel, {
-      props: { releaseId: "release-1", canReview: true },
+      props: { ruleSetId: "rule-set-1", canReview: true },
     });
     await flushPromises();
 
@@ -105,6 +106,9 @@ describe("rule binding sampling panel", () => {
 
     expect(requests).toContain(
       "POST /v1/admin/rule-binding-samples/sample-1:review",
+    );
+    expect(requests[0]).toContain(
+      "/v1/admin/rule-province-projections?rule_set_id=rule-set-1",
     );
     expect(wrapper.text()).toContain("抽样已通过");
     wrapper.unmount();

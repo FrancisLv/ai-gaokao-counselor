@@ -79,12 +79,12 @@ func (p *PostgresAdmin) ReviseCandidate(
 		return RuleCandidateRevision{}, err
 	}
 
-	var batchID, releaseID, docID, chunkID, sourceSection, sourceText string
+	var batchID, docID, chunkID, sourceSection, sourceText string
 	var sourceSHA, classification, reviewStatus string
 	var promotedID *string
 	var auditFindingIndex *int
 	err = tx.QueryRow(ctx, `
-		SELECT candidate.batch_id::text, batch.release_id,
+		SELECT candidate.batch_id::text,
 		       COALESCE(candidate.doc_id, ''),
 		       COALESCE(candidate.chunk_id, ''),
 		       candidate.source_section, candidate.source_text,
@@ -92,8 +92,6 @@ func (p *PostgresAdmin) ReviseCandidate(
 		       candidate.review_status, candidate.promoted_rule_id,
 		       candidate.audit_finding_index
 		FROM rule_extraction_candidate candidate
-		JOIN rule_extraction_batch batch
-		  ON batch.batch_id = candidate.batch_id
 		WHERE candidate.candidate_id = $1::uuid
 		  AND NOT EXISTS (
 		      SELECT 1
@@ -104,7 +102,6 @@ func (p *PostgresAdmin) ReviseCandidate(
 		candidateID,
 	).Scan(
 		&batchID,
-		&releaseID,
 		&docID,
 		&chunkID,
 		&sourceSection,
@@ -194,7 +191,7 @@ func (p *PostgresAdmin) ReviseCandidate(
 			ErrAdminRevisionInvalid,
 		)
 	}
-	definitions, err := p.loadRuleRevisionDefinitions(ctx, tx, releaseID)
+	definitions, err := p.loadRuleRevisionDefinitions(ctx, tx)
 	if err != nil {
 		return RuleCandidateRevision{}, err
 	}
@@ -338,14 +335,11 @@ func (p *PostgresAdmin) ReviseCandidate(
 func (p *PostgresAdmin) loadRuleRevisionDefinitions(
 	ctx context.Context,
 	tx pgx.Tx,
-	releaseID string,
 ) (map[string]biz.ProfileFieldDefinition, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT field_key, value_type, allowed_values
-		FROM eligibility_profile_field
-		WHERE release_id = $1
+		FROM eligibility_profile_field_template
 		ORDER BY field_key`,
-		releaseID,
 	)
 	if err != nil {
 		return nil, err

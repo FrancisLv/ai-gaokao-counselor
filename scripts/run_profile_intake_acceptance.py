@@ -145,15 +145,13 @@ async def verify_fixture(conn, dataset: dict, release_id: str) -> None:
             """
             SELECT DISTINCT major_name
             FROM enrollment_plan
-            WHERE release_id = %s
-              AND province = %s
+            WHERE province = %s
               AND year = %s
               AND category = %s
               AND batch = %s
               AND major_name = ANY(%s)
             """,
             (
-                release_id,
                 scope["province"],
                 scope["application_year"],
                 scope["category"],

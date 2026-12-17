@@ -146,13 +146,17 @@ async def select_historical_release(conn, release_id: str) -> str:
     }:
         raise RunLifecycleError("HISTORICAL_DEMO_SCOPE_MISMATCH")
 
-    # release 物理子集是候选范围权威；发现越界数据拒绝整个受理，不悄悄删候选。
+    # 当前版本只保留一套有效招生数据；演示清单必须与当前有效数据一致。
     plans = await (await conn.execute(
         """
         SELECT DISTINCT university_id, university_name, major_group,
                         province, category, batch
-        FROM enrollment_plan WHERE release_id = %s AND year = 2025
-        """, (release_id,),
+        FROM enrollment_plan
+        WHERE year = 2025
+          AND province = '湖南'
+          AND category = '物理类'
+          AND batch = '本科批'
+        """,
     )).fetchall()
     actual = {
         (p["university_id"], p["university_name"], p["major_group"],

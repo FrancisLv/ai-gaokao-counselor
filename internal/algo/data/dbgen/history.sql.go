@@ -34,19 +34,17 @@ WITH mapped_history AS (
         ) AS history_rank
     FROM admission_group_lineage lineage
     JOIN major_admission admission
-      ON admission.release_id = lineage.release_id
-     AND admission.province = $2::text
+      ON admission.province = $1::text
      AND admission.category = lineage.target_category
      AND admission.batch = lineage.target_batch
      AND admission.year = lineage.history_year
      AND admission.university_code = lineage.history_university_code
      AND admission.major_group = lineage.history_major_group
-    WHERE lineage.release_id = $1::text
-      AND lineage.target_year = $4::int
-      AND lineage.target_category = $3::text
-      AND lineage.target_batch = $5::text
-      AND lineage.history_year >= $6::int
-      AND lineage.history_year <= $7::int
+    WHERE lineage.target_year = $3::int
+      AND lineage.target_category = $2::text
+      AND lineage.target_batch = $4::text
+      AND lineage.history_year >= $5::int
+      AND lineage.history_year <= $6::int
       AND admission.min_rank IS NOT NULL
       AND admission.min_score IS NOT NULL
 )
@@ -63,8 +61,7 @@ FROM mapped_history mapped
 JOIN (
     SELECT year, MAX(cumulative_count) AS total_count
     FROM score_rank_map
-    WHERE release_id = $1::text
-      AND province = $2::text AND category = $3::text
+    WHERE province = $1::text AND category = $2::text
     GROUP BY year
 ) srm ON mapped.year = srm.year
 WHERE mapped.history_rank = 1
@@ -75,7 +72,6 @@ ORDER BY
 `
 
 type ListGroupHistoryParams struct {
-	ReleaseID  string
 	Province   string
 	Category   string
 	ReportYear int32
@@ -99,7 +95,6 @@ type ListGroupHistoryRow struct {
 // 每个历史年份只取该映射组中最低录取分及其同条记录位次。
 func (q *Queries) ListGroupHistory(ctx context.Context, arg ListGroupHistoryParams) ([]ListGroupHistoryRow, error) {
 	rows, err := q.db.Query(ctx, listGroupHistory,
-		arg.ReleaseID,
 		arg.Province,
 		arg.Category,
 		arg.ReportYear,
@@ -147,25 +142,22 @@ WITH current_majors AS (
             lineage.target_university_code AS university_code,
             lineage.target_major_group AS major_group
         FROM admission_group_lineage lineage
-        WHERE lineage.release_id = $1::text
-          AND lineage.target_year = $4::int
-          AND lineage.target_category = $3::text
-          AND lineage.target_batch = $5::text
-          AND lineage.history_year = $6::int
+        WHERE lineage.target_year = $3::int
+          AND lineage.target_category = $2::text
+          AND lineage.target_batch = $4::text
+          AND lineage.history_year = $5::int
     ) mapped_groups
       ON mapped_groups.university_code = enrollment_plan.university_code
      AND mapped_groups.major_group = enrollment_plan.major_group
-    WHERE enrollment_plan.release_id = $1::text
-      AND enrollment_plan.province = $2::text
-      AND enrollment_plan.category = $3::text
-      AND enrollment_plan.batch = $5::text
-      AND enrollment_plan.year = $4::int
+    WHERE enrollment_plan.province = $1::text
+      AND enrollment_plan.category = $2::text
+      AND enrollment_plan.batch = $4::text
+      AND enrollment_plan.year = $3::int
       AND enrollment_plan.plan_program_type IN ('NORMAL', 'OTHER')
       AND NOT EXISTS (
           SELECT 1
           FROM enrollment_plan peer
-          WHERE peer.release_id = enrollment_plan.release_id
-            AND peer.province = enrollment_plan.province
+          WHERE peer.province = enrollment_plan.province
             AND peer.year = enrollment_plan.year
             AND peer.category = enrollment_plan.category
             AND peer.batch = enrollment_plan.batch
@@ -202,19 +194,17 @@ mapped_history AS (
         ) AS history_rank
     FROM current_majors
     JOIN admission_group_lineage lineage
-      ON lineage.release_id = $1::text
-     AND lineage.target_year = $4::int
-     AND lineage.target_category = $3::text
-     AND lineage.target_batch = $5::text
+      ON lineage.target_year = $3::int
+     AND lineage.target_category = $2::text
+     AND lineage.target_batch = $4::text
      AND lineage.target_university_code =
          current_majors.target_university_code
      AND lineage.target_major_group =
          current_majors.target_major_group
-     AND lineage.history_year >= $7::int
-     AND lineage.history_year <= $6::int
+     AND lineage.history_year >= $6::int
+     AND lineage.history_year <= $5::int
     JOIN major_admission admission
-      ON admission.release_id = lineage.release_id
-     AND admission.province = $2::text
+      ON admission.province = $1::text
      AND admission.category = lineage.target_category
      AND admission.batch = lineage.target_batch
      AND admission.year = lineage.history_year
@@ -238,9 +228,8 @@ FROM mapped_history mapped
 JOIN (
     SELECT year, MAX(cumulative_count) AS total_count
     FROM score_rank_map
-    WHERE release_id = $1::text
-      AND province = $2::text
-      AND category = $3::text
+    WHERE province = $1::text
+      AND category = $2::text
     GROUP BY year
 ) srm ON mapped.year = srm.year
 WHERE mapped.history_rank = 1
@@ -252,7 +241,6 @@ ORDER BY
 `
 
 type ListMajorHistoryParams struct {
-	ReleaseID  string
 	Province   string
 	Category   string
 	ReportYear int32
@@ -277,7 +265,6 @@ type ListMajorHistoryRow struct {
 // 同代码不同名称、代码变化或其他断档保留为 UNKNOWN。
 func (q *Queries) ListMajorHistory(ctx context.Context, arg ListMajorHistoryParams) ([]ListMajorHistoryRow, error) {
 	rows, err := q.db.Query(ctx, listMajorHistory,
-		arg.ReleaseID,
 		arg.Province,
 		arg.Category,
 		arg.ReportYear,

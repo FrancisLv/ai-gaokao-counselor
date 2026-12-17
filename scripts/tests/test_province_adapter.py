@@ -83,7 +83,7 @@ class ProvinceAdapterTests(unittest.TestCase):
                     "major_note": "",
                 }
             ],
-            release_id="release-hunan",
+            rule_set_id="release-hunan", data_revision_id="revision-1",
             province="湖南",
             category="物理",
             batch="普通本科批",
@@ -126,7 +126,7 @@ class ProvinceAdapterTests(unittest.TestCase):
                         "major_note": "",
                     }
                 ],
-                release_id="release-hunan",
+                rule_set_id="release-hunan", data_revision_id="revision-1",
                 province="湖南",
                 category="物理类",
                 batch="本科批",
@@ -165,7 +165,7 @@ class ProvinceAdapterTests(unittest.TestCase):
                     "major_note": "",
                 }
             ],
-            release_id="release-hunan",
+            rule_set_id="release-hunan", data_revision_id="revision-1",
             province="湖南",
             category="物理类",
             batch="本科批（特殊类型）",
@@ -198,7 +198,7 @@ class ProvinceAdapterTests(unittest.TestCase):
                     "major_note": "",
                 }
             ],
-            release_id="release-hunan",
+            rule_set_id="release-hunan", data_revision_id="revision-1",
             province="湖南",
             category="物理类",
             batch="本科批",

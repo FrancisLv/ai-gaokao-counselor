@@ -70,8 +70,6 @@ func (p *PostgresAdmin) ResolveCharterRulePlanCheckContext(
 		           '[]'::jsonb
 		       )
 		FROM charter_rule_set rule_set
-		JOIN rule_extraction_batch batch
-		  ON batch.batch_id = rule_set.batch_id
 		JOIN charter_rule_set_candidate member
 		  ON member.rule_set_id = rule_set.rule_set_id
 		JOIN rule_extraction_candidate candidate
@@ -80,10 +78,19 @@ func (p *PostgresAdmin) ResolveCharterRulePlanCheckContext(
 		  ON template.template_id = candidate.rule_template_id
 		JOIN rule_template_plan_binding binding
 		  ON binding.template_id = template.template_id
-		 AND binding.release_id = batch.release_id
+		 AND binding.rule_set_id = rule_set.rule_set_id
 		 AND binding.province = $3
 		 AND binding.category = $4
 		 AND binding.batch = $5
+		 AND binding.data_revision_id = (
+		     SELECT current.revision_id
+		     FROM admission_data_current_revision current
+		     WHERE current.province = binding.province
+		       AND current.application_year =
+		           binding.application_year
+		       AND current.category = binding.category
+		       AND current.batch = binding.batch
+		 )
 		WHERE rule_set.rule_set_id = $1::uuid
 		  AND template.template_id = $2
 		  AND $3 = ANY(rule_set.selected_provinces)

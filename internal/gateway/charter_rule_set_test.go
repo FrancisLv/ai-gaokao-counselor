@@ -124,7 +124,6 @@ func TestExecutionSnapshotIncludesEligibilityPolicyReference(t *testing.T) {
 	}}
 	first, err := charterExecutionSnapshotIdentity(
 		ruleSet,
-		"release-1",
 		strings.Repeat("e", 64),
 		json.RawMessage(`[]`),
 		nil,
@@ -139,7 +138,6 @@ func TestExecutionSnapshotIncludesEligibilityPolicyReference(t *testing.T) {
 		strings.Repeat("f", 64)
 	second, err := charterExecutionSnapshotIdentity(
 		ruleSet,
-		"release-1",
 		strings.Repeat("e", 64),
 		json.RawMessage(`[]`),
 		nil,
@@ -204,7 +202,6 @@ func TestExecutionSnapshotReusesOnePolicyRevisionForDifferentClauses(
 	}
 	snapshot, err := charterExecutionSnapshotIdentity(
 		ruleSet,
-		"release-policy-reuse",
 		strings.Repeat("1", 64),
 		json.RawMessage(`[]`),
 		nil,
@@ -538,7 +535,6 @@ func TestCharterExecutionSnapshotBindsProjectionDependencies(t *testing.T) {
 	}
 	first, err := charterExecutionSnapshotIdentity(
 		ruleSet,
-		"release-1",
 		strings.Repeat("2", 64),
 		json.RawMessage(`[]`),
 		candidates,
@@ -552,7 +548,6 @@ func TestCharterExecutionSnapshotBindsProjectionDependencies(t *testing.T) {
 	binding.ProjectionSHA256 = strings.Repeat("3", 64)
 	second, err := charterExecutionSnapshotIdentity(
 		ruleSet,
-		"release-1",
 		strings.Repeat("2", 64),
 		json.RawMessage(`[]`),
 		candidates,

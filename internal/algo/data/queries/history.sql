@@ -25,15 +25,13 @@ WITH mapped_history AS (
         ) AS history_rank
     FROM admission_group_lineage lineage
     JOIN major_admission admission
-      ON admission.release_id = lineage.release_id
-     AND admission.province = @province::text
+      ON admission.province = @province::text
      AND admission.category = lineage.target_category
      AND admission.batch = lineage.target_batch
      AND admission.year = lineage.history_year
      AND admission.university_code = lineage.history_university_code
      AND admission.major_group = lineage.history_major_group
-    WHERE lineage.release_id = @release_id::text
-      AND lineage.target_year = @report_year::int
+    WHERE lineage.target_year = @report_year::int
       AND lineage.target_category = @category::text
       AND lineage.target_batch = @batch::text
       AND lineage.history_year >= @lower_year::int
@@ -54,8 +52,7 @@ FROM mapped_history mapped
 JOIN (
     SELECT year, MAX(cumulative_count) AS total_count
     FROM score_rank_map
-    WHERE release_id = @release_id::text
-      AND province = @province::text AND category = @category::text
+    WHERE province = @province::text AND category = @category::text
     GROUP BY year
 ) srm ON mapped.year = srm.year
 WHERE mapped.history_rank = 1
@@ -79,16 +76,14 @@ WITH current_majors AS (
             lineage.target_university_code AS university_code,
             lineage.target_major_group AS major_group
         FROM admission_group_lineage lineage
-        WHERE lineage.release_id = @release_id::text
-          AND lineage.target_year = @report_year::int
+        WHERE lineage.target_year = @report_year::int
           AND lineage.target_category = @category::text
           AND lineage.target_batch = @batch::text
           AND lineage.history_year = @upper_year::int
     ) mapped_groups
       ON mapped_groups.university_code = enrollment_plan.university_code
      AND mapped_groups.major_group = enrollment_plan.major_group
-    WHERE enrollment_plan.release_id = @release_id::text
-      AND enrollment_plan.province = @province::text
+    WHERE enrollment_plan.province = @province::text
       AND enrollment_plan.category = @category::text
       AND enrollment_plan.batch = @batch::text
       AND enrollment_plan.year = @report_year::int
@@ -96,8 +91,7 @@ WITH current_majors AS (
       AND NOT EXISTS (
           SELECT 1
           FROM enrollment_plan peer
-          WHERE peer.release_id = enrollment_plan.release_id
-            AND peer.province = enrollment_plan.province
+          WHERE peer.province = enrollment_plan.province
             AND peer.year = enrollment_plan.year
             AND peer.category = enrollment_plan.category
             AND peer.batch = enrollment_plan.batch
@@ -134,8 +128,7 @@ mapped_history AS (
         ) AS history_rank
     FROM current_majors
     JOIN admission_group_lineage lineage
-      ON lineage.release_id = @release_id::text
-     AND lineage.target_year = @report_year::int
+      ON lineage.target_year = @report_year::int
      AND lineage.target_category = @category::text
      AND lineage.target_batch = @batch::text
      AND lineage.target_university_code =
@@ -145,8 +138,7 @@ mapped_history AS (
      AND lineage.history_year >= @lower_year::int
      AND lineage.history_year <= @upper_year::int
     JOIN major_admission admission
-      ON admission.release_id = lineage.release_id
-     AND admission.province = @province::text
+      ON admission.province = @province::text
      AND admission.category = lineage.target_category
      AND admission.batch = lineage.target_batch
      AND admission.year = lineage.history_year
@@ -170,8 +162,7 @@ FROM mapped_history mapped
 JOIN (
     SELECT year, MAX(cumulative_count) AS total_count
     FROM score_rank_map
-    WHERE release_id = @release_id::text
-      AND province = @province::text
+    WHERE province = @province::text
       AND category = @category::text
     GROUP BY year
 ) srm ON mapped.year = srm.year

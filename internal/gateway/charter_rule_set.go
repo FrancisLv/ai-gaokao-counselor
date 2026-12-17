@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type CharterRuleSetStore interface {
@@ -673,6 +674,7 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 ) (CharterRuleSetReadiness, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT selected.province,
+		       COALESCE(MIN(binding.application_year), 0)::int,
 		       COUNT(binding.binding_id) FILTER (
 		           WHERE binding.quality_status NOT IN (
 		               'NOT_APPLICABLE',
@@ -715,28 +717,32 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		       COALESCE(MAX(binding.adapter_sha256), ''),
 		       COALESCE(MAX(binding.plan_snapshot_sha256), '')
 		FROM (
-		    SELECT unnest($2::text[]) AS province
+		    SELECT unnest($1::text[]) AS province
 		) selected
 		LEFT JOIN rule_template_plan_binding binding
-		  ON binding.release_id = (
-		      SELECT release_id FROM rule_extraction_batch
-		      WHERE batch_id = $1::uuid
-		  )
+		  ON binding.rule_set_id = $2::uuid
 		 AND binding.province = selected.province
-		 AND binding.template_id IN (
-		     SELECT candidate.rule_template_id
-		     FROM charter_rule_set_candidate member
-		     JOIN rule_extraction_candidate candidate
-		       ON candidate.candidate_id = member.candidate_id
-		     WHERE member.rule_set_id = $3::uuid
+		 AND binding.data_revision_id = (
+		     SELECT current.revision_id
+		     FROM admission_data_current_revision current
+		     WHERE current.province = binding.province
+		       AND current.application_year =
+		           binding.application_year
+		       AND current.category = binding.category
+		       AND current.batch = binding.batch
 		 )
 		LEFT JOIN rule_province_activation activation
-		  ON activation.release_id = binding.release_id
-		 AND activation.province = binding.province
+		  ON activation.province = binding.province
 		 AND activation.application_year = binding.application_year
+		 AND $2::text = ANY(activation.rule_set_ids)
+		 AND activation.status = 'ACTIVE'
+		 AND activation.data_revision_set_id =
+		     admission_data_province_revision_set_id(
+		         activation.province,
+		         activation.application_year
+		     )
 		GROUP BY selected.province
 		ORDER BY selected.province`,
-		ruleSet.BatchID,
 		ruleSet.SelectedProvinces,
 		ruleSet.RuleSetID,
 	)
@@ -754,6 +760,7 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		var item CharterRuleSetProvinceReadiness
 		if err := rows.Scan(
 			&item.Province,
+			&item.ApplicationYear,
 			&item.ProjectionCount,
 			&item.NotApplicableCount,
 			&item.UnsupportedSpecialPlanCount,
@@ -772,7 +779,6 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		); err != nil {
 			return CharterRuleSetReadiness{}, err
 		}
-		item.ApplicationYear = 0
 		applyCharterProvinceReadiness(&item)
 		if !item.ReadyForPublish {
 			publishReady = false
@@ -871,28 +877,27 @@ func (p *PostgresAdmin) charterHighRiskPassedCounts(
 		           ':' || binding.batch
 		       )::int
 		FROM rule_template_plan_binding binding
-		JOIN rule_extraction_batch batch
-		  ON batch.release_id = binding.release_id
-		 AND batch.batch_id = $1::uuid
-		WHERE binding.template_id IN (
-		    SELECT candidate.rule_template_id
-		    FROM charter_rule_set_candidate member
-		    JOIN rule_extraction_candidate candidate
-		      ON candidate.candidate_id = member.candidate_id
-		    WHERE member.rule_set_id = $2::uuid
-		)
-		  AND binding.province = ANY($3::text[])
+		WHERE binding.rule_set_id = $1::uuid
+		  AND binding.province = ANY($2::text[])
+		  AND binding.data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = binding.province
+		        AND current.application_year =
+		            binding.application_year
+		        AND current.category = binding.category
+		        AND current.batch = binding.batch
+		  )
 		  AND binding.quality_status = 'HIGH_RISK'
 		  AND EXISTS (
 		      SELECT 1
 		      FROM charter_rule_high_risk_review review
-		      WHERE review.rule_set_id = $2::uuid
-		        AND review.execution_snapshot_sha256 = $4
+		      WHERE review.rule_set_id = $1::uuid
+		        AND review.execution_snapshot_sha256 = $3
 		        AND review.template_id = binding.template_id
 		        AND review.review_status = 'PASSED'
 		  )
 		GROUP BY binding.province`,
-		ruleSet.BatchID,
 		ruleSet.RuleSetID,
 		ruleSet.SelectedProvinces,
 		snapshotSHA256,
@@ -1044,6 +1049,7 @@ type charterExecutionSnapshot struct {
 type charterSnapshotQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
 
 type charterExecutionCandidateIdentity struct {
@@ -1069,6 +1075,7 @@ type charterExecutionTemplateIdentity struct {
 
 type charterExecutionBindingIdentity struct {
 	TemplateID         string          `json:"template_id"`
+	DataRevisionID     string          `json:"data_revision_id"`
 	Province           string          `json:"province"`
 	Category           string          `json:"category"`
 	Batch              string          `json:"batch"`
@@ -1095,6 +1102,7 @@ type eligibilityAdvisoryPlanBinding struct {
 	MajorGroup       string
 	MajorCode        string
 	MajorName        string
+	DataRevisionID   string
 	DependencySHA256 string
 }
 
@@ -1109,7 +1117,6 @@ type eligibilityAdvisoryPlanBindingKey struct {
 
 func charterExecutionSnapshotIdentity(
 	ruleSet CharterRuleSet,
-	releaseID string,
 	approvalSnapshot string,
 	scopeDependencies json.RawMessage,
 	candidates []charterExecutionCandidateIdentity,
@@ -1123,7 +1130,6 @@ func charterExecutionSnapshotIdentity(
 		"batch_id":                    ruleSet.BatchID,
 		"doc_id":                      ruleSet.DocID,
 		"revision":                    ruleSet.Revision,
-		"release_id":                  releaseID,
 		"rules_sha256":                ruleSet.RulesSHA256,
 		"selected_provinces":          normalizedRuleSetProvinces(ruleSet.SelectedProvinces),
 		"approval_snapshot_sha256":    approvalSnapshot,
@@ -1156,20 +1162,17 @@ func loadCharterRuleSetExecutionSnapshot(
 	q charterSnapshotQuerier,
 	ruleSet CharterRuleSet,
 ) (charterExecutionSnapshot, error) {
-	var releaseID, approvalSnapshot string
+	var approvalSnapshot string
 	var scopeDependencies []byte
 	if err := q.QueryRow(ctx, `
-		SELECT batch.release_id, approval.approval_snapshot_sha256,
+		SELECT approval.approval_snapshot_sha256,
 		       approval.scope_dependency_sha256
-		FROM rule_extraction_batch batch
-		JOIN charter_rule_set_approval_attestation approval
-		  ON approval.batch_id = batch.batch_id
-		 AND approval.rule_set_id = $2::uuid
-		WHERE batch.batch_id = $1::uuid`,
+		FROM charter_rule_set_approval_attestation approval
+		WHERE approval.batch_id = $1::uuid
+		  AND approval.rule_set_id = $2::uuid`,
 		ruleSet.BatchID,
 		ruleSet.RuleSetID,
 	).Scan(
-		&releaseID,
 		&approvalSnapshot,
 		&scopeDependencies,
 	); err != nil {
@@ -1272,7 +1275,8 @@ func loadCharterRuleSetExecutionSnapshot(
 	rows.Close()
 
 	rows, err = q.Query(ctx, `
-		SELECT DISTINCT binding.template_id, binding.province,
+		SELECT DISTINCT binding.template_id, binding.data_revision_id,
+		       binding.province,
 		       binding.category, binding.batch,
 		       COALESCE(binding.plan_snapshot_sha256::text, ''),
 		       COALESCE(binding.adapter_version, ''),
@@ -1282,21 +1286,20 @@ func loadCharterRuleSetExecutionSnapshot(
 		       binding.quality_status, binding.sample_status,
 		       binding.matched_offers
 		FROM rule_template_plan_binding binding
-		JOIN rule_extraction_batch batch
-		  ON batch.release_id = binding.release_id
-		 AND batch.batch_id = $1::uuid
-		WHERE binding.template_id IN (
-		    SELECT candidate.rule_template_id
-		    FROM charter_rule_set_candidate member
-		    JOIN rule_extraction_candidate candidate
-		      ON candidate.candidate_id = member.candidate_id
-		    WHERE member.rule_set_id = $2::uuid
-		)
-		  AND binding.province = ANY($3::text[])
-			  AND binding.quality_status IN ('CLEAN', 'HIGH_RISK')
+		WHERE binding.rule_set_id = $1::uuid
+		  AND binding.province = ANY($2::text[])
+		  AND binding.data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = binding.province
+		        AND current.application_year =
+		            binding.application_year
+		        AND current.category = binding.category
+		        AND current.batch = binding.batch
+		  )
+		  AND binding.quality_status IN ('CLEAN', 'HIGH_RISK')
 		ORDER BY binding.template_id, binding.province,
 		         binding.category, binding.batch`,
-		ruleSet.BatchID,
 		ruleSet.RuleSetID,
 		ruleSet.SelectedProvinces,
 	)
@@ -1308,6 +1311,7 @@ func loadCharterRuleSetExecutionSnapshot(
 		var item charterExecutionBindingIdentity
 		if err := rows.Scan(
 			&item.TemplateID,
+			&item.DataRevisionID,
 			&item.Province,
 			&item.Category,
 			&item.Batch,
@@ -1376,13 +1380,22 @@ func loadCharterRuleSetExecutionSnapshot(
 	}
 	advisoryRows.Close()
 	bindingRows, err := q.Query(ctx, `
-		SELECT advisory_id::text, province, application_year, category,
-		       batch, major_group, major_code, major_name,
-		       dependency_sha256::text
-		FROM eligibility_advisory_binding
-		WHERE rule_set_id = $1::uuid
-		ORDER BY advisory_id, province, category, batch,
-		         major_group, major_code`,
+		SELECT binding.advisory_id::text, binding.province,
+		       binding.application_year, binding.category,
+		       binding.batch, binding.major_group,
+		       binding.major_code, binding.major_name,
+		       binding.dependency_sha256::text
+		FROM eligibility_advisory_binding binding
+		JOIN admission_data_current_revision current
+		  ON current.revision_id = binding.data_revision_id
+		 AND current.province = binding.province
+		 AND current.application_year = binding.application_year
+		 AND current.category = binding.category
+		 AND current.batch = binding.batch
+		WHERE binding.rule_set_id = $1::uuid
+		ORDER BY binding.advisory_id, binding.province,
+		         binding.category, binding.batch,
+		         binding.major_group, binding.major_code`,
 		ruleSet.RuleSetID,
 	)
 	if err != nil {
@@ -1483,7 +1496,6 @@ func loadCharterRuleSetExecutionSnapshot(
 	policyRows.Close()
 	return charterExecutionSnapshotIdentity(
 		ruleSet,
-		releaseID,
 		approvalSnapshot,
 		json.RawMessage(scopeDependencies),
 		candidates,
@@ -1538,26 +1550,32 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		       binding.province, binding.category, binding.batch,
 		       binding.matched_offers
 		FROM rule_template template
-		JOIN rule_extraction_batch batch
-		  ON batch.batch_id = $1::uuid
 		JOIN rule_template_plan_binding binding
 		  ON binding.template_id = template.template_id
-		 AND binding.release_id = batch.release_id
+		 AND binding.rule_set_id = $1::uuid
 		 AND binding.province = ANY($2::text[])
 		 AND binding.quality_status IN ('CLEAN', 'HIGH_RISK')
+		 AND binding.data_revision_id = (
+		     SELECT current.revision_id
+		     FROM admission_data_current_revision current
+		     WHERE current.province = binding.province
+		       AND current.application_year =
+		           binding.application_year
+		       AND current.category = binding.category
+		       AND current.batch = binding.batch
+		 )
 		WHERE EXISTS (
 		    SELECT 1
 		    FROM charter_rule_set_candidate member
 		    JOIN rule_extraction_candidate candidate
 		      ON candidate.candidate_id = member.candidate_id
-		    WHERE member.rule_set_id = $3::uuid
+		    WHERE member.rule_set_id = $1::uuid
 		      AND candidate.rule_template_id = template.template_id
 		)
 		ORDER BY template.template_id, binding.province,
 		         binding.category, binding.batch`,
-		ruleSet.BatchID,
-		ruleSet.SelectedProvinces,
 		ruleSetID,
+		ruleSet.SelectedProvinces,
 	)
 	if err != nil {
 		return CharterRuleSetReadiness{}, err
@@ -1605,13 +1623,13 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		return CharterRuleSetReadiness{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var releaseID, sourceSnapshot string
+	var sourceSnapshot string
 	if err := tx.QueryRow(ctx, `
-		SELECT release_id, source_snapshot_sha256
+		SELECT source_snapshot_sha256
 		FROM rule_extraction_batch
 		WHERE batch_id = $1::uuid`,
 		ruleSet.BatchID,
-	).Scan(&releaseID, &sourceSnapshot); err != nil {
+	).Scan(&sourceSnapshot); err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
 	currentSnapshot, err := loadCharterRuleSetExecutionSnapshot(
@@ -1626,14 +1644,17 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 		readiness.ExecutionSnapshotSHA256 {
 		return CharterRuleSetReadiness{}, ErrAdminConflict
 	}
-	if err := ensureCharterRuntimeReleaseSnapshot(
+	releaseID, err := prepareCharterRuntimeRelease(
 		ctx,
 		tx,
-		releaseID,
+		ruleSet.RuleSetID,
+		currentSnapshot.SnapshotSHA256,
+		sourceSnapshot,
 		ruleSet.SelectedProvinces,
 		bindingApplicationYear(bindings),
 		accountID,
-	); err != nil {
+	)
+	if err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
 	ruleTypes := map[string]bool{
@@ -1680,11 +1701,11 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 			return CharterRuleSetReadiness{}, err
 		}
 	}
-	if err := insertManualExclusionsForRelease(
+	if err := insertManualExclusionsForRuleSet(
 		ctx,
 		tx,
 		ruleSet.BatchID,
-		releaseID,
+		ruleSet.RuleSetID,
 		ruleSet.SelectedProvinces,
 	); err != nil {
 		return CharterRuleSetReadiness{}, err
@@ -1704,6 +1725,15 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 			"release_id":     releaseID,
 			"content_sha256": binding.SourceSHA256,
 		}})
+		var ruleVersion int
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(MAX(version), 0) + 1
+			FROM rule_version
+			WHERE rule_id = $1`,
+			ruleID,
+		).Scan(&ruleVersion); err != nil {
+			return CharterRuleSetReadiness{}, err
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO rule_version (
 				rule_id, version, rule_key, rule_type, scope,
@@ -1711,10 +1741,11 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 				reason_code, review_status, release_id,
 				source_evidence, created_by
 			) VALUES (
-				$1, 1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb,
-				'FAIL', $7, 'DRAFT', $8, $9::jsonb, $10
+				$1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb,
+				'FAIL', $8, 'DRAFT', $9, $10::jsonb, $11
 			)`,
 			ruleID,
+			ruleVersion,
 			binding.RuleKey,
 			binding.RuleType,
 			string(scope),
@@ -1732,9 +1763,10 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 			SET review_status = 'REVIEWED',
 			    reviewed_by = $1,
 			    reviewed_at = clock_timestamp()
-			WHERE rule_id = $2 AND version = 1`,
+			WHERE rule_id = $2 AND version = $3`,
 			accountID,
 			ruleID,
+			ruleVersion,
 		); err != nil {
 			return CharterRuleSetReadiness{}, err
 		}
@@ -1743,9 +1775,10 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 			SET review_status = 'PUBLISHED',
 			    published_by = $1,
 			    published_at = clock_timestamp()
-			WHERE rule_id = $2 AND version = 1`,
+			WHERE rule_id = $2 AND version = $3`,
 			accountID,
 			ruleID,
+			ruleVersion,
 		); err != nil {
 			return CharterRuleSetReadiness{}, err
 		}
@@ -1776,21 +1809,23 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 	return p.charterRuleSetReadiness(ctx, ruleSet)
 }
 
-func insertManualExclusionsForRelease(
+func insertManualExclusionsForRuleSet(
 	ctx context.Context,
 	tx pgx.Tx,
 	batchID string,
-	releaseID string,
+	ruleSetID string,
 	selectedProvinces []string,
 ) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO rule_manual_exclusion (
-			exclusion_id, release_id, source_resolution_id,
+			exclusion_id, rule_set_id, data_revision_id,
+			source_resolution_id,
 			university_id, province, application_year, category,
 			batch, major_group, major_code, major_name,
 			reason_code, notes, reviewed_by
 		)
-		SELECT gen_random_uuid(), $2, resolution.resolution_id,
+		SELECT gen_random_uuid(), $2::uuid,
+		       revision.revision_id, resolution.resolution_id,
 		       revision.university_id,
 		       offer.value->>'province',
 		       (offer.value->>'application_year')::integer,
@@ -1808,14 +1843,21 @@ func insertManualExclusionsForRelease(
 		CROSS JOIN LATERAL jsonb_array_elements(
 			resolution.affected_offers
 		) offer(value)
+		JOIN admission_data_current_revision current
+		  ON current.province = offer.value->>'province'
+		 AND current.application_year =
+		     (offer.value->>'application_year')::integer
+		 AND current.category = offer.value->>'category'
+		 AND current.batch = offer.value->>'batch'
 		WHERE resolution.batch_id = $1::uuid
 		  AND offer.value->>'province' = ANY($3::text[])
 		ON CONFLICT (
-			release_id, province, application_year, category, batch,
+			rule_set_id, data_revision_id, province,
+			application_year, category, batch,
 			major_group, major_code
 		) DO NOTHING`,
 		batchID,
-		releaseID,
+		ruleSetID,
 		selectedProvinces,
 	)
 	return err
@@ -1823,6 +1865,7 @@ func insertManualExclusionsForRelease(
 
 type charterHighRiskBindingIdentity struct {
 	TemplateID         string          `json:"template_id"`
+	DataRevisionID     string          `json:"data_revision_id"`
 	Province           string          `json:"province"`
 	Category           string          `json:"category"`
 	Batch              string          `json:"batch"`
@@ -1906,22 +1949,25 @@ func (p *PostgresAdmin) ReviewCharterRuleSetHighRisk(
 		return CharterRuleHighRiskReview{}, ErrAdminConflict
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT binding.template_id, binding.province,
+		SELECT DISTINCT binding.template_id, binding.data_revision_id,
+		       binding.province,
 		       binding.category, binding.batch,
 		       COALESCE(binding.plan_snapshot_sha256::text, ''),
 		       COALESCE(binding.projection_sha256::text, ''),
 		       binding.matched_offers
-		FROM charter_rule_set_candidate member
-		JOIN rule_extraction_candidate candidate
-		  ON candidate.candidate_id = member.candidate_id
-		JOIN rule_extraction_batch batch
-		  ON batch.batch_id = candidate.batch_id
-		JOIN rule_template_plan_binding binding
-		  ON binding.template_id = candidate.rule_template_id
-		 AND binding.release_id = batch.release_id
-		WHERE member.rule_set_id = $1::uuid
+		FROM rule_template_plan_binding binding
+		WHERE binding.rule_set_id = $1::uuid
 		  AND binding.province = ANY($2::text[])
 		  AND binding.quality_status = 'HIGH_RISK'
+		  AND binding.data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = binding.province
+		        AND current.application_year =
+		            binding.application_year
+		        AND current.category = binding.category
+		        AND current.batch = binding.batch
+		  )
 		ORDER BY binding.template_id, binding.province,
 		         binding.category, binding.batch`,
 		ruleSet.RuleSetID,
@@ -1935,6 +1981,7 @@ func (p *PostgresAdmin) ReviewCharterRuleSetHighRisk(
 		var item charterHighRiskBindingIdentity
 		if err := rows.Scan(
 			&item.TemplateID,
+			&item.DataRevisionID,
 			&item.Province,
 			&item.Category,
 			&item.Batch,
@@ -2296,10 +2343,11 @@ func (p *PostgresAdmin) ActivateCharterRuleSetProvince(
 			adapter_version, adapter_sha256, plan_snapshot_sha256,
 			manifest_sha256, manifest, rule_set_ids,
 			rule_version_keys, execution_snapshot_sha256s,
+			data_revision_set_id,
 			activated_by, activation_reason, activated_at, updated_at
 		) VALUES (
 			$1, $2, $3, 'ACTIVE', $4, $5, $6, $7, $8::jsonb,
-			$9, $10, $11, $12, $13,
+			$9, $10, $11, $12, $13, $14,
 			clock_timestamp(), clock_timestamp()
 		)
 		ON CONFLICT (release_id, province, application_year) DO UPDATE SET
@@ -2313,6 +2361,7 @@ func (p *PostgresAdmin) ActivateCharterRuleSetProvince(
 			rule_version_keys = EXCLUDED.rule_version_keys,
 			execution_snapshot_sha256s =
 				EXCLUDED.execution_snapshot_sha256s,
+			data_revision_set_id = EXCLUDED.data_revision_set_id,
 			activated_by = EXCLUDED.activated_by,
 			activation_reason = EXCLUDED.activation_reason,
 			activated_at = clock_timestamp(),
@@ -2329,6 +2378,7 @@ func (p *PostgresAdmin) ActivateCharterRuleSetProvince(
 		plan.RuleSetIDs,
 		plan.RuleVersionKeys,
 		plan.ExecutionSnapshotSHA256s,
+		plan.DataRevisionSetID,
 		accountID,
 		reason,
 	); err != nil {
@@ -2347,6 +2397,7 @@ type charterProvinceActivationPlan struct {
 	RuleSetIDs               []string
 	RuleVersionKeys          []string
 	ExecutionSnapshotSHA256s []string
+	DataRevisionSetID        string
 	Manifest                 []byte
 	ManifestSHA256           string
 }
@@ -2360,11 +2411,15 @@ func (p *PostgresAdmin) buildCharterProvinceActivationPlan(
 	var releaseID string
 	var applicationYear int
 	if err := p.pool.QueryRow(ctx, `
-		SELECT batch.release_id,
+		SELECT runtime.release_id,
 		       MIN(template.application_year)
-		FROM charter_rule_set ruleset
-		JOIN rule_extraction_batch batch
-		  ON batch.batch_id = ruleset.batch_id
+		FROM release_charter_rule_set link
+		JOIN release runtime
+		  ON runtime.release_id = link.release_id
+		 AND runtime.status = 'PUBLISHED'
+		 AND runtime.revoked_at IS NULL
+		JOIN charter_rule_set ruleset
+		  ON ruleset.rule_set_id = link.rule_set_id
 		JOIN charter_rule_set_candidate member
 		  ON member.rule_set_id = ruleset.rule_set_id
 		JOIN rule_extraction_candidate candidate
@@ -2372,9 +2427,24 @@ func (p *PostgresAdmin) buildCharterProvinceActivationPlan(
 		JOIN rule_template template
 		  ON template.template_id = candidate.rule_template_id
 		WHERE ruleset.rule_set_id = $1::uuid
-		GROUP BY batch.release_id`,
+		  AND ruleset.status = 'PUBLISHED'
+		GROUP BY runtime.release_id, runtime.published_at,
+		         runtime.created_at
+		ORDER BY runtime.published_at DESC NULLS LAST,
+		         runtime.created_at DESC,
+		         runtime.release_id DESC
+		LIMIT 1`,
 		requestedRuleSetID,
 	).Scan(&releaseID, &applicationYear); err != nil {
+		return charterProvinceActivationPlan{}, err
+	}
+	dataRevisionSetID, err := currentAdmissionProvinceRevisionSetID(
+		ctx,
+		p.pool,
+		province,
+		applicationYear,
+	)
+	if err != nil {
 		return charterProvinceActivationPlan{}, err
 	}
 	ruleSetIDs, err := charterReleaseProvinceRuleSetIDs(
@@ -2438,6 +2508,7 @@ func (p *PostgresAdmin) buildCharterProvinceActivationPlan(
 	manifestValue := map[string]any{
 		"version":                    "release-province-activation-v1",
 		"release_id":                 releaseID,
+		"data_revision_set_id":       dataRevisionSetID,
 		"province":                   province,
 		"application_year":           applicationYear,
 		"rule_set_ids":               ruleSetIDs,
@@ -2456,6 +2527,7 @@ func (p *PostgresAdmin) buildCharterProvinceActivationPlan(
 		RuleSetIDs:               ruleSetIDs,
 		RuleVersionKeys:          ruleVersionKeys,
 		ExecutionSnapshotSHA256s: snapshotHashes,
+		DataRevisionSetID:        dataRevisionSetID,
 		Manifest:                 manifest,
 		ManifestSHA256:           hex.EncodeToString(digest[:]),
 	}, nil
@@ -2470,16 +2542,16 @@ func charterReleaseProvinceRuleSetIDs(
 ) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		SELECT DISTINCT ruleset.rule_set_id::text
-		FROM charter_rule_set ruleset
-		JOIN rule_extraction_batch batch
-		  ON batch.batch_id = ruleset.batch_id
+		FROM release_charter_rule_set link
+		JOIN charter_rule_set ruleset
+		  ON ruleset.rule_set_id = link.rule_set_id
 		JOIN charter_rule_set_candidate member
 		  ON member.rule_set_id = ruleset.rule_set_id
 		JOIN rule_extraction_candidate candidate
 		  ON candidate.candidate_id = member.candidate_id
 		JOIN rule_template template
 		  ON template.template_id = candidate.rule_template_id
-		WHERE batch.release_id = $1
+		WHERE link.release_id = $1
 		  AND ruleset.status = 'PUBLISHED'
 		  AND $2 = ANY(ruleset.selected_provinces)
 		  AND template.application_year = $3
@@ -2568,6 +2640,15 @@ func validateCharterProvinceActivationPlan(
 	if !slices.Equal(ruleVersionKeys, plan.RuleVersionKeys) {
 		return ErrAdminConflict
 	}
+	dataRevisionSetID, err := currentAdmissionProvinceRevisionSetID(
+		ctx,
+		q,
+		plan.Province,
+		plan.ApplicationYear,
+	)
+	if err != nil || dataRevisionSetID != plan.DataRevisionSetID {
+		return ErrAdminConflict
+	}
 	for index, ruleSetID := range plan.RuleSetIDs {
 		ruleSet, err := loadCharterRuleSetByIDWithQuerier(
 			ctx,
@@ -2633,14 +2714,6 @@ func (p *PostgresAdmin) SuspendCharterRuleSetProvince(
 	if err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
-	var releaseID string
-	if err := p.pool.QueryRow(ctx, `
-		SELECT release_id FROM rule_extraction_batch
-		WHERE batch_id = $1::uuid`,
-		ruleSet.BatchID,
-	).Scan(&releaseID); err != nil {
-		return CharterRuleSetReadiness{}, err
-	}
 	if _, err := p.pool.Exec(ctx, `
 		UPDATE rule_province_activation
 		SET status = 'SUSPENDED',
@@ -2649,10 +2722,10 @@ func (p *PostgresAdmin) SuspendCharterRuleSetProvince(
 		    suspended_at = clock_timestamp(),
 		    activation_reason = $3,
 		    updated_at = clock_timestamp()
-		WHERE release_id = $1
-		  AND province = $2
+		WHERE province = $2
+		  AND $1 = ANY(rule_set_ids)
 		  AND status = 'ACTIVE'`,
-		releaseID,
+		ruleSet.RuleSetID,
 		strings.TrimSpace(province),
 		reason,
 	); err != nil {
@@ -2821,12 +2894,10 @@ func createEligibilityAdvisoryPublications(
 	selectedProvinces []string,
 	advisories []CharterEligibilityAdvisory,
 ) error {
-	var releaseID, revisionID string
 	var universityID int64
 	var applicationYear int
 	if err := tx.QueryRow(ctx, `
-		SELECT batch.release_id, revision.revision_id::text,
-		       revision.university_id, revision.application_year
+		SELECT revision.university_id, revision.application_year
 		FROM rule_extraction_batch batch
 		JOIN charter_revision revision
 		  ON revision.revision_id = $3::uuid
@@ -2836,22 +2907,10 @@ func createEligibilityAdvisoryPublications(
 		docID,
 		strings.TrimPrefix(docID, "charter:"),
 	).Scan(
-		&releaseID,
-		&revisionID,
 		&universityID,
 		&applicationYear,
 	); err != nil {
 		return ErrAdminConflict
-	}
-	planReleaseID, _, err := resolveCharterPlanSnapshotRelease(
-		ctx,
-		tx,
-		releaseID,
-		selectedProvinces,
-		applicationYear,
-	)
-	if err != nil {
-		return err
 	}
 	for _, advisory := range advisories {
 		if advisory.ReviewStatus != "APPROVED" {
@@ -2872,21 +2931,26 @@ func createEligibilityAdvisoryPublications(
 			continue
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT province, year, category, batch, major_group,
-			       major_code, major_name
-			FROM enrollment_plan
-			WHERE release_id = $5
-			  AND university_id = $1
-			  AND year = $2
-			  AND province = ANY($3::text[])
-			  AND major_name = ANY($4::text[])
-			  AND plan_program_type = 'NORMAL'
-			ORDER BY province, category, batch, major_group, major_code`,
+			SELECT plan.province, plan.year, plan.category,
+			       plan.batch, plan.major_group, plan.major_code,
+			       plan.major_name, current.revision_id
+			FROM enrollment_plan plan
+			JOIN admission_data_current_revision current
+			  ON current.province = plan.province
+			 AND current.application_year = plan.year
+			 AND current.category = plan.category
+			 AND current.batch = plan.batch
+			WHERE plan.university_id = $1
+			  AND plan.year = $2
+			  AND plan.province = ANY($3::text[])
+			  AND plan.major_name = ANY($4::text[])
+			  AND plan.plan_program_type = 'NORMAL'
+			ORDER BY plan.province, plan.category, plan.batch,
+			         plan.major_group, plan.major_code`,
 			universityID,
 			applicationYear,
 			selectedProvinces,
 			advisory.MajorNames,
-			planReleaseID,
 		)
 		if err != nil {
 			return err
@@ -2894,7 +2958,8 @@ func createEligibilityAdvisoryPublications(
 		planBindings := []eligibilityAdvisoryPlanBinding{}
 		seenBindings := map[eligibilityAdvisoryPlanBindingKey]struct{}{}
 		for rows.Next() {
-			var province, category, batch, majorGroup, majorCode, majorName string
+			var province, category, batch string
+			var majorGroup, majorCode, majorName, dataRevisionID string
 			var year int
 			if err := rows.Scan(
 				&province,
@@ -2904,6 +2969,7 @@ func createEligibilityAdvisoryPublications(
 				&majorGroup,
 				&majorCode,
 				&majorName,
+				&dataRevisionID,
 			); err != nil {
 				rows.Close()
 				return err
@@ -2946,6 +3012,7 @@ func createEligibilityAdvisoryPublications(
 					MajorGroup:       majorGroup,
 					MajorCode:        majorCode,
 					MajorName:        majorName,
+					DataRevisionID:   dataRevisionID,
 					DependencySHA256: hex.EncodeToString(digest[:]),
 				},
 			)
@@ -2964,8 +3031,8 @@ func createEligibilityAdvisoryPublications(
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO eligibility_advisory_binding (
 					advisory_binding_id, rule_set_id, advisory_id,
-					release_id, province, application_year, category,
-					batch, major_group, major_code, major_name,
+					data_revision_id, province, application_year,
+					category, batch, major_group, major_code, major_name,
 					dependency_sha256
 				) VALUES (
 					$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7,
@@ -2974,7 +3041,7 @@ func createEligibilityAdvisoryPublications(
 				uuid.NewString(),
 				ruleSetID,
 				advisory.AdvisoryID,
-				releaseID,
+				binding.DataRevisionID,
 				binding.Province,
 				binding.Year,
 				binding.Category,

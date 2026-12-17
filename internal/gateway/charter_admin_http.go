@@ -119,7 +119,7 @@ type charterRuleSourceUnitDispositionHTTPRequest struct {
 }
 
 type ruleBindingSampleGenerateHTTPRequest struct {
-	ReleaseID       string `json:"release_id"`
+	RuleSetID       string `json:"rule_set_id"`
 	Province        string `json:"province"`
 	ApplicationYear int    `json:"application_year"`
 	PolicyVersion   string `json:"policy_version"`
@@ -941,7 +941,7 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		items, err := service.ruleBindingSampling.ListRuleProvinceProjectionSummaries(
 			ctx,
 			principal,
-			ctx.Query().Get("release_id"),
+			ctx.Query().Get("rule_set_id"),
 		)
 		if err != nil {
 			return adminStatusError(err)
@@ -967,7 +967,7 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		items, err := service.ruleBindingSampling.ListRuleBindingSamples(
 			ctx,
 			principal,
-			ctx.Query().Get("release_id"),
+			ctx.Query().Get("rule_set_id"),
 			ctx.Query().Get("province"),
 			applicationYear,
 		)
@@ -998,7 +998,7 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			ctx,
 			principal,
 			RuleBindingSampleGenerationInput{
-				ReleaseID:       payload.ReleaseID,
+				RuleSetID:       payload.RuleSetID,
 				Province:        payload.Province,
 				ApplicationYear: payload.ApplicationYear,
 				PolicyVersion:   payload.PolicyVersion,

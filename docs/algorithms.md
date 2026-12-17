@@ -521,8 +521,14 @@ NOT_APPLICABLE、没有 FAIL 的兼容结果可为 PASS_PARTIAL。
 报考年、科类或批次时返回 `ELIGIBILITY_SCOPE_INVALID` 并阻断，不得形成 PASS。
 组、专业和规则最终均按稳定键排序，保证同输入重复评估逐项一致。
 
-RunLifecycle 在确认画像后，以 run 绑定的 `release_id`、CONFIRMED revision 的不可变
-事实快照和 `EstimateProb` 返回的当前候选组调用 `EvaluateEligibility`。只有
+RunLifecycle 在确认画像后，以 run 绑定的规则配置 `release_id`、独立的
+`data_revision_set_id`、CONFIRMED revision 的不可变事实快照和 `EstimateProb`
+返回的当前候选组调用 `EvaluateEligibility`。`release_id` 只标识规则、Prompt/Schema、
+模型配置和政策索引；招生计划、历史录取、分数位次与专业组谱系只保留当前有效数据，
+不复制进 release。数据读取前必须核对 run 已记录的招生数据修订集合与当前修订一致；
+若招生数据修订在执行或等待确认期间变化，run 标记为 `STALE`，不得混用新旧数据。
+新创建的 run 会把实际读取的修订集合写入 `run`，算法预览和正式结果继续传递同一标识。
+只有
 `PASS` 或无 FAIL 的 `PASS_PARTIAL` 候选组可以进入 `OptimizeWishlist`；UNKNOWN、
 MISSING_REQUIRED_FACT、FAIL、BLOCKED 和未被资格结果覆盖的候选均不得进入正式资格
 集合。候选池级评估可以为 PARTIAL：被剔除组的 UNKNOWN 只说明该组不能进入正式报告，

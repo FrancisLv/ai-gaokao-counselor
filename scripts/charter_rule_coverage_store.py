@@ -274,7 +274,7 @@ def persist_rule_source_coverage(
     ) as conn:
         batch = conn.execute(
             """
-            SELECT release_id, source_snapshot_sha256
+            SELECT source_snapshot_sha256
             FROM rule_extraction_batch
             WHERE batch_id = %s::uuid
             """,

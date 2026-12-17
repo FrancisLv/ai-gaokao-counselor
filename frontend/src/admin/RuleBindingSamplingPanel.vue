@@ -17,7 +17,7 @@ import {
 } from "./charterRuleReviewModel";
 
 const props = defineProps<{
-  releaseId: string;
+  ruleSetId: string;
   canReview: boolean;
 }>();
 const emit = defineEmits<{ close: [] }>();
@@ -51,7 +51,7 @@ async function run(action: () => Promise<void>): Promise<void> {
 
 async function loadProjections(): Promise<void> {
   await run(async () => {
-    projections.value = await listAdminRuleProvinceProjections(props.releaseId);
+    projections.value = await listAdminRuleProvinceProjections(props.ruleSetId);
     if (selectedProvince.value) {
       selectedProvince.value =
         projections.value.find(
@@ -74,7 +74,7 @@ async function loadSamples(): Promise<void> {
   if (!selectedProvince.value) return;
   await run(async () => {
     samples.value = await listAdminRuleBindingSamples(
-      props.releaseId,
+      props.ruleSetId,
       selectedProvince.value!.province,
       selectedProvince.value!.application_year,
     );
@@ -85,7 +85,7 @@ async function generateSamples(): Promise<void> {
   if (!selectedProvince.value) return;
   await run(async () => {
     samples.value = await generateAdminRuleBindingSamples({
-      releaseId: props.releaseId,
+      ruleSetId: props.ruleSetId,
       province: selectedProvince.value!.province,
       applicationYear: selectedProvince.value!.application_year,
       policyVersion: policyVersion.value,
@@ -181,7 +181,7 @@ function matchedOffers(sample: AdminRuleBindingSample): string[] {
             </small>
           </button>
           <p v-if="!projections.length" class="admin-empty-state compact">
-            当前 release 没有省份投影。
+            当前规则集没有省份投影。
           </p>
         </aside>
 

@@ -2,11 +2,105 @@
 from __future__ import annotations
 
 import asyncio
+from uuid import uuid4
 
 from run_lifecycle_support import RunLifecyclePostgresTest
 
 
 class SubmitRunTests(RunLifecyclePostgresTest):
+    async def test_data_revision_change_marks_queued_run_stale(self):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(self.dsn)
+        self.addAsyncCleanup(lifecycle.close)
+        receipt = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-revision",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=StructuredProfileInput(
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    score=600,
+                    subjects=("物理", "化学", "生物"),
+                ),
+                idempotency_key="revision-change-submit",
+            )
+        )
+        conn = await self._connect()
+        try:
+            new_revision_id = "adr_" + uuid4().hex[:24]
+            await conn.execute(
+                """
+                INSERT INTO admission_data_revision (
+                    revision_id, province, application_year,
+                    category, batch, content_sha256,
+                    source_import_id
+                ) VALUES (
+                    %s, '湖南', 2025, '物理类', '本科批', %s,
+                    'STALE-RUN-TEST'
+                )
+                """,
+                (new_revision_id, "f" * 64),
+            )
+            await conn.execute(
+                """
+                UPDATE admission_data_current_revision
+                SET revision_id = %s,
+                    updated_at = clock_timestamp()
+                WHERE province = '湖南'
+                  AND application_year = 2025
+                  AND category = '物理类'
+                  AND batch = '本科批'
+                """,
+                (new_revision_id,),
+            )
+            run = await (
+                await conn.execute(
+                    """
+                    SELECT run_id, data_revision_set_id
+                    FROM run
+                    WHERE run_id = %s
+                    """,
+                    (receipt.run_id,),
+                )
+            ).fetchone()
+            with self.assertRaises(RunLifecycleError) as raised:
+                await lifecycle._ensure_run_admission_revision(
+                    conn,
+                    run,
+                    fields={
+                        "province": {"value": "湖南"},
+                        "application_year": {"value": 2025},
+                        "category": {"value": "物理类"},
+                        "batch": {"value": "本科批"},
+                    },
+                )
+            self.assertEqual(
+                raised.exception.reason,
+                "ADMISSION_DATA_REVISION_CHANGED",
+            )
+        finally:
+            await conn.close()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-revision",
+            run_id=receipt.run_id,
+        )
+        self.assertEqual(view.state, "STALE")
+        self.assertEqual(
+            view.terminal_reason,
+            "ADMISSION_DATA_REVISION_CHANGED",
+        )
+
     async def test_submit_returns_durable_receipt_and_initial_event(self):
         from app.run_lifecycle import RunLifecycle, StructuredProfileInput, SubmitRunCommand
 
@@ -40,6 +134,7 @@ class SubmitRunTests(RunLifecyclePostgresTest):
             run_id=receipt.run_id,
         )
         self.assertEqual(view.release_id, release_id)
+        self.assertTrue(view.data_revision_set_id.startswith("drs_"))
         self.assertEqual(view.state, "QUEUED")
         self.assertIsNone(view.result)
 
@@ -216,6 +311,7 @@ class SubmitRunTests(RunLifecyclePostgresTest):
             )
         finally:
             await conn.close()
+        await self.seed_admission_scope(province="广东")
 
         lifecycle = RunLifecycle(self.dsn)
         self.addAsyncCleanup(lifecycle.close)

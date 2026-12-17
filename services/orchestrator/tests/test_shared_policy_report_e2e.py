@@ -109,15 +109,14 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
                 """
                 INSERT INTO university (
                     school_id, enrollment_code, name, province,
-                    city, release_id
-                ) VALUES (%s, %s, %s, '湖南', '长沙市', %s)
+                    city
+                ) VALUES (%s, %s, %s, '湖南', '长沙市')
                 RETURNING id
                 """,
                 (
                     f"school-{university_code}",
                     university_code,
                     university_name,
-                    release_id,
                 ),
             )
         ).fetchone()
@@ -161,19 +160,19 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
         await self.conn.execute(
             """
             INSERT INTO rule_extraction_batch (
-                batch_id, release_id, source_snapshot_sha256, status,
+                batch_id, source_snapshot_sha256, status,
                 prompt_template_key, prompt_template_version,
                 response_schema_key, response_schema_version,
                 model_id, created_by, extraction_contract_version
             ) VALUES (
-                %s, %s, %s, 'IMPORTED',
+                %s, %s, 'IMPORTED',
                 'shared-policy-e2e', 'v1',
                 'shared-policy-e2e', 'v1',
                 'test-model', 'integration-test',
                 'SOURCE_UNIT_COVERAGE_V1'
             )
             """,
-            (batch_id, release_id, _sha(f"snapshot:{batch_id}")),
+            (batch_id, _sha(f"snapshot:{batch_id}")),
         )
         await self.conn.execute(
             """
@@ -281,6 +280,14 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
                 """,
                 (rule_set_id, advisory_id, batch_id),
             )
+            await self.conn.execute(
+                """
+                INSERT INTO release_charter_rule_set (
+                    release_id, rule_set_id
+                ) VALUES (%s, %s::uuid)
+                """,
+                (release_id, rule_set_id),
+            )
         finally:
             await self.conn.execute(
                 "SET LOCAL session_replication_role = origin"
@@ -308,6 +315,16 @@ class SharedPolicyReportEndToEndTests(unittest.IsolatedAsyncioTestCase):
             "SELECT ensure_region_preset_catalog(%s)",
             (release_id,),
         )
+        for category in ("物理类", "历史类"):
+            await self.conn.execute(
+                """
+                SELECT ensure_admission_data_revision(
+                    '湖南', 2025, %s, '本科批',
+                    'SHARED_POLICY_TEST'
+                )
+                """,
+                (category,),
+            )
         return release_id
 
     async def _confirm_and_complete(

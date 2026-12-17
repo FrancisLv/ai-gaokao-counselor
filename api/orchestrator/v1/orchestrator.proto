@@ -113,6 +113,7 @@ enum RunState {
   SUCCEEDED = 5;
   FAILED = 6;
   CANCELLED = 7;
+  STALE = 8;
 }
 
 enum RunEventType {
@@ -483,6 +484,7 @@ message FormalResultSummary {
   string risk_notice = 15;
   string no_admission_guarantee = 16;
   FormalReport report = 17;
+  string data_revision_set_id = 18;
 }
 
 message HistoricalAdmissionReference {
@@ -594,6 +596,7 @@ message FormalReport {
   repeated string unverified_facts = 5;
   string degradation_reason = 6;
   HistoricalDemoView historical_demo = 7;
+  string data_revision_set_id = 8;
 }
 
 message RunViewReply {
@@ -618,6 +621,7 @@ message RunViewReply {
   FormalResultSummary formal_result = 19;
   string parent_result_version = 20;
   string conversation_answer = 21;
+  string data_revision_set_id = 22;
 }
 
 message SessionRunView {

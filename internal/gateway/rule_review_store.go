@@ -36,7 +36,6 @@ func (p *PostgresAdmin) PrepareRuleReview(
 	}
 	plan, err := buildRuleReviewPlan(RuleReviewPlanInput{
 		BatchID:              batch.BatchID,
-		ReleaseID:            batch.ReleaseID,
 		SourceSnapshotSHA256: batch.SourceSnapshotSHA256,
 		ReviewPolicyVersion:  policyVersion,
 		Candidates:           candidates,
@@ -76,16 +75,15 @@ func (p *PostgresAdmin) PrepareRuleReview(
 	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO rule_review_plan (
-			plan_id, batch_id, release_id, source_snapshot_sha256,
+			plan_id, batch_id, source_snapshot_sha256,
 			review_policy_version, plan_sha256, status, summary, created_by
 		) VALUES (
-			$1, $2::uuid, $3, $4, $5, $6, 'PREPARED', $7::jsonb, $8
+			$1, $2::uuid, $3, $4, $5, 'PREPARED', $6::jsonb, $7
 		)
 		ON CONFLICT (batch_id, review_policy_version, plan_sha256)
 		DO NOTHING`,
 		plan.PlanID,
 		plan.BatchID,
-		plan.ReleaseID,
 		plan.SourceSnapshotSHA256,
 		plan.ReviewPolicyVersion,
 		plan.PlanSHA256,
@@ -874,7 +872,8 @@ func (p *PostgresAdmin) PublishRuleReview(
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT candidate.promoted_rule_id, candidate.promoted_rule_version,
-		       rule.review_status
+		       rule.review_status,
+		       COALESCE(rule.source_evidence->0->>'release_id', '')
 		FROM rule_review_task task
 		JOIN rule_review_member member
 		  ON member.plan_id = task.plan_id
@@ -895,22 +894,34 @@ func (p *PostgresAdmin) PublishRuleReview(
 	}
 	transitions := []data.RuleTransition{}
 	publishedCount := 0
+	releaseID := ""
 	for rows.Next() {
-		var ruleID, ruleStatus string
+		var ruleID, ruleStatus, evidenceReleaseID string
 		var version int
-		if err := rows.Scan(&ruleID, &version, &ruleStatus); err != nil {
+		if err := rows.Scan(
+			&ruleID,
+			&version,
+			&ruleStatus,
+			&evidenceReleaseID,
+		); err != nil {
 			rows.Close()
 			return RuleReviewPlan{}, err
 		}
 		switch ruleStatus {
 		case "REVIEWED":
+			if evidenceReleaseID == "" ||
+				(releaseID != "" && releaseID != evidenceReleaseID) {
+				rows.Close()
+				return RuleReviewPlan{}, ErrAdminConflict
+			}
+			releaseID = evidenceReleaseID
 			transitions = append(transitions, data.RuleTransition{
 				RuleID:        ruleID,
 				Version:       version,
 				ExpectedState: "REVIEWED",
 				TargetState:   "PUBLISHED",
 				Actor:         accountID,
-				ReleaseID:     plan.ReleaseID,
+				ReleaseID:     evidenceReleaseID,
 			})
 		case "PUBLISHED":
 			publishedCount++
@@ -928,19 +939,91 @@ func (p *PostgresAdmin) PublishRuleReview(
 		if publishedCount > 0 {
 			return RuleReviewPlan{}, ErrAdminConflict
 		}
+		signoffs, err := p.pool.Query(ctx, `
+			SELECT rule_type, scope, notes, reviewed_by
+			FROM rule_review_coverage_signoff
+			WHERE plan_id = $1
+			ORDER BY rule_type, scope_key`,
+			planID,
+		)
+		if err != nil {
+			return RuleReviewPlan{}, err
+		}
+		for signoffs.Next() {
+			var ruleType, notes, reviewedBy string
+			var scope []byte
+			if err := signoffs.Scan(
+				&ruleType,
+				&scope,
+				&notes,
+				&reviewedBy,
+			); err != nil {
+				signoffs.Close()
+				return RuleReviewPlan{}, err
+			}
+			if _, err := p.pool.Exec(ctx, `
+				INSERT INTO rule_coverage_attestation (
+					release_id, rule_type, scope, batch_id,
+					source_snapshot_sha256, reviewed_by, notes,
+					review_plan_id
+				) VALUES (
+					$1, $2, $3::jsonb, $4::uuid,
+					$5, $6, $7, $8
+				)
+				ON CONFLICT (release_id, rule_type, scope_key)
+				DO NOTHING`,
+				releaseID,
+				ruleType,
+				string(scope),
+				plan.BatchID,
+				plan.SourceSnapshotSHA256,
+				reviewedBy,
+				notes,
+				plan.PlanID,
+			); err != nil {
+				signoffs.Close()
+				return RuleReviewPlan{}, err
+			}
+			if _, err := p.pool.Exec(ctx, `
+				INSERT INTO rule_coverage (
+					release_id, rule_type, scope, status,
+					covered_data_sources, notes
+				) VALUES (
+					$1, $2, $3::jsonb, 'FULL',
+					jsonb_build_array('review_plan:' || $4), $5
+				)
+				ON CONFLICT (release_id, rule_type, scope_key)
+				DO NOTHING`,
+				releaseID,
+				ruleType,
+				string(scope),
+				plan.PlanID,
+				notes,
+			); err != nil {
+				signoffs.Close()
+				return RuleReviewPlan{}, err
+			}
+		}
+		if err := signoffs.Err(); err != nil {
+			signoffs.Close()
+			return RuleReviewPlan{}, err
+		}
+		signoffs.Close()
 		if err := p.lifecycle.TransitionMany(ctx, transitions); err != nil {
 			return RuleReviewPlan{}, ErrAdminConflict
 		}
 	}
-	if _, err := p.pool.Exec(ctx, `
+	if releaseID != "" {
+		if _, err := p.pool.Exec(ctx, `
 		UPDATE release
 		SET status = 'PUBLISHED',
 		    published_at = COALESCE(published_at, clock_timestamp())
 		WHERE release_id = $1
 		  AND status = 'STAGING'`,
-		plan.ReleaseID,
-	); err != nil {
-		return RuleReviewPlan{}, err
+			releaseID,
+		); err != nil {
+			return RuleReviewPlan{}, err
+		}
 	}
 	if _, err := p.pool.Exec(ctx, `
 		UPDATE rule_review_plan
@@ -1118,42 +1201,6 @@ func (p *PostgresAdmin) signRuleReviewCoverage(
 			scopeJSON,
 			notes,
 			accountID,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO rule_coverage_attestation (
-				release_id, rule_type, scope, batch_id,
-				source_snapshot_sha256, reviewed_by, notes,
-				review_plan_id
-			)
-			SELECT plan.release_id, $2, $3::jsonb, plan.batch_id,
-			       plan.source_snapshot_sha256, $4, $5, plan.plan_id
-			FROM rule_review_plan plan
-			WHERE plan.plan_id = $1
-			ON CONFLICT (release_id, rule_type, scope_key) DO NOTHING`,
-			planID,
-			ruleType,
-			scopeJSON,
-			accountID,
-			notes,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO rule_coverage (
-				release_id, rule_type, scope, status,
-				covered_data_sources, notes
-			)
-			SELECT plan.release_id, $2, $3::jsonb, 'FULL',
-			       jsonb_build_array('review_plan:' || plan.plan_id), $4
-			FROM rule_review_plan plan
-			WHERE plan.plan_id = $1
-			ON CONFLICT (release_id, rule_type, scope_key) DO NOTHING`,
-			planID,
-			ruleType,
-			scopeJSON,
-			notes,
 		); err != nil {
 			return err
 		}
@@ -1366,7 +1413,7 @@ func (p *PostgresAdmin) loadRuleReviewPlanByID(
 	var plan RuleReviewPlan
 	var summary []byte
 	if err := p.pool.QueryRow(ctx, `
-		SELECT plan_id, batch_id::text, release_id,
+		SELECT plan_id, batch_id::text,
 		       source_snapshot_sha256, review_policy_version,
 		       plan_sha256, revision, status, summary
 		FROM rule_review_plan
@@ -1375,7 +1422,6 @@ func (p *PostgresAdmin) loadRuleReviewPlanByID(
 	).Scan(
 		&plan.PlanID,
 		&plan.BatchID,
-		&plan.ReleaseID,
 		&plan.SourceSnapshotSHA256,
 		&plan.ReviewPolicyVersion,
 		&plan.PlanSHA256,
@@ -1576,9 +1622,13 @@ func (p *PostgresAdmin) loadRuleReviewPlanByID(
 	if err != nil {
 		return RuleReviewPlan{}, err
 	}
-	plan.OmissionAuditStatus = "COMPLETE"
-	plan.AuditFindingCount = 0
-	plan.AuditUnresolvedCount = 0
+	if err := p.loadRuleOmissionAuditStatus(
+		ctx,
+		plan.BatchID,
+		&plan,
+	); err != nil {
+		return RuleReviewPlan{}, err
+	}
 	clusters, err := p.ListBindingExceptionClusters(ctx, plan.BatchID)
 	if err != nil {
 		return RuleReviewPlan{}, err

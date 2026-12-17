@@ -760,6 +760,7 @@ message BindingExceptionClusterView {
   string suggestion_rationale = 21;
   string suggestion_status = 22;
   string suggestion_model_id = 23;
+  string data_revision_id = 24;
 }
 
 message ListBindingExceptionClustersRequest {

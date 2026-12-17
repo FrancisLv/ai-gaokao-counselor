@@ -45,12 +45,12 @@ class CharterRuleProgressIntegrationTests(unittest.TestCase):
             conn.execute(
                 """
                 INSERT INTO rule_extraction_batch (
-                    batch_id, release_id, source_snapshot_sha256,
+                        batch_id, source_snapshot_sha256,
                     prompt_template_key, prompt_template_version,
                     response_schema_key, response_schema_version,
                     model_id, created_by
                 ) VALUES (
-                    %s::uuid, %s, %s,
+                        %s::uuid, %s,
                     'm8_rule_extract_units', 'v5',
                     'm8_rule_extract_units_v4', 'v1',
                     'deepseek-v4-pro', 'test'
@@ -58,7 +58,6 @@ class CharterRuleProgressIntegrationTests(unittest.TestCase):
                 """,
                 (
                     self.batch_id,
-                    self.release_id,
                     "b" * 64,
                 ),
             )
@@ -231,11 +230,6 @@ class CharterRuleProgressIntegrationTests(unittest.TestCase):
                     extraction_version="source-unit-v3",
                     extractor=FailingExtractor(),
                 ),
-            ),
-            patch.object(
-                WORKER,
-                "ensure_import_release",
-                return_value="target-release",
             ),
             patch.object(
                 WORKER,

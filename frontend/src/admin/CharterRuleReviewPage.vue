@@ -2452,7 +2452,7 @@ function parseDiagnosticLocation(
           <button
             type="button"
             class="secondary"
-            :disabled="busy || !selectedBatch"
+            :disabled="busy || !latestRuleSet"
             @click="samplingOpen = true"
           >
             省份投影与抽样
@@ -4528,8 +4528,8 @@ function parseDiagnosticLocation(
     </div>
 
     <RuleBindingSamplingPanel
-      v-if="samplingOpen && selectedBatch"
-      :release-id="selectedBatch.releaseId"
+      v-if="samplingOpen && latestRuleSet"
+      :rule-set-id="latestRuleSet.rule_set_id"
       :can-review="canReview"
       @close="samplingOpen = false"
     />

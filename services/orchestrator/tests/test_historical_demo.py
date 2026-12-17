@@ -28,8 +28,8 @@ class HistoricalPostgresTests(RunLifecyclePostgresTest):
         conn = await self._connect()
         try:
             school = await (await conn.execute(
-                """INSERT INTO university (name, province, release_id)
-                   VALUES ('测试院校', '湖南', %s) RETURNING id""", (release_id,),
+                """INSERT INTO university (name, province)
+                   VALUES ('测试院校', '湖南') RETURNING id""",
             )).fetchone()
             value = demo_manifest() if manifest is None else manifest
             if value.get("historical_demo", {}).get("schools"):
@@ -45,10 +45,18 @@ class HistoricalPostgresTests(RunLifecyclePostgresTest):
             )
             await conn.execute(
                 """INSERT INTO enrollment_plan (
-                       university_id, university_name, release_id, province, year,
+                       university_id, university_name, province, year,
                        category, batch, major_group, major_name, plan_count)
-                   VALUES (%s, '测试院校', %s, '湖南', 2025, '物理类', '本科批', %s, '物理学', 5)""",
-                (school["id"], release_id, group),
+                   VALUES (%s, '测试院校', '湖南', 2025, '物理类', '本科批', %s, '物理学', 5)""",
+                (school["id"], group),
+            )
+            await conn.execute(
+                """
+                SELECT ensure_admission_data_revision(
+                    '湖南', 2025, '物理类', '本科批',
+                    'HISTORICAL_DEMO_TEST'
+                )
+                """
             )
         finally:
             await conn.close()
@@ -62,6 +70,7 @@ class HistoricalPostgresTests(RunLifecyclePostgresTest):
             principal_id="demo-test-owner", session_id=None, task_kind="GENERATE_PLAN",
             idempotency_key=str(uuid4()), input=StructuredProfileInput(
                 province="湖南", application_year=2025, category="物理类",
+                batch="本科批",
                 score=580, subjects=("物理", "化学", "生物"),
             ),
         )

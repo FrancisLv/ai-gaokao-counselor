@@ -49,19 +49,19 @@ class RuleWorkerLeaseIntegrationTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO rule_extraction_batch (
-                        batch_id, release_id, source_snapshot_sha256,
+                        batch_id, source_snapshot_sha256,
                         prompt_template_key, prompt_template_version,
                         response_schema_key, response_schema_version,
                         model_id, created_by,
                         extraction_contract_version
                     ) VALUES (
-                        %s::uuid, %s, %s, 'm8_rule_extract_units', 'v2',
+                        %s::uuid, %s, 'm8_rule_extract_units', 'v2',
                         'm8_rule_extract_units_v1', 'v1',
                         'test-model', 'test',
                         'SOURCE_UNIT_COVERAGE_V1'
                     )
                     """,
-                    (batch_id, release_id, "d" * 64),
+                    (batch_id, "d" * 64),
                 )
                 for current_rule_set_id, revision in (
                     (rule_set_id, 1),

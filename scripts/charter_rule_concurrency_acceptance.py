@@ -87,7 +87,7 @@ def load_batch(conn, batch_id: str) -> dict[str, Any]:
     batch_id = _parse_batch_id(batch_id)
     row = conn.execute(
         """
-        SELECT batch_id::text, release_id,
+        SELECT batch_id::text,
                btrim(source_snapshot_sha256::text) AS source_snapshot_sha256,
                status, prompt_template_key, prompt_template_version,
                response_schema_key, response_schema_version, model_id,

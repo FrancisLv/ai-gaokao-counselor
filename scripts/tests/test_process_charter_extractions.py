@@ -201,7 +201,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                 return_value=AliasConnection(),
             ),
         ):
-            loader = MODULE.projection_adapter_loader("postgresql://test", "release-1")
+            loader = MODULE.projection_adapter_loader("postgresql://test")
             adapter = loader("湖南", 2025)
 
         self.assertEqual(adapter.normalize_major_name("农学"), "农学(师范)")
@@ -247,7 +247,8 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         binding = {
             "template_id": template["template_id"],
             "condition": "color_weak",
-            "release_id": "release-1",
+            "rule_set_id": "00000000-0000-0000-0000-000000000010",
+            "data_revision_id": "adr_000000000000000000000001",
             "province": "湖南",
             "application_year": 2025,
             "category": "物理类",
@@ -410,7 +411,6 @@ class CharterExtractionWorkerTests(unittest.TestCase):
 
         aliases = MODULE.load_binding_alias_resolutions(
             FakeConnection(),
-            release_id="release-hunan",
             province="湖南",
             application_year=2025,
         )
@@ -995,11 +995,6 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             ),
             patch.object(
                 MODULE,
-                "ensure_import_release",
-                return_value="target-release",
-            ),
-            patch.object(
-                MODULE,
                 "load_profile_fields",
                 return_value={"field": {}},
             ),
@@ -1061,7 +1056,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             ),
             patch.object(
                 MODULE,
-                "ensure_import_release",
+                "load_profile_fields",
                 side_effect=MODULE.psycopg.OperationalError(
                     "database unavailable"
                 ),
@@ -1129,7 +1124,6 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             patch.object(MODULE, "chunk_text", return_value=["第一章 总则"]),
             patch.object(MODULE, "extraction_chunks", return_value=[{"chunk_id": "c1"}]),
             patch.object(MODULE, "source_snapshot_sha256", return_value="a" * 64),
-            patch.object(MODULE, "ensure_import_release", return_value="target-release"),
             patch.object(MODULE, "load_profile_fields", return_value={"field": {}}),
             patch.object(
                 MODULE,
@@ -1665,11 +1659,6 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             ),
             patch.object(
                 MODULE,
-                "ensure_import_release",
-                return_value="target-release",
-            ),
-            patch.object(
-                MODULE,
                 "load_profile_fields",
                 return_value={"field": {"value_type": "STRING"}},
             ),
@@ -2040,11 +2029,6 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             ),
             patch.object(
                 MODULE,
-                "ensure_import_release",
-                return_value="target-release",
-            ),
-            patch.object(
-                MODULE,
                 "load_profile_fields",
                 return_value={"field": {"value_type": "STRING"}},
             ),
@@ -2121,11 +2105,6 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                 MODULE,
                 "resolve_extraction_version",
                 return_value=selected,
-            ),
-            patch.object(
-                MODULE,
-                "ensure_import_release",
-                return_value="target-release",
             ),
             patch.object(
                 MODULE,

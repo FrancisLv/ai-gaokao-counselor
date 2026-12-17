@@ -6767,7 +6767,8 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         projection = project_rule_template(
             template,
-            release_id="release-new-plan",
+            rule_set_id="rule-set-new-plan",
+            data_revision_id="revision-new-plan",
             plan_rows=[
                 *original_plan,
                 {

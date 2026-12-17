@@ -136,6 +136,15 @@ func (p *PostgresAdmin) ListMajorClassResolutions(
 		                 resolution.application_year
 		             AND resolution.normalized_class_name =
 		                 ANY(template.source_major_names)
+		             AND binding.data_revision_id = (
+		                 SELECT current.revision_id
+		                 FROM admission_data_current_revision current
+		                 WHERE current.province = binding.province
+		                   AND current.application_year =
+		                       binding.application_year
+		                   AND current.category = binding.category
+		                   AND current.batch = binding.batch
+		             )
 		       ) AS impact_major_group_count
 		FROM ranked resolution
 		JOIN university ON university.id = resolution.university_id

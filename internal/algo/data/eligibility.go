@@ -58,6 +58,7 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 	var manifestRuleSetIDs []string
 	var manifestRuleVersionKeys []string
 	var manifestSnapshotSHAs []string
+	var dataRevisionSetID string
 	err = r.d.pool.QueryRow(ctx, `
 		SELECT
 		    COALESCE((
@@ -94,7 +95,14 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 		        WHERE release_id = $1
 		          AND province = $2
 		          AND application_year = $3
-		    ), ARRAY[]::text[])`,
+		    ), ARRAY[]::text[]),
+		    COALESCE((
+		        SELECT data_revision_set_id
+		        FROM rule_province_activation
+		        WHERE release_id = $1
+		          AND province = $2
+		          AND application_year = $3
+		    ), '')`,
 		releaseID,
 		scope.Province,
 		scope.ApplicationYear,
@@ -104,6 +112,7 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 		&manifestRuleSetIDs,
 		&manifestRuleVersionKeys,
 		&manifestSnapshotSHAs,
+		&dataRevisionSetID,
 	)
 	if err != nil {
 		return biz.EligibilityRuleSet{}, err
@@ -113,6 +122,23 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 		manifestSHA256 == strings.Repeat("0", 64) ||
 		len(manifestRuleSetIDs) == 0 ||
 		len(manifestSnapshotSHAs) == 0 {
+		return biz.EligibilityRuleSet{
+			ReleaseStatus:             status,
+			ReleaseScopeSupported:     scopeSupported,
+			ProvinceActivationChecked: true,
+			ProvinceActivated:         false,
+		}, nil
+	}
+	var currentDataRevisionSetID string
+	if err := r.d.pool.QueryRow(ctx, `
+		SELECT admission_data_province_revision_set_id($1, $2)`,
+		scope.Province,
+		scope.ApplicationYear,
+	).Scan(&currentDataRevisionSetID); err != nil {
+		return biz.EligibilityRuleSet{}, err
+	}
+	if dataRevisionSetID == "" ||
+		dataRevisionSetID != currentDataRevisionSetID {
 		return biz.EligibilityRuleSet{
 			ReleaseStatus:             status,
 			ReleaseScopeSupported:     scopeSupported,
@@ -254,9 +280,28 @@ func (r *eligibilityRepo) LoadEligibilityRuleSet(
 		       application_year, category, batch, major_group,
 		       major_code, major_name, reason_code
 		FROM rule_manual_exclusion
-		WHERE release_id = $1
+		WHERE rule_set_id::text = ANY($1::text[])
+		  AND data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = rule_manual_exclusion.province
+		        AND current.application_year =
+		            rule_manual_exclusion.application_year
+		        AND current.category =
+		            rule_manual_exclusion.category
+		        AND current.batch =
+		            rule_manual_exclusion.batch
+		  )
+		  AND province = $2
+		  AND application_year = $3
+		  AND category = $4
+		  AND batch = $5
 		ORDER BY province, category, batch, major_group, major_code`,
-		releaseID,
+		manifestRuleSetIDs,
+		scope.Province,
+		scope.ApplicationYear,
+		scope.Category,
+		scope.Batch,
 	)
 	if err != nil {
 		return biz.EligibilityRuleSet{}, err
@@ -318,16 +363,16 @@ func currentReleaseProvinceRuleSetIDs(
 ) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		SELECT DISTINCT ruleset.rule_set_id::text
-		FROM charter_rule_set ruleset
-		JOIN rule_extraction_batch batch
-		  ON batch.batch_id = ruleset.batch_id
+		FROM release_charter_rule_set link
+		JOIN charter_rule_set ruleset
+		  ON ruleset.rule_set_id = link.rule_set_id
 		JOIN charter_rule_set_candidate member
 		  ON member.rule_set_id = ruleset.rule_set_id
 		JOIN rule_extraction_candidate candidate
 		  ON candidate.candidate_id = member.candidate_id
 		JOIN rule_template template
 		  ON template.template_id = candidate.rule_template_id
-		WHERE batch.release_id = $1
+		WHERE link.release_id = $1
 		  AND ruleset.status = 'PUBLISHED'
 		  AND $2 = ANY(ruleset.selected_provinces)
 		  AND template.application_year = $3

@@ -260,7 +260,8 @@ def template_snapshot_sha256(template: dict[str, Any]) -> str:
 def projection_dependency_sha256(
     *,
     template: dict[str, Any],
-    release_id: str,
+    rule_set_id: str,
+    data_revision_id: str,
     province: str,
     category: str,
     batch: str,
@@ -280,7 +281,8 @@ def projection_dependency_sha256(
     return _sha256_json(
         {
             "template_sha256": template_snapshot_sha256(template),
-            "release_id": release_id,
+            "rule_set_id": rule_set_id,
+            "data_revision_id": data_revision_id,
             "province": province,
             "application_year": int(template["application_year"]),
             "category": category,
@@ -443,7 +445,8 @@ def projection_sha256_for_binding(
 def project_rule_template(
     template: dict[str, Any],
     *,
-    release_id: str,
+    rule_set_id: str = "",
+    data_revision_id: str = "",
     plan_rows: list[dict[str, Any]],
     adapter_loader: Callable[[str, int], ProvinceAdapter] = load_province_adapter,
     major_class_resolutions: dict[
@@ -484,6 +487,14 @@ def project_rule_template(
     resolutions = major_class_resolutions or {}
     for province, category, batch in sorted(grouped):
         rows = grouped[(province, category, batch)]
+        scope_data_revision_id = str(
+            (supported_grouped.get((province, category, batch)) or rows)[0].get(
+                "data_revision_id"
+            )
+            or rows[0].get("data_revision_id")
+            or data_revision_id
+            or ""
+        )
         supported_rows = supported_grouped.get(
             (province, category, batch),
             [],
@@ -524,7 +535,8 @@ def project_rule_template(
         binding = bind_rule_template(
             expanded_template,
             plan_rows=binding_rows,
-            release_id=release_id,
+            rule_set_id=rule_set_id,
+            data_revision_id=scope_data_revision_id,
             province=province,
             category=category,
             batch=batch,
@@ -532,7 +544,8 @@ def project_rule_template(
         )
         dependency_sha256 = projection_dependency_sha256(
             template=template,
-            release_id=release_id,
+            rule_set_id=rule_set_id,
+            data_revision_id=scope_data_revision_id,
             province=province,
             category=category,
             batch=batch,

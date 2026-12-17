@@ -602,8 +602,14 @@ def load_template_plan_rows(
                    plan.category, plan.batch,
                    plan.major_group, plan.major_code, plan.major_name,
                    plan.plan_program_type,
-                   COALESCE(catalog.major_note, '') AS major_note
+                   COALESCE(catalog.major_note, '') AS major_note,
+                   current.revision_id AS data_revision_id
             FROM enrollment_plan plan
+            JOIN admission_data_current_revision current
+              ON current.province = plan.province
+             AND current.application_year = plan.year
+             AND current.category = plan.category
+             AND current.batch = plan.batch
             LEFT JOIN major catalog ON catalog.id = plan.major_id
             WHERE plan.university_id = %s
               AND plan.year = %s
@@ -694,65 +700,6 @@ def load_published_extraction_skill(conn) -> str:
     return str(row["content"]) if row else ""
 
 
-def ensure_import_release(
-    conn,
-    pending: list[dict[str, Any]],
-    all_chunks: list[dict[str, Any]],
-) -> str:
-    import_id = pending[0]["import_id"]
-    snapshot = source_snapshot_sha256(all_chunks)
-    digest = sha256_text(import_id + "\0" + snapshot)
-    release_id = "rel_charter_import_" + digest[:20]
-    manifest = {
-        "kind": "CHARTER_IMPORT",
-        "import_id": import_id,
-        "document_count": len(pending),
-        "chunk_count": len(all_chunks),
-    }
-    conn.execute(
-        """
-        INSERT INTO release (
-            release_id, status, manifest, manifest_sha256
-        ) VALUES (%s, 'STAGING', %s, %s)
-        ON CONFLICT (release_id) DO NOTHING
-        """,
-        (release_id, Jsonb(manifest), digest),
-    )
-    scopes = {
-        (province, item["application_year"], category, batch)
-        for item in pending
-        for province in item["provinces"]
-        for category in item["categories"]
-        for batch in item["batches"]
-    }
-    for province, application_year, category, batch in sorted(scopes):
-        conn.execute(
-            """
-            INSERT INTO release_scope (
-                release_id, province, application_year, category, batch
-            ) VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT DO NOTHING
-            """,
-            (
-                release_id,
-                province,
-                application_year,
-                category,
-                batch,
-            ),
-        )
-    for item in pending:
-        conn.execute(
-            """
-            INSERT INTO release_charter_revision (release_id, revision_id)
-            VALUES (%s, %s::uuid)
-            ON CONFLICT DO NOTHING
-            """,
-            (release_id, item["revision_id"]),
-        )
-    return release_id
-
-
 def complete_extraction_batch(
     dsn: str,
     batch_id: str,
@@ -784,7 +731,6 @@ def complete_extraction_batch(
 def find_resumable_extraction_batch(
     dsn: str,
     *,
-    release_id: str,
     snapshot_sha256: str,
     prompt_key: str,
     prompt_version: str,
@@ -812,12 +758,11 @@ def find_resumable_extraction_batch(
                    batch_concurrency
             FROM rule_extraction_batch
             WHERE status = 'EXTRACTING'
-              AND release_id = %s
               AND source_snapshot_sha256 = %s
             ORDER BY created_at, batch_id
             FOR UPDATE
             """,
-            (release_id, snapshot_sha256),
+            (snapshot_sha256,),
         ).fetchall()
         if not rows:
             return None
@@ -937,11 +882,11 @@ def mark_extracted(
     *,
     item: dict[str, Any],
     extraction_batch_id: str,
-    release_id: str,
+    config_release_id: str,
     chunks: list[dict[str, Any]],
 ) -> None:
     payload = {
-        "release_id": release_id,
+        "config_release_id": config_release_id,
         "rule_extraction_batch_id": extraction_batch_id,
         "chunks": chunks,
     }
@@ -997,7 +942,7 @@ def mark_extracted(
             %s, %s::uuid, 'EXTRACTION_COMPLETED',
             'charter-extraction-worker',
             jsonb_build_object(
-                'release_id', %s::text,
+                'config_release_id', %s::text,
                 'rule_extraction_batch_id', %s::text
             )
         )
@@ -1005,7 +950,7 @@ def mark_extracted(
         (
             item["import_id"],
             item["revision_id"],
-            release_id,
+            config_release_id,
             extraction_batch_id,
         ),
     )
@@ -1313,7 +1258,7 @@ def persist_rule_template_binding(
                 activated_by = NULL,
                 activation_reason = 'PROJECTION_CHANGED',
                 updated_at = clock_timestamp()
-            WHERE release_id = %s
+            WHERE %s::text = ANY(rule_set_ids)
               AND province = %s
               AND application_year = %s
               AND status = 'ACTIVE'
@@ -1321,7 +1266,7 @@ def persist_rule_template_binding(
                   SELECT 1
                   FROM rule_template_plan_binding existing
                   WHERE existing.template_id = %s
-                    AND existing.release_id = %s
+                    AND existing.rule_set_id = %s::uuid
                     AND existing.province = %s
                     AND existing.application_year = %s
                     AND existing.category = %s
@@ -1331,11 +1276,11 @@ def persist_rule_template_binding(
               )
             """,
             (
-                binding["release_id"],
+                binding["rule_set_id"],
                 binding["province"],
                 binding["application_year"],
                 binding["template_id"],
-                binding["release_id"],
+                binding["rule_set_id"],
                 binding["province"],
                 binding["application_year"],
                 binding["category"],
@@ -1346,7 +1291,8 @@ def persist_rule_template_binding(
         binding_id = conn.execute(
             """
             INSERT INTO rule_template_plan_binding (
-                template_id, release_id, province, application_year,
+                template_id, rule_set_id, data_revision_id,
+                province, application_year,
                 category, batch, status, matched_offers,
                 missing_major_names, ambiguous_major_names, notes,
                 adapter_version, adapter_sha256,
@@ -1358,15 +1304,16 @@ def persist_rule_template_binding(
                 major_class_diagnostics,
                 projected_at
             ) VALUES (
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s::uuid[], %s, %s,
+                %s, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s::uuid[],
+                %s, %s,
                 CASE WHEN %s::text IS NULL
                      THEN NULL
                      ELSE clock_timestamp()
                 END
             )
             ON CONFLICT (
-                template_id, release_id, province,
+                template_id, rule_set_id, data_revision_id, province,
                 application_year, category, batch
             ) DO UPDATE SET
                 status = EXCLUDED.status,
@@ -1393,7 +1340,8 @@ def persist_rule_template_binding(
             """,
             (
                 binding["template_id"],
-                binding["release_id"],
+                binding["rule_set_id"],
+                binding["data_revision_id"],
                 binding["province"],
                 binding["application_year"],
                 binding["category"],
@@ -1426,7 +1374,8 @@ def persist_rule_template_binding(
             conn.execute(
                 """
                 INSERT INTO rule_binding_exception_cluster (
-                    cluster_id, release_id, province, application_year,
+                    cluster_id, data_revision_id, province,
+                    application_year,
                     category, batch, kind, source_major_name,
                     adapter_version, adapter_sha256
                 ) VALUES (
@@ -1439,7 +1388,7 @@ def persist_rule_template_binding(
                 """,
                 (
                     cluster["cluster_id"],
-                    binding["release_id"],
+                    binding["data_revision_id"],
                     binding["province"],
                     binding["application_year"],
                     binding["category"],
@@ -1461,6 +1410,123 @@ def persist_rule_template_binding(
             )
         conn.commit()
         return binding_id
+
+
+def refresh_rule_set_advisory_bindings(
+    dsn: str,
+    rule_set_id: str,
+) -> int:
+    """Materialize approved named-major advisories for the current data."""
+    inserted = 0
+    with psycopg.connect(
+        dsn,
+        row_factory=dict_row,
+        autocommit=False,
+    ) as conn:
+        advisories = conn.execute(
+            """
+            SELECT advisory.advisory_id::text,
+                   advisory.major_names,
+                   advisory.content_sha256::text,
+                   revision.university_id,
+                   revision.application_year,
+                   ruleset.selected_provinces
+            FROM charter_rule_set_advisory member
+            JOIN charter_rule_set ruleset
+              ON ruleset.rule_set_id = member.rule_set_id
+            JOIN eligibility_advisory advisory
+              ON advisory.advisory_id = member.advisory_id
+            JOIN charter_revision revision
+              ON revision.revision_id = advisory.revision_id
+            WHERE member.rule_set_id = %s::uuid
+              AND advisory.review_status = 'APPROVED'
+              AND advisory.scope_basis = 'NAMED_MAJORS'
+            ORDER BY advisory.advisory_id
+            """,
+            (rule_set_id,),
+        ).fetchall()
+        for advisory in advisories:
+            plans = conn.execute(
+                """
+                SELECT DISTINCT
+                       plan.province, plan.year, plan.category,
+                       plan.batch, plan.major_group, plan.major_code,
+                       plan.major_name,
+                       current.revision_id AS data_revision_id
+                FROM enrollment_plan plan
+                JOIN admission_data_current_revision current
+                  ON current.province = plan.province
+                 AND current.application_year = plan.year
+                 AND current.category = plan.category
+                 AND current.batch = plan.batch
+                WHERE plan.university_id = %s
+                  AND plan.year = %s
+                  AND plan.province = ANY(%s::text[])
+                  AND plan.major_name = ANY(%s::text[])
+                  AND plan.plan_program_type = 'NORMAL'
+                ORDER BY plan.province, plan.category, plan.batch,
+                         plan.major_group, plan.major_code
+                """,
+                (
+                    int(advisory["university_id"]),
+                    int(advisory["application_year"]),
+                    list(advisory["selected_provinces"]),
+                    list(advisory["major_names"]),
+                ),
+            ).fetchall()
+            for plan in plans:
+                dependency = json.dumps(
+                    {
+                        "version": "eligibility-advisory-binding-v1",
+                        "advisory_sha256": str(
+                            advisory["content_sha256"]
+                        ),
+                        "province": str(plan["province"]),
+                        "application_year": int(plan["year"]),
+                        "category": str(plan["category"]),
+                        "batch": str(plan["batch"]),
+                        "major_group": str(plan["major_group"]),
+                        "major_code": str(plan["major_code"]),
+                        "major_name": str(plan["major_name"]),
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                )
+                dependency_sha256 = hashlib.sha256(
+                    dependency.encode("utf-8")
+                ).hexdigest()
+                cursor = conn.execute(
+                    """
+                    INSERT INTO eligibility_advisory_binding (
+                        advisory_binding_id, rule_set_id, advisory_id,
+                        data_revision_id, province, application_year,
+                        category, batch, major_group, major_code,
+                        major_name, dependency_sha256
+                    ) VALUES (
+                        %s::uuid, %s::uuid, %s::uuid, %s, %s, %s,
+                        %s, %s, %s, %s, %s, %s
+                    )
+                    ON CONFLICT DO NOTHING
+                    """,
+                    (
+                        str(uuid4()),
+                        rule_set_id,
+                        str(advisory["advisory_id"]),
+                        str(plan["data_revision_id"]),
+                        str(plan["province"]),
+                        int(plan["year"]),
+                        str(plan["category"]),
+                        str(plan["batch"]),
+                        str(plan["major_group"]),
+                        str(plan["major_code"]),
+                        str(plan["major_name"]),
+                        dependency_sha256,
+                    ),
+                )
+                inserted += max(cursor.rowcount, 0)
+        conn.commit()
+    return inserted
 
 
 def attach_rule_template_bindings(
@@ -1559,7 +1625,6 @@ def _province_adapter_for_prepared(
 def load_binding_alias_resolutions(
     conn,
     *,
-    release_id: str,
     province: str,
     application_year: int,
 ) -> dict[str, str]:
@@ -1570,14 +1635,19 @@ def load_binding_alias_resolutions(
         FROM rule_binding_exception_cluster cluster
         JOIN rule_binding_exception_resolution resolution
           ON resolution.cluster_id = cluster.cluster_id
-        WHERE cluster.release_id = %s
-          AND cluster.province = %s
+        JOIN admission_data_current_revision current
+          ON current.revision_id = cluster.data_revision_id
+         AND current.province = cluster.province
+         AND current.application_year = cluster.application_year
+         AND current.category = cluster.category
+         AND current.batch = cluster.batch
+        WHERE cluster.province = %s
           AND cluster.application_year = %s
           AND cluster.status = 'RESOLVED'
           AND resolution.resolution_kind = 'ALIAS_TO_MAJOR'
         ORDER BY cluster.cluster_id
         """,
-        (release_id, province, int(application_year)),
+        (province, int(application_year)),
     ).fetchall()
     aliases: dict[str, str] = {}
     for row in rows:
@@ -1602,7 +1672,6 @@ def load_binding_alias_resolutions(
 def load_confirmed_no_plan_matches(
     conn,
     *,
-    release_id: str,
     province: str,
     application_year: int,
     category: str,
@@ -1614,8 +1683,13 @@ def load_confirmed_no_plan_matches(
             FROM rule_binding_exception_cluster cluster
             JOIN rule_binding_exception_resolution resolution
               ON resolution.cluster_id = cluster.cluster_id
-            WHERE cluster.release_id = %s
-              AND cluster.province = %s
+            JOIN admission_data_current_revision current
+              ON current.revision_id = cluster.data_revision_id
+             AND current.province = cluster.province
+             AND current.application_year = cluster.application_year
+             AND current.category = cluster.category
+             AND current.batch = cluster.batch
+            WHERE cluster.province = %s
               AND cluster.application_year = %s
               AND cluster.category = %s
               AND cluster.batch = %s
@@ -1623,7 +1697,6 @@ def load_confirmed_no_plan_matches(
               AND resolution.resolution_kind = 'NO_PLAN_MATCH_CONFIRMED'
             """,
             (
-                release_id,
                 province,
                 int(application_year),
                 category,
@@ -1636,13 +1709,12 @@ def load_confirmed_no_plan_matches(
     }
 
 
-def projection_adapter_loader(dsn: str, release_id: str):
+def projection_adapter_loader(dsn: str):
     def load(province: str, application_year: int):
         adapter = load_province_adapter(province, application_year)
         with psycopg.connect(dsn, row_factory=dict_row) as conn:
             aliases = load_binding_alias_resolutions(
                 conn,
-                release_id=release_id,
                 province=province,
                 application_year=application_year,
             )
@@ -1928,12 +2000,10 @@ def process_charter_batch(
             row_factory=dict_row,
             autocommit=False,
         ) as conn:
-            release_id = ensure_import_release(
+            profile_fields = load_profile_fields(
                 conn,
-                [prepared["item"] for prepared in prepared_items],
-                all_chunk_rows,
+                config_release_id,
             )
-            profile_fields = load_profile_fields(conn, release_id)
             extraction_skill = load_published_extraction_skill(conn)
             expected_skill = expected_extraction_skill_sha256.strip()
             if expected_skill and expected_skill != "0" * 64:
@@ -1962,7 +2032,6 @@ def process_charter_batch(
                     province_adapter = province_adapter.with_major_aliases(
                         load_binding_alias_resolutions(
                             conn,
-                            release_id=release_id,
                             province=province,
                             application_year=province_adapter.application_year,
                         )
@@ -1986,7 +2055,6 @@ def process_charter_batch(
         if is_source_unit_extraction:
             existing_batch = find_resumable_extraction_batch(
                 dsn,
-                release_id=release_id,
                 snapshot_sha256=snapshot,
                 prompt_key=resolved_prompt_key,
                 prompt_version=resolved_prompt_version,
@@ -2006,7 +2074,6 @@ def process_charter_batch(
             extraction_batch_id, session_id, run_id = create_batch(
                 dsn,
                 config_release_id=config_release_id,
-                target_release_id=release_id,
                 snapshot_sha256=snapshot,
                 model_id=model_id,
                 created_by=created_by,
@@ -2239,7 +2306,7 @@ def process_charter_batch(
                         conn,
                         item=item,
                         extraction_batch_id=extraction_batch_id,
-                        release_id=release_id,
+                        config_release_id=config_release_id,
                         chunks=prepared["chunk_rows"],
                     )
 
@@ -2274,14 +2341,14 @@ def process_charter_batch(
                         conn,
                         item=item,
                         extraction_batch_id=extraction_batch_id,
-                        release_id=release_id,
+                        config_release_id=config_release_id,
                         chunks=prepared["chunk_rows"],
                     )
             results.append(
                 {
                     "import_id": item["import_id"],
                     "revision_id": item["revision_id"],
-                    "release_id": release_id,
+                    "config_release_id": config_release_id,
                     "rule_extraction_batch_id": extraction_batch_id,
                     "chunk_count": len(prepared["chunks"]),
                     "candidate_count": len(rows),
@@ -2523,13 +2590,10 @@ def claim_charter_rule_projection_job(
             SELECT job.job_id::text, job.rule_set_id::text,
                    job.lease_epoch, job.deadline_at,
                    ruleset.batch_id::text, ruleset.doc_id,
-                   ruleset.selected_provinces,
-                   batch.release_id
+                   ruleset.selected_provinces
             FROM charter_rule_projection_job job
             JOIN charter_rule_set ruleset
               ON ruleset.rule_set_id = job.rule_set_id
-            JOIN rule_extraction_batch batch
-              ON batch.batch_id = ruleset.batch_id
             WHERE (
                 job.status = 'QUEUED'
                 OR (
@@ -2735,23 +2799,26 @@ def process_charter_rule_projection_jobs_once(
                     )
                 projection = project_rule_template(
                     template,
-                    release_id=job["release_id"],
+                    rule_set_id=job["rule_set_id"],
                     plan_rows=plan_rows,
-                    adapter_loader=projection_adapter_loader(
-                        args.dsn,
-                        job["release_id"],
-                    ),
+                    adapter_loader=projection_adapter_loader(args.dsn),
                     major_class_resolutions=major_class_resolutions,
                 )
                 deferred.extend(projection["deferred"])
                 for binding in projection["bindings"]:
+                    if (
+                        not binding.get("rule_set_id")
+                        or not binding.get("data_revision_id")
+                    ):
+                        raise ValueError(
+                            "PROJECTION_REVISION_IDENTITY_REQUIRED"
+                        )
                     with psycopg.connect(
                         args.dsn,
                         row_factory=dict_row,
                     ) as conn:
                         confirmed_no_match = load_confirmed_no_plan_matches(
                             conn,
-                            release_id=job["release_id"],
                             province=str(binding["province"]),
                             application_year=int(
                                 binding["application_year"]
@@ -2836,6 +2903,10 @@ def process_charter_rule_projection_jobs_once(
                             suggestions=suggestions,
                             model_id=args.model_id,
                         )
+            refresh_rule_set_advisory_bindings(
+                args.dsn,
+                job["rule_set_id"],
+            )
             renew_job_lease(
                 args.dsn,
                 table="charter_rule_projection_job",
@@ -2868,13 +2939,26 @@ def process_charter_rule_projection_jobs_once(
                     WHERE member.rule_set_id = %s::uuid
                       AND member.candidate_id = candidate.candidate_id
                       AND candidate.rule_template_id = binding.template_id
-                      AND binding.release_id = %s
+                      AND binding.rule_set_id = %s::uuid
                       AND binding.province =
                           candidate.normalized_rule->'scope'->>'province'
                       AND binding.category =
                           candidate.normalized_rule->'scope'->>'category'
+                      AND binding.data_revision_id = (
+                          SELECT current.revision_id
+                          FROM admission_data_current_revision current
+                          WHERE current.province =
+                                candidate.normalized_rule->'scope'->>'province'
+                            AND current.application_year =
+                                (candidate.normalized_rule->'scope'
+                                 ->>'application_year')::int
+                            AND current.category =
+                                candidate.normalized_rule->'scope'->>'category'
+                            AND current.batch =
+                                candidate.normalized_rule->'scope'->>'batch'
+                      )
                     """,
-                    (job["rule_set_id"], job["release_id"]),
+                    (job["rule_set_id"],),
                 )
                 completed = conn.execute(
                     """
@@ -3013,7 +3097,6 @@ def claim_reextraction_job(
                        WHERE unit.job_id = job.job_id
                        ORDER BY unit.original_ordinal
                    ) AS requested_unit_ids,
-                   batch.release_id AS target_release_id,
                    batch.source_snapshot_sha256 AS batch_source_snapshot_sha256,
                    revision.revision_id::text,
                    revision.university_id,
@@ -3651,7 +3734,7 @@ def process_source_unit_reextraction(
     with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
         profile_fields = load_profile_fields(
             conn,
-            job["target_release_id"],
+            args.config_release_id,
         )
         provinces = tuple(job.get("provinces") or ())
         if len(provinces) == 1:
@@ -3670,7 +3753,6 @@ def process_source_unit_reextraction(
             province_adapter = province_adapter.with_major_aliases(
                 load_binding_alias_resolutions(
                     conn,
-                    release_id=job["target_release_id"],
                     province=provinces[0],
                     application_year=int(job["application_year"]),
                 )
@@ -3877,7 +3959,7 @@ def process_reextraction_jobs_once(
             with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
                 profile_fields = load_profile_fields(
                     conn,
-                    job["target_release_id"],
+                    args.config_release_id,
                 )
                 plan_rows, candidate_plan_text = load_candidate_plan(
                     conn,

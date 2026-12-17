@@ -14,6 +14,7 @@ RunState = Literal[
     "RUNNING",
     "WAITING_HITL",
     "EXPIRED",
+    "STALE",
     "SUCCEEDED",
     "FAILED",
     "CANCELLED",
@@ -483,6 +484,7 @@ class RunView:
     terminal_reason: str | None
     state_version: int
     release_id: str
+    data_revision_set_id: str
     confirmed_profile_version: UUID | None
     active_execution_remaining_ms: int
     cancel_requested_at: datetime | None

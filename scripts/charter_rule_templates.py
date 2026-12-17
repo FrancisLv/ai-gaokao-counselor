@@ -507,7 +507,8 @@ def _match_selector(
 
 def _binding_exception_cluster(
     *,
-    release_id: str,
+    rule_set_id: str,
+    data_revision_id: str,
     province: str,
     application_year: int,
     category: str,
@@ -518,7 +519,8 @@ def _binding_exception_cluster(
 ) -> dict[str, Any]:
     raw = json.dumps(
         {
-            "release_id": release_id,
+            "rule_set_id": rule_set_id,
+            "data_revision_id": data_revision_id,
             "province": province,
             "application_year": int(application_year),
             "category": category,
@@ -534,7 +536,8 @@ def _binding_exception_cluster(
     return {
         "cluster_id": "binding_exception_"
         + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24],
-        "release_id": release_id,
+        "rule_set_id": rule_set_id,
+        "data_revision_id": data_revision_id,
         "kind": kind,
         "source_major_name": source_major_name,
     }
@@ -544,7 +547,8 @@ def bind_rule_template(
     template: dict[str, Any],
     *,
     plan_rows: list[dict[str, Any]],
-    release_id: str,
+    rule_set_id: str,
+    data_revision_id: str,
     province: str,
     category: str,
     batch: str,
@@ -564,7 +568,8 @@ def bind_rule_template(
         return {
             "template_id": template["template_id"],
             "condition": template["condition"],
-            "release_id": release_id,
+            "rule_set_id": rule_set_id,
+            "data_revision_id": data_revision_id,
             "province": province,
             "application_year": int(template["application_year"]),
             "category": canonical_category or category,
@@ -665,7 +670,8 @@ def bind_rule_template(
     return {
         "template_id": template["template_id"],
         "condition": template["condition"],
-        "release_id": release_id,
+        "rule_set_id": rule_set_id,
+        "data_revision_id": data_revision_id,
         "province": province,
         "application_year": int(template["application_year"]),
         "category": canonical_category,

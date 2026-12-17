@@ -1025,9 +1025,9 @@ export async function suspendCharterRuleSetProvince(input: {
 }
 
 export async function listAdminRuleProvinceProjections(
-  releaseId: string,
+  ruleSetId: string,
 ): Promise<AdminRuleProvinceProjection[]> {
-  const query = new URLSearchParams({ release_id: releaseId });
+  const query = new URLSearchParams({ rule_set_id: ruleSetId });
   const response = await fetch(
     `/v1/admin/rule-province-projections?${query}`,
     { headers: headers(false, true) },
@@ -1039,11 +1039,11 @@ export async function listAdminRuleProvinceProjections(
 }
 
 export async function listAdminRuleBindingSamples(
-  releaseId: string,
+  ruleSetId: string,
   province = "",
   applicationYear = 0,
 ): Promise<AdminRuleBindingSample[]> {
-  const query = new URLSearchParams({ release_id: releaseId });
+  const query = new URLSearchParams({ rule_set_id: ruleSetId });
   if (province) query.set("province", province);
   if (applicationYear > 0) {
     query.set("application_year", String(applicationYear));
@@ -1059,7 +1059,7 @@ export async function listAdminRuleBindingSamples(
 }
 
 export async function generateAdminRuleBindingSamples(input: {
-  releaseId: string;
+  ruleSetId: string;
   province: string;
   applicationYear: number;
   policyVersion: string;
@@ -1069,7 +1069,7 @@ export async function generateAdminRuleBindingSamples(input: {
     method: "POST",
     headers: headers(true, true),
     body: JSON.stringify({
-      release_id: input.releaseId,
+      rule_set_id: input.ruleSetId,
       province: input.province,
       application_year: input.applicationYear,
       policy_version: input.policyVersion,

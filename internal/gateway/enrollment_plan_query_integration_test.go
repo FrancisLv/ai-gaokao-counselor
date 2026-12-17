@@ -40,14 +40,14 @@ func TestEnrollmentPlanQueryFiltersByBatchAndMajorGroup(t *testing.T) {
 		INSERT INTO enrollment_plan (
 			university_id, province, year, category, batch, university_code,
 			university_name, major_group, major_code, major_name,
-			plan_count, release_id
+			plan_count
 		) VALUES
 			($1, '湖南', 2025, '历史类', '本科批', $2, '专业组查询测试大学',
-			 '（315）', '11', '英语', 1, 'rel-query-test'),
+			 '（315）', '11', '英语', 1),
 			($1, '湖南', 2025, '历史类', '本科批', $2, '专业组查询测试大学',
-			 '（315）', '8', '翻译', 1, 'rel-query-test'),
+			 '（315）', '8', '翻译', 1),
 			($1, '湖南', 2025, '历史类', '本科批', $2, '专业组查询测试大学',
-			 '（421）', '11', '英语', 1, 'rel-query-test')`,
+			 '（421）', '11', '英语', 1)`,
 		universityID,
 		universityCode,
 	); err != nil {
@@ -57,10 +57,10 @@ func TestEnrollmentPlanQueryFiltersByBatchAndMajorGroup(t *testing.T) {
 		INSERT INTO enrollment_plan (
 			university_id, province, year, category, batch, university_code,
 			university_name, major_group, major_code, major_name,
-			plan_count, release_id
+			plan_count
 		) VALUES (
 			$1, '湖南', 2025, '历史类', '本科批', $2, '专业组查询测试大学',
-			'', '12', '英语', 1, 'rel-query-test'
+			'', '12', '英语', 1
 		)`,
 		universityID,
 		universityCode,

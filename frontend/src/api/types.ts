@@ -450,6 +450,7 @@ export interface RunView {
     | "RUNNING"
     | "WAITING_HITL"
     | "EXPIRED"
+    | "STALE"
     | "SUCCEEDED"
     | "FAILED"
     | "CANCELLED";
@@ -457,6 +458,7 @@ export interface RunView {
   terminalReason?: string;
   stateVersion: number | string;
   releaseId: string;
+  dataRevisionSetId?: string;
   confirmedProfileVersion?: string;
   currentInterrupt?: InterruptView;
   resultPreview?: AlgorithmPreview;
@@ -595,7 +597,7 @@ export interface AdminExtractionBatch {
 }
 
 export interface AdminRuleProvinceProjection {
-  release_id: string;
+  rule_set_id: string;
   province: string;
   application_year: number;
   projection_count: number;
@@ -613,7 +615,8 @@ export interface AdminRuleProvinceProjection {
 export interface AdminRuleBindingSample {
   sample_id: string;
   binding_id: string;
-  release_id: string;
+  rule_set_id: string;
+  data_revision_id: string;
   template_id: string;
   province: string;
   application_year: number;
@@ -1525,6 +1528,7 @@ export interface AdminRuleReviewPlan {
 export interface AdminBindingExceptionCluster {
   clusterId: string;
   releaseId: string;
+  dataRevisionId?: string;
   province: string;
   applicationYear: number;
   category: string;

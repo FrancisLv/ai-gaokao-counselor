@@ -149,7 +149,7 @@ def create_batch(
     dsn: str,
     *,
     config_release_id: str,
-    target_release_id: str,
+    target_release_id: str = "",
     snapshot_sha256: str,
     model_id: str,
     created_by: str,
@@ -168,12 +168,13 @@ def create_batch(
     session_id = str(uuid4())
     run_id = str(uuid4())
     with psycopg.connect(dsn, autocommit=False) as conn:
-        target_release = conn.execute(
-            "SELECT status FROM release WHERE release_id = %s",
-            (target_release_id,),
-        ).fetchone()
-        if target_release is None:
-            raise SystemExit("target release 不存在")
+        if target_release_id:
+            target_release = conn.execute(
+                "SELECT status FROM release WHERE release_id = %s",
+                (target_release_id,),
+            ).fetchone()
+            if target_release is None:
+                raise SystemExit("target release 不存在")
         config_release = conn.execute(
             "SELECT status FROM release WHERE release_id = %s",
             (config_release_id,),
@@ -184,19 +185,18 @@ def create_batch(
             conn.execute(
                 """
                 INSERT INTO rule_extraction_batch (
-                    release_id, source_snapshot_sha256, status,
+                    source_snapshot_sha256, status,
                     prompt_template_key, prompt_template_version,
                     response_schema_key, response_schema_version,
                     model_id, created_by, rollout_policy_version,
                     rollout_role, shadow_of_batch_id, batch_concurrency
                 ) VALUES (
-                    %s, %s, 'EXTRACTING', %s, %s, %s, %s, %s, %s,
+                    %s, 'EXTRACTING', %s, %s, %s, %s, %s, %s,
                     NULLIF(%s, ''), %s, NULLIF(%s, '')::uuid, %s
                 )
                 RETURNING batch_id
                 """,
                 (
-                    target_release_id,
                     snapshot_sha256,
                     prompt_key,
                     prompt_version,
@@ -234,13 +234,15 @@ def create_batch(
                 run_id,
                 session_id,
                 PRINCIPAL,
-                Jsonb(
-                    {
-                        "kind": "RULE_EXTRACT",
-                        "batch_id": batch_id,
-                        "target_release_id": target_release_id,
-                    }
-                ),
+                Jsonb({
+                    "kind": "RULE_EXTRACT",
+                    "batch_id": batch_id,
+                    **(
+                        {"target_release_id": target_release_id}
+                        if target_release_id
+                        else {}
+                    ),
+                }),
                 config_release_id,
             ),
         )

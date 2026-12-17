@@ -14,7 +14,7 @@ func (p *PostgresAdmin) ListBindingExceptionClusters(
 	batchID string,
 ) ([]BindingExceptionCluster, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT cluster.cluster_id, cluster.release_id,
+		SELECT cluster.cluster_id, cluster.data_revision_id,
 		       cluster.province, cluster.application_year,
 		       cluster.category, cluster.batch, cluster.kind,
 		       cluster.source_major_name, cluster.adapter_version,
@@ -78,6 +78,12 @@ func (p *PostgresAdmin) ListBindingExceptionClusters(
 		  ON member.cluster_id = cluster.cluster_id
 		JOIN rule_template_plan_binding binding
 		  ON binding.binding_id = member.binding_id
+		JOIN admission_data_current_revision current
+		  ON current.revision_id = cluster.data_revision_id
+		 AND current.province = cluster.province
+		 AND current.application_year = cluster.application_year
+		 AND current.category = cluster.category
+		 AND current.batch = cluster.batch
 		LEFT JOIN rule_binding_exception_resolution resolution
 		  ON resolution.cluster_id = cluster.cluster_id
 		WHERE EXISTS (
@@ -270,7 +276,7 @@ func (p *PostgresAdmin) bindingExceptionClusterByID(
 	clusterID string,
 ) (BindingExceptionCluster, error) {
 	row := p.pool.QueryRow(ctx, `
-		SELECT cluster.cluster_id, cluster.release_id,
+		SELECT cluster.cluster_id, cluster.data_revision_id,
 		       cluster.province, cluster.application_year,
 		       cluster.category, cluster.batch, cluster.kind,
 		       cluster.source_major_name, cluster.adapter_version,
@@ -353,7 +359,7 @@ func scanBindingExceptionCluster(
 	var cluster BindingExceptionCluster
 	err := row.Scan(
 		&cluster.ClusterID,
-		&cluster.ReleaseID,
+		&cluster.DataRevisionID,
 		&cluster.Province,
 		&cluster.ApplicationYear,
 		&cluster.Category,

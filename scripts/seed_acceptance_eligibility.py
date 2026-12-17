@@ -40,12 +40,12 @@ def main() -> None:
         if args.university_id <= 0:
             raise SystemExit("--university-id 必须为正整数")
         university = conn.execute(
-            "SELECT name FROM university WHERE id = %s AND release_id = %s",
-            (args.university_id, args.release_id),
+            "SELECT name FROM university WHERE id = %s",
+            (args.university_id,),
         ).fetchone()
         if university is None:
             raise SystemExit(
-                f"学校不在 release 中: {args.university_id} {args.release_id}"
+                f"学校不存在: {args.university_id}"
             )
         coverage_scope = {
             "province": "湖南",

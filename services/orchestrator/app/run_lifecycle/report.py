@@ -1177,6 +1177,9 @@ def _report_payload(
     return {
         "report_version": REPORT_VERSION,
         "generation_mode": "DETERMINISTIC",
+        "data_revision_set_id": str(
+            preview.get("data_revision_set_id") or ""
+        ),
         "sections": [
             {
                 "section_key": "plan",
@@ -1209,7 +1212,10 @@ def _report_payload(
                     "；".join(
                         (
                             f"{advisory.label}："
+                            f"{advisory.condition_text}。"
                             f"{advisory.message}"
+                            if advisory.condition_text
+                            else f"{advisory.label}：{advisory.message}"
                         )
                         for advisory in school_advisories
                     )

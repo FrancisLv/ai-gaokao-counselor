@@ -100,6 +100,23 @@ MIGRATIONS = (
     "125_rule_extraction_policy_identity_and_prefilter_evidence.sql",
     "126_skill_visual_condition_disambiguation_draft.sql",
     "127_advisory_language_kind.sql",
+    "128_release_copyable_admission_snapshots.sql",
+    "129_advisory_reextraction_feedback.sql",
+    "130_current_admission_data.sql",
+    "131_decouple_plan_revisions_and_rule_releases.sql",
+)
+
+# The curated list above predates several LLM tables required by later
+# migrations. Build the acceptance schema from the same ordered migration set
+# used by deployment so this script cannot silently miss a dependency.
+MIGRATIONS = tuple(
+    path.name
+    for path in sorted(
+        (ROOT / "migrations").glob("*.sql"),
+        key=lambda path: (int(path.name.split("_", 1)[0]), path.name),
+    )
+    if path.name == "00_schema.sql"
+    or int(path.name.split("_", 1)[0]) >= 7
 )
 
 
@@ -184,10 +201,10 @@ def main() -> None:
                 INSERT INTO enrollment_plan (
                     id, university_id, province, year, category, batch,
                     university_code, university_name, major_group,
-                    major_code, major_name, plan_count, release_id
+                    major_code, major_name, plan_count
                 ) VALUES (
                     %s, 1001, '湖南', 2025, %s, '本科批',
-                    '31', '验收测试大学', %s, %s, %s, 10, %s
+                    '31', '验收测试大学', %s, %s, %s, 10
                 )
                 """,
                 (
@@ -196,26 +213,35 @@ def main() -> None:
                     major_group,
                     major_code,
                     major_name,
-                    RELEASE_ID,
                 ),
+            )
+        for category in ("物理类", "历史类"):
+            conn.execute(
+                """
+                SELECT ensure_admission_data_revision(
+                    '湖南', 2025, %s, '本科批',
+                    'ADMIN_ACCEPTANCE'
+                )
+                """,
+                (category,),
             )
         snapshot = sha256("admin-acceptance-source-snapshot")
         batch_id = conn.execute(
             """
             INSERT INTO rule_extraction_batch (
-                release_id, source_snapshot_sha256, status,
+                source_snapshot_sha256, status,
                 prompt_template_key, prompt_template_version,
                 response_schema_key, response_schema_version,
                 model_id, created_by, completed_at
             ) VALUES (
-                %s, %s, 'REVIEW_READY',
+                %s, 'REVIEW_READY',
                 'm8_rule_extract', 'v1',
                 'm8_rule_extract_v1', 'v1',
                 'deepseek-v4-pro', 'acceptance-seed', NOW()
             )
             RETURNING batch_id
             """,
-            (RELEASE_ID, snapshot),
+            (snapshot,),
         ).fetchone()[0]
         conn.execute(
             """

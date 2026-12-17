@@ -1786,6 +1786,16 @@ func revokePublishedCharterRevision(
 	reason string,
 ) error {
 	if _, err := tx.Exec(ctx, `
+		WITH affected_releases AS (
+			SELECT DISTINCT link.release_id
+			FROM rule_extraction_batch_plan plan
+			JOIN charter_rule_set ruleset
+			  ON ruleset.batch_id = plan.batch_id
+			 AND ruleset.doc_id = 'charter:' || $1::text
+			JOIN release_charter_rule_set link
+			  ON link.rule_set_id = ruleset.rule_set_id
+			WHERE plan.source_revision_id = $1::uuid
+		)
 		UPDATE rule_version rule
 		SET review_status = 'REVOKED',
 		    revoked_by = $2,
@@ -1793,9 +1803,7 @@ func revokePublishedCharterRevision(
 		    revoke_reason = $3
 		WHERE rule.review_status = 'PUBLISHED'
 		  AND rule.release_id IN (
-		      SELECT release_id
-		      FROM release_charter_revision
-		      WHERE revision_id = $1::uuid
+		      SELECT release_id FROM affected_releases
 		  )`,
 		revisionID,
 		actor,
@@ -1804,13 +1812,21 @@ func revokePublishedCharterRevision(
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
+		WITH affected_releases AS (
+			SELECT DISTINCT link.release_id
+			FROM rule_extraction_batch_plan plan
+			JOIN charter_rule_set ruleset
+			  ON ruleset.batch_id = plan.batch_id
+			 AND ruleset.doc_id = 'charter:' || $1::text
+			JOIN release_charter_rule_set link
+			  ON link.rule_set_id = ruleset.rule_set_id
+			WHERE plan.source_revision_id = $1::uuid
+		)
 		UPDATE release
 		SET status = 'REVOKED',
 		    revoked_at = COALESCE(revoked_at, clock_timestamp())
 		WHERE release_id IN (
-		    SELECT release_id
-		    FROM release_charter_revision
-		    WHERE revision_id = $1::uuid
+		    SELECT release_id FROM affected_releases
 		)`,
 		revisionID,
 	); err != nil {
@@ -1821,10 +1837,10 @@ func revokePublishedCharterRevision(
 		SET status = 'STALE',
 		    revision = revision + 1,
 		    updated_at = clock_timestamp()
-		WHERE plan.release_id IN (
-		    SELECT release_id
-		    FROM release_charter_revision
-		    WHERE revision_id = $1::uuid
+		WHERE plan.batch_id IN (
+		    SELECT batch_id
+		    FROM rule_extraction_batch_plan
+		    WHERE source_revision_id = $1::uuid
 		)`,
 		revisionID,
 	); err != nil {

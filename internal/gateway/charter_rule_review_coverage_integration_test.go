@@ -201,17 +201,33 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO rule_extraction_batch (
-			release_id, source_snapshot_sha256, status,
+			source_snapshot_sha256, status,
 			prompt_template_key, prompt_template_version,
 			response_schema_key, response_schema_version,
 			model_id, created_by, extraction_contract_version
 		) VALUES (
-			$1, $2, 'REVIEW_READY', 'test', 'v1', 'test', 'v1',
+			$1, 'REVIEW_READY', 'test', 'v1', 'test', 'v1',
 			'test-model', 'test', 'SOURCE_UNIT_COVERAGE_V1'
 		)
 		RETURNING batch_id::text`,
-		releaseID, strings.Repeat("b", 64),
+		strings.Repeat("b", 64),
 	).Scan(&batchID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_extraction_batch_plan (
+			batch_id, source_revision_id, identity_sha256,
+			context_sha256, total_batches, total_units
+		) VALUES
+			($1::uuid, $2::uuid, $3, $4, 1, 2),
+			($1::uuid, $5::uuid, $6, $4, 1, 0)`,
+		batchID,
+		revisionID,
+		strings.Repeat("e", 64),
+		strings.Repeat("f", 64),
+		uncandidateRevisionID,
+		strings.Repeat("7", 64),
+	); err != nil {
 		t.Fatal(err)
 	}
 	docID := "charter:" + revisionID
@@ -639,13 +655,12 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		INSERT INTO enrollment_plan (
 			university_id, province, year, category, batch,
 			university_code, university_name, major_group,
-			major_code, major_name, plan_count, release_id
+			major_code, major_name, plan_count
 		) VALUES (
 			$1, '湖南', 2025, '物理类', '本科批',
-			't59', '覆盖读接口测试大学', '01', '01', '英语', 1, $2
+			't59', '覆盖读接口测试大学', '01', '01', '英语', 1
 		)`,
 		universityID,
-		releaseID,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -753,16 +768,15 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	var legacyBatchID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO rule_extraction_batch (
-			release_id, source_snapshot_sha256, status,
+			source_snapshot_sha256, status,
 			prompt_template_key, prompt_template_version,
 			response_schema_key, response_schema_version,
 			model_id, created_by, extraction_contract_version
 		) VALUES (
-			$1, $2, 'REVIEW_READY', 'legacy', 'v1', 'legacy', 'v1',
+			$1, 'REVIEW_READY', 'legacy', 'v1', 'legacy', 'v1',
 			'legacy-model', 'test', 'LEGACY_CHUNK_V1'
 		)
 		RETURNING batch_id::text`,
-		releaseID,
 		strings.Repeat("c", 64),
 	).Scan(&legacyBatchID); err != nil {
 		t.Fatal(err)

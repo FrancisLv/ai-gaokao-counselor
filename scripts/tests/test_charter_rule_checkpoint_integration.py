@@ -104,17 +104,17 @@ class CharterRuleCheckpointIntegrationTests(unittest.TestCase):
                     conn.execute(
                         """
                         INSERT INTO rule_extraction_batch (
-                            batch_id, release_id, source_snapshot_sha256,
+                            batch_id, source_snapshot_sha256,
                             prompt_template_key, prompt_template_version,
                             response_schema_key, response_schema_version,
                             model_id, created_by
                         ) VALUES (
-                            %s::uuid, %s, %s, 'm8_rule_extract_units', 'v5',
+                            %s::uuid, %s, 'm8_rule_extract_units', 'v5',
                             'm8_rule_extract_units_v4', 'v1',
                             'deepseek-v4-pro', 'test'
                         )
                         """,
-                        (batch_id, release_id, "c" * 64),
+                        (batch_id, "c" * 64),
                     )
                 conn.commit()
 
@@ -365,19 +365,19 @@ class CharterRuleCheckpointIntegrationTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO rule_extraction_batch (
-                        batch_id, release_id, source_snapshot_sha256,
+                        batch_id, source_snapshot_sha256,
                         status, prompt_template_key, prompt_template_version,
                         response_schema_key, response_schema_version,
                         model_id, created_by, rollout_policy_version,
                         rollout_role
                     ) VALUES (
-                        %s::uuid, %s, %s, 'EXTRACTING',
+                        %s::uuid, %s, 'EXTRACTING',
                         'm8_rule_extract_units', 'v5',
                         'm8_rule_extract_units_v4', 'v1',
                         'deepseek-v4-pro', 'test', 'policy-v1', 'CONTROL'
                     )
                     """,
-                    (batch_id, release_id, "c" * 64),
+                    (batch_id, "c" * 64),
                 )
                 conn.execute(
                     """
@@ -410,7 +410,6 @@ class CharterRuleCheckpointIntegrationTests(unittest.TestCase):
                 conn.commit()
 
             expected = {
-                "release_id": release_id,
                 "snapshot_sha256": "c" * 64,
                 "prompt_key": "m8_rule_extract_units",
                 "prompt_version": "v5",

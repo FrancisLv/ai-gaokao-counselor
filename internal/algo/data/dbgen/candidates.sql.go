@@ -18,9 +18,8 @@ WITH target_groups AS (
         MIN(university_name)::text AS university_name,
         MIN(plan_program_type)::text AS plan_program_type
     FROM enrollment_plan
-    WHERE release_id = $1::text
-      AND province = $2::text AND category = $3::text
-      AND batch = $4::text AND year = $5::int
+    WHERE province = $1::text AND category = $2::text
+      AND batch = $3::text AND year = $4::int
       AND NULLIF(BTRIM(major_code), '') IS NOT NULL
       AND NULLIF(BTRIM(university_code), '') IS NOT NULL
       AND NULLIF(BTRIM(major_group), '') IS NOT NULL
@@ -47,18 +46,16 @@ mapped_history AS (
         ) AS major_rank
     FROM admission_group_lineage lineage
     JOIN major_admission admission
-      ON admission.release_id = lineage.release_id
-     AND admission.province = $2::text
+      ON admission.province = $1::text
      AND admission.category = lineage.target_category
      AND admission.batch = lineage.target_batch
      AND admission.year = lineage.history_year
      AND admission.university_code = lineage.history_university_code
      AND admission.major_group = lineage.history_major_group
-    WHERE lineage.release_id = $1::text
-      AND lineage.target_year = $5::int
-      AND lineage.target_category = $3::text
-      AND lineage.target_batch = $4::text
-      AND lineage.history_year = $6::int
+    WHERE lineage.target_year = $4::int
+      AND lineage.target_category = $2::text
+      AND lineage.target_batch = $3::text
+      AND lineage.history_year = $5::int
       AND admission.min_score IS NOT NULL
       AND admission.min_rank IS NOT NULL
 )
@@ -87,7 +84,6 @@ ORDER BY target.university_code, target.major_group
 `
 
 type ListCandidateGroupsParams struct {
-	ReleaseID   string
 	Province    string
 	Category    string
 	Batch       string
@@ -116,7 +112,6 @@ type ListCandidateGroupsRow struct {
 // 历史专业明细不决定当年组成员。
 func (q *Queries) ListCandidateGroups(ctx context.Context, arg ListCandidateGroupsParams) ([]ListCandidateGroupsRow, error) {
 	rows, err := q.db.Query(ctx, listCandidateGroups,
-		arg.ReleaseID,
 		arg.Province,
 		arg.Category,
 		arg.Batch,
@@ -182,10 +177,9 @@ JOIN (
         lineage.target_university_code AS university_code,
         lineage.target_major_group AS major_group
     FROM admission_group_lineage lineage
-    WHERE lineage.release_id = $2::text
-      AND lineage.target_year = $3::int
-      AND lineage.target_category = $4::text
-      AND lineage.target_batch = $5::text
+    WHERE lineage.target_year = $2::int
+      AND lineage.target_category = $3::text
+      AND lineage.target_batch = $4::text
       AND lineage.history_year = $1::int
 ) mapped_groups
   ON mapped_groups.university_code = ep.university_code
@@ -198,10 +192,9 @@ LEFT JOIN LATERAL (
         admission.min_rank,
         admission.admit_count
     FROM major_admission admission
-    WHERE admission.release_id = $2::text
-      AND admission.province = $6::text
-      AND admission.category = $4::text
-      AND admission.batch = $5::text
+    WHERE admission.province = $5::text
+      AND admission.category = $3::text
+      AND admission.batch = $4::text
       AND admission.year = $1::int
       AND admission.university_code = ep.university_code
       AND admission.major_group = ep.major_group
@@ -209,17 +202,15 @@ LEFT JOIN LATERAL (
     ORDER BY admission.id
     LIMIT 1
 ) history ON TRUE
-WHERE ep.release_id = $2::text
-  AND ep.province = $6::text
-  AND ep.category = $4::text
-  AND ep.batch = $5::text
-  AND ep.year = $3::int
+WHERE ep.province = $5::text
+  AND ep.category = $3::text
+  AND ep.batch = $4::text
+  AND ep.year = $2::int
   AND ep.plan_program_type IN ('NORMAL', 'OTHER')
   AND NOT EXISTS (
       SELECT 1
       FROM enrollment_plan peer
-      WHERE peer.release_id = ep.release_id
-        AND peer.province = ep.province
+      WHERE peer.province = ep.province
         AND peer.year = ep.year
         AND peer.category = ep.category
         AND peer.batch = ep.batch
@@ -233,7 +224,6 @@ ORDER BY ep.university_code, ep.major_group, ep.major_code, ep.id
 
 type ListCandidateMajorsParams struct {
 	HistoryYear int32
-	ReleaseID   string
 	ReportYear  int32
 	Category    string
 	Batch       string
@@ -263,7 +253,6 @@ type ListCandidateMajorsRow struct {
 func (q *Queries) ListCandidateMajors(ctx context.Context, arg ListCandidateMajorsParams) ([]ListCandidateMajorsRow, error) {
 	rows, err := q.db.Query(ctx, listCandidateMajors,
 		arg.HistoryYear,
-		arg.ReleaseID,
 		arg.ReportYear,
 		arg.Category,
 		arg.Batch,

@@ -10925,3 +10925,53 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 - 同一回归在验收库事务中复跑通过并完整回滚；Go `make build && make check test`
   通过。Gateway 已重新构建并重启，状态 `running`，管理接口返回预期 401，规则审核页
   返回 200。
+
+## 365. 招生数据去快照：规则集版本与当前招生数据修订解耦
+
+**日期与范围**：2026-12-17。按 ADR-0097 重构招生数据、规则投影、规则发布和 run
+读取链路。目标是在当前版本取消招生计划快照，消除每次导入、批准、发布时复制整套
+招生计划造成的存储和并发复杂度。
+
+### 实现
+
+- 迁移 130 将七张招生相关表改为全局当前有效数据，移除 `release_id`，建立
+  `admission_data_revision`（按省份、年份、科类、批次记录内容哈希）与
+  `admission_data_current_revision`。迁移同时归并既有重复计划，只保留最近一份
+  完整已发布数据。
+- 迁移 131 拆分规则运行 release 与规则集版本：
+  - `release` 仅保留规则、Prompt/Schema、模型配置、政策索引等运行配置。
+  - `rule_extraction_batch`、`rule_review_plan` 不再归属导入 release。
+  - 规则模板投影、异常簇、抽样、人工排除、资格提醒绑定改为
+    `rule_set_id + data_revision_id`。
+  - `rule_province_activation`、`run`、`run_result` 和证据包记录
+    `data_revision_set_id`。
+  - 当前招生数据内容变化时，受影响投影自动标记 `STALE`、重排投影任务、暂停省份
+    激活；使用旧修订的活动 run 标记 `STALE`。
+- 规则发布改为创建轻量运行 release，复制规则与运行配置，不复制任何招生数据。
+  运行配置从最新的 LLM 配置版本与政策索引版本分别继承，补齐模型白名单、角色路由、
+  Prompt 与 Response Schema，避免规则版本覆盖最新的模型路由。
+- 抽取 worker 的投影、异常簇、抽样、别名与提醒绑定全部改用
+  `rule_set_id + data_revision_id`；重新投影时同步刷新当前修订下的资格提醒绑定。
+- 编排器在角色画像确定后绑定当前数据修订集合，并在算法预览与正式发布前再次校验；
+  正式报告与冻结证据保留 `data_revision_set_id`。读取招生数据的算法查询只读取全局
+  当前有效行。
+- 前端省份投影与抽样改为按 `rule_set_id` 查询，不再传递已废弃的批次 `release_id`。
+- 迁移 132 补齐旧规则审核事件约束中遗漏的 `AUDIT_DISPOSED`。
+- 自然语言画像重新保留 V1 的“本科批”系统默认值并进入画像确认，不再因批次缺失
+  把已经表达省份、科类、分数和选科的请求挡在确认前。
+- 修复规则审核读取批次来源文档时引用了不存在的 `revision_id` 列的问题，改用
+  `rule_extraction_batch_plan.source_revision_id`。
+
+### 验证
+
+- 新建隔离数据库从 `00_schema.sql` 顺序执行到 `132` 全链通过；另建停在 129 的升级库，
+  写入两份重复招生快照后执行 130/131/132：只保留最新完整快照、生成范围修订；修改
+  当前计划后验证绑定 `STALE`、投影任务 `QUEUED`、规则集 `PROJECTING`、修订号增加。
+- Go `make build check test` 全部通过；隔离 PostgreSQL 集成测试通过当前招生数据查询、
+  规则运行 release 不复制招生数据且继承模型配置、规则集投影与数据修订解耦、
+  规则审核覆盖读取和规则审核端到端流程。
+- Python `make py-check py-test` 通过：编排器 511 项、scripts 377 项（无数据库依赖
+  用例按约定跳过）；编排器真实 PostgreSQL 全量回归 511 项通过（2 项因外部依赖跳过）。
+  抽取脚本数据库集成用例在补齐其显式依赖的基础院校数据并按全局 rollout 唯一约束
+  隔离运行后全部通过。
+- 前端 24 个测试文件、186 项测试及 `npm run build` 生产构建通过。

@@ -1409,6 +1409,7 @@ class FormalReportWireCompatibilityTests(unittest.TestCase):
         self.assertEqual(formal_fields["evidence_package_sha256"], 5)
         self.assertEqual(formal_fields["no_admission_guarantee"], 16)
         self.assertEqual(formal_fields["report"], 17)
+        self.assertEqual(formal_fields["data_revision_set_id"], 18)
 
         claim_fields = {
             field.name: field.number
@@ -1432,6 +1433,7 @@ class FormalReportWireCompatibilityTests(unittest.TestCase):
                 "unverified_facts": 5,
                 "degradation_reason": 6,
                 "historical_demo": 7,
+                "data_revision_set_id": 8,
             },
         )
         section_fields = {

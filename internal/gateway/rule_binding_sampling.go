@@ -43,7 +43,7 @@ type RuleBindingSamplingStore interface {
 }
 
 type RuleProvinceProjectionSummary struct {
-	ReleaseID          string `json:"release_id"`
+	RuleSetID          string `json:"rule_set_id"`
 	Province           string `json:"province"`
 	ApplicationYear    int    `json:"application_year"`
 	ProjectionCount    int    `json:"projection_count"`
@@ -61,7 +61,8 @@ type RuleProvinceProjectionSummary struct {
 type RuleBindingSample struct {
 	SampleID            string     `json:"sample_id"`
 	BindingID           string     `json:"binding_id"`
-	ReleaseID           string     `json:"release_id"`
+	RuleSetID           string     `json:"rule_set_id"`
+	DataRevisionID      string     `json:"data_revision_id"`
 	TemplateID          string     `json:"template_id"`
 	Province            string     `json:"province"`
 	ApplicationYear     int        `json:"application_year"`
@@ -80,7 +81,7 @@ type RuleBindingSample struct {
 }
 
 type RuleBindingSampleGenerationInput struct {
-	ReleaseID       string
+	RuleSetID       string
 	Province        string
 	ApplicationYear int
 	PolicyVersion   string
@@ -95,7 +96,8 @@ type RuleBindingSampleReviewInput struct {
 
 type sampleCandidate struct {
 	BindingID        string
-	ReleaseID        string
+	RuleSetID        string
+	DataRevisionID   string
 	TemplateID       string
 	Province         string
 	ApplicationYear  int
@@ -107,13 +109,13 @@ type sampleCandidate struct {
 func (p *PostgresAdmin) ListRuleProvinceProjectionSummaries(
 	ctx context.Context,
 	accountID string,
-	releaseID string,
+	ruleSetID string,
 ) ([]RuleProvinceProjectionSummary, error) {
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
 		return nil, err
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT binding.release_id, binding.province,
+		SELECT binding.rule_set_id::text, binding.province,
 		       binding.application_year,
 		       COUNT(*) FILTER (
 		           WHERE binding.quality_status <> 'NOT_APPLICABLE'
@@ -131,13 +133,29 @@ func (p *PostgresAdmin) ListRuleProvinceProjectionSummaries(
 		       COALESCE(MAX(activation.status), 'PENDING')
 		FROM rule_template_plan_binding binding
 		LEFT JOIN rule_province_activation activation
-		  ON activation.release_id = binding.release_id
-		 AND activation.province = binding.province
+		  ON activation.province = binding.province
 		 AND activation.application_year = binding.application_year
-		WHERE binding.release_id = $1
-		GROUP BY binding.release_id, binding.province, binding.application_year
+		 AND $1::text = ANY(activation.rule_set_ids)
+		 AND activation.status = 'ACTIVE'
+		 AND activation.data_revision_set_id =
+		     admission_data_province_revision_set_id(
+		         activation.province,
+		         activation.application_year
+		     )
+		WHERE binding.rule_set_id = $1::uuid
+		  AND binding.data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = binding.province
+		        AND current.application_year =
+		            binding.application_year
+		        AND current.category = binding.category
+		        AND current.batch = binding.batch
+		  )
+		GROUP BY binding.rule_set_id, binding.province,
+		         binding.application_year
 		ORDER BY binding.province, binding.application_year`,
-		strings.TrimSpace(releaseID),
+		strings.TrimSpace(ruleSetID),
 	)
 	if err != nil {
 		return nil, err
@@ -147,7 +165,7 @@ func (p *PostgresAdmin) ListRuleProvinceProjectionSummaries(
 	for rows.Next() {
 		var item RuleProvinceProjectionSummary
 		if err := rows.Scan(
-			&item.ReleaseID,
+			&item.RuleSetID,
 			&item.Province,
 			&item.ApplicationYear,
 			&item.ProjectionCount,
@@ -171,7 +189,7 @@ func (p *PostgresAdmin) ListRuleProvinceProjectionSummaries(
 func (p *PostgresAdmin) ListRuleBindingSamples(
 	ctx context.Context,
 	accountID string,
-	releaseID string,
+	ruleSetID string,
 	province string,
 	applicationYear int,
 ) ([]RuleBindingSample, error) {
@@ -180,7 +198,8 @@ func (p *PostgresAdmin) ListRuleBindingSamples(
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT sample.sample_id::text, sample.binding_id::text,
-		       sample.release_id, sample.template_id,
+		       sample.rule_set_id::text, sample.data_revision_id,
+		       sample.template_id,
 		       sample.province, sample.application_year,
 		       sample.category, sample.batch,
 		       sample.projection_sha256, sample.policy_version,
@@ -193,12 +212,18 @@ func (p *PostgresAdmin) ListRuleBindingSamples(
 		FROM rule_binding_sample sample
 		JOIN rule_template_plan_binding binding
 		  ON binding.binding_id = sample.binding_id
-		WHERE sample.release_id = $1
+		JOIN admission_data_current_revision current
+		  ON current.revision_id = sample.data_revision_id
+		 AND current.province = sample.province
+		 AND current.application_year = sample.application_year
+		 AND current.category = sample.category
+		 AND current.batch = sample.batch
+		WHERE sample.rule_set_id = $1::uuid
 		  AND ($2 = '' OR sample.province = $2)
 		  AND ($3 = 0 OR sample.application_year = $3)
 		ORDER BY sample.province, sample.application_year,
 		         sample.category, sample.batch, sample.created_at`,
-		strings.TrimSpace(releaseID),
+		strings.TrimSpace(ruleSetID),
 		strings.TrimSpace(province),
 		applicationYear,
 	)
@@ -225,11 +250,11 @@ func (p *PostgresAdmin) GenerateRuleBindingSamples(
 	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
 		return nil, err
 	}
-	input.ReleaseID = strings.TrimSpace(input.ReleaseID)
+	input.RuleSetID = strings.TrimSpace(input.RuleSetID)
 	input.Province = strings.TrimSpace(input.Province)
 	input.PolicyVersion = strings.TrimSpace(input.PolicyVersion)
 	rate, minimum, ok := ruleBindingSamplePolicy(input.PolicyVersion)
-	if !ok || input.ReleaseID == "" || input.Province == "" ||
+	if !ok || input.RuleSetID == "" || input.Province == "" ||
 		input.ApplicationYear <= 0 {
 		return nil, ErrAdminConflict
 	}
@@ -240,18 +265,30 @@ func (p *PostgresAdmin) GenerateRuleBindingSamples(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `
-		SELECT binding_id::text, release_id, template_id,
+		SELECT binding_id::text, rule_set_id::text, data_revision_id,
+		       template_id,
 		       province, application_year, category, batch,
 		       projection_sha256
 		FROM rule_template_plan_binding
-		WHERE release_id = $1
+		WHERE rule_set_id = $1::uuid
 		  AND province = $2
 		  AND application_year = $3
 		  AND quality_status = 'CLEAN'
 		  AND projection_sha256 IS NOT NULL
+		  AND data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = rule_template_plan_binding.province
+		        AND current.application_year =
+		            rule_template_plan_binding.application_year
+		        AND current.category =
+		            rule_template_plan_binding.category
+		        AND current.batch =
+		            rule_template_plan_binding.batch
+		  )
 		ORDER BY projection_sha256, binding_id
 		FOR UPDATE`,
-		input.ReleaseID,
+		input.RuleSetID,
 		input.Province,
 		input.ApplicationYear,
 	)
@@ -263,7 +300,8 @@ func (p *PostgresAdmin) GenerateRuleBindingSamples(
 		var item sampleCandidate
 		if err := rows.Scan(
 			&item.BindingID,
-			&item.ReleaseID,
+			&item.RuleSetID,
+			&item.DataRevisionID,
 			&item.TemplateID,
 			&item.Province,
 			&item.ApplicationYear,
@@ -294,15 +332,16 @@ func (p *PostgresAdmin) GenerateRuleBindingSamples(
 	for _, item := range candidates[:target] {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO rule_binding_sample (
-				binding_id, release_id, template_id,
+				binding_id, rule_set_id, data_revision_id, template_id,
 				province, application_year, category, batch,
 				projection_sha256, policy_version
 			) VALUES (
-				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9
+				$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10
 			)
 			ON CONFLICT (binding_id, projection_sha256) DO NOTHING`,
 			item.BindingID,
-			item.ReleaseID,
+			item.RuleSetID,
+			item.DataRevisionID,
 			item.TemplateID,
 			item.Province,
 			item.ApplicationYear,
@@ -331,7 +370,7 @@ func (p *PostgresAdmin) GenerateRuleBindingSamples(
 	samples, err := p.ListRuleBindingSamples(
 		ctx,
 		accountID,
-		input.ReleaseID,
+		input.RuleSetID,
 		input.Province,
 		input.ApplicationYear,
 	)
@@ -365,10 +404,11 @@ func (p *PostgresAdmin) ReviewRuleBindingSample(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var item RuleBindingSample
-	var currentProjection string
+	var currentProjection, currentRevision, effectiveRevision string
 	err = tx.QueryRow(ctx, `
 		SELECT sample.sample_id::text, sample.binding_id::text,
-		       sample.release_id, sample.template_id,
+		       sample.rule_set_id::text, sample.data_revision_id,
+		       sample.template_id,
 		       sample.province, sample.application_year,
 		       sample.category, sample.batch,
 		       sample.projection_sha256, sample.policy_version,
@@ -378,17 +418,26 @@ func (p *PostgresAdmin) ReviewRuleBindingSample(
 		       binding.ambiguous_major_names,
 		       COALESCE(sample.reviewed_by, ''),
 		       sample.review_reason, sample.created_at, sample.reviewed_at,
-		       COALESCE(binding.projection_sha256, '')
+		       COALESCE(binding.projection_sha256, ''),
+		       COALESCE(binding.data_revision_id, ''),
+		       COALESCE(current.revision_id, '')
 		FROM rule_binding_sample sample
 		JOIN rule_template_plan_binding binding
 		  ON binding.binding_id = sample.binding_id
+		JOIN admission_data_current_revision current
+		  ON current.revision_id = sample.data_revision_id
+		 AND current.province = sample.province
+		 AND current.application_year = sample.application_year
+		 AND current.category = sample.category
+		 AND current.batch = sample.batch
 		WHERE sample.sample_id = $1::uuid
 		FOR UPDATE OF sample, binding`,
 		input.SampleID,
 	).Scan(
 		&item.SampleID,
 		&item.BindingID,
-		&item.ReleaseID,
+		&item.RuleSetID,
+		&item.DataRevisionID,
 		&item.TemplateID,
 		&item.Province,
 		&item.ApplicationYear,
@@ -405,6 +454,8 @@ func (p *PostgresAdmin) ReviewRuleBindingSample(
 		&item.CreatedAt,
 		&item.ReviewedAt,
 		&currentProjection,
+		&currentRevision,
+		&effectiveRevision,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RuleBindingSample{}, ErrAdminNotFound
@@ -412,7 +463,10 @@ func (p *PostgresAdmin) ReviewRuleBindingSample(
 	if err != nil {
 		return RuleBindingSample{}, err
 	}
-	if item.Status != "PENDING" || currentProjection != item.ProjectionSHA256 {
+	if item.Status != "PENDING" ||
+		currentProjection != item.ProjectionSHA256 ||
+		currentRevision != item.DataRevisionID ||
+		effectiveRevision != item.DataRevisionID {
 		return RuleBindingSample{}, ErrAdminConflict
 	}
 	if _, err := tx.Exec(ctx, `
@@ -449,11 +503,11 @@ func (p *PostgresAdmin) ReviewRuleBindingSample(
 			    suspended_at = clock_timestamp(),
 			    activation_reason = 'BINDING_SAMPLE_FAILED',
 			    updated_at = clock_timestamp()
-			WHERE release_id = $1
+			WHERE $1 = ANY(rule_set_ids)
 			  AND province = $2
 			  AND application_year = $3
 			  AND status = 'ACTIVE'`,
-			item.ReleaseID,
+			item.RuleSetID,
 			item.Province,
 			item.ApplicationYear,
 		); err != nil {
@@ -472,7 +526,8 @@ func (p *PostgresAdmin) ruleBindingSampleByID(
 ) (RuleBindingSample, error) {
 	row := p.pool.QueryRow(ctx, `
 		SELECT sample.sample_id::text, sample.binding_id::text,
-		       sample.release_id, sample.template_id,
+		       sample.rule_set_id::text, sample.data_revision_id,
+		       sample.template_id,
 		       sample.province, sample.application_year,
 		       sample.category, sample.batch,
 		       sample.projection_sha256, sample.policy_version,
@@ -485,6 +540,12 @@ func (p *PostgresAdmin) ruleBindingSampleByID(
 		FROM rule_binding_sample sample
 		JOIN rule_template_plan_binding binding
 		  ON binding.binding_id = sample.binding_id
+		JOIN admission_data_current_revision current
+		  ON current.revision_id = sample.data_revision_id
+		 AND current.province = sample.province
+		 AND current.application_year = sample.application_year
+		 AND current.category = sample.category
+		 AND current.batch = sample.batch
 		WHERE sample.sample_id = $1::uuid`,
 		sampleID,
 	)
@@ -502,7 +563,8 @@ func scanRuleBindingSample(
 	err := row.Scan(
 		&item.SampleID,
 		&item.BindingID,
-		&item.ReleaseID,
+		&item.RuleSetID,
+		&item.DataRevisionID,
 		&item.TemplateID,
 		&item.Province,
 		&item.ApplicationYear,

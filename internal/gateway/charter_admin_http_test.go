@@ -162,7 +162,7 @@ func (f *fakeRuleBindingSamplingStore) ListRuleProvinceProjectionSummaries(
 	string,
 ) ([]RuleProvinceProjectionSummary, error) {
 	return []RuleProvinceProjectionSummary{{
-		ReleaseID:        "release-1",
+		RuleSetID:        "rule-set-1",
 		Province:         "湖南",
 		ApplicationYear:  2025,
 		ProjectionCount:  3,
@@ -182,7 +182,7 @@ func (f *fakeRuleBindingSamplingStore) ListRuleBindingSamples(
 	return []RuleBindingSample{{
 		SampleID:            "sample-1",
 		BindingID:           "binding-1",
-		ReleaseID:           "release-1",
+		RuleSetID:           "rule-set-1",
 		Province:            "湖南",
 		ApplicationYear:     2025,
 		Category:            "物理类",
@@ -380,7 +380,7 @@ func TestRuleBindingSamplingHTTPGeneratesAndReviewsSamples(t *testing.T) {
 
 	request, err := http.NewRequest(
 		http.MethodGet,
-		ts.URL+"/v1/admin/rule-province-projections?release_id=release-1",
+		ts.URL+"/v1/admin/rule-province-projections?rule_set_id=rule-set-1",
 		nil,
 	)
 	if err != nil {
@@ -397,7 +397,7 @@ func TestRuleBindingSamplingHTTPGeneratesAndReviewsSamples(t *testing.T) {
 	}
 
 	body := []byte(`{
-		"release_id":"release-1",
+		"rule_set_id":"rule-set-1",
 		"province":"湖南",
 		"application_year":2025,
 		"policy_version":"rule-binding-sampling-initial-v1",
@@ -421,7 +421,8 @@ func TestRuleBindingSamplingHTTPGeneratesAndReviewsSamples(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("generate status = %d", response.StatusCode)
 	}
-	if sampling.generated.Province != "湖南" ||
+	if sampling.generated.RuleSetID != "rule-set-1" ||
+		sampling.generated.Province != "湖南" ||
 		sampling.generated.PolicyVersion != "rule-binding-sampling-initial-v1" {
 		t.Fatalf("generated = %#v", sampling.generated)
 	}

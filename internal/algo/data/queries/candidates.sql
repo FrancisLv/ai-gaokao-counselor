@@ -9,8 +9,7 @@ WITH target_groups AS (
         MIN(university_name)::text AS university_name,
         MIN(plan_program_type)::text AS plan_program_type
     FROM enrollment_plan
-    WHERE release_id = @release_id::text
-      AND province = @province::text AND category = @category::text
+    WHERE province = @province::text AND category = @category::text
       AND batch = @batch::text AND year = @report_year::int
       AND NULLIF(BTRIM(major_code), '') IS NOT NULL
       AND NULLIF(BTRIM(university_code), '') IS NOT NULL
@@ -38,15 +37,13 @@ mapped_history AS (
         ) AS major_rank
     FROM admission_group_lineage lineage
     JOIN major_admission admission
-      ON admission.release_id = lineage.release_id
-     AND admission.province = @province::text
+      ON admission.province = @province::text
      AND admission.category = lineage.target_category
      AND admission.batch = lineage.target_batch
      AND admission.year = lineage.history_year
      AND admission.university_code = lineage.history_university_code
      AND admission.major_group = lineage.history_major_group
-    WHERE lineage.release_id = @release_id::text
-      AND lineage.target_year = @report_year::int
+    WHERE lineage.target_year = @report_year::int
       AND lineage.target_category = @category::text
       AND lineage.target_batch = @batch::text
       AND lineage.history_year = @history_year::int
@@ -104,8 +101,7 @@ JOIN (
         lineage.target_university_code AS university_code,
         lineage.target_major_group AS major_group
     FROM admission_group_lineage lineage
-    WHERE lineage.release_id = @release_id::text
-      AND lineage.target_year = @report_year::int
+    WHERE lineage.target_year = @report_year::int
       AND lineage.target_category = @category::text
       AND lineage.target_batch = @batch::text
       AND lineage.history_year = @history_year::int
@@ -120,8 +116,7 @@ LEFT JOIN LATERAL (
         admission.min_rank,
         admission.admit_count
     FROM major_admission admission
-    WHERE admission.release_id = @release_id::text
-      AND admission.province = @province::text
+    WHERE admission.province = @province::text
       AND admission.category = @category::text
       AND admission.batch = @batch::text
       AND admission.year = @history_year::int
@@ -131,8 +126,7 @@ LEFT JOIN LATERAL (
     ORDER BY admission.id
     LIMIT 1
 ) history ON TRUE
-WHERE ep.release_id = @release_id::text
-  AND ep.province = @province::text
+WHERE ep.province = @province::text
   AND ep.category = @category::text
   AND ep.batch = @batch::text
   AND ep.year = @report_year::int
@@ -140,8 +134,7 @@ WHERE ep.release_id = @release_id::text
   AND NOT EXISTS (
       SELECT 1
       FROM enrollment_plan peer
-      WHERE peer.release_id = ep.release_id
-        AND peer.province = ep.province
+      WHERE peer.province = ep.province
         AND peer.year = ep.year
         AND peer.category = ep.category
         AND peer.batch = ep.batch

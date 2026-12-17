@@ -133,12 +133,12 @@ class PrefilterSafeSkipPersistenceIntegrationTests(
             conn.execute(
                 """
                 INSERT INTO rule_extraction_batch (
-                    batch_id, release_id, source_snapshot_sha256,
+                    batch_id, source_snapshot_sha256,
                     status, prompt_template_key, prompt_template_version,
                     response_schema_key, response_schema_version,
                     model_id, created_by, completed_at
                 ) VALUES (
-                    %s::uuid, %s, %s, 'REVIEW_READY',
+                    %s::uuid, %s, 'REVIEW_READY',
                     'm8_rule_extract_units', 'v5',
                     'm8_rule_extract_units_v4', 'v1',
                     'deepseek-v4-pro', 'prefilter-test', NOW()
@@ -146,7 +146,6 @@ class PrefilterSafeSkipPersistenceIntegrationTests(
                 """,
                 (
                     evidence_batch_id,
-                    evidence_release_id,
                     result.source_snapshot_sha256,
                 ),
             )
@@ -301,19 +300,18 @@ class PrefilterSafeSkipPersistenceIntegrationTests(
             conn.execute(
                 """
                 INSERT INTO rule_extraction_batch (
-                    batch_id, release_id, source_snapshot_sha256,
+                    batch_id, source_snapshot_sha256,
                     prompt_template_key, prompt_template_version,
                     response_schema_key, response_schema_version,
                     model_id, created_by, rollout_policy_version
                 ) VALUES (
-                    %s::uuid, %s, %s, 'm8_rule_extract_units', 'v5',
+                    %s::uuid, %s, 'm8_rule_extract_units', 'v5',
                     'm8_rule_extract_units_v4', 'v1',
                     'deepseek-v4-pro', 'test', %s
                 )
                 """,
                 (
                     batch_id,
-                    release_id,
                     result.source_snapshot_sha256,
                     policy_version,
                 ),

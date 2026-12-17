@@ -65,7 +65,7 @@ class RuleProjectionTests(unittest.TestCase):
     ) -> None:
         result = rule_projection.project_rule_template(
             template(),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=[
                 plan_row("湖南", "物理类", "105", "16", "农学"),
                 plan_row(
@@ -93,7 +93,7 @@ class RuleProjectionTests(unittest.TestCase):
     ) -> None:
         result = rule_projection.project_rule_template(
             template(),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=[
                 plan_row(
                     "湖南",
@@ -128,7 +128,7 @@ class RuleProjectionTests(unittest.TestCase):
                 source_scope_basis="MAJOR_GROUP",
                 major_names=[],
             ),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=[
                 plan_row("湖南", "物理类", "105", "16", "农学"),
                 plan_row("湖南", "物理类", "106", "17", "园艺"),
@@ -153,7 +153,7 @@ class RuleProjectionTests(unittest.TestCase):
                 major_names=[],
                 rule_type="PHYSICAL_RESTRICTION",
             ),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=[
                 plan_row("湖南", "物理类", "105", "16", "农学"),
                 plan_row("湖南", "物理类", "105", "17", "园艺"),
@@ -202,7 +202,7 @@ class RuleProjectionTests(unittest.TestCase):
     def test_projection_uses_one_template_and_defers_missing_adapter(self) -> None:
         result = rule_projection.project_rule_template(
             template(),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=[
                 plan_row("湖南", "物理类", "01", "16", "农学"),
                 plan_row("安徽", "物理类", "01", "16", "农学"),
@@ -227,7 +227,7 @@ class RuleProjectionTests(unittest.TestCase):
         changed_rows = [plan_row("湖南", "物理类", "01", "17", "农学")]
         first = rule_projection.projection_dependency_sha256(
             template=template(),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             province="湖南",
             category="物理类",
             batch="本科批",
@@ -236,7 +236,7 @@ class RuleProjectionTests(unittest.TestCase):
         )
         changed_plan = rule_projection.projection_dependency_sha256(
             template=template(),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             province="湖南",
             category="物理类",
             batch="本科批",
@@ -245,7 +245,7 @@ class RuleProjectionTests(unittest.TestCase):
         )
         changed_adapter = rule_projection.projection_dependency_sha256(
             template=template(),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             province="湖南",
             category="物理类",
             batch="本科批",
@@ -326,7 +326,7 @@ class RuleProjectionTests(unittest.TestCase):
                 rule_type="PHYSICAL_RESTRICTION",
                 major_names=["计算机类", "会计学"],
             ),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=[
                 plan_row(
                     "湖南",
@@ -368,7 +368,7 @@ class RuleProjectionTests(unittest.TestCase):
                 rule_type="PHYSICAL_RESTRICTION",
                 major_names=["交通运输类", "会计学"],
             ),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=[
                 plan_row("湖南", "物理类", "105", "60", "交通运输"),
                 plan_row("湖南", "物理类", "105", "61", "交通工程"),
@@ -414,7 +414,7 @@ class RuleProjectionTests(unittest.TestCase):
                 rule_type="PHYSICAL_RESTRICTION",
                 major_names=["设计艺术类", "会计学"],
             ),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=rows,
             major_class_resolutions={"设计艺术类": resolution},
         )
@@ -449,7 +449,7 @@ class RuleProjectionTests(unittest.TestCase):
                 rule_type="PHYSICAL_RESTRICTION",
                 major_names=["计算机类"],
             ),
-            release_id="release-2025",
+            rule_set_id="release-2025", data_revision_id="revision-1",
             plan_rows=rows,
             major_class_resolutions={"计算机类": resolution},
         )

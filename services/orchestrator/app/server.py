@@ -863,6 +863,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             terminal_reason=view.terminal_reason or "",
             state_version=view.state_version,
             release_id=view.release_id,
+            data_revision_set_id=view.data_revision_set_id,
             confirmed_profile_version=(
                 str(view.confirmed_profile_version) if view.confirmed_profile_version else ""
             ),
@@ -1224,6 +1225,10 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 "riskNotice": payload.get("risk_notice", ""),
                 "noAdmissionGuarantee": payload.get(
                     "no_admission_guarantee",
+                    "",
+                ),
+                "dataRevisionSetId": payload.get("report", {}).get(
+                    "data_revision_set_id",
                     "",
                 ),
             },

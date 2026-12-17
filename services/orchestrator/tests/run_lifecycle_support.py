@@ -17,7 +17,7 @@ from psycopg.rows import dict_row
 TEST_DSN = os.getenv("ORCHESTRATOR_TEST_DSN")
 ROOT = Path(__file__).resolve().parents[3]
 BASE_SESSION_DDL = """
-CREATE TABLE chat_session (
+CREATE TABLE IF NOT EXISTS chat_session (
     id UUID PRIMARY KEY,
     user_id VARCHAR(100),
     profile JSONB,
@@ -54,6 +54,12 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
             database = (await (await conn.execute("SELECT current_database() AS name")).fetchone())["name"]
             if "test" not in database.lower():
                 self.fail(f"拒绝清理非测试数据库: {database}")
+            await conn.execute("DROP SCHEMA public CASCADE")
+            await conn.execute("CREATE SCHEMA public")
+            await conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            await conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+            await self._apply_sql_file(conn, "migrations/00_schema.sql")
+            await self._apply_sql_file(conn, "migrations/07_policy_chunk_trgm.sql")
             await conn.execute(
                 "DROP INDEX IF EXISTS idx_llm_call_log_logical_call"
             )
@@ -179,6 +185,15 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
                 statement = statement.strip()
                 if statement:
                     await conn.execute(statement)
+            for filename in (
+                "15_policy_retrieval_release_scope.sql",
+                "16_policy_vector_release_identity.sql",
+                "17_policy_rerank_release_identity.sql",
+            ):
+                await self._apply_sql_file(
+                    conn,
+                    f"migrations/{filename}",
+                )
             migration = ROOT / "migrations" / "18_policy_retrieval_config_identity.sql"
             for statement in migration.read_text(encoding="utf-8").split(";"):
                 statement = statement.strip()
@@ -278,6 +293,34 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
                 )
                 """
             )
+            for migration in sorted(
+                (ROOT / "migrations").glob("*.sql"),
+                key=lambda path: (
+                    int(path.name.split("_", 1)[0]),
+                    path.name,
+                ),
+            ):
+                number = int(migration.name.split("_", 1)[0])
+                if number < 49 or number in {50, 55, 56, 57, 63}:
+                    continue
+                try:
+                    await conn.execute(
+                        migration.read_text(encoding="utf-8")
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"migration failed: {migration.name}"
+                    ) from exc
+            for category in ("物理类", "历史类"):
+                await conn.execute(
+                    """
+                    SELECT ensure_admission_data_revision(
+                        '湖南', 2025, %s, '本科批',
+                        'ORCHESTRATOR_TEST'
+                    )
+                    """,
+                    (category,),
+                )
         finally:
             await conn.close()
 
@@ -320,15 +363,14 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
             await self._apply_sql_file(conn, "migrations/24_eligibility_profile_fields.sql")
             await self._apply_sql_file(conn, "migrations/25_rule_coverage_contract.sql")
             await self._apply_sql_file(conn, "migrations/26_release_bound_profile_fields.sql")
-            if apply_formal_result_migration:
-                await self._apply_sql_file(
-                    conn,
-                    "migrations/27_formal_evidence_results.sql",
-                )
-                await self._apply_sql_file(
-                    conn,
-                    "migrations/28_authoritative_formal_gate.sql",
-                )
+            await self._apply_sql_file(
+                conn,
+                "migrations/27_formal_evidence_results.sql",
+            )
+            await self._apply_sql_file(
+                conn,
+                "migrations/28_authoritative_formal_gate.sql",
+            )
             for filename in (
                 "29_llm_gateway_chat.sql",
                 "30_llm_budget_overrun.sql",
@@ -382,19 +424,18 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
                 conn,
                 "migrations/45_wishlist_draft_versions.sql",
             )
-            if apply_formal_result_migration:
-                await self._apply_sql_file(
-                    conn,
-                    "migrations/46_stale_major_identity_results.sql",
-                )
-                await self._apply_sql_file(
-                    conn,
-                    "migrations/47_stale_probability_boundary_results.sql",
-                )
-                await self._apply_sql_file(
-                    conn,
-                    "migrations/48_stale_probability_critical_band_results.sql",
-                )
+            await self._apply_sql_file(
+                conn,
+                "migrations/46_stale_major_identity_results.sql",
+            )
+            await self._apply_sql_file(
+                conn,
+                "migrations/47_stale_probability_boundary_results.sql",
+            )
+            await self._apply_sql_file(
+                conn,
+                "migrations/48_stale_probability_critical_band_results.sql",
+            )
             await self._apply_sql_file(
                 conn,
                 "migrations/50_wishlist_deletion.sql",
@@ -415,6 +456,34 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
                 conn,
                 "migrations/63_ensure_wishlist_draft_risk.sql",
             )
+            for migration in sorted(
+                (ROOT / "migrations").glob("*.sql"),
+                key=lambda path: (
+                    int(path.name.split("_", 1)[0]),
+                    path.name,
+                ),
+            ):
+                number = int(migration.name.split("_", 1)[0])
+                if number < 49 or number in {50, 55, 56, 57, 63}:
+                    continue
+                try:
+                    await conn.execute(
+                        migration.read_text(encoding="utf-8")
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"migration failed: {migration.name}"
+                    ) from exc
+            for category in ("物理类", "历史类"):
+                await conn.execute(
+                    """
+                    SELECT ensure_admission_data_revision(
+                        '湖南', 2025, %s, '本科批',
+                        'ORCHESTRATOR_TEST'
+                    )
+                    """,
+                    (category,),
+                )
         finally:
             await conn.close()
 
@@ -454,9 +523,54 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
                     "SELECT ensure_region_preset_catalog(%s)",
                     (value,),
                 )
+                await conn.execute(
+                    """
+                    SELECT ensure_admission_data_revision(
+                        '湖南', 2025, '物理类', '本科批',
+                        'ORCHESTRATOR_TEST'
+                    )
+                    """
+                )
+                await conn.execute(
+                    """
+                    SELECT ensure_admission_data_revision(
+                        '湖南', 2025, '历史类', '本科批',
+                        'ORCHESTRATOR_TEST'
+                    )
+                    """
+                )
         finally:
             await conn.close()
         return value
+
+    async def seed_admission_scope(
+        self,
+        *,
+        province: str,
+        application_year: int = 2025,
+        category: str = "物理类",
+        batch: str = "本科批",
+    ) -> str:
+        conn = await self._connect()
+        try:
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT ensure_admission_data_revision(
+                        %s, %s, %s, %s, 'ORCHESTRATOR_TEST'
+                    ) AS revision_id
+                    """,
+                    (
+                        province,
+                        application_year,
+                        category,
+                        batch,
+                    ),
+                )
+            ).fetchone()
+            return str(row["revision_id"])
+        finally:
+            await conn.close()
 
     async def age_events_outside_retention(self, run_id) -> None:
         conn = await self._connect()

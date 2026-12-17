@@ -823,6 +823,7 @@ func adminBindingExceptionClusterView(
 		SuggestionRationale:       cluster.SuggestionRationale,
 		SuggestionStatus:          cluster.SuggestionStatus,
 		SuggestionModelId:         cluster.SuggestionModelID,
+		DataRevisionId:            cluster.DataRevisionID,
 	}
 }
 

@@ -87,12 +87,12 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             conn.execute(
                 """
                 INSERT INTO rule_extraction_batch (
-                    batch_id, release_id, source_snapshot_sha256,
+                    batch_id, source_snapshot_sha256,
                     status, prompt_template_key, prompt_template_version,
                     response_schema_key, response_schema_version,
                     model_id, created_by, completed_at
                 ) VALUES (
-                    %s::uuid, %s, %s, 'REVIEW_READY',
+                    %s::uuid, %s, 'REVIEW_READY',
                     'm8_rule_extract_units', 'v5',
                     'm8_rule_extract_units_v4', 'v1',
                     'deepseek-v4-pro', 'prefilter-test', NOW()
@@ -100,7 +100,6 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
                 """,
                 (
                     shadow_batch_id,
-                    release_id,
                     "e" * 64,
                 ),
             )

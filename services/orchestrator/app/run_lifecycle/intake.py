@@ -143,6 +143,7 @@ def default_fields(application_year: int = 2025) -> ProfileFields:
         key: {"state": "DEFAULT", "source": "SYSTEM_DEFAULT", "value": value}
         for key, value in (
             ("application_year", application_year),
+            ("batch", "本科批"),
             ("preferences.risk_appetite", "balanced"),
         )
     }
@@ -391,10 +392,10 @@ async def parse_intake(conn, parser: IntakeParser | None, request: IntakeRequest
         batch = validation_fields.get("batch", {}).get("value")
         rows = await (await conn.execute(
             """SELECT DISTINCT major_name FROM enrollment_plan
-               WHERE release_id = %s AND year = %s
+               WHERE year = %s
                  AND province = %s AND category = %s AND batch = %s
                  AND major_name = ANY(%s)""",
-            (request.release_id, year, province, category, batch, names),
+            (year, province, category, batch, names),
         )).fetchall()
         if {row["major_name"] for row in rows} != set(names):
             # 保留同句的分数和选科等有效字段，但歧义门禁始终阻止确认。

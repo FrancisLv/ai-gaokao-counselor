@@ -145,7 +145,6 @@ type ruleReviewRuleMeta struct {
 
 func buildRuleReviewPlan(input RuleReviewPlanInput) (RuleReviewPlan, error) {
 	if strings.TrimSpace(input.BatchID) == "" ||
-		strings.TrimSpace(input.ReleaseID) == "" ||
 		strings.TrimSpace(input.SourceSnapshotSHA256) == "" ||
 		strings.TrimSpace(input.ReviewPolicyVersion) == "" {
 		return RuleReviewPlan{}, fmt.Errorf("INVALID_REVIEW_PLAN_INPUT")

@@ -82,18 +82,17 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO rule_extraction_batch (
-			batch_id, release_id, source_snapshot_sha256,
+			batch_id, source_snapshot_sha256,
 			status, prompt_template_key, prompt_template_version,
 			response_schema_key, response_schema_version,
 			model_id, created_by, created_at
 		) VALUES (
-			$1::uuid, $2, $3,
+			$1::uuid, $2,
 			'EXTRACTING', 'm8_rule_extract_units', 'v5',
 			'm8_rule_extract_units_v4', 'v1',
 			'deepseek-v4-pro', 'test', NOW() - INTERVAL '65 seconds'
 		)`,
 		batchID,
-		releaseID,
 		strings.Repeat("c", 64),
 	); err != nil {
 		t.Fatal(err)

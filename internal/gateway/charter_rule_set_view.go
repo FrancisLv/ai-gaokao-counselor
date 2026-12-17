@@ -527,15 +527,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 	); err != nil {
 		return CharterRuleSetProvinceDetail{}, err
 	}
-	var releaseID string
-	if err := p.pool.QueryRow(ctx, `
-		SELECT release_id
-		FROM rule_extraction_batch
-		WHERE batch_id = $1::uuid`,
-		ruleSet.BatchID,
-	).Scan(&releaseID); err != nil {
-		return CharterRuleSetProvinceDetail{}, err
-	}
+	releaseID := charterRuntimeReleaseID(ruleSet.RuleSetID)
 	rows, err := p.pool.Query(ctx, `
 		SELECT DISTINCT ON (
 		           template.template_id, binding.category, binding.batch
@@ -554,12 +546,19 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		       binding.major_class_diagnostics,
 		       binding.notes, source.source_section, source.source_text
 		FROM rule_template template
-		JOIN rule_extraction_batch batch
-		  ON batch.batch_id = $1::uuid
 		JOIN rule_template_plan_binding binding
 		  ON binding.template_id = template.template_id
-		 AND binding.release_id = batch.release_id
+		 AND binding.rule_set_id = $3::uuid
 		 AND binding.province = $2
+		 AND binding.data_revision_id = (
+		     SELECT current.revision_id
+		     FROM admission_data_current_revision current
+		     WHERE current.province = binding.province
+		       AND current.application_year =
+		           binding.application_year
+		       AND current.category = binding.category
+		       AND current.batch = binding.batch
+		 )
 		JOIN LATERAL (
 		    SELECT candidate.source_section, candidate.source_text
 		    FROM charter_rule_set_candidate member
@@ -580,7 +579,6 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		)
 		ORDER BY template.template_id, binding.category, binding.batch,
 		         binding.status`,
-		ruleSet.BatchID,
 		province,
 		ruleSet.RuleSetID,
 	)
@@ -688,7 +686,6 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			}
 			offers, majorGroups, err := p.charterRuleSetViewOffers(
 				ctx,
-				releaseID,
 				expandedBinding,
 				scopeValue.MajorCodes,
 				row.MajorSelectors,
@@ -768,7 +765,6 @@ func expandCharterRuleSetViewBindings(
 
 func (p *PostgresAdmin) charterRuleSetViewOffers(
 	ctx context.Context,
-	releaseID string,
 	binding charterExecutableBinding,
 	majorCodes []string,
 	majorSelectors []string,
@@ -788,15 +784,13 @@ func (p *PostgresAdmin) charterRuleSetViewOffers(
 		  AND plan.province = $3
 		  AND plan.category = $4
 		  AND plan.batch = $5
-		  AND plan.major_code = ANY($6::text[])
-		  AND plan.release_id = $7`,
+		  AND plan.major_code = ANY($6::text[])`,
 		binding.UniversityID,
 		binding.ApplicationYear,
 		binding.Province,
 		binding.Category,
 		binding.Batch,
 		majorCodes,
-		releaseID,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -857,7 +851,6 @@ func (p *PostgresAdmin) charterRuleSetViewOffers(
 		  AND plan.category = $4
 		  AND plan.batch = $5
 		  AND plan.major_group = ANY($6::text[])
-		  AND plan.release_id = $7
 		ORDER BY plan.major_group, plan.major_code`,
 		binding.UniversityID,
 		binding.ApplicationYear,
@@ -865,7 +858,6 @@ func (p *PostgresAdmin) charterRuleSetViewOffers(
 		binding.Category,
 		binding.Batch,
 		groups,
-		releaseID,
 	)
 	if err != nil {
 		return nil, nil, err
