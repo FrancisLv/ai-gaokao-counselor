@@ -502,6 +502,11 @@ TXT/HTML 中的专业选科表仍可在解析结构里保留用于原文展示�
 的专业通过。审核页按审核任务中的真实学校聚合签署范围，服务端再次校验每个硬规则都
 被同一学校、同一报考范围的声明覆盖。
 
+`requiredRuleTypes` 也必须按当前候选院校、专业组和专业计算：除固定要求的
+`SUBJECT_REQUIREMENT`、当前候选适用或被撤销的规则类型外，只有 scope 实际适用当前候选
+的覆盖声明才增加覆盖类型。其他学校的覆盖类型不能传播到本校，既不能使本校通过，也不能
+使本校因另一所学校声明的类型而变为 `UNKNOWN`。覆盖冲突检测复用同一作用域筛选规则。
+
 专业级结果为 `PASS / FAIL / UNKNOWN / NOT_APPLICABLE / MISSING_REQUIRED_FACT`：
 明确限报优先为 FAIL；当前计划外专业为 NOT_APPLICABLE；规则所需画像事实缺失为
 MISSING_REQUIRED_FACT；其他无法裁决情况为 UNKNOWN。组级只汇总为
