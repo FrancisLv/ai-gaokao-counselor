@@ -125,6 +125,9 @@ EligibilityAdvisoryBinding
 - 组内专业行显示 `体检提醒` 或 `2 项体检提醒`。
 - 展开后分别展示条件、提醒文案和原文入口。
 - 所有专业级提醒都不得改变 `selectable`、`recommended` 或排序。
+- 报告提醒与推荐候选必须优先按 `university_id` 匹配学校；学校主数据中的
+  `enrollment_code` 与当年招生计划中的 `university_code` 属于不同编码体系，不能直接
+  相等比较，否则会把已绑定提醒全部误过滤。
 
 ### 5.2 全校提醒
 
