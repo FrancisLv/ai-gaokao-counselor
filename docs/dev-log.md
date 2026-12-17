@@ -11016,3 +11016,24 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 **验证**：全量 Python 离线测试通过（编排器 511 项、scripts 378 项，依赖数据库用例
 按约定跳过）；对验收库失败任务重置重跑后，任务状态变为 `SUCCEEDED`，结果
 `binding_count=6`、`deferred=[]`，规则集恢复为 `REVIEW_READY`，worker 日志无失败。
+
+## 368. 规则集省份详情查询占位符未重排
+
+**日期**：2026-12-17。
+
+**问题**：打开“规则集查看”时，列表接口正常，但点击规则集查看省份详情时报错
+“后台存储暂时不可用，请稍后重试”。
+
+**定位**：直接调用 `GetCharterRuleSetProvinceView` 得到的原始错误是
+`could not determine data type of parameter $1 (SQLSTATE 42P18)`。详情查询 SQL
+在 ADR-0097 重构中删除了原来的第一个 release 参数，但绑定查询仍使用 `$2`、`$3`，
+调用方只传入 `(province, rule_set_id)` 两个参数，导致 `$1` 没有引用，PostgreSQL
+无法推断参数类型。
+
+**修复**：将详情查询中的占位符重排为 `$1`（province）和 `$2`（rule_set_id）；
+在规则集审核覆盖集成测试中，批准规则集后增加
+`GetCharterRuleSetProvinceView` 调用，直接覆盖该查询。
+
+**验证**：`make build check test` 通过；
+`TestPostgresCharterRuleReviewReturnsPersistedCoverage` 通过；Gateway 已重启，
+规则集查看页面返回 200，未认证接口返回预期 401，服务日志无启动错误。
