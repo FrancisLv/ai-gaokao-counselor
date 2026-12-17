@@ -123,11 +123,13 @@ class ReportEligibilityAdvisory:
     content_sha256: str
     policy_references: tuple[ReportPolicyReference, ...] = ()
     university_code: str = ""
+    university_id: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class ReportCandidate:
     identity: str
+    university_id: int
     university_code: str
     university_name: str
     major_group: str
@@ -1341,7 +1343,7 @@ def _applicable_report_advisories(
         if advisory.display_state == "SUPPRESSED":
             continue
         for candidate in candidates:
-            if advisory.university_code != candidate.university_code:
+            if not _same_report_university(advisory, candidate):
                 continue
             if advisory.scope_basis in {
                 "ALL_MAJORS_EXPLICIT",
@@ -1360,6 +1362,18 @@ def _applicable_report_advisories(
                 applicable.append(advisory)
                 break
     return tuple(applicable)
+
+
+def _same_report_university(
+    advisory: ReportEligibilityAdvisory,
+    candidate: ReportCandidate,
+) -> bool:
+    if advisory.university_id > 0 and candidate.university_id > 0:
+        return advisory.university_id == candidate.university_id
+    return (
+        bool(advisory.university_code)
+        and advisory.university_code == candidate.university_code
+    )
 
 
 def _normalize_report_candidates(
@@ -1529,6 +1543,9 @@ def _normalize_report_candidates(
         candidates.append(
             ReportCandidate(
                 identity=identity,
+                university_id=_non_negative_int(
+                    candidate.get("university_id", 0)
+                ),
                 university_code=str(candidate.get("university_code") or ""),
                 university_name=str(candidate.get("university_name") or ""),
                 major_group=str(candidate.get("major_group") or ""),

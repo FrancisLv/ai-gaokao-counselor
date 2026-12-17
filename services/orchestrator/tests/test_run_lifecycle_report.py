@@ -71,6 +71,77 @@ class SpecialPlanReportNoticeTests(unittest.TestCase):
             "GENERIC",
         )
 
+    def test_report_advisory_matches_candidate_by_university_id(self):
+        from app.run_lifecycle.report import (
+            ReportCandidate,
+            ReportEligibilityAdvisory,
+            ReportMajor,
+            _applicable_report_advisories,
+        )
+
+        candidate = ReportCandidate(
+            identity="4305|（111）",
+            university_id=2394,
+            university_code="4305",
+            university_name="湖南农业大学",
+            major_group="（111）",
+            final_rank=1,
+            probability=0.67,
+            strategy_tier="稳",
+            utility_score=None,
+            majors=(
+                ReportMajor(
+                    major_code="46",
+                    major_name="农学",
+                    subject_req="首选物理，再选化学",
+                    duration="四年",
+                    min_score=520,
+                    min_rank=40000,
+                    reference_year=2024,
+                    admission_probability=0.7,
+                    probability_data_years=1,
+                    probability_sample_years=(2024,),
+                    plan_count=10,
+                    tuition=4500.0,
+                    recommended=True,
+                    recommendation_rank=1,
+                    selectable=True,
+                    unavailable_reason="",
+                ),
+            ),
+            history=(),
+            plan_count=10,
+            previous_plan_count=None,
+            plan_adjust_factor=None,
+        )
+        advisory = ReportEligibilityAdvisory(
+            advisory_id="advisory-color-vision",
+            advisory_key="advisory_test",
+            kind="HEALTH",
+            label="体检提醒",
+            condition_text="色盲、色弱谨慎填报的专业：农学",
+            message="色盲、色弱考生请谨慎填报。",
+            severity="CAUTION",
+            source_unit_id="rsu_test",
+            evidence_quote="色盲、色弱谨慎填报。",
+            scope_basis="NAMED_MAJORS",
+            major_group="（111）",
+            major_code="46",
+            major_name="农学",
+            display_state="GENERIC",
+            content_sha256="a" * 64,
+            university_id=2394,
+            university_code="432000900",
+        )
+
+        self.assertEqual(
+            _applicable_report_advisories(
+                (advisory,),
+                (candidate,),
+            ),
+            (advisory,),
+        )
+
 
 class FakeReportNarrativeWriter:
     def __init__(

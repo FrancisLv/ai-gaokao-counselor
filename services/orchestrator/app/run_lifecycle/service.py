@@ -5480,6 +5480,7 @@ class RunLifecycle:
                        advisory.audience_field,
                        advisory.audience_values,
                        advisory.content_sha256,
+                       charter.university_id,
                        COALESCE(binding.major_group, '') AS major_group,
                        COALESCE(binding.major_code, '') AS major_code,
                        COALESCE(binding.major_name, '') AS major_name,
@@ -5669,6 +5670,7 @@ class RunLifecycle:
                     content_sha256=str(row["content_sha256"]),
                     policy_references=tuple(policy_references),
                     university_code=str(row["university_code"] or ""),
+                    university_id=int(row["university_id"] or 0),
                 )
             )
         return tuple(result)
