@@ -59,9 +59,30 @@ describe("shared policy report disclosure", () => {
     expect(html).toContain("一、患有下列疾病者");
     expect(html).toContain("条款原文（含例外情形）");
     expect(html).toContain("教育部政府门户网站");
-    expect(html).toContain(`href="${policy.officialViewUrl}"`);
+    expect(html).toContain(`href="${policy.officialUrl}"`);
     expect(html).toContain("不表示系统判定你不符合资格");
     expect(html).not.toContain("学校可以不予录取，因此你不符合资格");
+  });
+
+  it("prefers the authoritative HTTP URL over an HTTPS mirror", () => {
+    const link = policyReferenceLink(policy);
+
+    expect(link).toEqual({
+      href: policy.officialUrl,
+      notice: "",
+    });
+  });
+
+  it("falls back to the HTTPS mirror when authoritative URL is missing", () => {
+    const link = policyReferenceLink({
+      ...policy,
+      officialUrl: "",
+    });
+
+    expect(link).toEqual({
+      href: policy.officialViewUrl,
+      notice: "",
+    });
   });
 
   it("uses a generic label for another policy's first article", () => {
@@ -80,9 +101,10 @@ describe("shared policy report disclosure", () => {
     expect(html).not.toContain("查看六大类疾病范围");
   });
 
-  it("uses the official backup when the preferred HTTPS link is unavailable", () => {
+  it("uses the official backup when authoritative and preferred links are unavailable", () => {
     const link = policyReferenceLink({
       ...policy,
+      officialUrl: "",
       linkState: "BACKUP",
       officialViewUrl: "",
     });

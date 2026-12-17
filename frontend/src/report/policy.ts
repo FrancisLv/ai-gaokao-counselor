@@ -20,12 +20,25 @@ function isHTTPS(value: string): boolean {
   }
 }
 
+function isHTTP(value: string): boolean {
+  try {
+    return ["http:", "https:"].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
+
 export function policyReferenceLink(
   reference: ReportPolicyReference,
 ): PolicyReferenceLink {
   if (
     reference.linkState !== "UNAVAILABLE" &&
-    reference.linkState === "PRIMARY" &&
+    isHTTP(reference.officialUrl)
+  ) {
+    return { href: reference.officialUrl, notice: "" };
+  }
+  if (
+    reference.linkState !== "UNAVAILABLE" &&
     isHTTPS(reference.officialViewUrl)
   ) {
     return { href: reference.officialViewUrl, notice: "" };
