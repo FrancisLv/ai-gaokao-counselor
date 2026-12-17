@@ -817,7 +817,6 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		passed, passedErr := p.charterHighRiskPassedCounts(
 			ctx,
 			ruleSet,
-			snapshot.SnapshotSHA256,
 		)
 		if passedErr != nil {
 			return CharterRuleSetReadiness{}, passedErr
@@ -868,53 +867,49 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 func (p *PostgresAdmin) charterHighRiskPassedCounts(
 	ctx context.Context,
 	ruleSet CharterRuleSet,
-	snapshotSHA256 string,
 ) (map[string]int, error) {
-	result := map[string]int{}
+	bindings, err := loadCharterHighRiskBindings(ctx, p.pool, ruleSet)
+	if err != nil {
+		return nil, err
+	}
+	if len(bindings) == 0 {
+		return map[string]int{}, nil
+	}
+	reviewHashes, _, err := charterHighRiskReviewHashes(bindings)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT binding.province, COUNT(DISTINCT
-		           binding.template_id || ':' || binding.category ||
-		           ':' || binding.batch
-		       )::int
-		FROM rule_template_plan_binding binding
-		WHERE binding.rule_set_id = $1::uuid
-		  AND binding.province = ANY($2::text[])
-		  AND binding.data_revision_id = (
-		      SELECT current.revision_id
-		      FROM admission_data_current_revision current
-		      WHERE current.province = binding.province
-		        AND current.application_year =
-		            binding.application_year
-		        AND current.category = binding.category
-		        AND current.batch = binding.batch
-		  )
-		  AND binding.quality_status = 'HIGH_RISK'
-		  AND EXISTS (
-		      SELECT 1
-		      FROM charter_rule_high_risk_review review
-		      WHERE review.rule_set_id = $1::uuid
-		        AND review.execution_snapshot_sha256 = $3
-		        AND review.template_id = binding.template_id
-		        AND review.review_status = 'PASSED'
-		  )
-		GROUP BY binding.province`,
+		SELECT DISTINCT template_id
+		FROM charter_rule_high_risk_review
+		WHERE rule_set_id = $1::uuid
+		  AND review_status = 'PASSED'
+		  AND high_risk_sha256 = ANY($2::text[])`,
 		ruleSet.RuleSetID,
-		ruleSet.SelectedProvinces,
-		snapshotSHA256,
+		reviewHashes,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	reviewed := map[string]bool{}
 	for rows.Next() {
-		var province string
-		var count int
-		if err := rows.Scan(&province, &count); err != nil {
+		var templateID string
+		if err := rows.Scan(&templateID); err != nil {
 			return nil, err
 		}
-		result[province] = count
+		reviewed[templateID] = true
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	result := map[string]int{}
+	for _, binding := range bindings {
+		if reviewed[binding.TemplateID] {
+			result[binding.Province]++
+		}
+	}
+	return result, nil
 }
 
 func (p *PostgresAdmin) charterRuleSetApprovalState(
@@ -1086,6 +1081,15 @@ type charterExecutionBindingIdentity struct {
 	MatchedOffers      json.RawMessage `json:"matched_offers"`
 }
 
+func charterExecutionSampleStatus(qualityStatus string) string {
+	// Keep the pre-ADR-0098 execution identity stable. Quality sampling is an
+	// optional audit and must not invalidate confirmations or high-risk reviews.
+	if strings.EqualFold(strings.TrimSpace(qualityStatus), "CLEAN") {
+		return "PENDING"
+	}
+	return "NOT_REQUIRED"
+}
+
 type charterExecutionAdvisoryIdentity struct {
 	charterEligibilityAdvisoryIdentity
 	Bindings []string `json:"bindings"`
@@ -1121,6 +1125,17 @@ func charterExecutionSnapshotIdentity(
 	bindings []charterExecutionBindingIdentity,
 	advisories []charterExecutionAdvisoryIdentity,
 ) (charterExecutionSnapshot, error) {
+	normalizedBindings := make(
+		[]charterExecutionBindingIdentity,
+		len(bindings),
+	)
+	copy(normalizedBindings, bindings)
+	for index := range normalizedBindings {
+		normalizedBindings[index].SampleStatus =
+			charterExecutionSampleStatus(
+				normalizedBindings[index].QualityStatus,
+			)
+	}
 	dependencies := map[string]any{
 		"version":                     "rule-execution-snapshot-v1",
 		"rule_set_id":                 ruleSet.RuleSetID,
@@ -1133,7 +1148,7 @@ func charterExecutionSnapshotIdentity(
 		"scope_dependency_sha256":     scopeDependencies,
 		"candidate_identities":        candidates,
 		"template_identities":         templates,
-		"province_binding_identities": bindings,
+		"province_binding_identities": normalizedBindings,
 		"eligibility_advisories":      advisories,
 	}
 	encoded, err := json.Marshal(dependencies)
@@ -1871,6 +1886,72 @@ type charterHighRiskBindingIdentity struct {
 	MatchedOffers      json.RawMessage `json:"matched_offers"`
 }
 
+type charterLegacyHighRiskBindingIdentity struct {
+	TemplateID         string          `json:"template_id"`
+	Province           string          `json:"province"`
+	Category           string          `json:"category"`
+	Batch              string          `json:"batch"`
+	PlanSnapshotSHA256 string          `json:"plan_snapshot_sha256"`
+	ProjectionSHA256   string          `json:"projection_sha256"`
+	MatchedOffers      json.RawMessage `json:"matched_offers"`
+}
+
+func loadCharterHighRiskBindings(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	ruleSet CharterRuleSet,
+) ([]charterHighRiskBindingIdentity, error) {
+	rows, err := q.Query(ctx, `
+		SELECT DISTINCT binding.template_id, binding.data_revision_id,
+		       binding.province, binding.category, binding.batch,
+		       COALESCE(binding.plan_snapshot_sha256::text, ''),
+		       COALESCE(binding.projection_sha256::text, ''),
+		       binding.matched_offers
+		FROM rule_template_plan_binding binding
+		WHERE binding.rule_set_id = $1::uuid
+		  AND binding.province = ANY($2::text[])
+		  AND binding.quality_status = 'HIGH_RISK'
+		  AND binding.data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = binding.province
+		        AND current.application_year =
+		            binding.application_year
+		        AND current.category = binding.category
+		        AND current.batch = binding.batch
+		  )
+		ORDER BY binding.template_id, binding.province,
+		         binding.category, binding.batch`,
+		ruleSet.RuleSetID,
+		ruleSet.SelectedProvinces,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	bindings := []charterHighRiskBindingIdentity{}
+	for rows.Next() {
+		var item charterHighRiskBindingIdentity
+		if err := rows.Scan(
+			&item.TemplateID,
+			&item.DataRevisionID,
+			&item.Province,
+			&item.Category,
+			&item.Batch,
+			&item.PlanSnapshotSHA256,
+			&item.ProjectionSHA256,
+			&item.MatchedOffers,
+		); err != nil {
+			return nil, err
+		}
+		bindings = append(bindings, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return bindings, nil
+}
+
 func charterHighRiskReviewIdentity(
 	bindings []charterHighRiskBindingIdentity,
 ) (string, []string, error) {
@@ -1900,6 +1981,57 @@ func charterHighRiskReviewIdentity(
 	}
 	sort.Strings(templateIDs)
 	return hex.EncodeToString(digest[:]), templateIDs, nil
+}
+
+func charterLegacyHighRiskReviewIdentity(
+	bindings []charterHighRiskBindingIdentity,
+) (string, error) {
+	if len(bindings) == 0 {
+		return "", ErrAdminConflict
+	}
+	legacyBindings := make(
+		[]charterLegacyHighRiskBindingIdentity,
+		len(bindings),
+	)
+	for index, binding := range bindings {
+		legacyBindings[index] = charterLegacyHighRiskBindingIdentity{
+			TemplateID:         binding.TemplateID,
+			Province:           binding.Province,
+			Category:           binding.Category,
+			Batch:              binding.Batch,
+			PlanSnapshotSHA256: binding.PlanSnapshotSHA256,
+			ProjectionSHA256:   binding.ProjectionSHA256,
+			MatchedOffers:      binding.MatchedOffers,
+		}
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"version":  "high-risk-review-v1",
+		"bindings": legacyBindings,
+	})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func charterHighRiskReviewHashes(
+	bindings []charterHighRiskBindingIdentity,
+) ([]string, []string, error) {
+	currentHash, templateIDs, err :=
+		charterHighRiskReviewIdentity(bindings)
+	if err != nil {
+		return nil, nil, err
+	}
+	legacyHash, err := charterLegacyHighRiskReviewIdentity(bindings)
+	if err != nil {
+		return nil, nil, err
+	}
+	hashes := []string{currentHash}
+	if legacyHash != currentHash {
+		hashes = append(hashes, legacyHash)
+	}
+	return hashes, templateIDs, nil
 }
 
 func (p *PostgresAdmin) ReviewCharterRuleSetHighRisk(
@@ -1945,57 +2077,10 @@ func (p *PostgresAdmin) ReviewCharterRuleSetHighRisk(
 	if snapshot.SnapshotSHA256 != input.ExecutionSnapshotSHA256 {
 		return CharterRuleHighRiskReview{}, ErrAdminConflict
 	}
-	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT binding.template_id, binding.data_revision_id,
-		       binding.province,
-		       binding.category, binding.batch,
-		       COALESCE(binding.plan_snapshot_sha256::text, ''),
-		       COALESCE(binding.projection_sha256::text, ''),
-		       binding.matched_offers
-		FROM rule_template_plan_binding binding
-		WHERE binding.rule_set_id = $1::uuid
-		  AND binding.province = ANY($2::text[])
-		  AND binding.quality_status = 'HIGH_RISK'
-		  AND binding.data_revision_id = (
-		      SELECT current.revision_id
-		      FROM admission_data_current_revision current
-		      WHERE current.province = binding.province
-		        AND current.application_year =
-		            binding.application_year
-		        AND current.category = binding.category
-		        AND current.batch = binding.batch
-		  )
-		ORDER BY binding.template_id, binding.province,
-		         binding.category, binding.batch`,
-		ruleSet.RuleSetID,
-		ruleSet.SelectedProvinces,
-	)
+	bindings, err := loadCharterHighRiskBindings(ctx, tx, ruleSet)
 	if err != nil {
 		return CharterRuleHighRiskReview{}, err
 	}
-	bindings := []charterHighRiskBindingIdentity{}
-	for rows.Next() {
-		var item charterHighRiskBindingIdentity
-		if err := rows.Scan(
-			&item.TemplateID,
-			&item.DataRevisionID,
-			&item.Province,
-			&item.Category,
-			&item.Batch,
-			&item.PlanSnapshotSHA256,
-			&item.ProjectionSHA256,
-			&item.MatchedOffers,
-		); err != nil {
-			rows.Close()
-			return CharterRuleHighRiskReview{}, err
-		}
-		bindings = append(bindings, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return CharterRuleHighRiskReview{}, err
-	}
-	rows.Close()
 	highRiskSHA256, templateIDs, err :=
 		charterHighRiskReviewIdentity(bindings)
 	if err != nil {

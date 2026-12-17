@@ -443,6 +443,61 @@ func TestHighRiskReviewUnlocksActivationWithoutChangingRisk(t *testing.T) {
 	}
 }
 
+func TestHighRiskReviewHashesIncludeLegacyBindingIdentity(t *testing.T) {
+	bindings := []charterHighRiskBindingIdentity{{
+		TemplateID:         "rule_template_1",
+		DataRevisionID:     "adr_revision_1",
+		Province:           "湖南",
+		Category:           "物理类",
+		Batch:              "本科批",
+		PlanSnapshotSHA256: strings.Repeat("b", 64),
+		ProjectionSHA256:   strings.Repeat("c", 64),
+		MatchedOffers:      json.RawMessage(`[{"major_code":"001"}]`),
+	}}
+
+	legacyHash, err := charterLegacyHighRiskReviewIdentity(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantLegacyHash = "216a48f99d38d03ca914b7e0522d5cbf6ffb2c299767e2a6cacdc1bbf43e1929"
+	if legacyHash != wantLegacyHash {
+		t.Fatalf("legacy high-risk hash = %q, want %q", legacyHash, wantLegacyHash)
+	}
+
+	currentBefore, templateIDs, err :=
+		charterHighRiskReviewIdentity(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(templateIDs, []string{"rule_template_1"}) {
+		t.Fatalf("template IDs = %#v", templateIDs)
+	}
+	bindings[0].DataRevisionID = "adr_revision_2"
+	currentAfter, _, err := charterHighRiskReviewIdentity(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyAfter, err := charterLegacyHighRiskReviewIdentity(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if currentBefore == currentAfter {
+		t.Fatal("current high-risk hash ignored the data revision")
+	}
+	if legacyHash != legacyAfter {
+		t.Fatal("legacy high-risk hash unexpectedly included the data revision")
+	}
+
+	reviewHashes, _, err := charterHighRiskReviewHashes(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(reviewHashes, currentAfter) ||
+		!slices.Contains(reviewHashes, legacyAfter) {
+		t.Fatalf("review hashes = %#v", reviewHashes)
+	}
+}
+
 func TestOptionalQualitySamplingDoesNotBlockActivationUnlessFailed(
 	t *testing.T,
 ) {
@@ -587,5 +642,74 @@ func TestCharterExecutionSnapshotBindsProjectionDependencies(t *testing.T) {
 	}
 	if first.SnapshotSHA256 == second.SnapshotSHA256 {
 		t.Fatal("projection change must change execution snapshot")
+	}
+}
+
+func TestExecutionSnapshotIgnoresOptionalSampleStatus(t *testing.T) {
+	ruleSet := CharterRuleSet{
+		RuleSetID:         "rule-set-1",
+		BatchID:           "batch-1",
+		DocID:             "charter:revision-1",
+		Revision:          1,
+		RulesSHA256:       strings.Repeat("a", 64),
+		SelectedProvinces: []string{"湖南"},
+	}
+	binding := charterExecutionBindingIdentity{
+		TemplateID:         "rule_template_1",
+		DataRevisionID:     "adr_revision_1",
+		Province:           "湖南",
+		Category:           "物理类",
+		Batch:              "本科批",
+		PlanSnapshotSHA256: strings.Repeat("d", 64),
+		AdapterVersion:     "hunan-2025-v1",
+		AdapterSHA256:      strings.Repeat("e", 64),
+		DependencySHA256:   strings.Repeat("f", 64),
+		ProjectionSHA256:   strings.Repeat("1", 64),
+		QualityStatus:      "CLEAN",
+		SampleStatus:       "PENDING",
+		MatchedOffers:      json.RawMessage(`[{"major_code":"16"}]`),
+	}
+
+	var baseline charterExecutionSnapshot
+	for index, sampleStatus := range []string{
+		"PENDING",
+		"NOT_REQUIRED",
+		"PASSED",
+		"FAILED",
+	} {
+		binding.SampleStatus = sampleStatus
+		snapshot, err := charterExecutionSnapshotIdentity(
+			ruleSet,
+			strings.Repeat("2", 64),
+			json.RawMessage(`[]`),
+			nil,
+			nil,
+			[]charterExecutionBindingIdentity{binding},
+			[]charterExecutionAdvisoryIdentity{},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if index == 0 {
+			baseline = snapshot
+			continue
+		}
+		if snapshot.SnapshotSHA256 != baseline.SnapshotSHA256 {
+			t.Fatalf(
+				"sample status %q changed the execution snapshot",
+				sampleStatus,
+			)
+		}
+	}
+
+	var dependencies struct {
+		Bindings []charterExecutionBindingIdentity `json:"province_binding_identities"`
+	}
+	if err := json.Unmarshal(baseline.Dependencies, &dependencies); err != nil {
+		t.Fatal(err)
+	}
+	if len(dependencies.Bindings) != 1 ||
+		dependencies.Bindings[0].SampleStatus != "PENDING" {
+		t.Fatalf("canonical bindings = %#v", dependencies.Bindings)
 	}
 }
