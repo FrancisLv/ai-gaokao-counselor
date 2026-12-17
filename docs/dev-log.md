@@ -10975,3 +10975,21 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
   抽取脚本数据库集成用例在补齐其显式依赖的基础院校数据并按全局 rollout 唯一约束
   隔离运行后全部通过。
 - 前端 24 个测试文件、186 项测试及 `npm run build` 生产构建通过。
+
+### 验收环境部署
+
+- 2026-12-17 对 `ai_gaokao_migration_2025` 完成部署前备份：
+  `/private/tmp/ai_gaokao_migration_2025_pre_adr97_deploy_20261217.dump`
+  （38 MB，1461 个归档对象，SHA-256
+  `01a3c763c64b711a980bff31119b699a382b8a6d8ca873297df5a3164da5e2f2`）。
+- 停止持续写入的抽取 worker 后，以单事务应用 `130 → 131 → 132`。迁移将双份
+  294,900 条招生计划归并为 147,450 条，当前数据规模为 75,327 条专业录取、
+  12,043 条院校录取、4,570 条位次和 5,039 条专业组谱系；生成 122 个范围修订。
+- 原有已发布规则集迁移为 1 条 `release_charter_rule_set` 映射，6 条
+  `rule_template_plan_binding` 均绑定当前修订；旧招生表与批次/审核计划上的
+  `release_id` 列已移除，规则审核 `AUDIT_DISPOSED` 约束已恢复。
+- 将编排器与算法的 LaunchAgent 切换到当前部署工作树；Gateway、编排器、算法、
+  LLM 网关、前端和抽取 worker 均通过 launchd 保持单实例运行。
+- 部署后验证：前端首页及规则、规则审核、材料管理页面返回 200；Gateway 和 Vite
+  代理下的管理登录模式接口返回 200，受保护章程管理接口返回预期 401；抽取 worker
+  轮询无失败记录。
