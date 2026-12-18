@@ -93,9 +93,29 @@ func (s *Service) executeProviderAttempts(
 		if prepared.schema != nil {
 			structuredOutput, err := validateStructuredOutput(prepared.schema, result.Content)
 			if err != nil {
+				if structuredOutputTruncated(
+					prepared,
+					result,
+					err,
+				) {
+					return nil, s.settleRuleModelOutputTruncated(
+						ctx, prepared, result,
+						actualCostMicroUSD, actualTokens, err,
+					)
+				}
 				return nil, s.settleSchemaFailure(
 					ctx, prepared, result, actualCostMicroUSD, actualTokens,
 					err,
+				)
+			}
+			if structuredOutputTruncated(
+				prepared,
+				result,
+				nil,
+			) {
+				return nil, s.settleRuleModelOutputTruncated(
+					ctx, prepared, result,
+					actualCostMicroUSD, actualTokens, nil,
 				)
 			}
 			result.StructuredOutput = structuredOutput

@@ -40,9 +40,64 @@ const proposed = {
   created_at: "2026-12-14T10:00:00Z",
 };
 
+const proposedAcademicUnit = {
+  resolution_id: "academic-unit-resolution-1",
+  university_id: 1676,
+  university_name: "北京工业大学",
+  application_year: 2025,
+  source_revision_id: "revision-1",
+  source_unit_name: "北京工业大学北京-都柏林国际学院",
+  normalized_unit_name: "北京工业大学北京-都柏林国际学院",
+  status: "PROPOSED",
+  member_offerings: [
+    {
+      major_name: "电子信息工程",
+      plan_program_type: "OTHER",
+    },
+    {
+      major_name: "软件工程",
+      plan_program_type: "OTHER",
+    },
+  ],
+  available_offerings: [
+    {
+      major_name: "电子信息工程",
+      plan_program_type: "NORMAL",
+      tuition: 5000,
+      major_groups: ["（102）"],
+    },
+    {
+      major_name: "电子信息工程",
+      plan_program_type: "OTHER",
+      tuition: 95000,
+      major_groups: ["（203）"],
+    },
+    {
+      major_name: "软件工程",
+      plan_program_type: "OTHER",
+      tuition: 95000,
+      major_groups: ["（203）"],
+    },
+  ],
+  available_provinces: ["湖南"],
+  not_offered_provinces: [],
+  evidence_summary: "根据章程中的学院事实与当前招生计划生成唯一候选。",
+  evidence_json: "[]",
+  evidence_sha256: "b".repeat(64),
+  plan_snapshot_sha256: "c".repeat(64),
+  version: 1,
+  impact_rule_count: 1,
+  impact_major_group_count: 1,
+  decision_note: "",
+  confirmed_by: "",
+  confirmed_at: null,
+  created_at: "2026-12-18T10:00:00Z",
+};
+
 describe("major class resolution page", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
   });
 
   it("confirms a proposed mapping and shows its rule impact", async () => {
@@ -167,6 +222,60 @@ describe("major class resolution page", () => {
       .trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain("专业类别已暂缓");
+    wrapper.unmount();
+  });
+
+  it("confirms an academic unit mapping from the academic-units tab", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/major-class-resolutions.html?tab=academic-units",
+    );
+    let decision: Record<string, unknown> | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["DATA_GOVERNANCE"] });
+        }
+        if (url.startsWith("/v1/admin/academic-unit-resolutions?")) {
+          return jsonResponse({ items: [proposedAcademicUnit] });
+        }
+        if (
+          url ===
+          "/v1/admin/academic-unit-resolutions/academic-unit-resolution-1:decide"
+        ) {
+          decision = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse({
+            ...proposedAcademicUnit,
+            resolution_id: "academic-unit-resolution-2",
+            status: "CONFIRMED",
+            version: 2,
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("范围解析");
+    expect(wrapper.text()).toContain(
+      "北京工业大学北京-都柏林国际学院",
+    );
+    expect(wrapper.text()).toContain("电子信息工程 · 其他特殊类型");
+    expect(wrapper.text()).toContain("软件工程 · 其他特殊类型");
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "采用推荐映射")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(decision).toMatchObject({ action: "CONFIRM" });
+    expect(wrapper.text()).toContain("学院专业集合已确认");
     wrapper.unmount();
   });
 });

@@ -27,6 +27,7 @@ import {
   useOperationErrorDialog,
 } from "../components/operationError";
 import AdminHeader from "./AdminHeader.vue";
+import { extractionFailureLabel } from "./extractionFailure";
 
 type MaterialDialogAction = "parse" | "extract" | "void" | "";
 type CurrentMaterial = CharterImportMaterial & {
@@ -459,21 +460,6 @@ function extractionProgressTone(state: string): string {
   }
   if (state === "RUNNING" || state === "RECOVERING") return "info";
   return "neutral";
-}
-
-function extractionFailureLabel(code: string): string {
-  return (
-    {
-      RULE_MODEL_TIMEOUT: "模型请求超时",
-      RULE_MODEL_UNAVAILABLE: "模型服务暂时不可用",
-      RULE_MODEL_RATE_LIMITED: "模型请求被限流",
-      RULE_MODEL_SCHEMA_REJECTED: "模型响应结构校验失败",
-      RULE_MODEL_OUTPUT_MALFORMED: "模型响应结构无效",
-      RULE_MODEL_OUTPUT_TRUNCATED: "模型响应被截断",
-      EXTRACTION_FAILED: "抽取执行失败，可重试",
-    }[code] ??
-    (code ? "抽取执行异常，请查看处理详情" : "")
-  );
 }
 
 async function importSingleFile(

@@ -57,18 +57,19 @@ type runClient interface {
 
 // Service 实现 gateway.v1.GatewayHTTPServer。
 type Service struct {
-	client                runClient
-	identity              identityService
-	employeeIdentity      EmployeeIdentityService
-	admin                 AdminStore
-	charters              CharterImportStore
-	ruleBindingSampling   RuleBindingSamplingStore
-	charterRuleSets       CharterRuleSetStore
-	majorClassResolutions MajorClassResolutionStore
-	profileScopes         ProfileScopeResolver
-	charterRulePlanCheck  CharterRulePlanCheckStore
-	authOptions           AuthOptions
-	employeeAuthOptions   EmployeeAuthOptions
+	client                  runClient
+	identity                identityService
+	employeeIdentity        EmployeeIdentityService
+	admin                   AdminStore
+	charters                CharterImportStore
+	ruleBindingSampling     RuleBindingSamplingStore
+	charterRuleSets         CharterRuleSetStore
+	majorClassResolutions   MajorClassResolutionStore
+	academicUnitResolutions AcademicUnitResolutionStore
+	profileScopes           ProfileScopeResolver
+	charterRulePlanCheck    CharterRulePlanCheckStore
+	authOptions             AuthOptions
+	employeeAuthOptions     EmployeeAuthOptions
 }
 
 type CharterImportStore interface {
@@ -99,6 +100,12 @@ func (s *Service) SetMajorClassResolutions(
 	store MajorClassResolutionStore,
 ) {
 	s.majorClassResolutions = store
+}
+
+func (s *Service) SetAcademicUnitResolutions(
+	store AcademicUnitResolutionStore,
+) {
+	s.academicUnitResolutions = store
 }
 
 func (s *Service) SetProfileScopeResolver(resolver ProfileScopeResolver) {

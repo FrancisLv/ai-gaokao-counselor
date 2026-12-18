@@ -152,6 +152,14 @@ type charterRuleSetViewConfirmationHTTPRequest struct {
 	IdempotencyKey          string   `json:"idempotency_key"`
 }
 
+type charterSpecialPlanNotOfferedHTTPRequest struct {
+	TemplateID      string `json:"template_id"`
+	Province        string `json:"province"`
+	ApplicationYear int    `json:"application_year"`
+	Rationale       string `json:"rationale"`
+	IdempotencyKey  string `json:"idempotency_key"`
+}
+
 type charterRuleHighRiskReviewHTTPRequest struct {
 	ExecutionSnapshotSHA256 string `json:"execution_snapshot_sha256"`
 	Rationale               string `json:"rationale"`
@@ -164,6 +172,14 @@ type majorClassResolutionDecisionHTTPRequest struct {
 	Note             string   `json:"note"`
 	ScopeKey         string   `json:"scope_key"`
 	IdempotencyKey   string   `json:"idempotency_key"`
+}
+
+type academicUnitResolutionDecisionHTTPRequest struct {
+	Action          string                     `json:"action"`
+	MemberOfferings []AcademicUnitPlanOffering `json:"member_offerings"`
+	Province        string                     `json:"province"`
+	Note            string                     `json:"note"`
+	IdempotencyKey  string                     `json:"idempotency_key"`
 }
 
 type enrollmentPlanQueryHTTPRequest struct {
@@ -648,6 +664,49 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 			"confirmation": confirmation,
 		})
 	})
+	route.POST("/v1/admin/charter-rule-sets/{rule_set_id}/special-plan-not-offered", func(ctx khttp.Context) error {
+		principal, err := service.requireRuleReviewer(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.charterRuleSets == nil {
+			return status.Error(codes.Unavailable, "CHARTER_RULE_SETS_UNAVAILABLE")
+		}
+		var payload charterSpecialPlanNotOfferedHTTPRequest
+		if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		if strings.TrimSpace(payload.TemplateID) == "" ||
+			strings.TrimSpace(payload.Province) == "" ||
+			payload.ApplicationYear <= 0 ||
+			strings.TrimSpace(payload.Rationale) == "" ||
+			strings.TrimSpace(payload.IdempotencyKey) == "" {
+			return status.Error(
+				codes.InvalidArgument,
+				"SPECIAL_PLAN_CONFIRMATION_FIELDS_REQUIRED",
+			)
+		}
+		result, err := service.charterRuleSets.
+			ConfirmCharterSpecialPlanNotOffered(
+				ctx,
+				principal,
+				CharterSpecialPlanNotOfferedConfirmationInput{
+					RuleSetID:       ctx.Vars().Get("rule_set_id"),
+					TemplateID:      payload.TemplateID,
+					Province:        payload.Province,
+					ApplicationYear: payload.ApplicationYear,
+					Rationale:       payload.Rationale,
+					IdempotencyKey:  payload.IdempotencyKey,
+				},
+			)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, result)
+	})
 	route.POST("/v1/admin/charter-rule-sets:approve", func(ctx khttp.Context) error {
 		principal, err := service.requireCharterReviewer(ctx)
 		if err != nil {
@@ -895,6 +954,85 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 					Note:             request.Note,
 					ScopeKey:         request.ScopeKey,
 					IdempotencyKey:   request.IdempotencyKey,
+				},
+			)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, item)
+	})
+	route.GET("/v1/admin/academic-unit-resolutions", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if service.academicUnitResolutions == nil {
+			return status.Error(
+				codes.Unavailable,
+				"ACADEMIC_UNIT_RESOLUTION_STORE_UNAVAILABLE",
+			)
+		}
+		filter := AcademicUnitResolutionFilter{
+			UniversityQuery: ctx.Query().Get("university_query"),
+			Status:          ctx.Query().Get("status"),
+			IncludeHistory:  ctx.Query().Get("include_history") == "true",
+			Limit:           100,
+		}
+		if raw := strings.TrimSpace(
+			ctx.Query().Get("application_year"),
+		); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.ApplicationYear); err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"INVALID_APPLICATION_YEAR",
+				)
+			}
+		}
+		if raw := strings.TrimSpace(ctx.Query().Get("limit")); raw != "" {
+			if _, err := fmt.Sscan(raw, &filter.Limit); err != nil ||
+				filter.Limit <= 0 {
+				return status.Error(codes.InvalidArgument, "INVALID_LIMIT")
+			}
+		}
+		items, err := service.academicUnitResolutions.
+			ListAcademicUnitResolutions(ctx, principal, filter)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{"items": items})
+	})
+	route.POST("/v1/admin/academic-unit-resolutions/{resolution_id}:decide", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateCSRF(ctx); err != nil {
+			return err
+		}
+		if service.academicUnitResolutions == nil {
+			return status.Error(
+				codes.Unavailable,
+				"ACADEMIC_UNIT_RESOLUTION_STORE_UNAVAILABLE",
+			)
+		}
+		var request academicUnitResolutionDecisionHTTPRequest
+		if err := decodeJSONBody(
+			ctx.Request(),
+			&request,
+		); err != nil {
+			return status.Error(codes.InvalidArgument, "INVALID_REQUEST_BODY")
+		}
+		item, err := service.academicUnitResolutions.
+			DecideAcademicUnitResolution(
+				ctx,
+				principal,
+				ctx.Vars().Get("resolution_id"),
+				AcademicUnitResolutionDecisionInput{
+					Action:          request.Action,
+					MemberOfferings: request.MemberOfferings,
+					Province:        request.Province,
+					Note:            request.Note,
+					IdempotencyKey:  request.IdempotencyKey,
 				},
 			)
 		if err != nil {

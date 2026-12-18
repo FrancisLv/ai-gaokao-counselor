@@ -512,6 +512,107 @@ func TestCharterRuleReadinessBlocksUnfinishedReextractionJobs(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReadinessIgnoresFailedJobSupersededForSameUnit(
+	t *testing.T,
+) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Disposition: "RULE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                1,
+			DisposedUnits:             1,
+			RuleUnits:                 1,
+		},
+		Jobs: []RuleReextractionJob{
+			{
+				JobID:  "job-advisory-failed",
+				Status: "FAILED",
+				RequestedUnitIDs: []string{
+					"rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+				},
+			},
+			{
+				JobID:  "job-rule-succeeded",
+				Status: "SUCCEEDED",
+				RequestedUnitIDs: []string{
+					"rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+				},
+			},
+		},
+	})
+
+	if !readiness.CanCompleteReview {
+		t.Fatalf("superseded failure should not block: %#v", readiness)
+	}
+	if hasCharterReviewBlocker(
+		readiness.Blockers,
+		"REEXTRACTION_JOB_INCOMPLETE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessStillBlocksLatestFailedUnit(
+	t *testing.T,
+) {
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{
+			{
+				UnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+				Disposition: "NOT_RELEVANT",
+				DecidedBy:   "reviewer",
+			},
+			{
+				UnitID:      "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+				Disposition: "NOT_RELEVANT",
+				DecidedBy:   "reviewer",
+			},
+		},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                2,
+			DisposedUnits:             2,
+			NotRelevantUnits:          2,
+		},
+		Jobs: []RuleReextractionJob{
+			{
+				JobID:  "job-a-failed",
+				Status: "FAILED",
+				RequestedUnitIDs: []string{
+					"rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+				},
+			},
+			{
+				JobID:  "job-b-succeeded",
+				Status: "SUCCEEDED",
+				RequestedUnitIDs: []string{
+					"rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+				},
+			},
+		},
+	})
+
+	if readiness.CanCompleteReview {
+		t.Fatalf("unresolved unit should still block: %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"REEXTRACTION_JOB_INCOMPLETE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
 func TestCharterRuleReadinessBlocksParseQualityCompletionGates(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
 		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",

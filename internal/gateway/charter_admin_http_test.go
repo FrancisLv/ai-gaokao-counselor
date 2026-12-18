@@ -156,6 +156,16 @@ func (f *fakeCharterRuleSetStore) ConfirmCharterRuleSetView(
 	return CharterRuleSetViewConfirmation{}, nil
 }
 
+func (f *fakeCharterRuleSetStore) ConfirmCharterSpecialPlanNotOffered(
+	context.Context,
+	string,
+	CharterSpecialPlanNotOfferedConfirmationInput,
+) (CharterSpecialPlanNotOfferedConfirmationResult, error) {
+	return CharterSpecialPlanNotOfferedConfirmationResult{
+		Confirmations: []CharterSpecialPlanNotOfferedConfirmation{},
+	}, nil
+}
+
 func (f *fakeRuleBindingSamplingStore) ListRuleProvinceProjectionSummaries(
 	context.Context,
 	string,

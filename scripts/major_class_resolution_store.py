@@ -168,6 +168,11 @@ def _insert_resolution(
         ),
     ).fetchone()
     evidence_payload = list(evidence)
+    resolved_catalog_version = (
+        catalog_version
+        if str(item.standard_class_code or "").strip()
+        else None
+    )
     row = conn.execute(
         """
         INSERT INTO major_class_resolution (
@@ -194,7 +199,7 @@ def _insert_resolution(
             item.source_class_name,
             item.normalized_class_name,
             item.status,
-            catalog_version or None,
+            resolved_catalog_version,
             item.standard_class_code,
             item.standard_class_name,
             list(item.member_major_names),

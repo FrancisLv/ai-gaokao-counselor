@@ -7,6 +7,11 @@ from typing import Any
 
 import charter_physical_rules as physical
 from canonical_json import sha256_json
+from charter_rule_scope_contract import (
+    normalize_academic_unit_names,
+    normalize_applicable_provinces_strict,
+    normalize_special_plan_names,
+)
 from enrollment_plan_support import (
     resolved_plan_program_type,
     v1_supported_plan_rows,
@@ -18,6 +23,7 @@ SCOPE_BASES = {
     "ALL_MAJORS_EXPLICIT",
     "NAMED_MAJORS",
     "MAJOR_GROUP",
+    "NAMED_ACADEMIC_UNITS",
     "SPECIAL_PLAN",
     "UNKNOWN",
 }
@@ -272,6 +278,9 @@ def compile_major_scope(
     *,
     scope_basis: str,
     major_names: Sequence[str],
+    academic_unit_names: Sequence[str] = (),
+    special_plan_names: Sequence[str] = (),
+    applicable_provinces: Sequence[str] = (),
     evidence: Sequence[Mapping[str, Any]],
     allowed_contexts: Sequence[Mapping[str, Any]],
     plan_rows: Sequence[Mapping[str, Any]],
@@ -304,6 +313,94 @@ def compile_major_scope(
             for context in contexts
         )
     )
+    normalized_special_plans = normalize_special_plan_names(
+        special_plan_names
+    )
+    normalized_academic_units = normalize_academic_unit_names(
+        academic_unit_names
+    )
+    if basis == "NAMED_ACADEMIC_UNITS":
+        diagnostics = [
+            {
+                "code": (
+                    "ACADEMIC_UNIT_DEFERRED_TO_PROJECTION"
+                    if normalized_academic_units
+                    else "ACADEMIC_UNIT_NAME_REQUIRED"
+                ),
+                "academic_unit_names": normalized_academic_units,
+            }
+        ]
+        status = (
+            COMPILED
+            if normalized_academic_units
+            else NEEDS_REVIEW
+        )
+        return {
+            "scope_basis": basis,
+            "source_major_names": [],
+            "academic_unit_names": normalized_academic_units,
+            "status": status,
+            "offers": [],
+            "matches": [],
+            "missing_major_names": [],
+            "ambiguous_major_names": [],
+            "diagnostics": diagnostics,
+            "adapter_version": province_adapter.adapter_version,
+            "adapter_sha256": province_adapter.adapter_sha256,
+            "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
+            "dependency_sha256": sha256_json(
+                {
+                    "scope_basis": basis,
+                    "academic_unit_names": normalized_academic_units,
+                    "evidence": list(evidence),
+                    "adapter_sha256": province_adapter.adapter_sha256,
+                }
+            ),
+        }
+    if basis == "SPECIAL_PLAN" and normalized_special_plans:
+        normalized_provinces = normalize_applicable_provinces_strict(
+            applicable_provinces
+        )
+        diagnostics = [
+            {
+                "code": (
+                    "SPECIAL_PLAN_DEFERRED_TO_PROJECTION"
+                    if normalized_special_plans
+                    else "SPECIAL_PLAN_NAME_REQUIRED"
+                ),
+                "special_plan_names": normalized_special_plans,
+                "applicable_provinces": normalized_provinces,
+            }
+        ]
+        status = (
+            COMPILED
+            if normalized_special_plans
+            else NEEDS_REVIEW
+        )
+        return {
+            "scope_basis": basis,
+            "source_major_names": [],
+            "special_plan_names": normalized_special_plans,
+            "applicable_provinces": normalized_provinces,
+            "status": status,
+            "offers": [],
+            "matches": [],
+            "missing_major_names": [],
+            "ambiguous_major_names": [],
+            "diagnostics": diagnostics,
+            "adapter_version": province_adapter.adapter_version,
+            "adapter_sha256": province_adapter.adapter_sha256,
+            "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
+            "dependency_sha256": sha256_json(
+                {
+                    "scope_basis": basis,
+                    "special_plan_names": normalized_special_plans,
+                    "applicable_provinces": normalized_provinces,
+                    "evidence": list(evidence),
+                    "adapter_sha256": province_adapter.adapter_sha256,
+                }
+            ),
+        }
     group_contexts = {
         (
             province_adapter.normalize_category(

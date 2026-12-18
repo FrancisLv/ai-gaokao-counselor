@@ -60,3 +60,23 @@ func TestCharterRuleSetViewExpandsOneTemplateAcrossMajorGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestCharterRuleProvinceApplicabilityReason(t *testing.T) {
+	reason := charterRuleApplicabilityReason(
+		"湖南",
+		"LISTED_PROVINCES",
+		[]string{"北京"},
+		nil,
+		[]string{"外培计划"},
+	)
+	want := "“外培计划”专业规则仅适用于北京市招生，本省不适用"
+	if reason != want {
+		t.Fatalf("reason = %q, want %q", reason, want)
+	}
+	if !isMainlandCharterProvince("湖南") {
+		t.Fatal("湖南 must be a supported mainland province")
+	}
+	if isMainlandCharterProvince("香港") {
+		t.Fatal("香港 is outside the mainland province whitelist")
+	}
+}

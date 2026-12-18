@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 
 SCRIPT_PATH = (
@@ -81,6 +82,58 @@ class RuleExtractionRunnerTests(unittest.TestCase):
         self.assertEqual(rows[0]["compile_status"], "NEEDS_REVIEW")
         self.assertTrue(rows[0]["requires_manual_review"])
         self.assertIn("HARD_REQUIREMENT_UNMAPPED", rows[0]["compile_reason"])
+
+    def test_source_units_forward_feedback_and_classify_finish_length(
+        self,
+    ):
+        class FakeStub:
+            def Chat(self, request, metadata):
+                self.request = request
+                self.metadata = metadata
+                return extractor.llmgw_pb2.ChatResponse(
+                    finish_reason="length",
+                    usage=extractor.llmgw_pb2.Usage(
+                        output_tokens=8192,
+                    ),
+                )
+
+        stub = FakeStub()
+        request = SimpleNamespace(
+            request_id="request-digest",
+            attempt_index=1,
+            school_name="测试大学",
+            application_year=2025,
+            units=(),
+            profile_fields={},
+            candidate_plan_text="",
+            extraction_skill="",
+            feedback_context="",
+            validation_feedback="上次输出缺少必需字段。",
+            prompt_key="m8_rule_extract_units",
+            prompt_version="v7",
+            schema_key="m8_rule_extract_units_v4",
+            schema_version="v1",
+            max_tokens=8192,
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "RULE_MODEL_OUTPUT_TRUNCATED.*output_tokens=8192",
+        ):
+            extractor.extract_source_units(
+                stub,
+                batch_id="batch-id",
+                config_release_id="release-id",
+                session_id="session-id",
+                run_id="run-id",
+                request=request,
+            )
+
+        self.assertEqual(stub.request.max_tokens, 8192)
+        self.assertEqual(
+            stub.request.prompt_variables["validation_feedback"],
+            "上次输出缺少必需字段。",
+        )
 
 
 if __name__ == "__main__":

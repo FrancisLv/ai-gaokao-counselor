@@ -35,6 +35,48 @@ def plan_row(
 
 
 class CharterMajorScopeTests(unittest.TestCase):
+    def test_special_plan_scope_compiles_without_plan_matching(
+        self,
+    ) -> None:
+        result = compile_major_scope(
+            scope_basis="SPECIAL_PLAN",
+            major_names=(),
+            special_plan_names=("外培计划",),
+            applicable_provinces=("北京",),
+            evidence=(
+                {
+                    "role": "MAJOR_SCOPE",
+                    "quote": "在京招生的“外培计划”专业",
+                },
+                {
+                    "role": "APPLICABILITY",
+                    "quote": "在京招生",
+                },
+            ),
+            allowed_contexts=(
+                {
+                    "province": "湖南",
+                    "application_year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            ),
+            plan_rows=(plan_row(code="16", name="农学"),),
+            province_adapter=load_province_adapter("湖南", 2025),
+        )
+
+        self.assertEqual(result["status"], "COMPILED")
+        self.assertEqual(result["offers"], [])
+        self.assertEqual(
+            result["special_plan_names"],
+            ["外培计划"],
+        )
+        self.assertEqual(result["applicable_provinces"], ["北京"])
+        self.assertEqual(
+            result["diagnostics"][0]["code"],
+            "SPECIAL_PLAN_DEFERRED_TO_PROJECTION",
+        )
+
     def test_special_plan_rows_do_not_enter_rule_scope(self) -> None:
         rows = (
             plan_row(group="（105）", code="11", name="英语"),

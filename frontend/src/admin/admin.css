@@ -4817,6 +4817,29 @@ details[open] > .charter-details-summary::after {
   font-size: 12px;
 }
 
+.charter-source-unit-failure-summary {
+  margin: 6px 0;
+  font-weight: 500;
+}
+
+.charter-source-unit-failure-heading {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.charter-source-unit-failure-item {
+  padding-top: 6px;
+  border-top: 1px solid #efcaca;
+}
+
+.charter-source-unit-failure-item + .charter-source-unit-failure-item {
+  margin-top: 6px;
+}
+
+.charter-source-unit-failure-item .clause-label {
+  margin-right: 6px;
+}
+
 .clause-markers,
 .charter-rule-actions,
 .charter-clause-actions {
@@ -4886,6 +4909,14 @@ details[open] > .charter-details-summary::after {
 .feedback-status[data-tone="FAILED"] {
   background: #fbecec;
   color: #8a2929;
+}
+
+.feedback-job-error {
+  flex-basis: 100%;
+  width: 100%;
+  color: #8a2929;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .feedback-history-details {
@@ -5341,6 +5372,27 @@ details[open] > .charter-details-summary::after {
   padding-bottom: 48px;
 }
 
+.scope-resolution-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.scope-resolution-tabs button {
+  padding: 9px 16px;
+  border: 1px solid #c7d4e3;
+  border-radius: 10px;
+  background: #fff;
+  color: #405574;
+  font-weight: 650;
+}
+
+.scope-resolution-tabs button.active {
+  border-color: #2457a7;
+  background: #edf4ff;
+  color: #19468c;
+}
+
 .major-class-resolution-filters {
   display: grid;
   grid-template-columns: minmax(220px, 2fr) repeat(2, minmax(150px, 1fr)) auto;
@@ -5359,7 +5411,8 @@ details[open] > .charter-details-summary::after {
 
 .major-class-resolution-filters input,
 .major-class-resolution-filters select,
-.major-class-decision-dialog textarea {
+.major-class-decision-dialog textarea,
+.major-class-decision-dialog select {
   width: 100%;
   padding: 9px 11px;
   border: 1px solid #cbd6e4;
@@ -5416,6 +5469,25 @@ details[open] > .charter-details-summary::after {
 .major-class-card[data-status="unresolved"],
 .major-class-card[data-status="deferred"] {
   border-color: #e3bcb8;
+}
+
+.academic-unit-offering-picker {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #d4deea;
+  border-radius: 10px;
+}
+
+.academic-unit-offering-picker label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.academic-unit-offering-picker input {
+  width: auto;
 }
 
 .major-class-card > header,

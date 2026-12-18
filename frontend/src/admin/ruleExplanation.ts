@@ -9,6 +9,7 @@ type UnknownRecord = Record<string, unknown>;
 const fieldLabels: Record<string, string> = {
   "single_subject_scores.语文": "语文单科成绩",
   "single_subject_scores.数学": "数学单科成绩",
+  "single_subject_scores.外语": "外语单科成绩",
   "single_subject_scores.英语": "英语单科成绩",
   "single_subject_scores.物理": "物理单科成绩",
   "single_subject_scores.历史": "历史单科成绩",

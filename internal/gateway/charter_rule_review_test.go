@@ -297,8 +297,8 @@ func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 	promptKey, promptVersion, schemaKey, schemaVersion :=
 		reextractionRetryVersions(ruleReextractionSourceUnit)
 	if promptKey != "m8_rule_reextract_units" ||
-		promptVersion != "v7" ||
-		schemaKey != "m8_rule_extract_units_v4" ||
+		promptVersion != "v10" ||
+		schemaKey != "m8_rule_extract_units_v6" ||
 		schemaVersion != "v1" {
 		t.Fatalf(
 			"versions = %s@%s %s@%s",
@@ -562,6 +562,78 @@ func TestNamedMajorScopeRequiresServerVerifiedScopeEvidence(t *testing.T) {
 	if !hasCharterReviewBlocker(
 		assessment.Blockers,
 		"EVIDENCE_MAJOR_SCOPE_MISSING",
+	) {
+		t.Fatalf("blockers = %#v", assessment.Blockers)
+	}
+}
+
+func TestProvinceApplicabilityRequiresVerifiedEvidence(t *testing.T) {
+	text := "在京招生的外培计划专业，外语单科成绩不得低于120分。"
+	unit := CharterRuleReviewSourceUnit{
+		UnitID:     "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+		DocID:      "charter:doc",
+		Text:       text,
+		TextSHA256: sha256Hex(text),
+	}
+	candidate := CharterRuleReviewCandidate{
+		CandidateID:          "candidate-1",
+		DocID:                unit.DocID,
+		ClauseClassification: "HARD_REQUIREMENT",
+		ReviewStatus:         "PENDING",
+		NormalizedRuleJSON: `{
+			"scope_basis":"SPECIAL_PLAN",
+			"major_names":[],
+			"special_plan_names":["外培计划"],
+			"applicable_provinces":["北京"]
+		}`,
+	}
+	conditionEvidence := persistedCharterRuleEvidence{
+		CandidateID:      candidate.CandidateID,
+		EvidenceID:       "ev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		SourceUnitID:     unit.UnitID,
+		Quote:            text,
+		Start:            0,
+		End:              len([]rune(text)),
+		QuoteSHA256:      sha256Hex(text),
+		SourceUnitSHA256: unit.TextSHA256,
+		Role:             "CONDITION",
+		Ordinal:          0,
+	}
+	scopeEvidence := conditionEvidence
+	scopeEvidence.EvidenceID = "ev_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	scopeEvidence.Role = "MAJOR_SCOPE"
+	scopeEvidence.Ordinal = 1
+	assessment := assessCharterRuleEvidence(
+		[]CharterRuleReviewSourceUnit{unit},
+		[]CharterRuleReviewCandidate{candidate},
+		[]persistedCharterRuleEvidence{
+			conditionEvidence,
+			scopeEvidence,
+		},
+	)
+	if !hasCharterReviewBlocker(
+		assessment.Blockers,
+		"EVIDENCE_APPLICABILITY_MISSING",
+	) {
+		t.Fatalf("blockers = %#v", assessment.Blockers)
+	}
+
+	applicabilityEvidence := conditionEvidence
+	applicabilityEvidence.EvidenceID = "ev_cccccccccccccccccccccccccccccccc"
+	applicabilityEvidence.Role = "APPLICABILITY"
+	applicabilityEvidence.Ordinal = 2
+	assessment = assessCharterRuleEvidence(
+		[]CharterRuleReviewSourceUnit{unit},
+		[]CharterRuleReviewCandidate{candidate},
+		[]persistedCharterRuleEvidence{
+			conditionEvidence,
+			scopeEvidence,
+			applicabilityEvidence,
+		},
+	)
+	if hasCharterReviewBlocker(
+		assessment.Blockers,
+		"EVIDENCE_APPLICABILITY_MISSING",
 	) {
 		t.Fatalf("blockers = %#v", assessment.Blockers)
 	}

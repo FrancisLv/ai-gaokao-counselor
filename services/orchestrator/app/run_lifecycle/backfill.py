@@ -27,6 +27,7 @@ _SUBJECTS = (
     "生物",
     "思想政治",
     "地理",
+    "外语",
 )
 
 BACKFILL_FIELD_SPECS: dict[str, BackfillFieldSpec] = {

@@ -86,7 +86,7 @@ async function logout(): Promise<void> {
         href="/admin/major-class-resolutions.html"
         :aria-current="active === 'majorClasses' ? 'page' : undefined"
       >
-        专业类别
+        范围解析
       </a>
     </nav>
 

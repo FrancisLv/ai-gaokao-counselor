@@ -204,7 +204,7 @@ func TestPostgresMissingAdvisoryFeedbackCreatesSingleUnitJob(
 		created.Jobs[0].RequestedUnitIDs[0] != unitID {
 		t.Fatalf("created = %#v", created)
 	}
-	if created.Jobs[0].PromptVersion != "v7" ||
+	if created.Jobs[0].PromptVersion != "v10" ||
 		created.Jobs[0].ReextractionContractVersion !=
 			ruleReextractionSourceUnit {
 		t.Fatalf("job = %#v", created.Jobs[0])

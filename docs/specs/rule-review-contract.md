@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.2 |
+| 版本 | v1.4 |
 | 状态 | 已确认；按 ADR-0033 实施 |
 | 上游 | [ADR-0033](../adr/0033-risk-tiered-rule-review.md)、[ADR-0034](../adr/0034-charter-import-and-eligibility-review.md)、[Eligibility Rules Contract](./eligibility-rules-contract.md)、[PRD v1.3 FR-03/FR-10/FR-11](../prd.md) |
 | 关联 | [Charter Import Contract](./charter-import-contract.md)、[LLM Gateway Contract](./llm-gateway-contract.md)、[Evidence Contract](./evidence-contract.md) |
@@ -58,6 +58,35 @@ LLM 只处理招生章程、招生通知、专业备注和体检规定等非结�
 16. **模板语义与省份执行范围分层。** 规则审核页只展示学校级规则模板的条件、原文证据、
     专业作用对象和原文明确声明的适用限制；不得展示省份计划绑定后的专业组、专业代码、
     计划行数量、缺失专业或映射明细。省份执行范围只在规则集查看页展示和审计。
+17. **来源单元异常可诊断但不泄露模型原文。** 规则审核页对来源单元失败展示具体中文原因：
+    截断显示实际/最大输出 token，Schema 拒绝显示脱敏校验路径与失败约束，本地契约失败
+    显示具体字段族。原始技术串只放在折叠详情；不得展示或持久化模型原始输出正文。
+    同一章程条款包含多个编号子项时，失败必须标到具体子项并显示“共 N 项，其中 M 项
+    抽取失败”，不得把单个子项的失败表现为整条都失败；例如应显示“第十五条第 2 点”
+    而不是笼统标记“第十五条失败”。
+    重抽入口必须与反馈类型匹配：硬规则抽取失败使用 `MISSING_RULE` 且只绑定失败子项；
+    建议、慎重、提醒类内容才使用 `MISSING_ADVISORY`。若重抽任务的
+    `error_message` 存在，页面必须展示本次任务真实失败原因；不得在错误的反馈类型任务上
+    继续提供“重试最近任务”，也不能只用来源单元的旧错误误导审核员。
+18. **真实作用范围优先展示。** 规则审核页必须展示 `special_plan_names` 与
+    `applicable_provinces`，例如“仅限北京市招生的外培计划专业”，不得把
+    `major_names=[]` 误显示为“未限定具体专业”。原文证据标签新增 `APPLICABILITY`
+    （适用省份），且该证据必须是逐字原文。
+19. **特殊计划不投放是窄处置。** 规则集查看页区分省外规则（`NOT_APPLICABLE`）、
+    适用省份内特殊计划未匹配（`UNSUPPORTED_SPECIAL_PLAN` 且
+    `special_plan_match_status=NOT_FOUND`）和 V1 不支持专项。只有第二类提供
+    “确认本省当前计划不投放”按钮；确认绑定当前招生数据修订版，不解释为全部专业。
+20. **校内教学单位范围不在抽取阶段展开。** 规则审核页把
+    `academic_unit_names` 展示为“仅限某学院专业”，不得显示为“未限定具体专业”，也
+    不得把学院名称当作专业名。学院成员解析单独进入“范围解析 → 校内教学单位”，由
+    `DATA_GOVERNANCE` 确认推荐映射、调整成员或确认当前修订版本省未投放；未解析不阻断
+    学校级规则抽取，但阻断引用该学院的省份投影。成员身份必须同时包含专业名称和计划
+    类型，不能仅按专业名匹配。
+21. **重抽任务按来源单元的最新状态阻断。** 完成抽取审核前，每个被重抽的来源单元以
+    时间上最后一次任务为准：最新任务处于排队、运行或失败时阻断；如果旧失败任务已被同
+    一来源单元的后续成功任务取代，旧任务只保留审计，不得继续返回
+    `REEXTRACTION_JOB_INCOMPLETE`。重抽涉及多个来源单元时按单元分别判断，成功单元不
+    得掩盖另一个仍未成功的单元。
 
 ## 3. 处理流程
 
@@ -383,6 +412,7 @@ PENDING | AUTO_APPROVED | APPROVED | REJECTED | EXCLUDED
 - `GetRuleReviewPlan`
 - `SubmitRuleReview`
 - `ConfirmRuleScopeVerification`
+- `ListAcademicUnitResolutions` / `DecideAcademicUnitResolution`
 - `EvaluateRuleRelease`
 - `PublishRuleReview`
 
@@ -400,6 +430,9 @@ PENDING | AUTO_APPROVED | APPROVED | REJECTED | EXCLUDED
 6. 已审核规则和发布操作。
 
 页面不得提供无条件“全部批准”。批量操作必须显示成员数量、原文哈希、风险原因和计划版本。
+后台“范围解析”将原“专业类别解析”扩展为“专业类别 / 校内教学单位”两个页签，复用
+状态、证据和审计流程；学院成员调整只允许选择当前招生计划中存在的
+“专业名称 + 计划类型”，并重新排队相关投影任务。
 
 ## 11. 状态与并发
 

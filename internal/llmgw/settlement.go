@@ -245,6 +245,8 @@ func stableStoredFailure(status string, errorReason *string) error {
 		return newStableError(codes.PermissionDenied, 403, reason, "供应商认证失败且确认未计费")
 	case ReasonSchemaUnsupported:
 		return newStableError(codes.FailedPrecondition, 412, reason, "供应商不支持请求的输出 schema")
+	case ReasonRuleModelOutputTruncated:
+		return newStableError(codes.FailedPrecondition, 412, reason, "模型输出达到长度上限，未形成完整结构化结果")
 	case ReasonBudgetOverrun:
 		return newStableError(codes.ResourceExhausted, 429, reason, "调用实际用量超过预算预留")
 	case ReasonProviderUnavailable, "PROVIDER_NOT_CHARGED":

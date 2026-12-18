@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import charter_rule_scope_contract as contract
+
+
+class CharterRuleScopeContractTests(unittest.TestCase):
+    def test_province_aliases_are_controlled_and_canonicalized(self) -> None:
+        self.assertEqual(contract.canonical_province_name("北京市"), "北京")
+        self.assertEqual(contract.canonical_province_name("在京"), "北京")
+        self.assertEqual(contract.canonical_province_name("湖南省"), "湖南")
+        self.assertEqual(contract.canonical_province_name("火星"), "")
+        self.assertEqual(
+            contract.normalize_applicable_provinces_strict(
+                ["北京市", "湖南", "湖南"]
+            ),
+            ["北京", "湖南"],
+        )
+
+    def test_special_plan_name_normalization_keeps_plan_core_word(
+        self,
+    ) -> None:
+        self.assertEqual(
+            contract.normalize_special_plan_name(" “外培计划专业” "),
+            "外培计划",
+        )
+        self.assertEqual(
+            contract.normalize_special_plan_names(
+                ["外培计划", "外培计划专业", " 高校专项计划 "]
+            ),
+            ["外培计划", "高校专项计划"],
+        )
+
+    def test_academic_unit_name_keeps_organization_and_only_strips_scope_suffix(
+        self,
+    ) -> None:
+        self.assertEqual(
+            contract.normalize_academic_unit_name(
+                " “北京工业大学北京-都柏林国际学院专业” "
+            ),
+            "北京工业大学北京-都柏林国际学院",
+        )
+        self.assertEqual(
+            contract.normalize_academic_unit_names(
+                [
+                    "北京工业大学北京-都柏林国际学院",
+                    "北京工业大学北京-都柏林国际学院专业",
+                ]
+            ),
+            ["北京工业大学北京-都柏林国际学院"],
+        )
+
+    def test_special_plan_matching_uses_complete_phrase_in_documented_order(
+        self,
+    ) -> None:
+        self.assertTrue(
+            contract.special_plan_name_matches_row(
+                "高校专项计划",
+                {"plan_program_type": "UNIVERSITY_SPECIAL"},
+            )
+        )
+        self.assertTrue(
+            contract.special_plan_name_matches_row(
+                "外培计划",
+                {"major_name": "计算机科学与技术（外培计划）"},
+            )
+        )
+        self.assertTrue(
+            contract.special_plan_name_matches_row(
+                "外培计划",
+                {"major_note": "公共专业备注：外培计划"},
+            )
+        )
+        self.assertFalse(
+            contract.special_plan_name_matches_row(
+                "外培计划",
+                {"major_note": "校外培训合作项目"},
+            )
+        )
+        self.assertFalse(
+            contract.special_plan_name_matches_row(
+                "其他计划",
+                {"plan_program_type": "OTHER"},
+            )
+        )
+
+    def test_applicability_quote_must_support_exact_province_alias(
+        self,
+    ) -> None:
+        self.assertTrue(
+            contract.province_supported_by_quote("北京", ["在京招生"])
+        )
+        self.assertTrue(
+            contract.province_supported_by_quote("湖南", ["湖南省招生"])
+        )
+        self.assertFalse(
+            contract.province_supported_by_quote("湖南", ["在北京招生"])
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

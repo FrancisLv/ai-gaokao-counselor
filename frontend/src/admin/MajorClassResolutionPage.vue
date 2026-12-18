@@ -2,12 +2,16 @@
 import { computed, onMounted, ref } from "vue";
 
 import {
+  decideAdminAcademicUnitResolution,
   decideAdminMajorClassResolution,
   GatewayError,
   getAdminSession,
+  listAdminAcademicUnitResolutions,
   listAdminMajorClassResolutions,
 } from "../api/gateway";
 import type {
+  AcademicUnitPlanOffering,
+  AdminAcademicUnitResolution,
   AdminMajorClassResolution,
   AdminSession,
 } from "../api/types";
@@ -20,9 +24,13 @@ import AdminHeader from "./AdminHeader.vue";
 import { humanizeReviewMessage } from "./charterRuleReviewModel";
 
 type DecisionAction = "ADJUST" | "NOT_OFFERED" | "DEFER";
+type ResolutionTab = "major-classes" | "academic-units";
+type AcademicUnitDecisionAction = "ADJUST" | "NOT_OFFERED";
 
 const session = ref<AdminSession>({ roles: [] });
 const items = ref<AdminMajorClassResolution[]>([]);
+const academicUnitItems = ref<AdminAcademicUnitResolution[]>([]);
+const activeTab = ref<ResolutionTab>("major-classes");
 const universityQuery = ref("");
 const applicationYear = ref("");
 const statusFilter = ref("");
@@ -34,6 +42,15 @@ const dialog = ref<{
   action: DecisionAction;
   note: string;
   members: string;
+  error: string;
+  submitting: boolean;
+} | null>(null);
+const academicUnitDialog = ref<{
+  item: AdminAcademicUnitResolution;
+  action: AcademicUnitDecisionAction;
+  note: string;
+  selectedOfferingKeys: string[];
+  province: string;
   error: string;
   submitting: boolean;
 } | null>(null);
@@ -52,14 +69,25 @@ const canGovern = computed(() =>
 );
 const pendingCount = computed(
   () =>
-    items.value.filter((item) =>
-      ["PROPOSED", "UNRESOLVED", "DEFERRED", "STALE"].includes(
-        item.status,
-      ),
-    ).length,
+    activeTab.value === "major-classes"
+      ? items.value.filter((item) =>
+          ["PROPOSED", "UNRESOLVED", "DEFERRED", "STALE"].includes(
+            item.status,
+          ),
+        ).length
+      : academicUnitItems.value.filter((item) =>
+          ["PROPOSED", "UNRESOLVED", "STALE"].includes(item.status),
+        ).length,
 );
 
-onMounted(loadPage);
+onMounted(() => {
+  activeTab.value =
+    new URLSearchParams(window.location.search).get("tab") ===
+    "academic-units"
+      ? "academic-units"
+      : "major-classes";
+  void loadPage();
+});
 
 function newKey(prefix: string): string {
   return `${prefix}:${crypto.randomUUID()}`;
@@ -71,13 +99,23 @@ async function loadPage(): Promise<void> {
     session.value = await getAdminSession();
     await loadItems();
   } catch (cause) {
-    handleError(cause, "加载专业类别解析失败");
+    handleError(cause, "加载范围解析失败");
   } finally {
     busy.value = false;
   }
 }
 
 async function loadItems(): Promise<void> {
+  if (activeTab.value === "academic-units") {
+    academicUnitItems.value =
+      await listAdminAcademicUnitResolutions({
+        universityQuery: universityQuery.value,
+        applicationYear: Number(applicationYear.value) || 0,
+        status: statusFilter.value,
+        limit: 200,
+      });
+    return;
+  }
   items.value = await listAdminMajorClassResolutions({
     universityQuery: universityQuery.value,
     applicationYear: Number(applicationYear.value) || 0,
@@ -86,12 +124,26 @@ async function loadItems(): Promise<void> {
   });
 }
 
+async function selectTab(tab: ResolutionTab): Promise<void> {
+  if (activeTab.value === tab || busy.value) return;
+  activeTab.value = tab;
+  statusFilter.value = "";
+  const url = new URL(window.location.href);
+  if (tab === "academic-units") {
+    url.searchParams.set("tab", "academic-units");
+  } else {
+    url.searchParams.delete("tab");
+  }
+  window.history.replaceState(null, "", url);
+  await applyFilters();
+}
+
 async function applyFilters(): Promise<void> {
   busy.value = true;
   try {
     await loadItems();
   } catch (cause) {
-    handleError(cause, "筛选专业类别失败");
+    handleError(cause, "筛选范围解析失败");
   } finally {
     busy.value = false;
   }
@@ -187,6 +239,180 @@ async function submitDecision(): Promise<void> {
   }
 }
 
+function academicUnitOfferingKey(
+  offering: AcademicUnitPlanOffering,
+): string {
+  return `${offering.major_name}\u0000${offering.plan_program_type}`;
+}
+
+function planProgramTypeLabel(value: string): string {
+  return (
+    {
+      NORMAL: "普通计划",
+      OTHER: "其他特殊类型",
+      NATIONAL_SPECIAL: "国家专项",
+      LOCAL_SPECIAL: "地方专项",
+      UNIVERSITY_SPECIAL: "高校专项",
+      UNKNOWN: "计划类型待确认",
+    }[value] ?? value
+  );
+}
+
+async function confirmAcademicUnitProposal(
+  item: AdminAcademicUnitResolution,
+): Promise<void> {
+  if (!canGovern.value) return;
+  busy.value = true;
+  notice.value = "";
+  try {
+    await decideAdminAcademicUnitResolution({
+      resolutionId: item.resolution_id,
+      action: "CONFIRM",
+      note: "确认推荐学院专业集合",
+      idempotencyKey: newKey("academic-unit-confirm"),
+    });
+    notice.value = "学院专业集合已确认，省份投影已重新排队。";
+    await loadItems();
+  } catch (cause) {
+    handleError(cause, "确认学院专业集合失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+function openAcademicUnitDecision(
+  item: AdminAcademicUnitResolution,
+  action: AcademicUnitDecisionAction,
+): void {
+  const selectedKeys = item.member_offerings
+    .map(academicUnitOfferingKey)
+    .filter((key) =>
+      item.available_offerings.some(
+        (offering) => academicUnitOfferingKey(offering) === key,
+      ),
+    );
+  academicUnitDialog.value = {
+    item,
+    action,
+    note: "",
+    selectedOfferingKeys: selectedKeys,
+    province:
+      item.available_provinces.find(
+        (province) =>
+          !item.not_offered_provinces.includes(province),
+      ) ?? "",
+    error: "",
+    submitting: false,
+  };
+}
+
+function closeAcademicUnitDecision(): void {
+  if (academicUnitDialog.value?.submitting) return;
+  academicUnitDialog.value = null;
+}
+
+async function submitAcademicUnitDecision(): Promise<void> {
+  const current = academicUnitDialog.value;
+  if (!current) return;
+  const note = current.note.trim();
+  if (!note) {
+    current.error = "请填写处理说明。";
+    return;
+  }
+  if (
+    current.action === "ADJUST" &&
+    current.selectedOfferingKeys.length === 0
+  ) {
+    current.error = "请至少选择一个成员专业。";
+    return;
+  }
+  if (current.action === "NOT_OFFERED" && !current.province) {
+    current.error = "请选择当前未投放的省份。";
+    return;
+  }
+  const selected = new Set(current.selectedOfferingKeys);
+  const memberOfferings = current.item.available_offerings
+    .filter((offering) =>
+      selected.has(academicUnitOfferingKey(offering)),
+    )
+    .map((offering) => ({
+      major_name: offering.major_name,
+      plan_program_type: offering.plan_program_type,
+    }));
+  current.submitting = true;
+  current.error = "";
+  try {
+    await decideAdminAcademicUnitResolution({
+      resolutionId: current.item.resolution_id,
+      action: current.action,
+      memberOfferings,
+      province: current.province,
+      note,
+      idempotencyKey: newKey(
+        `academic-unit-${current.action.toLowerCase()}`,
+      ),
+    });
+    notice.value =
+      current.action === "NOT_OFFERED"
+        ? `已确认${current.province}当前招生数据修订版未投放“${current.item.normalized_unit_name}”。`
+        : "学院专业集合已调整并确认，省份投影已重新排队。";
+    academicUnitDialog.value = null;
+    await loadItems();
+  } catch (cause) {
+    current.error = humanizeReviewMessage(
+      cause instanceof Error ? cause.message : String(cause),
+    );
+  } finally {
+    current.submitting = false;
+  }
+}
+
+function academicUnitStatusLabel(
+  status: AdminAcademicUnitResolution["status"],
+): string {
+  return {
+    AUTO_VERIFIED: "官方证据已核验",
+    PROPOSED: "待确认推荐映射",
+    CONFIRMED: "已确认",
+    UNRESOLVED: "待补充证据",
+    STALE: "依赖已变化",
+  }[status];
+}
+
+function academicUnitStatusTone(
+  status: AdminAcademicUnitResolution["status"],
+): string {
+  return {
+    AUTO_VERIFIED: "success",
+    PROPOSED: "warning",
+    CONFIRMED: "success",
+    UNRESOLVED: "danger",
+    STALE: "warning",
+  }[status];
+}
+
+function academicUnitDecisionTitle(
+  action: AcademicUnitDecisionAction,
+): string {
+  return action === "ADJUST"
+    ? "调整学院专业集合"
+    : "确认本省未投放";
+}
+
+function academicUnitDecisionSubmitLabel(
+  action: AcademicUnitDecisionAction,
+): string {
+  return action === "ADJUST" ? "保存并确认" : "确认未投放";
+}
+
+function availableProvincesForUnit(
+  item: AdminAcademicUnitResolution,
+): string[] {
+  return item.available_provinces.filter(
+    (province) => !item.not_offered_provinces.includes(province),
+  );
+}
+
 function statusLabel(status: AdminMajorClassResolution["status"]): string {
   return {
     AUTO_VERIFIED: "已核验通过",
@@ -233,13 +459,34 @@ function actionSubmitLabel(action: DecisionAction): string {
     <section class="admin-page-heading">
       <div>
         <span class="admin-page-kicker">数据治理</span>
-        <h1>专业类别解析</h1>
+        <h1>范围解析</h1>
         <p>
-          核对规则中的专业类别与学校专业目录、国家专业代码族和当年招生计划。
-          未解析类别不能直接忽略。
+          核对规则中的专业类别或校内教学单位与官方材料、当年招生计划。
+          未解析的范围不能直接忽略。
         </p>
       </div>
     </section>
+
+    <nav
+      v-if="!authRequired"
+      class="admin-panel scope-resolution-tabs"
+      aria-label="范围解析类型"
+    >
+      <button
+        type="button"
+        :class="{ active: activeTab === 'major-classes' }"
+        @click="selectTab('major-classes')"
+      >
+        专业类别
+      </button>
+      <button
+        type="button"
+        :class="{ active: activeTab === 'academic-units' }"
+        @click="selectTab('academic-units')"
+      >
+        校内教学单位
+      </button>
+    </nav>
 
     <p v-if="authRequired" class="admin-alert error">
       需要员工登录。请前往 <a href="/admin/login.html">员工登录</a>。
@@ -272,14 +519,26 @@ function actionSubmitLabel(action: DecisionAction): string {
       </label>
       <label>
         状态
-        <select v-model="statusFilter" @change="applyFilters">
+        <select
+          v-model="statusFilter"
+          @change="applyFilters"
+        >
           <option value="">全部状态</option>
-          <option value="PROPOSED">待确认推荐映射</option>
-          <option value="UNRESOLVED">待补充证据</option>
-          <option value="DEFERRED">已暂缓</option>
-          <option value="STALE">依赖已变化</option>
-          <option value="AUTO_VERIFIED">已核验通过</option>
-          <option value="CONFIRMED_NOT_OFFERED">本范围未投放</option>
+          <template v-if="activeTab === 'major-classes'">
+            <option value="PROPOSED">待确认推荐映射</option>
+            <option value="UNRESOLVED">待补充证据</option>
+            <option value="DEFERRED">已暂缓</option>
+            <option value="STALE">依赖已变化</option>
+            <option value="AUTO_VERIFIED">已核验通过</option>
+            <option value="CONFIRMED_NOT_OFFERED">本范围未投放</option>
+          </template>
+          <template v-else>
+            <option value="PROPOSED">待确认推荐映射</option>
+            <option value="UNRESOLVED">待补充证据</option>
+            <option value="CONFIRMED">已确认</option>
+            <option value="STALE">依赖已变化</option>
+            <option value="AUTO_VERIFIED">官方证据已核验</option>
+          </template>
         </select>
       </label>
       <button
@@ -292,7 +551,10 @@ function actionSubmitLabel(action: DecisionAction): string {
       </button>
     </section>
 
-    <section v-if="!authRequired" class="admin-panel">
+    <section
+      v-if="!authRequired && activeTab === 'major-classes'"
+      class="admin-panel"
+    >
       <header class="charter-panel-header">
         <div>
           <span class="panel-kicker">待处理队列</span>
@@ -395,6 +657,114 @@ function actionSubmitLabel(action: DecisionAction): string {
       </article>
     </section>
 
+    <section
+      v-if="!authRequired && activeTab === 'academic-units'"
+      class="admin-panel"
+    >
+      <header class="charter-panel-header">
+        <div>
+          <span class="panel-kicker">待处理队列</span>
+          <h2>{{ academicUnitItems.length }} 个校内教学单位</h2>
+        </div>
+        <span class="admin-status" data-tone="warning">
+          {{ pendingCount }} 个需要关注
+        </span>
+      </header>
+
+      <div
+        v-if="!academicUnitItems.length"
+        class="major-class-empty"
+      >
+        没有匹配的校内教学单位解析任务。
+      </div>
+
+      <article
+        v-for="item in academicUnitItems"
+        :key="item.resolution_id"
+        class="major-class-card academic-unit-card"
+        :data-status="item.status.toLowerCase()"
+      >
+        <header>
+          <div>
+            <small>
+              {{ item.university_name }} · {{ item.application_year }}年 ·
+              第 {{ item.version }} 版
+            </small>
+            <h3>{{ item.normalized_unit_name }}</h3>
+          </div>
+          <span
+            class="admin-status"
+            :data-tone="academicUnitStatusTone(item.status)"
+          >
+            {{ academicUnitStatusLabel(item.status) }}
+          </span>
+        </header>
+
+        <div class="major-class-impact">
+          <span>影响 {{ item.impact_rule_count }} 条规则</span>
+          <span>涉及 {{ item.impact_major_group_count }} 个专业组</span>
+          <span v-if="item.not_offered_provinces.length">
+            已确认未投放：
+            {{ item.not_offered_provinces.join("、") }}
+          </span>
+        </div>
+
+        <p class="major-class-evidence">{{ item.evidence_summary }}</p>
+        <div
+          v-if="item.member_offerings.length"
+          class="major-name-chips"
+        >
+          <span
+            v-for="offering in item.member_offerings"
+            :key="academicUnitOfferingKey(offering)"
+          >
+            {{ offering.major_name }} ·
+            {{ planProgramTypeLabel(offering.plan_program_type) }}
+          </span>
+        </div>
+        <p v-if="item.decision_note" class="major-class-note">
+          处理说明：{{ item.decision_note }}
+        </p>
+
+        <footer class="major-class-actions">
+          <button
+            v-if="item.status === 'PROPOSED'"
+            type="button"
+            class="admin-primary-button"
+            :disabled="busy || !canGovern"
+            @click="confirmAcademicUnitProposal(item)"
+          >
+            采用推荐映射
+          </button>
+          <button
+            v-if="['PROPOSED', 'UNRESOLVED'].includes(item.status)"
+            type="button"
+            class="admin-secondary-button"
+            :disabled="busy || !canGovern"
+            @click="openAcademicUnitDecision(item, 'ADJUST')"
+          >
+            调整学院专业集合
+          </button>
+          <button
+            v-if="['PROPOSED', 'UNRESOLVED'].includes(item.status)"
+            type="button"
+            class="admin-secondary-button"
+            :disabled="
+              busy ||
+              !canGovern ||
+              item.available_provinces.length === 0
+            "
+            @click="openAcademicUnitDecision(item, 'NOT_OFFERED')"
+          >
+            确认本省未投放
+          </button>
+          <small v-if="!canGovern">
+            当前账号没有数据治理权限，只能查看。
+          </small>
+        </footer>
+      </article>
+    </section>
+
     <div
       v-if="dialog"
       class="modal-backdrop"
@@ -458,6 +828,117 @@ function actionSubmitLabel(action: DecisionAction): string {
             @click="submitDecision"
           >
             {{ dialog.submitting ? "正在保存…" : actionSubmitLabel(dialog.action) }}
+          </button>
+        </footer>
+      </section>
+    </div>
+    <div
+      v-if="academicUnitDialog"
+      class="modal-backdrop"
+      @click.self="closeAcademicUnitDecision"
+    >
+      <section
+        class="modal-card major-class-decision-dialog academic-unit-decision-dialog"
+        role="dialog"
+        aria-modal="true"
+      >
+        <header>
+          <div>
+            <span class="panel-kicker">
+              {{ academicUnitDialog.item.university_name }}
+            </span>
+            <h2>
+              {{ academicUnitDecisionTitle(academicUnitDialog.action) }} ·
+              {{ academicUnitDialog.item.normalized_unit_name }}
+            </h2>
+          </div>
+          <button
+            type="button"
+            class="modal-close"
+            aria-label="关闭处理弹窗"
+            @click="closeAcademicUnitDecision"
+          >
+            ×
+          </button>
+        </header>
+
+        <fieldset
+          v-if="academicUnitDialog.action === 'ADJUST'"
+          class="academic-unit-offering-picker"
+        >
+          <legend>选择当前招生计划专业身份</legend>
+          <label
+            v-for="offering in academicUnitDialog.item.available_offerings"
+            :key="academicUnitOfferingKey(offering)"
+          >
+            <input
+              v-model="academicUnitDialog.selectedOfferingKeys"
+              type="checkbox"
+              :value="academicUnitOfferingKey(offering)"
+            />
+            <span>
+              {{ offering.major_name }} ·
+              {{ planProgramTypeLabel(offering.plan_program_type) }}
+              <small v-if="offering.tuition">
+                · 学费 {{ offering.tuition }}
+              </small>
+              <small v-if="offering.major_groups?.length">
+                · {{ offering.major_groups.join("、") }}组
+              </small>
+            </span>
+          </label>
+        </fieldset>
+
+        <label v-if="academicUnitDialog.action === 'NOT_OFFERED'">
+          当前招生数据修订版未投放省份
+          <select v-model="academicUnitDialog.province">
+            <option value="">请选择省份</option>
+            <option
+              v-for="province in availableProvincesForUnit(
+                academicUnitDialog.item,
+              )"
+              :key="province"
+              :value="province"
+            >
+              {{ province }}
+            </option>
+          </select>
+        </label>
+
+        <label>
+          处理说明
+          <textarea
+            v-model="academicUnitDialog.note"
+            rows="5"
+            maxlength="500"
+            placeholder="说明官方依据、学院专业范围或本省未投放原因"
+          />
+        </label>
+        <p v-if="academicUnitDialog.error" class="admin-alert error">
+          {{ academicUnitDialog.error }}
+        </p>
+        <footer>
+          <button
+            type="button"
+            class="admin-secondary-button"
+            :disabled="academicUnitDialog.submitting"
+            @click="closeAcademicUnitDecision"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="admin-primary-button"
+            :disabled="academicUnitDialog.submitting"
+            @click="submitAcademicUnitDecision"
+          >
+            {{
+              academicUnitDialog.submitting
+                ? "正在保存…"
+                : academicUnitDecisionSubmitLabel(
+                    academicUnitDialog.action,
+                  )
+            }}
           </button>
         </footer>
       </section>

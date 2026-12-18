@@ -28,21 +28,21 @@ describe("rule evidence highlighting", () => {
     ]);
   });
 
-  it("highlights the English threshold sentence without confusing article numbers", () => {
+  it("highlights the foreign-language threshold sentence without confusing article numbers", () => {
     const rule = {
-      rule_key: "anhui_english_min_115",
+      rule_key: "anhui_foreign_language_min_115",
       rule_type: "SINGLE_SUBJECT_MIN",
       scope: {
         major_group: "206",
         major_code: "25",
       },
-      required_profile_fields: ["single_subject_scores.英语"],
+      required_profile_fields: ["single_subject_scores.外语"],
       expression: {
         op: "LTE",
-        field: "single_subject_scores.英语",
+        field: "single_subject_scores.外语",
         value: 114,
       },
-      reason_code: "SINGLE_SUBJECT_ENGLISH_MIN_115",
+      reason_code: "SINGLE_SUBJECT_FOREIGN_LANGUAGE_MIN_115",
     };
     const segments = highlightRuleEvidence(
       "第二十五条 学生毕业时颁发学位证书。" +

@@ -189,6 +189,7 @@ export function majorScopeBasisLabel(basis: string): string {
       ALL_MAJORS_EXPLICIT: "原文明确全部专业",
       NAMED_MAJORS: "原文点名专业",
       MAJOR_GROUP: "原文专业组",
+      NAMED_ACADEMIC_UNITS: "原文指定校内教学单位",
       SPECIAL_PLAN: "特殊计划",
       UNKNOWN: "范围未知",
     }[basis] ?? "范围依据未知"
@@ -406,6 +407,8 @@ export function humanizeReviewMessage(message: string): string {
   let result = message
     .split("ADMIN_STORE_UNAVAILABLE")
     .join("后台存储暂时不可用，请稍后重试")
+    .split("ACADEMIC_UNIT_STILL_OFFERED_IN_PROVINCE")
+    .join("当前省份招生计划仍包含该学院成员专业，不能确认未投放")
     .split("ADMIN_CONFLICT")
     .join("当前规则集状态已变化，请刷新后重试");
   for (const code of [
@@ -472,6 +475,9 @@ export function scopeDiagnosticLabel(code: string): string {
       NAMED_MAJOR_EXCEPTIONS_APPLIED: "已扣除点名专业范围中的例外",
       AMBIGUOUS_GROUP_CONTEXT: "专业组上下文不唯一",
       MAJOR_GROUP_CONTEXT_COMPILED: "专业组范围已唯一匹配",
+      ACADEMIC_UNIT_DEFERRED_TO_PROJECTION:
+        "校内教学单位作用范围将在省份投影中确认",
+      ACADEMIC_UNIT_NAME_REQUIRED: "缺少校内教学单位规范名称",
       MAJOR_SCOPE_MATCHED: "专业范围已匹配",
       MAJOR_SCOPE_UNKNOWN: "专业范围无法确定",
       NO_PLAN_MATCH: "当前招生计划没有对应专业",

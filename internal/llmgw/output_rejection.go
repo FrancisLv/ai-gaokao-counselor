@@ -3,6 +3,7 @@ package llmgw
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	llmgwdb "github.com/choucisan/ai-gaokao-counselor/internal/llmgw/dbgen"
@@ -19,6 +20,9 @@ func (s *Service) settleSchemaFailure(
 	schemaErr error,
 ) error {
 	message := "供应商输出不符合已注册 response schema"
+	if suffix := schemaFailureMessageSuffix(schemaErr); suffix != "" {
+		message += " [" + suffix + "]"
+	}
 	var unitError *schemaValidationError
 	if errors.As(schemaErr, &unitError) &&
 		len(unitError.invalidUnitIDs) > 0 {
@@ -29,7 +33,44 @@ func (s *Service) settleSchemaFailure(
 		ctx, prepared, result, actualCostMicroUSD, actualTokens,
 		ReasonSchemaValidationFailed,
 		message,
-		providerErrorDetail(schemaErr),
+		safeSchemaErrorDetail(schemaErr),
+	)
+}
+
+func (s *Service) settleRuleModelOutputTruncated(
+	ctx context.Context,
+	prepared *preparedCall,
+	result providerResult,
+	actualCostMicroUSD int64,
+	actualTokens int64,
+	schemaErr error,
+) error {
+	finishReason := strings.TrimSpace(result.FinishReason)
+	if finishReason == "" {
+		finishReason = "UNKNOWN"
+	}
+	maxOutputTokens := prepared.providerRequest.MaxOutputTokens
+	message := fmt.Sprintf(
+		"模型输出达到长度上限，未形成完整结构化结果 "+
+			"[finish_reason=%s; output_tokens=%d; max_output_tokens=%d]",
+		finishReason,
+		result.OutputTokens,
+		maxOutputTokens,
+	)
+	detail := fmt.Sprintf(
+		"finish_reason=%s; output_tokens=%d; max_output_tokens=%d",
+		finishReason,
+		result.OutputTokens,
+		maxOutputTokens,
+	)
+	if schemaErr != nil {
+		detail += "; json_error=" + safeParseErrorKind(schemaErr)
+	}
+	return s.settleRejectedProviderResult(
+		ctx, prepared, result, actualCostMicroUSD, actualTokens,
+		ReasonRuleModelOutputTruncated,
+		message,
+		detail,
 	)
 }
 

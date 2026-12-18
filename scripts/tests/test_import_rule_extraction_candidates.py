@@ -10,6 +10,9 @@ SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]
     / "import_rule_extraction_candidates.py"
 )
+SCRIPT_DIR = str(SCRIPT_PATH.parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
 SPEC = importlib.util.spec_from_file_location(
     "import_rule_extraction_candidates",
     SCRIPT_PATH,
@@ -48,6 +51,115 @@ def candidate(**overrides):
 
 
 class RuleExtractionImportTests(unittest.TestCase):
+    def test_foreign_language_score_source_alignment_is_language_neutral(
+        self,
+    ) -> None:
+        generic_rule = {
+            "required_profile_fields": ["single_subject_scores.外语"],
+            "expression": {
+                "op": "NOT",
+                "child": {
+                    "op": "GTE",
+                    "field": "single_subject_scores.外语",
+                    "value": 120,
+                },
+            },
+        }
+        english_rule = {
+            "required_profile_fields": ["single_subject_scores.英语"],
+            "expression": {
+                "op": "NOT",
+                "child": {
+                    "op": "GTE",
+                    "field": "single_subject_scores.英语",
+                    "value": 120,
+                },
+            },
+        }
+        source = "外培计划专业外语单科成绩不得低于120分。"
+
+        self.assertEqual(
+            imported.validate_source_alignment(generic_rule, source),
+            [],
+        )
+        self.assertTrue(
+            imported.validate_source_alignment(english_rule, source)
+        )
+
+    def test_academic_unit_scope_requires_unit_names_and_empty_majors(
+        self,
+    ) -> None:
+        unit_name = "北京工业大学北京-都柏林国际学院"
+        value = candidate(
+            source_text=f"{unit_name}录取考生的外语单科成绩不得低于110分。",
+        )
+        value["normalized_rule"].update(
+            {
+                "scope_basis": "NAMED_ACADEMIC_UNITS",
+                "major_names": [],
+                "special_plan_names": [],
+                "academic_unit_names": [unit_name],
+            }
+        )
+
+        parsed = validate_candidate(value)
+        self.assertIn(parsed["compile_status"], {"PENDING", "VALID"})
+
+        value["normalized_rule"]["major_names"] = ["电子信息工程"]
+        rejected = validate_candidate(value)
+        self.assertEqual(rejected["compile_status"], "NEEDS_REVIEW")
+        self.assertIn(
+            "NAMED_ACADEMIC_UNITS requires empty major_names",
+            rejected["compile_reason"],
+        )
+
+    def test_academic_unit_scope_must_be_quoted_by_source(self) -> None:
+        value = candidate(
+            source_text="录取考生的外语单科成绩不得低于110分。",
+        )
+        value["normalized_rule"].update(
+            {
+                "scope_basis": "NAMED_ACADEMIC_UNITS",
+                "major_names": [],
+                "special_plan_names": [],
+                "academic_unit_names": [
+                    "北京工业大学北京-都柏林国际学院"
+                ],
+            }
+        )
+
+        rejected = validate_candidate(value)
+
+        self.assertEqual(rejected["compile_status"], "NEEDS_REVIEW")
+        self.assertIn(
+            "source text does not mention this academic unit",
+            rejected["compile_reason"],
+        )
+
+    def test_academic_unit_names_are_rejected_outside_their_scope(
+        self,
+    ) -> None:
+        value = candidate(
+            source_text="北京工业大学北京-都柏林国际学院录取要求。",
+        )
+        value["normalized_rule"].update(
+            {
+                "scope_basis": "NAMED_MAJORS",
+                "major_names": ["电子信息工程"],
+                "academic_unit_names": [
+                    "北京工业大学北京-都柏林国际学院"
+                ],
+            }
+        )
+
+        rejected = validate_candidate(value)
+
+        self.assertEqual(rejected["compile_status"], "NEEDS_REVIEW")
+        self.assertIn(
+            "academic_unit_names requires scope_basis=NAMED_ACADEMIC_UNITS",
+            rejected["compile_reason"],
+        )
+
     def test_audit_finding_index_is_preserved_for_disposition(self) -> None:
         candidate_value = validate_candidate(
             {

@@ -15,6 +15,11 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
+from charter_rule_scope_contract import (
+    normalize_academic_unit_names,
+    normalize_scope_text,
+)
+
 
 CLASSIFICATIONS = {
     "HARD_REQUIREMENT",
@@ -104,6 +109,7 @@ DEFAULT_PROFILE_FIELDS: dict[str, dict[str, Any]] = {
     "single_subject_scores.数学": {"value_type": "INT", "allowed_values": []},
     "single_subject_scores.物理": {"value_type": "INT", "allowed_values": []},
     "single_subject_scores.生物": {"value_type": "INT", "allowed_values": []},
+    "single_subject_scores.外语": {"value_type": "INT", "allowed_values": []},
     "single_subject_scores.英语": {"value_type": "INT", "allowed_values": []},
     "single_subject_scores.语文": {"value_type": "INT", "allowed_values": []},
     "subjects": {
@@ -164,7 +170,6 @@ FIELD_SOURCE_PATTERNS = {
 for _subject in (
     "语文",
     "数学",
-    "英语",
     "物理",
     "历史",
     "化学",
@@ -175,14 +180,32 @@ for _subject in (
     FIELD_SOURCE_PATTERNS[
         f"single_subject_scores.{_subject}"
     ] = re.compile(
-        rf"{_subject}.*(?:成绩|分数|分以上|分及以上)|"
+        rf"{_subject}(?:单科)?(?:高考)?(?:成绩|分数|分以上|分及以上)|"
         rf"(?:成绩|分数).*{_subject}"
     )
+FIELD_SOURCE_PATTERNS["single_subject_scores.外语"] = re.compile(
+    r"(?:外语|日语|俄语|德语|法语|西班牙语)"
+    r"(?:单科)?(?:高考)?(?:成绩|分数)|"
+    r"(?:成绩|分数).*(?:外语|日语|俄语|德语|法语|西班牙语)"
+)
+FIELD_SOURCE_PATTERNS["single_subject_scores.英语"] = re.compile(
+    r"英语(?:单科)?(?:高考)?(?:成绩|分数)|"
+    r"(?:成绩|分数).*英语"
+)
 MAX_EXPRESSION_DEPTH = 16
 MAX_EXPRESSION_NODES = 64
 MAX_EXPRESSION_VALUES = 32
 MAX_EXPRESSION_STRING = 256
 MAX_SCOPE_MAJOR_CODES = 64
+MAX_ACADEMIC_UNIT_NAMES = 16
+SUPPORTED_SCOPE_BASES = {
+    "ALL_MAJORS_EXPLICIT",
+    "NAMED_MAJORS",
+    "MAJOR_GROUP",
+    "NAMED_ACADEMIC_UNITS",
+    "SPECIAL_PLAN",
+    "UNKNOWN",
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -658,6 +681,88 @@ def validate_normalized_rule(
     return errors
 
 
+def validate_scope_semantics(rule: dict[str, Any]) -> list[str]:
+    if not any(
+        key in rule
+        for key in (
+            "scope_basis",
+            "academic_unit_names",
+            "special_plan_names",
+        )
+    ):
+        return []
+    errors: list[str] = []
+    scope_basis = rule.get("scope_basis")
+    if (
+        "scope_basis" in rule
+        and scope_basis not in SUPPORTED_SCOPE_BASES
+    ):
+        errors.append("scope_basis is unsupported")
+        scope_basis = ""
+
+    academic_raw = rule.get("academic_unit_names", [])
+    academic_unit_names: list[str] = []
+    if (
+        not isinstance(academic_raw, list)
+        or any(
+            not isinstance(name, str) or not name.strip()
+            for name in academic_raw
+        )
+    ):
+        errors.append(
+            "academic_unit_names must be an array of non-empty strings"
+        )
+    else:
+        academic_unit_names = normalize_academic_unit_names(
+            academic_raw
+        )
+        if len(academic_unit_names) != len(academic_raw):
+            errors.append("academic_unit_names must be unique")
+        if len(academic_unit_names) > MAX_ACADEMIC_UNIT_NAMES:
+            errors.append("academic_unit_names exceeds 16 entries")
+
+    major_names = rule.get("major_names", [])
+    if scope_basis == "NAMED_ACADEMIC_UNITS":
+        if not academic_unit_names:
+            errors.append(
+                "NAMED_ACADEMIC_UNITS requires academic_unit_names"
+            )
+        if major_names:
+            errors.append(
+                "NAMED_ACADEMIC_UNITS requires empty major_names"
+            )
+        if rule.get("special_plan_names"):
+            errors.append(
+                "NAMED_ACADEMIC_UNITS requires empty special_plan_names"
+            )
+    elif academic_unit_names:
+        errors.append(
+            "academic_unit_names requires "
+            "scope_basis=NAMED_ACADEMIC_UNITS"
+        )
+    return errors
+
+
+def validate_scope_source_alignment(
+    rule: dict[str, Any],
+    source_text: str,
+) -> list[str]:
+    if rule.get("scope_basis") != "NAMED_ACADEMIC_UNITS":
+        return []
+    raw_names = rule.get("academic_unit_names")
+    if not isinstance(raw_names, list):
+        return []
+    normalized_source = normalize_scope_text(source_text)
+    errors: list[str] = []
+    for name in normalize_academic_unit_names(raw_names):
+        if normalize_scope_text(name) not in normalized_source:
+            errors.append(
+                f"{name}: source text does not mention this "
+                "academic unit"
+            )
+    return errors
+
+
 def validate_source_alignment(
     rule: dict[str, Any],
     source_text: str,
@@ -734,6 +839,15 @@ def validate_candidate(
         )
         rule_errors.extend(
             validate_source_alignment(normalized_rule, source_text)
+        )
+        rule_errors.extend(
+            validate_scope_semantics(normalized_rule)
+        )
+        rule_errors.extend(
+            validate_scope_source_alignment(
+                normalized_rule,
+                source_text,
+            )
         )
         if rule_errors:
             compile_status = "NEEDS_REVIEW"

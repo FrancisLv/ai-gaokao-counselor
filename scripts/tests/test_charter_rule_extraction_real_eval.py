@@ -182,7 +182,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
                     args.extend(
                         [
                             "--config-release-id",
-                            "rel_charter_extract_2025_v19",
+                            "rel_charter_extract_2025_v22",
                         ]
                     )
                 missing_run = subprocess.run(

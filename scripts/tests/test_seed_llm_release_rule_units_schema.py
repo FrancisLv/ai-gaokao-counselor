@@ -37,12 +37,24 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             "镜片度数没有对应受控画像字段",
             MODULE.RULE_EXTRACT_UNITS_SYSTEM,
         )
+        self.assertIn(
+            "scope_basis=SPECIAL_PLAN",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "major_names 必须为空数组",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "{{validation_feedback}}",
+            MODULE.RULE_EXTRACT_UNITS_USER,
+        )
 
     def test_rule_units_schema_requires_one_structured_unit_result(self) -> None:
-        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v6")
+        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v9")
         self.assertEqual(
             MODULE.RULE_EXTRACT_UNITS_SCHEMA_KEY,
-            "m8_rule_extract_units_v4",
+            "m8_rule_extract_units_v6",
         )
         schema = MODULE.rule_extract_units_schema()
 
@@ -69,6 +81,9 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         rule_schema = unit_schema["properties"]["rules"]["items"]
         self.assertIn("evidence", rule_schema["required"])
         self.assertIn("major_scope_items", rule_schema["required"])
+        self.assertIn("academic_unit_names", rule_schema["required"])
+        self.assertIn("special_plan_names", rule_schema["required"])
+        self.assertIn("applicable_provinces", rule_schema["required"])
         self.assertIn("requirement", rule_schema["required"])
         self.assertNotIn("expression", rule_schema["properties"])
         requirement_schema = schema["$defs"]["requirement"]
@@ -92,7 +107,37 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         evidence_schema = rule_schema["properties"]["evidence"]["items"]
         self.assertEqual(
             set(evidence_schema["properties"]["role"]["enum"]),
-            {"CONDITION", "MAJOR_SCOPE", "EXCEPTION", "SUPPORT"},
+            {
+                "CONDITION",
+                "MAJOR_SCOPE",
+                "APPLICABILITY",
+                "EXCEPTION",
+                "SUPPORT",
+            },
+        )
+        self.assertIn(
+            "single_subject_scores.外语",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "special_plan_names",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "NAMED_ACADEMIC_UNITS",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "academic_unit_names",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "applicable_provinces",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "role=APPLICABILITY",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
         )
         self.assertIn("MAJOR_SCOPE", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
         self.assertIn("major_scope_items", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
@@ -138,7 +183,7 @@ class RuleUnitsSchemaTests(unittest.TestCase):
     ) -> None:
         self.assertEqual(
             MODULE.RULE_REEXTRACT_UNITS_PROMPT_VERSION,
-            "v7",
+            "v10",
         )
         self.assertIn(
             "MISSING_ADVISORY",

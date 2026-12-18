@@ -48,6 +48,11 @@ import {
 } from "../components/operationError";
 import AdminHeader from "./AdminHeader.vue";
 import ClauseEvidenceDisclosure from "./ClauseEvidenceDisclosure.vue";
+import {
+  extractionFailureLabel,
+  extractionFailureSummary,
+  extractionFailureTechnical,
+} from "./extractionFailure";
 import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
 import {
   advisoryScopeLabel,
@@ -514,32 +519,40 @@ const feedbackSourceUnits = computed(() => {
   if (feedbackKind.value !== "MISSING_ADVISORY") return [];
   const clause = feedbackClause.value;
   if (!clause) return [];
-  return reextractableSourceUnits(
-    clause.sourceUnits ??
-      (clause.sourceUnit ? [clause.sourceUnit] : []),
-  );
+  return advisoryReextractionUnits(clause);
 });
 const feedbackTargetText = computed(() => {
-  if (feedbackKind.value === "MISSING_ADVISORY") {
-    return (
-      feedbackSourceUnits.value.find(
-        (unit) => unit.unit_id === feedbackSourceUnitID.value,
-      )?.text ??
-      feedbackClause.value?.text ??
-      ""
-    );
+  const clause = feedbackClause.value;
+  if (!clause) return "";
+  const targetUnit = clauseSourceUnits(clause).find(
+    (unit) => unit.unit_id === feedbackSourceUnitID.value,
+  );
+  if (targetUnit) {
+    return targetUnit.text;
   }
-  return feedbackClause.value?.text ?? "";
+  if (feedbackKind.value === "MISSING_ADVISORY") {
+    return feedbackSourceUnits.value[0]?.text ?? clause.text;
+  }
+  return clause.text;
 });
-const feedbackTitle = computed(() =>
-  feedbackKind.value === "MISSING_ADVISORY"
-    ? "重新抽取资格风险提醒"
-    : feedbackReasonCode.value === "MISSING_SCOPE"
-    ? "重新抽取提醒范围"
-    : feedbackKind.value === "WRONG_RULE"
-    ? "反馈这条规则抽取错误"
-    : "反馈这里漏掉了规则",
-);
+const feedbackTitle = computed(() => {
+  if (feedbackKind.value === "MISSING_ADVISORY") {
+    return "重新抽取资格风险提醒";
+  }
+  if (
+    feedbackKind.value === "MISSING_RULE" &&
+    feedbackSourceUnitID.value
+  ) {
+    return "重新抽取该子项规则";
+  }
+  if (feedbackReasonCode.value === "MISSING_SCOPE") {
+    return "重新抽取提醒范围";
+  }
+  if (feedbackKind.value === "WRONG_RULE") {
+    return "反馈这条规则抽取错误";
+  }
+  return "反馈这里漏掉了规则";
+});
 const ruleSetInProgress = computed(
   () =>
     latestRuleSet.value !== null &&
@@ -643,8 +656,8 @@ function sourceUnitClause(
     hard_cue: units.some((item) => item.hard_cue),
     hard_cue_kinds: hardCueKinds,
     disposition: dispositions.size === 1 ? unit.disposition : "",
-    failure_code: failure?.failure_code,
-    failure_message: failure?.failure_message,
+    failure_code: units.length === 1 ? failure?.failure_code : "",
+    failure_message: units.length === 1 ? failure?.failure_message : "",
     attempt_count: Math.max(
       0,
       ...units.map((item) => item.attempt_count ?? 0),
@@ -1630,28 +1643,6 @@ function extractionProgressTone(
   return extractionProgressMeta(batch).tone;
 }
 
-function extractionFailureLabel(code?: string): string {
-  switch (code) {
-    case "RULE_MODEL_TIMEOUT":
-      return "模型请求超时";
-    case "RULE_MODEL_UNAVAILABLE":
-      return "模型服务暂时不可用";
-    case "RULE_MODEL_RATE_LIMITED":
-      return "模型请求被限流";
-    case "RULE_MODEL_SCHEMA_REJECTED":
-      return "模型响应结构校验失败";
-    case "RULE_MODEL_OUTPUT_MALFORMED":
-      return "模型响应结构无效";
-    case "RULE_MODEL_OUTPUT_TRUNCATED":
-      return "模型响应被截断";
-    case "":
-    case undefined:
-      return "—";
-    default:
-      return code;
-  }
-}
-
 function formatExtractionElapsed(seconds: number): string {
   const normalized = Math.max(0, Math.floor(seconds || 0));
   const minutes = Math.floor(normalized / 60);
@@ -1777,13 +1768,35 @@ function openMissingFeedback(clause: CharterClause): void {
   feedbackEvidenceIDs.value = [];
 }
 
+function clauseSourceUnits(
+  clause: CharterClause,
+): CharterRuleReviewSourceUnit[] {
+  return (
+    clause.sourceUnits ??
+    (clause.sourceUnit ? [clause.sourceUnit] : [])
+  );
+}
+
+function looksLikeAdvisoryUnit(
+  unit: CharterRuleReviewSourceUnit,
+): boolean {
+  return /慎重|谨慎|提醒|建议|不宜|注意/.test(unit.text);
+}
+
 function advisoryReextractionUnits(
   clause: CharterClause,
 ): CharterRuleReviewSourceUnit[] {
   return reextractableSourceUnits(
-    clause.sourceUnits ??
-      (clause.sourceUnit ? [clause.sourceUnit] : []),
-  );
+    clauseSourceUnits(clause),
+  ).filter(looksLikeAdvisoryUnit);
+}
+
+function ruleReextractionUnits(
+  clause: CharterClause,
+): CharterRuleReviewSourceUnit[] {
+  return reextractableSourceUnits(
+    clauseSourceUnits(clause),
+  ).filter((unit) => !looksLikeAdvisoryUnit(unit));
 }
 
 function exceptionResolutionUnit(
@@ -1800,6 +1813,54 @@ function exceptionResolutionUnit(
     unsupported[0] ??
     null
   );
+}
+
+function failedSourceUnits(
+  clause: CharterClause,
+): CharterRuleReviewSourceUnit[] {
+  return (
+    clause.sourceUnits ??
+    (clause.sourceUnit ? [clause.sourceUnit] : [])
+  ).filter((unit) => Boolean(unit.failure_code));
+}
+
+function sourceUnitItemLabel(
+  unit: CharterRuleReviewSourceUnit,
+  index: number,
+): string {
+  const match = unit.text.trim().match(/^(\d+)\s*[.、．]/);
+  return match ? `第 ${match[1]} 点` : `第 ${index + 1} 项`;
+}
+
+function exceptionResolutionActionLabel(clause: CharterClause): string {
+  const unit = exceptionResolutionUnit(clause);
+  if (!unit) return "处理异常";
+  const units = clauseSourceUnits(clause);
+  if (units.length <= 1) return "处理异常";
+  const index = units.findIndex((item) => item.unit_id === unit.unit_id);
+  return `处理${sourceUnitItemLabel(unit, Math.max(index, 0))}异常`;
+}
+
+function ruleReextractionActionLabel(
+  clause: CharterClause,
+  unit: CharterRuleReviewSourceUnit,
+): string {
+  const units = clauseSourceUnits(clause);
+  if (units.length <= 1) return "重新抽取规则";
+  const index = units.findIndex((item) => item.unit_id === unit.unit_id);
+  return `重新抽取${sourceUnitItemLabel(unit, Math.max(index, 0))}规则`;
+}
+
+function openRuleReextract(
+  clause: CharterClause,
+  unit: CharterRuleReviewSourceUnit,
+): void {
+  openMissingFeedback(clause);
+  feedbackSourceUnitID.value = unit.unit_id;
+  feedbackReasonCode.value =
+    review.value?.feedback_reason_options.find(
+      (option) => option.kind === "MISSING_RULE",
+    )?.code ?? "";
 }
 
 function openAdvisoryReextract(clause: CharterClause): void {
@@ -2020,6 +2081,15 @@ async function submitFeedback(): Promise<void> {
         feedbackEvidenceIDs.value.includes(evidence.evidence_id),
       )
       .map((evidence) => evidence.source_unit_id);
+    const requestedSourceUnitIDs =
+      kind === "MISSING_ADVISORY"
+        ? [feedbackSourceUnitID.value]
+        : kind === "MISSING_RULE" && feedbackSourceUnitID.value
+          ? [feedbackSourceUnitID.value]
+          : (clause.sourceUnitIDs ??
+            (clause.sourceUnit?.unit_id
+              ? [clause.sourceUnit.unit_id]
+              : [clause.clauseId]));
     review.value = await submitAdminRuleExtractionFeedback(
       currentReview.batch.batch_id,
       {
@@ -2037,12 +2107,7 @@ async function submitFeedback(): Promise<void> {
               source_unit_ids:
                 kind === "WRONG_RULE"
                   ? evidenceSourceUnitIDs
-                  : kind === "MISSING_ADVISORY"
-                  ? [feedbackSourceUnitID.value]
-                  : (clause.sourceUnitIDs ??
-                    (clause.sourceUnit?.unit_id
-                      ? [clause.sourceUnit.unit_id]
-                      : [clause.clauseId])),
+                  : requestedSourceUnitIDs,
               evidence_ids:
                 kind === "WRONG_RULE"
                   ? feedbackEvidenceIDs.value
@@ -2158,14 +2223,48 @@ function canRetryLatestFeedback(
   clause?: CharterClause,
 ): boolean {
   if (feedback.reextraction_status !== "FAILED") return false;
-  if (
-    clause &&
-    feedback.feedback_kind === "MISSING_RULE" &&
-    advisoryReextractionUnits(clause).length > 0
-  ) {
-    return false;
+  if (clause) {
+    const units = clauseSourceUnits(clause);
+    const selected = units.filter((unit) =>
+      (feedback.source_unit_ids ?? []).includes(unit.unit_id),
+    );
+    const targetUnits = selected.length ? selected : units;
+    if (
+      targetUnits.length > 0 &&
+      feedback.feedback_kind === "MISSING_RULE" &&
+      targetUnits.every(looksLikeAdvisoryUnit)
+    ) {
+      return false;
+    }
+    if (
+      targetUnits.length > 0 &&
+      feedback.feedback_kind === "MISSING_ADVISORY" &&
+      targetUnits.every((unit) => !looksLikeAdvisoryUnit(unit))
+    ) {
+      return false;
+    }
   }
   return true;
+}
+
+function reextractionFailureDetail(
+  feedback: CharterRuleReviewFeedback,
+): string {
+  if (feedback.reextraction_status !== "FAILED") return "";
+  const job = review.value?.jobs.find(
+    (item) => item.job_id === feedback.reextraction_job_id,
+  );
+  const raw = job?.error_message?.trim() ?? "";
+  if (raw === "REEXTRACTION_FEEDBACK_UNRESOLVED") {
+    if (feedback.feedback_kind === "MISSING_ADVISORY") {
+      return "本次按“资格风险提醒”重抽，但未生成提醒；该条款可能属于硬规则，请使用“重新抽取规则”。";
+    }
+    if (feedback.feedback_kind === "MISSING_RULE") {
+      return "本次重抽未生成有效硬规则，请核对后重新提交。";
+    }
+    return "本次重抽结果未解决所选反馈，请调整反馈类型后重试。";
+  }
+  return raw ? humanizeReviewMessage(raw) : "";
 }
 
 function candidateRulePresentation(
@@ -2173,15 +2272,135 @@ function candidateRulePresentation(
 ): { scope: string; logic: string } {
   const explanation = explainRule(candidate.normalized_rule_json);
   const names = candidateMajorNames(candidate);
-  const scope = names.length
-    ? `仅限${names.join("、")}${names.at(-1)?.endsWith("专业") ? "" : "专业"}`
-    : "当前规则未限定具体专业";
+  const academicUnitNames = candidateAcademicUnitNames(candidate);
+  const specialPlanNames = candidateSpecialPlanNames(candidate);
+  const applicableProvinces = candidateApplicableProvinces(candidate);
+  const scopeBasis =
+    candidate.rule_template_semantic?.source_scope_basis ?? "";
+  let scope = "当前规则未限定具体专业";
+  const provinceScope = applicableProvinces.length
+    ? `${provinceDisplayNames(applicableProvinces).join("、")}招生的`
+    : "";
+  if (names.length) {
+    scope = `仅限${provinceScope}${names.join("、")}${names.at(-1)?.endsWith("专业") ? "" : "专业"}`;
+  } else if (academicUnitNames.length) {
+    scope = `仅限${provinceScope}${academicUnitNames.join("、")}专业`;
+  } else if (specialPlanNames.length) {
+    scope = `仅限${provinceScope}${specialPlanNames.join("、")}专业`;
+  } else if (scopeBasis === "ALL_MAJORS_EXPLICIT") {
+    scope = "全部招生专业";
+  } else if (scopeBasis === "SPECIAL_PLAN") {
+    scope = "特殊计划专业（计划名称待核对）";
+  }
   return {
     scope,
     logic:
       explanation?.summary ||
       "规则结构尚未生成可读判断逻辑，请人工复核原文证据和资格条件。",
   };
+}
+
+function candidateAcademicUnitNames(
+  candidate: CharterRuleReviewCandidate,
+): string[] {
+  const templateNames =
+    candidate.rule_template_semantic?.academic_unit_names ?? [];
+  if (templateNames.length) {
+    return [
+      ...new Set(
+        templateNames.map((name) => name.trim()).filter(Boolean),
+      ),
+    ];
+  }
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      academic_unit_names?: unknown;
+    };
+    if (Array.isArray(rule.academic_unit_names)) {
+      return [
+        ...new Set(
+          rule.academic_unit_names
+            .map((name) => String(name).trim())
+            .filter(Boolean),
+        ),
+      ];
+    }
+  } catch {
+    // 历史规则或损坏 JSON 由其他校验阻断。
+  }
+  return [];
+}
+
+function provinceDisplayNames(provinces: string[]): string[] {
+  return provinces.map((province) => {
+    if (["北京", "天津", "上海", "重庆"].includes(province)) {
+      return `${province}市`;
+    }
+    if (
+      ["内蒙古", "广西", "西藏", "宁夏", "新疆"].includes(province)
+    ) {
+      return `${province}自治区`;
+    }
+    return `${province}省`;
+  });
+}
+
+function candidateSpecialPlanNames(
+  candidate: CharterRuleReviewCandidate,
+): string[] {
+  const templateNames =
+    candidate.rule_template_semantic?.special_plan_names ?? [];
+  if (templateNames.length) {
+    return [...new Set(templateNames.map((name) => name.trim()).filter(Boolean))];
+  }
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      special_plan_names?: unknown;
+    };
+    if (Array.isArray(rule.special_plan_names)) {
+      return [
+        ...new Set(
+          rule.special_plan_names
+            .map((name) => String(name).trim())
+            .filter(Boolean),
+        ),
+      ];
+    }
+  } catch {
+    // 历史规则或损坏 JSON 由其他校验阻断。
+  }
+  return [];
+}
+
+function candidateApplicableProvinces(
+  candidate: CharterRuleReviewCandidate,
+): string[] {
+  const templateProvinces =
+    candidate.rule_template_semantic?.applicable_provinces ?? [];
+  if (templateProvinces.length) {
+    return [
+      ...new Set(
+        templateProvinces.map((province) => province.trim()).filter(Boolean),
+      ),
+    ];
+  }
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      applicable_provinces?: unknown;
+    };
+    if (Array.isArray(rule.applicable_provinces)) {
+      return [
+        ...new Set(
+          rule.applicable_provinces
+            .map((province) => String(province).trim())
+            .filter(Boolean),
+        ),
+      ];
+    }
+  } catch {
+    // 同上。
+  }
+  return [];
 }
 
 function candidateEvidence(
@@ -2374,7 +2593,8 @@ function evidenceRoleLabel(role: CharterRuleReviewEvidence["role"]): string {
   return (
     {
       CONDITION: "限制条件",
-      MAJOR_SCOPE: "专业范围",
+      MAJOR_SCOPE: "作用范围",
+      APPLICABILITY: "适用省份",
       EXCEPTION: "例外",
       SUPPORT: "补充依据",
     }[role] ?? role
@@ -3251,21 +3471,75 @@ function parseDiagnosticLocation(
               </template>
             </p>
             <div
-              v-if="clause.sourceUnit?.failure_code"
+              v-if="failedSourceUnits(clause).length"
               class="charter-source-unit-failure"
             >
               <template
-                v-if="clause.sourceUnit?.disposition === 'UNSUPPORTED'"
+                v-if="(clause.sourceUnits?.length ?? 0) > 1"
               >
-                自动抽取已执行，但这条内容无法结构化，请处理异常或重试任务。
+                <strong class="charter-source-unit-failure-heading">
+                  本条共 {{ clause.sourceUnits?.length }} 项，其中
+                  {{ failedSourceUnits(clause).length }} 项抽取失败，请仅处理
+                  对应编号子项。
+                </strong>
+                <div
+                  v-for="(unit, unitIndex) in failedSourceUnits(clause)"
+                  :key="unit.unit_id"
+                  class="charter-source-unit-failure-item"
+                >
+                  <span class="clause-label">
+                    {{ sourceUnitItemLabel(unit, unitIndex) }}
+                  </span>
+                  <span>
+                    {{
+                      unit.disposition === "UNSUPPORTED"
+                        ? "自动抽取已执行，但该子项无法结构化。"
+                        : "该子项尚未完成自动抽取。"
+                    }}
+                  </span>
+                  <p class="charter-source-unit-failure-summary">
+                    {{ extractionFailureSummary(unit) }}
+                  </p>
+                  <details
+                    v-if="extractionFailureTechnical(unit)"
+                    class="technical-details compact-details"
+                  >
+                    <summary>查看技术原因</summary>
+                    <p>{{ extractionFailureTechnical(unit) }}</p>
+                  </details>
+                </div>
               </template>
               <template v-else>
-                这条内容尚未完成自动抽取，请提交漏抽反馈或重试任务。
+                <template
+                  v-if="clause.sourceUnit?.disposition === 'UNSUPPORTED'"
+                >
+                  自动抽取已执行，但这条内容无法结构化，请处理异常或重试任务。
+                </template>
+                <template v-else>
+                  这条内容尚未完成自动抽取，请提交漏抽反馈或重试任务。
+                </template>
+                <p class="charter-source-unit-failure-summary">
+                  {{
+                    extractionFailureSummary(clause.sourceUnit ?? {})
+                  }}
+                </p>
+                <details
+                  v-if="
+                    clause.sourceUnit &&
+                    extractionFailureTechnical(clause.sourceUnit)
+                  "
+                  class="technical-details compact-details"
+                >
+                  <summary>查看技术原因</summary>
+                  <p>
+                    {{
+                      clause.sourceUnit
+                        ? extractionFailureTechnical(clause.sourceUnit)
+                        : ""
+                    }}
+                  </p>
+                </details>
               </template>
-              <details class="technical-details compact-details">
-                <summary>查看技术原因</summary>
-                <p>{{ clause.sourceUnit.failure_message }}</p>
-              </details>
             </div>
             <div class="charter-clause-actions">
               <button
@@ -3275,7 +3549,17 @@ function parseDiagnosticLocation(
                 :disabled="busy"
                 @click.stop="openClauseExceptionResolution(clause)"
               >
-                处理异常
+                {{ exceptionResolutionActionLabel(clause) }}
+              </button>
+              <button
+                v-for="unit in ruleReextractionUnits(clause)"
+                :key="`rule-reextract-${unit.unit_id}`"
+                type="button"
+                class="secondary compact-button"
+                :disabled="busy"
+                @click.stop="openRuleReextract(clause, unit)"
+              >
+                {{ ruleReextractionActionLabel(clause, unit) }}
               </button>
               <button
                 v-if="advisoryReextractionUnits(clause).length"
@@ -3349,6 +3633,12 @@ function parseDiagnosticLocation(
                 >
                   重试最近任务
                 </button>
+                <small
+                  v-if="reextractionFailureDetail(thread.latest)"
+                  class="feedback-job-error"
+                >
+                  {{ reextractionFailureDetail(thread.latest) }}
+                </small>
                 <details
                   v-if="thread.all.length > 1"
                   class="technical-details compact-details feedback-history-details"
@@ -3613,6 +3903,12 @@ function parseDiagnosticLocation(
                 >
                   重试最近任务
                 </button>
+                <small
+                  v-if="reextractionFailureDetail(thread.latest)"
+                  class="feedback-job-error"
+                >
+                  {{ reextractionFailureDetail(thread.latest) }}
+                </small>
                 <details
                   v-if="thread.all.length > 1"
                   class="technical-details compact-details feedback-history-details"

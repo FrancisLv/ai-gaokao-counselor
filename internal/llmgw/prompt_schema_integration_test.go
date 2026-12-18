@@ -243,7 +243,8 @@ func TestChatSchemaFailureSettlesActualUsageWithoutSuccessOutput(t *testing.T) {
 	if callStatus != "FAILED" || attemptStatus != "SUCCEEDED" {
 		t.Fatalf("schema 失败状态 = call %q attempt %q", callStatus, attemptStatus)
 	}
-	if attemptDetail == "" || !strings.Contains(attemptDetail, "summary") {
+	if !strings.Contains(attemptDetail, "path=$.summary") ||
+		!strings.Contains(attemptDetail, "issue=type") {
 		t.Fatalf("schema 失败错误详情 = %q", attemptDetail)
 	}
 	if settledTokens != 15 || settledCost != 20 || reservedTokens != 0 || reservedCost != 0 {
@@ -272,6 +273,85 @@ func TestChatSchemaFailureSettlesActualUsageWithoutSuccessOutput(t *testing.T) {
 	assertStableError(t, err, codes.FailedPrecondition, llmgw.ReasonSchemaValidationFailed)
 	if calls := provider.callsSnapshot(); len(calls) != 1 {
 		t.Fatalf("schema 失败重放 provider calls = %d, want 1", len(calls))
+	}
+}
+
+func TestChatClassifiesStructuredOutputTruncation(t *testing.T) {
+	fixture := newLLMTestFixture(t)
+	fixture.seedResponseSchema(t, `{
+		"type": "object",
+		"required": ["summary"],
+		"properties": {"summary": {"type": "string"}},
+		"additionalProperties": false
+	}`)
+	provider := &fakeProvider{response: llmgw.ProviderResponse{
+		Content:      `{"summary":"cut off`,
+		InputTokens:  10,
+		OutputTokens: 800,
+		FinishReason: "length",
+		UsageStatus:  llmgw.ProviderUsageTrusted,
+	}}
+	client := fixture.chatClient(t, provider)
+	req := fixture.chatRequest("logical-output-truncated")
+	req.ResponseSchemaKey = "profile_explain_v1"
+	req.ResponseSchemaVersion = "v1"
+
+	resp, err := client.Chat(trustedChatContext(fixture.principal), req)
+	assertStableError(
+		t,
+		err,
+		codes.FailedPrecondition,
+		llmgw.ReasonRuleModelOutputTruncated,
+	)
+	if resp != nil {
+		t.Fatalf("截断输出返回了成功响应: %+v", resp)
+	}
+
+	var (
+		errorReason     string
+		attemptDetail   string
+		actualOutTokens int64
+		projectionError string
+	)
+	if err := fixture.pool.QueryRow(context.Background(), `
+		SELECT logical.error_reason,
+		       attempt.error_detail,
+		       attempt.output_tokens,
+		       projection.error_message
+		FROM llm_logical_call logical
+		JOIN llm_provider_attempt attempt
+		  ON attempt.logical_call_pk = logical.logical_call_pk
+		JOIN llm_call_log projection
+		  ON projection.logical_call_id = logical.logical_call_id
+		WHERE logical.logical_call_id = 'logical-output-truncated'`,
+	).Scan(
+		&errorReason,
+		&attemptDetail,
+		&actualOutTokens,
+		&projectionError,
+	); err != nil {
+		t.Fatalf("读取截断输出审计: %v", err)
+	}
+	if errorReason != llmgw.ReasonRuleModelOutputTruncated ||
+		projectionError != llmgw.ReasonRuleModelOutputTruncated {
+		t.Fatalf(
+			"截断错误原因 = logical %q projection %q",
+			errorReason,
+			projectionError,
+		)
+	}
+	if actualOutTokens != 800 ||
+		!strings.Contains(attemptDetail, "finish_reason=length") ||
+		!strings.Contains(attemptDetail, "output_tokens=800") ||
+		!strings.Contains(attemptDetail, "max_output_tokens=800") {
+		t.Fatalf(
+			"截断审计 = output %d detail %q",
+			actualOutTokens,
+			attemptDetail,
+		)
+	}
+	if strings.Contains(attemptDetail, "cut off") {
+		t.Fatalf("截断审计保存了模型原文: %q", attemptDetail)
 	}
 }
 

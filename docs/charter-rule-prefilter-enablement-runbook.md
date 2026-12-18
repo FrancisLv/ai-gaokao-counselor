@@ -46,7 +46,7 @@ PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
   --dataset data/golden/<signed-version> \
   --dsn "$ORCHESTRATOR_TEST_DSN" \
   --llm-gateway 127.0.0.1:9001 \
-  --config-release-id rel_charter_extract_2025_v19 \
+  --config-release-id rel_charter_extract_2025_v22 \
   --provider-attempt-limit 100 \
   --cost-limit-cny 10 \
   --output /private/tmp/charter-rule-extraction-real-eval.json

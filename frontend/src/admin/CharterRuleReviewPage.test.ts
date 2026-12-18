@@ -619,6 +619,145 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("shows the special plan and province applicability instead of unconstrained majors", async () => {
+    const payload = reviewPayload() as any;
+    payload.candidates[0].rule_template_semantic = {
+      template_id: "rule_template_special_plan",
+      applicability_mode: "LISTED_PROVINCES",
+      applicable_provinces: ["北京"],
+      excluded_provinces: [],
+      source_scope_basis: "SPECIAL_PLAN",
+      source_major_names: [],
+      special_plan_names: ["外培计划"],
+      all_majors_explicit: false,
+    };
+    payload.candidates[0].normalized_rule_json = JSON.stringify({
+      rule_key: "special-plan-foreign-score",
+      rule_type: "SINGLE_SUBJECT_MIN",
+      scope_basis: "SPECIAL_PLAN",
+      major_names: [],
+      special_plan_names: ["外培计划"],
+      applicable_provinces: ["北京"],
+      applicability_mode: "LISTED_PROVINCES",
+      required_profile_fields: ["single_subject_scores.外语"],
+      expression: {
+        op: "NOT",
+        child: {
+          op: "GTE",
+          field: "single_subject_scores.外语",
+          value: 120,
+        },
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          return jsonResponse({
+            batches: [batchPayload({ batchId: "batch-1", status: "REVIEW_READY" })],
+          });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/available-provinces?")) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/latest?")) {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const statement = wrapper.get(".charter-rule-statement");
+    expect(statement.get('[data-kind="scope"] p').text()).toBe(
+      "仅限北京市招生的外培计划专业",
+    );
+    expect(statement.text()).not.toContain("当前规则未限定具体专业");
+    wrapper.unmount();
+  });
+
+  it("shows the academic unit scope instead of unconstrained majors", async () => {
+    const payload = reviewPayload() as any;
+    payload.candidates[0].rule_template_semantic = {
+      template_id: "rule_template_academic_unit",
+      applicability_mode: "ALL_PLAN_PROVINCES",
+      applicable_provinces: [],
+      excluded_provinces: [],
+      source_scope_basis: "NAMED_ACADEMIC_UNITS",
+      source_major_names: [],
+      academic_unit_names: ["北京工业大学北京-都柏林国际学院"],
+      special_plan_names: [],
+      all_majors_explicit: false,
+    };
+    payload.candidates[0].normalized_rule_json = JSON.stringify({
+      rule_key: "dublin-college-foreign-score",
+      rule_type: "SINGLE_SUBJECT_MIN",
+      scope_basis: "NAMED_ACADEMIC_UNITS",
+      major_names: [],
+      academic_unit_names: ["北京工业大学北京-都柏林国际学院"],
+      applicable_provinces: [],
+      required_profile_fields: ["single_subject_scores.外语"],
+      expression: {
+        op: "NOT",
+        child: {
+          op: "GTE",
+          field: "single_subject_scores.外语",
+          value: 110,
+        },
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+              }),
+            ],
+          });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/available-provinces?")) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/latest?")) {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const statement = wrapper.get(".charter-rule-statement");
+    expect(statement.get('[data-kind="scope"] p').text()).toBe(
+      "仅限北京工业大学北京-都柏林国际学院专业",
+    );
+    expect(statement.text()).not.toContain("当前规则未限定具体专业");
+    wrapper.unmount();
+  });
+
   it("renders missing-expression requirements in Chinese instead of raw compilation errors", async () => {
     const payload = reviewPayload() as any;
     const sourceText =
@@ -2779,7 +2918,9 @@ describe("charter rule review page", () => {
         hard_cue_kinds: [],
         disposition: "UNSUPPORTED",
         failure_code: "RULE_MODEL_SCHEMA_REJECTED",
-        failure_message: "供应商输出不符合已注册 response schema",
+        failure_message:
+          "供应商输出不符合已注册 response schema " +
+          "[validation_path=$.units[0].required_profile_fields; issue=minItems]",
         attempt_count: 3,
         split_depth: 2,
         candidate_ids: ["candidate-exception"],
@@ -2897,6 +3038,14 @@ describe("charter rule review page", () => {
     );
     expect(exceptionUnits[0].text()).toContain(
       "供应商输出不符合已注册 response schema",
+    );
+    expect(
+      exceptionUnits[0]
+        .get(".charter-source-unit-failure-summary")
+        .text(),
+    ).toBe(
+      "模型输出未通过结构校验：" +
+        "$.units[0].required_profile_fields（数量少于下限）",
     );
     expect(exceptionUnits[0].text()).not.toContain("第 3 次尝试");
     expect(exceptionUnits[0].text()).not.toContain("拆分深度 2");
@@ -3310,6 +3459,12 @@ describe("charter rule review page", () => {
 
   it("collapses duplicate failed feedback history and hides obsolete retry actions", async () => {
     const payload = unsupportedSourceUnitReviewPayload();
+    const advisoryText =
+      "第十九条 特殊条件\n色盲、色弱考生应慎重填报。";
+    payload.full_text = advisoryText;
+    payload.source_units[0].text = advisoryText;
+    payload.source_units[0].start = 0;
+    payload.source_units[0].end = advisoryText.length;
     payload.feedbacks = [
       {
         feedback_id: "feedback-newer",
@@ -3323,7 +3478,7 @@ describe("charter rule review page", () => {
         clause_section: payload.source_units[0].source_section,
         clause_start: 0,
         clause_end: payload.source_units[0].text.length,
-        clause_text: payload.source_units[0].text,
+        clause_text: advisoryText,
         clause_sha256: "a".repeat(64),
         semantic_rule_id: "",
         source_unit_ids: [payload.source_units[0].unit_id],
@@ -3347,7 +3502,7 @@ describe("charter rule review page", () => {
         clause_section: payload.source_units[0].source_section,
         clause_start: 0,
         clause_end: payload.source_units[0].text.length,
-        clause_text: payload.source_units[0].text,
+        clause_text: advisoryText,
         clause_sha256: "a".repeat(64),
         semantic_rule_id: "",
         source_unit_ids: [payload.source_units[0].unit_id],
@@ -4341,5 +4496,230 @@ describe("charter rule review page", () => {
       wrapper.unmount();
       vi.useRealTimers();
     }
+  });
+
+  it("shows a grouped article failure on the affected numbered item", async () => {
+    const payload = unsupportedSourceUnitReviewPayload();
+    const items = [
+      {
+        unitId: "rsu_111111111111111111111111",
+        text: "1.北京-都柏林国际学院外语单科成绩不得低于110分。",
+        disposition: "RULE",
+        failureCode: "",
+        failureMessage: "",
+      },
+      {
+        unitId: "rsu_222222222222222222222222",
+        text:
+          "2.交通运输类、生物医学工程、生物技术等专业色盲限报，" +
+          "化学生物学、生物医学工程（化生医工交叉双学士学位）等专业色盲、色弱限报。",
+        disposition: "UNSUPPORTED",
+        failureCode: "EVIDENCE_QUOTE_AMBIGUOUS",
+        failureMessage:
+          "EVIDENCE_QUOTE_AMBIGUOUS:" +
+          "rsu_222222222222222222222222:生物医学工程",
+      },
+      {
+        unitId: "rsu_333333333333333333333333",
+        text: "3.英语专业只招收英语考生。",
+        disposition: "RULE",
+        failureCode: "",
+        failureMessage: "",
+      },
+      {
+        unitId: "rsu_444444444444444444444444",
+        text:
+          "4.在京招生的外培计划专业，外语单科成绩不得低于120分。",
+        disposition: "RULE",
+        failureCode: "",
+        failureMessage: "",
+      },
+    ];
+    const fullText = [
+      "第十五条 专业录取的特殊要求和限制条件",
+      ...items.map((item) => item.text),
+    ].join("\n");
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "STALE";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    payload.full_text = fullText;
+    payload.documents[0].candidate_count = 0;
+    payload.selected_document.candidate_count = 0;
+    payload.source_units = items.map((item) => ({
+      unit_id: item.unitId,
+      clause_group_id: "rsg_article_15",
+      source_section:
+        "第四章 录取 > 第十五条 专业录取的特殊要求和限制条件",
+      start: fullText.indexOf(item.text),
+      end: fullText.indexOf(item.text) + item.text.length,
+      text: item.text,
+      text_sha256: "a".repeat(64),
+      unit_type: "ARTICLE",
+      unit_role: "BODY",
+      hard_cue: item.disposition === "UNSUPPORTED",
+      hard_cue_kinds:
+        item.disposition === "UNSUPPORTED" ? ["PHYSICAL_EXAM"] : [],
+      disposition: item.disposition,
+      disposition_source: "MODEL_SOURCE_UNIT_V1",
+      failure_code: item.failureCode,
+      failure_message: item.failureMessage,
+      attempt_count: item.disposition === "UNSUPPORTED" ? 4 : 1,
+      split_depth: item.disposition === "UNSUPPORTED" ? 3 : 0,
+      candidate_ids: [],
+    }));
+    payload.coverage = {
+      ...payload.coverage,
+      total_units: 4,
+      hard_cue_units: 1,
+      disposed_units: 4,
+      unresolved_units: 1,
+      unsupported_units: 1,
+      rule_units: 3,
+      candidate_count: 0,
+    };
+    payload.feedbacks = [
+      {
+        feedback_id: "feedback-wrong-kind",
+        doc_id: payload.selected_document.doc_id,
+        candidate_id: "",
+        feedback_kind: "MISSING_ADVISORY",
+        reason_code: "ADVISORY_NOT_EXTRACTED",
+        reason_label: "漏掉了资格风险提醒",
+        review_note: "遗漏",
+        clause_id: "rsu_222222222222222222222222",
+        clause_section:
+          "第四章 录取 > 第十五条 专业录取的特殊要求和限制条件",
+        clause_start: 0,
+        clause_end: 20,
+        clause_text: items[1].text,
+        clause_sha256: "a".repeat(64),
+        semantic_rule_id: "",
+        source_unit_ids: ["rsu_222222222222222222222222"],
+        clause_group_id: "rsg_article_15",
+        evidence_ids: [],
+        target_contract_version: "SOURCE_UNIT_FEEDBACK_V1",
+        reviewed_by: "reviewer",
+        created_at: "2026-12-18T16:25:38+08:00",
+        reextraction_job_id: "job-wrong-kind",
+        reextraction_status: "FAILED",
+      },
+    ];
+    payload.jobs = [
+      {
+        job_id: "job-wrong-kind",
+        feedback_id: "feedback-wrong-kind",
+        status: "FAILED",
+        error_message: "REEXTRACTION_FEEDBACK_UNRESOLVED",
+      },
+    ];
+    let postedFeedback: Record<string, unknown> | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+            "/v1/admin/charter-rule-reviews/batch-1/feedback" &&
+          init?.method === "POST"
+        ) {
+          postedFeedback = JSON.parse(String(init.body));
+          return jsonResponse(payload);
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const clause = wrapper
+      .findAll(".charter-clause")
+      .find((item) => item.text().includes("第十五条"));
+    expect(clause).toBeDefined();
+    expect(clause!.text()).toContain(
+      "本条共 4 项，其中 1 项抽取失败",
+    );
+    expect(clause!.text()).toContain("第 2 点");
+    expect(clause!.text()).toContain(
+      "证据片段“生物医学工程”在原文中出现多次，无法唯一定位",
+    );
+    expect(clause!.text()).not.toContain(
+      "自动抽取已执行，但这条内容无法结构化",
+    );
+    expect(
+      clause!
+        .findAll("button")
+        .some((button) => button.text() === "处理第 2 点异常"),
+    ).toBe(true);
+    expect(
+      clause!
+        .findAll("button")
+        .some((button) => button.text() === "重新抽取提醒"),
+    ).toBe(false);
+    expect(
+      clause!
+        .findAll("button")
+        .some((button) => button.text() === "重试最近任务"),
+    ).toBe(false);
+    expect(clause!.text()).toContain(
+      "本次按“资格风险提醒”重抽，但未生成提醒",
+    );
+    const ruleReextract = clause!
+      .findAll("button")
+      .find((button) => button.text() === "重新抽取第 2 点规则");
+    expect(ruleReextract).toBeTruthy();
+    await ruleReextract!.trigger("click");
+
+    const modal = wrapper.get(".charter-feedback-modal");
+    expect(modal.text()).toContain("重新抽取该子项规则");
+    expect(modal.get("blockquote").text()).toContain(
+      "2.交通运输类、生物医学工程、生物技术",
+    );
+    expect(
+      (
+        modal.get(
+          'input[type="radio"][value="MISSING_HARD_REQUIREMENT"]',
+        ).element as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    await modal
+      .get("textarea")
+      .setValue("上次是硬规则抽取失败，请按第十五条第 2 点重新抽取。");
+    await modal
+      .findAll("button")
+      .find((button) => button.text() === "提交并重新抽取")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(postedFeedback).toMatchObject({
+      feedback_kind: "MISSING_RULE",
+      reason_code: "MISSING_HARD_REQUIREMENT",
+      source_unit_ids: ["rsu_222222222222222222222222"],
+      target_contract_version: "SOURCE_UNIT_FEEDBACK_V1",
+    });
+    wrapper.unmount();
   });
 });

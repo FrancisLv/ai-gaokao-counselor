@@ -1042,7 +1042,7 @@ class CharterRuleFailureRecoveryTests(unittest.TestCase):
             (),
         )
 
-    def test_singleton_schema_failure_gets_only_one_extra_attempt(self) -> None:
+    def test_singleton_schema_failure_gets_two_feedback_retries(self) -> None:
         text = "第一条 外语要求\n英语专业限招英语语种考生。\n"
 
         def respond(_request):
@@ -1055,7 +1055,7 @@ class CharterRuleFailureRecoveryTests(unittest.TestCase):
         ).extractor.extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
-        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(len(model.requests), 3)
         self.assertEqual(len(result.unit_outcomes), 1)
         outcome = result.unit_outcomes[0]
         self.assertEqual(outcome.disposition, "UNSUPPORTED")
@@ -1063,7 +1063,10 @@ class CharterRuleFailureRecoveryTests(unittest.TestCase):
             outcome.failure_code,
             "RULE_MODEL_SCHEMA_REJECTED",
         )
-        self.assertEqual(outcome.attempt_count, 2)
+        self.assertEqual(outcome.attempt_count, 3)
+        self.assertEqual(model.requests[0].validation_feedback, "")
+        self.assertTrue(model.requests[1].validation_feedback)
+        self.assertTrue(model.requests[2].validation_feedback)
 
     def test_exhausted_original_batch_does_not_block_next_batch(self) -> None:
         first_batch = "\n".join(

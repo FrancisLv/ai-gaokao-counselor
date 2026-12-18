@@ -22,6 +22,26 @@ describe("rule explanation", () => {
     expect(explanation?.summary).toContain("最低要求为115分");
   });
 
+  it("labels the generic foreign-language score separately from English", () => {
+    const explanation = explainRule(
+      JSON.stringify({
+        rule_key: "foreign-language-min-120",
+        rule_type: "SINGLE_SUBJECT_MIN",
+        expression: {
+          op: "NOT",
+          child: {
+            op: "GTE",
+            field: "single_subject_scores.外语",
+            value: 120,
+          },
+        },
+      }),
+    );
+
+    expect(explanation?.condition).toContain("外语单科成绩");
+    expect(explanation?.condition).not.toContain("英语单科成绩");
+  });
+
   it("explains compound rejection conditions", () => {
     const explanation = explainRule(
       JSON.stringify({

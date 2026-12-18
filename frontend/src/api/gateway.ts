@@ -1,15 +1,18 @@
 import type {
   AdminBindingExceptionCluster,
+  AdminAcademicUnitResolution,
   AdminCharterRuleSet,
   AdminCharterRulePlanCheckContext,
   AdminCharterRuleSetReadiness,
   AdminCharterRuleSetProvinceDetail,
   AdminCharterRuleSetViewConfirmation,
+  AdminCharterSpecialPlanNotOfferedConfirmationResult,
   AdminCharterRuleHighRiskReview,
   AdminCharterRuleSetViewList,
   AdminExtractionBatch,
   AdminExtractionCandidate,
   AdminMajorClassResolution,
+  AcademicUnitPlanOffering,
   AdminRuleBindingSample,
   AdminRuleProvinceProjection,
   AdminRuleReviewPlan,
@@ -945,6 +948,33 @@ export async function confirmAdminCharterRuleSetView(input: {
   return payload.confirmation;
 }
 
+export async function confirmAdminCharterSpecialPlanNotOffered(input: {
+  ruleSetId: string;
+  templateId: string;
+  province: string;
+  applicationYear: number;
+  rationale: string;
+  idempotencyKey: string;
+}): Promise<AdminCharterSpecialPlanNotOfferedConfirmationResult> {
+  const response = await fetch(
+    `/v1/admin/charter-rule-sets/${encodeURIComponent(input.ruleSetId)}/special-plan-not-offered`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        template_id: input.templateId,
+        province: input.province,
+        application_year: input.applicationYear,
+        rationale: input.rationale,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<AdminCharterSpecialPlanNotOfferedConfirmationResult>(
+    response,
+  );
+}
+
 export async function reviewAdminCharterRuleSetHighRisk(input: {
   ruleSetId: string;
   executionSnapshotSha256: string;
@@ -1175,6 +1205,59 @@ export async function decideAdminMajorClassResolution(input: {
     },
   );
   return parseResponse<AdminMajorClassResolution>(response);
+}
+
+export async function listAdminAcademicUnitResolutions(input: {
+  universityQuery?: string;
+  applicationYear?: number;
+  status?: string;
+  includeHistory?: boolean;
+  limit?: number;
+} = {}): Promise<AdminAcademicUnitResolution[]> {
+  const query = new URLSearchParams();
+  if (input.universityQuery?.trim()) {
+    query.set("university_query", input.universityQuery.trim());
+  }
+  if ((input.applicationYear ?? 0) > 0) {
+    query.set("application_year", String(input.applicationYear));
+  }
+  if (input.status) query.set("status", input.status);
+  if (input.includeHistory) query.set("include_history", "true");
+  if ((input.limit ?? 0) > 0) query.set("limit", String(input.limit));
+  const suffix = query.size > 0 ? `?${query}` : "";
+  const response = await fetch(
+    `/v1/admin/academic-unit-resolutions${suffix}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    items?: AdminAcademicUnitResolution[];
+  }>(response);
+  return payload.items ?? [];
+}
+
+export async function decideAdminAcademicUnitResolution(input: {
+  resolutionId: string;
+  action: "CONFIRM" | "ADJUST" | "NOT_OFFERED";
+  memberOfferings?: AcademicUnitPlanOffering[];
+  province?: string;
+  note?: string;
+  idempotencyKey: string;
+}): Promise<AdminAcademicUnitResolution> {
+  const response = await fetch(
+    `/v1/admin/academic-unit-resolutions/${encodeURIComponent(input.resolutionId)}:decide`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        action: input.action,
+        member_offerings: input.memberOfferings ?? [],
+        province: input.province ?? "",
+        note: input.note ?? "",
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<AdminAcademicUnitResolution>(response);
 }
 
 export async function submitAdminRuleExtractionFeedback(

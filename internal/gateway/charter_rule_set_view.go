@@ -2,8 +2,11 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -84,6 +87,10 @@ type CharterRuleSetRuleView struct {
 	SourceSection             string                         `json:"source_section"`
 	SourceText                string                         `json:"source_text"`
 	MajorSelectors            []string                       `json:"major_selectors"`
+	AcademicUnitNames         []string                       `json:"academic_unit_names"`
+	SpecialPlanNames          []string                       `json:"special_plan_names"`
+	ApplicabilityMode         string                         `json:"applicability_mode"`
+	ApplicableProvinces       []string                       `json:"applicable_provinces"`
 	MajorCodes                []string                       `json:"major_codes"`
 	MatchedOffers             []CharterRuleSetViewOffer      `json:"matched_offers"`
 	MajorGroups               []CharterRuleSetViewMajorGroup `json:"major_groups"`
@@ -104,17 +111,27 @@ type CharterRuleSetRuleView struct {
 }
 
 type CharterRuleSetNonExecutableView struct {
-	TemplateID             string          `json:"template_id"`
-	RuleKey                string          `json:"rule_key"`
-	RuleType               string          `json:"rule_type"`
-	Category               string          `json:"category"`
-	Batch                  string          `json:"batch"`
-	QualityStatus          string          `json:"quality_status"`
-	Reason                 string          `json:"reason"`
-	MissingMajorNames      []string        `json:"missing_major_names"`
-	AmbiguousMajorNames    []string        `json:"ambiguous_major_names"`
-	UnresolvedMajorClasses []string        `json:"unresolved_major_class_names"`
-	MajorClassDiagnostics  json.RawMessage `json:"major_class_diagnostics"`
+	TemplateID                  string          `json:"template_id"`
+	RuleKey                     string          `json:"rule_key"`
+	RuleType                    string          `json:"rule_type"`
+	ScopeBasis                  string          `json:"scope_basis"`
+	Category                    string          `json:"category"`
+	Batch                       string          `json:"batch"`
+	QualityStatus               string          `json:"quality_status"`
+	Reason                      string          `json:"reason"`
+	MajorSelectors              []string        `json:"major_selectors"`
+	AcademicUnitNames           []string        `json:"academic_unit_names"`
+	UnresolvedAcademicUnitNames []string        `json:"unresolved_academic_unit_names"`
+	SpecialPlanNames            []string        `json:"special_plan_names"`
+	ApplicabilityMode           string          `json:"applicability_mode"`
+	ApplicableProvinces         []string        `json:"applicable_provinces"`
+	SpecialPlanMatchStatus      string          `json:"special_plan_match_status"`
+	CanConfirmNotOffered        bool            `json:"can_confirm_special_plan_not_offered"`
+	NotOfferedConfirmed         bool            `json:"special_plan_not_offered_confirmed"`
+	MissingMajorNames           []string        `json:"missing_major_names"`
+	AmbiguousMajorNames         []string        `json:"ambiguous_major_names"`
+	UnresolvedMajorClasses      []string        `json:"unresolved_major_class_names"`
+	MajorClassDiagnostics       json.RawMessage `json:"major_class_diagnostics"`
 }
 
 type CharterRuleSetProvinceDetail struct {
@@ -146,6 +163,31 @@ type CharterRuleSetViewConfirmationInput struct {
 	IdempotencyKey          string
 }
 
+type CharterSpecialPlanNotOfferedConfirmationInput struct {
+	RuleSetID       string
+	TemplateID      string
+	Province        string
+	ApplicationYear int
+	Rationale       string
+	IdempotencyKey  string
+}
+
+type CharterSpecialPlanNotOfferedConfirmation struct {
+	ConfirmationID   string    `json:"confirmation_id"`
+	RuleSetID        string    `json:"rule_set_id"`
+	TemplateID       string    `json:"template_id"`
+	DataRevisionID   string    `json:"data_revision_id"`
+	Province         string    `json:"province"`
+	ApplicationYear  int       `json:"application_year"`
+	SpecialPlanNames []string  `json:"special_plan_names"`
+	ConfirmedBy      string    `json:"confirmed_by"`
+	ConfirmedAt      time.Time `json:"confirmed_at"`
+}
+
+type CharterSpecialPlanNotOfferedConfirmationResult struct {
+	Confirmations []CharterSpecialPlanNotOfferedConfirmation `json:"confirmations"`
+}
+
 type charterRuleSetViewRow struct {
 	RuleSetID               string
 	BatchID                 string
@@ -169,29 +211,37 @@ type charterRuleSetViewRow struct {
 }
 
 type charterRuleViewBindingRow struct {
-	TemplateID             string
-	UniversityID           int64
-	ApplicationYear        int
-	SourceRevisionID       string
-	SourceChunkID          string
-	SourceSHA256           string
-	RuleKey                string
-	RuleType               string
-	MajorSelectors         []string
-	Expression             []byte
-	RequiredProfileFields  []byte
-	ReasonCode             string
-	Category               string
-	Batch                  string
-	QualityStatus          string
-	MatchedOffers          []byte
-	MissingMajorNames      []string
-	AmbiguousMajorNames    []string
-	UnresolvedMajorClasses []string
-	MajorClassDiagnostics  []byte
-	Notes                  []byte
-	SourceSection          string
-	SourceText             string
+	TemplateID                     string
+	UniversityID                   int64
+	ApplicationYear                int
+	SourceRevisionID               string
+	SourceChunkID                  string
+	SourceSHA256                   string
+	RuleKey                        string
+	RuleType                       string
+	ScopeBasis                     string
+	MajorSelectors                 []string
+	AcademicUnitNames              []string
+	SpecialPlanNames               []string
+	ApplicabilityMode              string
+	ApplicableProvinces            []string
+	Expression                     []byte
+	RequiredProfileFields          []byte
+	ReasonCode                     string
+	Category                       string
+	Batch                          string
+	QualityStatus                  string
+	BlockingReason                 string
+	SpecialPlanNotOfferedConfirmed bool
+	MatchedOffers                  []byte
+	MissingMajorNames              []string
+	AmbiguousMajorNames            []string
+	UnresolvedMajorClasses         []string
+	UnresolvedAcademicUnits        []string
+	MajorClassDiagnostics          []byte
+	Notes                          []byte
+	SourceSection                  string
+	SourceText                     string
 }
 
 func (p *PostgresAdmin) ListCharterRuleSetViews(
@@ -537,14 +587,36 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		       COALESCE(template.source_revision_id::text, ''),
 		       template.source_chunk_id, template.source_sha256,
 		       template.rule_key, template.rule_type,
+		       template.source_scope_basis,
 		       template.major_selectors,
+		       template.academic_unit_names,
+		       template.special_plan_names,
+		       template.applicability_mode,
+		       template.applicable_provinces,
 		       template.expression, template.required_profile_fields,
 		       template.reason_code, binding.category, binding.batch,
-		       binding.quality_status, binding.matched_offers,
+		       binding.quality_status, binding.blocking_reason,
+		       binding.matched_offers,
 		       binding.missing_major_names, binding.ambiguous_major_names,
 		       binding.unresolved_major_class_names,
+		       binding.unresolved_academic_unit_names,
 		       binding.major_class_diagnostics,
-		       binding.notes, source.source_section, source.source_text
+		       binding.notes,
+		       EXISTS (
+		           SELECT 1
+		           FROM rule_special_plan_not_offered_confirmation
+		                confirmation
+		           WHERE confirmation.rule_set_id =
+		                 binding.rule_set_id
+		             AND confirmation.template_id =
+		                 binding.template_id
+		             AND confirmation.data_revision_id =
+		                 binding.data_revision_id
+		             AND confirmation.province = binding.province
+		             AND confirmation.application_year =
+		                 binding.application_year
+		       ) AS special_plan_not_offered_confirmed,
+		       source.source_section, source.source_text
 		FROM rule_template template
 		JOIN rule_template_plan_binding binding
 		  ON binding.template_id = template.template_id
@@ -604,19 +676,27 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			&row.SourceSHA256,
 			&row.RuleKey,
 			&row.RuleType,
+			&row.ScopeBasis,
 			&row.MajorSelectors,
+			&row.AcademicUnitNames,
+			&row.SpecialPlanNames,
+			&row.ApplicabilityMode,
+			&row.ApplicableProvinces,
 			&row.Expression,
 			&row.RequiredProfileFields,
 			&row.ReasonCode,
 			&row.Category,
 			&row.Batch,
 			&row.QualityStatus,
+			&row.BlockingReason,
 			&row.MatchedOffers,
 			&row.MissingMajorNames,
 			&row.AmbiguousMajorNames,
 			&row.UnresolvedMajorClasses,
+			&row.UnresolvedAcademicUnits,
 			&row.MajorClassDiagnostics,
 			&row.Notes,
+			&row.SpecialPlanNotOfferedConfirmed,
 			&row.SourceSection,
 			&row.SourceText,
 		); err != nil {
@@ -624,17 +704,94 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		}
 		if row.QualityStatus != "CLEAN" &&
 			row.QualityStatus != "HIGH_RISK" {
+			notes := parseCharterBindingNotes(row.Notes)
+			specialPlanMatchStatus :=
+				notes.SpecialPlanMatchStatus
+			notOfferedConfirmed :=
+				row.SpecialPlanNotOfferedConfirmed ||
+					notes.SpecialPlanNotOfferedConfirmed
+			reason := charterRuleSetViewReason(
+				row.QualityStatus,
+				row.UnresolvedMajorClasses,
+			)
+			if len(row.UnresolvedAcademicUnits) > 0 {
+				reason = fmt.Sprintf(
+					"校内教学单位专业集合尚未确认：%s",
+					strings.Join(
+						row.UnresolvedAcademicUnits,
+						"、",
+					),
+				)
+			} else if len(row.AcademicUnitNames) > 0 &&
+				row.QualityStatus == "NOT_APPLICABLE" {
+				reason = fmt.Sprintf(
+					"本省当前计划未投放“%s”的任何成员专业",
+					strings.Join(row.AcademicUnitNames, "、"),
+				)
+			} else if len(row.AcademicUnitNames) > 0 &&
+				row.QualityStatus == "UNSUPPORTED_SPECIAL_PLAN" {
+				reason = "校内教学单位成员仅命中当前版本不支持的专项计划"
+			}
+			if len(row.SpecialPlanNames) > 0 {
+				specialPlanLabel := strings.Join(
+					row.SpecialPlanNames,
+					"、",
+				)
+				switch {
+				case notOfferedConfirmed:
+					reason = fmt.Sprintf(
+						"已确认本省当前招生计划未投放“%s”",
+						specialPlanLabel,
+					)
+				case specialPlanMatchStatus == "NOT_FOUND":
+					reason = fmt.Sprintf(
+						"本省当前招生计划未匹配特殊计划“%s”",
+						specialPlanLabel,
+					)
+				case specialPlanMatchStatus == "V1_UNSUPPORTED":
+					reason = fmt.Sprintf(
+						"“%s”仅命中当前版本不支持的专项计划",
+						specialPlanLabel,
+					)
+				}
+			}
 			item := CharterRuleSetNonExecutableView{
 				TemplateID:    row.TemplateID,
 				RuleKey:       row.RuleKey,
 				RuleType:      row.RuleType,
+				ScopeBasis:    row.ScopeBasis,
 				Category:      row.Category,
 				Batch:         row.Batch,
 				QualityStatus: row.QualityStatus,
-				Reason: charterRuleSetViewReason(
-					row.QualityStatus,
-					row.UnresolvedMajorClasses,
+				Reason:        reason,
+				MajorSelectors: append(
+					[]string(nil),
+					row.MajorSelectors...,
 				),
+				AcademicUnitNames: append(
+					[]string(nil),
+					row.AcademicUnitNames...,
+				),
+				UnresolvedAcademicUnitNames: append(
+					[]string(nil),
+					row.UnresolvedAcademicUnits...,
+				),
+				SpecialPlanNames: append(
+					[]string(nil),
+					row.SpecialPlanNames...,
+				),
+				ApplicabilityMode: row.ApplicabilityMode,
+				ApplicableProvinces: append(
+					[]string(nil),
+					row.ApplicableProvinces...,
+				),
+				SpecialPlanMatchStatus: specialPlanMatchStatus,
+				CanConfirmNotOffered: row.QualityStatus ==
+					"UNSUPPORTED_SPECIAL_PLAN" &&
+					specialPlanMatchStatus == "NOT_FOUND" &&
+					len(row.SpecialPlanNames) > 0 &&
+					!notOfferedConfirmed,
+				NotOfferedConfirmed:    notOfferedConfirmed,
 				MissingMajorNames:      row.MissingMajorNames,
 				AmbiguousMajorNames:    row.AmbiguousMajorNames,
 				UnresolvedMajorClasses: row.UnresolvedMajorClasses,
@@ -711,15 +868,28 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 					ruleSet.RuleSetID,
 					expandedBinding,
 				),
-				TemplateID:                row.TemplateID,
-				RuleKey:                   row.RuleKey,
-				RuleType:                  row.RuleType,
-				Category:                  row.Category,
-				Batch:                     row.Batch,
-				QualityStatus:             row.QualityStatus,
-				SourceSection:             row.SourceSection,
-				SourceText:                row.SourceText,
-				MajorSelectors:            row.MajorSelectors,
+				TemplateID:     row.TemplateID,
+				RuleKey:        row.RuleKey,
+				RuleType:       row.RuleType,
+				Category:       row.Category,
+				Batch:          row.Batch,
+				QualityStatus:  row.QualityStatus,
+				SourceSection:  row.SourceSection,
+				SourceText:     row.SourceText,
+				MajorSelectors: row.MajorSelectors,
+				AcademicUnitNames: append(
+					[]string(nil),
+					row.AcademicUnitNames...,
+				),
+				SpecialPlanNames: append(
+					[]string(nil),
+					row.SpecialPlanNames...,
+				),
+				ApplicabilityMode: row.ApplicabilityMode,
+				ApplicableProvinces: append(
+					[]string(nil),
+					row.ApplicableProvinces...,
+				),
 				MajorCodes:                scopeValue.MajorCodes,
 				MatchedOffers:             offers,
 				MajorGroups:               majorGroups,
@@ -743,6 +913,107 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 	if err := rows.Err(); err != nil {
 		return CharterRuleSetProvinceDetail{}, err
 	}
+	rows.Close()
+	notApplicableRows, err := p.pool.Query(ctx, `
+		SELECT DISTINCT ON (template.template_id)
+		       template.template_id, template.rule_key,
+		       template.rule_type, template.source_scope_basis,
+		       template.major_selectors,
+		       template.academic_unit_names,
+		       template.special_plan_names,
+		       template.applicability_mode,
+		       template.applicable_provinces,
+		       template.excluded_provinces
+		FROM charter_rule_set_candidate member
+		JOIN rule_extraction_candidate candidate
+		  ON candidate.candidate_id = member.candidate_id
+		JOIN rule_template template
+		  ON template.template_id = candidate.rule_template_id
+		WHERE member.rule_set_id = $2::uuid
+		  AND NOT (
+		      template.applicability_mode = 'ALL_PLAN_PROVINCES'
+		      OR (
+		          template.applicability_mode = 'LISTED_PROVINCES'
+		          AND $1 = ANY(template.applicable_provinces)
+		      )
+		      OR (
+		          template.applicability_mode = 'EXCLUDED_PROVINCES'
+		          AND NOT ($1 = ANY(template.excluded_provinces))
+		      )
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM rule_template_plan_binding binding
+		      WHERE binding.rule_set_id = $2::uuid
+		        AND binding.template_id = template.template_id
+		        AND binding.province = $1
+		        AND binding.data_revision_id = (
+		            SELECT current.revision_id
+		            FROM admission_data_current_revision current
+		            WHERE current.province = binding.province
+		              AND current.application_year =
+		                  binding.application_year
+		              AND current.category = binding.category
+		              AND current.batch = binding.batch
+		        )
+		  )
+		ORDER BY template.template_id`,
+		province,
+		ruleSet.RuleSetID,
+	)
+	if err != nil {
+		return CharterRuleSetProvinceDetail{}, err
+	}
+	for notApplicableRows.Next() {
+		var templateID, ruleKey, ruleType, scopeBasis string
+		var majorSelectors, academicUnitNames, specialPlanNames []string
+		var applicabilityMode string
+		var applicableProvinces, excludedProvinces []string
+		if err := notApplicableRows.Scan(
+			&templateID,
+			&ruleKey,
+			&ruleType,
+			&scopeBasis,
+			&majorSelectors,
+			&academicUnitNames,
+			&specialPlanNames,
+			&applicabilityMode,
+			&applicableProvinces,
+			&excludedProvinces,
+		); err != nil {
+			notApplicableRows.Close()
+			return CharterRuleSetProvinceDetail{}, err
+		}
+		detail.NotApplicable = append(
+			detail.NotApplicable,
+			CharterRuleSetNonExecutableView{
+				TemplateID:    templateID,
+				RuleKey:       ruleKey,
+				RuleType:      ruleType,
+				ScopeBasis:    scopeBasis,
+				QualityStatus: "NOT_APPLICABLE",
+				Reason: charterRuleApplicabilityReason(
+					province,
+					applicabilityMode,
+					applicableProvinces,
+					excludedProvinces,
+					specialPlanNames,
+				),
+				MajorSelectors:      append([]string(nil), majorSelectors...),
+				AcademicUnitNames:   append([]string(nil), academicUnitNames...),
+				SpecialPlanNames:    append([]string(nil), specialPlanNames...),
+				ApplicabilityMode:   applicabilityMode,
+				ApplicableProvinces: append([]string(nil), applicableProvinces...),
+				MissingMajorNames:   []string{},
+				AmbiguousMajorNames: []string{},
+			},
+		)
+	}
+	if err := notApplicableRows.Err(); err != nil {
+		notApplicableRows.Close()
+		return CharterRuleSetProvinceDetail{}, err
+	}
+	notApplicableRows.Close()
 	sort.Slice(detail.Rules, func(i, j int) bool {
 		if detail.Rules[i].Category != detail.Rules[j].Category {
 			return detail.Rules[i].Category < detail.Rules[j].Category
@@ -751,6 +1022,20 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			return detail.Rules[i].Batch < detail.Rules[j].Batch
 		}
 		return detail.Rules[i].RuleKey < detail.Rules[j].RuleKey
+	})
+	sort.Slice(detail.NotApplicable, func(i, j int) bool {
+		if detail.NotApplicable[i].TemplateID !=
+			detail.NotApplicable[j].TemplateID {
+			return detail.NotApplicable[i].TemplateID <
+				detail.NotApplicable[j].TemplateID
+		}
+		if detail.NotApplicable[i].Category !=
+			detail.NotApplicable[j].Category {
+			return detail.NotApplicable[i].Category <
+				detail.NotApplicable[j].Category
+		}
+		return detail.NotApplicable[i].Batch <
+			detail.NotApplicable[j].Batch
 	})
 	return detail, nil
 }
@@ -909,6 +1194,66 @@ func normalizedCharterRuleSetMajorName(value string) string {
 	value = strings.ReplaceAll(value, "（", "(")
 	value = strings.ReplaceAll(value, "）", ")")
 	return value
+}
+
+type charterBindingNotes struct {
+	SpecialPlanMatchStatus         string `json:"special_plan_match_status"`
+	SpecialPlanNotOfferedConfirmed bool   `json:"special_plan_not_offered_confirmed"`
+}
+
+func parseCharterBindingNotes(raw []byte) charterBindingNotes {
+	var notes charterBindingNotes
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &notes)
+	}
+	return notes
+}
+
+func charterRuleApplicabilityReason(
+	province string,
+	mode string,
+	applicableProvinces []string,
+	excludedProvinces []string,
+	specialPlanNames []string,
+) string {
+	scope := "规则"
+	if len(specialPlanNames) > 0 {
+		scope = "“" + strings.Join(specialPlanNames, "、") + "”专业"
+	}
+	switch mode {
+	case "LISTED_PROVINCES":
+		provinces := make([]string, 0, len(applicableProvinces))
+		for _, value := range applicableProvinces {
+			provinces = append(
+				provinces,
+				charterProvinceDisplayName(value),
+			)
+		}
+		return fmt.Sprintf(
+			"%s规则仅适用于%s招生，本省不适用",
+			scope,
+			strings.Join(provinces, "、"),
+		)
+	case "EXCLUDED_PROVINCES":
+		return fmt.Sprintf(
+			"%s规则明确排除%s，本省不适用",
+			scope,
+			strings.Join(excludedProvinces, "、"),
+		)
+	default:
+		return fmt.Sprintf("%s规则在%s不适用", scope, province)
+	}
+}
+
+func charterProvinceDisplayName(province string) string {
+	switch province {
+	case "北京", "天津", "上海", "重庆":
+		return province + "市"
+	case "内蒙古", "广西", "西藏", "宁夏", "新疆":
+		return province + "自治区"
+	default:
+		return province + "省"
+	}
 }
 
 func charterRuleSetViewReason(
@@ -1145,4 +1490,291 @@ func (p *PostgresAdmin) latestCharterRuleSetViewConfirmation(
 		return nil, err
 	}
 	return &confirmation, nil
+}
+
+func (p *PostgresAdmin) ConfirmCharterSpecialPlanNotOffered(
+	ctx context.Context,
+	accountID string,
+	input CharterSpecialPlanNotOfferedConfirmationInput,
+) (CharterSpecialPlanNotOfferedConfirmationResult, error) {
+	if err := p.RequireRole(ctx, accountID, "RULE_REVIEWER"); err != nil {
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	input.RuleSetID = strings.TrimSpace(input.RuleSetID)
+	input.TemplateID = strings.TrimSpace(input.TemplateID)
+	input.Province = strings.TrimSpace(input.Province)
+	input.Rationale = strings.TrimSpace(input.Rationale)
+	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
+	if input.RuleSetID == "" || input.TemplateID == "" ||
+		input.ApplicationYear <= 0 || input.Rationale == "" ||
+		input.IdempotencyKey == "" ||
+		!isMainlandCharterProvince(input.Province) {
+		return CharterSpecialPlanNotOfferedConfirmationResult{},
+			ErrAdminConflict
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var ruleSetStatus string
+	var selectedProvinces []string
+	if err := tx.QueryRow(ctx, `
+		SELECT status, selected_provinces
+		FROM charter_rule_set
+		WHERE rule_set_id = $1::uuid
+		FOR UPDATE`,
+		input.RuleSetID,
+	).Scan(&ruleSetStatus, &selectedProvinces); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return CharterSpecialPlanNotOfferedConfirmationResult{},
+				ErrAdminNotFound
+		}
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	if (ruleSetStatus != "REVIEW_READY" &&
+		ruleSetStatus != "PUBLISHED") ||
+		!slices.Contains(selectedProvinces, input.Province) {
+		return CharterSpecialPlanNotOfferedConfirmationResult{},
+			ErrAdminConflict
+	}
+	existing, err := loadCharterSpecialPlanConfirmations(
+		ctx,
+		tx,
+		input.RuleSetID,
+		input.IdempotencyKey,
+	)
+	if err != nil {
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	if len(existing) > 0 {
+		for _, item := range existing {
+			if item.TemplateID != input.TemplateID ||
+				item.Province != input.Province ||
+				item.ApplicationYear != input.ApplicationYear {
+				return CharterSpecialPlanNotOfferedConfirmationResult{},
+					ErrAdminConflict
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+		}
+		return CharterSpecialPlanNotOfferedConfirmationResult{
+			Confirmations: existing,
+		}, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT binding.data_revision_id,
+		       template.special_plan_names
+		FROM rule_template_plan_binding binding
+		JOIN rule_template template
+		  ON template.template_id = binding.template_id
+		WHERE binding.rule_set_id = $1::uuid
+		  AND binding.template_id = $2
+		  AND binding.province = $3
+		  AND binding.application_year = $4
+		  AND binding.data_revision_id = (
+		      SELECT current.revision_id
+		      FROM admission_data_current_revision current
+		      WHERE current.province = binding.province
+		        AND current.application_year =
+		            binding.application_year
+		        AND current.category = binding.category
+		        AND current.batch = binding.batch
+		  )
+		  AND binding.quality_status = 'UNSUPPORTED_SPECIAL_PLAN'
+		  AND binding.blocking_reason = 'UNSUPPORTED_SPECIAL_PLAN'
+		  AND binding.notes->>'special_plan_match_status' = 'NOT_FOUND'
+		  AND cardinality(template.special_plan_names) > 0
+		ORDER BY binding.data_revision_id`,
+		input.RuleSetID,
+		input.TemplateID,
+		input.Province,
+		input.ApplicationYear,
+	)
+	if err != nil {
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	var revisionIDs []string
+	var specialPlanNames []string
+	for rows.Next() {
+		var revisionID string
+		var names []string
+		if err := rows.Scan(&revisionID, &names); err != nil {
+			rows.Close()
+			return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+		}
+		if len(specialPlanNames) == 0 {
+			specialPlanNames = append([]string(nil), names...)
+		}
+		revisionIDs = append(revisionIDs, revisionID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	rows.Close()
+	if len(revisionIDs) == 0 || len(specialPlanNames) == 0 {
+		return CharterSpecialPlanNotOfferedConfirmationResult{},
+			ErrAdminConflict
+	}
+	for _, revisionID := range revisionIDs {
+		seed := strings.Join(
+			[]string{
+				input.RuleSetID,
+				input.TemplateID,
+				input.Province,
+				fmt.Sprintf("%d", input.ApplicationYear),
+				revisionID,
+			},
+			"\x00",
+		)
+		sum := sha256.Sum256([]byte(seed))
+		confirmationID := "spn_" + hex.EncodeToString(sum[:])[:24]
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rule_special_plan_not_offered_confirmation (
+				confirmation_id, rule_set_id, template_id,
+				data_revision_id, province, application_year,
+				special_plan_names, rationale, confirmed_by,
+				idempotency_key
+			) VALUES (
+				$1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10
+			)
+			ON CONFLICT (
+				rule_set_id, template_id, data_revision_id,
+				province, application_year
+			) DO NOTHING`,
+			confirmationID,
+			input.RuleSetID,
+			input.TemplateID,
+			revisionID,
+			input.Province,
+			input.ApplicationYear,
+			specialPlanNames,
+			input.Rationale,
+			accountID,
+			input.IdempotencyKey,
+		); err != nil {
+			return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE rule_template_plan_binding
+		SET quality_status = 'NOT_APPLICABLE',
+		    sample_status = 'NOT_REQUIRED',
+		    blocking_reason = '',
+		    notes = notes || jsonb_build_object(
+		        'special_plan_match_status', 'NOT_FOUND',
+		        'special_plan_not_offered_confirmed', TRUE,
+		        'missing_reason',
+		        '审核员已确认本省当前招生计划未投放该特殊计划'
+		    ),
+		    projected_at = clock_timestamp()
+		WHERE rule_set_id = $1::uuid
+		  AND template_id = $2
+		  AND province = $3
+		  AND application_year = $4
+		  AND data_revision_id = ANY($5::text[])
+		  AND quality_status = 'UNSUPPORTED_SPECIAL_PLAN'`,
+		input.RuleSetID,
+		input.TemplateID,
+		input.Province,
+		input.ApplicationYear,
+		revisionIDs,
+	); err != nil {
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO charter_rule_projection_job (rule_set_id)
+		VALUES ($1::uuid)
+		ON CONFLICT (rule_set_id) DO UPDATE SET
+		    status = 'QUEUED',
+		    attempt_count = 0,
+		    result_json = '{}'::jsonb,
+		    error_message = '',
+		    started_at = NULL,
+		    completed_at = NULL,
+		    deadline_at = NULL,
+		    lease_owner = '',
+		    lease_expires_at = NULL,
+		    heartbeat_at = NULL,
+		    lease_epoch =
+		        charter_rule_projection_job.lease_epoch + 1
+		WHERE charter_rule_projection_job.status IN (
+		    'SUCCEEDED',
+		    'FAILED'
+		)`,
+		input.RuleSetID,
+	); err != nil {
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	confirmations, err := loadCharterSpecialPlanConfirmations(
+		ctx,
+		tx,
+		input.RuleSetID,
+		input.IdempotencyKey,
+	)
+	if err != nil {
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CharterSpecialPlanNotOfferedConfirmationResult{}, err
+	}
+	return CharterSpecialPlanNotOfferedConfirmationResult{
+		Confirmations: confirmations,
+	}, nil
+}
+
+func loadCharterSpecialPlanConfirmations(
+	ctx context.Context,
+	querier charterSnapshotQuerier,
+	ruleSetID string,
+	idempotencyKey string,
+) ([]CharterSpecialPlanNotOfferedConfirmation, error) {
+	rows, err := querier.Query(ctx, `
+		SELECT confirmation_id, rule_set_id::text, template_id,
+		       data_revision_id, province, application_year,
+		       special_plan_names, confirmed_by, confirmed_at
+		FROM rule_special_plan_not_offered_confirmation
+		WHERE rule_set_id = $1::uuid
+		  AND idempotency_key = $2
+		ORDER BY confirmation_id`,
+		ruleSetID,
+		idempotencyKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []CharterSpecialPlanNotOfferedConfirmation{}
+	for rows.Next() {
+		var item CharterSpecialPlanNotOfferedConfirmation
+		if err := rows.Scan(
+			&item.ConfirmationID,
+			&item.RuleSetID,
+			&item.TemplateID,
+			&item.DataRevisionID,
+			&item.Province,
+			&item.ApplicationYear,
+			&item.SpecialPlanNames,
+			&item.ConfirmedBy,
+			&item.ConfirmedAt,
+		); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func isMainlandCharterProvince(province string) bool {
+	for _, candidate := range charterProvinceNames {
+		if candidate == "香港" {
+			break
+		}
+		if candidate == province {
+			return true
+		}
+	}
+	return false
 }

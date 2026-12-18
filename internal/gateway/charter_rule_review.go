@@ -26,8 +26,8 @@ const (
 	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
 	sourceUnitExtractionVersion     = "source-unit-v3"
 	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer    = "v7"
-	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v4"
+	sourceUnitReextractPromptVer    = "v10"
+	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v6"
 	sourceUnitExtractionSchemaVer   = "v1"
 	sourceUnitFeedbackEvidenceLimit = 64
 
@@ -651,6 +651,19 @@ func assessCharterRuleEvidence(
 				),
 			)
 		}
+		if candidateNeedsApplicabilityEvidence(
+			candidate.NormalizedRuleJSON,
+		) && !hasCharterEvidenceRole(items, "APPLICABILITY") {
+			assessment.Blockers = append(
+				assessment.Blockers,
+				charterRuleReviewBlocker(
+					"EVIDENCE_APPLICABILITY_MISSING",
+					"规则声明了省份适用范围，但缺少 APPLICABILITY 原文证据。",
+					candidate.CandidateID,
+					"",
+				),
+			)
+		}
 	}
 	assessment.Blockers = dedupeCharterReviewBlockers(assessment.Blockers)
 	return assessment
@@ -707,11 +720,22 @@ func charterRuleReviewBlocker(
 
 func validCharterEvidenceRole(role string) bool {
 	switch role {
-	case "CONDITION", "MAJOR_SCOPE", "EXCEPTION", "SUPPORT":
+	case "CONDITION", "MAJOR_SCOPE", "APPLICABILITY", "EXCEPTION", "SUPPORT":
 		return true
 	default:
 		return false
 	}
+}
+
+func candidateNeedsApplicabilityEvidence(
+	normalizedRuleJSON string,
+) bool {
+	var rule map[string]any
+	if err := json.Unmarshal([]byte(normalizedRuleJSON), &rule); err != nil {
+		return false
+	}
+	provinces, _ := rule["applicable_provinces"].([]any)
+	return len(provinces) > 0
 }
 
 func candidateNeedsMajorScopeEvidence(normalizedRuleJSON string) bool {
@@ -1621,6 +1645,10 @@ func (p *PostgresAdmin) loadCharterRuleReviewTemplates(
 		           'source_scope_basis', template.source_scope_basis,
 		           'major_names', to_jsonb(template.source_major_names),
 		           'source_major_names', to_jsonb(template.source_major_names),
+		           'special_plan_names',
+		               to_jsonb(template.special_plan_names),
+		           'academic_unit_names',
+		               to_jsonb(template.academic_unit_names),
 		           'major_selectors', to_jsonb(template.major_selectors),
 		           'excluded_major_selectors',
 		               to_jsonb(template.excluded_major_selectors),

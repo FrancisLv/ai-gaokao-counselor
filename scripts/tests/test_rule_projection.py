@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import province_adapter
+import academic_unit_resolution
 import major_class_resolution
 import rule_projection
 
@@ -19,6 +20,8 @@ def plan_row(
     code: str,
     name: str,
     program_type: str = "NORMAL",
+    note: str = "",
+    tuition: int = 0,
 ) -> dict:
     return {
         "province": province,
@@ -27,8 +30,9 @@ def plan_row(
         "major_group": group,
         "major_code": code,
         "major_name": name,
-        "major_note": "",
+        "major_note": note,
         "plan_program_type": program_type,
+        "tuition": tuition,
     }
 
 
@@ -51,6 +55,9 @@ def template(**overrides):
         "required_profile_fields": ["subjects"],
         "reason_code": "SUBJECT_REQUIRED",
         "major_names": ["农学"],
+        "academic_unit_names": [],
+        "special_plan_names": [],
+        "source_scope_basis": "NAMED_MAJORS",
         "applicability_mode": rule_projection.APPLICABILITY_ALL,
         "applicable_provinces": [],
         "excluded_provinces": [],
@@ -60,6 +67,452 @@ def template(**overrides):
 
 
 class RuleProjectionTests(unittest.TestCase):
+    def test_academic_unit_projects_only_resolved_program_offerings(
+        self,
+    ) -> None:
+        unit_name = "北京工业大学北京-都柏林国际学院"
+        resolution = academic_unit_resolution.AcademicUnitResolution(
+            resolution_id="resolution-1",
+            source_unit_name=unit_name,
+            normalized_unit_name=unit_name,
+            status=academic_unit_resolution.CONFIRMED,
+            member_offerings=(
+                {
+                    "major_name": "电子信息工程",
+                    "plan_program_type": "OTHER",
+                },
+                {
+                    "major_name": "软件工程",
+                    "plan_program_type": "OTHER",
+                },
+            ),
+        )
+        result = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="NAMED_ACADEMIC_UNITS",
+                major_names=[],
+                academic_unit_names=[unit_name],
+            ),
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（102）",
+                    "3",
+                    "电子信息工程",
+                    tuition=5000,
+                    note="（实验班）",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（203）",
+                    "3",
+                    "电子信息工程",
+                    program_type="OTHER",
+                    tuition=95000,
+                    note="中外合作办学",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（203）",
+                    "8",
+                    "软件工程",
+                    program_type="OTHER",
+                    tuition=95000,
+                    note="中外合作办学",
+                ),
+            ],
+            academic_unit_resolutions={
+                unit_name: resolution,
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["status"], "COMPLETE")
+        self.assertEqual(
+            binding["matched_major_codes"],
+            ["3", "8"],
+        )
+        self.assertEqual(
+            {offer["major_group"] for offer in binding["matched_offers"]},
+            {"（203）"},
+        )
+        self.assertEqual(
+            binding["academic_unit_resolution_ids"],
+            ["resolution-1"],
+        )
+
+    def test_unconfirmed_academic_unit_blocks_without_all_major_fallback(
+        self,
+    ) -> None:
+        unit_name = "北京工业大学北京-都柏林国际学院"
+        resolution = academic_unit_resolution.AcademicUnitResolution(
+            resolution_id="resolution-1",
+            source_unit_name=unit_name,
+            normalized_unit_name=unit_name,
+            status=academic_unit_resolution.PROPOSED,
+            member_offerings=(
+                {
+                    "major_name": "电子信息工程",
+                    "plan_program_type": "OTHER",
+                },
+            ),
+        )
+        result = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="NAMED_ACADEMIC_UNITS",
+                major_names=[],
+                academic_unit_names=[unit_name],
+            ),
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（203）",
+                    "3",
+                    "电子信息工程",
+                    program_type="OTHER",
+                ),
+                plan_row("湖南", "物理类", "（102）", "4", "农学"),
+            ],
+            academic_unit_resolutions={
+                unit_name: resolution,
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["quality_status"], "PENDING")
+        self.assertEqual(
+            binding["blocking_reason"],
+            "UNRESOLVED_ACADEMIC_UNIT",
+        )
+        self.assertEqual(binding["matched_offers"], [])
+        self.assertEqual(
+            binding["unresolved_academic_unit_names"],
+            [unit_name],
+        )
+
+    def test_resolved_academic_unit_absent_from_province_is_not_applicable(
+        self,
+    ) -> None:
+        unit_name = "北京工业大学北京-都柏林国际学院"
+        resolution = academic_unit_resolution.AcademicUnitResolution(
+            resolution_id="resolution-1",
+            source_unit_name=unit_name,
+            normalized_unit_name=unit_name,
+            status=academic_unit_resolution.CONFIRMED,
+            member_offerings=(
+                {
+                    "major_name": "电子信息工程",
+                    "plan_program_type": "OTHER",
+                },
+            ),
+        )
+        result = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="NAMED_ACADEMIC_UNITS",
+                major_names=[],
+                academic_unit_names=[unit_name],
+            ),
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row("湖南", "物理类", "（102）", "4", "农学"),
+            ],
+            academic_unit_resolutions={
+                unit_name: resolution,
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            binding["quality_status"],
+            rule_projection.QUALITY_NOT_APPLICABLE,
+        )
+        self.assertEqual(binding["blocking_reason"], "")
+
+    def test_academic_unit_not_offered_confirmation_is_revision_scoped(
+        self,
+    ) -> None:
+        unit_name = "北京工业大学北京-都柏林国际学院"
+        resolution = academic_unit_resolution.AcademicUnitResolution(
+            resolution_id="resolution-1",
+            source_unit_name=unit_name,
+            normalized_unit_name=unit_name,
+            status=academic_unit_resolution.UNRESOLVED,
+            member_offerings=(),
+        )
+        rows = [
+            plan_row(
+                "湖南",
+                "物理类",
+                "（102）",
+                "4",
+                "农学",
+                note="",
+            ),
+        ]
+        confirmed = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="NAMED_ACADEMIC_UNITS",
+                major_names=[],
+                academic_unit_names=[unit_name],
+            ),
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=rows,
+            academic_unit_resolutions={unit_name: resolution},
+            confirmed_academic_unit_not_offered={
+                (unit_name, "湖南", "revision-1"),
+            },
+        )["bindings"][0]
+        stale = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="NAMED_ACADEMIC_UNITS",
+                major_names=[],
+                academic_unit_names=[unit_name],
+            ),
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=rows,
+            academic_unit_resolutions={unit_name: resolution},
+            confirmed_academic_unit_not_offered={
+                (unit_name, "湖南", "revision-old"),
+            },
+        )["bindings"][0]
+
+        self.assertEqual(
+            confirmed["quality_status"],
+            rule_projection.QUALITY_NOT_APPLICABLE,
+        )
+        self.assertEqual(stale["quality_status"], "PENDING")
+        self.assertEqual(
+            stale["blocking_reason"],
+            "UNRESOLVED_ACADEMIC_UNIT",
+        )
+
+    def test_academic_unit_dependency_only_hashes_current_province(
+        self,
+    ) -> None:
+        unit_name = "北京工业大学北京-都柏林国际学院"
+        resolution = academic_unit_resolution.AcademicUnitResolution(
+            resolution_id="resolution-1",
+            source_unit_name=unit_name,
+            normalized_unit_name=unit_name,
+            status=academic_unit_resolution.UNRESOLVED,
+            member_offerings=(),
+        )
+        rule_template = template(
+            source_scope_basis="NAMED_ACADEMIC_UNITS",
+            major_names=[],
+            academic_unit_names=[unit_name],
+        )
+        rows = [
+            plan_row("湖南", "物理类", "（102）", "4", "农学"),
+        ]
+
+        unrelated = rule_projection.project_rule_template(
+            rule_template,
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=rows,
+            academic_unit_resolutions={
+                unit_name: resolution,
+                "其他学院": academic_unit_resolution.AcademicUnitResolution(
+                    resolution_id="resolution-other",
+                    source_unit_name="其他学院",
+                    normalized_unit_name="其他学院",
+                    status=academic_unit_resolution.CONFIRMED,
+                    member_offerings=({
+                        "major_name": "农学",
+                        "plan_program_type": "NORMAL",
+                    },),
+                ),
+            },
+            confirmed_academic_unit_not_offered={
+                (unit_name, "北京", "revision-1"),
+                ("其他学院", "湖南", "revision-1"),
+                (unit_name, "湖南", "revision-old"),
+            },
+            selected_provinces=["湖南"],
+        )["bindings"][0]
+        relevant = rule_projection.project_rule_template(
+            rule_template,
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=rows,
+            academic_unit_resolutions={unit_name: resolution},
+            confirmed_academic_unit_not_offered={
+                (unit_name, "湖南", "revision-1"),
+            },
+            selected_provinces=["湖南"],
+        )["bindings"][0]
+        baseline = rule_projection.project_rule_template(
+            rule_template,
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=rows,
+            academic_unit_resolutions={unit_name: resolution},
+            selected_provinces=["湖南"],
+        )["bindings"][0]
+
+        self.assertEqual(
+            unrelated["dependency_sha256"],
+            baseline["dependency_sha256"],
+        )
+        self.assertNotEqual(
+            relevant["dependency_sha256"],
+            baseline["dependency_sha256"],
+        )
+
+    def test_special_plan_is_not_applicable_outside_listed_province(
+        self,
+    ) -> None:
+        result = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="SPECIAL_PLAN",
+                major_names=[],
+                special_plan_names=["外培计划"],
+                applicability_mode=rule_projection.APPLICABILITY_LISTED,
+                applicable_provinces=["北京"],
+            ),
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-hunan",
+            plan_rows=[
+                plan_row("湖南", "物理类", "01", "16", "农学"),
+            ],
+            selected_provinces=["湖南"],
+        )
+
+        self.assertEqual(result["bindings"], [])
+
+    def test_selected_provinces_never_expand_a_listed_rule(self) -> None:
+        result = rule_projection.project_rule_template(
+            template(
+                applicability_mode=rule_projection.APPLICABILITY_LISTED,
+                applicable_provinces=["北京"],
+            ),
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-hunan",
+            plan_rows=[
+                plan_row("湖南", "物理类", "01", "16", "农学"),
+            ],
+            selected_provinces=["湖南"],
+        )
+
+        self.assertEqual(result["bindings"], [])
+
+    def test_special_plan_matches_note_without_expanding_other_rows(
+        self,
+    ) -> None:
+        result = rule_projection.project_rule_template(
+            template(
+                source_scope_basis="SPECIAL_PLAN",
+                major_names=[],
+                special_plan_names=["外培计划"],
+            ),
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row("湖南", "物理类", "01", "16", "农学"),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "01",
+                    "17",
+                    "计算机科学与技术",
+                    note="公共备注：外培计划",
+                ),
+            ],
+        )
+
+        self.assertEqual(len(result["bindings"]), 1)
+        binding = result["bindings"][0]
+        self.assertEqual(binding["special_plan_names"], ["外培计划"])
+        self.assertEqual(binding["matched_major_codes"], ["17"])
+        self.assertEqual(binding["quality_status"], "CLEAN")
+
+    def test_special_plan_no_match_blocks_until_revision_confirmation(
+        self,
+    ) -> None:
+        special_template = template(
+            source_scope_basis="SPECIAL_PLAN",
+            major_names=[],
+            special_plan_names=["外培计划"],
+        )
+        rows = [
+            plan_row("湖南", "物理类", "01", "16", "农学"),
+        ]
+        blocked = rule_projection.project_rule_template(
+            special_template,
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=rows,
+        )
+
+        self.assertEqual(len(blocked["bindings"]), 1)
+        binding = blocked["bindings"][0]
+        self.assertEqual(binding["status"], "NO_MATCH")
+        self.assertEqual(
+            binding["quality_status"],
+            rule_projection.QUALITY_UNSUPPORTED_SPECIAL_PLAN,
+        )
+        self.assertEqual(
+            binding["blocking_reason"],
+            rule_projection.BLOCKING_UNSUPPORTED_SPECIAL_PLAN,
+        )
+        self.assertEqual(binding["matched_major_codes"], [])
+        self.assertEqual(
+            binding["special_plan_match_status"],
+            "NOT_FOUND",
+        )
+
+        confirmed = rule_projection.project_rule_template(
+            special_template,
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=rows,
+            confirmed_special_plan_not_offered_revisions={
+                "revision-1"
+            },
+        )["bindings"][0]
+        self.assertEqual(confirmed["status"], "NO_MATCH")
+        self.assertEqual(
+            confirmed["quality_status"],
+            rule_projection.QUALITY_NOT_APPLICABLE,
+        )
+        self.assertEqual(confirmed["blocking_reason"], "")
+        self.assertTrue(
+            confirmed["special_plan_not_offered_confirmed"]
+        )
+        self.assertEqual(
+            confirmed["matched_major_codes"],
+            [],
+        )
+        stale_confirmation = rule_projection.project_rule_template(
+            special_template,
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            plan_rows=rows,
+            confirmed_special_plan_not_offered_revisions={
+                "revision-old"
+            },
+        )["bindings"][0]
+        self.assertEqual(
+            stale_confirmation["quality_status"],
+            rule_projection.QUALITY_UNSUPPORTED_SPECIAL_PLAN,
+        )
+        self.assertEqual(
+            stale_confirmation["blocking_reason"],
+            rule_projection.BLOCKING_UNSUPPORTED_SPECIAL_PLAN,
+        )
+
     def test_projection_keeps_normal_binding_and_drops_special_plan(
         self,
     ) -> None:

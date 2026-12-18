@@ -438,6 +438,27 @@ def _rule_signature(
         sha256_json(canonical_expression(expression)),
         str(rule.get("scope_basis") or "UNKNOWN"),
         tuple(sorted(str(name) for name in rule.get("major_names") or ())),
+        tuple(
+            sorted(
+                str(name)
+                for name in rule.get("special_plan_names") or ()
+            )
+        ),
+        tuple(
+            sorted(
+                str(name)
+                for name in rule.get("academic_unit_names") or ()
+            )
+        ),
+        tuple(
+            sorted(
+                str(province)
+                for province in rule.get(
+                    "applicable_provinces"
+                )
+                or ()
+            )
+        ),
     )
     if source_unit_to_group is None:
         return signature

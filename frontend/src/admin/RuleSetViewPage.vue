@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import {
+  confirmAdminCharterSpecialPlanNotOffered,
   confirmAdminCharterRuleSetView,
   GatewayError,
   getAdminCharterRuleSetProvinceView,
@@ -13,6 +14,7 @@ import type {
   AdminCharterRuleSetProvinceDetail,
   AdminCharterRuleSetProvinceView,
   AdminCharterRuleSetRuleView,
+  AdminCharterRuleSetNonExecutableView,
   AdminCharterRuleSetViewOptions,
   AdminSession,
 } from "../api/types";
@@ -292,6 +294,42 @@ async function confirmView(): Promise<void> {
       if (refreshed) await selectView(refreshed);
     },
     "确认规则集视图失败",
+  );
+}
+
+async function confirmSpecialPlanNotOffered(
+  item: AdminCharterRuleSetNonExecutableView,
+): Promise<void> {
+  const current = selected.value;
+  if (!current || !canReview.value) return;
+  const rationale = window
+    .prompt(
+      `请填写确认“${item.special_plan_names?.join("、") ?? "该特殊计划"}”本省当前计划不投放的审核依据：`,
+    )
+    ?.trim();
+  if (!rationale) return;
+  await run(
+    async () => {
+      const result = await confirmAdminCharterSpecialPlanNotOffered({
+        ruleSetId: current.rule_set_id,
+        templateId: item.template_id,
+        province: current.province,
+        applicationYear: current.application_year,
+        rationale,
+        idempotencyKey: newKey("confirm-special-plan-not-offered"),
+      });
+      notice.value =
+        `已确认本省当前招生计划未投放该特殊计划，` +
+        `已记录 ${result.confirmations.length} 条修订快照确认。`;
+      await loadViews();
+      const refreshed = items.value.find(
+        (entry) =>
+          entry.rule_set_id === current.rule_set_id &&
+          entry.province === current.province,
+      );
+      if (refreshed) await selectView(refreshed);
+    },
+    "确认特殊计划不投放失败",
   );
 }
 
@@ -623,7 +661,7 @@ function formatTime(value: string | null): string {
           <small>
             可执行 {{ item.readiness.clean_count + item.readiness.high_risk_count }} ·
             本省不招生 {{ item.readiness.not_applicable_count }} ·
-            专项不支持 {{ item.readiness.unsupported_special_plan_count }} ·
+            特殊计划待处理 {{ item.readiness.unsupported_special_plan_count }} ·
             {{ confirmationLabel(item) }}
           </small>
         </button>
@@ -686,7 +724,7 @@ function formatTime(value: string | null): string {
           <span>高风险 {{ detail.view.readiness.high_risk_count }}</span>
           <span>本省不招生 {{ detail.view.readiness.not_applicable_count }}</span>
           <span>
-            专项计划不支持
+            特殊计划待处理
             {{ detail.view.readiness.unsupported_special_plan_count }}
           </span>
           <span>映射异常 {{ detail.view.readiness.exception_count }}</span>
@@ -897,7 +935,25 @@ function formatTime(value: string | null): string {
                     {{ major }}
                   </span>
                   <span
-                    v-if="!ruleGroup.representative.major_selectors.length"
+                    v-for="unit in ruleGroup.representative.academic_unit_names ?? []"
+                    :key="`academic-unit:${unit}`"
+                    class="major-chip"
+                  >
+                    {{ unit }}专业
+                  </span>
+                  <span
+                    v-for="plan in ruleGroup.representative.special_plan_names ?? []"
+                    :key="`special-plan:${plan}`"
+                    class="major-chip"
+                  >
+                    {{ plan }}专业
+                  </span>
+                  <span
+                    v-if="
+                      !ruleGroup.representative.major_selectors.length &&
+                      !ruleGroup.representative.academic_unit_names?.length &&
+                      !ruleGroup.representative.special_plan_names?.length
+                    "
                     class="major-chip"
                   >
                     当前计划全部专业
@@ -1025,9 +1081,18 @@ function formatTime(value: string | null): string {
               关系纳入规则。招生计划查询使用精确名称匹配，因此默认不会返回这些计划行。
             </p>
             <p class="rule-set-mapping-summary">
-              原文列出
-              {{ ruleGroup.representative.major_selectors.length }}
-              个专业，当前规则科类、批次共命中
+              <template
+                v-if="ruleGroup.representative.academic_unit_names?.length"
+              >
+                原文限定校内教学单位
+                {{ ruleGroup.representative.academic_unit_names.join("、") }}，
+              </template>
+              <template v-else>
+                原文列出
+                {{ ruleGroup.representative.major_selectors.length }}
+                个专业，
+              </template>
+              当前规则科类、批次共命中
               {{ ruleGroup.bindings.length }} 个专业组，
               生成 {{ ruleGroup.bindings.length }} 条执行绑定，覆盖
               {{ groupMatchedOfferCount(ruleGroup) }} 条计划行。
@@ -1131,6 +1196,38 @@ function formatTime(value: string | null): string {
           </article>
         </section>
 
+        <section
+          v-if="detail.not_applicable.length"
+          class="rule-set-view-group"
+        >
+          <header>
+            <h3>本省不适用</h3>
+            <span>{{ detail.not_applicable.length }} 项</span>
+          </header>
+          <article
+            v-for="item in detail.not_applicable"
+            :key="`${item.template_id}:${item.category}:${item.batch}`"
+          >
+            <p>
+              <template v-if="item.category || item.batch">
+                {{ item.category || "全部科类" }} ·
+                {{ item.batch || "全部批次" }} ·
+              </template>
+              <template v-if="item.special_plan_names?.length">
+                {{ item.special_plan_names.join("、") }} ·
+              </template>
+              <template v-if="item.academic_unit_names?.length">
+                {{ item.academic_unit_names.join("、") }}专业 ·
+              </template>
+              {{ item.reason }}
+            </p>
+            <small v-if="item.applicable_provinces?.length">
+              原文适用范围：
+              {{ item.applicable_provinces.join("、") }}
+            </small>
+          </article>
+        </section>
+
         <section v-if="detail.blocked.length" class="rule-set-view-group blocked">
           <header>
             <h3>暂不可执行</h3>
@@ -1142,12 +1239,24 @@ function formatTime(value: string | null): string {
           >
             <p>
               {{ item.category }} · {{ item.batch }} ·
+              <template v-if="item.academic_unit_names?.length">
+                {{ item.academic_unit_names.join("、") }}专业 ·
+              </template>
               {{ item.reason }}
             </p>
             <p v-if="item.unresolved_major_class_names?.length">
               未解析专业类别：
               {{ item.unresolved_major_class_names.join("、") }}。
               <a href="/admin/major-class-resolutions.html">前往处理</a>
+            </p>
+            <p v-if="item.unresolved_academic_unit_names?.length">
+              未确认校内教学单位专业集合：
+              {{ item.unresolved_academic_unit_names.join("、") }}。
+              <a
+                href="/admin/major-class-resolutions.html?tab=academic-units"
+              >
+                前往范围解析
+              </a>
             </p>
           </article>
         </section>
@@ -1157,23 +1266,33 @@ function formatTime(value: string | null): string {
           class="rule-set-view-group blocked"
         >
           <header>
-            <h3>当前版本不支持的专项计划</h3>
+            <h3>特殊计划待处理</h3>
             <span>{{ detail.unsupported_special_plans.length }} 项</span>
           </header>
-          <p
+          <article
             v-for="item in detail.unsupported_special_plans"
             :key="`${item.template_id}:${item.category}:${item.batch}`"
           >
-            {{ item.category }} · {{ item.batch }} ·
-            {{ item.reason }}
-          </p>
+            <p>
+              {{ item.category }} · {{ item.batch }} ·
+              {{ item.reason }}
+            </p>
+            <button
+              v-if="item.can_confirm_special_plan_not_offered"
+              type="button"
+              :disabled="busy"
+              @click="confirmSpecialPlanNotOffered(item)"
+            >
+              确认本省当前计划不投放
+            </button>
+          </article>
         </section>
 
         <p
           v-if="!detail.rules.length && detail.not_applicable.length"
           class="admin-empty-state compact"
         >
-          当前省份没有可执行规则：本省招生计划未包含规则指定专业。
+          当前省份没有可执行规则：相关规则在本省不适用。
         </p>
         <p
           v-else-if="

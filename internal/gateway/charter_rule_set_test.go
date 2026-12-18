@@ -416,6 +416,32 @@ func TestAllNotApplicableProjectionCanPublishButNotActivate(t *testing.T) {
 	}
 }
 
+func TestUnmatchedSpecialPlanBlocksPublishUntilDisposed(t *testing.T) {
+	item := CharterRuleSetProvinceReadiness{
+		Province:                    "湖南",
+		ProjectionCount:             1,
+		UnsupportedSpecialPlanCount: 1,
+		SpecialPlanNotMatchedCount:  1,
+		CleanCount:                  1,
+	}
+
+	applyCharterProvinceReadiness(&item)
+
+	if item.ReadyForPublish {
+		t.Fatalf("unmatched special plan must block: %#v", item)
+	}
+	if !slices.Contains(item.BlockingReasons, "SPECIAL_PLAN_NOT_FOUND") {
+		t.Fatalf("blocking reasons = %#v", item.BlockingReasons)
+	}
+	item.NotApplicableCount = 1
+	item.UnsupportedSpecialPlanCount = 0
+	item.SpecialPlanNotMatchedCount = 0
+	applyCharterProvinceReadiness(&item)
+	if !item.ReadyForPublish {
+		t.Fatalf("confirmed not-offered must unblock publish: %#v", item)
+	}
+}
+
 func TestHighRiskReviewUnlocksActivationWithoutChangingRisk(t *testing.T) {
 	item := CharterRuleSetProvinceReadiness{
 		Province:            "湖南",

@@ -69,6 +69,13 @@ func (s *Service) resolveExistingCall(
 		)
 	}
 	if status == "FAILED" && errorReason != nil &&
+		*errorReason == ReasonRuleModelOutputTruncated {
+		return nil, nil, newStableError(
+			codes.FailedPrecondition, 412, ReasonRuleModelOutputTruncated,
+			"模型输出达到长度上限，未形成完整结构化结果",
+		)
+	}
+	if status == "FAILED" && errorReason != nil &&
 		*errorReason == ReasonSensitiveDataNotAllowed {
 		return nil, nil, newStableError(
 			codes.FailedPrecondition, 412, ReasonSensitiveDataNotAllowed,

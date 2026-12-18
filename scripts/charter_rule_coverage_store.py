@@ -441,13 +441,14 @@ def _insert_rule_template(
             source_revision_id, source_chunk_id, source_sha256,
             rule_key, rule_type, expression,
             required_profile_fields, reason_code, major_selectors,
+            special_plan_names, academic_unit_names,
             source_scope_basis, source_major_names,
             excluded_major_selectors, all_majors_explicit,
             source_scope_evidence, applicability_mode,
             applicable_provinces, excluded_provinces, created_by
         ) VALUES (
             %s, %s, %s, %s::uuid, %s, %s,
-            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s
         )
         ON CONFLICT (template_id) DO NOTHING
@@ -465,6 +466,8 @@ def _insert_rule_template(
             Jsonb(template["required_profile_fields"]),
             template["reason_code"],
             template["major_names"],
+            template.get("special_plan_names") or [],
+            template.get("academic_unit_names") or [],
             template.get(
                 "source_scope_basis",
                 template.get("scope_basis", ""),

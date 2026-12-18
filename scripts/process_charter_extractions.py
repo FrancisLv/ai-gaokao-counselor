@@ -34,6 +34,7 @@ from charter_rule_extraction import (
     SOURCE_UNIT_EXTRACTION_VERSIONS,
     SOURCE_UNIT_PROMPT_KEY,
     SOURCE_UNIT_PROMPT_VERSION,
+    RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS,
     SOURCE_UNIT_REEXTRACT_PROMPT_KEY,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
     SOURCE_UNIT_SCHEMA_KEY,
@@ -46,6 +47,7 @@ from charter_rule_extraction import (
     RuleModelBatchRequest,
     RuleModelInfrastructureError,
     RuleModelOutputMalformed,
+    RuleModelOutputLimitUnavailable,
     RuleModelOutputTruncated,
     RuleModelRateLimited,
     RuleModelRequest,
@@ -108,6 +110,11 @@ from charter_physical_rules import (
     derive_physical_restriction_candidates,
 )
 from charter_major_names import canonical_major_name
+from academic_unit_resolution_store import (
+    ensure_academic_unit_resolutions,
+    load_academic_unit_not_offered_confirmations,
+    load_current_academic_unit_resolutions,
+)
 from charter_rule_templates import (
     derive_candidate_rule_template,
     derive_physical_rule_templates,
@@ -602,6 +609,7 @@ def load_template_plan_rows(
                    plan.category, plan.batch,
                    plan.major_group, plan.major_code, plan.major_name,
                    plan.plan_program_type,
+                   COALESCE(plan.tuition, catalog.tuition, 0) AS tuition,
                    COALESCE(catalog.major_note, '') AS major_note,
                    current.revision_id AS data_revision_id
             FROM enrollment_plan plan
@@ -851,6 +859,34 @@ def is_rule_extract_schema_rejection(error: grpc.RpcError) -> bool:
     return (
         error.code() == grpc.StatusCode.FAILED_PRECONDITION
         and "response schema" in str(error.details())
+    )
+
+
+def is_rule_extract_output_truncation(error: grpc.RpcError) -> bool:
+    details = str(error.details() or "")
+    return (
+        error.code() == grpc.StatusCode.FAILED_PRECONDITION
+        and (
+            "RULE_MODEL_OUTPUT_TRUNCATED" in details
+            or "模型输出达到长度上限" in details
+        )
+    )
+
+
+def is_rule_extract_output_limit_rejection(
+    error: grpc.RpcError,
+    request: RuleModelBatchRequest,
+) -> bool:
+    if (
+        error.code() != grpc.StatusCode.INVALID_ARGUMENT
+        or int(getattr(request, "max_tokens", 0) or 0)
+        <= RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS
+    ):
+        return False
+    details = str(error.details() or "")
+    return (
+        "供应商拒绝请求参数" in details
+        or "max_tokens 超过角色上限" in details
     )
 
 
@@ -1197,6 +1233,7 @@ def persist_rule_template(
                 source_revision_id, source_chunk_id, source_sha256,
                 rule_key, rule_type, expression,
                 required_profile_fields, reason_code, major_selectors,
+                special_plan_names, academic_unit_names,
                 source_scope_basis, source_major_names,
                 excluded_major_selectors, all_majors_explicit,
                 source_scope_evidence,
@@ -1205,7 +1242,7 @@ def persist_rule_template(
                 created_by
             ) VALUES (
                 %s, %s, %s, %s::uuid, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s,
                 %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (template_id) DO NOTHING
@@ -1223,6 +1260,8 @@ def persist_rule_template(
                 Jsonb(template["required_profile_fields"]),
                 template["reason_code"],
                 template["major_names"],
+                template.get("special_plan_names") or [],
+                template.get("academic_unit_names") or [],
                 template.get(
                     "source_scope_basis",
                     template.get("scope_basis", ""),
@@ -1302,11 +1341,14 @@ def persist_rule_template_binding(
                 major_class_resolution_ids,
                 unresolved_major_class_names,
                 major_class_diagnostics,
+                academic_unit_resolution_ids,
+                unresolved_academic_unit_names,
+                academic_unit_diagnostics,
                 projected_at
             ) VALUES (
                 %s, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                 %s, %s, %s, %s, %s, %s, %s, %s, %s::uuid[],
-                %s, %s,
+                %s, %s, %s::uuid[], %s, %s,
                 CASE WHEN %s::text IS NULL
                      THEN NULL
                      ELSE clock_timestamp()
@@ -1335,6 +1377,12 @@ def persist_rule_template_binding(
                     EXCLUDED.unresolved_major_class_names,
                 major_class_diagnostics =
                     EXCLUDED.major_class_diagnostics,
+                academic_unit_resolution_ids =
+                    EXCLUDED.academic_unit_resolution_ids,
+                unresolved_academic_unit_names =
+                    EXCLUDED.unresolved_academic_unit_names,
+                academic_unit_diagnostics =
+                    EXCLUDED.academic_unit_diagnostics,
                 projected_at = EXCLUDED.projected_at
             RETURNING binding_id::text
             """,
@@ -1354,6 +1402,31 @@ def persist_rule_template_binding(
                     {
                         "missing_reason": binding["missing_reason"],
                         "ambiguous_reason": binding["ambiguous_reason"],
+                        "scope_basis": binding.get(
+                            "scope_basis",
+                            "",
+                        ),
+                        "special_plan_names": binding.get(
+                            "special_plan_names",
+                            [],
+                        ),
+                        "special_plan_match_status": binding.get(
+                            "special_plan_match_status",
+                            "",
+                        ),
+                        "special_plan_not_offered_confirmed": bool(
+                            binding.get(
+                                "special_plan_not_offered_confirmed"
+                            )
+                        ),
+                        "academic_unit_names": binding.get(
+                            "academic_unit_names",
+                            [],
+                        ),
+                        "academic_unit_not_offered_names": binding.get(
+                            "academic_unit_not_offered_names",
+                            [],
+                        ),
                     }
                 ),
                 binding["adapter_version"],
@@ -1367,6 +1440,9 @@ def persist_rule_template_binding(
                 binding.get("major_class_resolution_ids", []),
                 binding.get("unresolved_major_class_names", []),
                 Jsonb(binding.get("major_class_diagnostics", [])),
+                binding.get("academic_unit_resolution_ids", []),
+                binding.get("unresolved_academic_unit_names", []),
+                Jsonb(binding.get("academic_unit_diagnostics", [])),
                 binding.get("projection_sha256"),
             ),
         ).fetchone()[0]
@@ -1709,6 +1785,38 @@ def load_confirmed_no_plan_matches(
     }
 
 
+def load_confirmed_special_plan_not_offered_revisions(
+    conn,
+    *,
+    rule_set_id: str,
+    template_id: str,
+    application_year: int,
+) -> set[str]:
+    rows = conn.execute(
+        """
+        SELECT confirmation.data_revision_id
+        FROM rule_special_plan_not_offered_confirmation confirmation
+        JOIN admission_data_current_revision current
+          ON current.revision_id = confirmation.data_revision_id
+         AND current.province = confirmation.province
+         AND current.application_year =
+             confirmation.application_year
+        WHERE confirmation.rule_set_id = %s::uuid
+          AND confirmation.template_id = %s
+          AND confirmation.application_year = %s
+        """,
+        (rule_set_id, template_id, int(application_year)),
+    ).fetchall()
+    return {
+        str(
+            row["data_revision_id"]
+            if isinstance(row, Mapping)
+            else row[0]
+        )
+        for row in rows
+    }
+
+
 def projection_adapter_loader(dsn: str):
     def load(province: str, application_year: int):
         adapter = load_province_adapter(province, application_year)
@@ -1783,6 +1891,10 @@ class GatewayRuleModelAdapter:
                 extraction_skill=request.extraction_skill,
             )
         except grpc.RpcError as error:
+            if is_rule_extract_output_truncation(error):
+                raise RuleModelOutputTruncated(
+                    str(error.details())
+                ) from error
             if is_rule_extract_schema_rejection(error):
                 message, invalid_unit_ids = schema_rejection_message(
                     error.details()
@@ -1813,6 +1925,10 @@ class GatewayRuleModelAdapter:
                 raise RuleModelUnavailable(str(error.details())) from error
             if error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
                 raise RuleModelRateLimited(str(error.details())) from error
+            if is_rule_extract_output_truncation(error):
+                raise RuleModelOutputTruncated(
+                    str(error.details())
+                ) from error
             if is_rule_extract_schema_rejection(error):
                 message, invalid_unit_ids = schema_rejection_message(
                     error.details()
@@ -1820,6 +1936,10 @@ class GatewayRuleModelAdapter:
                 raise RuleModelSchemaRejected(
                     message,
                     invalid_unit_ids=invalid_unit_ids,
+                ) from error
+            if is_rule_extract_output_limit_rejection(error, request):
+                raise RuleModelOutputLimitUnavailable(
+                    str(error.details())
                 ) from error
             raise
         except ValueError as error:
@@ -2667,7 +2787,8 @@ def load_rule_set_templates(
                template.source_chunk_id, template.source_sha256,
                template.rule_key, template.rule_type, template.expression,
                template.required_profile_fields, template.reason_code,
-               template.major_selectors,
+               template.major_selectors, template.special_plan_names,
+               template.academic_unit_names,
                template.source_scope_basis, template.source_major_names,
                template.excluded_major_selectors,
                template.all_majors_explicit,
@@ -2694,6 +2815,12 @@ def load_rule_set_templates(
                 else row["template_id"]
             ),
             "major_names": list(row["major_selectors"]),
+            "special_plan_names": list(
+                row["special_plan_names"]
+            ),
+            "academic_unit_names": list(
+                row["academic_unit_names"]
+            ),
             "source_scope_basis": str(row["source_scope_basis"] or ""),
             "source_major_names": list(row["source_major_names"]),
             "excluded_major_selectors": list(
@@ -2735,6 +2862,12 @@ def backfill_projected_candidate_bindings(
                     binding.major_class_diagnostics,
                 'major_class_resolution_ids',
                     binding.major_class_resolution_ids,
+                'academic_unit_resolution_ids',
+                    binding.academic_unit_resolution_ids,
+                'unresolved_academic_unit_names',
+                    binding.unresolved_academic_unit_names,
+                'academic_unit_diagnostics',
+                    binding.academic_unit_diagnostics,
                 'adapter_version',
                     binding.adapter_version,
                 'adapter_sha256', binding.adapter_sha256
@@ -2808,28 +2941,40 @@ def process_charter_rule_projection_jobs_once(
             all_bindings = []
             deferred = []
             for template in templates:
-                template = {
-                    **template,
-                    "applicability_mode": "LISTED_PROVINCES",
-                    "applicable_provinces": list(
-                        job["selected_provinces"]
-                    ),
-                    "excluded_provinces": [],
-                }
                 with psycopg.connect(
                     args.dsn,
                     row_factory=dict_row,
                 ) as conn:
                     plan_rows = load_template_plan_rows(conn, template)
+                    confirmed_special_plan_revisions = (
+                        load_confirmed_special_plan_not_offered_revisions(
+                            conn,
+                            rule_set_id=job["rule_set_id"],
+                            template_id=str(template["template_id"]),
+                            application_year=int(
+                                template["application_year"]
+                            ),
+                        )
+                    )
                     class_names = template_major_class_names(
                         template,
                         plan_rows,
                     )
-                    if class_names:
+                    academic_unit_names = [
+                        str(name)
+                        for name in template.get(
+                            "academic_unit_names"
+                        )
+                        or []
+                        if str(name).strip()
+                    ]
+                    charter_text = ""
+                    if class_names or academic_unit_names:
                         charter_text = load_charter_text(
                             conn,
                             str(template["source_revision_id"]),
                         )
+                    if class_names:
                         ensure_major_class_resolutions(
                             conn,
                             university_id=int(template["university_id"]),
@@ -2843,9 +2988,51 @@ def process_charter_rule_projection_jobs_once(
                             class_names=class_names,
                             created_by=job["lease_owner"],
                         )
+                    if academic_unit_names and str(
+                        template.get("source_revision_id") or ""
+                    ):
+                        ensure_academic_unit_resolutions(
+                            conn,
+                            university_id=int(
+                                template["university_id"]
+                            ),
+                            application_year=int(
+                                template["application_year"]
+                            ),
+                            source_revision_id=str(
+                                template["source_revision_id"]
+                            ),
+                            charter_text=charter_text,
+                            unit_names=academic_unit_names,
+                            plan_rows=plan_rows,
+                            created_by=job["lease_owner"],
+                        )
+                    if class_names or academic_unit_names:
                         conn.commit()
                     major_class_resolutions = (
                         load_current_major_class_resolutions(
+                            conn,
+                            university_id=int(
+                                template["university_id"]
+                            ),
+                            application_year=int(
+                                template["application_year"]
+                            ),
+                        )
+                    )
+                    academic_unit_resolutions = (
+                        load_current_academic_unit_resolutions(
+                            conn,
+                            university_id=int(
+                                template["university_id"]
+                            ),
+                            application_year=int(
+                                template["application_year"]
+                            ),
+                        )
+                    )
+                    confirmed_academic_unit_not_offered = (
+                        load_academic_unit_not_offered_confirmations(
                             conn,
                             university_id=int(
                                 template["university_id"]
@@ -2861,6 +3048,16 @@ def process_charter_rule_projection_jobs_once(
                     plan_rows=plan_rows,
                     adapter_loader=projection_adapter_loader(args.dsn),
                     major_class_resolutions=major_class_resolutions,
+                    academic_unit_resolutions=(
+                        academic_unit_resolutions
+                    ),
+                    confirmed_academic_unit_not_offered=(
+                        confirmed_academic_unit_not_offered
+                    ),
+                    selected_provinces=list(job["selected_provinces"]),
+                    confirmed_special_plan_not_offered_revisions=(
+                        confirmed_special_plan_revisions
+                    ),
                 )
                 deferred.extend(projection["deferred"])
                 for binding in projection["bindings"]:
@@ -2893,6 +3090,9 @@ def process_charter_rule_projection_jobs_once(
                             binding["missing_major_names"]
                             or binding["ambiguous_major_names"]
                             or binding["exception_clusters"]
+                            or binding.get(
+                                "unresolved_academic_unit_names"
+                            )
                         )
                         if binding.get("matched_offers"):
                             binding["status"] = (
@@ -2902,8 +3102,13 @@ def process_charter_rule_projection_jobs_once(
                             )
                         else:
                             binding["status"] = "NO_MATCH"
-                        if binding.get(
-                            "unresolved_major_class_names"
+                        if (
+                            binding.get(
+                                "unresolved_major_class_names"
+                            )
+                            or binding.get(
+                                "unresolved_academic_unit_names"
+                            )
                         ):
                             quality_status = "PENDING"
                             sample_status = "NOT_REQUIRED"

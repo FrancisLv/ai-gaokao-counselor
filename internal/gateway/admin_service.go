@@ -575,6 +575,11 @@ func adminStatusError(err error) error {
 		return status.Error(codes.PermissionDenied, "ADMIN_FORBIDDEN")
 	case errors.Is(err, ErrAdminNotFound):
 		return status.Error(codes.NotFound, "ADMIN_NOT_FOUND")
+	case errors.Is(err, errAcademicUnitStillOffered):
+		return status.Error(
+			codes.FailedPrecondition,
+			"ACADEMIC_UNIT_STILL_OFFERED_IN_PROVINCE",
+		)
 	case errors.Is(err, ErrAdminConflict):
 		return status.Error(codes.FailedPrecondition, "ADMIN_CONFLICT")
 	case errors.Is(err, ErrAdminPolicyReferenceUnresolved):

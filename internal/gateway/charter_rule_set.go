@@ -79,6 +79,11 @@ type CharterRuleSetStore interface {
 		string,
 		CharterRuleSetViewConfirmationInput,
 	) (CharterRuleSetViewConfirmation, error)
+	ConfirmCharterSpecialPlanNotOffered(
+		context.Context,
+		string,
+		CharterSpecialPlanNotOfferedConfirmationInput,
+	) (CharterSpecialPlanNotOfferedConfirmationResult, error)
 }
 
 type CharterRuleSet struct {
@@ -108,6 +113,7 @@ type CharterRuleSetProvinceReadiness struct {
 	ProjectionCount             int      `json:"projection_count"`
 	NotApplicableCount          int      `json:"not_applicable_count"`
 	UnsupportedSpecialPlanCount int      `json:"unsupported_special_plan_count"`
+	SpecialPlanNotMatchedCount  int      `json:"special_plan_not_matched_count"`
 	CleanCount                  int      `json:"clean_count"`
 	HighRiskCount               int      `json:"high_risk_count"`
 	HighRiskPassedCount         int      `json:"high_risk_passed_count"`
@@ -688,6 +694,12 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		           WHERE binding.quality_status =
 		                 'UNSUPPORTED_SPECIAL_PLAN'
 		       )::int,
+		       COUNT(binding.binding_id) FILTER (
+		           WHERE binding.quality_status =
+		                 'UNSUPPORTED_SPECIAL_PLAN'
+		             AND binding.notes->>'special_plan_match_status' =
+		                 'NOT_FOUND'
+		       )::int,
 		       COUNT(*) FILTER (
 		           WHERE binding.quality_status = 'CLEAN'
 		       )::int,
@@ -764,6 +776,7 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 			&item.ProjectionCount,
 			&item.NotApplicableCount,
 			&item.UnsupportedSpecialPlanCount,
+			&item.SpecialPlanNotMatchedCount,
 			&item.CleanCount,
 			&item.HighRiskCount,
 			&item.ExceptionCount,
@@ -992,6 +1005,12 @@ func applyCharterProvinceReadiness(item *CharterRuleSetProvinceReadiness) {
 	if item.PendingCount > 0 {
 		item.BlockingReasons = append(item.BlockingReasons, "PROJECTION_PENDING")
 	}
+	if item.SpecialPlanNotMatchedCount > 0 {
+		item.BlockingReasons = append(
+			item.BlockingReasons,
+			"SPECIAL_PLAN_NOT_FOUND",
+		)
+	}
 	if item.StaleCount > 0 {
 		item.BlockingReasons = append(item.BlockingReasons, "PROJECTION_STALE")
 	}
@@ -1005,6 +1024,7 @@ func applyCharterProvinceReadiness(item *CharterRuleSetProvinceReadiness) {
 		)
 	}
 	item.ReadyForPublish = item.ProjectionCount+item.NotApplicableCount > 0 &&
+		item.SpecialPlanNotMatchedCount == 0 &&
 		item.ExceptionCount == 0 &&
 		item.PendingCount == 0 &&
 		item.StaleCount == 0
@@ -1060,6 +1080,7 @@ type charterExecutionTemplateIdentity struct {
 	RequiredProfileFields  json.RawMessage `json:"required_profile_fields"`
 	SourceScopeBasis       string          `json:"source_scope_basis"`
 	SourceMajorNames       []string        `json:"source_major_names"`
+	AcademicUnitNames      []string        `json:"academic_unit_names"`
 	ExcludedMajorSelectors []string        `json:"excluded_major_selectors"`
 	AllMajorsExplicit      bool            `json:"all_majors_explicit"`
 	SourceScopeEvidence    json.RawMessage `json:"source_scope_evidence"`
@@ -1244,6 +1265,7 @@ func loadCharterRuleSetExecutionSnapshot(
 		       template.source_chunk_id, template.source_sha256,
 		       template.expression, template.required_profile_fields,
 		       template.source_scope_basis, template.source_major_names,
+		       template.academic_unit_names,
 		       template.excluded_major_selectors,
 		       template.all_majors_explicit,
 		       template.source_scope_evidence
@@ -1271,6 +1293,7 @@ func loadCharterRuleSetExecutionSnapshot(
 			&item.RequiredProfileFields,
 			&item.SourceScopeBasis,
 			&item.SourceMajorNames,
+			&item.AcademicUnitNames,
 			&item.ExcludedMajorSelectors,
 			&item.AllMajorsExplicit,
 			&item.SourceScopeEvidence,

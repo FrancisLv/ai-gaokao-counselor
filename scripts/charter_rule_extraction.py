@@ -72,6 +72,14 @@ from charter_rule_requirements import (
     compile_admission_requirement,
     validate_requirement_evidence,
 )
+from charter_rule_scope_contract import (
+    academic_unit_name_supported_by_quote,
+    canonical_province_name,
+    normalize_academic_unit_names,
+    normalize_applicable_provinces_strict,
+    normalize_special_plan_names,
+    province_supported_by_quote,
+)
 from charter_rule_source_units import (
     HARD_CUE_INVENTORY_VERSION,
     UNITIZATION_VERSION,
@@ -105,11 +113,14 @@ SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
     SEMANTIC_RULES_VERSION_V3,
 }
 SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
-SOURCE_UNIT_PROMPT_VERSION = "v6"
-SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v4"
+SOURCE_UNIT_PROMPT_VERSION = "v9"
+SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v6"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
-SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v7"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v10"
+RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS = 8192
+RULE_EXTRACT_TRUNCATION_MAX_OUTPUT_TOKENS = 16384
+RULE_EXTRACT_MAX_VALIDATION_FEEDBACK_RETRIES = 2
 DETERMINISTIC_LENS_DEGREE_DISPOSITION_SOURCE = (
     "DETERMINISTIC_LENS_DEGREE_ADVISORY_V1"
 )
@@ -143,25 +154,83 @@ def _unique_boundary_evidence_start(
     source_text: str,
     quote: str,
 ) -> int | None:
+    starts = _boundary_evidence_starts(source_text, quote)
+    return starts[0] if len(starts) == 1 else None
+
+
+def _boundary_evidence_starts(
+    source_text: str,
+    quote: str,
+    *,
+    start: int = 0,
+    end: int | None = None,
+) -> list[int]:
+    if not quote:
+        return []
+    limit = len(source_text) if end is None else min(end, len(source_text))
+    if start < 0 or start > limit:
+        return []
     starts: list[int] = []
-    cursor = 0
+    cursor = start
     while True:
-        start = source_text.find(quote, cursor)
-        if start < 0:
+        found = source_text.find(quote, cursor, limit)
+        if found < 0:
             break
-        end = start + len(quote)
+        quote_end = found + len(quote)
         before_ok = (
-            start == 0
-            or source_text[start - 1] in _EVIDENCE_BOUNDARY_CHARS
+            found == 0
+            or source_text[found - 1] in _EVIDENCE_BOUNDARY_CHARS
         )
         after_ok = (
-            end == len(source_text)
-            or source_text[end] in _EVIDENCE_BOUNDARY_CHARS
+            quote_end == len(source_text)
+            or source_text[quote_end] in _EVIDENCE_BOUNDARY_CHARS
         )
-        if before_ok and after_ok:
-            starts.append(start)
-        cursor = start + 1
-    return starts[0] if len(starts) == 1 else None
+        if quote_end <= limit and before_ok and after_ok:
+            starts.append(found)
+        cursor = found + 1
+    return starts
+
+
+def _contextual_boundary_evidence_start(
+    source_text: str,
+    quote: str,
+    *,
+    source_unit_id: str,
+    context_evidence: Sequence[Mapping[str, Any]],
+) -> int | None:
+    starts: set[int] = set()
+    for anchor in context_evidence:
+        if (
+            str(anchor.get("source_unit_id") or "")
+            != source_unit_id
+        ):
+            continue
+        anchor_start = anchor.get("start_offset")
+        anchor_end = anchor.get("end_offset")
+        if (
+            not isinstance(anchor_start, int)
+            or isinstance(anchor_start, bool)
+            or not isinstance(anchor_end, int)
+            or isinstance(anchor_end, bool)
+            or anchor_start < 0
+            or anchor_end > len(source_text)
+            or anchor_end <= anchor_start
+        ):
+            continue
+        if (
+            source_text[anchor_start:anchor_end]
+            != str(anchor.get("quote") or "")
+        ):
+            continue
+        starts.update(
+            _boundary_evidence_starts(
+                source_text,
+                quote,
+                start=anchor_start,
+                end=anchor_end,
+            )
+        )
+    return next(iter(starts)) if len(starts) == 1 else None
 
 
 def _complete_evidence_quote(source_text: str, quote: str) -> str:
@@ -237,7 +306,14 @@ class CharterRuleExtractionPolicy:
     profile_fields: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     max_units_per_request: int = 12
     max_singleton_attempts: int = 2
+    max_validation_feedback_retries: int = (
+        RULE_EXTRACT_MAX_VALIDATION_FEEDBACK_RETRIES
+    )
     max_split_depth: int = 8
+    max_output_tokens: int = RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS
+    truncation_retry_max_output_tokens: int = (
+        RULE_EXTRACT_TRUNCATION_MAX_OUTPUT_TOKENS
+    )
     model_attempt_headroom_ratio: float = 0.3
     model_attempt_min_headroom: int = 12
     max_model_attempts: int = 0
@@ -305,6 +381,8 @@ class RuleModelBatchRequest:
     schema_key: str
     schema_version: str
     feedback_context: str = ""
+    validation_feedback: str = ""
+    max_tokens: int = RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS
 
 
 class SourceUnitRuleModelAdapter(Protocol):
@@ -382,6 +460,10 @@ class RuleModelOutputTruncated(RuleModelRecoverableError):
     code = "RULE_MODEL_OUTPUT_TRUNCATED"
 
 
+class RuleModelOutputLimitUnavailable(RuleModelRecoverableError):
+    code = "RULE_MODEL_OUTPUT_LIMIT_UNAVAILABLE"
+
+
 class RuleModelOutputMalformed(RuleModelRecoverableError):
     code = "RULE_MODEL_OUTPUT_MALFORMED"
 
@@ -394,6 +476,17 @@ class RuleUnitSetMismatch(RuleModelRecoverableError):
 
 class RuleEvidenceAmbiguous(RuleModelRecoverableError):
     code = "EVIDENCE_QUOTE_AMBIGUOUS"
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        unit_id: str = "",
+        quote: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.unit_id = unit_id
+        self.quote = quote
 
 
 class RulePartialModelOutput(RuleModelRecoverableError):
@@ -513,6 +606,15 @@ class _OriginalBatchAttemptBudget:
     batch_attempts: int = 0
     transport_retries: int = 0
     unit_attempts: dict[str, int] = field(default_factory=dict)
+    validation_feedback_attempts: dict[str, int] = field(
+        default_factory=dict
+    )
+    truncation_retry_attempts: dict[str, int] = field(
+        default_factory=dict
+    )
+    truncation_compression_attempts: dict[str, int] = field(
+        default_factory=dict
+    )
     deterministic_failure_attempts: dict[tuple[str, str, str], int] = field(
         default_factory=dict
     )
@@ -526,9 +628,7 @@ def _deterministic_failure_fingerprint(
     if not isinstance(
         exc,
         (
-            RuleModelSchemaRejected,
             RuleEvidenceAmbiguous,
-            RuleModelOutputMalformed,
             RuleUnitSetMismatch,
         ),
     ):
@@ -587,13 +687,121 @@ def _deterministic_failure_repeated_for_unit(
     )
 
 
+def _validation_feedback_message(
+    exc: Exception,
+    *,
+    unit_id: str = "",
+) -> str:
+    code = str(
+        getattr(exc, "code", "") or "RULE_MODEL_OUTPUT_MALFORMED"
+    )
+    message = str(exc)
+    if isinstance(exc, RulePartialModelOutput) and unit_id:
+        for failure_unit_id, failure_code, failure_message, _, _ in (
+            exc.failures
+        ):
+            if failure_unit_id == unit_id:
+                code = failure_code or code
+                message = failure_message
+                break
+    if code == "EVIDENCE_QUOTE_AMBIGUOUS":
+        return (
+            "上次输出的证据引用无法在来源单元中唯一定位。本次只允许把"
+            "对应 evidence.quote 扩展为能唯一定位该事实的更长原文片段，"
+            "优先包含相邻专业名称、括号说明或其他上下文；不得猜测、"
+            "改写原文，也不得改变专业、作用范围、证据角色或规则事实。\n"
+            f"错误代码：{code}\n"
+            f"错误详情：{str(message)[:1200]}"
+        )
+    return (
+        "上次输出未通过系统校验。本次只修正字段结构、空白、重复项或"
+        "取值格式；不得改写原文事实、证据引用、专业名称或继承关系，"
+        "也不得放宽任何校验约束。\n"
+        f"错误代码：{code}\n"
+        f"错误详情：{str(message)[:1200]}"
+    )
+
+
+def _truncation_feedback_message(exc: Exception) -> str:
+    return (
+        "上次输出因达到 token 长度上限被截断。本次请在完整返回所有必需字段"
+        "的前提下精简说明文字；不得省略原文证据、专业范围、规则要求或提醒项。\n"
+        f"错误详情：{str(exc)[:800]}"
+    )
+
+
+def _truncation_compression_feedback_message(exc: Exception) -> str:
+    return (
+        "上次模型端点拒绝了 16384 输出上限。本次请回到 8192 上限并精简"
+        "说明文字，只保留完整、必需的规则字段；不得省略原文证据、专业范围、"
+        "规则要求或提醒项，也不得改变原文事实。\n"
+        f"错误详情：{str(exc)[:800]}"
+    )
+
+
+def _validation_feedback_retry_allowed(
+    budget: _OriginalBatchAttemptBudget,
+    unit_id: str,
+    policy: CharterRuleExtractionPolicy,
+) -> bool:
+    return (
+        policy.max_validation_feedback_retries > 0
+        and budget.validation_feedback_attempts.get(unit_id, 0)
+        < policy.max_validation_feedback_retries
+        and budget.unit_attempts.get(unit_id, 0) < budget.unit_limit
+        and budget.batch_attempts < budget.batch_limit
+        and budget.job_budget.has_capacity()
+    )
+
+
+def _truncation_token_retry_allowed(
+    budget: _OriginalBatchAttemptBudget,
+    unit_id: str,
+    policy: CharterRuleExtractionPolicy,
+) -> bool:
+    return (
+        policy.truncation_retry_max_output_tokens
+        > policy.max_output_tokens
+        and budget.truncation_retry_attempts.get(unit_id, 0) < 1
+        and budget.unit_attempts.get(unit_id, 0) < budget.unit_limit
+        and budget.batch_attempts < budget.batch_limit
+        and budget.job_budget.has_capacity()
+    )
+
+
+def _truncation_compression_retry_allowed(
+    budget: _OriginalBatchAttemptBudget,
+    unit_id: str,
+    policy: CharterRuleExtractionPolicy,
+) -> bool:
+    return (
+        budget.truncation_compression_attempts.get(unit_id, 0) < 1
+        and budget.unit_attempts.get(unit_id, 0) < budget.unit_limit
+        and budget.batch_attempts < budget.batch_limit
+        and budget.job_budget.has_capacity()
+    )
+
+
 def _matched_schema_unit_ids(
     exc: Exception,
     units: tuple[RuleSourceUnit, ...],
 ) -> tuple[str, ...]:
-    if not isinstance(exc, RuleModelSchemaRejected):
+    invalid: set[str] = set()
+    if isinstance(exc, RuleModelSchemaRejected):
+        invalid.update(exc.invalid_unit_ids)
+    elif isinstance(exc, RuleEvidenceAmbiguous):
+        if exc.unit_id:
+            invalid.add(exc.unit_id)
+        else:
+            match = re.search(
+                r"EVIDENCE_QUOTE_AMBIGUOUS:"
+                r"(rsu_[0-9a-f]{24}):",
+                str(exc),
+            )
+            if match is not None:
+                invalid.add(match.group(1))
+    else:
         return ()
-    invalid = set(exc.invalid_unit_ids)
     if not invalid:
         return ()
     return tuple(
@@ -648,6 +856,8 @@ class _ConcurrentUnitTask:
     depth: int
     previous_context: str
     singleton_attempts: int = 0
+    max_output_tokens: int = RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS
+    validation_feedback: str = ""
 
 
 @dataclass(frozen=True)
@@ -881,21 +1091,6 @@ def apply_explicit_major_scope(
     if not plan_rows:
         return candidates
     languages = ("英语", "日语", "俄语", "德语", "法语", "西班牙语")
-    score_sentence = next(
-        (
-            sentence
-            for sentence in re.split(r"[；。]", source_text)
-            if "外语成绩不低于" in sentence
-            and "中外合作办学" in sentence
-        ),
-        "",
-    )
-    score_rows = [
-        row
-        for row in plan_rows
-        if "中外合作办学" in str(row.get("major_note") or "")
-        and str(row.get("major_name") or "") in score_sentence
-    ]
     language_groups: list[tuple[set[str], set[str], str]] = []
     for sentence in re.split(r"[；。]", source_text):
         if "限招" not in sentence or "语种考生" not in sentence:
@@ -929,9 +1124,33 @@ def apply_explicit_major_scope(
             continue
         selected: list[dict[str, Any]] = []
         evidence_text = ""
-        if "single_subject_scores.英语" in fields:
-            selected = score_rows
-            evidence_text = score_sentence
+        if any(
+            str(field).startswith("single_subject_scores.")
+            for field in fields
+        ):
+            subject = str(fields[0]).rsplit(".", 1)[-1]
+            subject_terms = (
+                ("外语", "日语", "俄语", "德语", "法语", "西班牙语")
+                if subject == "外语"
+                else (subject,)
+            )
+            score_sentences = [
+                sentence
+                for sentence in re.split(r"[；。]", source_text)
+                if "中外合作办学" in sentence
+                and any(term in sentence for term in subject_terms)
+                and ("成绩" in sentence or "分数" in sentence)
+            ]
+            if score_sentences:
+                evidence_text = score_sentences[0].strip()
+                selected = [
+                    row
+                    for row in plan_rows
+                    if "中外合作办学"
+                    in str(row.get("major_note") or "")
+                    and str(row.get("major_name") or "")
+                    in evidence_text
+                ]
         elif fields == ["foreign_language"]:
             allowed = _rule_allowed_languages(rule.get("expression"))
             for names, group_allowed, sentence in language_groups:
@@ -955,7 +1174,10 @@ def apply_explicit_major_scope(
             scope.pop("major_code", None)
             scope.pop("major_group", None)
         elif selected == [] and (
-            "single_subject_scores.英语" in fields
+            any(
+                str(field).startswith("single_subject_scores.")
+                for field in fields
+            )
             or (
                 fields == ["foreign_language"]
                 and _rule_allowed_languages(rule.get("expression"))
@@ -1085,10 +1307,17 @@ def _uses_semantic_requirement_contract(
     policy: CharterRuleExtractionPolicy,
 ) -> bool:
     return (
-        policy.schema_key == SOURCE_UNIT_SCHEMA_KEY
+        policy.schema_key in {
+            "m8_rule_extract_units_v4",
+            SOURCE_UNIT_SCHEMA_KEY,
+        }
         and policy.prompt_version
         in {
             "v5",
+            "v6",
+            "v7",
+            "v8",
+            "v9",
             SOURCE_UNIT_PROMPT_VERSION,
             SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
         }
@@ -1248,8 +1477,17 @@ def _rule_support_sentence(source_text: str, rule: dict[str, Any]) -> str:
         ):
             field = str(expression["child"].get("field") or field)
     if field.startswith("single_subject_scores."):
+        subject = field.rsplit(".", 1)[-1]
+        subject_terms = (
+            ("外语", "日语", "俄语", "德语", "法语", "西班牙语")
+            if subject == "外语"
+            else (subject,)
+        )
         for sentence in re.split(r"[；。]", source_text):
-            if ("成绩" in sentence or "分" in sentence) and "英语" in sentence:
+            if (
+                ("成绩" in sentence or "分" in sentence)
+                and any(term in sentence for term in subject_terms)
+            ):
                 return sentence
     if field == "foreign_language":
         for sentence in re.split(r"[；。]", source_text):
@@ -1938,25 +2176,50 @@ def canonicalize_v3_major_scope(
     if not isinstance(normalized_rule, dict):
         return candidate
     raw_items = normalized_rule.get("major_scope_items")
+    supplied_major_names = ordered_canonical_major_names(
+        normalized_rule.get("major_names") or []
+    )
+    raw_special_plan_names = normalize_special_plan_names(
+        normalized_rule.get("special_plan_names")
+    )
+    raw_academic_unit_names = normalize_academic_unit_names(
+        normalized_rule.get("academic_unit_names")
+    )
     if isinstance(raw_items, list):
         items = merge_canonical_scope_items(raw_items)
         normalized_rule["major_scope_items"] = items
+        scope_basis = str(
+            normalized_rule.get("scope_basis") or ""
+        )
         excluded_names = {
             canonical_major_name(item.get("source_name"))
             for item in items
             if item.get("relation") == "EXCLUDED"
         }
-        normalized_rule["major_names"] = [
-            name
-            for name in ordered_canonical_major_names(
-                [
-                    item.get("source_name")
-                    for item in items
-                    if item.get("relation") in {"DIRECT", "INHERITED"}
-                ]
-            )
-            if name not in excluded_names
-        ]
+        if (
+            scope_basis == "SPECIAL_PLAN"
+            and supplied_major_names
+            and not raw_special_plan_names
+        ):
+            normalized_rule["major_names"] = supplied_major_names
+        elif scope_basis in {
+            "SPECIAL_PLAN",
+            "NAMED_ACADEMIC_UNITS",
+        }:
+            normalized_rule["major_names"] = []
+        else:
+            normalized_rule["major_names"] = [
+                name
+                for name in ordered_canonical_major_names(
+                    [
+                        item.get("source_name")
+                        for item in items
+                        if item.get("relation")
+                        in {"DIRECT", "INHERITED"}
+                    ]
+                )
+                if name not in excluded_names
+            ]
         normalized_rule["excluded_major_names"] = (
             ordered_canonical_major_names(
                 [
@@ -1975,6 +2238,66 @@ def canonicalize_v3_major_scope(
                 normalized_rule.get("excluded_major_names") or []
             )
         )
+    normalized_rule["special_plan_names"] = (
+        raw_special_plan_names
+    )
+    normalized_rule["academic_unit_names"] = (
+        raw_academic_unit_names
+    )
+    if (
+        str(normalized_rule.get("scope_basis") or "") == "SPECIAL_PLAN"
+        and not normalized_rule["special_plan_names"]
+        and not supplied_major_names
+    ):
+        normalized_rule["special_plan_names"] = (
+            normalize_special_plan_names(
+                [
+                    item.get("source_name")
+                    for item in normalized_rule.get(
+                        "major_scope_items"
+                    )
+                    or []
+                    if isinstance(item, Mapping)
+                    and str(item.get("relation") or "")
+                    in {"DIRECT", "INHERITED"}
+                ]
+            )
+        )
+    if (
+        str(normalized_rule.get("scope_basis") or "")
+        == "NAMED_ACADEMIC_UNITS"
+        and not normalized_rule["academic_unit_names"]
+    ):
+        normalized_rule["academic_unit_names"] = (
+            normalize_academic_unit_names(
+                [
+                    item.get("source_name")
+                    for item in normalized_rule.get(
+                        "major_scope_items"
+                    )
+                    or []
+                    if isinstance(item, Mapping)
+                    and str(item.get("relation") or "")
+                    in {"DIRECT", "INHERITED"}
+                ]
+            )
+        )
+    if (
+        str(normalized_rule.get("scope_basis") or "")
+        == "NAMED_ACADEMIC_UNITS"
+    ):
+        normalized_rule["major_names"] = []
+    normalized_rule["applicable_provinces"] = (
+        normalize_applicable_provinces_strict(
+            normalized_rule.get("applicable_provinces")
+        )
+    )
+    normalized_rule["excluded_provinces"] = []
+    normalized_rule["applicability_mode"] = (
+        "LISTED_PROVINCES"
+        if normalized_rule["applicable_provinces"]
+        else "ALL_PLAN_PROVINCES"
+    )
     candidate.pop("rule_template_semantic", None)
     return candidate
 
@@ -2585,6 +2908,19 @@ class SourceUnitCharterRuleExtraction:
 
         if request.policy.max_singleton_attempts < 1:
             raise ValueError("RULE_MODEL_SINGLETON_ATTEMPTS_INVALID")
+        if request.policy.max_validation_feedback_retries < 0:
+            raise ValueError(
+                "RULE_MODEL_VALIDATION_FEEDBACK_RETRIES_INVALID"
+            )
+        if request.policy.max_output_tokens < 1:
+            raise ValueError("RULE_MODEL_MAX_OUTPUT_TOKENS_INVALID")
+        if (
+            request.policy.truncation_retry_max_output_tokens
+            < request.policy.max_output_tokens
+        ):
+            raise ValueError(
+                "RULE_MODEL_TRUNCATION_RETRY_MAX_OUTPUT_TOKENS_INVALID"
+            )
         if request.policy.transport_retry_backoff_seconds < 0:
             raise ValueError("RULE_MODEL_TRANSPORT_BACKOFF_INVALID")
         if request.policy.transport_retry_jitter_ratio < 0:
@@ -3253,6 +3589,8 @@ class SourceUnitCharterRuleExtraction:
                     attempt_count=job_attempt,
                     unit_attempts=unit_attempts,
                     previous_context=task.previous_context,
+                    max_output_tokens=task.max_output_tokens,
+                    validation_feedback=task.validation_feedback,
                 )
                 return _ConcurrentAttemptResult(
                     task=task,
@@ -3341,6 +3679,8 @@ class SourceUnitCharterRuleExtraction:
                             positions=positions,
                             depth=task.depth,
                             previous_context=task.previous_context,
+                            max_output_tokens=task.max_output_tokens,
+                            validation_feedback=task.validation_feedback,
                         )
                     )
                 else:
@@ -3379,6 +3719,8 @@ class SourceUnitCharterRuleExtraction:
                     depth=task.depth,
                     previous_context=task.previous_context,
                     singleton_attempts=task.singleton_attempts + 1,
+                    max_output_tokens=task.max_output_tokens,
+                    validation_feedback=task.validation_feedback,
                 )
             future = executor.submit(
                 execute_task,
@@ -3481,6 +3823,7 @@ class SourceUnitCharterRuleExtraction:
                 )
                 can_retry_failed_units = bool(
                     failed_units
+                    and not stop_requested()
                     and task.depth
                     < request.policy.max_split_depth
                     and budget.job_budget.has_capacity()
@@ -3489,14 +3832,14 @@ class SourceUnitCharterRuleExtraction:
                 if not can_retry_failed_units:
                     record_partial_failure(task, exc)
                     return
+                positions_by_id = {
+                    unit.unit_id: position
+                    for unit, position in zip(
+                        task.units,
+                        task.positions,
+                    )
+                }
                 if valid_units:
-                    positions_by_id = {
-                        unit.unit_id: position
-                        for unit, position in zip(
-                            task.units,
-                            task.positions,
-                        )
-                    }
                     candidates_by_unit: dict[
                         str,
                         list[dict[str, Any]],
@@ -3528,29 +3871,66 @@ class SourceUnitCharterRuleExtraction:
                                 )
                             ),
                         )
-                self._record_recovery_progress(
-                    request,
-                    code,
-                    str(exc),
-                )
-                budget.recovery_path.append(
-                    {
-                        "kind": "UNIT_ISOLATION",
-                        "failure_code": code,
-                        "depth": task.depth,
-                        "unit_ids": [
-                            unit.unit_id for unit in failed_units
-                        ],
-                    }
-                )
-                positions_by_id = {
-                    unit.unit_id: position
-                    for unit, position in zip(
+                fallback_outcomes_by_id = {
+                    outcome.unit_id: outcome
+                    for outcome in self._partial_model_output_result(
                         task.units,
-                        task.positions,
-                    )
+                        exc,
+                    )[0]
                 }
+                retry_failed_units: list[RuleSourceUnit] = []
                 for failed_unit in failed_units:
+                    if not _validation_feedback_retry_allowed(
+                        budget,
+                        failed_unit.unit_id,
+                        request.policy,
+                    ):
+                        record_fragment(
+                            _ConcurrentUnitTask(
+                                batch_index=task.batch_index,
+                                units=(failed_unit,),
+                                positions=(
+                                    positions_by_id[failed_unit.unit_id],
+                                ),
+                                depth=task.depth,
+                                previous_context=task.previous_context,
+                            ),
+                            (
+                                fallback_outcomes_by_id[
+                                    failed_unit.unit_id
+                                ],
+                            ),
+                            (),
+                        )
+                        continue
+                    budget.validation_feedback_attempts[
+                        failed_unit.unit_id
+                    ] = (
+                        budget.validation_feedback_attempts.get(
+                            failed_unit.unit_id,
+                            0,
+                        )
+                        + 1
+                    )
+                    retry_failed_units.append(failed_unit)
+                if retry_failed_units:
+                    self._record_recovery_progress(
+                        request,
+                        code,
+                        str(exc),
+                    )
+                    budget.recovery_path.append(
+                        {
+                            "kind": "UNIT_ISOLATION",
+                            "failure_code": code,
+                            "depth": task.depth,
+                            "unit_ids": [
+                                unit.unit_id
+                                for unit in retry_failed_units
+                            ],
+                        }
+                    )
+                for failed_unit in retry_failed_units:
                     enqueue(
                         _ConcurrentUnitTask(
                             batch_index=task.batch_index,
@@ -3564,8 +3944,16 @@ class SourceUnitCharterRuleExtraction:
                                 failed_unit.unit_id,
                                 task.previous_context,
                             ),
+                            max_output_tokens=task.max_output_tokens,
+                            validation_feedback=(
+                                _validation_feedback_message(
+                                    exc,
+                                    unit_id=failed_unit.unit_id,
+                                )
+                            ),
                         )
                     )
+                finish_batch_if_done(task.batch_index)
                 return
             _record_deterministic_failure_attempt(
                 budget,
@@ -3578,34 +3966,22 @@ class SourceUnitCharterRuleExtraction:
                 task.units,
             )
             if len(task.units) > 1 and matched_invalid_ids:
+                if stop_requested():
+                    interrupted_batches.add(task.batch_index)
+                    return
                 invalid_id_set = set(matched_invalid_ids)
                 invalid_units = tuple(
                     unit
                     for unit in task.units
                     if unit.unit_id in invalid_id_set
                 )
-                invalid_positions = tuple(
-                    task.positions[index]
-                    for index, unit in enumerate(task.units)
-                    if unit.unit_id in invalid_id_set
-                )
-                record_fragment(
-                    _ConcurrentUnitTask(
-                        batch_index=task.batch_index,
-                        units=invalid_units,
-                        positions=invalid_positions,
-                        depth=task.depth,
-                        previous_context=task.previous_context,
-                    ),
-                    self._batch_failure_outcomes(
-                        invalid_units,
-                        code,
-                        str(exc),
-                        split_depth=task.depth,
-                        budget=budget,
-                    ),
-                    (),
-                )
+                positions_by_id = {
+                    unit.unit_id: position
+                    for unit, position in zip(
+                        task.units,
+                        task.positions,
+                    )
+                }
                 remaining_units = tuple(
                     unit
                     for unit in task.units
@@ -3616,20 +3992,20 @@ class SourceUnitCharterRuleExtraction:
                     for index, unit in enumerate(task.units)
                     if unit.unit_id not in invalid_id_set
                 )
+                self._record_recovery_progress(
+                    request,
+                    code,
+                    str(exc),
+                )
+                budget.recovery_path.append(
+                    {
+                        "kind": "SCHEMA_UNIT_ISOLATION",
+                        "failure_code": code,
+                        "depth": task.depth,
+                        "unit_ids": list(matched_invalid_ids),
+                    }
+                )
                 if remaining_units:
-                    self._record_recovery_progress(
-                        request,
-                        code,
-                        str(exc),
-                    )
-                    budget.recovery_path.append(
-                        {
-                            "kind": "SCHEMA_UNIT_ISOLATION",
-                            "failure_code": code,
-                            "depth": task.depth,
-                            "unit_ids": list(matched_invalid_ids),
-                        }
-                    )
                     enqueue(
                         _ConcurrentUnitTask(
                             batch_index=task.batch_index,
@@ -3637,10 +4013,89 @@ class SourceUnitCharterRuleExtraction:
                             positions=remaining_positions,
                             depth=task.depth + 1,
                             previous_context=task.previous_context,
+                            max_output_tokens=task.max_output_tokens,
+                            validation_feedback=task.validation_feedback,
                         )
                     )
-                else:
-                    finish_batch_if_done(task.batch_index)
+                fallback_outcomes_by_id = {
+                    outcome.unit_id: outcome
+                    for outcome in self._batch_failure_outcomes(
+                        invalid_units,
+                        code,
+                        str(exc),
+                        split_depth=task.depth,
+                        budget=budget,
+                    )
+                }
+                retry_invalid_units: list[RuleSourceUnit] = []
+                for invalid_unit in invalid_units:
+                    if not _validation_feedback_retry_allowed(
+                        budget,
+                        invalid_unit.unit_id,
+                        request.policy,
+                    ):
+                        record_fragment(
+                            _ConcurrentUnitTask(
+                                batch_index=task.batch_index,
+                                units=(invalid_unit,),
+                                positions=(
+                                    positions_by_id[
+                                        invalid_unit.unit_id
+                                    ],
+                                ),
+                                depth=task.depth,
+                                previous_context=task.previous_context,
+                            ),
+                            (
+                                fallback_outcomes_by_id[
+                                    invalid_unit.unit_id
+                                ],
+                            ),
+                            (),
+                        )
+                        continue
+                    budget.validation_feedback_attempts[
+                        invalid_unit.unit_id
+                    ] = (
+                        budget.validation_feedback_attempts.get(
+                            invalid_unit.unit_id,
+                            0,
+                        )
+                        + 1
+                    )
+                    retry_invalid_units.append(invalid_unit)
+                for invalid_unit in retry_invalid_units:
+                    budget.recovery_path.append(
+                        {
+                            "kind": "VALIDATION_FEEDBACK_RETRY",
+                            "failure_code": code,
+                            "depth": task.depth,
+                            "unit_ids": [invalid_unit.unit_id],
+                        }
+                    )
+                    enqueue(
+                        _ConcurrentUnitTask(
+                            batch_index=task.batch_index,
+                            units=(invalid_unit,),
+                            positions=(
+                                positions_by_id[invalid_unit.unit_id],
+                            ),
+                            depth=task.depth + 1,
+                            previous_context=_previous_unit_context(
+                                task.units,
+                                invalid_unit.unit_id,
+                                task.previous_context,
+                            ),
+                            max_output_tokens=task.max_output_tokens,
+                            validation_feedback=(
+                                _validation_feedback_message(
+                                    exc,
+                                    unit_id=invalid_unit.unit_id,
+                                )
+                            ),
+                        )
+                    )
+                finish_batch_if_done(task.batch_index)
                 return
             if len(task.units) > 1:
                 if (
@@ -3667,9 +4122,14 @@ class SourceUnitCharterRuleExtraction:
                     str(exc),
                 )
                 middle = (len(task.units) + 1) // 2
+                recovery_kind = (
+                    "TRUNCATION_SPLIT"
+                    if isinstance(exc, RuleModelOutputTruncated)
+                    else "SCHEMA_SPLIT"
+                )
                 budget.recovery_path.append(
                     {
-                        "kind": "SCHEMA_SPLIT",
+                        "kind": recovery_kind,
                         "failure_code": code,
                         "depth": task.depth,
                         "unit_ids": [
@@ -3688,6 +4148,8 @@ class SourceUnitCharterRuleExtraction:
                         positions=left_positions,
                         depth=task.depth + 1,
                         previous_context=task.previous_context,
+                        max_output_tokens=task.max_output_tokens,
+                        validation_feedback=task.validation_feedback,
                     )
                 )
                 enqueue(
@@ -3700,10 +4162,193 @@ class SourceUnitCharterRuleExtraction:
                             original_batches[task.batch_index],
                             left_units,
                         ),
+                        max_output_tokens=task.max_output_tokens,
+                        validation_feedback=task.validation_feedback,
                     )
                 )
                 return
 
+            if stop_requested():
+                interrupted_batches.add(task.batch_index)
+                return
+            if isinstance(exc, RuleModelOutputLimitUnavailable):
+                message = str(exc)
+                if (
+                    task.max_output_tokens
+                    > request.policy.max_output_tokens
+                ):
+                    if (
+                        not self._unit_has_deterministic_physical_rules(
+                            request,
+                            task.units[0],
+                        )
+                        and _truncation_compression_retry_allowed(
+                            budget,
+                            task.units[0].unit_id,
+                            request.policy,
+                        )
+                    ):
+                        budget.truncation_compression_attempts[
+                            task.units[0].unit_id
+                        ] = 1
+                        self._record_recovery_progress(
+                            request,
+                            code,
+                            str(exc),
+                        )
+                        budget.recovery_path.append(
+                            {
+                                "kind": "TRUNCATION_COMPRESSION_RETRY",
+                                "failure_code": code,
+                                "depth": task.depth,
+                                "unit_ids": [task.units[0].unit_id],
+                                "max_output_tokens": (
+                                    request.policy.max_output_tokens
+                                ),
+                            }
+                        )
+                        enqueue(
+                            _ConcurrentUnitTask(
+                                batch_index=task.batch_index,
+                                units=task.units,
+                                positions=task.positions,
+                                depth=task.depth,
+                                previous_context=task.previous_context,
+                                singleton_attempts=(
+                                    task.singleton_attempts
+                                ),
+                                max_output_tokens=(
+                                    request.policy.max_output_tokens
+                                ),
+                                validation_feedback=(
+                                    _truncation_compression_feedback_message(
+                                        exc
+                                    )
+                                ),
+                            )
+                        )
+                        return
+                    message = (
+                        "模型服务不接受 16384 输出 token 重试，"
+                        "已回退为隔离该来源单元并保留人工处理；"
+                        + message
+                    )
+                record_terminal_failure(
+                    task,
+                    "RULE_MODEL_OUTPUT_TRUNCATED",
+                    message,
+                )
+                return
+            if isinstance(exc, RuleModelOutputTruncated):
+                if (
+                    not self._unit_has_deterministic_physical_rules(
+                        request,
+                        task.units[0],
+                    )
+                    and _truncation_token_retry_allowed(
+                        budget,
+                        task.units[0].unit_id,
+                        request.policy,
+                    )
+                ):
+                    self._record_recovery_progress(
+                        request,
+                        code,
+                        str(exc),
+                    )
+                    budget.truncation_retry_attempts[
+                        task.units[0].unit_id
+                    ] = 1
+                    budget.recovery_path.append(
+                        {
+                            "kind": "TRUNCATION_TOKEN_RETRY",
+                            "failure_code": code,
+                            "depth": task.depth,
+                            "unit_ids": [task.units[0].unit_id],
+                            "max_output_tokens": (
+                                request.policy
+                                .truncation_retry_max_output_tokens
+                            ),
+                        }
+                    )
+                    enqueue(
+                        _ConcurrentUnitTask(
+                            batch_index=task.batch_index,
+                            units=task.units,
+                            positions=task.positions,
+                            depth=task.depth,
+                            previous_context=task.previous_context,
+                            singleton_attempts=task.singleton_attempts,
+                            max_output_tokens=(
+                                request.policy
+                                .truncation_retry_max_output_tokens
+                            ),
+                            validation_feedback=(
+                                _truncation_feedback_message(exc)
+                            ),
+                        )
+                    )
+                    return
+                record_terminal_failure(task, code, str(exc))
+                return
+            if code in {
+                "RULE_MODEL_SCHEMA_REJECTED",
+                "RULE_MODEL_OUTPUT_MALFORMED",
+                "EVIDENCE_QUOTE_AMBIGUOUS",
+            }:
+                if (
+                    not self._unit_has_deterministic_physical_rules(
+                        request,
+                        task.units[0],
+                    )
+                    and _validation_feedback_retry_allowed(
+                        budget,
+                        task.units[0].unit_id,
+                        request.policy,
+                    )
+                ):
+                    budget.validation_feedback_attempts[
+                        task.units[0].unit_id
+                    ] = (
+                        budget.validation_feedback_attempts.get(
+                            task.units[0].unit_id,
+                            0,
+                        )
+                        + 1
+                    )
+                    self._record_recovery_progress(
+                        request,
+                        code,
+                        str(exc),
+                    )
+                    budget.recovery_path.append(
+                        {
+                            "kind": "VALIDATION_FEEDBACK_RETRY",
+                            "failure_code": code,
+                            "depth": task.depth,
+                            "unit_ids": [task.units[0].unit_id],
+                        }
+                    )
+                    enqueue(
+                        _ConcurrentUnitTask(
+                            batch_index=task.batch_index,
+                            units=task.units,
+                            positions=task.positions,
+                            depth=task.depth,
+                            previous_context=task.previous_context,
+                            singleton_attempts=task.singleton_attempts,
+                            max_output_tokens=task.max_output_tokens,
+                            validation_feedback=(
+                                _validation_feedback_message(
+                                    exc,
+                                    unit_id=task.units[0].unit_id,
+                                )
+                            ),
+                        )
+                    )
+                    return
+                record_terminal_failure(task, code, str(exc))
+                return
             if (
                 not stop_requested()
                 and task.singleton_attempts
@@ -3802,6 +4447,7 @@ class SourceUnitCharterRuleExtraction:
                     ),
                     depth=0,
                     previous_context=original_batch.previous_context,
+                    max_output_tokens=request.policy.max_output_tokens,
                 )
             )
 
@@ -4954,12 +5600,20 @@ class SourceUnitCharterRuleExtraction:
         depth: int,
         previous_context: str,
         budget: _OriginalBatchAttemptBudget,
+        max_output_tokens: int | None = None,
+        validation_feedback: str = "",
     ) -> tuple[
         list[RuleUnitOutcome],
         list[dict[str, Any]],
         _OriginalBatchAttemptBudget,
     ]:
         singleton_attempts = 0
+        resolved_max_output_tokens = (
+            max_output_tokens
+            if max_output_tokens is not None
+            else request.policy.max_output_tokens
+        )
+        resolved_validation_feedback = validation_feedback
         while True:
             if budget.batch_attempts >= budget.batch_limit:
                 return (
@@ -5000,6 +5654,8 @@ class SourceUnitCharterRuleExtraction:
                         depth=depth,
                         previous_context=previous_context,
                         budget=budget,
+                        max_output_tokens=resolved_max_output_tokens,
+                        validation_feedback=resolved_validation_feedback,
                     )
                 )
                 return (
@@ -5038,6 +5694,8 @@ class SourceUnitCharterRuleExtraction:
                     attempt_count=job_attempt,
                     unit_attempts=budget.unit_attempts,
                     previous_context=previous_context,
+                    max_output_tokens=resolved_max_output_tokens,
+                    validation_feedback=resolved_validation_feedback,
                 )
                 return outcomes, candidates, budget
             except RuleModelTransportError as exc:
@@ -5099,28 +5757,66 @@ class SourceUnitCharterRuleExtraction:
                         and budget.batch_attempts < budget.batch_limit
                     )
                     if can_retry_failed_units:
-                        self._record_recovery_progress(
-                            request,
-                            code,
-                            str(exc),
-                        )
-                        budget.recovery_path.append(
-                            {
-                                "kind": "UNIT_ISOLATION",
-                                "failure_code": code,
-                                "depth": depth,
-                                "unit_ids": [
-                                    unit.unit_id
-                                    for unit in failed_units
-                                ],
-                            }
-                        )
                         outcomes_by_id = {
                             outcome.unit_id: outcome
                             for outcome in valid_outcomes
                         }
+                        fallback_outcomes_by_id = {
+                            outcome.unit_id: outcome
+                            for outcome in self._partial_model_output_result(
+                                units,
+                                exc,
+                            )[0]
+                        }
                         merged_candidates = list(exc.candidates)
+                        retry_failed_unit_ids = {
+                            unit.unit_id
+                            for unit in failed_units
+                            if _validation_feedback_retry_allowed(
+                                budget,
+                                unit.unit_id,
+                                request.policy,
+                            )
+                        }
+                        if retry_failed_unit_ids:
+                            self._record_recovery_progress(
+                                request,
+                                code,
+                                str(exc),
+                            )
+                            budget.recovery_path.append(
+                                {
+                                    "kind": "UNIT_ISOLATION",
+                                    "failure_code": code,
+                                    "depth": depth,
+                                    "unit_ids": [
+                                        unit.unit_id
+                                        for unit in failed_units
+                                        if unit.unit_id
+                                        in retry_failed_unit_ids
+                                    ],
+                                }
+                            )
                         for failed_unit in failed_units:
+                            if (
+                                failed_unit.unit_id
+                                not in retry_failed_unit_ids
+                            ):
+                                outcomes_by_id[failed_unit.unit_id] = (
+                                    fallback_outcomes_by_id[
+                                        failed_unit.unit_id
+                                    ]
+                                )
+                                continue
+                            budget.validation_feedback_attempts[
+                                failed_unit.unit_id
+                            ] = (
+                                budget.validation_feedback_attempts.get(
+                                    failed_unit.unit_id,
+                                    0,
+                                )
+                                + 1
+                            )
                             (
                                 retry_outcomes,
                                 retry_candidates,
@@ -5136,6 +5832,13 @@ class SourceUnitCharterRuleExtraction:
                                     previous_context,
                                 ),
                                 budget=budget,
+                                max_output_tokens=resolved_max_output_tokens,
+                                validation_feedback=(
+                                    _validation_feedback_message(
+                                        exc,
+                                        unit_id=failed_unit.unit_id,
+                                    )
+                                ),
                             )
                             outcomes_by_id.update(
                                 {
@@ -5175,7 +5878,17 @@ class SourceUnitCharterRuleExtraction:
                 )
                 if len(units) > 1 and matched_invalid_ids:
                     invalid_id_set = set(matched_invalid_ids)
-                    failures_by_id = {
+                    invalid_units = tuple(
+                        unit
+                        for unit in units
+                        if unit.unit_id in invalid_id_set
+                    )
+                    remaining_units = tuple(
+                        unit
+                        for unit in units
+                        if unit.unit_id not in invalid_id_set
+                    )
+                    fallback_failures_by_id = {
                         unit.unit_id: self._failure_outcome(
                             unit.unit_id,
                             code,
@@ -5186,18 +5899,10 @@ class SourceUnitCharterRuleExtraction:
                             ),
                             split_depth=depth,
                         )
-                        for unit in units
-                        if unit.unit_id in invalid_id_set
+                        for unit in invalid_units
                     }
-                    remaining_units = tuple(
-                        unit
-                        for unit in units
-                        if unit.unit_id not in invalid_id_set
-                    )
-                    remaining_outcomes: tuple[
-                        RuleUnitOutcome, ...
-                    ] = ()
-                    remaining_candidates: list[dict[str, Any]] = []
+                    outcomes_by_id: dict[str, RuleUnitOutcome] = {}
+                    merged_candidates: list[dict[str, Any]] = []
                     if remaining_units:
                         self._record_recovery_progress(
                             request,
@@ -5225,12 +5930,84 @@ class SourceUnitCharterRuleExtraction:
                             depth=depth + 1,
                             previous_context=previous_context,
                             budget=budget,
+                            max_output_tokens=resolved_max_output_tokens,
+                            validation_feedback=resolved_validation_feedback,
                         )
-                    outcomes_by_id = {
-                        outcome.unit_id: outcome
-                        for outcome in remaining_outcomes
-                    }
-                    outcomes_by_id.update(failures_by_id)
+                        outcomes_by_id.update(
+                            {
+                                outcome.unit_id: outcome
+                                for outcome in remaining_outcomes
+                            }
+                        )
+                        merged_candidates.extend(remaining_candidates)
+                    for invalid_unit in invalid_units:
+                        if not _validation_feedback_retry_allowed(
+                            budget,
+                            invalid_unit.unit_id,
+                            request.policy,
+                        ):
+                            outcomes_by_id[invalid_unit.unit_id] = (
+                                fallback_failures_by_id[
+                                    invalid_unit.unit_id
+                                ]
+                            )
+                            continue
+                        budget.validation_feedback_attempts[
+                            invalid_unit.unit_id
+                        ] = (
+                            budget.validation_feedback_attempts.get(
+                                invalid_unit.unit_id,
+                                0,
+                            )
+                            + 1
+                        )
+                        self._record_recovery_progress(
+                            request,
+                            code,
+                            str(exc),
+                        )
+                        budget.recovery_path.append(
+                            {
+                                "kind": "VALIDATION_FEEDBACK_RETRY",
+                                "failure_code": code,
+                                "depth": depth,
+                                "unit_ids": [
+                                    invalid_unit.unit_id
+                                ],
+                            }
+                        )
+                        (
+                            retry_outcomes,
+                            retry_candidates,
+                            budget,
+                        ) = self._extract_batch(
+                            request,
+                            (invalid_unit,),
+                            snapshot,
+                            depth=depth + 1,
+                            previous_context=_previous_unit_context(
+                                units,
+                                invalid_unit.unit_id,
+                                previous_context,
+                            ),
+                            budget=budget,
+                            max_output_tokens=(
+                                resolved_max_output_tokens
+                            ),
+                            validation_feedback=(
+                                _validation_feedback_message(
+                                    exc,
+                                    unit_id=invalid_unit.unit_id,
+                                )
+                            ),
+                        )
+                        outcomes_by_id.update(
+                            {
+                                outcome.unit_id: outcome
+                                for outcome in retry_outcomes
+                            }
+                        )
+                        merged_candidates.extend(retry_candidates)
                     return (
                         tuple(
                             outcomes_by_id[
@@ -5238,7 +6015,7 @@ class SourceUnitCharterRuleExtraction:
                             ]
                             for unit in units
                         ),
-                        remaining_candidates,
+                        merged_candidates,
                         budget,
                     )
                 if len(units) > 1:
@@ -5276,9 +6053,14 @@ class SourceUnitCharterRuleExtraction:
                         str(exc),
                     )
                     middle = (len(units) + 1) // 2
+                    recovery_kind = (
+                        "TRUNCATION_SPLIT"
+                        if isinstance(exc, RuleModelOutputTruncated)
+                        else "SCHEMA_SPLIT"
+                    )
                     budget.recovery_path.append(
                         {
-                            "kind": "SCHEMA_SPLIT",
+                            "kind": recovery_kind,
                             "failure_code": code,
                             "depth": depth,
                             "unit_ids": [
@@ -5294,6 +6076,8 @@ class SourceUnitCharterRuleExtraction:
                             depth=depth + 1,
                             previous_context=previous_context,
                             budget=budget,
+                            max_output_tokens=resolved_max_output_tokens,
+                            validation_feedback=resolved_validation_feedback,
                         )
                     )
                     right_outcomes, right_candidates, budget = (
@@ -5307,11 +6091,198 @@ class SourceUnitCharterRuleExtraction:
                                 f"{units[middle - 1].text}"
                             ).strip()[:600],
                             budget=budget,
+                            max_output_tokens=resolved_max_output_tokens,
+                            validation_feedback=resolved_validation_feedback,
                         )
                     )
                     return (
                         left_outcomes + right_outcomes,
                         left_candidates + right_candidates,
+                        budget,
+                    )
+                if isinstance(exc, RuleModelOutputLimitUnavailable):
+                    message = str(exc)
+                    if (
+                        resolved_max_output_tokens
+                        > request.policy.max_output_tokens
+                    ):
+                        if (
+                            not self._unit_has_deterministic_physical_rules(
+                                request,
+                                units[0],
+                            )
+                            and _truncation_compression_retry_allowed(
+                                budget,
+                                units[0].unit_id,
+                                request.policy,
+                            )
+                        ):
+                            budget.truncation_compression_attempts[
+                                units[0].unit_id
+                            ] = 1
+                            self._record_recovery_progress(
+                                request,
+                                code,
+                                str(exc),
+                            )
+                            budget.recovery_path.append(
+                                {
+                                    "kind": (
+                                        "TRUNCATION_COMPRESSION_RETRY"
+                                    ),
+                                    "failure_code": code,
+                                    "depth": depth,
+                                    "unit_ids": [units[0].unit_id],
+                                    "max_output_tokens": (
+                                        request.policy.max_output_tokens
+                                    ),
+                                }
+                            )
+                            resolved_max_output_tokens = (
+                                request.policy.max_output_tokens
+                            )
+                            resolved_validation_feedback = (
+                                _truncation_compression_feedback_message(
+                                    exc
+                                )
+                            )
+                            continue
+                        message = (
+                            "模型服务不接受 16384 输出 token 重试，"
+                            "已回退为隔离该来源单元并保留人工处理；"
+                            + message
+                        )
+                    return (
+                        [
+                            self._failure_outcome(
+                                units[0].unit_id,
+                                "RULE_MODEL_OUTPUT_TRUNCATED",
+                                message,
+                                attempt_count=budget.unit_attempts.get(
+                                    units[0].unit_id,
+                                    0,
+                                ),
+                                split_depth=depth,
+                            )
+                        ],
+                        [],
+                        budget,
+                    )
+                if isinstance(exc, RuleModelOutputTruncated):
+                    if (
+                        not self._unit_has_deterministic_physical_rules(
+                            request,
+                            units[0],
+                        )
+                        and _truncation_token_retry_allowed(
+                            budget,
+                            units[0].unit_id,
+                            request.policy,
+                        )
+                    ):
+                        self._record_recovery_progress(
+                            request,
+                            code,
+                            str(exc),
+                        )
+                        budget.truncation_retry_attempts[
+                            units[0].unit_id
+                        ] = 1
+                        budget.recovery_path.append(
+                            {
+                                "kind": "TRUNCATION_TOKEN_RETRY",
+                                "failure_code": code,
+                                "depth": depth,
+                                "unit_ids": [units[0].unit_id],
+                                "max_output_tokens": (
+                                    request.policy
+                                    .truncation_retry_max_output_tokens
+                                ),
+                            }
+                        )
+                        resolved_max_output_tokens = (
+                            request.policy
+                            .truncation_retry_max_output_tokens
+                        )
+                        resolved_validation_feedback = (
+                            _truncation_feedback_message(exc)
+                        )
+                        continue
+                    return (
+                        [
+                            self._failure_outcome(
+                                units[0].unit_id,
+                                code,
+                                str(exc),
+                                attempt_count=budget.unit_attempts.get(
+                                    units[0].unit_id,
+                                    0,
+                                ),
+                                split_depth=depth,
+                            )
+                        ],
+                        [],
+                        budget,
+                    )
+                if code in {
+                    "RULE_MODEL_SCHEMA_REJECTED",
+                    "RULE_MODEL_OUTPUT_MALFORMED",
+                    "EVIDENCE_QUOTE_AMBIGUOUS",
+                }:
+                    if (
+                        not self._unit_has_deterministic_physical_rules(
+                            request,
+                            units[0],
+                        )
+                        and _validation_feedback_retry_allowed(
+                            budget,
+                            units[0].unit_id,
+                            request.policy,
+                        )
+                    ):
+                        budget.validation_feedback_attempts[
+                            units[0].unit_id
+                        ] = (
+                            budget.validation_feedback_attempts.get(
+                                units[0].unit_id,
+                                0,
+                            )
+                            + 1
+                        )
+                        self._record_recovery_progress(
+                            request,
+                            code,
+                            str(exc),
+                        )
+                        budget.recovery_path.append(
+                            {
+                                "kind": "VALIDATION_FEEDBACK_RETRY",
+                                "failure_code": code,
+                                "depth": depth,
+                                "unit_ids": [units[0].unit_id],
+                            }
+                        )
+                        resolved_validation_feedback = (
+                            _validation_feedback_message(
+                                exc,
+                                unit_id=units[0].unit_id,
+                            )
+                        )
+                        continue
+                    return (
+                        [
+                            self._failure_outcome(
+                                units[0].unit_id,
+                                code,
+                                str(exc),
+                                attempt_count=budget.unit_attempts.get(
+                                    units[0].unit_id,
+                                    0,
+                                ),
+                                split_depth=depth,
+                            )
+                        ],
+                        [],
                         budget,
                     )
                 if (
@@ -5490,6 +6461,8 @@ class SourceUnitCharterRuleExtraction:
         attempt_count: int,
         unit_attempts: Mapping[str, int],
         previous_context: str,
+        max_output_tokens: int | None = None,
+        validation_feedback: str = "",
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         model_units = []
         previous_context = previous_context[-600:]
@@ -5531,6 +6504,12 @@ class SourceUnitCharterRuleExtraction:
                 schema_key=request.policy.schema_key,
                 schema_version=request.policy.schema_version,
                 feedback_context=request.policy.feedback_context,
+                validation_feedback=validation_feedback,
+                max_tokens=(
+                    max_output_tokens
+                    if max_output_tokens is not None
+                    else request.policy.max_output_tokens
+                ),
             )
         )
         return self._validated_output(
@@ -5684,6 +6663,7 @@ class SourceUnitCharterRuleExtraction:
             except (
                 RuleModelOutputMalformed,
                 RuleUnitSetMismatch,
+                RuleEvidenceAmbiguous,
             ) as exc:
                 code = (
                     str(getattr(exc, "code", "") or "")
@@ -5793,6 +6773,7 @@ class SourceUnitCharterRuleExtraction:
                 "ALL_MAJORS_EXPLICIT",
                 "NAMED_MAJORS",
                 "MAJOR_GROUP",
+                "NAMED_ACADEMIC_UNITS",
                 "SPECIAL_PLAN",
                 "UNKNOWN",
             }:
@@ -5807,11 +6788,82 @@ class SourceUnitCharterRuleExtraction:
                     or not name.strip()
                     for name in major_names
                 )
-                or len(set(major_names)) != len(major_names)
             ):
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: invalid major_names"
                 )
+            # 仅做空白与去重的安全归一化；专业身份本身仍必须与原文范围
+            # 条目严格一致，不在这里猜测或扩展专业名称。
+            major_names = list(
+                dict.fromkeys(name.strip() for name in major_names)
+            )
+            raw_special_plan_names = rule.get("special_plan_names", [])
+            if (
+                not isinstance(raw_special_plan_names, list)
+                or any(
+                    not isinstance(name, str)
+                    or not name.strip()
+                    for name in raw_special_plan_names
+                )
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "invalid special_plan_names"
+                )
+            special_plan_names = normalize_special_plan_names(
+                raw_special_plan_names
+            )
+            raw_academic_unit_names = rule.get(
+                "academic_unit_names",
+                [],
+            )
+            if (
+                not isinstance(raw_academic_unit_names, list)
+                or any(
+                    not isinstance(name, str)
+                    or not name.strip()
+                    for name in raw_academic_unit_names
+                )
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "invalid academic_unit_names"
+                )
+            academic_unit_names = normalize_academic_unit_names(
+                raw_academic_unit_names
+            )
+            raw_applicable_provinces = rule.get(
+                "applicable_provinces",
+                [],
+            )
+            if (
+                not isinstance(raw_applicable_provinces, list)
+                or any(
+                    not isinstance(value, str)
+                    or not value.strip()
+                    for value in raw_applicable_provinces
+                )
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "invalid applicable_provinces"
+                )
+            invalid_provinces = [
+                value
+                for value in raw_applicable_provinces
+                if not canonical_province_name(value)
+            ]
+            if invalid_provinces:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: unsupported "
+                    "applicable_provinces: "
+                    + ",".join(invalid_provinces)
+                )
+            applicable_provinces = (
+                normalize_applicable_provinces_strict(
+                    raw_applicable_provinces
+                )
+            )
             evidence = self._validated_evidence(
                 rule.get("evidence"),
                 requested_by_id,
@@ -5851,15 +6903,23 @@ class SourceUnitCharterRuleExtraction:
                     "CONDITION or SUPPORT evidence"
                 )
             scope_basis = str(rule.get("scope_basis") or "UNKNOWN")
-            major_names = rule.get("major_names") or []
-            proposed_names = [
-                str(item["source_name"])
-                for item in scope_items
-                if item["relation"] in {"DIRECT", "INHERITED"}
-            ]
+            proposed_names = list(
+                dict.fromkeys(
+                    str(item["source_name"])
+                    for item in scope_items
+                    if item["relation"] in {"DIRECT", "INHERITED"}
+                )
+            )
+            proposed_special_plan_names = normalize_special_plan_names(
+                proposed_names
+            )
+            proposed_academic_unit_names = (
+                normalize_academic_unit_names(proposed_names)
+            )
             if has_structured_scope and scope_basis in {
                 "NAMED_MAJORS",
                 "MAJOR_GROUP",
+                "NAMED_ACADEMIC_UNITS",
                 "SPECIAL_PLAN",
             } and not proposed_names:
                 raise RuleModelOutputMalformed(
@@ -5878,11 +6938,174 @@ class SourceUnitCharterRuleExtraction:
                     "RULE_MODEL_OUTPUT_MALFORMED: ALL_MAJORS requires "
                     "an ALL_MAJORS scope item"
                 )
-            if major_names != list(dict.fromkeys(proposed_names)):
+            if scope_basis == "SPECIAL_PLAN":
+                if (
+                    request.policy.schema_key
+                    == SOURCE_UNIT_SCHEMA_KEY
+                    and request.policy.prompt_version
+                    in {
+                        SOURCE_UNIT_PROMPT_VERSION,
+                        SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+                    }
+                ):
+                    if not special_plan_names:
+                        special_plan_names = (
+                            proposed_special_plan_names
+                        )
+                    if not special_plan_names:
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "SPECIAL_PLAN requires "
+                            "special_plan_names"
+                        )
+                    if set(special_plan_names) != set(
+                        proposed_special_plan_names
+                    ):
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "special_plan_names must equal DIRECT "
+                            "and INHERITED scope items"
+                        )
+                    if major_names:
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "SPECIAL_PLAN major_names must be empty"
+                        )
+                else:
+                    # 历史 schema 允许“特殊计划”实际上只是带括号
+                    # 后缀的具体专业，保持原规则语义不做自动迁移。
+                    if not major_names and not special_plan_names:
+                        special_plan_names = (
+                            proposed_special_plan_names
+                        )
+                    if major_names and major_names != proposed_names:
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "legacy SPECIAL_PLAN major_names must "
+                            "equal DIRECT and INHERITED scope items"
+                        )
+                    if special_plan_names and set(
+                        special_plan_names
+                    ) != set(proposed_special_plan_names):
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "special_plan_names must equal DIRECT "
+                            "and INHERITED scope items"
+                        )
+            elif scope_basis == "NAMED_ACADEMIC_UNITS":
+                if (
+                    request.policy.schema_key
+                    == SOURCE_UNIT_SCHEMA_KEY
+                    and request.policy.prompt_version
+                    in {
+                        SOURCE_UNIT_PROMPT_VERSION,
+                        SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+                    }
+                ):
+                    if not academic_unit_names:
+                        academic_unit_names = (
+                            proposed_academic_unit_names
+                        )
+                    if not academic_unit_names:
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "NAMED_ACADEMIC_UNITS requires "
+                            "academic_unit_names"
+                        )
+                    if set(academic_unit_names) != set(
+                        proposed_academic_unit_names
+                    ):
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "academic_unit_names must equal DIRECT "
+                            "and INHERITED scope items"
+                        )
+                    if major_names or special_plan_names:
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "NAMED_ACADEMIC_UNITS requires empty "
+                            "major_names and special_plan_names"
+                        )
+                    scope_quotes = [
+                        str(item.get("quote") or "")
+                        for item in evidence
+                        if item.get("role") == "MAJOR_SCOPE"
+                    ]
+                    for unit_name in academic_unit_names:
+                        if not academic_unit_name_supported_by_quote(
+                            unit_name,
+                            scope_quotes,
+                        ):
+                            raise RuleModelOutputMalformed(
+                                "RULE_MODEL_OUTPUT_MALFORMED: "
+                                "MAJOR_SCOPE evidence does not "
+                                f"support academic unit {unit_name}"
+                            )
+                else:
+                    if not academic_unit_names:
+                        academic_unit_names = (
+                            proposed_academic_unit_names
+                        )
+                    if major_names:
+                        raise RuleModelOutputMalformed(
+                            "RULE_MODEL_OUTPUT_MALFORMED: "
+                            "NAMED_ACADEMIC_UNITS major_names "
+                            "must be empty"
+                        )
+            elif special_plan_names:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: "
+                    "special_plan_names require scope_basis=SPECIAL_PLAN"
+                )
+            if (
+                scope_basis != "NAMED_ACADEMIC_UNITS"
+                and academic_unit_names
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: academic_unit_names "
+                    "require scope_basis=NAMED_ACADEMIC_UNITS"
+                )
+            if (
+                scope_basis
+                not in {"SPECIAL_PLAN", "NAMED_ACADEMIC_UNITS"}
+                and major_names != proposed_names
+            ):
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: major_names must equal "
                     "DIRECT and INHERITED scope items"
                 )
+            if applicable_provinces and not any(
+                item["role"] == "APPLICABILITY"
+                for item in evidence
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: applicable_provinces "
+                    "require APPLICABILITY evidence"
+                )
+            applicability_quotes = [
+                str(item.get("quote") or "")
+                for item in evidence
+                if item.get("role") == "APPLICABILITY"
+            ]
+            for province in applicable_provinces:
+                if not province_supported_by_quote(
+                    province,
+                    applicability_quotes,
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: APPLICABILITY "
+                        f"evidence does not support province {province}"
+                    )
+            rule["major_names"] = major_names
+            rule["special_plan_names"] = special_plan_names
+            rule["academic_unit_names"] = academic_unit_names
+            rule["applicable_provinces"] = applicable_provinces
+            rule["excluded_provinces"] = []
+            rule["applicability_mode"] = (
+                "LISTED_PROVINCES"
+                if applicable_provinces
+                else "ALL_PLAN_PROVINCES"
+            )
             if (
                 disposition == "RULE"
                 and (scope_basis != "UNKNOWN" or major_names)
@@ -6261,6 +7484,8 @@ class SourceUnitCharterRuleExtraction:
         self,
         raw_evidence: Any,
         units_by_id: Mapping[str, RuleSourceUnit],
+        *,
+        context_evidence: Sequence[Mapping[str, Any]] = (),
     ) -> tuple[dict[str, Any], ...]:
         if not isinstance(raw_evidence, list):
             raise RuleModelOutputMalformed(
@@ -6292,10 +7517,21 @@ class SourceUnitCharterRuleExtraction:
                     source_unit.text,
                     quote,
                 )
+                if start_offset is None and context_evidence:
+                    start_offset = (
+                        _contextual_boundary_evidence_start(
+                            source_unit.text,
+                            quote,
+                            source_unit_id=source_unit_id,
+                            context_evidence=context_evidence,
+                        )
+                    )
                 if start_offset is None:
                     raise RuleEvidenceAmbiguous(
                         "EVIDENCE_QUOTE_AMBIGUOUS:"
-                        f"{source_unit_id}:{quote}"
+                        f"{source_unit_id}:{quote}",
+                        unit_id=source_unit_id,
+                        quote=quote,
                     )
             if occurrences == 0:
                 raise RuleModelOutputMalformed(
@@ -6311,6 +7547,7 @@ class SourceUnitCharterRuleExtraction:
             if role not in {
                 "CONDITION",
                 "MAJOR_SCOPE",
+                "APPLICABILITY",
                 "EXCEPTION",
                 "SUPPORT",
             }:
@@ -6412,6 +7649,11 @@ class SourceUnitCharterRuleExtraction:
                 if relation == "EXCLUDED"
                 else "MAJOR_SCOPE"
             )
+            context_evidence = tuple(
+                item
+                for item in evidence
+                if str(item.get("role") or "") == role
+            )
             scope_evidence = self._validated_evidence(
                 [
                     {
@@ -6422,6 +7664,7 @@ class SourceUnitCharterRuleExtraction:
                     if isinstance(item, Mapping)
                 ],
                 units_by_id,
+                context_evidence=context_evidence,
             )
             if len(scope_evidence) != len(raw_scope_evidence):
                 raise RuleModelOutputMalformed(
@@ -6687,6 +7930,15 @@ class SourceUnitCharterRuleExtraction:
         return compile_major_scope(
             scope_basis=str(rule.get("scope_basis") or ""),
             major_names=tuple(rule.get("major_names") or ()),
+            academic_unit_names=tuple(
+                rule.get("academic_unit_names") or ()
+            ),
+            special_plan_names=tuple(
+                rule.get("special_plan_names") or ()
+            ),
+            applicable_provinces=tuple(
+                rule.get("applicable_provinces") or ()
+            ),
             evidence=tuple(rule.get("evidence") or ()),
             allowed_contexts=tuple(contexts),
             plan_rows=request.plan.rows,

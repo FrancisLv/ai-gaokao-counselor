@@ -229,7 +229,13 @@ func loadCharterRuleReadiness(
 	}
 
 	jobRows, err := querier.Query(ctx, `
-		SELECT job.job_id::text, job.status
+		SELECT job.job_id::text, job.status,
+		       ARRAY(
+		           SELECT unit.unit_id
+		           FROM rule_reextraction_job_unit unit
+		           WHERE unit.job_id = job.job_id
+		           ORDER BY unit.original_ordinal
+		       ) AS requested_unit_ids
 		FROM rule_reextraction_job job
 		JOIN rule_extraction_feedback feedback
 		  ON feedback.feedback_id = job.feedback_id
@@ -245,7 +251,11 @@ func loadCharterRuleReadiness(
 	facts.Jobs = []RuleReextractionJob{}
 	for jobRows.Next() {
 		var job RuleReextractionJob
-		if err := jobRows.Scan(&job.JobID, &job.Status); err != nil {
+		if err := jobRows.Scan(
+			&job.JobID,
+			&job.Status,
+			&job.RequestedUnitIDs,
+		); err != nil {
 			jobRows.Close()
 			return charterRuleReadinessFacts{}, err
 		}

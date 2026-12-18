@@ -1453,7 +1453,7 @@ describe("charter materials admin", () => {
     ).toBe("查看处理详情");
 
     expect(cards[2].text()).toContain("内容异常");
-    expect(cards[2].text()).toContain("模型响应结构校验失败");
+    expect(cards[2].text()).toContain("模型输出未通过结构校验");
     expect(
       cards[2].get(
         "a.material-review-action[href^='/admin/charter-rule-review.html?']",

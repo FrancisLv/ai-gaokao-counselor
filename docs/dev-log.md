@@ -11304,3 +11304,394 @@ v0.5.0 生成 `charter-rule-extraction-hunan-2025-v0.5.1-draft`。不改 v0.5.0 
 - 新增错误码拆分、401 行为、登录页豁免、技术信息折叠、焦点、`Esc`、遮罩和登录
   按钮回归测试；材料管理与员工登录测试改为验证阻断式弹窗。
 - 前端完整测试 28 个文件、210 项通过；`npm run build` 通过。
+
+## 379. 规则抽取截断分类、反馈重试与特殊计划契约修复
+
+**日期与范围**：2026-12-18。解决规则抽取中“模型响应结构无效”高发、真实输出截断被
+误报、单单元重试没有错误反馈，以及 `SPECIAL_PLAN` 把特殊计划名称强塞进
+`major_names` 导致的误判。
+
+### 定位结论
+
+- 验收库近 30 天共有 3,238 条来源单元处置，其中结构类失败 20 条
+  （`RULE_MODEL_OUTPUT_MALFORMED` 5 条、`RULE_MODEL_SCHEMA_REJECTED` 15 条），
+  单单元占比约 `0.62%`，但 25 个批次中 8 个批次至少出现一次，所以审核侧感知频率较高。
+- `rule_extract` 共 2,465 次调用，32 次输出达到 `8,192` token（约 `1.30%`），
+  34 次达到 `7,680` 以上；大量 `8,192` 调用以 JSON `unexpected EOF` 结束，
+  说明存在真实截断。
+- 原 LLM Gateway 在 Schema 校验后才分类失败，因此截断同样被写成
+  `SCHEMA_VALIDATION_FAILED`；worker 请求硬编码 `max_tokens=8192`，配置路由即使
+  调高也不会生效。
+- 原单单元重试基本原样重发，没有把上次具体校验错误反馈给模型；同时
+  `RuleModelSchemaRejected` 和 `RuleModelOutputMalformed` 被纳入确定性失败指纹，
+  会提前阻断一次有价值的反馈重试。
+- 典型失败样本 `7f8def54-206d-4995-8503-72371e843cdd` 的
+  `rsu_88291936e0e54562c0bee295` 输出 `scope_basis=SPECIAL_PLAN`、
+  `major_scope_items.source_name=外培计划`、`major_names=[]`；原实现强制
+  `major_names` 等于 DIRECT/INHERITED 的 `source_name` 并集，把计划名称误当专业名，
+  报 `RULE_MODEL_OUTPUT_MALFORMED`。
+
+### 修复
+
+- LLM Gateway 新增稳定原因 `RULE_MODEL_OUTPUT_TRUNCATED`：
+  `finish_reason=length` / `max_tokens` / `max_output_tokens`、达到请求输出上限且
+  Schema 失败、JSON 未闭合 EOF 均归入该原因；真实 usage 继续原子结算。
+- Gateway 诊断只保存脱敏字段：`validation_path`、失败约束、`finish_reason`、实际输出
+  token 和请求上限；不再保存模型原文。Schema 定位会按对象、数组和 `$defs` 引用给出
+  `$.units[n].field` 级别的路径。
+- 主抽取常规请求维持 `8,192`；`rule_extract` 路由上限提高到 `16,384`。多单元截断先
+  二分；单单元截断只以 `16,384` 重试一次。若模型端点或路由配置拒绝该上限，先回到
+  `8,192` 携带“精简说明、保留全部必需字段”的反馈压缩重试一次；压缩重试仍截断时，
+  该来源单元才安全降级为 `UNSUPPORTED + RULE_MODEL_OUTPUT_TRUNCATED`，不拖垮整批。
+- `RULE_MODEL_SCHEMA_REJECTED` 与 `RULE_MODEL_OUTPUT_MALFORMED` 对单来源单元最多
+  执行 2 次带上次错误详情的反馈重试，仍受来源单元、原始批次和任务级 attempt 预算约束。
+  仅允许空白、去重等安全归一化；证据、专业名、继承关系、提醒受众和规则编译校验不放宽。
+  证据歧义与单元集合不匹配继续按确定性失败关闭。
+- `SPECIAL_PLAN` 允许 `major_names=[]`，计划名称保留在 `major_scope_items.source_name`；
+  `NAMED_MAJORS` 与 `MAJOR_GROUP` 继续严格校验。历史 golden 用例中把
+  “食品科学与工程（中外合作办学）”明确作为专业名称时继续兼容。
+- 主抽取 Prompt 升至 `m8_rule_extract_units@v7`，重抽 Prompt 升至
+  `m8_rule_reextract_units@v8`，并同步 Gateway 生成的重抽任务版本。
+- 规则审核页把失败原因改为中文摘要：截断显示实际/最大 token，Schema 拒绝显示校验路径
+  和失败约束中文说明，本地契约错误按字段族翻译；原始技术串保留在“查看技术原因”折叠区。
+  材料页和批次摘要统一使用对应中文错误标签。
+- 新增 ADR-0099，更新
+  [`charter-rule-extraction-efficiency.md`](./specs/charter-rule-extraction-efficiency.md)、
+  [`llm-gateway-contract.md`](./specs/llm-gateway-contract.md)、
+  [`rule-review-contract.md`](./specs/rule-review-contract.md) 与 `GLOSSARY.md`。
+
+### 配置与部署
+
+- 创建并发布不可变配置 release `rel_charter_extract_2025_v20`：保留 v19 的历史
+  Prompt 兼容，同时注册 `m8_rule_extract_units@v7`、
+  `m8_rule_reextract_units@v8`；`rule_extract` 路由 `max_output_tokens=16,384`，
+  `rule_prefilter` 保持 `2,048`。
+- 使用现有密钥环境做极小端点能力探测，`deepseek-v4-pro` 接受
+  `max_tokens=16384` 并返回 HTTP 200；实现仍保留端点拒绝时的 `8,192` 压缩回退。
+- 创建并激活 rollout policy
+  `rule_extract_2025_c4_feedback_retry_20261218`：继承现网并发 4、预筛 `ENABLED`、
+  模型 `deepseek-v4-pro`、Skill 哈希和预筛证明，只把主抽取 Prompt 从历史 v5 切到 v7。
+- worker LaunchAgent 已切换到 `--config-release-id rel_charter_extract_2025_v20`；
+  旧配置备份在
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v19-20261218.plist`。
+  LLM Gateway、Gateway、前端和 worker 均已重启并处于 `running`，规则审核页返回 200。
+
+### 验证
+
+- Python orchestrator 513 项、scripts 384 项通过（分别有 237 / 15 项依赖独立测试 DSN
+  按规则跳过）。
+- Go `make build && make check test` 通过；LLM Gateway 在隔离库
+  `ai_gaokao_ticket2_test` 的 Schema 失败、截断分类和账本结算集成测试通过。
+- 前端全量测试 29 个文件、214 项通过；`npm run build` 通过。
+- 新回归覆盖：`SPECIAL_PLAN` 空 `major_names` 不报错、历史中外合作办学专业名兼容、
+  截断转专属错误、单单元 `8192 -> 16384` 仅重试一次、拒绝 16384 时安全降级、
+  `16384 -> 8192` 压缩重试与停止边界、2 次校验反馈重试边界、安全诊断不落模型原文
+  及前端具体中文原因展示。
+
+## 380. 定向清理北京工业大学 2025 年招生章程与抽取规则
+
+**日期与范围**：2026-12-18。为重新上传并验证
+`university_id=1676`《北京工业大学2025年本科招生章程》的规则抽取，清理验收库
+`ai_gaokao_migration_2025` 中该校的旧章程、导入和抽取结果；同名的
+`university_id=97` 北京工业大学耿丹学院不在清理范围。
+
+### 清理前保护
+
+- 暂停 `charter-extract-worker`，确认目标抽取批次
+  `7f8def54-206d-4995-8503-72371e843cdd` 状态为 `REVIEW_READY`，无在途写入。
+- 完整数据库备份：
+  `/private/tmp/ai-gaokao-beijing-cleanup-20261218/pre-cleanup.dump`（35MB，可读）。
+- 定向清理脚本：
+  `/private/tmp/ai-gaokao-beijing-cleanup-20261218/cleanup_beijing.sql`；
+  先以 `ROLLBACK` 完整演练，确认无共享 release、规则版本、规则集或跨校批次引用后再提交。
+- 清理前确认该校没有已发布规则版本、规则集、资格提醒、省份绑定和人工排除记录。
+
+### 清理结果
+
+- 删除 1 个章程身份、1 个修订版、1 个导入批次、5 条导入事件、3 个处理工件、
+  1 个抽取批次、1 条批次计划、3 个检查点、1 条进度、32 个来源单元、
+  32 条预筛选观察、32 条来源单元处置及修订、5 条来源单元候选关系、5 条规则候选、
+  11 条证据、4 条范围编译、4 条语义规则及成员、1 条抽取覆盖和 3 个规则模板。
+- 清理后北京工业大学的章程身份、修订版、导入、抽取批次、来源单元、候选、证据、
+  模板、规则集、规则版本及资格提醒均为 0；其余 7 所学校各保留 1 个章程身份，
+  其他学校的 38 个规则模板保持不变。
+- 原章程对象文件已移至
+  `/private/tmp/ai-gaokao-beijing-cleanup-20261218/removed/8509107404037c08f764ad6680337dc0a20f4f13666f99b9092c0c8ddda96845.txt`。
+- worker 已恢复运行在 `rel_charter_extract_2025_v20`，材料管理页返回 `200`，
+  可在页面重新上传北京工业大学章程进行验收。
+
+## 381. 特殊计划作用范围、省份适用性与外语成绩契约
+
+**日期与范围**：2026-12-18。按 ADR-0100 修复北京工业大学 R2 类规则的作用范围：
+原文“在京招生的‘外培计划’专业，外语单科成绩不得低于 120 分”在原实现中若绕过
+抽取阻断，会把空 `major_names` 扩大成全部专业，并把“外语成绩”错误绑定为英语成绩。
+
+### 实现
+
+- 新增共享契约 `scripts/charter_rule_scope_contract.py`：31 个中国大陆省级行政区白名单、
+  省份来源别名、特殊计划名称规范化，以及按计划类型 → 专业名称 → 公共专业备注顺序的
+  完整短语匹配。支持“北京市 / 在京”证据，不做“外培”等缩写模糊匹配。
+- 新增迁移 `134_special_plan_scope_and_applicability.sql`：
+  `rule_template.special_plan_names`、`rule_evidence` 的 `APPLICABILITY` 角色、
+  `rule_special_plan_not_offered_confirmation` 窄处置表和
+  `eligibility_profile_field_template.single_subject_scores.外语`。
+- 抽取单位契约升级为 `m8_rule_extract_units_v5@v1`，主 Prompt
+  `m8_rule_extract_units@v8`，重抽 Prompt `m8_rule_reextract_units@v9`。
+  `SPECIAL_PLAN` 的 `major_names` 为空，`special_plan_names` 保存完整计划名；
+  `applicable_provinces` 与 `APPLICABILITY` 证据共同表达“在京招生”等省份限制。
+  历史 schema 的“中外合作办学”具体专业名继续只读兼容，不自动迁移。
+- 规则模板增加 `special_plan_names` 并纳入身份哈希；空专业选择器不再兜底为全部专业，
+  只有 `ALL_MAJORS_EXPLICIT` 可覆盖全部专业。投影任务不再用审核所选省份覆盖模板
+  适用范围，而是取“原文允许省份 ∩ 审核选择省份”；省外规则投影为空并在规则集查看页
+  显示为不适用。
+- 适用省份内特殊计划未匹配时返回 `NO_MATCH + UNSUPPORTED_SPECIAL_PLAN`；审核员只能
+  对 `special_plan_match_status=NOT_FOUND` 做本省当前计划不投放确认，确认绑定当前
+  `data_revision_id`，计划数据变化后自动失效。V1 国家/地方/高校专项排除规则保持不变。
+- 规则审核页显示“仅限北京市招生的外培计划专业”等真实作用范围，新增“适用省份”证据
+  角色标签；规则集查看页新增“本省不适用”明细与“确认本省当前计划不投放”按钮。
+- `single_subject_scores.外语` 纳入抽取字段、补问与展示。原文只写“外语成绩/外语单科
+  成绩”时使用外语分数；只有明确写“英语成绩/英语单科成绩”才使用英语分数。
+
+### 配置与部署
+
+- 验收库迁移前备份：
+  `/private/tmp/ai-gaokao-adr100-predeploy-20261218.dump`（35 MB）。
+- 迁移 134 已应用；迁移在隔离库 `ai_gaokao_adr100_test_20261218` 验证，且幂等重跑通过。
+  验收库规则模板保持 41 条，无历史规则改写。
+- 创建并发布配置 release `rel_charter_extract_2025_v21`，注册 v8/v9 Prompt 与 v5
+  Schema、规则路由和外语画像字段。
+- 创建并激活验收 rollout policy
+  `rule_extract_2025_c4_special_plan_scope_20261218`：继承并发 4、预筛 `ENABLED`、
+  模型 `deepseek-v4-pro`、Skill 与预筛证明；明确记录为验收配置变更，不冒用旧 golden
+  签核。旧 policy 已置为 `SUPERSEDED`。
+- worker LaunchAgent 已切换到 `--config-release-id rel_charter_extract_2025_v21`；
+  旧 plist 备份在
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v20-20261218.plist`。
+  Gateway、orchestrator、前端和 worker 均已重启；Gateway 返回受控 401，前端 200，
+  worker 正常轮询。
+
+### 验证
+
+- `make py-check py-test` 通过（orchestrator 与 scripts 两套离线测试全部通过，仅依赖
+  独立测试 DSN 的用例按规则跳过）。
+- `GOCACHE=/private/tmp/ai-gaokao-go-cache make build check test` 通过。
+- 前端 29 个测试文件、216 项全部通过，`npm run build` 通过。
+- 回归覆盖：空选择器不扩圈、原文省份与审核省份取交集、特殊计划三级匹配且不使用缩写、
+  适用省份未匹配阻断、当前数据修订版确认生效且旧修订确认失效、V1 专项继续排除、
+  外语分数与英语分数分离、审核页真实作用范围与规则集不投放按钮。
+
+### 验收前再次定向清理北京工业大学
+
+- 为使用 v21 契约重新验收北京工业大学 2025 年本科招生章程，在验收库
+  `ai_gaokao_migration_2025` 清理 `university_id=1676`；北京工业大学耿丹学院
+  `university_id=97` 未触碰。
+- 清理前先暂停 worker 并备份到
+  `/private/tmp/ai-gaokao-beijing-cleanup-20261218/pre-cleanup-revalidate.dump`。
+- 删除 1 条章程身份、1 个修订版、1 个导入批次、1 个抽取批次、32 个来源单元、
+  5 条候选、10 条证据和 3 个规则模板；相关规则集、已发布规则和特殊计划确认原为 0。
+- 原章程文件已移出活动对象存储，保存在
+  `/private/tmp/ai-gaokao-beijing-cleanup-20261218/removed/8509107404037c08f764ad6680337dc0a20f4f13666f99b9092c0c8ddda96845-revalidate.txt`。
+- 清理后北京工业大学上述记录均为 0，其他学校规则模板保留 38 条；worker 已恢复并以
+  `rel_charter_extract_2025_v21` 运行。
+
+## 382. 校内教学单位作用范围与学院专业集合解析
+
+**日期与范围**：2026-12-18。按 ADR-0101 支持北京工业大学 2025 年本科招生章程
+第十五条第 1 点的学院级单科成绩限制。该条款前半句是志愿/调剂要求，后半句“该学院
+录取考生的外语单科高考成绩不得低于 110 分（满分 150 分）”才是可执行资格规则。
+
+### 实现
+
+- 新增 `NAMED_ACADEMIC_UNITS` 作用范围：规则模板保存
+  `academic_unit_names`，`major_names=[]`，学院名称必须有逐字 `MAJOR_SCOPE` 证据；
+  同一来源单元混有不可执行志愿/调剂语义时只抽取可执行资格部分。
+- 规则抽取单位契约升级为 `m8_rule_extract_units@v9` /
+  `m8_rule_reextract_units@v10` / `m8_rule_extract_units_v6@v1`。学院成员不在抽取
+  阶段展开，不因省份计划暂时无法匹配而阻断整份章程。
+- 新增迁移 `135_academic_unit_rule_scope.sql`：规则模板和范围编译支持
+  `NAMED_ACADEMIC_UNITS`；新增不可变、版本化的 `academic_unit_resolution`、
+  `academic_unit_resolution_event` 与本数据修订版绑定的
+  `academic_unit_not_offered_confirmation`。成员身份为
+  `major_name + plan_program_type`，可区分普通计划与中外合作办学同名专业。
+- 新增确定性学院解析：根据学院直接点名、章程中的合作办学/学费事实和当前招生计划生成
+  `AUTO_VERIFIED / PROPOSED / UNRESOLVED`；无唯一候选、跨专业组或证据不足时失败关闭。
+  北京工业大学案例生成待确认候选：电子信息工程（`OTHER`）、软件工程（`OTHER`）。
+- 省份投影只应用已确认成员，按专业名称与计划类型匹配。未确认时返回
+  `PENDING + UNRESOLVED_ACADEMIC_UNIT`；本省没有成员专业时为 `NOT_APPLICABLE`；
+  已确认映射遇到无法继续推导的计划变化时重新转为 `UNRESOLVED`，不静默保留旧扩围。
+  依赖哈希只纳入当前规则、当前省份和当前修订版相关的学院快照/不投放确认。
+- 数据治理可确认推荐成员、调整成员或确认当前修订版本省未投放；后端拒绝确认仍存在已知
+  成员专业的省份，防止人工处置覆盖真实投放。
+- 新增 Gateway API：
+  `GET /v1/admin/academic-unit-resolutions` 与
+  `POST /v1/admin/academic-unit-resolutions/{id}:decide`。原“专业类别解析”工作区扩展为
+  “范围解析”，含“专业类别 / 校内教学单位”页签；规则审核页显示
+  “仅限北京工业大学北京-都柏林国际学院专业”，规则集查看页展示解析阻断与最终匹配。
+
+### 配置与部署
+
+- 迁移前备份验收库：
+  `/private/tmp/ai-gaokao-adr101-predeploy-20261218.dump`。
+- 迁移 135 已事务性应用到 `ai_gaokao_migration_2025`，并在隔离库验证学院解析版本、
+  防止误确认不投放、成员失效重解析和回滚事务。
+- 创建并发布配置 release `rel_charter_extract_2025_v22`：保留 v21 历史 Prompt/Schema，
+  新增 v9/v10 Prompt 与 v6 Schema；模型路由继续为 `rule_extract=deepseek-v4-pro`、
+  `max_output_tokens=16,384`，预筛继续为 `deepseek-flash`。
+- 创建并激活 rollout policy
+  `rule_extract_2025_c4_academic_unit_scope_20261218`：继承并发 4、预筛 `ENABLED`、
+  模型 Skill 与预筛证明，Prompt 版本切到 v9；旧 policy 置为 `SUPERSEDED`。
+- worker LaunchAgent 切换到 `--config-release-id rel_charter_extract_2025_v22`；旧配置
+  备份在
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v21-20261218.plist`。
+  Gateway、LLM Gateway、orchestrator、algo、前端和 worker 均已重启。
+
+### 验证
+
+- `make py-check py-test` 通过，含学院解析、投影、模板、抽取契约和导入校验回归。
+- `GOCACHE=/private/tmp/ai-gaokao-go-cache make build check test` 通过；新增 Gateway
+  HTTP 测试覆盖列表、确认、调整、不投放和计划专业名称规范化。
+- Python/PostgreSQL 集成测试通过，验证不可变版本、仅当前修订版未投放确认、仍投放省份
+  拒绝“未投放”以及已确认映射遇到计划变化后失效重解析。
+- 前端 29 个测试文件、218 项全部通过，`npm run build` 通过；新增“范围解析”导航、
+  学院成员选择、未投放确认和规则审核/规则集展示测试。
+- 验收库只读集成查询通过；Gateway 新接口未认证返回受控 `401`，前端
+  `/admin/major-class-resolutions.html` 返回 `200`，worker 日志显示正常轮询
+  `processed=0`。
+
+## 383. 清除北京工业大学重新验收前的章程与规则
+
+**日期**：2026-12-18。
+
+### 清理范围与保护
+
+- 暂停 `charter-extract-worker`，确认没有在途抽取批次或投影任务。
+- 清理前完整备份：
+  `/private/tmp/ai-gaokao-beijing-cleanup-20261218/pre-cleanup-adr101-revalidate.dump`。
+- 使用扩展迁移 135 表范围的定向清理脚本
+  `/private/tmp/ai-gaokao-beijing-cleanup-20261218/cleanup_beijing_adr101_20261218.sql`，
+  先以事务回滚方式完成演练，再提交实际清理。
+- 目标仅限 `university_id=1676` 北京工业大学 2025 年章程及其派生结果；
+  `university_id=97` 北京工业大学耿丹学院未触碰。
+
+### 清理结果
+
+- 删除 1 条章程身份、1 个修订版、1 个导入批次、1 个抽取批次、32 个来源单元、
+  5 条候选、12 条证据、4 个规则模板及对应检查点、范围编译、语义规则和覆盖记录。
+- 清理前后学院解析、学院不投放确认、规则集、已发布规则和资格提醒均为 0。
+- 清理后北京工业大学上述对象全部为 0；其他学校保留 38 个规则模板。
+- 原章程文件已从活动对象存储移至
+  `/private/tmp/ai-gaokao-beijing-cleanup-20261218/removed/8509107404037c08f764ad6680337dc0a20f4f13666f99b9092c0c8ddda96845-adr101.txt`。
+- worker 已恢复运行在 `rel_charter_extract_2025_v22`，材料管理页返回 `200`，
+  可在页面重新上传北京工业大学招生章程。
+
+## 384. 修复重复专业名称导致的证据歧义与子项失败展示
+
+**日期**：2026-12-18。北京工业大学 2025 年章程第十五条第 2 点中“生物医学工程”
+在色盲限报名单和色盲、色弱限报名单各出现一次；模型在第一条规则的逐专业证据中只填写
+短片段“生物医学工程”，系统无法唯一定位并报 `EVIDENCE_QUOTE_AMBIGUOUS`。原恢复
+流程把这个单元级错误扩散为整批二分，最终将第十五条第 2 点记为 `UNSUPPORTED`，页面又
+按条款组聚合失败，看起来像整条第十五条失败。
+
+### 修复
+
+- 逐专业证据引用存在多个同文片段时，先在规则顶层已唯一验证的 `MAJOR_SCOPE`
+  （排除项为 `EXCEPTION`）证据区间内确定性定位；不改变模型给出的原文、专业名称或
+  作用关系。北京工业大学案例中“生物医学工程”只在色盲名单证据区间内出现一次，
+  因此无需猜测即可恢复规则。
+- `RuleEvidenceAmbiguous` 现在携带来源单元和 quote；抽取解析允许把它作为单单元失败
+  与其他有效单元分离。仍无法在已声明作用范围内消歧时，只隔离该单元并反馈具体错误，
+  要求模型扩展为更长、唯一的原文片段，最多反馈重试 2 次；不再为单个单元连续二分
+  整个原始批次。
+- 规则审核页将同一条款的多编号子项按原编号展示失败：显示“本条共 4 项，其中 1 项
+  抽取失败”，定位“第 2 点”，按钮显示“处理第 2 点异常”；`EVIDENCE_QUOTE_AMBIGUOUS`
+  的中文摘要为“证据片段‘生物医学工程’在原文中出现多次，无法唯一定位”。
+
+### 验证
+
+- 新增精确回归：使用相同“生物医学工程”双出现原文，确认上下文消歧后证据偏移唯一；
+  单个歧义单元被隔离、向模型发送定向反馈并可在改写后恢复；仍重复失败时最多反馈重试
+  2 次，随后失败关闭。
+- `make py-check py-test` 通过，含 scripts 420 项测试；Go `make check test` 通过。
+- 前端 29 个测试文件、219 项全部通过，`npm run build` 通过。
+- worker 与前端已重启并处于运行状态，规则审核页返回 `200`。
+
+## 385. 修复硬规则失败被误走资格提醒重抽
+
+**日期**：2026-12-18。北京工业大学第十五条第 2 点重新抽取后，模型已经正确返回两条
+体检硬规则，新版上下文消歧也能将“生物医学工程”唯一定位到偏移 82；但页面把硬规则
+失败来源单元也显示为“重新抽取提醒”，导致重抽任务登记成
+`MISSING_ADVISORY / ADVISORY_NOT_EXTRACTED`。重抽结果校验要求返回结构化提醒，
+因此拒绝正确的硬规则输出并记录 `REEXTRACTION_FEEDBACK_UNRESOLVED`；任务不写回新
+处置，页面继续显示旧的 `EVIDENCE_QUOTE_AMBIGUOUS`。
+
+### 修复
+
+- 规则审核页把可重抽的失败来源单元区分为硬规则与提醒类：
+  - 非“慎重、谨慎、提醒、建议、不宜、注意”类文本显示“重新抽取 N 点规则”，创建
+    `MISSING_RULE`，且只绑定该失败子项；
+  - 提醒类文本继续显示“重新抽取提醒”，使用 `MISSING_ADVISORY`。
+- 重新抽取规则的弹窗只引用目标子项原文，默认选择硬规则漏抽原因，提交时只传目标
+  `source_unit_id`，避免整条章程的 4 个编号子项全部重跑。
+- 与当前失败子项不匹配的旧反馈任务不再显示“重试最近任务”，防止反复重试
+  `MISSING_ADVISORY`。
+- 反馈线程展示本次重抽任务的真实错误；`REEXTRACTION_FEEDBACK_UNRESOLVED` 且反馈类型
+  为 `MISSING_ADVISORY` 时明确提示“本次按资格风险提醒重抽，但未生成提醒；该条款可能
+  属于硬规则，请使用重新抽取规则”。
+
+### 验证
+
+- 新增页面回归：第十五条第 2 点失败时不再出现“重新抽取提醒”，改为“重新抽取第 2 点
+  规则”；弹窗只显示第 2 点，提交 `feedback_kind=MISSING_RULE` 且
+  `source_unit_ids` 只包含失败子项。
+- 前端 29 个测试文件、219 项全部通过，`npm run build` 通过；前端服务已重启。
+
+## 386. 修复历史失败重抽任务阻断完成抽取审核
+
+**日期**：2026-12-18。北京工业大学第十五条第 2 点新的 `MISSING_RULE` 重抽已经成功：
+32 个来源单元全部处置，4 条硬规则和 5 条候选可编译，覆盖账本无未完成项；但
+`rule_reextraction_job` 中仍保留上一轮错误 `MISSING_ADVISORY` 任务 `bb9a...` 的
+`FAILED` 记录。readiness 原逻辑把批次内历史上任何非 `SUCCEEDED` 任务都视为阻断，
+因此页面仍不能点击“完成抽取审核”。
+
+### 修复
+
+- readiness 任务查询补充每个任务的目标来源单元 `requested_unit_ids`。
+- 门禁改为按来源单元取时间上最后一次重抽状态：最新任务成功即视为该单元已恢复；
+  旧失败任务由后续成功任务取代时不再阻断。最新任务为排队、运行或失败，或另一来源单元
+  仍未成功时，继续返回 `REEXTRACTION_JOB_INCOMPLETE`。
+- 兼容没有目标单元 ID 的旧任务：无法按单元判断时仍按任务状态失败关闭。
+- 验收库只读集成检查确认北京工业大学当前批次：
+  `can_complete_review=true`、`review_validity=VALID`，仅保留后续批准阶段正常的
+  `EXTRACTION_REVIEW_NOT_COMPLETED`；不再出现 `REEXTRACTION_JOB_INCOMPLETE`。
+
+### 验证
+
+- 新增 readiness 回归：旧失败任务被同单元成功任务取代后可完成审核；后续成功任务只
+  涉及另一单元时仍阻断未解决单元；无目标单元的旧失败任务继续阻断。
+- Go 全量 `make build check test` 通过；Gateway 已重启。
+
+## 387. 修复专业类别未解析记录的目录版本约束冲突
+
+**日期**：2026-12-18。北京工业大学批准后进入省份投影时，`材料类`没有唯一可验证的
+国家专业类代码，解析状态应为 `UNRESOLVED`；但系统仍将当前查询到的
+`cn-undergraduate-2025-partial-v1` 写入 `major_class_resolution.catalog_version`，
+同时 `standard_class_code` 为空，违反数据库约束
+`catalog_version IS NULL OR standard_class_code IS NOT NULL`，导致投影任务和规则集
+进入 `FAILED`。
+
+### 修复
+
+- 专业类别解析持久化只在存在非空 `standard_class_code` 时写入 `catalog_version`。
+- `UNRESOLVED`、`CONFIRMED_NOT_OFFERED` 及仅由学校材料确认但没有国家专业类代码的
+  解析，目录版本与标准代码均保持空值；是否查阅过目录不再被误表示为采用该目录映射。
+- 新增隔离库 PostgreSQL 集成回归，调用真实 `ensure_major_class_resolutions` 写入
+  `材料类`，验证状态为 `UNRESOLVED`、`catalog_version` 和
+  `standard_class_code` 均为 `NULL`；修复前该测试精确复现同一 CheckViolation。
+
+### 部署与验证
+
+- Python 全量检查与测试通过，新增专业类别解析集成测试通过。
+- worker 已重启；北京工业大学失败的投影任务已重新排队并成功完成。
+- 规则集恢复为 `REVIEW_READY`；已生成 5 条类别解析，其中 `交通运输类`、`设计学类`
+  已自动核验，`材料类`、`环境科学与工程类`、`美术学类` 为待补充证据的
+  `UNRESOLVED` 任务，后续由数据治理在范围解析页处理，不再触发 worker 崩溃。

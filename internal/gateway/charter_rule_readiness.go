@@ -276,9 +276,12 @@ func evaluateCharterRuleReadiness(
 			),
 		)
 	}
-	for _, job := range facts.Jobs {
-		if job.Status == "SUCCEEDED" {
-			continue
+	unresolvedJobs, unresolvedJobUnits :=
+		unresolvedCharterReextractionJobs(facts.Jobs)
+	if unresolvedJobs {
+		sourceUnitID := ""
+		if len(unresolvedJobUnits) > 0 {
+			sourceUnitID = unresolvedJobUnits[0]
 		}
 		readiness.Blockers = append(
 			readiness.Blockers,
@@ -287,7 +290,7 @@ func evaluateCharterRuleReadiness(
 				"仍有失败或未完成的重新抽取任务。",
 				charterRuleReviewStageCompletion,
 				"",
-				"",
+				sourceUnitID,
 			),
 		)
 	}
@@ -481,6 +484,38 @@ func evaluateCharterRuleReadiness(
 			charterRuleReviewStageApproval,
 		)
 	return readiness
+}
+
+// Jobs are supplied in chronological order. A later successful job for the
+// same source unit supersedes an earlier failed or interrupted attempt.
+func unresolvedCharterReextractionJobs(
+	jobs []RuleReextractionJob,
+) (bool, []string) {
+	latestByUnit := make(map[string]bool)
+	unscopedUnresolved := false
+	for _, job := range jobs {
+		incomplete := job.Status != "SUCCEEDED"
+		if len(job.RequestedUnitIDs) == 0 {
+			unscopedUnresolved = incomplete
+			continue
+		}
+		for _, rawUnitID := range job.RequestedUnitIDs {
+			unitID := strings.TrimSpace(rawUnitID)
+			if unitID == "" {
+				continue
+			}
+			latestByUnit[unitID] = incomplete
+		}
+	}
+	unresolvedUnits := make([]string, 0, len(latestByUnit))
+	for unitID, incomplete := range latestByUnit {
+		if incomplete {
+			unresolvedUnits = append(unresolvedUnits, unitID)
+		}
+	}
+	sort.Strings(unresolvedUnits)
+	return unscopedUnresolved || len(unresolvedUnits) > 0,
+		unresolvedUnits
 }
 
 type canonicalReviewSnapshotWithQuality struct {

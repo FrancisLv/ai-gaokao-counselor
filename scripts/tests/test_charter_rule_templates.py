@@ -204,12 +204,36 @@ class CharterRuleTemplateTests(unittest.TestCase):
             ["交通运输类", "会计学", "计算机类", "化学"],
         )
 
-    def test_empty_major_selector_binds_all_scoped_majors(self) -> None:
+    def test_empty_major_selector_never_expands_to_all_majors(self) -> None:
         binding = MODULE.bind_rule_template(
             {
                 "template_id": "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
                 "condition": "all-majors",
                 "application_year": 2025,
+                "source_scope_basis": "NAMED_MAJORS",
+                "major_names": [],
+            },
+            plan_rows=[
+                plan_row("湖南", "物理类", "01", "16", "农学"),
+                plan_row("湖南", "物理类", "01", "20", "计算机科学与技术"),
+            ],
+            rule_set_id="release-hunan", data_revision_id="revision-1",
+            province="湖南",
+            category="物理类",
+            batch="本科批",
+        )
+
+        self.assertEqual(binding["status"], "NO_MATCH")
+        self.assertEqual(binding["matched_major_codes"], [])
+        self.assertIn("规则缺少有效", binding["missing_reason"])
+
+    def test_explicit_all_majors_binds_all_scoped_majors(self) -> None:
+        binding = MODULE.bind_rule_template(
+            {
+                "template_id": "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+                "condition": "all-majors",
+                "application_year": 2025,
+                "source_scope_basis": "ALL_MAJORS_EXPLICIT",
                 "major_names": [],
             },
             plan_rows=[
@@ -224,6 +248,235 @@ class CharterRuleTemplateTests(unittest.TestCase):
 
         self.assertEqual(binding["status"], "COMPLETE")
         self.assertEqual(binding["matched_major_codes"], ["16", "20"])
+
+    def test_candidate_template_preserves_special_plan_and_applicability(
+        self,
+    ) -> None:
+        template = MODULE.derive_candidate_rule_template(
+            {
+                "university_id": 1676,
+                "application_year": 2025,
+                "source_revision_id": "00000000-0000-0000-0000-000000000001",
+                "chunk_id": "chunk-1",
+                "text_sha256": "a" * 64,
+            },
+            {
+                "rule_key": "foreign-language-score",
+                "rule_type": "SINGLE_SUBJECT_MIN",
+                "scope": {},
+                "scope_basis": "SPECIAL_PLAN",
+                "major_names": [],
+                "special_plan_names": ["外培计划"],
+                "applicable_provinces": ["北京"],
+                "applicability_mode": "LISTED_PROVINCES",
+                "major_scope_items": [
+                    {
+                        "relation": "DIRECT",
+                        "source_name": "外培计划",
+                    }
+                ],
+                "evidence": [
+                    {
+                        "role": "MAJOR_SCOPE",
+                        "quote": "在京招生的“外培计划”专业",
+                    },
+                    {
+                        "role": "APPLICABILITY",
+                        "quote": "在京招生",
+                    },
+                ],
+                "required_profile_fields": [
+                    "single_subject_scores.外语"
+                ],
+                "expression": {
+                    "op": "NOT",
+                    "child": {
+                        "op": "GTE",
+                        "field": "single_subject_scores.外语",
+                        "value": 120,
+                    },
+                },
+                "reason_code": "FOREIGN_LANGUAGE_SCORE_MIN",
+            },
+            [],
+        )
+
+        self.assertIsNotNone(template)
+        self.assertEqual(template["major_names"], [])
+        self.assertEqual(template["special_plan_names"], ["外培计划"])
+        self.assertEqual(template["applicable_provinces"], ["北京"])
+        self.assertEqual(
+            template["applicability_mode"],
+            "LISTED_PROVINCES",
+        )
+
+    def test_candidate_template_preserves_academic_unit_scope(self) -> None:
+        template = MODULE.derive_candidate_rule_template(
+            {
+                "university_id": 1676,
+                "application_year": 2025,
+                "source_revision_id": "00000000-0000-0000-0000-000000000001",
+                "chunk_id": "chunk-1",
+                "text_sha256": "a" * 64,
+            },
+            {
+                "rule_key": "dublin-foreign-language-score",
+                "rule_type": "SINGLE_SUBJECT_MIN",
+                "scope": {},
+                "scope_basis": "NAMED_ACADEMIC_UNITS",
+                "major_names": [],
+                "academic_unit_names": [
+                    "北京工业大学北京-都柏林国际学院"
+                ],
+                "major_scope_items": [
+                    {
+                        "relation": "DIRECT",
+                        "source_name": "北京工业大学北京-都柏林国际学院",
+                    }
+                ],
+                "evidence": [
+                    {
+                        "role": "MAJOR_SCOPE",
+                        "quote": "北京工业大学北京-都柏林国际学院",
+                    },
+                    {
+                        "role": "CONDITION",
+                        "quote": "外语单科高考成绩不得低于110分",
+                    },
+                ],
+                "required_profile_fields": [
+                    "single_subject_scores.外语"
+                ],
+                "expression": {
+                    "op": "NOT",
+                    "child": {
+                        "op": "GTE",
+                        "field": "single_subject_scores.外语",
+                        "value": 110,
+                    },
+                },
+                "reason_code": "FOREIGN_LANGUAGE_SCORE_MIN",
+            },
+            [],
+        )
+
+        self.assertIsNotNone(template)
+        self.assertEqual(template["source_scope_basis"], "NAMED_ACADEMIC_UNITS")
+        self.assertEqual(
+            template["academic_unit_names"],
+            ["北京工业大学北京-都柏林国际学院"],
+        )
+        self.assertEqual(template["major_names"], [])
+
+    def test_academic_unit_never_binds_all_rows_before_resolution(self) -> None:
+        binding = MODULE.bind_rule_template(
+            {
+                "template_id": "rule_template_academic_unit",
+                "condition": "dublin-foreign-language-score",
+                "application_year": 2025,
+                "source_scope_basis": "NAMED_ACADEMIC_UNITS",
+                "academic_unit_names": [
+                    "北京工业大学北京-都柏林国际学院"
+                ],
+                "major_names": [],
+            },
+            plan_rows=[
+                plan_row("湖南", "物理类", "（102）", "3", "电子信息工程"),
+                plan_row("湖南", "物理类", "（203）", "8", "软件工程"),
+            ],
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            province="湖南",
+            category="物理类",
+            batch="本科批",
+        )
+
+        self.assertEqual(binding["status"], "NO_MATCH")
+        self.assertEqual(binding["matched_major_codes"], [])
+        self.assertEqual(
+            binding["academic_unit_names"],
+            ["北京工业大学北京-都柏林国际学院"],
+        )
+
+    def test_special_plan_matches_name_note_and_program_type(self) -> None:
+        base = {
+            "template_id": "rule_template_bbbbbbbbbbbbbbbbbbbbbbbb",
+            "condition": "special-plan",
+            "application_year": 2025,
+            "source_scope_basis": "SPECIAL_PLAN",
+            "major_names": [],
+        }
+        cases = [
+            (
+                {"special_plan_names": ["外培计划"]},
+                plan_row(
+                    "北京",
+                    "物理类",
+                    "01",
+                    "16",
+                    "计算机科学与技术（外培计划）",
+                ),
+            ),
+            (
+                {"special_plan_names": ["外培计划"]},
+                plan_row(
+                    "北京",
+                    "物理类",
+                    "01",
+                    "17",
+                    "软件工程",
+                    "公共备注：外培计划",
+                ),
+            ),
+            (
+                {"special_plan_names": ["高校专项计划"]},
+                {
+                    **plan_row("湖南", "物理类", "315", "18", "农学"),
+                    "plan_program_type": "UNIVERSITY_SPECIAL",
+                },
+            ),
+        ]
+        for overrides, row in cases:
+            with self.subTest(overrides=overrides, row=row):
+                binding = MODULE.bind_rule_template(
+                    {**base, **overrides},
+                    plan_rows=[row],
+                    rule_set_id="rule-set-1",
+                    data_revision_id="revision-1",
+                    province=row["province"],
+                    category="物理类",
+                    batch="本科批",
+                )
+                self.assertEqual(binding["status"], "COMPLETE")
+                self.assertEqual(
+                    binding["matched_major_codes"],
+                    [row["major_code"]],
+                )
+
+    def test_unmatched_special_plan_never_binds_all_rows(self) -> None:
+        binding = MODULE.bind_rule_template(
+            {
+                "template_id": "rule_template_cccccccccccccccccccccccc",
+                "condition": "special-plan",
+                "application_year": 2025,
+                "source_scope_basis": "SPECIAL_PLAN",
+                "special_plan_names": ["外培计划"],
+                "major_names": [],
+            },
+            plan_rows=[
+                plan_row("湖南", "物理类", "01", "16", "农学"),
+                plan_row("湖南", "物理类", "01", "17", "软件工程"),
+            ],
+            rule_set_id="rule-set-1",
+            data_revision_id="revision-1",
+            province="湖南",
+            category="物理类",
+            batch="本科批",
+        )
+
+        self.assertEqual(binding["status"], "NO_MATCH")
+        self.assertEqual(binding["matched_major_codes"], [])
+        self.assertEqual(binding["missing_special_plan_names"], ["外培计划"])
 
     def test_template_identity_changes_with_province_applicability(self) -> None:
         base = {

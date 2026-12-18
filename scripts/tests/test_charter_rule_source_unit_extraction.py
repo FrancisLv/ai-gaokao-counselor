@@ -152,15 +152,21 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             version="source-unit-v3"
         )
 
-        self.assertEqual(policy.prompt_version, "v6")
+        self.assertEqual(policy.prompt_version, "v9")
         self.assertEqual(
             policy.schema_key,
-            "m8_rule_extract_units_v4",
+            "m8_rule_extract_units_v6",
         )
         self.assertEqual(
             MODULE.SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
-            "v7",
+            "v10",
         )
+        self.assertEqual(policy.max_output_tokens, 8192)
+        self.assertEqual(
+            policy.truncation_retry_max_output_tokens,
+            16384,
+        )
+        self.assertEqual(policy.max_validation_feedback_retries, 2)
 
     def test_attempt_budget_adds_recovery_headroom_from_batch_count(
         self,
@@ -566,7 +572,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(
             [len(request.units) for request in model.requests],
-            [1, 1],
+            [1, 1, 1],
         )
 
     def test_provider_interruption_is_retryable_infrastructure_failure(
@@ -670,7 +676,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             )
         )
 
-    def test_repeated_identical_schema_failure_does_not_retry_singleton(
+    def test_schema_failure_uses_bounded_validation_feedback_retries(
         self,
     ) -> None:
         text = (
@@ -702,10 +708,11 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 ]
             }
 
+        model = ScriptedUnitModel(respond)
         result = MODULE.resolve_extraction_version(
             "source-unit-v1"
         ).extractor.extract(
-            source_unit_request(text, ScriptedUnitModel(respond))
+            source_unit_request(text, model)
         )
 
         self.assertTrue(result.succeeded, result.failure)
@@ -715,9 +722,21 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             if outcome.failure_code == "RULE_MODEL_SCHEMA_REJECTED"
         )
         self.assertEqual(failed.disposition, "UNSUPPORTED")
-        self.assertEqual(bad_singleton_calls, 1)
+        self.assertEqual(bad_singleton_calls, 3)
+        feedback_requests = [
+            request
+            for request in model.requests
+            if request.validation_feedback
+        ]
+        self.assertEqual(len(feedback_requests), 2)
+        self.assertTrue(
+            all(
+                "same schema failure" in request.validation_feedback
+                for request in feedback_requests
+            )
+        )
 
-    def test_repeated_identical_evidence_failure_does_not_retry_singleton(
+    def test_repeated_ambiguous_evidence_stops_after_bounded_feedback(
         self,
     ) -> None:
         text = (
@@ -749,10 +768,11 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 ]
             }
 
+        model = ScriptedUnitModel(respond)
         result = MODULE.resolve_extraction_version(
             "source-unit-v1"
         ).extractor.extract(
-            source_unit_request(text, ScriptedUnitModel(respond))
+            source_unit_request(text, model)
         )
 
         self.assertTrue(result.succeeded, result.failure)
@@ -762,7 +782,24 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             if outcome.failure_code == "EVIDENCE_QUOTE_AMBIGUOUS"
         )
         self.assertEqual(failed.disposition, "UNSUPPORTED")
-        self.assertEqual(bad_singleton_calls, 1)
+        self.assertEqual(bad_singleton_calls, 3)
+        feedback_requests = [
+            request
+            for request in model.requests
+            if (
+                len(request.units) == 1
+                and "坏证据" in request.units[0].text
+                and request.validation_feedback
+            )
+        ]
+        self.assertEqual(len(feedback_requests), 2)
+        self.assertTrue(
+            all(
+                "证据引用无法在来源单元中唯一定位"
+                in request.validation_feedback
+                for request in feedback_requests
+            )
+        )
 
     def test_schema_failure_isolates_reported_unit_without_binary_split(
         self,
@@ -820,7 +857,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                         len(model_request.units)
                         for model_request in model.requests
                     ],
-                    [3, 2],
+                    [3, 2, 1, 1],
                 )
                 failed = next(
                     outcome
@@ -1462,7 +1499,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 self.assertTrue(result.succeeded, result.failure)
                 self.assertEqual(
                     [len(item.units) for item in model.requests],
-                    [2, 1],
+                    [2, 1, 1],
                 )
                 outcomes = {
                     outcome.unit_id: outcome
@@ -2305,7 +2342,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(outcome.disposition, "UNSUPPORTED")
         self.assertEqual(outcome.failure_code, "RULE_MODEL_SCHEMA_REJECTED")
-        self.assertEqual(outcome.attempt_count, 2)
+        self.assertEqual(outcome.attempt_count, 3)
         self.assertEqual(outcome.split_depth, 0)
         self.assertEqual(outcome.rules, ())
         self.assertEqual(result.candidates, ())
@@ -3480,7 +3517,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(evidence["role"], "CONDITION")
 
-    def test_ambiguous_evidence_quote_fails_closed_without_guessing(
+    def test_ambiguous_evidence_quote_retries_with_feedback_then_fails_closed(
         self,
     ) -> None:
         text = "第一条 重复表述\n不得报考。学校再次强调不得报考。\n"
@@ -3533,7 +3570,232 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             result.unit_outcomes[0].failure_code,
             "EVIDENCE_QUOTE_AMBIGUOUS",
         )
-        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(len(model.requests), 3)
+        feedback_requests = [
+            request
+            for request in model.requests
+            if request.validation_feedback
+        ]
+        self.assertEqual(len(feedback_requests), 2)
+        self.assertTrue(
+            all(
+                "EVIDENCE_QUOTE_AMBIGUOUS" in request.validation_feedback
+                and "不得猜测、改写原文"
+                in request.validation_feedback
+                for request in feedback_requests
+            )
+        )
+
+    def test_ambiguous_scope_quote_uses_unique_rule_scope_anchor(
+        self,
+    ) -> None:
+        text = (
+            "2.根据专业特点，交通运输类、生物医学工程、生物技术等专业"
+            "色盲考生限报，化学生物学、生物医学工程（化生医工交叉双学士"
+            "学位）等专业色盲、色弱考生限报。"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "color-blind-list",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["生物医学工程"],
+                                "academic_unit_names": [],
+                                "special_plan_names": [],
+                                "applicable_provinces": [],
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "生物医学工程",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": "生物医学工程",
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision"
+                                ],
+                                "requirement": {
+                                    "kind": "FORBIDDEN_VALUES",
+                                    "field": "physical_exam.color_vision",
+                                    "values": ["COLOR_BLIND"],
+                                },
+                                "reason_code": "COLOR_BLIND_RESTRICTED",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "交通运输类、生物医学工程、"
+                                            "生物技术等专业色盲考生限报"
+                                        ),
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "交通运输类、生物医学工程、"
+                                            "生物技术"
+                                        ),
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "色盲考生限报。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v3",
+                prompt_version="v9",
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        rule = result.candidates[0]["normalized_rule"]
+        scope_evidence = rule["major_scope_items"][0]["evidence"][0]
+        first_occurrence = text.index("生物医学工程")
+        self.assertEqual(scope_evidence["start_offset"], first_occurrence)
+        self.assertEqual(scope_evidence["quote"], "生物医学工程")
+        self.assertEqual(
+            text[
+                scope_evidence["start_offset"] :
+                scope_evidence["end_offset"]
+            ],
+            "生物医学工程",
+        )
+        self.assertEqual(len(model.requests), 1)
+
+    def test_ambiguous_unit_isolated_with_targeted_feedback(
+        self,
+    ) -> None:
+        text = (
+            "第一条 正常说明\n学校地址在长沙。\n"
+            "第二条 坏证据\n不得报考。学校再次强调不得报考。\n"
+            "第三条 正常说明\n学校地址在广州。\n"
+        )
+        bad_calls = 0
+        feedback_messages: list[str] = []
+
+        def respond(request):
+            nonlocal bad_calls
+            if request.validation_feedback:
+                feedback_messages.append(request.validation_feedback)
+            units = []
+            for unit in request.units:
+                if "坏证据" in unit.text:
+                    bad_calls += 1
+                    if request.validation_feedback:
+                        units.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "review_note": (
+                                    "按反馈改写后确认不属于资格规则。"
+                                ),
+                            }
+                        )
+                        continue
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "RULE",
+                            "rules": [
+                                {
+                                    "rule_key": "ambiguous",
+                                    "rule_type": "OTHER_HARD",
+                                    "scope_basis": "UNKNOWN",
+                                    "major_names": [],
+                                    "academic_unit_names": [],
+                                    "special_plan_names": [],
+                                    "applicable_provinces": [],
+                                    "required_profile_fields": [
+                                        "foreign_language"
+                                    ],
+                                    "requirement": {
+                                        "kind": "ALLOWED_VALUES",
+                                        "field": "foreign_language",
+                                        "values": ["英语"],
+                                    },
+                                    "reason_code": "AMBIGUOUS_QUOTE",
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": "不得报考。",
+                                            "role": "CONDITION",
+                                        }
+                                    ],
+                                }
+                            ],
+                            "review_note": "证据位置不唯一。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "地址说明不属于资格规则。",
+                    }
+                )
+            return {"units": units}
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v3",
+                prompt_version="v9",
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(bad_calls, 2)
+        self.assertEqual(len(feedback_messages), 1)
+        self.assertIn(
+            "证据引用无法在来源单元中唯一定位",
+            feedback_messages[0],
+        )
+        self.assertIn(
+            "扩展为能唯一定位该事实的更长原文片段",
+            feedback_messages[0],
+        )
+        self.assertTrue(
+            all(
+                outcome.failure_code == ""
+                for outcome in result.unit_outcomes
+            )
+        )
 
     def test_evidence_quote_keeps_immediate_terminal_punctuation(
         self,
@@ -6790,6 +7052,492 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             projection["bindings"][0]["matched_major_codes"],
             ["16", "20"],
         )
+
+    def test_special_plan_keeps_plan_name_out_of_major_names(self) -> None:
+        text = (
+            "第一条 国际交流\n"
+            "报考外培计划的考生，外语语种须为英语。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "special-plan-english",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "SPECIAL_PLAN",
+                                "major_names": [],
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "外培计划",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": "外培计划",
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "requirement": {
+                                    "kind": "ALLOWED_VALUES",
+                                    "field": "foreign_language",
+                                    "values": ["英语"],
+                                },
+                                "reason_code": "SPECIAL_PLAN_LANGUAGE",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "外培计划",
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "特殊计划英语语种要求。",
+                    }
+                ]
+            }
+
+        request = source_unit_request(
+            text,
+            ScriptedUnitModel(respond),
+            extraction_version="source-unit-v3",
+            prompt_version="v7",
+            schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                profile_fields={
+                    "foreign_language": {
+                        "value_type": "STRING",
+                        "allowed_values": ["英语", "非英语"],
+                    }
+                },
+            ),
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1, result.unit_outcomes)
+        rule = result.candidates[0]["normalized_rule"]
+        self.assertEqual(rule["scope_basis"], "SPECIAL_PLAN")
+        self.assertEqual(rule["major_names"], [])
+        self.assertEqual(rule["major_scope_items"][0]["source_name"], "外培计划")
+
+    def test_special_plan_scope_and_foreign_language_score_are_structured(
+        self,
+    ) -> None:
+        text = (
+            "第一条 录取规则\n"
+            "4.在京招生的“外培计划”专业，"
+            "外语单科成绩不得低于120分（满分150分）。\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "special-plan-foreign-score",
+                                "rule_type": "SINGLE_SUBJECT_MIN",
+                                "scope_basis": "SPECIAL_PLAN",
+                                "major_names": [],
+                                "special_plan_names": ["外培计划"],
+                                "applicable_provinces": ["北京"],
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "外培计划",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": "外培计划",
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "required_profile_fields": [
+                                    "single_subject_scores.外语"
+                                ],
+                                "requirement": {
+                                    "kind": "MIN_VALUE",
+                                    "field": "single_subject_scores.外语",
+                                    "value": 120,
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_SCORE_MIN"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "“外培计划”专业",
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": "在京招生",
+                                        "role": "APPLICABILITY",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "北京外培计划规则。",
+                    }
+                ]
+            }
+
+        request = source_unit_request(
+            text,
+            ScriptedUnitModel(respond),
+            extraction_version="source-unit-v3",
+            prompt_version="v8",
+            schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidate = result.candidates[0]
+        rule = candidate["normalized_rule"]
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertFalse(candidate["requires_manual_review"])
+        self.assertEqual(rule["major_names"], [])
+        self.assertEqual(rule["special_plan_names"], ["外培计划"])
+        self.assertEqual(rule["applicable_provinces"], ["北京"])
+        self.assertEqual(
+            rule["expression"],
+            {
+                "op": "NOT",
+                "child": {
+                    "op": "GTE",
+                    "field": "single_subject_scores.外语",
+                    "value": 120,
+                },
+            },
+        )
+        self.assertEqual(
+            candidate["scope_compilation"]["status"],
+            "COMPILED",
+        )
+        self.assertEqual(
+            candidate["scope_compilation"]["diagnostics"][0]["code"],
+            "SPECIAL_PLAN_DEFERRED_TO_PROJECTION",
+        )
+        template = result.rule_templates[0]
+        self.assertEqual(template["major_names"], [])
+        self.assertEqual(template["special_plan_names"], ["外培计划"])
+        self.assertEqual(template["applicable_provinces"], ["北京"])
+        self.assertEqual(
+            template["applicability_mode"],
+            "LISTED_PROVINCES",
+        )
+        projection = project_rule_template(
+            template,
+            rule_set_id="rule-set-hunan",
+            data_revision_id="revision-hunan",
+            plan_rows=request.plan.rows,
+            selected_provinces=["湖南"],
+        )
+        self.assertEqual(projection["bindings"], [])
+
+    def test_academic_unit_scope_keeps_hard_rule_from_mixed_clause(
+        self,
+    ) -> None:
+        text = (
+            "1.北京工业大学北京-都柏林国际学院只录取有该学院专业志愿的考生，"
+            "无该学院专业志愿者不予调剂；该学院录取考生的外语单科高考成绩"
+            "不得低于110分（满分150分）。"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": (
+                                    "dublin-college-foreign-score"
+                                ),
+                                "rule_type": "SINGLE_SUBJECT_MIN",
+                                "scope_basis": "NAMED_ACADEMIC_UNITS",
+                                "major_names": [],
+                                "academic_unit_names": [
+                                    "北京工业大学北京-都柏林国际学院"
+                                ],
+                                "applicable_provinces": [],
+                                "special_plan_names": [],
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": (
+                                            "北京工业大学北京-都柏林"
+                                            "国际学院"
+                                        ),
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": (
+                                                    "北京工业大学北京-"
+                                                    "都柏林国际学院"
+                                                ),
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "required_profile_fields": [
+                                    "single_subject_scores.外语"
+                                ],
+                                "requirement": {
+                                    "kind": "MIN_VALUE",
+                                    "field": "single_subject_scores.外语",
+                                    "value": 110,
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_SCORE_MIN"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "该学院录取考生的外语单科"
+                                            "高考成绩不得低于110分"
+                                            "（满分150分）。"
+                                        ),
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "北京工业大学北京-都柏林"
+                                            "国际学院"
+                                        ),
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "只保留单科成绩硬规则。",
+                    }
+                ]
+            }
+
+        request = source_unit_request(
+            text,
+            ScriptedUnitModel(respond),
+            extraction_version="source-unit-v3",
+            prompt_version="v9",
+            schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+        )
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidate = result.candidates[0]
+        rule = candidate["normalized_rule"]
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertEqual(rule["scope_basis"], "NAMED_ACADEMIC_UNITS")
+        self.assertEqual(
+            rule["academic_unit_names"],
+            ["北京工业大学北京-都柏林国际学院"],
+        )
+        self.assertEqual(rule["major_names"], [])
+        self.assertEqual(
+            rule["expression"],
+            {
+                "op": "NOT",
+                "child": {
+                    "op": "GTE",
+                    "field": "single_subject_scores.外语",
+                    "value": 110,
+                },
+            },
+        )
+        self.assertEqual(
+            candidate["scope_compilation"]["diagnostics"][0]["code"],
+            "ACADEMIC_UNIT_DEFERRED_TO_PROJECTION",
+        )
+        template = result.rule_templates[0]
+        self.assertEqual(
+            template["source_scope_basis"],
+            "NAMED_ACADEMIC_UNITS",
+        )
+        self.assertEqual(
+            template["academic_unit_names"],
+            ["北京工业大学北京-都柏林国际学院"],
+        )
+        self.assertEqual(template["major_names"], [])
+
+    def test_singleton_truncation_retries_once_with_16384_tokens(self) -> None:
+        text = "第一条 外语要求\n英语专业限招英语语种考生。\n"
+
+        def respond(request):
+            if request.max_tokens == MODULE.RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS:
+                raise MODULE.RuleModelOutputTruncated(
+                    "finish_reason=length; output_tokens=8192; "
+                    "max_output_tokens=8192"
+                )
+            return {
+                "units": [
+                    {
+                        "unit_id": request.units[0].unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "提高输出上限后完整返回。",
+                    }
+                ]
+            }
+
+        for concurrency in (1, 2):
+            with self.subTest(concurrency=concurrency):
+                model = ScriptedUnitModel(respond)
+                request = source_unit_request(text, model)
+                request = replace(
+                    request,
+                    policy=replace(
+                        request.policy,
+                        batch_concurrency=concurrency,
+                    ),
+                )
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v1"
+                ).extractor.extract(request)
+
+                self.assertTrue(result.succeeded, result.failure)
+                self.assertEqual(
+                    [item.max_tokens for item in model.requests],
+                    [8192, 16384],
+                )
+                self.assertEqual(
+                    result.unit_outcomes[0].disposition,
+                    "NOT_RELEVANT",
+                )
+
+    def test_truncation_retry_falls_back_to_compressed_8192_request(
+        self,
+    ) -> None:
+        text = "第一条 外语要求\n英语专业限招英语语种考生。\n"
+
+        def respond(request):
+            if request.max_tokens == 16384:
+                raise MODULE.RuleModelOutputLimitUnavailable(
+                    "供应商拒绝请求参数且确认未计费"
+                )
+            if not request.validation_feedback:
+                raise MODULE.RuleModelOutputTruncated(
+                    "finish_reason=length; output_tokens=8192; "
+                    "max_output_tokens=8192"
+                )
+            return {
+                "units": [
+                    {
+                        "unit_id": request.units[0].unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "压缩说明后完整返回。",
+                    }
+                ]
+            }
+
+        for concurrency in (1, 2):
+            with self.subTest(concurrency=concurrency):
+                model = ScriptedUnitModel(respond)
+                request = source_unit_request(text, model)
+                request = replace(
+                    request,
+                    policy=replace(
+                        request.policy,
+                        batch_concurrency=concurrency,
+                    ),
+                )
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v1"
+                ).extractor.extract(request)
+
+                self.assertTrue(result.succeeded, result.failure)
+                self.assertEqual(len(model.requests), 3)
+                self.assertEqual(
+                    [item.max_tokens for item in model.requests],
+                    [8192, 16384, 8192],
+                )
+                self.assertIn(
+                    "16384",
+                    model.requests[2].validation_feedback,
+                )
+                outcome = result.unit_outcomes[0]
+                self.assertEqual(outcome.disposition, "NOT_RELEVANT")
+                self.assertEqual(outcome.attempt_count, 3)
+
+    def test_truncation_retry_stops_after_compression_retry(self) -> None:
+        text = "第一条 外语要求\n英语专业限招英语语种考生。\n"
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            if request.max_tokens == 16384:
+                raise MODULE.RuleModelOutputLimitUnavailable(
+                    "供应商拒绝请求参数且确认未计费"
+                )
+            raise MODULE.RuleModelOutputTruncated(
+                "finish_reason=length; output_tokens=8192; "
+                "max_output_tokens=8192"
+            )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            [item.max_tokens for item in requests],
+            [8192, 16384, 8192],
+        )
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(outcome.disposition, "UNSUPPORTED")
+        self.assertEqual(
+            outcome.failure_code,
+            "RULE_MODEL_OUTPUT_TRUNCATED",
+        )
+        self.assertEqual(outcome.attempt_count, 3)
 
 
 if __name__ == "__main__":

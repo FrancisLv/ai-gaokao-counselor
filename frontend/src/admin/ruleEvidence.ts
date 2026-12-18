@@ -16,7 +16,15 @@ const evidenceClausePattern = /[^，,。；;！？!?\n]+[，,。；;！？!?]?/g
 const fieldKeywords: Record<string, string[]> = {
   "single_subject_scores.语文": ["语文"],
   "single_subject_scores.数学": ["数学"],
-  "single_subject_scores.英语": ["英语", "外语", "英文"],
+  "single_subject_scores.外语": [
+    "外语",
+    "日语",
+    "俄语",
+    "德语",
+    "法语",
+    "西班牙语",
+  ],
+  "single_subject_scores.英语": ["英语"],
   "single_subject_scores.物理": ["物理"],
   "single_subject_scores.历史": ["历史"],
   "single_subject_scores.化学": ["化学"],

@@ -269,6 +269,47 @@ class CharterRuleRequirementCompilerTests(unittest.TestCase):
             )
         )
 
+    def test_generic_foreign_language_score_is_not_bound_to_english(
+        self,
+    ) -> None:
+        generic = {
+            "kind": "MIN_VALUE",
+            "field": "single_subject_scores.外语",
+            "value": 120,
+        }
+        english = {
+            "kind": "MIN_VALUE",
+            "field": "single_subject_scores.英语",
+            "value": 120,
+        }
+
+        self.assertEqual(
+            validate_requirement_evidence(
+                generic,
+                "外培计划专业外语单科成绩不得低于120分",
+            ),
+            [],
+        )
+        self.assertTrue(
+            validate_requirement_evidence(
+                english,
+                "外培计划专业外语单科成绩不得低于120分",
+            )
+        )
+        self.assertTrue(
+            validate_requirement_evidence(
+                generic,
+                "英语专业英语单科成绩不得低于120分",
+            )
+        )
+        self.assertEqual(
+            validate_requirement_evidence(
+                english,
+                "英语专业英语单科成绩不得低于120分",
+            ),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

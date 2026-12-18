@@ -667,6 +667,44 @@ export interface AdminMajorClassResolution {
   created_at: string;
 }
 
+export interface AcademicUnitPlanOffering {
+  major_name: string;
+  plan_program_type: string;
+  tuition?: number;
+  major_groups?: string[];
+}
+
+export interface AdminAcademicUnitResolution {
+  resolution_id: string;
+  university_id: number;
+  university_name: string;
+  application_year: number;
+  source_revision_id: string;
+  source_unit_name: string;
+  normalized_unit_name: string;
+  status:
+    | "AUTO_VERIFIED"
+    | "PROPOSED"
+    | "CONFIRMED"
+    | "UNRESOLVED"
+    | "STALE";
+  member_offerings: AcademicUnitPlanOffering[];
+  available_offerings: AcademicUnitPlanOffering[];
+  available_provinces: string[];
+  not_offered_provinces: string[];
+  evidence_summary: string;
+  evidence_json: string;
+  evidence_sha256: string;
+  plan_snapshot_sha256: string;
+  version: number;
+  impact_rule_count: number;
+  impact_major_group_count: number;
+  decision_note: string;
+  confirmed_by: string;
+  confirmed_at: string | null;
+  created_at: string;
+}
+
 export interface AdminCharterRuleSet {
   rule_set_id: string;
   batch_id: string;
@@ -688,6 +726,7 @@ export interface AdminCharterRuleSetProvinceReadiness {
   projection_count: number;
   not_applicable_count: number;
   unsupported_special_plan_count: number;
+  special_plan_not_matched_count?: number;
   clean_count: number;
   high_risk_count: number;
   high_risk_passed_count: number;
@@ -783,6 +822,10 @@ export interface AdminCharterRuleSetRuleView {
   source_section: string;
   source_text: string;
   major_selectors: string[];
+  academic_unit_names?: string[];
+  special_plan_names?: string[];
+  applicability_mode?: string;
+  applicable_provinces?: string[];
   major_codes: string[];
   matched_offers: AdminCharterRuleSetViewOffer[];
   major_groups: AdminCharterRuleSetViewMajorGroup[];
@@ -816,10 +859,20 @@ export interface AdminCharterRuleSetNonExecutableView {
   template_id: string;
   rule_key: string;
   rule_type: string;
+  scope_basis?: string;
   category: string;
   batch: string;
   quality_status: string;
   reason: string;
+  major_selectors?: string[];
+  academic_unit_names?: string[];
+  unresolved_academic_unit_names?: string[];
+  special_plan_names?: string[];
+  applicability_mode?: string;
+  applicable_provinces?: string[];
+  special_plan_match_status?: string;
+  can_confirm_special_plan_not_offered?: boolean;
+  special_plan_not_offered_confirmed?: boolean;
   missing_major_names: string[];
   ambiguous_major_names: string[];
   unresolved_major_class_names?: string[];
@@ -844,6 +897,22 @@ export interface AdminCharterRuleSetViewConfirmation {
   selected_provinces: string[];
   reviewed_by: string;
   confirmed_at: string;
+}
+
+export interface AdminCharterSpecialPlanNotOfferedConfirmation {
+  confirmation_id: string;
+  rule_set_id: string;
+  template_id: string;
+  data_revision_id: string;
+  province: string;
+  application_year: number;
+  special_plan_names: string[];
+  confirmed_by: string;
+  confirmed_at: string;
+}
+
+export interface AdminCharterSpecialPlanNotOfferedConfirmationResult {
+  confirmations: AdminCharterSpecialPlanNotOfferedConfirmation[];
 }
 
 export interface AdminCharterRuleHighRiskReview {
@@ -1141,6 +1210,8 @@ export interface CharterRuleReviewCandidate {
     excluded_provinces?: string[];
     source_scope_basis?: string;
     source_major_names?: string[];
+    academic_unit_names?: string[];
+    special_plan_names?: string[];
     all_majors_explicit?: boolean;
   } | null;
   scope_compilation?: CharterMajorScopeCompilation | null;
@@ -1174,7 +1245,12 @@ export interface CharterRuleReviewEvidence {
   end: number;
   quote_sha256: string;
   source_unit_sha256: string;
-  role: "CONDITION" | "MAJOR_SCOPE" | "EXCEPTION" | "SUPPORT";
+  role:
+    | "CONDITION"
+    | "MAJOR_SCOPE"
+    | "APPLICABILITY"
+    | "EXCEPTION"
+    | "SUPPORT";
 }
 
 export interface CharterRuleReviewBlocker {

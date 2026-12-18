@@ -269,10 +269,15 @@ describe("rule set view page", () => {
                 template_id: "rule_template_special_only",
                 rule_key: "special-only-rule",
                 rule_type: "OTHER_HARD",
+                scope_basis: "SPECIAL_PLAN",
                 category: "物理类",
                 batch: "本科批",
                 quality_status: "UNSUPPORTED_SPECIAL_PLAN",
-                reason: "仅命中当前版本不支持的专项计划",
+                reason: "本省当前招生计划未匹配特殊计划“外培计划”",
+                special_plan_names: ["外培计划"],
+                special_plan_match_status: "NOT_FOUND",
+                can_confirm_special_plan_not_offered: true,
+                special_plan_not_offered_confirmed: false,
                 missing_major_names: [],
                 ambiguous_major_names: [],
               },
@@ -289,6 +294,9 @@ describe("rule set view page", () => {
                 missing_major_names: [],
                 ambiguous_major_names: [],
                 unresolved_major_class_names: ["设计艺术类"],
+                unresolved_academic_unit_names: [
+                  "北京工业大学北京-都柏林国际学院",
+                ],
                 major_class_diagnostics: [],
               },
             ],
@@ -313,6 +321,27 @@ describe("rule set view page", () => {
             },
           });
         }
+        if (
+          url ===
+            "/v1/admin/charter-rule-sets/rule-set-1/special-plan-not-offered" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse({
+            confirmations: [
+              {
+                confirmation_id: "spn_aaaaaaaaaaaaaaaaaaaaaaaa",
+                rule_set_id: "rule-set-1",
+                template_id: "rule_template_special_only",
+                data_revision_id: "revision-1",
+                province: "湖南",
+                application_year: 2025,
+                special_plan_names: ["外培计划"],
+                confirmed_by: "reviewer",
+                confirmed_at: "2026-12-18T10:00:00Z",
+              },
+            ],
+          });
+        }
         throw new Error(`unexpected request: ${url}`);
       }),
     );
@@ -321,7 +350,7 @@ describe("rule set view page", () => {
 
     expect(wrapper.text()).toContain("中国农业大学");
     expect(wrapper.text()).toContain("本省不招生 1");
-    expect(wrapper.text()).toContain("专项不支持 1");
+    expect(wrapper.text()).toContain("特殊计划待处理 1");
     const universitySearch = wrapper.get('input[aria-label="搜索学校"]');
     await universitySearch.trigger("focus");
     const universityOption = wrapper
@@ -336,7 +365,7 @@ describe("rule set view page", () => {
     await wrapper.get(".rule-set-view-card").trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("专项计划不支持 1");
+    expect(wrapper.text()).toContain("特殊计划待处理 1");
     expect(wrapper.text()).toContain("1 条规则 · 2 个专业组");
     const physicalGroup = wrapper
       .findAll(".rule-set-view-group")
@@ -345,7 +374,10 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain("2 条执行绑定");
     expect(wrapper.text()).toContain("（103）组");
     expect(wrapper.text()).toContain("（106）组");
-    expect(wrapper.text()).toContain("当前版本不支持的专项计划");
+    expect(wrapper.text()).toContain("特殊计划待处理");
+    expect(wrapper.text()).toContain(
+      "本省当前招生计划未匹配特殊计划“外培计划”",
+    );
     expect(wrapper.text()).toContain("色觉 = 色弱");
     expect(wrapper.text()).toContain("（103）组 16 农学");
     expect(wrapper.text()).toContain(
@@ -357,6 +389,10 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain("园林");
     expect(wrapper.text()).toContain("专业类别尚未完成展开");
     expect(wrapper.text()).toContain("设计艺术类");
+    expect(wrapper.text()).toContain(
+      "北京工业大学北京-都柏林国际学院",
+    );
+    expect(wrapper.text()).toContain("前往范围解析");
     expect(wrapper.text()).toContain("前往处理");
     expect(wrapper.text()).toContain("精确同名计划 1 条");
     expect(wrapper.text()).toContain("大类包含后保守纳入 1 条");
@@ -429,6 +465,22 @@ describe("rule set view page", () => {
     );
     expect(emptyPlanURL.searchParams.get("major_group")).toBe("（102）");
     expect(emptyPlanURL.searchParams.has("major_names")).toBe(false);
+    const prompt = vi
+      .spyOn(window, "prompt")
+      .mockReturnValue("已核对本省当前招生计划");
+    const notOffered = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "确认本省当前计划不投放");
+    expect(notOffered).toBeTruthy();
+    await notOffered!.trigger("click");
+    await flushPromises();
+    expect(requests).toContain(
+      "POST /v1/admin/charter-rule-sets/rule-set-1/special-plan-not-offered",
+    );
+    expect(wrapper.text()).toContain(
+      "已确认本省当前招生计划未投放该特殊计划",
+    );
+    prompt.mockRestore();
     const confirm = wrapper
       .findAll("button")
       .find((button) => button.text() === "我已查看并确认");

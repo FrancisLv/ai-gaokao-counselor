@@ -245,7 +245,10 @@ input_tokens / output_tokens | null
 provider_request_id | null
 ```
 
-`structured_output` 必须通过 response schema 校验；校验失败返回 `SCHEMA_VALIDATION_FAILED`，不得作为成功内容。
+`structured_output` 必须通过 response schema 校验；字段结构失败返回
+`SCHEMA_VALIDATION_FAILED`，不得作为成功内容。若 `finish_reason=length`、输出达到请求
+token 上限且结构不完整，或 JSON 在闭合前意外结束，则必须返回
+`RULE_MODEL_OUTPUT_TRUNCATED`，不得归为普通 Schema 结构失败。
 
 ### 5.3 Prompt template 与 response schema 注册
 
@@ -270,6 +273,8 @@ key、version 和摘要进入 request hash。模板内容只能在发布新 vers
   price 身份；
 - 不通过时返回 `SCHEMA_VALIDATION_FAILED`，logical call 记为 `FAILED`，不返回
   structured output；
+- 截断时返回 `RULE_MODEL_OUTPUT_TRUNCATED`，同样按真实 usage 结算，并记录
+  `finish_reason`、实际输出 token 和请求上限；
 - schema 失败仍按供应商真实 usage 原子结算并释放差额；`llm_call_log` 只记录失败
   投影与稳定 reason，不作为预算权威。
 
@@ -499,6 +504,7 @@ ReconciliationRequest
 | `IDEMPOTENCY_CONFLICT` | 同 key 不同请求 |
 | `CALL_IN_PROGRESS` | 同逻辑调用正在执行 |
 | `SCHEMA_VALIDATION_FAILED` | 不返回成功结构化结果，按真实 usage 结算 |
+| `RULE_MODEL_OUTPUT_TRUNCATED` | 结构化输出达到长度上限或 JSON 未闭合；按真实 usage 结算，不返回成功结果 |
 | `PROVIDER_TIMEOUT` | 记录 attempt 与待对账状态 |
 | `PROVIDER_RATE_LIMITED` | 可重试或切换备用模型 |
 | `PROVIDER_UNAVAILABLE` | 可重试或失败 |
@@ -525,6 +531,7 @@ message 不得拼接供应商原始正文。
 | LG-09 | 首次 attempt 超时且计费未知 | 保持待对账，不释放预占 |
 | LG-10 | 主模型 503 后备用模型成功 | attempt 数、模型和费用分别入账 |
 | LG-11 | 结构化输出不符合 schema | `SCHEMA_VALIDATION_FAILED`，不返回成功结果 |
+| LG-11a | 结构化输出达到 token 上限或 JSON 未闭合 | `RULE_MODEL_OUTPUT_TRUNCATED`，保存脱敏 token/截断诊断 |
 | LG-12 | 请求包含 SENSITIVE 数据 | 拒绝云调用 |
 | LG-13 | 客户端断开流 | 记录 `STREAM_INTERRUPTED`，可对账 |
 | LG-14 | release 撤销 | 拒绝新模型调用 |
@@ -556,3 +563,21 @@ message 不得拼接供应商原始正文。
 已有输入及渲染后敏感检查仍生效：体检事实、证件和密钥不得发往 provider，模板上下文同样检查；不扩大公开章程角色的例外。报告模型仍遵守 ADR-0013 的原有最小数据边界。预算不足、未注册契约、超时、非法结构化输出分别保留治理失败与费用状态；前端降级不能把超时等同零费用。
 
 本次离线 adapter 测试核对绑定身份、Schema、最小上下文和错误脱敏；合成 PostgreSQL + bufconn 测试验证画像输入和待澄清上下文中的敏感内容在模型逻辑调用持久化前拒绝、provider 零调用。它们不证明真实语义质量或真实供应商费用，真实验收仍需授权和已审核 release。
+
+## 规则抽取单位契约 v6
+
+- Prompt：`m8_rule_extract_units@v9`；重抽 Prompt：
+  `m8_rule_reextract_units@v10`；Schema：`m8_rule_extract_units_v6@v1`。
+- 每条规则必填 `special_plan_names`、`academic_unit_names` 与
+  `applicable_provinces`；证据角色新增 `APPLICABILITY`。`SPECIAL_PLAN` 要求
+  `major_names=[]` 且计划名称与 DIRECT/INHERITED 范围条目一致；非特殊计划要求
+  `special_plan_names=[]`。
+- `NAMED_ACADEMIC_UNITS` 用于学院、学部、书院等校内教学单位作用范围，要求
+  `academic_unit_names` 非空、`major_names=[]`、`special_plan_names=[]`，且每个学院名
+  均出现在逐字 `MAJOR_SCOPE` 证据中；非该范围必须输出 `academic_unit_names=[]`。
+- 同一条款同时包含不可执行的志愿/调剂要求与可执行的资格限制时，只输出后者；不得因
+  前半句把整个来源单元标为无关，也不得把学院名称写入 `major_names`。
+- `applicable_provinces` 只允许中国大陆省级行政区规范简称；一旦非空，规则必须附逐字
+  `APPLICABILITY` 证据，并由服务端再次校验证据确实支持所填省份。
+- 受控画像新增 `single_subject_scores.外语`。`requirement` 使用“外语成绩/外语单科成绩”
+  时绑定该字段；`single_subject_scores.英语` 仅用于明确写“英语成绩/英语单科成绩”的原文。

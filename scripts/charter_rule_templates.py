@@ -7,6 +7,12 @@ import re
 from typing import Any
 
 import charter_physical_rules as physical
+from charter_rule_scope_contract import (
+    normalize_academic_unit_names,
+    normalize_applicable_provinces_strict,
+    normalize_special_plan_names,
+    row_matches_special_plan_names,
+)
 from province_adapter import ProvinceAdapter
 
 
@@ -34,16 +40,22 @@ def _template_id(
     applicability_mode: str,
     applicable_provinces: list[str],
     excluded_provinces: list[str],
+    academic_unit_names: list[str] | None = None,
+    special_plan_names: list[str] | None = None,
     excluded_major_selectors: list[str] | None = None,
     source_scope_basis: str = "",
     semantic_identity_sha256: str = "",
 ) -> str:
+    academic_unit_names = academic_unit_names or []
+    special_plan_names = special_plan_names or []
     excluded_major_selectors = excluded_major_selectors or []
     if semantic_identity_sha256:
         identity = {
             "version": "rule-template-semantic-v1",
             "semantic_identity_sha256": semantic_identity_sha256,
             "major_names": sorted(set(major_names)),
+            "academic_unit_names": sorted(set(academic_unit_names)),
+            "special_plan_names": sorted(set(special_plan_names)),
             "excluded_major_selectors": sorted(
                 set(excluded_major_selectors)
             ),
@@ -68,6 +80,8 @@ def _template_id(
             "rule_key": rule_key,
             "expression": expression,
             "major_names": major_names,
+            "academic_unit_names": academic_unit_names,
+            "special_plan_names": special_plan_names,
             "excluded_major_selectors": excluded_major_selectors,
             "source_scope_basis": source_scope_basis,
             "applicability_mode": applicability_mode,
@@ -267,6 +281,8 @@ def derive_physical_rule_templates(chunk: dict[str, Any]) -> list[dict[str, Any]
                 "major_names": list(dict.fromkeys(major_names)),
                 "source_scope_basis": "NAMED_MAJORS",
                 "source_major_names": list(dict.fromkeys(major_names)),
+                "academic_unit_names": [],
+                "special_plan_names": [],
                 "excluded_major_selectors": [],
                 "all_majors_explicit": False,
                 "source_scope_evidence": [],
@@ -377,6 +393,41 @@ def derive_candidate_rule_template(
     scope_basis = str(normalized_rule.get("scope_basis") or "").strip()
     model_major_names = normalized_rule.get("major_names")
     source_major_names = _ordered_normalized_names(model_major_names)
+    special_plan_names = normalize_special_plan_names(
+        normalized_rule.get("special_plan_names")
+    )
+    academic_unit_names = normalize_academic_unit_names(
+        normalized_rule.get("academic_unit_names")
+    )
+    if (
+        scope_basis == "NAMED_ACADEMIC_UNITS"
+        and not academic_unit_names
+    ):
+        academic_unit_names = normalize_academic_unit_names(
+            [
+                item.get("source_name")
+                for item in normalized_rule.get(
+                    "major_scope_items"
+                )
+                or []
+                if isinstance(item, dict)
+                and str(item.get("relation") or "")
+                in {"DIRECT", "INHERITED"}
+            ]
+        )
+    if scope_basis == "SPECIAL_PLAN" and not special_plan_names:
+        special_plan_names = normalize_special_plan_names(
+            [
+                item.get("source_name")
+                for item in normalized_rule.get(
+                    "major_scope_items"
+                )
+                or []
+                if isinstance(item, dict)
+                and str(item.get("relation") or "")
+                in {"DIRECT", "INHERITED"}
+            ]
+        )
     excluded_major_selectors = _exception_major_selectors(
         normalized_rule.get("evidence")
     )
@@ -393,17 +444,40 @@ def derive_candidate_rule_template(
     )
     if scope_basis == "ALL_MAJORS_EXPLICIT":
         major_names = []
+    elif scope_basis == "NAMED_ACADEMIC_UNITS":
+        major_names = []
+        source_major_names = []
+        special_plan_names = []
+    elif scope_basis == "SPECIAL_PLAN":
+        if special_plan_names:
+            major_names = []
+            source_major_names = []
+        elif source_major_names:
+            major_names = list(source_major_names)
+        else:
+            major_names = []
     elif source_major_names:
         major_names = list(source_major_names)
     elif scope_basis == "MAJOR_GROUP" and compiled_major_names:
         major_names = compiled_major_names
-    else:
+    elif not scope_basis and plan_major_names:
         major_names = plan_major_names
+    else:
+        major_names = []
     if (
         scope_basis
         and scope_basis != "ALL_MAJORS_EXPLICIT"
         and not major_names
+        and not special_plan_names
+        and not academic_unit_names
     ):
+        return None
+    if (
+        scope_basis != "NAMED_ACADEMIC_UNITS"
+        and academic_unit_names
+    ):
+        return None
+    if scope_basis != "SPECIAL_PLAN" and special_plan_names:
         return None
     rule_key = str(normalized_rule.get("rule_key") or "").strip()
     rule_type = str(normalized_rule.get("rule_type") or "").strip()
@@ -418,9 +492,31 @@ def derive_candidate_rule_template(
         or not reason_code
     ):
         return None
-    applicability_mode = "ALL_PLAN_PROVINCES"
-    applicable_provinces: list[str] = []
-    excluded_provinces: list[str] = []
+    applicable_provinces = normalize_applicable_provinces_strict(
+        normalized_rule.get("applicable_provinces")
+    )
+    excluded_provinces = normalize_applicable_provinces_strict(
+        normalized_rule.get("excluded_provinces")
+    )
+    requested_applicability = str(
+        normalized_rule.get("applicability_mode") or ""
+    ).strip()
+    if requested_applicability:
+        applicability_mode = requested_applicability
+    elif applicable_provinces:
+        applicability_mode = "LISTED_PROVINCES"
+    elif excluded_provinces:
+        applicability_mode = "EXCLUDED_PROVINCES"
+    else:
+        applicability_mode = "ALL_PLAN_PROVINCES"
+    if (
+        applicability_mode == "LISTED_PROVINCES"
+        and not applicable_provinces
+    ) or (
+        applicability_mode == "EXCLUDED_PROVINCES"
+        and not excluded_provinces
+    ):
+        return None
     template_id = _template_id(
         university_id=int(chunk["university_id"]),
         application_year=int(chunk["application_year"]),
@@ -429,6 +525,8 @@ def derive_candidate_rule_template(
         rule_key=rule_key,
         expression=expression,
         major_names=major_names,
+        academic_unit_names=academic_unit_names,
+        special_plan_names=special_plan_names,
         applicability_mode=applicability_mode,
         applicable_provinces=applicable_provinces,
         excluded_provinces=excluded_provinces,
@@ -456,6 +554,8 @@ def derive_candidate_rule_template(
         "source_scope_basis": scope_basis,
         "major_names": major_names,
         "source_major_names": source_major_names,
+        "academic_unit_names": academic_unit_names,
+        "special_plan_names": special_plan_names,
         "excluded_major_selectors": excluded_major_selectors,
         "all_majors_explicit": scope_basis == "ALL_MAJORS_EXPLICIT",
         "source_scope_evidence": [
@@ -466,7 +566,7 @@ def derive_candidate_rule_template(
             for item in normalized_rule.get("evidence") or []
             if isinstance(item, dict)
             and str(item.get("role") or "")
-            in {"MAJOR_SCOPE", "EXCEPTION"}
+            in {"MAJOR_SCOPE", "APPLICABILITY", "EXCEPTION"}
         ],
         "applicability_mode": applicability_mode,
         "applicable_provinces": applicable_provinces,
@@ -554,6 +654,17 @@ def bind_rule_template(
     batch: str,
     province_adapter: ProvinceAdapter | None = None,
 ) -> dict[str, Any]:
+    scope_basis = str(
+        template.get("source_scope_basis")
+        or template.get("scope_basis")
+        or ""
+    ).strip()
+    special_plan_names = normalize_special_plan_names(
+        template.get("special_plan_names")
+    )
+    academic_unit_names = normalize_academic_unit_names(
+        template.get("academic_unit_names")
+    )
     canonical_category = (
         province_adapter.normalize_category(category)
         if province_adapter
@@ -576,6 +687,11 @@ def bind_rule_template(
             "batch": canonical_batch or batch,
             "status": "NO_MATCH",
             "source_major_count": len(template["major_names"]),
+            "scope_basis": scope_basis,
+            "academic_unit_names": academic_unit_names,
+            "special_plan_names": special_plan_names,
+            "missing_academic_unit_names": list(academic_unit_names),
+            "missing_special_plan_names": list(special_plan_names),
             "matched_major_codes": [],
             "matched_offers": [],
             "matched_major_names": [],
@@ -616,11 +732,27 @@ def bind_rule_template(
         )
         for name in template["major_names"]
     ]
-    if not source_names:
-        matched_rows = list(scoped_rows)
-        missing_names: list[str] = []
-        ambiguous_names: list[str] = []
-    else:
+    missing_academic_unit_names: list[str] = []
+    missing_special_plan_names: list[str] = []
+    if scope_basis == "NAMED_ACADEMIC_UNITS":
+        matched_rows = []
+        missing_names = []
+        ambiguous_names = []
+        missing_academic_unit_names = list(academic_unit_names)
+    elif scope_basis == "SPECIAL_PLAN" and special_plan_names:
+        matched_rows = [
+            row
+            for row in scoped_rows
+            if row_matches_special_plan_names(
+                row,
+                special_plan_names,
+            )
+        ]
+        missing_names = []
+        ambiguous_names = []
+        if not matched_rows:
+            missing_special_plan_names = list(special_plan_names)
+    elif source_names:
         selected_names = set(source_names)
         matched_rows = []
         missing_names = []
@@ -637,6 +769,17 @@ def bind_rule_template(
                 ambiguous_names.append(name)
             if not matches:
                 missing_names.append(name)
+    elif scope_basis in {
+        "ALL_MAJORS_EXPLICIT",
+        "MAJOR_GROUP",
+    } or bool(template.get("all_majors_explicit")):
+        matched_rows = list(scoped_rows)
+        missing_names: list[str] = []
+        ambiguous_names: list[str] = []
+    else:
+        matched_rows = []
+        missing_names = []
+        ambiguous_names = []
     excluded_selectors = [
         str(value)
         for value in template.get("excluded_major_selectors") or []
@@ -678,6 +821,11 @@ def bind_rule_template(
         "batch": canonical_batch,
         "status": status,
         "source_major_count": len(source_names),
+        "scope_basis": scope_basis,
+        "academic_unit_names": academic_unit_names,
+        "special_plan_names": special_plan_names,
+        "missing_academic_unit_names": missing_academic_unit_names,
+        "missing_special_plan_names": missing_special_plan_names,
         "matched_major_codes": matched_codes,
         "matched_offers": [
             {
@@ -708,9 +856,32 @@ def bind_rule_template(
             else ""
         ),
         "missing_reason": (
-            "原文专业未在当前省份、科类、批次的招生计划中出现"
-            if missing_names
-            else ""
+            "校内教学单位的专业集合尚未解析，不能扩大为全部专业"
+            if scope_basis == "NAMED_ACADEMIC_UNITS"
+            else (
+                (
+                    "当前省份、科类、批次的招生计划未匹配特殊计划："
+                    + "、".join(missing_special_plan_names)
+                    if missing_special_plan_names
+                    else ""
+                )
+                if scope_basis == "SPECIAL_PLAN" and special_plan_names
+                else (
+                    "原文专业未在当前省份、科类、批次的招生计划中出现"
+                    if missing_names
+                    else (
+                        "规则缺少有效专业或特殊计划范围选择器"
+                        if scope_basis
+                        and not source_names
+                        and scope_basis
+                        not in {
+                            "ALL_MAJORS_EXPLICIT",
+                            "MAJOR_GROUP",
+                        }
+                        else ""
+                    )
+                )
+            )
         ),
         "excluded_major_selectors": excluded_selectors,
         "adapter_version": adapter_version,

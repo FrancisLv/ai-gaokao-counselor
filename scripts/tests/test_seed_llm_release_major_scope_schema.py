@@ -19,6 +19,9 @@ class SeedRuleUnitMajorScopeSchemaTests(unittest.TestCase):
 
         self.assertIn("scope_basis", rule["required"])
         self.assertIn("major_names", rule["required"])
+        self.assertIn("academic_unit_names", rule["required"])
+        self.assertIn("special_plan_names", rule["required"])
+        self.assertIn("applicable_provinces", rule["required"])
         self.assertIn("major_scope_items", rule["required"])
         self.assertIn("requirement", rule["required"])
         self.assertNotIn("expression", rule["required"])
@@ -35,6 +38,9 @@ class SeedRuleUnitMajorScopeSchemaTests(unittest.TestCase):
                 "reason_code",
                 "scope_basis",
                 "major_names",
+                "academic_unit_names",
+                "special_plan_names",
+                "applicable_provinces",
                 "major_scope_items",
                 "evidence",
             },

@@ -2,9 +2,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.0 |
-| 状态 | 已实现，待按预筛门禁启用（2026-12-15） |
-| 上游 | [PRD v1.3 FR-10](../prd.md)、[ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0064](../adr/0064-charter-rule-extraction-versioned-rollout.md)、[ADR-0082](../adr/0082-extraction-does-not-gate-on-plan-major-existence.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md) |
+| 版本 | v1.3 |
+| 状态 | 已实现（2026-12-18） |
+| 上游 | [PRD v1.3 FR-10](../prd.md)、[ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0064](../adr/0064-charter-rule-extraction-versioned-rollout.md)、[ADR-0082](../adr/0082-extraction-does-not-gate-on-plan-major-existence.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0099](../adr/0099-rule-extraction-truncation-and-feedback-retry.md)、[ADR-0100](../adr/0100-special-plan-scope-and-projection.md)、[ADR-0101](../adr/0101-academic-unit-rule-scope.md) |
 | 关联 | [章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[资格规则契约](./eligibility-rules-contract.md)、[LLM Gateway 契约](./llm-gateway-contract.md) |
 
 ## 1. 目标与边界
@@ -60,7 +60,8 @@ Schema 恢复会形成调用放大，且中间结果没有持久化，无法续�
 | 失败类别 | 示例 | 处理方式 |
 | --- | --- | --- |
 | 供应商运输错误 | 网络错误、限流、超时 | 先由 `svc-llmgw` 按角色路由重试；仍失败时抽取引擎最多短暂退避后再试一次，不二分 |
-| 模型结构错误 | 响应 Schema 校验失败、结构不可用 | 不重复完全相同的请求；多单元批次直接二分，单单元最多再尝试一次 |
+| 模型结构错误 | 响应 Schema 校验失败、结构不可用 | 多单元批次二分或隔离上报单元；单单元最多带校验反馈重试 2 次，不重复完全相同的请求 |
+| 模型输出截断 | `finish_reason=length`、达到输出上限且结构不完整、JSON 意外 EOF | 统一归为 `RULE_MODEL_OUTPUT_TRUNCATED`；多单元先二分，单单元以 `16,384` 重试一次 |
 | 内容级耗尽 | 单单元重试后仍无法得到结构结果 | 该单元形成带失败原因的 `UNSUPPORTED`，其他批次继续 |
 | 基础设施失败 | 供应商整体不可用、预算服务不可用、数据库故障 | 保持可重试，不生成完整覆盖账本，不得记为 `UNSUPPORTED` |
 
@@ -73,7 +74,59 @@ Schema 恢复会形成调用放大，且中间结果没有持久化，无法续�
 
 部分成功响应按单元隔离恢复：同一模型响应已经通过校验的单元结果和候选直接保留，只对
 校验失败的单元单独重试，禁止为了一个坏单元递归二分并重跑其余正常单元。错误信息 MUST
-包含可定位的 `unit_id`；同一单元重复返回相同确定性校验错误时立即失败关闭，不再重复同请求。
+包含可定位的 `unit_id`。证据歧义、单元集合不匹配等确定性错误继续立即失败关闭；
+Schema 拒绝与本地契约错误允许最多 2 次反馈重试，且每次请求必须携带上次脱敏错误详情。
+
+#### 3.3.1 输出 token 与截断恢复
+
+- 常规来源单元抽取使用 `8,192` 输出 token；`rule_extract` 发布路由允许的最高输出上限
+  为 `16,384`，但不得把所有正常请求直接提高到该上限。
+- LLM Gateway 在 Schema 校验前/同时识别：`finish_reason=length`、`max_tokens` 或
+  `max_output_tokens`；输出 token 达到请求上限且结构校验失败；JSON 在闭合前出现 EOF。
+  满足任一信号时稳定失败原因为 `RULE_MODEL_OUTPUT_TRUNCATED`，不得再记成
+  `SCHEMA_VALIDATION_FAILED`。
+- 多来源单元请求先按二分策略拆分，不直接放大 token。拆分到单来源单元后，只允许以
+  `16,384` 重试一次；再次截断时该单元安全转为
+  `UNSUPPORTED + RULE_MODEL_OUTPUT_TRUNCATED`。若模型端点/配置拒绝 `16,384`，先在
+  `8,192` 上限内带“精简说明但不省略必需字段”的反馈压缩重试一次；压缩重试仍失败时
+  才转为上述人工处理项，不得拖垮其他单元。
+- 截断重试仍计入来源单元、原始批次和任务级 attempt 预算；已被确定性体检规则覆盖的
+  来源单元不执行高上限重试。
+
+#### 3.3.2 校验反馈重试与安全归一化
+
+- `RULE_MODEL_SCHEMA_REJECTED` 与 `RULE_MODEL_OUTPUT_MALFORMED` 对单来源单元最多
+  重试 2 次。反馈上下文 MUST 明确错误代码与上次具体失败原因，并声明只用于修正字段
+  结构，不得当作新增原文事实。
+- 仅允许空白去除、稳定顺序去重等安全归一化。证据必须仍逐字来自来源单元，专业名称、
+  范围关系、继承依据、提醒受众和规则编译结果不得放宽。
+- 新契约中 `SPECIAL_PLAN` 的特殊计划名称（例如“外培计划”）保留在
+  `major_scope_items.source_name` 与 `special_plan_names`，`major_names` 必须为空；
+  `NAMED_MAJORS` 与 `MAJOR_GROUP` 继续要求 `major_names` 与 DIRECT/INHERITED
+  条目严格一致。历史 schema 已明确把“中外合作办学”写成具体专业名时继续只读兼容，
+  不自动迁移。
+- 原文明确限定招生省份时（如“在京招生”），规则输出
+  `applicable_provinces=["北京"]` 和独立的 `APPLICABILITY` 逐字证据；省份值受中国大陆
+  省级行政区白名单约束。没有省份限制时该数组为空，不得从学校所在地或招生计划推断。
+- 原文只写“外语成绩 / 外语单科成绩”时绑定 `single_subject_scores.外语`；只有明确写
+  “英语成绩 / 英语单科成绩”时才绑定 `single_subject_scores.英语`。缺少实际外语成绩
+  进入补问或 `UNKNOWN`，不得用英语成绩替代。
+- 原文以学院、学部、书院等校内教学单位限定作用对象时，输出
+  `scope_basis=NAMED_ACADEMIC_UNITS`、`academic_unit_names=[学院规范名称]`，且
+  `major_names=[]`。学院名称必须有逐字 `MAJOR_SCOPE` 证据；同一来源单元混有志愿、
+  调剂等不可执行表述和“该学院录取考生的外语单科成绩不得低于 110 分”一类可执行限制
+  时，只抽取后者。学院成员不得在抽取阶段展开，统一留给省份投影。
+- 逐专业 `major_scope_items[].evidence.quote` 在原文中重复时，先在规则顶层已唯一
+  定位的 `MAJOR_SCOPE`（排除项为 `EXCEPTION`）证据区间内做确定性消歧；例如同一专业
+  名称同时出现在两条不同限报列表时，只允许在模型已声明的那条作用范围证据内定位。
+  若区间内仍无法唯一定位，则产生 `EVIDENCE_QUOTE_AMBIGUOUS`，只隔离出错来源单元并
+  携带具体 quote 反馈模型扩展为更长、唯一的原文片段，最多按 policy 反馈重试 2 次；
+  不再因单个单元的歧义把整个原始批次连续二分。仍失败时才将对应子项记为
+  `UNSUPPORTED`。
+- 新主抽取 Prompt 为 `m8_rule_extract_units@v9`，重抽 Prompt 为
+  `m8_rule_reextract_units@v10`，Schema 为
+  `m8_rule_extract_units_v6@v1`。v6 仅在抽取阶段确认学校级特殊计划、省份范围和校内
+  教学单位范围，不在抽取阶段因某省招生计划缺少对应行而阻断；计划匹配统一留给省份投影。
 
 单单元重抽 MUST 从不可变原文和解析结构工件重建并逐项校验单元身份，再恢复原始
 `excluded_plan_backed_subject_units` 计数；该计数是 `unit_snapshot_sha256` 的组成部分，
@@ -166,7 +219,9 @@ Prompt、Schema、模型、Skill 或规则候选契约。
 映射评测，不进入预筛零漏抽分母。
 
 Gateway Schema 校验失败时 MUST 在调用审计的 `error_detail` 中保留经过清理和截断的字段级
-错误，便于定位模型返错字段；原始模型输出可能包含敏感内容，不得落库。
+错误，包括 `validation_path`、失败约束（如 `minItems`/`required`）和来源单元定位信息；
+截断失败 MUST 保存 `finish_reason`、实际输出 token 和请求上限。原始模型输出可能包含敏感
+内容，不得落库。规则审核页 MUST 将上述信息展示为具体中文原因，原始技术详情放在折叠区。
 
 主模型恢复预算 MUST 至少保留 12 次最小余量，用于在结构化输出被输出 token 上限截断时
 继续二分或单条重试。已被确定性体检规则覆盖的单元在模型失败时 MUST NOT 再触发单条重试，

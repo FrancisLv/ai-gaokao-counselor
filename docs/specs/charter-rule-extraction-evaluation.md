@@ -89,7 +89,7 @@ PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
 
 真实评测必须显式传入 `--execute-real`，并同时提供 `--dsn`、`--llm-gateway` 和
 `--config-release-id`；缺任一参数立即失败关闭。默认配置 release 为
-`rel_charter_extract_2025_v19`，主模型路由使用 `deepseek-v4-pro`，预筛路由使用
+`rel_charter_extract_2025_v22`，主模型路由使用 `deepseek-v4-pro`，预筛路由使用
 `deepseek-flash`，预筛以 `SHADOW` 模式运行，因此所有来源单元仍交给主模型，预筛只产生
 可核对的 `SAFE_SKIP` 建议。
 
@@ -127,7 +127,22 @@ data/golden/charter-rule-set-mapping-hunan-2025-v0.1.0-draft/
 - 规则专业在计划中不存在时只产生不适用映射，不改写学校规则；
 - “本专业组”在当前科类对应多个专业组时返回
   `quality_status=PENDING`、`blocking_reason=MAJOR_GROUP_CONTEXT_AMBIGUOUS`；
-- 只有 V1 不支持的特殊计划时返回不可执行的 `UNSUPPORTED_SPECIAL_PLAN`。
+- 只有 V1 不支持的特殊计划时返回不可执行的 `UNSUPPORTED_SPECIAL_PLAN`；
+- 仅适用于北京的特殊计划规则在湖南为 `NOT_APPLICABLE`，不得因审核选择湖南扩围；
+- 空 `major_names` 且非 `ALL_MAJORS_EXPLICIT` 时不得绑定全专业；
+- `special_plan_names` 按计划类型、规范化专业名、公共备注依次匹配；
+- 适用省份内未匹配特殊计划时返回阻断，绑定当前数据修订版的
+  `CONFIRMED_NOT_OFFERED` 后转为 `NOT_APPLICABLE`；数据修订变化后确认失效。
+- `NAMED_ACADEMIC_UNITS` 在抽取阶段保持学校级学院名，不因当前省计划无法展开而阻断；
+  省份投影只在学院成员确认后按“专业名称 + 计划类型”匹配，未确认时返回
+  `PENDING + UNRESOLVED_ACADEMIC_UNIT`；本省无成员专业时返回 `NOT_APPLICABLE`。
+- 北京工业大学案例确认后只命中（203）组的中外合作“电子信息工程”“软件工程”，
+  不得命中（102）组普通“电子信息工程”；不投放确认绑定当前
+  `normalized_unit_name + province + data_revision_id`，且不能覆盖仍存在的成员专业。
+
+新 Prompt/Schema 的评测必须区分“外语单科成绩”和“英语单科成绩”：
+`single_subject_scores.外语` 不得被 `single_subject_scores.英语` 替代。历史 golden
+case 继续按其声明或默认的历史契约只读回归，不用新字段自动改写历史期望。
 
 运行入口：
 

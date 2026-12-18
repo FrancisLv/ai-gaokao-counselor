@@ -61,10 +61,10 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                 "compile_status": "PENDING",
                 "normalized_rule": {
                     "rule_key": "sino_foreign_coop_foreign_lang_min_100",
-                    "required_profile_fields": ["single_subject_scores.英语"],
+                    "required_profile_fields": ["single_subject_scores.外语"],
                     "expression": {
                         "op": "LTE",
-                        "field": "single_subject_scores.英语",
+                        "field": "single_subject_scores.外语",
                         "value": 99,
                     },
                     "scope": {
@@ -1337,13 +1337,17 @@ class CharterExtractionWorkerTests(unittest.TestCase):
     def test_schema_rejection_parses_safe_invalid_unit_ids(self) -> None:
         message, invalid_ids = MODULE.schema_rejection_message(
             "供应商输出不符合已注册 response schema "
+            "[validation_path=$.units[1].required_profile_fields; "
+            "issue=minItems] "
             "[invalid_unit_ids=rsu_111111111111111111111111,"
             "rsu_222222222222222222222222]"
         )
 
         self.assertEqual(
             message,
-            "供应商输出不符合已注册 response schema",
+            "供应商输出不符合已注册 response schema "
+            "[validation_path=$.units[1].required_profile_fields; "
+            "issue=minItems]",
         )
         self.assertEqual(
             invalid_ids,
@@ -1437,6 +1441,8 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             prompt_version="v1",
             schema_key="m8_rule_extract_units_v1",
             schema_version="v1",
+            validation_feedback="上次输出缺少必需字段。",
+            max_tokens=16384,
         )
         stub = FakeStub()
 
@@ -1466,6 +1472,72 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             '"unit_id":"rsu_aaaaaaaaaaaaaaaaaaaaaaaa"',
             stub.request.prompt_variables["units_json"],
         )
+        self.assertEqual(stub.request.max_tokens, 16384)
+        self.assertEqual(
+            stub.request.prompt_variables["validation_feedback"],
+            "上次输出缺少必需字段。",
+        )
+
+    def test_source_unit_adapter_maps_gateway_truncation_and_limit_rejection(
+        self,
+    ) -> None:
+        class TruncatedRpcError(MODULE.grpc.RpcError):
+            def code(self):
+                return MODULE.grpc.StatusCode.FAILED_PRECONDITION
+
+            def details(self):
+                return (
+                    "模型输出达到长度上限，未形成完整结构化结果 "
+                    "[finish_reason=length; output_tokens=8192; "
+                    "max_output_tokens=8192]"
+                )
+
+        class LimitRejectedRpcError(MODULE.grpc.RpcError):
+            def code(self):
+                return MODULE.grpc.StatusCode.INVALID_ARGUMENT
+
+            def details(self):
+                return "供应商拒绝请求参数且确认未计费"
+
+        adapter = MODULE.GatewayRuleModelAdapter(
+            object(),
+            batch_id="batch-id",
+            config_release_id="config-release",
+            session_id="session-id",
+            run_id="run-id",
+        )
+        request = MODULE.RuleModelBatchRequest(
+            request_id="request-digest",
+            attempt_index=1,
+            source_snapshot_sha256="a" * 64,
+            school_name="测试大学",
+            application_year=2025,
+            units=(),
+            profile_fields={},
+            candidate_plan_text="",
+            extraction_skill="",
+            prompt_key="m8_rule_extract_units",
+            prompt_version="v7",
+            schema_key="m8_rule_extract_units_v4",
+            schema_version="v1",
+        )
+        with patch.object(
+            MODULE,
+            "extract_source_units",
+            side_effect=TruncatedRpcError(),
+        ):
+            with self.assertRaisesRegex(
+                MODULE.RuleModelOutputTruncated,
+                "output_tokens=8192",
+            ):
+                adapter.extract_units(request)
+        with patch.object(
+            MODULE,
+            "extract_source_units",
+            side_effect=LimitRejectedRpcError(),
+        ):
+            with self.assertRaises(MODULE.RuleModelOutputLimitUnavailable):
+                adapter.extract_units(replace(request, max_tokens=16384))
 
     def test_prefilter_adapter_uses_independent_route_and_contract(
         self,

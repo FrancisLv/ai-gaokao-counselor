@@ -29,6 +29,10 @@ CONTROLLED_REQUIREMENT_FIELDS = frozenset(
     }
 )
 SINGLE_SUBJECT_SCORE_PREFIX = "single_subject_scores."
+_SINGLE_SUBJECT_EVIDENCE_TERMS: dict[str, tuple[str, ...]] = {
+    "外语": ("外语", "日语", "俄语", "德语", "法语", "西班牙语"),
+    "英语": ("英语",),
+}
 _UNRESTRICTED_MARKERS = ("不限定", "不限", "不受限制", "无限制")
 _VALUE_EVIDENCE_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
     "aptitude.drawing_foundation": {
@@ -284,6 +288,17 @@ def _collect_requirement_evidence_errors(
                 f"{field}: numeric threshold {value!r} is not present in "
                 "evidence"
             )
+        if field.startswith(SINGLE_SUBJECT_SCORE_PREFIX):
+            subject = field[len(SINGLE_SUBJECT_SCORE_PREFIX):]
+            subject_terms = _SINGLE_SUBJECT_EVIDENCE_TERMS.get(
+                subject,
+                (subject,),
+            )
+            if not any(term in text for term in subject_terms):
+                errors.append(
+                    f"{field}: evidence does not identify the "
+                    f"{subject} score subject"
+                )
         return
     errors.append(f"{field}: unsupported requirement kind {kind!r}")
 

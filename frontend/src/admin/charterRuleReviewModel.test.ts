@@ -81,6 +81,11 @@ describe("charter rule review model", () => {
       "当前规则集状态已变化，请刷新后重试",
     );
     expect(
+      humanizeReviewMessage(
+        "ACADEMIC_UNIT_STILL_OFFERED_IN_PROVINCE",
+      ),
+    ).toBe("当前省份招生计划仍包含该学院成员专业，不能确认未投放");
+    expect(
       humanizeReviewMessage("ADVISORY_POLICY_REFERENCE_UNRESOLVED"),
     ).toBe("提醒引用的政策条款尚未完成绑定");
     expect(

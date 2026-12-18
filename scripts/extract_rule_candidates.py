@@ -36,6 +36,10 @@ PROMPT_VERSION = "v9"
 SCHEMA_KEY = "m8_rule_extract_v1"
 SCHEMA_VERSION = "v7"
 DOCUMENT_TYPES = ("charter", "policy", "physical_exam", "university_notice")
+DEFAULT_RULE_EXTRACT_MAX_TOKENS = 8192
+_PROMPTS_WITH_PLAN_CONTEXT = frozenset(
+    {"", "v1", "v2", "v3", "v4", "v5"}
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -364,11 +368,18 @@ def extract_source_units(
         "feedback_context": str(
             getattr(request, "feedback_context", "") or ""
         ),
+        "validation_feedback": str(
+            getattr(request, "validation_feedback", "") or ""
+        ),
     }
-    if request.prompt_version != "v6":
+    if request.prompt_version in _PROMPTS_WITH_PLAN_CONTEXT:
         # v6 之前的 Prompt 仍包含该占位符；新训练/抽取阶段不再提供计划，
         # 因而只传空值保持历史批次可恢复。
         prompt_variables["candidate_plan"] = request.candidate_plan_text
+    max_tokens = int(
+        getattr(request, "max_tokens", 0)
+        or DEFAULT_RULE_EXTRACT_MAX_TOKENS
+    )
     chat_request = llmgw_pb2.ChatRequest(
         trace=common_pb2.Trace(
             trace_id=f"rule-extract-units:{batch_id}",
@@ -383,7 +394,7 @@ def extract_source_units(
             ),
         ),
         temperature=0,
-        max_tokens=8192,
+        max_tokens=max_tokens,
         timeout_ms=0,
         session_id=session_id,
         run_id=run_id,
@@ -404,8 +415,22 @@ def extract_source_units(
         chat_request,
         metadata=(("x-principal-id", PRINCIPAL),),
     )
-    if response.finish_reason == "length":
-        raise ValueError("RULE_MODEL_OUTPUT_TRUNCATED")
+    finish_reason = str(response.finish_reason or "").strip().lower()
+    if finish_reason in {
+        "length",
+        "max_tokens",
+        "max_output_tokens",
+    }:
+        usage = getattr(response, "usage", None)
+        output_tokens = int(
+            getattr(usage, "output_tokens", 0) or 0
+        )
+        raise ValueError(
+            "RULE_MODEL_OUTPUT_TRUNCATED: "
+            f"finish_reason={finish_reason}; "
+            f"output_tokens={output_tokens}; "
+            f"max_output_tokens={max_tokens}"
+        )
     if not response.HasField("structured_output"):
         raise ValueError("rule_extract_units returned no structured output")
     return MessageToDict(

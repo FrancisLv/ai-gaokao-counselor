@@ -7,8 +7,16 @@ from dataclasses import asdict
 from typing import Any, Callable
 
 import charter_physical_rules as physical
+import academic_unit_resolution
 import major_class_resolution
 from charter_major_names import canonical_major_name, ordered_canonical_major_names
+from charter_rule_scope_contract import (
+    canonical_province_name,
+    normalize_academic_unit_name,
+    normalize_academic_unit_names,
+    normalize_special_plan_names,
+    row_matches_special_plan_names,
+)
 from charter_rule_templates import (
     bind_rule_template,
     row_matches_exception_selector,
@@ -35,6 +43,7 @@ BLOCKING_MAJOR_GROUP_CONTEXT_AMBIGUOUS = (
     "MAJOR_GROUP_CONTEXT_AMBIGUOUS"
 )
 BLOCKING_UNSUPPORTED_SPECIAL_PLAN = "UNSUPPORTED_SPECIAL_PLAN"
+BLOCKING_UNRESOLVED_ACADEMIC_UNIT = "UNRESOLVED_ACADEMIC_UNIT"
 
 SAMPLE_PENDING = "PENDING"
 SAMPLE_NOT_REQUIRED = "NOT_REQUIRED"
@@ -86,11 +95,15 @@ def _province_set(values: Any) -> tuple[str, ...]:
         return ()
     if not isinstance(values, (list, tuple, set)):
         raise ValueError("province applicability must be an array")
-    normalized = {
-        str(value).strip()
-        for value in values
-        if str(value).strip()
-    }
+    normalized: set[str] = set()
+    for value in values:
+        raw = str(value).strip()
+        if not raw:
+            continue
+        province = canonical_province_name(raw)
+        if not province:
+            raise ValueError(f"unsupported province applicability: {raw}")
+        normalized.add(province)
     return tuple(sorted(normalized))
 
 
@@ -123,6 +136,7 @@ def normalize_applicability(
 def applicable_plan_provinces(
     template: dict[str, Any],
     plan_rows: list[dict[str, Any]],
+    selected_provinces: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[str, ...]:
     mode, applicable, excluded = normalize_applicability(template)
     plan_provinces = {
@@ -136,6 +150,10 @@ def applicable_plan_provinces(
         selected = plan_provinces.intersection(applicable)
     else:
         selected = plan_provinces.difference(excluded)
+    if selected_provinces is not None:
+        selected = selected.intersection(
+            _province_set(selected_provinces)
+        )
     return tuple(sorted(selected))
 
 
@@ -151,6 +169,12 @@ def plan_snapshot_sha256(plan_rows: list[dict[str, Any]]) -> str:
                 "major_name": str(row.get("major_name") or ""),
                 "major_note": str(row.get("major_note") or ""),
                 "plan_program_type": resolved_plan_program_type(row),
+                "tuition": academic_unit_resolution.row_tuition(row),
+                "application_year": int(
+                    row.get("year")
+                    or row.get("application_year")
+                    or 0
+                ),
             }
             for row in plan_rows
         ),
@@ -163,6 +187,8 @@ def plan_snapshot_sha256(plan_rows: list[dict[str, Any]]) -> str:
             row["major_name"],
             row["major_note"],
             row["plan_program_type"],
+            row["tuition"],
+            row["application_year"],
         ),
     )
     return _sha256_json(normalized)
@@ -176,6 +202,13 @@ def template_snapshot_sha256(template: dict[str, Any]) -> str:
             {
                 str(value)
                 for value in template.get("source_major_names") or []
+                if str(value)
+            }
+        ),
+        "academic_unit_names": sorted(
+            {
+                str(value)
+                for value in template.get("academic_unit_names") or []
                 if str(value)
             }
         ),
@@ -225,6 +258,16 @@ def template_snapshot_sha256(template: dict[str, Any]) -> str:
                         if str(value)
                     }
                 ),
+                "special_plan_names": sorted(
+                    set(
+                        normalize_special_plan_names(
+                            template.get("special_plan_names")
+                        )
+                    )
+                ),
+                "academic_unit_names": normalize_academic_unit_names(
+                    template.get("academic_unit_names")
+                ),
                 "applicability_mode": mode,
                 "applicable_provinces": list(applicable),
                 "excluded_provinces": list(excluded),
@@ -249,6 +292,12 @@ def template_snapshot_sha256(template: dict[str, Any]) -> str:
             ),
             "reason_code": str(template.get("reason_code") or ""),
             "major_selectors": list(template.get("major_names") or []),
+            "special_plan_names": normalize_special_plan_names(
+                template.get("special_plan_names")
+            ),
+            "academic_unit_names": normalize_academic_unit_names(
+                template.get("academic_unit_names")
+            ),
             "applicability_mode": mode,
             "applicable_provinces": list(applicable),
             "excluded_provinces": list(excluded),
@@ -271,6 +320,13 @@ def projection_dependency_sha256(
         str,
         major_class_resolution.MajorClassResolution,
     ] | None = None,
+    academic_unit_resolutions: dict[
+        str,
+        academic_unit_resolution.AcademicUnitResolution,
+    ] | None = None,
+    confirmed_academic_unit_not_offered: set[
+        tuple[str, str, str]
+    ] | None = None,
 ) -> str:
     class_snapshot = {
         name: asdict(resolution)
@@ -278,6 +334,29 @@ def projection_dependency_sha256(
             (major_class_resolutions or {}).items()
         )
     }
+    relevant_academic_unit_names = set(
+        normalize_academic_unit_names(
+            template.get("academic_unit_names")
+        )
+    )
+    academic_unit_snapshot = {
+        name: asdict(resolution)
+        for name, resolution in sorted(
+            (academic_unit_resolutions or {}).items()
+        )
+        if name in relevant_academic_unit_names
+    }
+    relevant_not_offered = sorted(
+        list(value)
+        for value in (
+            confirmed_academic_unit_not_offered or set()
+        )
+        if (
+            value[0] in relevant_academic_unit_names
+            and value[1] == province
+            and value[2] == data_revision_id
+        )
+    )
     return _sha256_json(
         {
             "template_sha256": template_snapshot_sha256(template),
@@ -294,6 +373,12 @@ def projection_dependency_sha256(
             ),
             "major_class_resolution_sha256": _sha256_json(
                 class_snapshot
+            ),
+            "academic_unit_resolution_sha256": _sha256_json(
+                academic_unit_snapshot
+            ),
+            "academic_unit_not_offered_sha256": _sha256_json(
+                relevant_not_offered
             ),
             "plan_snapshot_sha256": plan_snapshot_sha256(plan_rows),
         }
@@ -443,6 +528,38 @@ def projection_sha256_for_binding(
     )
 
 
+def _plan_row_identity(row: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    return (
+        str(row.get("major_group") or ""),
+        str(row.get("major_code") or ""),
+        str(row.get("major_name") or ""),
+        resolved_plan_program_type(row),
+        str(row.get("major_note") or ""),
+    )
+
+
+def _special_plan_matched_rows(
+    binding: dict[str, Any],
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    matched_keys = {
+        (
+            str(offer.get("major_group") or ""),
+            str(offer.get("major_code") or ""),
+        )
+        for offer in binding.get("matched_offers") or []
+    }
+    return [
+        row
+        for row in rows
+        if (
+            str(row.get("major_group") or ""),
+            str(row.get("major_code") or ""),
+        )
+        in matched_keys
+    ]
+
+
 def project_rule_template(
     template: dict[str, Any],
     *,
@@ -454,12 +571,27 @@ def project_rule_template(
         str,
         major_class_resolution.MajorClassResolution,
     ] | None = None,
+    academic_unit_resolutions: dict[
+        str,
+        academic_unit_resolution.AcademicUnitResolution,
+    ] | None = None,
+    confirmed_academic_unit_not_offered: set[
+        tuple[str, str, str]
+    ] | None = None,
+    selected_provinces: list[str] | tuple[str, ...] | None = None,
+    confirmed_special_plan_not_offered_revisions: set[str] | None = None,
 ) -> dict[str, Any]:
     application_year = int(template.get("application_year") or 0)
     if application_year <= 0:
         raise ValueError("template application year is required")
     supported_plan_rows = v1_supported_plan_rows(plan_rows)
-    applicable = set(applicable_plan_provinces(template, plan_rows))
+    applicable = set(
+        applicable_plan_provinces(
+            template,
+            plan_rows,
+            selected_provinces=selected_provinces,
+        )
+    )
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     supported_grouped: dict[
         tuple[str, str, str],
@@ -486,6 +618,10 @@ def project_rule_template(
     bindings = []
     deferred = []
     resolutions = major_class_resolutions or {}
+    academic_resolutions = academic_unit_resolutions or {}
+    not_offered_confirmations = (
+        confirmed_academic_unit_not_offered or set()
+    )
     for province, category, batch in sorted(grouped):
         rows = grouped[(province, category, batch)]
         scope_data_revision_id = str(
@@ -516,7 +652,29 @@ def project_rule_template(
                 )
                 continue
             raise
-        binding_rows = supported_rows or rows
+        scope_basis = str(
+            template.get("source_scope_basis")
+            or template.get("scope_basis")
+            or ""
+        ).strip()
+        special_plan_names = normalize_special_plan_names(
+            template.get("special_plan_names")
+        )
+        academic_unit_names = normalize_academic_unit_names(
+            template.get("academic_unit_names")
+        )
+        is_named_special_plan_scope = (
+            scope_basis == "SPECIAL_PLAN" and bool(special_plan_names)
+        )
+        is_academic_unit_scope = (
+            scope_basis == "NAMED_ACADEMIC_UNITS"
+            and bool(academic_unit_names)
+        )
+        binding_rows = (
+            rows
+            if is_named_special_plan_scope or is_academic_unit_scope
+            else (supported_rows or rows)
+        )
         scope_key = major_class_resolution.resolution_scope_key(
             province=province,
             application_year=application_year,
@@ -533,16 +691,182 @@ def project_rule_template(
                 scope_key,
             )
         )
-        binding = bind_rule_template(
-            expanded_template,
-            plan_rows=binding_rows,
-            rule_set_id=rule_set_id,
-            data_revision_id=scope_data_revision_id,
-            province=province,
-            category=category,
-            batch=batch,
-            province_adapter=adapter,
+        unresolved_academic_unit_names: list[str] = []
+        academic_unit_resolution_ids: list[str] = []
+        academic_unit_diagnostics: list[dict[str, Any]] = []
+        academic_unit_not_offered_names: list[str] = []
+        academic_unit_matched_rows: list[dict[str, Any]] = []
+        academic_unit_matched_supported_rows: list[dict[str, Any]] = []
+        if is_academic_unit_scope:
+            matched_all: dict[tuple[str, ...], dict[str, Any]] = {}
+            for unit_name in academic_unit_names:
+                normalized_unit_name = (
+                    normalize_academic_unit_name(unit_name)
+                )
+                if (
+                    normalized_unit_name,
+                    province,
+                    scope_data_revision_id,
+                ) in not_offered_confirmations:
+                    academic_unit_not_offered_names.append(
+                        normalized_unit_name
+                    )
+                    academic_unit_diagnostics.append(
+                        {
+                            "academic_unit_name": normalized_unit_name,
+                            "status": "NOT_OFFERED_CONFIRMED",
+                            "reason": (
+                                "数据治理已确认当前招生数据修订版"
+                                "未在本省投放该学院"
+                            ),
+                        }
+                    )
+                    continue
+                resolution = academic_resolutions.get(
+                    normalized_unit_name
+                )
+                if (
+                    resolution is None
+                    or not resolution.is_executable
+                    or not resolution.member_offerings
+                ):
+                    unresolved_academic_unit_names.append(
+                        normalized_unit_name
+                    )
+                    academic_unit_diagnostics.append(
+                        {
+                            "academic_unit_name": normalized_unit_name,
+                            "status": (
+                                resolution.status
+                                if resolution is not None
+                                else "MISSING"
+                            ),
+                            "resolution_id": (
+                                resolution.resolution_id
+                                if resolution is not None
+                                else ""
+                            ),
+                            "reason": (
+                                "学院专业集合尚未确认或无法唯一解析"
+                            ),
+                        }
+                    )
+                    continue
+                academic_unit_resolution_ids.append(
+                    resolution.resolution_id
+                )
+                unit_rows = [
+                    row
+                    for row in rows
+                    if any(
+                        academic_unit_resolution.offering_matches_row(
+                            offering, row
+                        )
+                        for offering in resolution.member_offerings
+                    )
+                ]
+                for row in unit_rows:
+                    matched_all[_plan_row_identity(row)] = row
+                academic_unit_diagnostics.append(
+                    {
+                        "academic_unit_name": normalized_unit_name,
+                        "resolution_id": resolution.resolution_id,
+                        "status": resolution.status,
+                        "member_offerings": [
+                            dict(offering)
+                            for offering in resolution.member_offerings
+                        ],
+                        "matched_plan_rows": len(unit_rows),
+                    }
+                )
+            supported_identities = {
+                _plan_row_identity(row) for row in supported_rows
+            }
+            academic_unit_matched_rows = [
+                matched_all[key] for key in sorted(matched_all)
+            ]
+            academic_unit_matched_supported_rows = [
+                row
+                for row in academic_unit_matched_rows
+                if _plan_row_identity(row) in supported_identities
+            ]
+            academic_binder_template = {
+                **expanded_template,
+                "source_scope_basis": "ALL_MAJORS_EXPLICIT",
+                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                "major_names": [],
+                "academic_unit_names": [],
+                "special_plan_names": [],
+                "all_majors_explicit": True,
+            }
+            binding = bind_rule_template(
+                academic_binder_template,
+                plan_rows=academic_unit_matched_supported_rows,
+                rule_set_id=rule_set_id,
+                data_revision_id=scope_data_revision_id,
+                province=province,
+                category=category,
+                batch=batch,
+                province_adapter=adapter,
+            )
+            binding["scope_basis"] = "NAMED_ACADEMIC_UNITS"
+            binding["academic_unit_names"] = academic_unit_names
+            binding["special_plan_names"] = []
+            binding["missing_academic_unit_names"] = []
+        else:
+            binding = bind_rule_template(
+                expanded_template,
+                plan_rows=binding_rows,
+                rule_set_id=rule_set_id,
+                data_revision_id=scope_data_revision_id,
+                province=province,
+                category=category,
+                batch=batch,
+                province_adapter=adapter,
+            )
+        binding["academic_unit_resolution_ids"] = sorted(
+            set(academic_unit_resolution_ids)
         )
+        binding["unresolved_academic_unit_names"] = list(
+            unresolved_academic_unit_names
+        )
+        binding["academic_unit_diagnostics"] = list(
+            academic_unit_diagnostics
+        )
+        binding["academic_unit_not_offered_names"] = list(
+            academic_unit_not_offered_names
+        )
+        binding.setdefault("blocking_reason", "")
+        special_plan_match_status = ""
+        if is_named_special_plan_scope:
+            probe_matched_rows = _special_plan_matched_rows(binding, rows)
+            supported_identities = {
+                _plan_row_identity(row) for row in supported_rows
+            }
+            supported_matched_rows = [
+                row
+                for row in probe_matched_rows
+                if _plan_row_identity(row) in supported_identities
+            ]
+            if supported_matched_rows:
+                binding = bind_rule_template(
+                    expanded_template,
+                    plan_rows=supported_matched_rows,
+                    rule_set_id=rule_set_id,
+                    data_revision_id=scope_data_revision_id,
+                    province=province,
+                    category=category,
+                    batch=batch,
+                    province_adapter=adapter,
+                )
+                special_plan_match_status = "MATCHED"
+            elif probe_matched_rows:
+                special_plan_match_status = "V1_UNSUPPORTED"
+            elif special_plan_names:
+                special_plan_match_status = "NOT_FOUND"
+            else:
+                special_plan_match_status = "MISSING_SELECTOR"
+        binding["special_plan_match_status"] = special_plan_match_status
         dependency_sha256 = projection_dependency_sha256(
             template=template,
             rule_set_id=rule_set_id,
@@ -553,6 +877,10 @@ def project_rule_template(
             plan_rows=rows,
             adapter=adapter,
             major_class_resolutions=resolutions,
+            academic_unit_resolutions=academic_resolutions,
+            confirmed_academic_unit_not_offered=(
+                not_offered_confirmations
+            ),
         )
         binding["unresolved_major_class_names"] = list(
             unresolved_class_names
@@ -565,15 +893,45 @@ def project_rule_template(
                 if str(item.get("resolution_id") or "")
             }
         )
+        academic_unit_special_plan_only = (
+            is_academic_unit_scope
+            and bool(academic_unit_matched_rows)
+            and not academic_unit_matched_supported_rows
+        )
+        academic_unit_unresolved = bool(
+            unresolved_academic_unit_names
+        )
         unsupported_special_plan_only = (
-            not supported_rows
+            is_named_special_plan_scope
+            and special_plan_match_status != "MATCHED"
+        ) or (
+            not is_named_special_plan_scope
+            and not is_academic_unit_scope
+            and not supported_rows
             and any(
                 resolved_plan_program_type(row) != PLAN_PROGRAM_NORMAL
                 for row in rows
             )
+        ) or academic_unit_special_plan_only
+        confirmed_special_plan_not_offered = (
+            is_named_special_plan_scope
+            and special_plan_match_status == "NOT_FOUND"
+            and scope_data_revision_id
+            in (confirmed_special_plan_not_offered_revisions or set())
+        )
+        if confirmed_special_plan_not_offered:
+            unsupported_special_plan_only = False
+        empty_major_selector = (
+            not is_named_special_plan_scope
+            and not is_academic_unit_scope
+            and not list(expanded_template.get("major_names") or [])
+            and scope_basis
+            not in {"ALL_MAJORS_EXPLICIT", "MAJOR_GROUP"}
+            and not bool(expanded_template.get("all_majors_explicit"))
         )
         major_group_context_ambiguous = (
             not unsupported_special_plan_only
+            and not empty_major_selector
             and _major_group_requires_single_context(template)
             and len(_distinct_major_groups(binding_rows)) > 1
         )
@@ -588,7 +946,67 @@ def project_rule_template(
             binding["blocking_reason"] = (
                 BLOCKING_UNSUPPORTED_SPECIAL_PLAN
             )
+            if special_plan_match_status in {
+                "V1_UNSUPPORTED",
+                "MISSING_SELECTOR",
+            }:
+                binding["missing_reason"] = (
+                    "仅命中当前版本不支持的专项计划或特殊类型"
+                    if special_plan_match_status
+                    == "V1_UNSUPPORTED"
+                    else "规则缺少有效专业或特殊计划范围选择器"
+                )
+            elif academic_unit_special_plan_only:
+                binding["missing_reason"] = (
+                    "校内教学单位成员仅命中当前版本不支持的专项计划"
+                    "专业组"
+                )
             quality_status = QUALITY_UNSUPPORTED_SPECIAL_PLAN
+            sample_status = SAMPLE_NOT_REQUIRED
+        elif confirmed_special_plan_not_offered:
+            binding["status"] = "NO_MATCH"
+            binding["matched_major_codes"] = []
+            binding["matched_offers"] = []
+            binding["matched_major_names"] = []
+            binding["missing_major_names"] = []
+            binding["ambiguous_major_names"] = []
+            binding["exception_clusters"] = []
+            binding["blocking_reason"] = ""
+            binding["missing_reason"] = (
+                "审核员已确认本省当前招生计划未投放该特殊计划"
+            )
+            binding["special_plan_not_offered_confirmed"] = True
+            quality_status = QUALITY_NOT_APPLICABLE
+            sample_status = SAMPLE_NOT_REQUIRED
+        elif academic_unit_unresolved:
+            binding["status"] = (
+                "PARTIAL"
+                if binding.get("matched_offers")
+                else "NO_MATCH"
+            )
+            binding["blocking_reason"] = (
+                BLOCKING_UNRESOLVED_ACADEMIC_UNIT
+            )
+            binding["missing_reason"] = (
+                "校内教学单位专业集合尚未确认或无法唯一解析："
+                + "、".join(unresolved_academic_unit_names)
+            )
+            quality_status = "PENDING"
+            sample_status = SAMPLE_NOT_REQUIRED
+        elif empty_major_selector:
+            binding["status"] = "NO_MATCH"
+            binding["matched_major_codes"] = []
+            binding["matched_offers"] = []
+            binding["matched_major_names"] = []
+            binding["missing_major_names"] = []
+            binding["ambiguous_major_names"] = []
+            binding["exception_clusters"] = []
+            binding["blocking_reason"] = "EMPTY_MAJOR_SELECTOR"
+            binding["missing_reason"] = (
+                "规则没有有效专业或特殊计划范围选择器，"
+                "不得解释为全部专业"
+            )
+            quality_status = "PENDING"
             sample_status = SAMPLE_NOT_REQUIRED
         elif major_group_context_ambiguous:
             binding["status"] = "NO_MATCH"
@@ -614,6 +1032,19 @@ def project_rule_template(
                     binding=binding,
                     rule_type=str(template.get("rule_type") or ""),
                 )
+            if (
+                is_academic_unit_scope
+                and not binding.get("matched_offers")
+            ):
+                binding["missing_reason"] = (
+                    "本省当前招生计划未投放该学院任何成员专业"
+                )
+                if (
+                    academic_unit_not_offered_names
+                    and len(academic_unit_not_offered_names)
+                    == len(academic_unit_names)
+                ):
+                    binding["academic_unit_not_offered_confirmed"] = True
         projection_sha256 = projection_sha256_for_binding(
             dependency_sha256,
             binding,

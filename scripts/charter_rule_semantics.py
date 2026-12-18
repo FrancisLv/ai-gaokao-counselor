@@ -114,6 +114,12 @@ def canonical_major_scope(
             "major_names": _sorted_normalized_strings(
                 template.get("major_names")
             ),
+            "academic_unit_names": _sorted_normalized_strings(
+                template.get("academic_unit_names")
+            ),
+            "special_plan_names": _sorted_normalized_strings(
+                template.get("special_plan_names")
+            ),
             "excluded_major_selectors": _sorted_normalized_strings(
                 template.get("excluded_major_selectors")
             ),
@@ -148,11 +154,26 @@ def canonical_major_scope(
             "major_names": _sorted_normalized_strings(
                 rule.get("major_names")
             ),
+            "academic_unit_names": _sorted_normalized_strings(
+                rule.get("academic_unit_names")
+            ),
+            "special_plan_names": _sorted_normalized_strings(
+                rule.get("special_plan_names")
+            ),
             "excluded_major_names": _sorted_normalized_strings(
                 rule.get("excluded_major_names")
             ),
             "all_majors_explicit": (
                 scope_basis == "ALL_MAJORS_EXPLICIT"
+            ),
+            "applicability_mode": str(
+                rule.get("applicability_mode") or ""
+            ),
+            "applicable_provinces": _sorted_normalized_strings(
+                rule.get("applicable_provinces")
+            ),
+            "excluded_provinces": _sorted_normalized_strings(
+                rule.get("excluded_provinces")
             ),
             "province": str(scope.get("province") or "").strip(),
         }

@@ -186,6 +186,7 @@ const BACKFILL_FIELD_SPECS: Record<string, BackfillFieldSpec> = {
       "生物",
       "思想政治",
       "地理",
+      "外语",
     ].map((subject) => [
       `single_subject_scores.${subject}`,
       {

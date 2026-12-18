@@ -24,6 +24,7 @@ from charter_rule_prefilter import (
     RULE_PREFILTER_SCHEMA_KEY,
     RULE_PREFILTER_SCHEMA_VERSION,
 )
+from charter_rule_scope_contract import MAINLAND_PROVINCES
 
 
 PRICE_TABLE = "deepseek-2026-11-21-peak-v1"
@@ -46,11 +47,11 @@ RULE_EXTRACT_PROMPT_VERSION = "v9"
 RULE_EXTRACT_SCHEMA_KEY = "m8_rule_extract_v1"
 RULE_EXTRACT_SCHEMA_VERSION = "v7"
 RULE_EXTRACT_UNITS_PROMPT_KEY = "m8_rule_extract_units"
-RULE_EXTRACT_UNITS_PROMPT_VERSION = "v6"
-RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v4"
+RULE_EXTRACT_UNITS_PROMPT_VERSION = "v9"
+RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v6"
 RULE_EXTRACT_UNITS_SCHEMA_VERSION = "v1"
 RULE_REEXTRACT_UNITS_PROMPT_KEY = "m8_rule_reextract_units"
-RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v7"
+RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v10"
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
@@ -169,7 +170,9 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "audience_field、audience_values 和逐字 evidence；不能输出专业计划代码。"
     "NOT_RELEVANT 用于与报考录取资格无关的内容；"
     "仅规定填报某专业志愿、服从调剂、志愿顺序等申请或录取操作，"
-    "不形成考生资格规则，必须返回 NOT_RELEVANT。"
+    "不形成考生资格规则，必须返回 NOT_RELEVANT；"
+    "但同一来源单元同时含可执行硬性资格要求时，必须保留并抽取硬性要求，"
+    "不能因其中含志愿或调剂操作而丢弃可执行限制。"
     "无法由允许画像字段准确表达时返回 UNSUPPORTED 并说明原因。"
     "本任务不提供招生计划；不得因为缺少专业代码、专业组或招生计划专业"
     "而返回 UNSUPPORTED。只依据原文判断条件和专业名称。"
@@ -177,9 +180,23 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "每条规则必须提供一条或多条 evidence，source_unit_id 必须来自本请求，"
     "quote 必须逐字出现在该单元 text 中，context_text 只能帮助解析指代，"
     "不得作为当前单元证据。evidence.role 只能使用 CONDITION、MAJOR_SCOPE、"
-    "EXCEPTION、SUPPORT。scope_basis 为 NAMED_MAJORS、MAJOR_GROUP 或 "
-    "SPECIAL_PLAN 时，必须至少提供一条 MAJOR_SCOPE 证据；该 quote 必须明确"
-    "包含对应的专业名称、专业组或特殊计划表述，不能只引用条件句。"
+    "APPLICABILITY、EXCEPTION、SUPPORT。scope_basis 为 NAMED_MAJORS、MAJOR_GROUP、"
+    "NAMED_ACADEMIC_UNITS 或 SPECIAL_PLAN 时，必须至少提供一条 MAJOR_SCOPE 证据；"
+    "该 quote 必须明确"
+    "包含对应的专业名称、专业组、校内教学单位或特殊计划表述，不能只引用条件句。"
+    "scope_basis=SPECIAL_PLAN 时，特殊计划名称（例如“外培计划”）只能保留在"
+    "major_scope_items 的 source_name 和 special_plan_names 中，不得当作专业名称；"
+    "major_names 必须为空数组，special_plan_names 必须与 DIRECT/INHERITED 范围条目的"
+    "完整规范名称一致。非 SPECIAL_PLAN 时必须输出 special_plan_names 为空数组。"
+    "原文明确限定招生省份时（如“在京招生”），applicable_provinces 只填写中国大陆"
+    "省级行政区规范简称（如“北京”），并增加 role=APPLICABILITY 的逐字证据；"
+    "证据可以写“北京市”或“在京”，但不得从学校所在地、招生计划或常识推断省份。"
+    "原文没有省份限制时 applicable_provinces 必须为空数组。"
+    "scope_basis=NAMED_ACADEMIC_UNITS 时，原文以学院、学部、书院等校内教学单位"
+    "作为对象（例如“北京工业大学北京-都柏林国际学院”），academic_unit_names 必须填写"
+    "完整规范名称且与 DIRECT/INHERITED 范围条目一致，major_names 和 "
+    "special_plan_names 必须为空数组；不得把学院名称当作专业名称。"
+    "非 NAMED_ACADEMIC_UNITS 时必须输出 academic_unit_names 为空数组。"
     "scope_basis 为 ALL_MAJORS_EXPLICIT 时，也必须提供明确“所有专业/全校专业/"
     "不限专业/全体新生/新生入学后/学校公共外语”等全校范围的 MAJOR_SCOPE 证据。"
     "若健康提醒通过“相关专业”等表述转引已收录的官方政策，且原文既未列出"
@@ -188,14 +205,16 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "只记录准确的 CONDITION 原文，由服务端确定性绑定政策条款。"
     "不得补造原文没有的学校、专业、数值或条件。"
     "scope_basis、major_names 和 major_scope_items 只记录原文专业范围语义；"
-    "专业代码绑定由确定性代码完成。major_names 必须等于 DIRECT 与 INHERITED "
-    "条目中的 source_name 并集，EXCLUDED 与 ALL_MAJORS 不得混入 major_names。"
+    "专业代码绑定由确定性代码完成。SPECIAL_PLAN 和 NAMED_ACADEMIC_UNITS 的 "
+    "major_names 必须为空；其他 scope_basis 下，major_names 必须等于 "
+    "DIRECT 与 INHERITED 条目中的 "
+    "source_name 并集，EXCLUDED 与 ALL_MAJORS 不得混入 major_names。"
     "major_scope_items 必须逐项说明范围关系：DIRECT 是当前条件直接点名的专业，"
     "INHERITED 是当前条件通过“除上述第 N 条、除同…”等显式引用承接的范围，"
     "EXCLUDED 是明确从范围中排除的专业，ALL_MAJORS 是原文明确全部专业。"
     "每个范围条目都必须带自己的原文 evidence；INHERITED 还必须填写 inherits_from，"
     "不得仅凭“色盲通常包含色弱”等常识推断继承。"
-    "LLM 只提出原文专业名称，不得展开专业类，不得改写成招生计划专业名称。"
+    "LLM 只提出原文专业名称或校内教学单位名称，不得展开专业类，不得改写成招生计划专业名称。"
     "规则不得输出 scope、major_group、major_code 或 major_codes；"
     "甚至原文给出代码时，也只能记录原文专业名称和范围依据。"
     "required_profile_fields 必须与 requirement 实际引用字段完全一致。"
@@ -213,7 +232,11 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "ALLOWED_VALUES foreign_language [\"英语\"]；"
     "不得色盲应写 FORBIDDEN_VALUES physical_exam.color_vision "
     "[\"COLOR_BLIND\"]；英语成绩不低于100分应写 "
-    "MIN_VALUE single_subject_scores.英语 100；只招应届毕业生应写 "
+    "MIN_VALUE single_subject_scores.英语 100；外语成绩不低于120分"
+    "（原文只写“外语单科成绩”或“外语成绩”）应写 "
+    "MIN_VALUE single_subject_scores.外语 120，不得改写成英语；"
+    "只有原文明确写“英语成绩/英语单科成绩”时才使用 "
+    "single_subject_scores.英语；只招应届毕业生应写 "
     "ALLOWED_VALUES graduate_status [\"FRESH\"]。"
     "原文明确不限或不限定外语语种且没有其他限制时，不得生成规则。"
     "无法可靠映射到 requirement 类型时返回 UNSUPPORTED，不得自行猜测。"
@@ -229,6 +252,8 @@ RULE_EXTRACT_UNITS_USER = (
     "本次固定规则抽取 Skill（仅作判断规范，不是学校规则事实）：\n"
     "{{extraction_skill}}。"
     "待处理来源单元 JSON；每项都必须返回恰好一个处置：\n{{units_json}}"
+    "上次输出校验反馈（空字符串表示首次抽取；只用于修正字段结构，"
+    "不得作为新增规则事实）：\n{{validation_feedback}}"
 )
 
 RULE_PREFILTER_SYSTEM = (
@@ -770,6 +795,9 @@ def rule_extract_units_schema() -> dict:
         "requirement",
         "scope_basis",
         "major_names",
+        "academic_unit_names",
+        "special_plan_names",
+        "applicable_provinces",
         "major_scope_items",
         "evidence",
     ]
@@ -812,6 +840,7 @@ def rule_extract_units_schema() -> dict:
                     "enum": [
                         "CONDITION",
                         "MAJOR_SCOPE",
+                        "APPLICABILITY",
                         "EXCEPTION",
                         "SUPPORT",
                     ],
@@ -825,6 +854,7 @@ def rule_extract_units_schema() -> dict:
             "ALL_MAJORS_EXPLICIT",
             "NAMED_MAJORS",
             "MAJOR_GROUP",
+            "NAMED_ACADEMIC_UNITS",
             "SPECIAL_PLAN",
             "UNKNOWN",
         ],
@@ -835,6 +865,69 @@ def rule_extract_units_schema() -> dict:
         "uniqueItems": True,
         "items": {"type": "string", "minLength": 1, "maxLength": 128},
     }
+    rule_schema["properties"]["academic_unit_names"] = {
+        "type": "array",
+        "maxItems": 16,
+        "uniqueItems": True,
+        "items": {"type": "string", "minLength": 1, "maxLength": 128},
+    }
+    rule_schema["properties"]["special_plan_names"] = {
+        "type": "array",
+        "maxItems": 16,
+        "uniqueItems": True,
+        "items": {"type": "string", "minLength": 1, "maxLength": 128},
+    }
+    rule_schema["properties"]["applicable_provinces"] = {
+        "type": "array",
+        "maxItems": len(MAINLAND_PROVINCES),
+        "uniqueItems": True,
+        "items": {
+            "type": "string",
+            "enum": list(MAINLAND_PROVINCES),
+        },
+    }
+    rule_schema["allOf"] = [
+        {
+            "if": {
+                "properties": {
+                    "scope_basis": {"const": "SPECIAL_PLAN"},
+                },
+                "required": ["scope_basis"],
+            },
+            "then": {
+                "properties": {
+                    "major_names": {"maxItems": 0},
+                    "special_plan_names": {"minItems": 1},
+                    "academic_unit_names": {"maxItems": 0},
+                },
+            },
+            "else": {
+                "properties": {
+                    "special_plan_names": {"maxItems": 0},
+                },
+            },
+        },
+        {
+            "if": {
+                "properties": {
+                    "scope_basis": {"const": "NAMED_ACADEMIC_UNITS"},
+                },
+                "required": ["scope_basis"],
+            },
+            "then": {
+                "properties": {
+                    "major_names": {"maxItems": 0},
+                    "special_plan_names": {"maxItems": 0},
+                    "academic_unit_names": {"minItems": 1},
+                },
+            },
+            "else": {
+                "properties": {
+                    "academic_unit_names": {"maxItems": 0},
+                },
+            },
+        },
+    ]
     scope_item_evidence_schema = {
         "type": "array",
         "minItems": 1,
@@ -1455,7 +1548,7 @@ def main() -> None:
                 "rule-extract-deepseek-v1",
                 PRIMARY_MODEL,
                 [FALLBACK_MODEL],
-                8192,
+                16384,
                 120_000,
                 2,
                 ("PUBLIC_DATA",),

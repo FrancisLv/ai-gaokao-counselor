@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from charter_rule_semantics import (
     SEMANTIC_RULES_VERSION_V2,
+    canonical_major_scope,
     canonical_expression,
     deduplicate_rule_semantics,
 )
@@ -131,6 +132,51 @@ class CharterRuleSemanticsTests(unittest.TestCase):
         self.assertTrue(
             all(group["semantic_identity_version"] == "semantic-rules-v2"
                 for group in groups)
+        )
+
+    def test_special_plan_and_province_scope_enter_semantic_identity(
+        self,
+    ) -> None:
+        first = {
+            "normalized_rule": {
+                "scope_basis": "SPECIAL_PLAN",
+                "major_names": [],
+                "special_plan_names": ["外培计划"],
+                "applicable_provinces": ["北京"],
+                "applicability_mode": "LISTED_PROVINCES",
+                "scope": {},
+            }
+        }
+        different_plan = {
+            "normalized_rule": {
+                **first["normalized_rule"],
+                "special_plan_names": ["高校专项计划"],
+            }
+        }
+        different_province = {
+            "normalized_rule": {
+                **first["normalized_rule"],
+                "applicable_provinces": ["湖南"],
+            }
+        }
+
+        first_scope = canonical_major_scope(
+            first,
+            identity_version=SEMANTIC_RULES_VERSION_V2,
+        )
+        self.assertNotEqual(
+            first_scope,
+            canonical_major_scope(
+                different_plan,
+                identity_version=SEMANTIC_RULES_VERSION_V2,
+            ),
+        )
+        self.assertNotEqual(
+            first_scope,
+            canonical_major_scope(
+                different_province,
+                identity_version=SEMANTIC_RULES_VERSION_V2,
+            ),
         )
 
 
