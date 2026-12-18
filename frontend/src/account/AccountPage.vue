@@ -4,7 +4,6 @@ import { onMounted, ref } from "vue";
 import {
   changePassword,
   deleteAccount,
-  GatewayError,
   getAccount,
   logoutAccount,
   regenerateRecoveryCodes,
@@ -12,6 +11,11 @@ import {
   updateAccount,
 } from "../api/gateway";
 import type { Account } from "../api/gateway";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import WorkspaceSidebar from "../components/WorkspaceSidebar.vue";
 
 const account = ref<Account | null>(null);
@@ -22,40 +26,42 @@ const recoveryCodes = ref<string[]>([]);
 const deletionConfirmation = ref("");
 const busy = ref(false);
 const sensitiveBusy = ref(false);
-const error = ref("");
 const notice = ref("");
+const recoveryValidationError = ref("");
+const deletionValidationError = ref("");
 const sensitiveFeedback = ref("");
 const sensitiveFeedbackError = ref(false);
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("user"),
+});
 
 onMounted(async () => {
   try {
     account.value = (await getAccount()).account;
     nickname.value = account.value.nickname;
   } catch (cause) {
-    if (cause instanceof GatewayError && cause.status === 401) {
-      location.replace(`/login.html?return=${encodeURIComponent("/account.html")}`);
-      return;
-    }
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, "加载账号信息失败");
   }
 });
 
 async function saveNickname(): Promise<void> {
-  error.value = "";
   notice.value = "";
   busy.value = true;
   try {
     account.value = (await updateAccount(nickname.value)).account;
     notice.value = "昵称已更新。";
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, "保存昵称失败");
   } finally {
     busy.value = false;
   }
 }
 
 async function savePassword(): Promise<void> {
-  error.value = "";
   notice.value = "";
   busy.value = true;
   try {
@@ -64,7 +70,7 @@ async function savePassword(): Promise<void> {
     newPassword.value = "";
     notice.value = "密码已修改，其他设备已退出。";
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, "修改密码失败");
   } finally {
     busy.value = false;
   }
@@ -76,31 +82,33 @@ async function logout(): Promise<void> {
 }
 
 async function renewRecoveryCodes(): Promise<void> {
+  recoveryValidationError.value = "";
   if (!currentPassword.value) {
-    error.value = "请先输入当前密码。";
+    recoveryValidationError.value =
+      "请先在上方“修改密码”区域输入当前密码。";
     return;
   }
-  error.value = "";
   try {
     recoveryCodes.value = await regenerateRecoveryCodes(currentPassword.value);
     notice.value = "旧恢复码已作废，请立即保存新恢复码。";
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, "重新生成恢复码失败");
   }
 }
 
 async function removeAccount(): Promise<void> {
+  deletionValidationError.value = "";
   if (!currentPassword.value || deletionConfirmation.value !== "删除账号") {
-    error.value = "请输入当前密码并键入“删除账号”。";
+    deletionValidationError.value =
+      "请输入当前密码，并完整键入“删除账号”。";
     return;
   }
   if (!confirm("账户删除不可恢复，确定继续吗？")) return;
-  error.value = "";
   try {
     await deleteAccount(currentPassword.value, deletionConfirmation.value);
     location.assign("/login.html");
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, "删除账号失败");
   }
 }
 
@@ -165,7 +173,6 @@ async function revokeSensitive(): Promise<void> {
             </div>
           </header>
 
-          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
           <p v-if="notice" class="form-notice" role="status">{{ notice }}</p>
 
           <div class="account-settings-grid">
@@ -218,6 +225,13 @@ async function revokeSensitive(): Promise<void> {
               <button class="secondary-button" @click="renewRecoveryCodes">
                 重新生成恢复码
               </button>
+              <p
+                v-if="recoveryValidationError"
+                class="form-error"
+                role="alert"
+              >
+                {{ recoveryValidationError }}
+              </p>
               <pre v-if="recoveryCodes.length" class="recovery-code-grid">{{
                 recoveryCodes.join("\n")
               }}</pre>
@@ -258,6 +272,13 @@ async function revokeSensitive(): Promise<void> {
                 键入“删除账号”确认
                 <input v-model="deletionConfirmation" autocomplete="off" />
               </label>
+              <p
+                v-if="deletionValidationError"
+                class="form-error"
+                role="alert"
+              >
+                {{ deletionValidationError }}
+              </p>
               <button class="secondary-button danger" @click="removeAccount">
                 永久删除账号
               </button>
@@ -266,5 +287,9 @@ async function revokeSensitive(): Promise<void> {
         </section>
       </div>
     </section>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

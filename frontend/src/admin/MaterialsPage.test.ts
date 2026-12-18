@@ -932,8 +932,46 @@ describe("charter materials admin", () => {
       .find((button) => button.text() === "自动识别并导入")!;
     await upload.trigger("click");
     await vi.waitFor(() => {
-      expect(wrapper.text()).toContain("无法识别学校、报考年");
+      const dialog = document.body.querySelector('[role="alertdialog"]');
+      expect(dialog?.querySelector("h2")?.textContent).toBe("章程导入失败");
+      expect(dialog?.querySelector("#operation-error-message")?.textContent)
+        .toContain("无法识别学校、报考年");
+      expect(
+        dialog?.querySelector(".operation-error-technical")?.hasAttribute(
+          "open",
+        ),
+      ).toBe(false);
     });
+    wrapper.unmount();
+  });
+
+  it("shows file selection validation beside the upload control", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({ imports: [] });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自动识别并导入")!
+      .trigger("click");
+
+    expect(wrapper.get(".admin-field-error").text()).toContain(
+      "请先选择章程文件",
+    );
+    expect(wrapper.find(".admin-alert.success").exists()).toBe(false);
+    expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
     wrapper.unmount();
   });
 

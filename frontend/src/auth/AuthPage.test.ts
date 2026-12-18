@@ -15,6 +15,31 @@ afterEach(() => {
 });
 
 describe("invite account registration", () => {
+  it("shows login failure in a blocking dialog", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ message: "LOGIN_INVALID" }, 401)),
+    );
+    const wrapper = mount(AuthPage, { attachTo: document.body });
+    const inputs = wrapper.findAll("input");
+    await inputs[0].setValue("candidate");
+    await inputs[1].setValue("wrong password");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    const dialog = document.body.querySelector('[role="alertdialog"]');
+    expect(dialog?.querySelector("h2")?.textContent).toBe("登录失败");
+    expect(
+      dialog?.querySelector("#operation-error-message")?.textContent,
+    ).toContain("用户名或密码不正确");
+    expect(
+      dialog?.querySelector(".operation-error-technical")?.hasAttribute(
+        "open",
+      ),
+    ).toBe(false);
+    wrapper.unmount();
+  });
+
   it("shows recovery codes once and requires explicit confirmation", async () => {
     const codes = Array.from({ length: 10 }, (_, index) =>
       `CODE${index}-VALUE`,

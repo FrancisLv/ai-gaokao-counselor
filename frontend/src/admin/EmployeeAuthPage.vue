@@ -7,6 +7,8 @@ import {
   loginEmployee,
   setupEmployeeAccount,
 } from "../api/gateway";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import { useOperationErrorDialog } from "../components/operationError";
 
 const params = new URLSearchParams(location.search);
 const setupToken = ref(params.get("token") ?? "");
@@ -27,7 +29,7 @@ const useRecoveryCode = ref(false);
 const mfaRequired = ref(true);
 const authModeLoaded = ref(false);
 const busy = ref(false);
-const error = ref("");
+const formError = ref("");
 const setupResult = ref<{
   mfaRequired: boolean;
   totpSecret: string;
@@ -35,6 +37,14 @@ const setupResult = ref<{
   recoveryCodes: string[];
 } | null>(null);
 const setupSaved = ref(false);
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: "",
+  sessionExpiry: false,
+});
 
 onMounted(async () => {
   try {
@@ -47,7 +57,7 @@ onMounted(async () => {
 });
 
 async function submitLogin(): Promise<void> {
-  error.value = "";
+  formError.value = "";
   busy.value = true;
   try {
     await loginEmployee({
@@ -60,16 +70,19 @@ async function submitLogin(): Promise<void> {
     });
     location.assign(returnTo.value);
   } catch (cause) {
-    error.value = employeeLoginError(cause);
+    showOperationError(cause, "登录管理后台失败", {
+      humanize: employeeLoginError,
+      sessionExpiry: false,
+    });
   } finally {
     busy.value = false;
   }
 }
 
 async function submitSetup(): Promise<void> {
-  error.value = "";
+  formError.value = "";
   if (password.value !== passwordConfirm.value) {
-    error.value = "两次输入的密码不一致";
+    formError.value = "两次输入的密码不一致。";
     return;
   }
   busy.value = true;
@@ -85,7 +98,10 @@ async function submitSetup(): Promise<void> {
       recoveryCodes: result.recoveryCodes,
     };
   } catch (cause) {
-    error.value = employeeSetupError(cause);
+    showOperationError(cause, "设置员工账号失败", {
+      humanize: employeeSetupError,
+      sessionExpiry: false,
+    });
   } finally {
     busy.value = false;
   }
@@ -174,8 +190,6 @@ function employeeSetupError(cause: unknown): string {
           <h1>{{ isSetup ? "设置员工账号" : "登录管理后台" }}</h1>
         </div>
       </header>
-
-      <p v-if="error" class="admin-alert error" role="alert">{{ error }}</p>
 
       <form
         v-if="!isSetup"
@@ -276,6 +290,9 @@ function employeeSetupError(cause: unknown): string {
             required
           />
         </label>
+        <p v-if="formError" class="admin-field-error" role="alert">
+          {{ formError }}
+        </p>
         <button class="primary-button" type="submit" :disabled="busy">
           {{ busy ? "正在设置…" : "设置并绑定动态口令" }}
         </button>
@@ -330,5 +347,9 @@ function employeeSetupError(cause: unknown): string {
         <small>管理后台仅限内部员工访问</small>
       </footer>
     </section>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

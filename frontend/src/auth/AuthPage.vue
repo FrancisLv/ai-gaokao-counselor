@@ -6,6 +6,8 @@ import {
   registerAccount,
   resetPassword,
 } from "../api/gateway";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import { useOperationErrorDialog } from "../components/operationError";
 
 type Mode = "login" | "register" | "reset";
 
@@ -19,8 +21,15 @@ const guardianAck = ref(false);
 const recoveryCodes = ref<string[]>([]);
 const codesSaved = ref(false);
 const busy = ref(false);
-const error = ref("");
 const notice = ref("");
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: "",
+  sessionExpiry: false,
+});
 const returnTo = computed(() => {
   const value = new URLSearchParams(location.search).get("return");
   return value?.startsWith("/") && !value.startsWith("//") ? value : "/";
@@ -28,12 +37,12 @@ const returnTo = computed(() => {
 
 function switchMode(next: Mode): void {
   mode.value = next;
-  error.value = "";
+  clearOperationError();
   notice.value = "";
 }
 
 async function submit(): Promise<void> {
-  error.value = "";
+  clearOperationError();
   notice.value = "";
   busy.value = true;
   try {
@@ -62,7 +71,15 @@ async function submit(): Promise<void> {
     });
     recoveryCodes.value = result.recoveryCodes;
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(
+      cause,
+      mode.value === "login"
+        ? "登录失败"
+        : mode.value === "reset"
+          ? "重置密码失败"
+          : "注册失败",
+      { sessionExpiry: false },
+    );
   } finally {
     busy.value = false;
   }
@@ -238,7 +255,6 @@ function downloadRecoveryCodes(): void {
             <input v-model="guardianAck" type="checkbox" required />
             我确认本人已成年，或已取得监护人同意
           </label>
-          <p v-if="error" class="form-error">{{ error }}</p>
           <p v-if="notice" class="form-notice">{{ notice }}</p>
           <button class="primary-button" type="submit" :disabled="busy">
             {{ busy ? "处理中…" : mode === "login" ? "登录" : mode === "register" ? "注册" : "重设密码" }}
@@ -262,5 +278,9 @@ function downloadRecoveryCodes(): void {
         </p>
       </div>
     </section>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

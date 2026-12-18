@@ -41,6 +41,11 @@ import type {
   CharterRuleReviewFeedback,
   CharterRuleReviewSourceUnit,
 } from "../api/types";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import AdminHeader from "./AdminHeader.vue";
 import ClauseEvidenceDisclosure from "./ClauseEvidenceDisclosure.vue";
 import RuleBindingSamplingPanel from "./RuleBindingSamplingPanel.vue";
@@ -95,10 +100,21 @@ const parseDiagnosticFilter = ref<"ALL" | "BLOCKER" | "WARNING" | "INFO">(
 const skillOpen = ref(false);
 const samplingOpen = ref(false);
 const busy = ref(false);
-const error = ref("");
+const backgroundError = ref("");
+const provinceValidationError = ref("");
+const completeReviewError = ref("");
 const ruleSetContextFailed = ref(false);
 const notice = ref("");
 const authRequired = ref(false);
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("admin"),
+  humanize: (cause, message) =>
+    humanizeReviewMessage(cause instanceof Error ? cause.message : message),
+});
 const feedbackKind = ref<
   "WRONG_RULE" | "MISSING_RULE" | "MISSING_ADVISORY" | ""
 >("");
@@ -600,7 +616,9 @@ function openSampling(): void {
 
 async function closeSampling(): Promise<void> {
   samplingOpen.value = false;
-  if (selectedBatch.value) await run(loadRuleSetContext);
+  if (selectedBatch.value) {
+    await run(loadRuleSetContext, "读取规则集状态失败");
+  }
 }
 
 function sourceUnitClause(
@@ -655,19 +673,18 @@ function sourceUnitClause(
   };
 }
 
-async function run(action: () => Promise<void>): Promise<void> {
+async function run(
+  action: () => Promise<void>,
+  title = "操作失败",
+): Promise<void> {
   busy.value = true;
-  error.value = "";
   try {
     await action();
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 401) {
       authRequired.value = true;
-    } else {
-      error.value = humanizeReviewMessage(
-        cause instanceof Error ? cause.message : String(cause),
-      );
     }
+    showOperationError(cause, title);
   } finally {
     busy.value = false;
   }
@@ -1122,7 +1139,7 @@ async function loadInitial(): Promise<void> {
       return;
     }
     if (batches.value[0]) await selectBatch(batches.value[0]);
-  });
+  }, "加载规则审核页面失败");
 }
 
 async function selectBatch(
@@ -1228,9 +1245,7 @@ async function loadRuleSetContext(
       ? await getCharterRuleSetReadiness(ruleSet.rule_set_id)
       : null;
     selectedProvinces.value = ruleSet?.selected_provinces ?? [];
-    if (ruleSetContextFailed.value) {
-      error.value = "";
-    }
+    if (ruleSetContextFailed.value) backgroundError.value = "";
     ruleSetContextFailed.value = false;
   } catch (cause) {
     ruleSetContextFailed.value = true;
@@ -1247,17 +1262,20 @@ function toggleProvince(province: string): void {
 
 async function approveCharter(): Promise<void> {
   if (!selectedBatch.value || !selectedDocumentID.value) return;
-  await run(async () => {
-    const ruleSet = await approveCharterRuleSet({
-      batchId: selectedBatch.value!.batchId,
-      docId: selectedDocumentID.value,
-      selectedProvinces: selectedProvinces.value,
-      idempotencyKey: newKey("approve-charter-rules"),
-    });
-    latestRuleSet.value = ruleSet;
-    notice.value = "整份章程已批准，正在生成所选省份的规则投影。";
-    await loadReview();
-  });
+  await run(
+    async () => {
+      const ruleSet = await approveCharterRuleSet({
+        batchId: selectedBatch.value!.batchId,
+        docId: selectedDocumentID.value,
+        selectedProvinces: selectedProvinces.value,
+        idempotencyKey: newKey("approve-charter-rules"),
+      });
+      latestRuleSet.value = ruleSet;
+      notice.value = "整份章程已批准，正在生成所选省份的规则投影。";
+      await loadReview();
+    },
+    "批准整份章程失败",
+  );
 }
 
 async function confirmAllMajors(
@@ -1269,31 +1287,44 @@ async function confirmAllMajors(
     "请填写确认“全部招生专业”适用的具名审核依据：",
   )?.trim();
   if (!rationale) return;
-  await run(async () => {
-    review.value = await confirmAdminCharterRuleAllMajors({
-      batchId: selectedBatch.value!.batchId,
-      candidateId: candidate.candidate_id,
-      dependencySha256: compilation.dependency_sha256,
-      planSnapshotSha256: compilation.plan_snapshot_sha256,
-      rationale,
-      idempotencyKey: newKey("confirm-all-majors"),
-    });
-    notice.value = "已记录具名“全部专业”确认。";
-  });
+  await run(
+    async () => {
+      review.value = await confirmAdminCharterRuleAllMajors({
+        batchId: selectedBatch.value!.batchId,
+        candidateId: candidate.candidate_id,
+        dependencySha256: compilation.dependency_sha256,
+        planSnapshotSha256: compilation.plan_snapshot_sha256,
+        rationale,
+        idempotencyKey: newKey("confirm-all-majors"),
+      });
+      notice.value = "已记录具名“全部专业”确认。";
+    },
+    "确认全部专业范围失败",
+  );
 }
 
 async function completeReview(): Promise<void> {
   if (!selectedBatch.value || !selectedDocumentID.value) return;
+  completeReviewError.value = "";
   completeReviewSubmitting.value = true;
   try {
     await run(async () => {
-      review.value = await completeAdminCharterRuleExtractionReview({
-        batchId: selectedBatch.value!.batchId,
-        docId: selectedDocumentID.value,
-        idempotencyKey: newKey("complete-charter-rule-review"),
-      });
-      completeReviewConfirmOpen.value = false;
-      notice.value = "抽取审核证据快照已完成具名签署。";
+      try {
+        review.value = await completeAdminCharterRuleExtractionReview({
+          batchId: selectedBatch.value!.batchId,
+          docId: selectedDocumentID.value,
+          idempotencyKey: newKey("complete-charter-rule-review"),
+        });
+        completeReviewConfirmOpen.value = false;
+        notice.value = "抽取审核证据快照已完成具名签署。";
+      } catch (cause) {
+        if (cause instanceof GatewayError && cause.status === 401) {
+          authRequired.value = true;
+        }
+        completeReviewError.value = humanizeReviewMessage(
+          cause instanceof Error ? cause.message : String(cause),
+        );
+      }
     });
   } finally {
     completeReviewSubmitting.value = false;
@@ -1302,7 +1333,7 @@ async function completeReview(): Promise<void> {
 
 function openCompleteReviewConfirm(): void {
   if (!canCompleteReview.value) return;
-  error.value = "";
+  completeReviewError.value = "";
   completeReviewConfirmOpen.value = true;
 }
 
@@ -1313,17 +1344,20 @@ function closeCompleteReviewConfirm(): void {
 
 async function publishRuleSet(): Promise<void> {
   if (!latestRuleSet.value) return;
-  await run(async () => {
-    ruleSetReadiness.value = await publishCharterRuleSet({
-      ruleSetId: latestRuleSet.value!.rule_set_id,
-      idempotencyKey: newKey("publish-charter-rule-set"),
-    });
-    latestRuleSet.value = await getLatestCharterRuleSet(
-      selectedBatch.value!.batchId,
-      selectedDocumentID.value,
-    );
-    notice.value = "章程规则集已发布，可以按省份启用。";
-  });
+  await run(
+    async () => {
+      ruleSetReadiness.value = await publishCharterRuleSet({
+        ruleSetId: latestRuleSet.value!.rule_set_id,
+        idempotencyKey: newKey("publish-charter-rule-set"),
+      });
+      latestRuleSet.value = await getLatestCharterRuleSet(
+        selectedBatch.value!.batchId,
+        selectedDocumentID.value,
+      );
+      notice.value = "章程规则集已发布，可以按省份启用。";
+    },
+    "发布规则集失败",
+  );
 }
 
 async function updateProvinceActivation(
@@ -1331,26 +1365,30 @@ async function updateProvinceActivation(
   activate: boolean,
 ): Promise<void> {
   if (!latestRuleSet.value) return;
+  provinceValidationError.value = "";
   const reason = (provinceReasons.value[province.province] ?? "").trim();
   if (!reason) {
-    error.value = "请填写启用或暂停说明。";
+    provinceValidationError.value = "请填写启用或暂停说明。";
     return;
   }
-  await run(async () => {
-    const input = {
-      ruleSetId: latestRuleSet.value!.rule_set_id,
-      province: province.province,
-      reason,
-      idempotencyKey: newKey(
-        activate ? "activate-rule-province" : "suspend-rule-province",
-      ),
-    };
-    ruleSetReadiness.value = activate
-      ? await activateCharterRuleSetProvince(input)
-      : await suspendCharterRuleSetProvince(input);
-    provinceReasons.value[province.province] = "";
-    notice.value = activate ? "省份规则已启用。" : "省份规则已暂停。";
-  });
+  await run(
+    async () => {
+      const input = {
+        ruleSetId: latestRuleSet.value!.rule_set_id,
+        province: province.province,
+        reason,
+        idempotencyKey: newKey(
+          activate ? "activate-rule-province" : "suspend-rule-province",
+        ),
+      };
+      ruleSetReadiness.value = activate
+        ? await activateCharterRuleSetProvince(input)
+        : await suspendCharterRuleSetProvince(input);
+      provinceReasons.value[province.province] = "";
+      notice.value = activate ? "省份规则已启用。" : "省份规则已暂停。";
+    },
+    activate ? "启用省份失败" : "暂停省份失败",
+  );
 }
 
 async function selectDocument(event: Event): Promise<void> {
@@ -1360,7 +1398,7 @@ async function selectDocument(event: Event): Promise<void> {
   selectedCandidateID.value = "";
   selectedClauseID.value = "";
   selectedAdvisoryClauseIDs.value = [];
-  await run(loadReview);
+  await run(loadReview, "读取章程审核内容失败");
 }
 
 function syncPolling(): void {
@@ -1404,9 +1442,11 @@ async function pollReview(): Promise<void> {
     } catch (cause) {
       if (selectedBatch.value?.batchId !== batchID) return;
       if (cause instanceof GatewayError && cause.status === 401) {
+        const shouldNotify = !authRequired.value;
         authRequired.value = true;
+        if (shouldNotify) showOperationError(cause, "登录状态校验失败");
       } else {
-        error.value = humanizeReviewMessage(
+        backgroundError.value = humanizeReviewMessage(
           cause instanceof Error ? cause.message : String(cause),
         );
       }
@@ -1443,9 +1483,11 @@ async function pollReview(): Promise<void> {
       return;
     }
     if (cause instanceof GatewayError && cause.status === 401) {
+      const shouldNotify = !authRequired.value;
       authRequired.value = true;
+      if (shouldNotify) showOperationError(cause, "登录状态校验失败");
     } else {
-      error.value = humanizeReviewMessage(
+      backgroundError.value = humanizeReviewMessage(
         cause instanceof Error ? cause.message : String(cause),
       );
     }
@@ -2059,7 +2101,7 @@ async function retryJob(jobID: string): Promise<void> {
     });
     notice.value = "失败任务已重新进入后台抽取队列。";
     syncPolling();
-  });
+  }, "重试失败抽取失败");
 }
 
 async function publishSkill(): Promise<void> {
@@ -2071,7 +2113,7 @@ async function publishSkill(): Promise<void> {
     });
     await loadReview();
     notice.value = "新的规则抽取 Skill 已发布，将从后续重新抽取任务开始生效。";
-  });
+  }, "发布抽取 Skill 失败");
 }
 
 function feedbackForCandidate(
@@ -2469,7 +2511,12 @@ function parseDiagnosticLocation(
     <p v-if="authRequired" class="admin-alert error">
       需要员工登录。请前往 <a href="/admin/login.html">员工登录</a>。
     </p>
-    <p v-if="error" class="admin-alert error">{{ error }}</p>
+    <p
+      v-if="backgroundError"
+      class="admin-alert warning background-error-notice"
+    >
+      {{ backgroundError }}
+    </p>
     <p v-if="notice" class="admin-alert success">{{ notice }}</p>
 
     <section
@@ -3020,6 +3067,13 @@ function parseDiagnosticLocation(
             查看规则集内容
           </a>
         </header>
+        <p
+          v-if="provinceValidationError"
+          class="admin-field-error"
+          role="alert"
+        >
+          {{ provinceValidationError }}
+        </p>
         <article
           v-for="province in ruleSetReadiness.provinces"
           :key="province.province"
@@ -4131,7 +4185,9 @@ function parseDiagnosticLocation(
             <dd>影响审核完成的阻断问题已全部处理</dd>
           </div>
         </dl>
-        <p v-if="error" class="admin-alert error">{{ error }}</p>
+        <p v-if="completeReviewError" class="admin-alert error">
+          {{ completeReviewError }}
+        </p>
         <footer>
           <button
             type="button"
@@ -4537,6 +4593,10 @@ function parseDiagnosticLocation(
       :rule-set-id="latestRuleSet.rule_set_id"
       :can-review="canReview"
       @close="closeSampling"
+    />
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
     />
   </main>
 </template>

@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from "vue";
 
 import {
   deleteWishlist,
-  GatewayError,
   listWishlistHistory,
   listWishlists,
   restoreWishlistDraftVersion,
@@ -12,15 +11,26 @@ import type {
   WishlistHistoryDraft,
   WishlistSummary,
 } from "../api/gateway";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import WorkspaceSidebar from "../components/WorkspaceSidebar.vue";
 
 const items = ref<WishlistSummary[]>([]);
 const histories = ref<Record<string, WishlistHistoryDraft[]>>({});
 const filter = ref("");
 const busy = ref("");
-const error = ref("");
 const notice = ref("");
 const filtered = computed(() => items.value);
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("user"),
+});
 
 const statusLabels: Record<WishlistSummary["status"], string> = {
   CURRENT: "当前可用",
@@ -31,17 +41,11 @@ const statusLabels: Record<WishlistSummary["status"], string> = {
 onMounted(() => void load());
 
 async function load(): Promise<void> {
-  error.value = "";
+  clearOperationError();
   try {
     items.value = await listWishlists(filter.value);
   } catch (cause) {
-    if (cause instanceof GatewayError && cause.status === 401) {
-      location.replace(
-        `/login.html?return=${encodeURIComponent("/wishlists.html")}`,
-      );
-      return;
-    }
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, "加载志愿表失败");
   }
 }
 
@@ -57,10 +61,15 @@ async function toggleHistory(item: WishlistSummary): Promise<void> {
     histories.value = next;
     return;
   }
-  histories.value = {
-    ...histories.value,
-    [item.resultVersion]: await listWishlistHistory(item.resultVersion),
-  };
+  clearOperationError();
+  try {
+    histories.value = {
+      ...histories.value,
+      [item.resultVersion]: await listWishlistHistory(item.resultVersion),
+    };
+  } catch (cause) {
+    showOperationError(cause, "读取志愿表历史失败");
+  }
 }
 
 async function restore(
@@ -68,7 +77,7 @@ async function restore(
   draft: WishlistHistoryDraft,
 ): Promise<void> {
   busy.value = item.resultVersion;
-  error.value = "";
+  clearOperationError();
   try {
     await restoreWishlistDraftVersion(
       item.resultVersion,
@@ -80,7 +89,7 @@ async function restore(
     await toggleHistory(item);
     await toggleHistory(item);
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, "恢复志愿表版本失败");
   } finally {
     busy.value = "";
   }
@@ -89,7 +98,7 @@ async function restore(
 async function remove(item: WishlistSummary): Promise<void> {
   if (!confirm(`确定删除“${item.title}”及其全部版本吗？`)) return;
   busy.value = item.resultVersion;
-  error.value = "";
+  clearOperationError();
   try {
     await deleteWishlist(
       item.resultVersion,
@@ -98,7 +107,7 @@ async function remove(item: WishlistSummary): Promise<void> {
     notice.value = "志愿表已删除。";
     await load();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, "删除志愿表失败");
   } finally {
     busy.value = "";
   }
@@ -170,7 +179,6 @@ function savedAt(value: string): string {
             <span class="wishlist-count">共 {{ filtered.length }} 份方案</span>
           </div>
 
-          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
           <p v-if="notice" class="form-notice" role="status">{{ notice }}</p>
 
           <div v-if="filtered.length" class="wishlist-grid">
@@ -284,5 +292,9 @@ function savedAt(value: string): string {
         </section>
       </div>
     </section>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

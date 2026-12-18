@@ -9,11 +9,16 @@ import {
   rotateEmployeeTOTP,
 } from "../api/gateway";
 import type { AdminSession } from "../api/types";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import AdminHeader from "./AdminHeader.vue";
 
 const session = ref<AdminSession>({ roles: [] });
 const busy = ref(false);
-const error = ref("");
+const formError = ref("");
 const notice = ref("");
 const currentPassword = ref("");
 const totpCode = ref("");
@@ -25,6 +30,13 @@ const rotatedTOTP = ref<{ secret: string; recoveryCodes: string[] } | null>(
 );
 const credentialsSaved = ref(false);
 const mfaRequired = computed(() => session.value.mfaRequired ?? true);
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("admin"),
+});
 
 onMounted(load);
 
@@ -32,15 +44,15 @@ async function load(): Promise<void> {
   try {
     session.value = await getAdminSession();
   } catch (cause) {
-    handle(cause);
+    handle(cause, "加载员工账号失败");
   }
 }
 
 async function changePassword(): Promise<void> {
-  error.value = "";
+  formError.value = "";
   notice.value = "";
   if (newPassword.value !== newPasswordConfirm.value) {
-    error.value = "两次输入的新密码不一致";
+    formError.value = "两次输入的新密码不一致。";
     return;
   }
   busy.value = true;
@@ -52,14 +64,14 @@ async function changePassword(): Promise<void> {
     });
     location.assign("/admin/login.html");
   } catch (cause) {
-    handle(cause);
+    handle(cause, "修改员工密码失败");
   } finally {
     busy.value = false;
   }
 }
 
 async function regenerateRecoveryCodes(): Promise<void> {
-  error.value = "";
+  formError.value = "";
   notice.value = "";
   busy.value = true;
   try {
@@ -69,14 +81,14 @@ async function regenerateRecoveryCodes(): Promise<void> {
     });
     notice.value = "新的恢复码已生成，旧恢复码全部作废。";
   } catch (cause) {
-    handle(cause);
+    handle(cause, "重新生成恢复码失败");
   } finally {
     busy.value = false;
   }
 }
 
 async function rotateTOTP(): Promise<void> {
-  error.value = "";
+  formError.value = "";
   notice.value = "";
   busy.value = true;
   try {
@@ -91,20 +103,18 @@ async function rotateTOTP(): Promise<void> {
     credentialsSaved.value = false;
     notice.value = "动态口令已轮换，全部员工会话已撤销，请保存新凭据后重新登录。";
   } catch (cause) {
-    handle(cause);
+    handle(cause, "轮换动态口令失败");
   } finally {
     busy.value = false;
   }
 }
 
-function handle(cause: unknown): void {
+function handle(cause: unknown, title: string): void {
   if (cause instanceof GatewayError && cause.status === 401) {
-    location.replace(
-      `/admin/login.html?return=${encodeURIComponent("/admin/account.html")}`,
-    );
+    showOperationError(cause, title);
     return;
   }
-  error.value = cause instanceof Error ? cause.message : String(cause);
+  showOperationError(cause, title);
 }
 
 function downloadRotatedTOTP(): void {
@@ -138,7 +148,6 @@ function goLogin(): void {
       :session="session"
     />
 
-    <p v-if="error" class="admin-alert error" role="alert">{{ error }}</p>
     <p v-if="notice" class="admin-alert success" role="status">{{ notice }}</p>
 
     <section class="admin-account-grid">
@@ -187,6 +196,9 @@ function goLogin(): void {
             required
           />
         </label>
+        <p v-if="formError" class="admin-field-error" role="alert">
+          {{ formError }}
+        </p>
         <button class="primary-button" type="submit" :disabled="busy">
           修改并撤销全部员工会话
         </button>
@@ -255,5 +267,9 @@ function goLogin(): void {
         </p>
       </article>
     </section>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

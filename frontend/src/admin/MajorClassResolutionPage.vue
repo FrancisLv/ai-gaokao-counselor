@@ -11,6 +11,11 @@ import type {
   AdminMajorClassResolution,
   AdminSession,
 } from "../api/types";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import AdminHeader from "./AdminHeader.vue";
 import { humanizeReviewMessage } from "./charterRuleReviewModel";
 
@@ -22,7 +27,6 @@ const universityQuery = ref("");
 const applicationYear = ref("");
 const statusFilter = ref("");
 const busy = ref(false);
-const error = ref("");
 const notice = ref("");
 const authRequired = ref(false);
 const dialog = ref<{
@@ -33,6 +37,15 @@ const dialog = ref<{
   error: string;
   submitting: boolean;
 } | null>(null);
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("admin"),
+  humanize: (cause, message) =>
+    humanizeReviewMessage(cause instanceof Error ? cause.message : message),
+});
 
 const canGovern = computed(() =>
   session.value.roles.includes("DATA_GOVERNANCE"),
@@ -54,12 +67,11 @@ function newKey(prefix: string): string {
 
 async function loadPage(): Promise<void> {
   busy.value = true;
-  error.value = "";
   try {
     session.value = await getAdminSession();
     await loadItems();
   } catch (cause) {
-    handleError(cause);
+    handleError(cause, "加载专业类别解析失败");
   } finally {
     busy.value = false;
   }
@@ -76,31 +88,26 @@ async function loadItems(): Promise<void> {
 
 async function applyFilters(): Promise<void> {
   busy.value = true;
-  error.value = "";
   try {
     await loadItems();
   } catch (cause) {
-    handleError(cause);
+    handleError(cause, "筛选专业类别失败");
   } finally {
     busy.value = false;
   }
 }
 
-function handleError(cause: unknown): void {
+function handleError(cause: unknown, title: string): void {
   if (cause instanceof GatewayError && cause.status === 401) {
     authRequired.value = true;
-    return;
   }
-  error.value = humanizeReviewMessage(
-    cause instanceof Error ? cause.message : String(cause),
-  );
+  showOperationError(cause, title);
 }
 
 async function confirmProposal(
   item: AdminMajorClassResolution,
 ): Promise<void> {
   busy.value = true;
-  error.value = "";
   notice.value = "";
   try {
     await decideAdminMajorClassResolution({
@@ -112,7 +119,7 @@ async function confirmProposal(
     notice.value = "专业类别映射已确认，省份投影已重新排队。";
     await loadItems();
   } catch (cause) {
-    handleError(cause);
+    handleError(cause, "确认专业类别映射失败");
   } finally {
     busy.value = false;
   }
@@ -237,7 +244,6 @@ function actionSubmitLabel(action: DecisionAction): string {
     <p v-if="authRequired" class="admin-alert error">
       需要员工登录。请前往 <a href="/admin/login.html">员工登录</a>。
     </p>
-    <p v-if="error" class="admin-alert error">{{ error }}</p>
     <p v-if="notice" class="admin-alert success">{{ notice }}</p>
 
     <section
@@ -456,5 +462,9 @@ function actionSubmitLabel(action: DecisionAction): string {
         </footer>
       </section>
     </div>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

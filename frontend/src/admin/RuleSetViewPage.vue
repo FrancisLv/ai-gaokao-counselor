@@ -17,6 +17,11 @@ import type {
   AdminSession,
 } from "../api/types";
 import AdminHeader from "./AdminHeader.vue";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import {
   bindingQualityLabel,
   humanizeReviewMessage,
@@ -47,11 +52,19 @@ const selectedUniversityID = ref<number | null>(null);
 const universitySuggestionsOpen = ref(false);
 const includeHistory = ref(false);
 const busy = ref(false);
-const error = ref("");
 const notice = ref("");
 const highRiskRationale = ref("");
 const authRequired = ref(false);
 let universitySearchTimer: ReturnType<typeof setTimeout> | null = null;
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("admin"),
+  humanize: (cause, message) =>
+    humanizeReviewMessage(cause instanceof Error ? cause.message : message),
+});
 
 const canReview = computed(() =>
   session.value.roles.includes("RULE_REVIEWER"),
@@ -129,19 +142,18 @@ function newKey(prefix: string): string {
   return `${prefix}:${crypto.randomUUID()}`;
 }
 
-async function run(action: () => Promise<void>): Promise<void> {
+async function run(
+  action: () => Promise<void>,
+  title = "操作失败",
+): Promise<void> {
   busy.value = true;
-  error.value = "";
   try {
     await action();
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 401) {
       authRequired.value = true;
-    } else {
-      error.value = humanizeReviewMessage(
-        cause instanceof Error ? cause.message : String(cause),
-      );
     }
+    showOperationError(cause, title);
   } finally {
     busy.value = false;
   }
@@ -243,38 +255,44 @@ function handleUniversityKeydown(event: KeyboardEvent): void {
 
 async function selectView(item: AdminCharterRuleSetProvinceView): Promise<void> {
   selected.value = item;
-  await run(async () => {
-    detail.value = await getAdminCharterRuleSetProvinceView(
-      item.rule_set_id,
-      item.province,
-    );
-  });
+  await run(
+    async () => {
+      detail.value = await getAdminCharterRuleSetProvinceView(
+        item.rule_set_id,
+        item.province,
+      );
+    },
+    "读取规则集详情失败",
+  );
 }
 
 async function confirmView(): Promise<void> {
   const current = selected.value;
   const snapshot = detail.value?.view.execution_snapshot_sha256;
   if (!current || !snapshot) return;
-  await run(async () => {
-    const confirmation = await confirmAdminCharterRuleSetView({
-      ruleSetId: current.rule_set_id,
-      revision: current.revision,
-      rulesSha256: current.rules_sha256,
-      executionSnapshotSha256: snapshot,
-      selectedProvinces: current.selected_provinces,
-      idempotencyKey: newKey("confirm-rule-set-view"),
-    });
-    notice.value =
-      `已由 ${confirmation.reviewed_by} 完成发布前查看确认，` +
-      `确认 ${confirmation.selected_provinces.length} 个省份。`;
-    await loadViews();
-    const refreshed = items.value.find(
-      (item) =>
-        item.rule_set_id === current.rule_set_id &&
-        item.province === current.province,
-    );
-    if (refreshed) await selectView(refreshed);
-  });
+  await run(
+    async () => {
+      const confirmation = await confirmAdminCharterRuleSetView({
+        ruleSetId: current.rule_set_id,
+        revision: current.revision,
+        rulesSha256: current.rules_sha256,
+        executionSnapshotSha256: snapshot,
+        selectedProvinces: current.selected_provinces,
+        idempotencyKey: newKey("confirm-rule-set-view"),
+      });
+      notice.value =
+        `已由 ${confirmation.reviewed_by} 完成发布前查看确认，` +
+        `确认 ${confirmation.selected_provinces.length} 个省份。`;
+      await loadViews();
+      const refreshed = items.value.find(
+        (item) =>
+          item.rule_set_id === current.rule_set_id &&
+          item.province === current.province,
+      );
+      if (refreshed) await selectView(refreshed);
+    },
+    "确认规则集视图失败",
+  );
 }
 
 async function reviewHighRisk(): Promise<void> {
@@ -282,24 +300,27 @@ async function reviewHighRisk(): Promise<void> {
   const snapshot = detail.value?.view.execution_snapshot_sha256;
   const rationale = highRiskRationale.value.trim();
   if (!current || !snapshot || !rationale) return;
-  await run(async () => {
-    const review = await reviewAdminCharterRuleSetHighRisk({
-      ruleSetId: current.rule_set_id,
-      executionSnapshotSha256: snapshot,
-      rationale,
-      idempotencyKey: newKey("review-rule-set-high-risk"),
-    });
-    notice.value =
-      `已完成 ${review.template_ids.length} 个高风险规则模板的具名复核。`;
-    highRiskRationale.value = "";
-    await loadViews();
-    const refreshed = items.value.find(
-      (item) =>
-        item.rule_set_id === current.rule_set_id &&
-        item.province === current.province,
-    );
-    if (refreshed) await selectView(refreshed);
-  });
+  await run(
+    async () => {
+      const review = await reviewAdminCharterRuleSetHighRisk({
+        ruleSetId: current.rule_set_id,
+        executionSnapshotSha256: snapshot,
+        rationale,
+        idempotencyKey: newKey("review-rule-set-high-risk"),
+      });
+      notice.value =
+        `已完成 ${review.template_ids.length} 个高风险规则模板的具名复核。`;
+      highRiskRationale.value = "";
+      await loadViews();
+      const refreshed = items.value.find(
+        (item) =>
+          item.rule_set_id === current.rule_set_id &&
+          item.province === current.province,
+      );
+      if (refreshed) await selectView(refreshed);
+    },
+    "提交高风险复核失败",
+  );
 }
 
 function ruleTypeLabel(ruleType: string): string {
@@ -470,7 +491,6 @@ function formatTime(value: string | null): string {
     <p v-if="authRequired" class="admin-alert error">
       需要员工登录。请前往 <a href="/admin/login.html">员工登录</a>。
     </p>
-    <p v-if="error" class="admin-alert error">{{ error }}</p>
     <p v-if="notice" class="admin-alert success">{{ notice }}</p>
 
     <section v-if="!authRequired" class="admin-panel rule-set-view-filters">
@@ -1172,5 +1192,9 @@ function formatTime(value: string | null): string {
         <p>左侧列表按学校、年份、省份展示当前规则集。</p>
       </section>
     </section>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

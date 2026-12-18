@@ -3550,6 +3550,13 @@ pre {
   padding-left: 20px;
 }
 
+.admin-field-error {
+  margin: 8px 0 0;
+  color: #a6422b;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .coverage-modal-backdrop {
   position: fixed;
   z-index: 30;

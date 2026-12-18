@@ -60,8 +60,19 @@ describe("employee authentication", () => {
     await wrapper.get("form").trigger("submit");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("账号或密码不正确，请重新输入。");
-    expect(wrapper.text()).not.toContain("EMPLOYEE_LOGIN_INVALID");
+    const dialog = document.body.querySelector('[role="alertdialog"]');
+    expect(dialog?.querySelector("h2")?.textContent).toBe("登录管理后台失败");
+    expect(
+      dialog?.querySelector("#operation-error-message")?.textContent,
+    ).toContain("账号或密码不正确，请重新输入。");
+    expect(
+      dialog?.querySelector("#operation-error-message")?.textContent,
+    ).not.toContain("EMPLOYEE_LOGIN_INVALID");
+    expect(
+      dialog?.querySelector(".operation-error-technical")?.hasAttribute(
+        "open",
+      ),
+    ).toBe(false);
     wrapper.unmount();
   });
 

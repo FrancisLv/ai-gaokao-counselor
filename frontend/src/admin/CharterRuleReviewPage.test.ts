@@ -2099,9 +2099,11 @@ describe("charter rule review page", () => {
     await flushPromises();
 
     expect(wrapper.get("select").element.value).toBe("");
-    expect(wrapper.text()).toContain(
-      "未找到这份章程对应的待审核抽取批次",
-    );
+    expect(
+      document.body
+        .querySelector('[role="alertdialog"]')
+        ?.querySelector("#operation-error-message")?.textContent,
+    ).toContain("未找到这份章程对应的待审核抽取批次");
     expect(wrapper.text()).not.toContain("其他大学2025年招生章程");
     wrapper.unmount();
   });
@@ -4320,13 +4322,21 @@ describe("charter rule review page", () => {
     const wrapper = mount(CharterRuleReviewPage);
     try {
       await flushPromises();
-      expect(wrapper.find("p.admin-alert.error").exists()).toBe(true);
+      const dialog = document.body.querySelector('[role="alertdialog"]');
+      expect(
+        dialog?.querySelector("#operation-error-message")?.textContent,
+      ).toContain("后台存储暂时不可用");
+      document.body
+        .querySelector<HTMLButtonElement>(".operation-error-primary")
+        ?.click();
+      await flushPromises();
 
       await vi.advanceTimersByTimeAsync(2000);
       await flushPromises();
 
       expect(readinessCalls).toBeGreaterThan(1);
-      expect(wrapper.find("p.admin-alert.error").exists()).toBe(false);
+      expect(wrapper.find(".background-error-notice").exists()).toBe(false);
+      expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
     } finally {
       wrapper.unmount();
       vi.useRealTimers();

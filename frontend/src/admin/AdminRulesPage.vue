@@ -30,6 +30,12 @@ import {
   type RuleEvidenceSegment,
 } from "./ruleEvidence";
 import { explainRule, type RuleExplanation } from "./ruleExplanation";
+import { humanizeReviewMessage } from "./charterRuleReviewModel";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import AdminHeader from "./AdminHeader.vue";
 
 const session = ref<AdminSession>({ roles: [] });
@@ -47,7 +53,6 @@ const coverageDialogState = ref<"closed" | "confirm" | "success" | "error">(
 const coverageDialogMessage = ref("");
 const revokeReasons = ref<Record<string, string>>({});
 const busy = ref(false);
-const error = ref("");
 const notice = ref("");
 const authRequired = ref(false);
 const revisionCandidate = ref<AdminExtractionCandidate | null>(null);
@@ -79,6 +84,15 @@ const publishDialogState = ref<"closed" | "confirm" | "success" | "error">(
   "closed",
 );
 const publishDialogMessage = ref("");
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("admin"),
+  humanize: (cause, message) =>
+    humanizeReviewMessage(cause instanceof Error ? cause.message : message),
+});
 
 const canReview = computed(() =>
   session.value.roles.includes("RULE_REVIEWER"),
@@ -942,7 +956,6 @@ async function submitCandidateRevision(): Promise<void> {
     } catch (cause) {
       revisionError.value =
         cause instanceof Error ? cause.message : String(cause);
-      throw cause;
     }
   });
 }
@@ -1078,7 +1091,6 @@ async function confirmCoverageSignoff(): Promise<void> {
       coverageDialogMessage.value =
         cause instanceof Error ? cause.message : String(cause);
       coverageDialogState.value = "error";
-      throw cause;
     }
   });
 }
@@ -1150,18 +1162,19 @@ async function transitionRule(
   });
 }
 
-async function run(action: () => Promise<void>): Promise<void> {
+async function run(
+  action: () => Promise<void>,
+  title = "操作失败",
+): Promise<void> {
   if (busy.value) return;
   busy.value = true;
-  error.value = "";
   notice.value = "";
   try {
     await action();
   } catch (cause) {
     authRequired.value =
       cause instanceof GatewayError && cause.status === 401;
-    error.value =
-      cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, title);
   } finally {
     busy.value = false;
   }
@@ -1358,7 +1371,6 @@ function stateLabel(state: string): string {
       :session="session"
     />
 
-    <p v-if="error" class="admin-alert error">{{ error }}</p>
     <p v-if="authRequired" class="admin-alert error">
       <a href="/admin/login.html?return=/admin/rules.html">登录后继续</a>
     </p>
@@ -1376,7 +1388,7 @@ function stateLabel(state: string): string {
         type="button"
         class="admin-page-primary"
         :disabled="busy"
-        @click="run(refreshBatches)"
+        @click="run(refreshBatches, '刷新抽取批次失败')"
       >
         刷新审核队列
       </button>
@@ -1416,14 +1428,14 @@ function stateLabel(state: string): string {
       <div class="admin-toolbar-actions">
         <label>
           批次状态
-          <select v-model="statusFilter" @change="run(refreshBatches)">
+          <select v-model="statusFilter" @change="run(refreshBatches, '刷新抽取批次失败')">
             <option value="">全部</option>
             <option value="EXTRACTING">抽取中</option>
             <option value="REVIEW_READY">待审核</option>
             <option value="FAILED">失败</option>
           </select>
         </label>
-        <button type="button" class="secondary" :disabled="busy" @click="run(refreshBatches)">
+        <button type="button" class="secondary" :disabled="busy" @click="run(refreshBatches, '刷新抽取批次失败')">
           刷新
         </button>
       </div>
@@ -2804,7 +2816,7 @@ function stateLabel(state: string): string {
           </p>
           <div>
             <a href="/admin/materials.html">查看材料管理</a>
-            <button type="button" class="secondary" :disabled="busy" @click="run(refreshBatches)">
+            <button type="button" class="secondary" :disabled="busy" @click="run(refreshBatches, '刷新抽取批次失败')">
               刷新批次
             </button>
           </div>
@@ -3006,5 +3018,9 @@ function stateLabel(state: string): string {
         </template>
       </section>
     </div>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

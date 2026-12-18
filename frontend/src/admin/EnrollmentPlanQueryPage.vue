@@ -12,6 +12,11 @@ import type {
   EnrollmentPlanQueryItem,
   EnrollmentPlanQueryOptions,
 } from "../api/types";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import AdminHeader from "./AdminHeader.vue";
 
 const session = ref<AdminSession>({ roles: [] });
@@ -36,9 +41,15 @@ const totalPages = ref(0);
 const majorGroups = ref<string[]>([]);
 const showMajorGroups = ref(false);
 const busy = ref(false);
-const error = ref("");
 const authRequired = ref(false);
 const hasSearched = ref(false);
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("admin"),
+});
 
 type PaginationItem = number | "ellipsis-left" | "ellipsis-right";
 
@@ -107,51 +118,55 @@ const parsedMajorNames = computed(() =>
 
 onMounted(loadInitial);
 
-async function run(action: () => Promise<void>): Promise<void> {
+async function run(
+  action: () => Promise<void>,
+  title = "操作失败",
+): Promise<void> {
   busy.value = true;
-  error.value = "";
   try {
     await action();
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 401) {
       authRequired.value = true;
-    } else {
-      error.value = cause instanceof Error ? cause.message : String(cause);
     }
+    showOperationError(cause, title);
   } finally {
     busy.value = false;
   }
 }
 
 async function loadInitial(): Promise<void> {
-  await run(async () => {
-    session.value = await getAdminSession();
-    const params = new URLSearchParams(location.search);
-    const requestedYear = Number(params.get("application_year") ?? "");
-    applicationYear.value =
-      requestedYear > 0 ? String(requestedYear) : "";
-    province.value = params.get("province") ?? "";
-    universityName.value = params.get("university_name") ?? "";
-    category.value = params.get("category") ?? "";
-    batch.value = params.get("batch") ?? "";
-    majorGroup.value = params.get("major_group") ?? "";
-    planProgramType.value = params.get("plan_program_type") ?? "";
-    majorNames.value = params.get("major_names") ?? "";
-    const ruleSetID = params.get("rule_set_id")?.trim() ?? "";
-    const templateID = params.get("template_id")?.trim() ?? "";
-    if (ruleSetID && templateID) {
-      const resolved = await resolveAdminCharterRulePlanCheckContext({
-        ruleSetId: ruleSetID,
-        templateId: templateID,
-        province: province.value.trim(),
-        category: category.value,
-        batch: batch.value.trim(),
-      });
-      majorNames.value = resolved.major_names.join("、");
-      showMajorGroups.value = true;
-    }
-    await searchPage();
-  });
+  await run(
+    async () => {
+      session.value = await getAdminSession();
+      const params = new URLSearchParams(location.search);
+      const requestedYear = Number(params.get("application_year") ?? "");
+      applicationYear.value =
+        requestedYear > 0 ? String(requestedYear) : "";
+      province.value = params.get("province") ?? "";
+      universityName.value = params.get("university_name") ?? "";
+      category.value = params.get("category") ?? "";
+      batch.value = params.get("batch") ?? "";
+      majorGroup.value = params.get("major_group") ?? "";
+      planProgramType.value = params.get("plan_program_type") ?? "";
+      majorNames.value = params.get("major_names") ?? "";
+      const ruleSetID = params.get("rule_set_id")?.trim() ?? "";
+      const templateID = params.get("template_id")?.trim() ?? "";
+      if (ruleSetID && templateID) {
+        const resolved = await resolveAdminCharterRulePlanCheckContext({
+          ruleSetId: ruleSetID,
+          templateId: templateID,
+          province: province.value.trim(),
+          category: category.value,
+          batch: batch.value.trim(),
+        });
+        majorNames.value = resolved.major_names.join("、");
+        showMajorGroups.value = true;
+      }
+      await searchPage();
+    },
+    "加载招生计划失败",
+  );
 }
 
 async function searchPage(): Promise<void> {
@@ -178,7 +193,7 @@ async function searchPage(): Promise<void> {
     page.value = result.page;
     pageSize.value = result.page_size;
     hasSearched.value = true;
-  });
+  }, "查询招生计划失败");
 }
 
 async function submitSearch(): Promise<void> {
@@ -248,8 +263,6 @@ function planProgramTypeLabel(value: string): string {
     <p v-if="authRequired" class="admin-alert error">
       需要员工登录。请前往 <a href="/admin/login.html">员工登录</a>。
     </p>
-    <p v-if="error" class="admin-alert error">{{ error }}</p>
-
     <section v-if="!authRequired" class="admin-panel enrollment-plan-filters">
       <label>
         报考年份
@@ -496,5 +509,9 @@ function planProgramTypeLabel(value: string): string {
         </div>
       </footer>
     </section>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>

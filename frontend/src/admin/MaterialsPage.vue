@@ -20,6 +20,12 @@ import type {
   CharterImportSummary,
   CharterDuplicateInspection,
 } from "../api/types";
+import OperationErrorDialog from "../components/OperationErrorDialog.vue";
+import {
+  loginHrefFor,
+  operationErrorFrom,
+  useOperationErrorDialog,
+} from "../components/operationError";
 import AdminHeader from "./AdminHeader.vue";
 
 type MaterialDialogAction = "parse" | "extract" | "void" | "";
@@ -43,9 +49,10 @@ const packageFile = ref<File | null>(null);
 const sourceURI = ref("");
 const correctionRevisionID = ref("");
 const busy = ref(false);
-const error = ref("");
 const notice = ref("");
 const authRequired = ref(false);
+const uploadValidationError = ref("");
+const packageValidationError = ref("");
 const uploadMode = ref<"single" | "batch">("single");
 const batchQuery = ref("");
 const dialogAction = ref<MaterialDialogAction>("");
@@ -53,6 +60,7 @@ const dialogResult = ref<{
   success: boolean;
   title?: string;
   message: string;
+  technical?: string;
 } | null>(null);
 const duplicateUpload = ref<PendingDuplicateUpload | null>(null);
 const voidReason = ref("");
@@ -60,6 +68,13 @@ const voidRevisionID = ref("");
 let extractionPollTimer: ReturnType<typeof setInterval> | null = null;
 let extractionPollInFlight = false;
 let extractionPollFailures = 0;
+const {
+  operationError,
+  showOperationError,
+  clearOperationError,
+} = useOperationErrorDialog({
+  loginHref: loginHrefFor("admin"),
+});
 
 const canReview = computed(() =>
   session.value.roles.includes("RULE_REVIEWER"),
@@ -249,17 +264,20 @@ onMounted(loadInitial);
 onUnmounted(stopExtractionPolling);
 
 async function loadInitial(): Promise<void> {
-  await run(async () => {
-    session.value = await getAdminSession();
-    await refreshImports();
-    if (window.location.hash === "#upload-charter") {
-      window.requestAnimationFrame(() => {
-        document
-          .getElementById("upload-charter")
-          ?.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-    }
-  });
+  await run(
+    async () => {
+      session.value = await getAdminSession();
+      await refreshImports();
+      if (window.location.hash === "#upload-charter") {
+        window.requestAnimationFrame(() => {
+          document
+            .getElementById("upload-charter")
+            ?.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      }
+    },
+    "加载材料状态失败",
+  );
 }
 
 async function refreshImports(): Promise<void> {
@@ -286,29 +304,36 @@ async function refreshImports(): Promise<void> {
 
 async function selectMaterial(item: CurrentMaterial): Promise<void> {
   stopExtractionPolling();
-  await run(async () => {
-    selected.value = await getCharterImport(item.import_id);
-    selectedMaterial.value = item;
-    syncExtractionPolling();
-  });
+  await run(
+    async () => {
+      selected.value = await getCharterImport(item.import_id);
+      selectedMaterial.value = item;
+      syncExtractionPolling();
+    },
+    "读取材料失败",
+  );
 }
 
 function chooseFile(event: Event): void {
   const target = event.target as HTMLInputElement | null;
   selectedFile.value = target?.files?.[0] ?? null;
+  uploadValidationError.value = "";
 }
 
 function choosePackage(event: Event): void {
   const target = event.target as HTMLInputElement | null;
   packageFile.value = target?.files?.[0] ?? null;
+  packageValidationError.value = "";
 }
 
 function dropSingleFile(event: DragEvent): void {
   selectedFile.value = event.dataTransfer?.files?.[0] ?? null;
+  uploadValidationError.value = "";
 }
 
 function dropPackageFile(event: DragEvent): void {
   packageFile.value = event.dataTransfer?.files?.[0] ?? null;
+  packageValidationError.value = "";
 }
 
 function focusUploadPanel(): void {
@@ -519,55 +544,59 @@ async function importSingleFile(
 
 async function uploadSingle(): Promise<void> {
   if (!selectedFile.value) {
-    notice.value = "请先选择章程文件。";
+    uploadValidationError.value = "请先选择章程文件。";
     return;
   }
-  await run(async () => {
-    const file = selectedFile.value!;
-    const correctedRevisionID = correctionRevisionID.value;
-    const contentBase64 = await fileToBase64(file);
-    const inference = await inferCharterMetadata({
-      fileName: file.name,
-      mediaType: file.type || mediaTypeFor(file.name),
-      contentBase64,
-      sourceURI: sourceURI.value.trim() || undefined,
-    });
-    const manifestDocument = inference.document;
-    if (sourceURI.value.trim()) {
-      manifestDocument.source_uri = sourceURI.value.trim();
-    }
-    if (correctedRevisionID) {
-      const current = selected.value?.items.find(
-        (item) => item.revision_id === correctedRevisionID,
-      );
-      if (
-        current &&
-        (Number(manifestDocument.university_id) !== current.university_id ||
-          Number(manifestDocument.application_year) !==
-            current.application_year)
-      ) {
-        throw new Error(
-          "更正文件的学校或报考年与原章程不一致，已拒绝导入。",
-        );
+  uploadValidationError.value = "";
+  await run(
+    async () => {
+      const file = selectedFile.value!;
+      const correctedRevisionID = correctionRevisionID.value;
+      const contentBase64 = await fileToBase64(file);
+      const inference = await inferCharterMetadata({
+        fileName: file.name,
+        mediaType: file.type || mediaTypeFor(file.name),
+        contentBase64,
+        sourceURI: sourceURI.value.trim() || undefined,
+      });
+      const manifestDocument = inference.document;
+      if (sourceURI.value.trim()) {
+        manifestDocument.source_uri = sourceURI.value.trim();
       }
-      manifestDocument.supersedes_revision_id = correctedRevisionID;
-    }
-    if (!correctedRevisionID && inference.duplicate?.exists) {
-      duplicateUpload.value = {
+      if (correctedRevisionID) {
+        const current = selected.value?.items.find(
+          (item) => item.revision_id === correctedRevisionID,
+        );
+        if (
+          current &&
+          (Number(manifestDocument.university_id) !== current.university_id ||
+            Number(manifestDocument.application_year) !==
+              current.application_year)
+        ) {
+          throw new Error(
+            "更正文件的学校或报考年与原章程不一致，已拒绝导入。",
+          );
+        }
+        manifestDocument.supersedes_revision_id = correctedRevisionID;
+      }
+      if (!correctedRevisionID && inference.duplicate?.exists) {
+        duplicateUpload.value = {
+          file,
+          contentBase64,
+          manifestDocument,
+          duplicate: inference.duplicate,
+        };
+        return;
+      }
+      await importSingleFile(
         file,
         contentBase64,
         manifestDocument,
-        duplicate: inference.duplicate,
-      };
-      return;
-    }
-    await importSingleFile(
-      file,
-      contentBase64,
-      manifestDocument,
-      correctedRevisionID,
-    );
-  });
+        correctedRevisionID,
+      );
+    },
+    "章程导入失败",
+  );
 }
 
 function closeDuplicateUpload(): void {
@@ -595,35 +624,42 @@ async function continueDuplicateAsCorrection(): Promise<void> {
   correctionRevisionID.value = pending.duplicate.revision_id;
   pending.manifestDocument.supersedes_revision_id =
     pending.duplicate.revision_id;
-  await run(async () => {
-    await importSingleFile(
-      pending.file,
-      pending.contentBase64,
-      pending.manifestDocument,
-      pending.duplicate.revision_id,
-    );
-  });
+  await run(
+    async () => {
+      await importSingleFile(
+        pending.file,
+        pending.contentBase64,
+        pending.manifestDocument,
+        pending.duplicate.revision_id,
+      );
+    },
+    "章程导入失败",
+  );
 }
 
 async function uploadPackage(): Promise<void> {
   if (!packageFile.value) {
-    notice.value = "请选择 ZIP 批量包。";
+    packageValidationError.value = "请选择 ZIP 批量包。";
     return;
   }
-  await run(async () => {
-    const batch = await importCharterBatch({
-      sourceChannel: "MANUAL_UPLOAD",
-      manifest: { schema_version: 1, documents: [] },
-      files: [],
-      packageBase64: await fileToBase64(packageFile.value!),
-      idempotencyKey: newKey("charter-package"),
-    });
-    selected.value = batch;
-    packageFile.value = null;
-    syncExtractionPolling();
-    notice.value = "批量包导入和可解析文件处理已完成。";
-    await refreshImports();
-  });
+  packageValidationError.value = "";
+  await run(
+    async () => {
+      const batch = await importCharterBatch({
+        sourceChannel: "MANUAL_UPLOAD",
+        manifest: { schema_version: 1, documents: [] },
+        files: [],
+        packageBase64: await fileToBase64(packageFile.value!),
+        idempotencyKey: newKey("charter-package"),
+      });
+      selected.value = batch;
+      packageFile.value = null;
+      syncExtractionPolling();
+      notice.value = "批量包导入和可解析文件处理已完成。";
+      await refreshImports();
+    },
+    "批量包导入失败",
+  );
 }
 
 function openAction(action: "parse" | "extract" | "void", item?: CharterImportItem): void {
@@ -666,9 +702,11 @@ async function confirmAction(): Promise<void> {
       await refreshImports();
       dialogAction.value = "";
     } catch (cause) {
+      const parsed = operationErrorFrom(cause, "操作失败");
       dialogResult.value = {
         success: false,
-        message: cause instanceof Error ? cause.message : String(cause),
+        message: parsed.message,
+        technical: parsed.technical,
       };
       dialogAction.value = "";
     }
@@ -780,17 +818,19 @@ function extractionCompletionMessage(batch: CharterImportBatch): string {
   return `规则抽取状态已更新为 ${stateLabel(batch.status)}。`;
 }
 
-async function run(action: () => Promise<void>): Promise<void> {
+async function run(
+  action: () => Promise<void>,
+  title = "操作失败",
+): Promise<void> {
   if (busy.value) return;
   busy.value = true;
-  error.value = "";
   notice.value = "";
   try {
     await action();
   } catch (cause) {
     authRequired.value =
       cause instanceof GatewayError && cause.status === 401;
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    showOperationError(cause, title);
   } finally {
     busy.value = false;
   }
@@ -894,7 +934,6 @@ function nextStepMessage(status: string): string {
       :session="session"
     />
 
-    <p v-if="error" class="admin-alert error">{{ error }}</p>
     <p v-if="authRequired" class="admin-alert error">
       <a href="/admin/login.html?return=/admin/materials.html">登录后继续</a>
     </p>
@@ -953,7 +992,7 @@ function nextStepMessage(status: string): string {
             class="admin-icon-button"
             :disabled="busy"
             aria-label="刷新当前章程"
-            @click="run(refreshImports)"
+            @click="run(refreshImports, '刷新材料状态失败')"
           >
             刷新
           </button>
@@ -1094,6 +1133,13 @@ function nextStepMessage(status: string): string {
                 </small>
               </label>
             </div>
+            <p
+              v-if="uploadValidationError"
+              class="admin-field-error"
+              role="alert"
+            >
+              {{ uploadValidationError }}
+            </p>
             <div class="material-actions">
               <button type="button" :disabled="busy || !canReview" @click="uploadSingle">
                 自动识别并导入
@@ -1128,6 +1174,13 @@ function nextStepMessage(status: string): string {
                 <small>ZIP 根目录必须包含 manifest.json 和对应章程文件</small>
               </label>
             </div>
+            <p
+              v-if="packageValidationError"
+              class="admin-field-error"
+              role="alert"
+            >
+              {{ packageValidationError }}
+            </p>
             <div class="material-actions">
               <button type="button" :disabled="busy || !canReview" @click="uploadPackage">
                 上传批量包
@@ -1500,11 +1553,22 @@ function nextStepMessage(status: string): string {
             }}
           </h2>
           <p>{{ dialogResult?.message }}</p>
+          <details
+            v-if="dialogResult?.technical"
+            class="technical-details"
+          >
+            <summary>技术信息</summary>
+            <code>{{ dialogResult.technical }}</code>
+          </details>
           <footer>
             <button type="button" @click="closeDialog">知道了</button>
           </footer>
         </template>
       </section>
     </div>
+    <OperationErrorDialog
+      :error="operationError"
+      @close="clearOperationError"
+    />
   </main>
 </template>
