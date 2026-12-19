@@ -22,6 +22,22 @@ def major_row(
     }
 
 
+def plan_row(
+    name: str,
+    note: str,
+) -> dict[str, object]:
+    return {
+        "province": "湖南",
+        "year": 2025,
+        "category": "物理类",
+        "batch": "本科批",
+        "major_group": "（105）",
+        "major_code": "37",
+        "major_name": name,
+        "major_note": note,
+    }
+
+
 class MajorClassResolutionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.rows = [
@@ -284,6 +300,544 @@ class MajorClassResolutionTests(unittest.TestCase):
             "学校官方招生目录",
             result.evidence_summary,
         )
+
+    def test_complete_plan_member_note_auto_verifies_with_variant(
+        self,
+    ) -> None:
+        catalog = major_class_resolution.NationalCatalog(
+            catalog_version="cn-undergraduate-2025-full-v1",
+            effective_year=2025,
+            source_uri="https://www.moe.gov.cn/catalog/2025",
+            content_sha256="1" * 64,
+            coverage_status="COMPLETE",
+            classes=(
+                major_class_resolution.NationalCatalogClass(
+                    class_code="0804",
+                    class_name="材料类",
+                    members=(
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080401",
+                            major_name="材料科学与工程",
+                            major_type="BASIC",
+                            member_order=1,
+                        ),
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080402",
+                            major_name="材料物理",
+                            major_type="BASIC",
+                            member_order=2,
+                        ),
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080403",
+                            major_name="材料化学",
+                            major_type="BASIC",
+                            member_order=3,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=catalog,
+            school_major_rows=[],
+            plan_rows=[
+                plan_row(
+                    "材料类",
+                    "（包含专业:材料科学与工程、"
+                    "材料物理（新能源材料方向））",
+                )
+            ],
+        )["材料类"]
+
+        self.assertEqual(result.status, "AUTO_VERIFIED")
+        self.assertEqual(
+            result.member_major_names,
+            ["材料科学与工程", "材料物理(新能源材料方向)"],
+        )
+        self.assertEqual(
+            result.member_majors,
+            [
+                {
+                    "national_major_code": "080401",
+                    "national_major_name": "材料科学与工程",
+                    "school_major_name": "材料科学与工程",
+                    "base_major_name": "材料科学与工程",
+                },
+                {
+                    "national_major_code": "080402",
+                    "national_major_name": "材料物理",
+                    "school_major_name": "材料物理(新能源材料方向)",
+                    "base_major_name": "材料物理",
+                },
+            ],
+        )
+        self.assertEqual(result.source_type, "PLAN_MEMBER_NOTE")
+        self.assertEqual(len(result.source_version), 64)
+        self.assertEqual(len(result.input_sha256), 64)
+        self.assertEqual(
+            result.evidence[0]["kind"],
+            "COMPLETE_MEMBER_NOTE",
+        )
+        self.assertIn("包含专业", result.evidence[0]["source_text"])
+        self.assertEqual(
+            len(result.evidence[0]["source_sha256"]),
+            64,
+        )
+
+    def test_local_plan_notes_do_not_auto_verify(self) -> None:
+        local_notes = (
+            "（含某双学位项目）",
+            "（可参加某学院选拔）",
+            "（8 月可分流到环境设计）",
+            "（其中某专业在另一校区）",
+        )
+        for note in local_notes:
+            with self.subTest(note=note):
+                result = (
+                    major_class_resolution
+                    .resolve_school_major_class_definitions(
+                        university_id=1676,
+                        application_year=2025,
+                        source_revision_id="revision-1",
+                        class_names=["设计艺术类"],
+                        catalog=None,
+                        school_major_rows=[],
+                        plan_rows=[plan_row("设计艺术类", note)],
+                    )["设计艺术类"]
+                )
+
+                self.assertEqual(result.status, "UNRESOLVED")
+                self.assertEqual(result.member_major_names, [])
+                self.assertEqual(result.member_majors, [])
+                self.assertEqual(
+                    result.source_type,
+                    "LOCAL_NOTE_ONLY",
+                )
+                self.assertIn("局部说明", result.evidence_summary)
+                self.assertIn(
+                    note,
+                    result.evidence[0]["source_text"],
+                )
+
+    def test_member_note_matching_prefers_national_code(self) -> None:
+        catalog = major_class_resolution.NationalCatalog(
+            catalog_version="cn-undergraduate-2025-full-v1",
+            effective_year=2025,
+            source_uri="https://www.moe.gov.cn/catalog/2025",
+            content_sha256="2" * 64,
+            coverage_status="COMPLETE",
+            classes=(
+                major_class_resolution.NationalCatalogClass(
+                    class_code="0804",
+                    class_name="材料类",
+                    members=(
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080401",
+                            major_name="材料科学与工程",
+                            major_type="BASIC",
+                            member_order=1,
+                        ),
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080402",
+                            major_name="材料物理",
+                            major_type="BASIC",
+                            member_order=2,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=catalog,
+            school_major_rows=[],
+            plan_rows=[
+                plan_row(
+                    "材料类",
+                    "（包含专业：080402 材料科学与工程）",
+                )
+            ],
+        )["材料类"]
+
+        self.assertEqual(result.status, "AUTO_VERIFIED")
+        self.assertEqual(
+            result.member_majors,
+            [
+                {
+                    "national_major_code": "080402",
+                    "national_major_name": "材料物理",
+                    "school_major_name": "材料科学与工程",
+                    "base_major_name": "材料科学与工程",
+                }
+            ],
+        )
+        self.assertEqual(
+            result.evidence[0]["member_mappings"][0]["match_kind"],
+            "NATIONAL_CODE",
+        )
+
+    def test_member_note_matching_prefers_exact_full_name(self) -> None:
+        catalog = major_class_resolution.NationalCatalog(
+            catalog_version="cn-undergraduate-2025-full-v1",
+            effective_year=2025,
+            source_uri="https://www.moe.gov.cn/catalog/2025",
+            content_sha256="3" * 64,
+            coverage_status="COMPLETE",
+            classes=(
+                major_class_resolution.NationalCatalogClass(
+                    class_code="0804",
+                    class_name="材料类",
+                    members=(
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080401",
+                            major_name="材料物理",
+                            major_type="BASIC",
+                            member_order=1,
+                        ),
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080402T",
+                            major_name="材料物理(新能源方向)",
+                            major_type="SPECIAL",
+                            member_order=2,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=catalog,
+            school_major_rows=[],
+            plan_rows=[
+                plan_row(
+                    "材料类",
+                    "（含专业：材料物理（新能源方向））",
+                )
+            ],
+        )["材料类"]
+
+        self.assertEqual(result.status, "AUTO_VERIFIED")
+        self.assertEqual(
+            result.member_majors,
+            [
+                {
+                    "national_major_code": "080402T",
+                    "national_major_name": "材料物理(新能源方向)",
+                    "school_major_name": "材料物理(新能源方向)",
+                    "base_major_name": "材料物理",
+                }
+            ],
+        )
+        self.assertEqual(
+            result.evidence[0]["member_mappings"][0]["match_kind"],
+            "FULL_NAME",
+        )
+
+    def test_member_note_matching_uses_unique_base_name_and_preserves_variant(
+        self,
+    ) -> None:
+        catalog = major_class_resolution.NationalCatalog(
+            catalog_version="cn-undergraduate-2025-full-v1",
+            effective_year=2025,
+            source_uri="https://www.moe.gov.cn/catalog/2025",
+            content_sha256="4" * 64,
+            coverage_status="COMPLETE",
+            classes=(
+                major_class_resolution.NationalCatalogClass(
+                    class_code="0804",
+                    class_name="材料类",
+                    members=(
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080401",
+                            major_name="材料物理",
+                            major_type="BASIC",
+                            member_order=1,
+                        ),
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080402",
+                            major_name="材料化学",
+                            major_type="BASIC",
+                            member_order=2,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=catalog,
+            school_major_rows=[],
+            plan_rows=[
+                plan_row(
+                    "材料类",
+                    "（包括：材料物理（实验班））",
+                )
+            ],
+        )["材料类"]
+
+        self.assertEqual(result.status, "AUTO_VERIFIED")
+        self.assertEqual(
+            result.member_majors,
+            [
+                {
+                    "national_major_code": "080401",
+                    "national_major_name": "材料物理",
+                    "school_major_name": "材料物理(实验班)",
+                    "base_major_name": "材料物理",
+                }
+            ],
+        )
+        self.assertEqual(
+            result.evidence[0]["member_mappings"][0]["match_kind"],
+            "BASE_NAME",
+        )
+
+    def test_member_note_matching_ambiguity_blocks_auto_verification(
+        self,
+    ) -> None:
+        catalog = major_class_resolution.NationalCatalog(
+            catalog_version="cn-undergraduate-2025-full-v1",
+            effective_year=2025,
+            source_uri="https://www.moe.gov.cn/catalog/2025",
+            content_sha256="5" * 64,
+            coverage_status="COMPLETE",
+            classes=(
+                major_class_resolution.NationalCatalogClass(
+                    class_code="0804",
+                    class_name="材料类",
+                    members=(
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080401",
+                            major_name="材料物理",
+                            major_type="BASIC",
+                            member_order=1,
+                        ),
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080402T",
+                            major_name="材料物理(中外合作办学)",
+                            major_type="SPECIAL",
+                            member_order=2,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=catalog,
+            school_major_rows=[],
+            plan_rows=[
+                plan_row(
+                    "材料类",
+                    "（包含专业：材料物理（实验班））",
+                )
+            ],
+        )["材料类"]
+
+        self.assertEqual(result.status, "UNRESOLVED")
+        self.assertEqual(result.member_major_names, [])
+        self.assertEqual(result.member_majors, [])
+        self.assertEqual(
+            result.source_type,
+            "PLAN_MEMBER_NOTE_AMBIGUOUS",
+        )
+        mapping = result.evidence[0]["member_mappings"][0]
+        self.assertEqual(mapping["status"], "AMBIGUOUS")
+        self.assertEqual(
+            mapping["candidate_codes"],
+            ["080401", "080402T"],
+        )
+
+    def test_incomplete_member_note_with_etc_stays_candidate(self) -> None:
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=None,
+            school_major_rows=[],
+            plan_rows=[
+                plan_row(
+                    "材料类",
+                    "（包含专业：材料科学与工程、材料物理等专业）",
+                )
+            ],
+        )["材料类"]
+
+        self.assertEqual(result.status, "PROPOSED")
+        self.assertEqual(
+            result.member_major_names,
+            ["材料科学与工程", "材料物理"],
+        )
+        self.assertEqual(
+            result.source_type,
+            "PLAN_MEMBER_NOTE_CANDIDATE",
+        )
+        self.assertIn("不完整", result.evidence_summary)
+
+    def test_conflicting_complete_member_notes_do_not_choose_one(self) -> None:
+        other_row = plan_row(
+            "材料类",
+            "（包含专业：材料化学、材料物理）",
+        )
+        other_row["province"] = "湖北"
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=None,
+            school_major_rows=[],
+            plan_rows=[
+                plan_row(
+                    "材料类",
+                    "（包含专业：材料科学与工程、材料物理）",
+                ),
+                other_row,
+            ],
+        )["材料类"]
+
+        self.assertEqual(result.status, "UNRESOLVED")
+        self.assertEqual(result.member_major_names, [])
+        self.assertEqual(result.member_majors, [])
+        self.assertEqual(
+            result.source_type,
+            "PLAN_MEMBER_NOTE_CONFLICT",
+        )
+        self.assertIn("多个不同完整成员备注", result.evidence_summary)
+
+    def test_structured_major_table_auto_verifies_with_variant(self) -> None:
+        catalog = major_class_resolution.NationalCatalog(
+            catalog_version="cn-undergraduate-2025-full-v1",
+            effective_year=2025,
+            source_uri="https://www.moe.gov.cn/catalog/2025",
+            content_sha256="6" * 64,
+            coverage_status="COMPLETE",
+            classes=(
+                major_class_resolution.NationalCatalogClass(
+                    class_code="0804",
+                    class_name="材料类",
+                    members=(
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080401",
+                            major_name="材料科学与工程",
+                            major_type="BASIC",
+                            member_order=1,
+                        ),
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080402",
+                            major_name="材料物理",
+                            major_type="BASIC",
+                            member_order=2,
+                        ),
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080403",
+                            major_name="材料化学",
+                            major_type="BASIC",
+                            member_order=3,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=catalog,
+            school_major_rows=[
+                major_row(
+                    "080401",
+                    "材料科学与工程（实验班）",
+                    "材料学院",
+                ),
+                major_row("080402", "材料物理", "材料学院"),
+            ],
+            plan_rows=[],
+        )["材料类"]
+
+        self.assertEqual(result.status, "AUTO_VERIFIED")
+        self.assertEqual(
+            result.member_major_names,
+            ["材料科学与工程(实验班)", "材料物理"],
+        )
+        self.assertEqual(
+            result.member_majors,
+            [
+                {
+                    "national_major_code": "080401",
+                    "national_major_name": "材料科学与工程",
+                    "school_major_name": "材料科学与工程(实验班)",
+                    "base_major_name": "材料科学与工程",
+                },
+                {
+                    "national_major_code": "080402",
+                    "national_major_name": "材料物理",
+                    "school_major_name": "材料物理",
+                    "base_major_name": "材料物理",
+                },
+            ],
+        )
+        self.assertEqual(
+            result.source_type,
+            "STRUCTURED_MEMBER_TABLE",
+        )
+        self.assertEqual(
+            result.evidence[0]["kind"],
+            "STRUCTURED_MEMBER_TABLE",
+        )
+
+    def test_member_note_strips_non_member_annotations(self) -> None:
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1676,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["材料类"],
+            catalog=None,
+            school_major_rows=[],
+            plan_rows=[
+                plan_row(
+                    "材料类",
+                    "（包含专业：材料科学与工程（校本部）、"
+                    "材料物理（新能源材料方向；学费5000元）、"
+                    "材料化学（外语要求：英语））",
+                )
+            ],
+        )["材料类"]
+
+        self.assertEqual(result.status, "AUTO_VERIFIED")
+        self.assertEqual(
+            result.member_major_names,
+            [
+                "材料科学与工程",
+                "材料物理(新能源材料方向)",
+                "材料化学",
+            ],
+        )
+        self.assertEqual(len(result.member_majors), 3)
 
     def test_nonstandard_name_with_unique_material_candidate_is_proposed(
         self,

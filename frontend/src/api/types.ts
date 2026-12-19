@@ -886,6 +886,7 @@ export interface MajorClassDiagnostic {
     major_code: string;
     major_name: string;
     match_kind: "CATEGORY" | "MEMBER";
+    matched_source_name?: string;
   }>;
 }
 

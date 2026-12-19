@@ -18,6 +18,43 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterExtractionWorkerTests(unittest.TestCase):
+    def test_template_major_class_names_keeps_category_plan_rows(self) -> None:
+        result = MODULE.template_major_class_names(
+            {
+                "source_major_names": [
+                    "材料类",
+                    "计算机类",
+                    "会计学",
+                ],
+                "major_names": [
+                    "材料类",
+                    "计算机类",
+                    "会计学",
+                ],
+            },
+            [
+                {
+                    "major_name": "材料类",
+                    "major_note": "（包含专业:材料科学与工程、材料物理）",
+                },
+                {"major_name": "设计艺术类", "major_note": ""},
+                {"major_name": "会计学"},
+            ],
+        )
+
+        self.assertEqual(result, ["材料类", "计算机类"])
+        self.assertTrue(
+            MODULE.major_class_needs_resolution(
+                class_name="设计艺术类",
+                plan_rows=[
+                    {
+                        "major_name": "设计艺术类",
+                        "major_note": "（可参加某学院选拔）",
+                    }
+                ],
+            )
+        )
+
     def test_explicit_language_and_score_rules_bind_plan_major_codes(self) -> None:
         source = (
             "第十五条 会计学、金融学、电子信息工程、林学四个中外合作办学专业，"

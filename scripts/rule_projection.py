@@ -459,34 +459,79 @@ def _expand_major_class_selectors(
 def _apply_major_class_plan_matches(
     binding: dict[str, Any],
     diagnostics: list[dict[str, Any]],
+    plan_rows: list[dict[str, Any]],
 ) -> None:
     offers = list(binding.get("matched_offers") or [])
-    normalized_offers = [
-        (
-            offer,
-            canonical_major_name(offer.get("major_name") or ""),
+    rows_by_offer: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in plan_rows:
+        key = (
+            str(row.get("major_group") or ""),
+            str(row.get("major_code") or ""),
+            str(row.get("major_name") or ""),
         )
-        for offer in offers
-    ]
+        rows_by_offer.setdefault(key, row)
     for diagnostic in diagnostics:
         if diagnostic.get("status") != major_class_resolution.AUTO_VERIFIED:
             continue
-        category_name = canonical_major_name(
-            diagnostic.get("source_class_name") or ""
+        category_name = physical._normalized_name(
+            canonical_major_name(
+                diagnostic.get("source_class_name") or ""
+            )
         )
-        member_names = {
-            canonical_major_name(name)
+        member_names = [
+            (
+                str(name),
+                physical._normalized_name(
+                    canonical_major_name(name)
+                ),
+            )
             for name in diagnostic.get("member_major_names") or []
             if canonical_major_name(name)
-        }
+        ]
         matched_plan_rows: list[dict[str, str]] = []
-        for offer, normalized_name in normalized_offers:
-            if normalized_name == category_name:
+        for offer in offers:
+            offer_key = (
+                str(offer.get("major_group") or ""),
+                str(offer.get("major_code") or ""),
+                str(offer.get("major_name") or ""),
+            )
+            row = rows_by_offer.get(offer_key)
+            aliases = (
+                physical._plan_aliases(row)
+                if row is not None
+                else {
+                    physical._normalized_name(
+                        canonical_major_name(
+                            offer.get("major_name") or ""
+                        )
+                    )
+                }
+            )
+            contained = (
+                {
+                    physical._normalized_name(name)
+                    for name in physical._contained_majors(row)
+                }
+                if row is not None
+                else set()
+            )
+            if category_name in aliases or category_name in contained:
                 match_kind = "CATEGORY"
-            elif normalized_name in member_names:
-                match_kind = "MEMBER"
+                matched_source_name = str(
+                    diagnostic.get("source_class_name") or ""
+                )
             else:
-                continue
+                matched_source_name = ""
+                for member_name, normalized_name in member_names:
+                    if (
+                        normalized_name in aliases
+                        or normalized_name in contained
+                    ):
+                        matched_source_name = member_name
+                        break
+                if not matched_source_name:
+                    continue
+                match_kind = "MEMBER"
             matched_plan_rows.append(
                 {
                     "major_group": str(
@@ -495,6 +540,7 @@ def _apply_major_class_plan_matches(
                     "major_code": str(offer.get("major_code") or ""),
                     "major_name": str(offer.get("major_name") or ""),
                     "match_kind": match_kind,
+                    "matched_source_name": matched_source_name,
                 }
             )
         diagnostic["matched_plan_rows"] = matched_plan_rows
@@ -509,12 +555,15 @@ def _apply_major_class_plan_matches(
 
         expanded_class_names = {
             category_name,
-            *member_names,
+            *(name for _, name in member_names),
         }
         binding["missing_major_names"] = [
             name
             for name in binding.get("missing_major_names") or []
-            if canonical_major_name(name) not in expanded_class_names
+            if physical._normalized_name(
+                canonical_major_name(name)
+            )
+            not in expanded_class_names
         ]
         if (
             matched_plan_rows
@@ -965,6 +1014,7 @@ def project_rule_template(
         _apply_major_class_plan_matches(
             binding,
             class_diagnostics,
+            rows,
         )
         binding["major_class_diagnostics"] = class_diagnostics
         binding["major_class_resolution_ids"] = sorted(

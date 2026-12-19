@@ -22,6 +22,67 @@ from major_class_resolution_store import (  # noqa: E402
 )
 
 
+def create_charter_revision(
+    conn,
+    *,
+    university_name: str,
+    sha_character: str,
+) -> tuple[int, str]:
+    university_id = conn.execute(
+        "SELECT nextval('university_id_seq') AS id"
+    ).fetchone()["id"]
+    conn.execute(
+        """
+        INSERT INTO university (id, school_id, name, province)
+        VALUES (%s, %s, %s, '湖南')
+        """,
+        (
+            university_id,
+            f"mcr-{uuid4().hex[:12]}",
+            university_name,
+        ),
+    )
+    charter_id = conn.execute(
+        """
+        INSERT INTO charter_identity (
+            university_id, application_year, document_type
+        ) VALUES (%s, 2025, 'charter')
+        RETURNING charter_id::text
+        """,
+        (university_id,),
+    ).fetchone()["charter_id"]
+    revision_id = str(uuid4())
+    conn.execute(
+        """
+        INSERT INTO charter_revision (
+            revision_id, charter_id, revision_number,
+            university_id, school_id, application_year,
+            title, provinces, categories, batches,
+            acquired_at, acquired_method, effective_from,
+            file_uri, file_sha256, file_size, media_type,
+            provenance_status, status, created_by
+        ) VALUES (
+            %s::uuid, %s::uuid, 1, %s, %s, 2025,
+            %s, ARRAY['湖南'],
+            ARRAY['物理类'], ARRAY['本科批'],
+            clock_timestamp(), 'TEST', CURRENT_DATE,
+            'test://major-class-resolution', %s, 1,
+            'text/plain', 'SOURCE_DECLARED',
+            'REVIEW_READY', 'test'
+        )
+        """,
+        (
+            revision_id,
+            charter_id,
+            university_id,
+            f"mcr-{uuid4().hex[:8]}",
+            university_name + "章程",
+            sha_character * 64,
+        ),
+    )
+    return university_id, revision_id
+
+
 class MajorClassResolutionIntegrationTests(unittest.TestCase):
     def test_complete_catalog_import_is_versioned_and_immutable(
         self,
@@ -513,6 +574,139 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
                 self.assertEqual(row["status"], "UNRESOLVED")
                 self.assertIsNone(row["catalog_version"])
                 self.assertIsNone(row["standard_class_code"])
+            finally:
+                conn.rollback()
+
+    def test_complete_member_note_persists_auto_verified_variant(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        catalog_version = (
+            "cn-undergraduate-2025-member-note-"
+            + uuid4().hex[:8]
+        )
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name="完整成员备注测试大学",
+                    sha_character="8",
+                )
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/test-catalog",
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0804",
+                            "class_name": "材料类",
+                            "members": [
+                                {
+                                    "major_code": "080401",
+                                    "major_name": "材料科学与工程",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "080402T",
+                                    "major_name": "材料物理",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "080403K",
+                                    "major_name": "材料化学",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        },
+                    ],
+                )
+
+                resolved = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["材料类"],
+                    plan_rows=[
+                        {
+                            "province": "湖南",
+                            "year": 2025,
+                            "category": "物理类",
+                            "batch": "本科批",
+                            "major_group": "（105）",
+                            "major_code": "37",
+                            "major_name": "材料类",
+                            "major_note": (
+                                "（包含专业:材料科学与工程、"
+                                "材料物理（新能源材料方向））"
+                            ),
+                        }
+                    ],
+                    created_by="test",
+                )["材料类"]
+
+                row = conn.execute(
+                    """
+                    SELECT status, source_type, source_version,
+                           member_major_names, member_majors,
+                           catalog_version, evidence,
+                           evidence_sha256, input_sha256
+                    FROM major_class_resolution
+                    WHERE resolution_id = %s::uuid
+                    """,
+                    (resolved.resolution_id,),
+                ).fetchone()
+
+                self.assertEqual(row["status"], "AUTO_VERIFIED")
+                self.assertEqual(row["source_type"], "PLAN_MEMBER_NOTE")
+                self.assertEqual(len(row["source_version"]), 64)
+                self.assertIsNone(row["catalog_version"])
+                self.assertEqual(
+                    row["member_major_names"],
+                    [
+                        "材料科学与工程",
+                        "材料物理(新能源材料方向)",
+                    ],
+                )
+                self.assertEqual(
+                    row["member_majors"],
+                    [
+                        {
+                            "national_major_code": "080401",
+                            "national_major_name": "材料科学与工程",
+                            "school_major_name": "材料科学与工程",
+                            "base_major_name": "材料科学与工程",
+                        },
+                        {
+                            "national_major_code": "080402T",
+                            "national_major_name": "材料物理",
+                            "school_major_name": (
+                                "材料物理(新能源材料方向)"
+                            ),
+                            "base_major_name": "材料物理",
+                        },
+                    ],
+                )
+                self.assertEqual(row["evidence"][0]["kind"], "COMPLETE_MEMBER_NOTE")
+                self.assertEqual(
+                    len(row["evidence"][0]["source_sha256"]),
+                    64,
+                )
+                self.assertIn(
+                    "包含专业",
+                    row["evidence"][0]["source_text"],
+                )
+                self.assertEqual(len(row["evidence_sha256"]), 64)
+                self.assertEqual(len(row["input_sha256"]), 64)
             finally:
                 conn.rollback()
 

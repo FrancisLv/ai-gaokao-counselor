@@ -900,18 +900,21 @@ class RuleProjectionTests(unittest.TestCase):
                     "major_code": "37",
                     "major_name": "材料类",
                     "match_kind": "CATEGORY",
+                    "matched_source_name": "材料类",
                 },
                 {
                     "major_group": "（105）",
                     "major_code": "38",
                     "major_name": "材料科学与工程",
                     "match_kind": "MEMBER",
+                    "matched_source_name": "材料科学与工程",
                 },
                 {
                     "major_group": "（106）",
                     "major_code": "39",
                     "major_name": "材料物理",
                     "match_kind": "MEMBER",
+                    "matched_source_name": "材料物理",
                 },
             ],
         )
@@ -968,6 +971,154 @@ class RuleProjectionTests(unittest.TestCase):
             "CATEGORY_NOT_PRESENT_IN_PROVINCE_PLAN",
         )
         self.assertEqual(diagnostic["matched_plan_rows"], [])
+
+    def test_verified_major_class_preserves_program_type_variant_in_match(
+        self,
+    ) -> None:
+        resolution = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-material-variant",
+            source_class_name="材料类",
+            normalized_class_name="材料类",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="0804",
+            standard_class_name="材料类",
+            member_major_names=["材料物理(实验班)"],
+            member_majors=[
+                {
+                    "national_major_code": "080402",
+                    "national_major_name": "材料物理",
+                    "school_major_name": "材料物理(实验班)",
+                    "base_major_name": "材料物理",
+                }
+            ],
+            definition_key="school:1676:2025:材料类",
+            definition_scope={},
+            source_type="PLAN_MEMBER_NOTE",
+            source_version="b" * 64,
+            input_sha256="c" * 64,
+            evidence_summary="招生计划完整成员备注",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["材料类"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "材料物理",
+                    note="（实验班）",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（106）",
+                    "39",
+                    "材料物理（实验班）",
+                ),
+            ],
+            major_class_resolutions={"材料类": resolution},
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            binding["matched_offers"],
+            [
+                {
+                    "major_group": "（105）",
+                    "major_code": "38",
+                    "major_name": "材料物理",
+                },
+                {
+                    "major_group": "（106）",
+                    "major_code": "39",
+                    "major_name": "材料物理（实验班）",
+                },
+            ],
+        )
+        self.assertEqual(binding["unresolved_major_class_names"], [])
+        diagnostic = binding["major_class_diagnostics"][0]
+        self.assertEqual(
+            diagnostic["member_major_names"],
+            ["材料物理(实验班)"],
+        )
+        self.assertEqual(
+            diagnostic["matched_plan_rows"],
+            [
+                {
+                    "major_group": "（105）",
+                    "major_code": "38",
+                    "major_name": "材料物理",
+                    "match_kind": "MEMBER",
+                    "matched_source_name": "材料物理(实验班)",
+                },
+                {
+                    "major_group": "（106）",
+                    "major_code": "39",
+                    "major_name": "材料物理（实验班）",
+                    "match_kind": "MEMBER",
+                    "matched_source_name": "材料物理(实验班)",
+                },
+            ],
+        )
+
+    def test_ambiguous_member_note_blocks_other_matching_majors(
+        self,
+    ) -> None:
+        resolution = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-note-ambiguous",
+            source_class_name="材料类",
+            normalized_class_name="材料类",
+            status=major_class_resolution.UNRESOLVED,
+            standard_class_code="0804",
+            standard_class_name="材料类",
+            member_major_names=[],
+            member_majors=[],
+            definition_key="school:1676:2025:材料类",
+            source_type="PLAN_MEMBER_NOTE_AMBIGUOUS",
+            evidence_summary="完整成员备注中的专业无法唯一归类到国家目录",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["材料类", "会计学"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "材料物理",
+                    note="（实验班）",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（103）",
+                    "24",
+                    "会计学",
+                ),
+            ],
+            major_class_resolutions={"材料类": resolution},
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["matched_major_names"], ["会计学"])
+        self.assertEqual(
+            binding["unresolved_major_class_names"],
+            ["材料类"],
+        )
+        self.assertEqual(binding["quality_status"], "PENDING")
 
     def test_proposed_major_class_blocks_even_when_other_majors_match(
         self,

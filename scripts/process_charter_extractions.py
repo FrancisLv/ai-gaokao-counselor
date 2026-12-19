@@ -128,6 +128,7 @@ from major_class_resolution_store import (
     ensure_major_class_resolutions,
     load_current_major_class_resolutions,
 )
+from major_class_resolution import major_class_needs_resolution
 from rule_binding_suggestions import (
     PROMPT_KEY as RULE_BINDING_SUGGEST_PROMPT_KEY,
     PROMPT_VERSION as RULE_BINDING_SUGGEST_PROMPT_VERSION,
@@ -650,11 +651,6 @@ def template_major_class_names(
     template: dict[str, Any],
     plan_rows: list[dict[str, Any]],
 ) -> list[str]:
-    plan_names = {
-        canonical_major_name(row.get("major_name"))
-        for row in plan_rows
-        if str(row.get("major_name") or "").strip()
-    }
     result: list[str] = []
     seen: set[str] = set()
     for value in (
@@ -665,8 +661,12 @@ def template_major_class_names(
         name = canonical_major_name(value)
         if (
             not name.endswith("类")
-            or name in plan_names
             or name in seen
+        ):
+            continue
+        if not major_class_needs_resolution(
+            class_name=name,
+            plan_rows=plan_rows,
         ):
             continue
         seen.add(name)

@@ -225,6 +225,74 @@ describe("major class resolution page", () => {
     wrapper.unmount();
   });
 
+  it("shows complete plan member note evidence and variants", async () => {
+    const verified = {
+      ...proposed,
+      resolution_id: "resolution-plan-note",
+      normalized_class_name: "材料类",
+      source_class_name: "材料类",
+      status: "AUTO_VERIFIED",
+      standard_class_code: "0804",
+      standard_class_name: "材料类",
+      catalog_version: "",
+      catalog_source_uri: "",
+      catalog_coverage_status: "",
+      definition_key: "school:1676:2025:材料类",
+      source_type: "PLAN_MEMBER_NOTE",
+      source_version: "e".repeat(64),
+      input_sha256: "f".repeat(64),
+      member_major_names: [
+        "材料科学与工程",
+        "材料物理（新能源材料方向）",
+      ],
+      member_majors: [
+        {
+          national_major_code: "080401",
+          national_major_name: "材料科学与工程",
+          school_major_name: "材料科学与工程",
+          base_major_name: "材料科学与工程",
+        },
+        {
+          national_major_code: "080402",
+          national_major_name: "材料物理",
+          school_major_name: "材料物理（新能源材料方向）",
+          base_major_name: "材料物理",
+        },
+      ],
+      evidence_summary:
+        "招生计划完整成员备注“包含专业:材料科学与工程、材料物理（新能源材料方向）”",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/major-class-resolutions?")) {
+          return jsonResponse({ items: [verified] });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("已核验通过");
+    expect(wrapper.text()).toContain(
+      "解析来源 招生计划完整成员备注",
+    );
+    expect(wrapper.text()).toContain(
+      "招生计划完整成员备注“包含专业:材料科学与工程、材料物理（新能源材料方向）”",
+    );
+    expect(wrapper.text()).toContain(
+      "080402 · 材料物理（新能源材料方向）",
+    );
+    expect(wrapper.text()).not.toContain("采用推荐映射");
+    wrapper.unmount();
+  });
+
   it("requires a reason before deferring an unresolved class", async () => {
     const unresolved = {
       ...proposed,

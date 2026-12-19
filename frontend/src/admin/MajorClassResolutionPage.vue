@@ -453,6 +453,28 @@ function catalogMemberLabel(member: MajorCatalogMember): string {
     : name;
 }
 
+function resolutionSourceLabel(value?: string): string {
+  return (
+    {
+      PLAN_MEMBER_NOTE: "招生计划完整成员备注",
+      PLAN_MEMBER_NOTE_CANDIDATE: "成员备注不完整（候选）",
+      PLAN_MEMBER_NOTE_CONFLICT: "成员备注冲突",
+      PLAN_MEMBER_NOTE_AMBIGUOUS: "成员备注归类歧义",
+      STRUCTURED_MEMBER_TABLE: "结构化成员表",
+      NATIONAL_CATALOG: "国家专业目录",
+      SCHOOL_MATERIAL: "学校材料",
+      SCHOOL_PLAN_MAJOR_CODE: "学校专业代码",
+      SCHOOL_PLAN_MAJOR_CODE_PROPOSAL: "专业代码候选",
+      MANUAL_CONFIRMATION: "人工确认",
+      CONFIRMED_NOT_OFFERED: "人工确认未投放",
+      LOCAL_NOTE_ONLY: "局部备注（不完整）",
+      LEGACY: "历史解析",
+    }[value ?? ""] ??
+    value ??
+    ""
+  );
+}
+
 function actionTitle(action: DecisionAction): string {
   return {
     ADJUST: "调整专业成员",
@@ -625,6 +647,9 @@ function actionSubmitLabel(action: DecisionAction): string {
           <span v-if="item.catalog_coverage_status">
             目录覆盖
             {{ catalogCoverageLabel(item.catalog_coverage_status) }}
+          </span>
+          <span v-if="item.source_type">
+            解析来源 {{ resolutionSourceLabel(item.source_type) }}
           </span>
         </div>
 
