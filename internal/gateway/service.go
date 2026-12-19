@@ -57,21 +57,22 @@ type runClient interface {
 
 // Service 实现 gateway.v1.GatewayHTTPServer。
 type Service struct {
-	client                     runClient
-	identity                   identityService
-	employeeIdentity           EmployeeIdentityService
-	admin                      AdminStore
-	charters                   CharterImportStore
-	ruleBindingSampling        RuleBindingSamplingStore
-	charterRuleSets            CharterRuleSetStore
-	majorClassResolutions      MajorClassResolutionStore
-	schoolMajorDirectories     SchoolMajorDirectoryStore
-	majorCategoryDiscoveryJobs MajorCategoryDiscoveryJobStore
-	academicUnitResolutions    AcademicUnitResolutionStore
-	profileScopes              ProfileScopeResolver
-	charterRulePlanCheck       CharterRulePlanCheckStore
-	authOptions                AuthOptions
-	employeeAuthOptions        EmployeeAuthOptions
+	client                      runClient
+	identity                    identityService
+	employeeIdentity            EmployeeIdentityService
+	admin                       AdminStore
+	charters                    CharterImportStore
+	ruleBindingSampling         RuleBindingSamplingStore
+	charterRuleSets             CharterRuleSetStore
+	majorClassResolutions       MajorClassResolutionStore
+	majorClassResolutionHistory MajorClassResolutionHistoryStore
+	schoolMajorDirectories      SchoolMajorDirectoryStore
+	majorCategoryDiscoveryJobs  MajorCategoryDiscoveryJobStore
+	academicUnitResolutions     AcademicUnitResolutionStore
+	profileScopes               ProfileScopeResolver
+	charterRulePlanCheck        CharterRulePlanCheckStore
+	authOptions                 AuthOptions
+	employeeAuthOptions         EmployeeAuthOptions
 }
 
 type CharterImportStore interface {
@@ -102,6 +103,12 @@ func (s *Service) SetMajorClassResolutions(
 	store MajorClassResolutionStore,
 ) {
 	s.majorClassResolutions = store
+}
+
+func (s *Service) SetMajorClassResolutionHistory(
+	store MajorClassResolutionHistoryStore,
+) {
+	s.majorClassResolutionHistory = store
 }
 
 func (s *Service) SetSchoolMajorDirectories(

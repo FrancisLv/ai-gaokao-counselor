@@ -130,6 +130,7 @@ func main() {
 		service.SetRuleBindingSampling(admin)
 		service.SetCharterRuleSets(admin)
 		service.SetMajorClassResolutions(admin)
+		service.SetMajorClassResolutionHistory(admin)
 		service.SetSchoolMajorDirectories(admin)
 		service.SetMajorCategoryDiscoveryJobs(admin)
 		service.SetAcademicUnitResolutions(admin)

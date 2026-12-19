@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from psycopg.types.json import Jsonb
 
 import major_class_resolution
+from enrollment_plan_support import resolved_plan_program_type
 
 
 DEFAULT_CREATED_BY = "rule-extraction-service"
@@ -265,6 +266,16 @@ def import_major_catalog_version(
         """,
         (version,),
     )
+    _enqueue_major_catalog_dependency_changes(
+        conn,
+        catalog_version=version,
+        content_sha256=content_sha256,
+        effective_year=year,
+        class_names=[
+            str(item["class_name"])
+            for item in normalized_classes
+        ],
+    )
     return load_national_catalog_version(conn, version)
 
 
@@ -277,6 +288,282 @@ def _sha256_json(value: Any) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
+
+
+def _canonical_plan_dependency_rows(
+    plan_rows: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for row in plan_rows:
+        if not isinstance(row, Mapping):
+            continue
+        normalized.append(
+            {
+                "province": str(row.get("province") or "").strip(),
+                "application_year": int(
+                    row.get("year")
+                    or row.get("application_year")
+                    or 0
+                ),
+                "category": str(row.get("category") or "").strip(),
+                "batch": str(row.get("batch") or "").strip(),
+                "major_group": str(
+                    row.get("major_group") or ""
+                ).strip(),
+                "major_code": str(
+                    row.get("major_code") or ""
+                ).strip(),
+                "major_name": str(
+                    row.get("major_name") or ""
+                ).strip(),
+                "plan_program_type": resolved_plan_program_type(row),
+                "major_note": str(row.get("major_note") or "").strip(),
+                "data_revision_id": str(
+                    row.get("data_revision_id") or ""
+                ).strip(),
+            }
+        )
+    normalized.sort(
+        key=lambda item: json.dumps(
+            item,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    )
+    return normalized
+
+
+def _resolution_dependency_record(
+    *,
+    university_id: int,
+    definition_key: str,
+    item: major_class_resolution.MajorClassResolution,
+    evidence: Sequence[Mapping[str, Any]],
+    catalog_version: str,
+    catalog_content_sha256: str,
+    plan_rows: Sequence[Mapping[str, Any]],
+    base_payload: Mapping[str, Any] | None = None,
+    decision: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    evidence_payload = [
+        dict(entry)
+        for entry in (evidence or item.evidence)
+        if isinstance(entry, Mapping)
+    ]
+    evidence_sha256 = _sha256_json(evidence_payload)
+    member_names = list(item.member_major_names)
+    member_set_sha256 = _sha256_json(
+        sorted(set(str(name) for name in member_names))
+    )
+    scope_payload = dict(item.definition_scope or {})
+    scope_sha256 = _sha256_json(scope_payload)
+    base_upstream = (
+        dict(base_payload.get("upstream"))
+        if isinstance(base_payload, Mapping)
+        and isinstance(base_payload.get("upstream"), Mapping)
+        else None
+    )
+    if base_upstream is not None:
+        upstream = base_upstream
+        plan_revision_ids = list(
+            upstream.get("plan_revision_ids") or []
+        )
+        plan_snapshot_sha256 = str(
+            upstream.get("plan_snapshot_sha256") or ""
+        )
+        official_snapshot_ids = list(
+            upstream.get("official_snapshot_ids") or []
+        )
+        official_snapshot_sha256s = list(
+            upstream.get("official_snapshot_sha256s") or []
+        )
+        official_run_ids = list(
+            upstream.get("official_extraction_run_ids") or []
+        )
+        resolved_catalog_version = str(
+            upstream.get("catalog_version") or catalog_version or ""
+        )
+        resolved_catalog_sha256 = str(
+            upstream.get("catalog_content_sha256")
+            or catalog_content_sha256
+            or ""
+        )
+    else:
+        plan_payload = _canonical_plan_dependency_rows(plan_rows)
+        plan_revision_ids = sorted(
+            {
+                str(row["data_revision_id"])
+                for row in plan_payload
+                if row["data_revision_id"]
+            }
+        )
+        plan_snapshot_sha256 = _sha256_json(plan_payload)
+        snapshot_ids: set[str] = set()
+        snapshot_hashes: set[str] = set()
+        run_ids: set[str] = set()
+        if item.source_snapshot_id:
+            snapshot_ids.add(str(item.source_snapshot_id))
+        if item.source_extraction_run_id:
+            run_ids.add(str(item.source_extraction_run_id))
+        for entry in evidence_payload:
+            snapshot_id = str(
+                entry.get("snapshot_id") or ""
+            ).strip()
+            content_sha256 = str(
+                entry.get("content_sha256") or ""
+            ).strip()
+            run_id = str(entry.get("run_id") or "").strip()
+            if snapshot_id:
+                snapshot_ids.add(snapshot_id)
+            if re.fullmatch(r"[0-9a-f]{64}", content_sha256):
+                snapshot_hashes.add(content_sha256)
+            if run_id:
+                run_ids.add(run_id)
+        official_snapshot_ids = sorted(snapshot_ids)
+        official_snapshot_sha256s = sorted(snapshot_hashes)
+        official_run_ids = sorted(run_ids)
+        resolved_catalog_version = str(
+            item.catalog_version or catalog_version or ""
+        ).strip()
+        resolved_catalog_sha256 = str(
+            catalog_content_sha256 or ""
+        ).strip()
+        upstream = {
+            "version": "major-class-definition-upstream-v1",
+            "university_id": int(university_id),
+            "definition_key": str(definition_key or ""),
+            "normalized_class_name": str(
+                item.normalized_class_name or ""
+            ),
+            "status": str(item.status or ""),
+            "source_type": str(item.source_type or ""),
+            "source_version": str(item.source_version or ""),
+            "catalog_version": resolved_catalog_version,
+            "catalog_content_sha256": resolved_catalog_sha256,
+            "official_snapshot_ids": official_snapshot_ids,
+            "official_snapshot_sha256s": official_snapshot_sha256s,
+            "official_extraction_run_ids": official_run_ids,
+            "plan_revision_ids": plan_revision_ids,
+            "plan_snapshot_sha256": plan_snapshot_sha256,
+            "definition_scope": scope_payload,
+            "definition_scope_sha256": scope_sha256,
+            "member_major_names": member_names,
+            "member_set_sha256": member_set_sha256,
+            "evidence_sha256": evidence_sha256,
+        }
+    if not re.fullmatch(r"[0-9a-f]{64}", plan_snapshot_sha256):
+        plan_snapshot_sha256 = _sha256_json([])
+    upstream_hash = _sha256_json(upstream)
+    manual_payload: dict[str, Any] = {}
+    if decision:
+        manual_payload = {
+            **dict(decision),
+            "status": str(item.status or ""),
+            "member_major_names": member_names,
+            "member_set_sha256": member_set_sha256,
+            "evidence_sha256": evidence_sha256,
+            "definition_scope_sha256": scope_sha256,
+        }
+    decision_sha256 = (
+        _sha256_json(manual_payload) if manual_payload else ""
+    )
+    dependency_sha256 = (
+        upstream_hash
+        if not decision_sha256
+        else _sha256_json(
+            {
+                "upstream_sha256": upstream_hash,
+                "decision_sha256": decision_sha256,
+            }
+        )
+    )
+    payload = {
+        "version": "major-class-definition-dependency-v1",
+        "upstream": upstream,
+    }
+    if (
+        isinstance(base_payload, Mapping)
+        and bool(base_payload.get("legacy_backfill"))
+    ):
+        payload["legacy_backfill"] = True
+    if manual_payload:
+        payload["manual"] = manual_payload
+    return {
+        "dependency_payload": payload,
+        "dependency_sha256": dependency_sha256,
+        "upstream_dependency_sha256": upstream_hash,
+        "decision_sha256": decision_sha256,
+        "catalog_version": resolved_catalog_version,
+        "catalog_content_sha256": resolved_catalog_sha256,
+        "official_snapshot_ids": official_snapshot_ids,
+        "official_snapshot_sha256s": official_snapshot_sha256s,
+        "official_extraction_run_ids": official_run_ids,
+        "plan_revision_ids": plan_revision_ids,
+        "plan_snapshot_sha256": plan_snapshot_sha256,
+        "definition_scope": scope_payload,
+        "definition_scope_sha256": scope_sha256,
+        "member_major_names": member_names,
+        "member_set_sha256": member_set_sha256,
+        "evidence_sha256": evidence_sha256,
+    }
+
+
+def _persist_definition_dependency(
+    conn,
+    *,
+    resolution_id: str,
+    university_id: int,
+    application_year: int,
+    definition_key: str,
+    item: major_class_resolution.MajorClassResolution,
+    record: Mapping[str, Any],
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO major_class_definition_dependency (
+            resolution_id, university_id, application_year,
+            definition_key, normalized_class_name,
+            definition_scope, definition_scope_sha256,
+            catalog_version, catalog_content_sha256,
+            official_snapshot_ids, official_snapshot_sha256s,
+            official_extraction_run_ids,
+            plan_revision_ids, plan_snapshot_sha256,
+            member_major_names, member_set_sha256,
+            evidence_sha256, upstream_dependency_sha256,
+            decision_sha256, dependency_sha256,
+            dependency_payload
+        ) VALUES (
+            %s::uuid, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s
+        )
+        ON CONFLICT (resolution_id) DO NOTHING
+        """,
+        (
+            resolution_id,
+            int(university_id),
+            int(application_year),
+            str(definition_key or ""),
+            str(item.normalized_class_name or ""),
+            Jsonb(dict(record["definition_scope"])),
+            str(record["definition_scope_sha256"]),
+            str(record["catalog_version"]),
+            str(record["catalog_content_sha256"]),
+            list(record["official_snapshot_ids"]),
+            list(record["official_snapshot_sha256s"]),
+            list(record["official_extraction_run_ids"]),
+            list(record["plan_revision_ids"]),
+            str(record["plan_snapshot_sha256"]),
+            list(record["member_major_names"]),
+            str(record["member_set_sha256"]),
+            str(record["evidence_sha256"]),
+            str(record["upstream_dependency_sha256"]),
+            str(record["decision_sha256"]),
+            str(record["dependency_sha256"]),
+            Jsonb(record["dependency_payload"]),
+        ),
+    )
 
 
 def load_national_catalog_version(
@@ -430,10 +717,25 @@ def load_current_major_class_resolutions(
                COALESCE(
                    resolution.source_extraction_run_id::text,
                    ''
-               ) AS source_extraction_run_id
+               ) AS source_extraction_run_id,
+               COALESCE(dependency.dependency_sha256::text, '')
+                   AS dependency_sha256,
+               COALESCE(
+                   dependency.upstream_dependency_sha256::text,
+                   ''
+               ) AS upstream_dependency_sha256,
+               COALESCE(
+                   (
+                       dependency.dependency_payload
+                       ->>'legacy_backfill'
+                   )::boolean,
+                   FALSE
+               ) AS dependency_legacy_backfill
         FROM ranked resolution
         LEFT JOIN major_catalog_version catalog
           ON catalog.catalog_version = resolution.catalog_version
+        LEFT JOIN major_class_definition_dependency dependency
+          ON dependency.resolution_id = resolution.resolution_id
         WHERE resolution.current_rank = 1
         ORDER BY resolution.normalized_class_name,
                  resolution.definition_key,
@@ -484,6 +786,15 @@ def load_current_major_class_resolutions(
             ),
             source_extraction_run_id=str(
                 row["source_extraction_run_id"] or ""
+            ),
+            dependency_sha256=str(
+                row["dependency_sha256"] or ""
+            ),
+            upstream_dependency_sha256=str(
+                row["upstream_dependency_sha256"] or ""
+            ),
+            dependency_legacy_backfill=bool(
+                row["dependency_legacy_backfill"]
             ),
             evidence=[
                 dict(item)
@@ -682,12 +993,16 @@ def _insert_resolution(
     evidence_summary: str,
     resolution_scope_key: str,
     created_by: str,
+    catalog_content_sha256: str = "",
+    plan_rows: Sequence[Mapping[str, Any]] = (),
+    base_dependency_payload: Mapping[str, Any] | None = None,
+    decision: Mapping[str, Any] | None = None,
     definition_scope: Mapping[str, Any] | None = None,
     confirmed_by: str = "",
     decision_note: str = "",
     action: str = "GENERATED",
     idempotency_key: str = "",
-) -> str:
+) -> tuple[str, str]:
     definition_key = (
         str(item.definition_key or "").strip()
         or major_class_resolution.school_definition_key(
@@ -730,23 +1045,18 @@ def _insert_resolution(
     source_version = str(
         item.source_version or catalog_version or ""
     )
-    input_sha256 = str(item.input_sha256 or "").strip()
-    if not re.fullmatch(r"[0-9a-f]{64}", input_sha256):
-        input_sha256 = _sha256_json(
-            {
-                "version": "major-class-definition-v1",
-                "university_id": int(university_id),
-                "application_year": int(application_year),
-                "source_revision_id": str(source_revision_id or ""),
-                "normalized_class_name": item.normalized_class_name,
-                "status": item.status,
-                "standard_class_code": item.standard_class_code,
-                "member_major_names": list(item.member_major_names),
-                "definition_scope": scope_payload,
-                "evidence_sha256": _sha256_json(evidence_payload),
-                "decision_note": decision_note,
-            }
-        )
+    dependency_record = _resolution_dependency_record(
+        university_id=university_id,
+        definition_key=definition_key,
+        item=item,
+        evidence=evidence_payload,
+        catalog_version=catalog_version,
+        catalog_content_sha256=catalog_content_sha256,
+        plan_rows=plan_rows,
+        base_payload=base_dependency_payload,
+        decision=decision,
+    )
+    input_sha256 = str(dependency_record["dependency_sha256"])
     row = conn.execute(
         """
         INSERT INTO major_class_resolution (
@@ -802,6 +1112,15 @@ def _insert_resolution(
         ),
     ).fetchone()
     resolution_id = str(row["resolution_id"])
+    _persist_definition_dependency(
+        conn,
+        resolution_id=resolution_id,
+        university_id=university_id,
+        application_year=application_year,
+        definition_key=definition_key,
+        item=item,
+        record=dependency_record,
+    )
     conn.execute(
         """
         INSERT INTO major_class_resolution_event (
@@ -817,7 +1136,7 @@ def _insert_resolution(
             idempotency_key or f"generated:{resolution_id}",
         ),
     )
-    return resolution_id
+    return resolution_id, input_sha256
 
 
 def _normalized_discovery_url(value: Any) -> str:
@@ -1378,6 +1697,7 @@ def ensure_major_class_resolutions(
     class_names: Sequence[str],
     plan_rows: Sequence[Mapping[str, Any]] = (),
     created_by: str = DEFAULT_CREATED_BY,
+    force_dependency_refresh: bool = False,
 ) -> dict[
     str,
     list[major_class_resolution.MajorClassResolution],
@@ -1428,6 +1748,7 @@ def ensure_major_class_resolutions(
         major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_CONFLICT,
         major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_AMBIGUOUS,
         major_class_resolution.SOURCE_LOCAL_NOTE_ONLY,
+        "MANUAL_CONFIRMATION",
         major_class_resolution.SOURCE_SCHOOL_DIRECTORY,
         major_class_resolution.SOURCE_SCHOOL_DIRECTORY_CANDIDATE,
         major_class_resolution.SOURCE_SCHOOL_DIRECTORY_CONFLICT,
@@ -1473,47 +1794,95 @@ def ensure_major_class_resolutions(
     }
     for class_name, items in resolved.items():
         for item in items:
-            key = (class_name, item.definition_key)
-            existing = existing_by_key.get(key)
-            if existing is not None:
-                is_official = str(item.source_type or "").startswith(
-                    "SCHOOL_DIRECTORY"
-                )
-                same_official = (
-                    is_official
-                    and existing.source_type == item.source_type
-                    and existing.status == item.status
-                    and existing.input_sha256 == item.input_sha256
-                    and list(existing.member_major_names)
-                    == list(item.member_major_names)
-                    and existing.source_snapshot_id
-                    == item.source_snapshot_id
-                    and existing.source_extraction_run_id
-                    == item.source_extraction_run_id
-                )
-                if not is_official or same_official:
-                    continue
             evidence = item.evidence or _evidence_for_resolution(
                 source_revision_id=source_revision_id,
                 member_names=item.member_major_names,
                 school_major_rows=school_rows,
             )
-            resolution_id = _insert_resolution(
+            definition_key = (
+                str(item.definition_key or "").strip()
+                or major_class_resolution.school_definition_key(
+                    university_id=university_id,
+                    application_year=application_year,
+                    normalized_class_name=class_name,
+                    definition_scope=dict(
+                        item.definition_scope or {}
+                    ),
+                )
+            )
+            key = (class_name, definition_key)
+            existing = existing_by_key.get(key)
+            dependency_record = _resolution_dependency_record(
+                university_id=university_id,
+                definition_key=definition_key,
+                item=item,
+                evidence=evidence,
+                catalog_version=(
+                    catalog.catalog_version
+                    if catalog is not None
+                    else catalog_version
+                ),
+                catalog_content_sha256=(
+                    catalog.content_sha256
+                    if catalog is not None
+                    else ""
+                ),
+                plan_rows=plan_rows,
+            )
+            upstream_hash = str(
+                dependency_record["upstream_dependency_sha256"]
+            )
+            if existing is not None:
+                if (
+                    existing.dependency_legacy_backfill
+                    and not force_dependency_refresh
+                ):
+                    continue
+                if existing.source_type == "MANUAL_CONFIRMATION":
+                    if (
+                        not existing.upstream_dependency_sha256
+                        or existing.upstream_dependency_sha256
+                        == upstream_hash
+                    ):
+                        continue
+                elif (
+                    existing.dependency_sha256
+                    and existing.dependency_sha256 == upstream_hash
+                ):
+                    continue
+                elif (
+                    not existing.dependency_sha256
+                    and existing.input_sha256
+                    == item.input_sha256
+                ):
+                    continue
+            resolution_id, dependency_sha256 = _insert_resolution(
                 conn,
                 university_id=university_id,
                 application_year=application_year,
                 source_revision_id=source_revision_id,
                 item=item,
                 catalog_version=catalog_version,
+                catalog_content_sha256=(
+                    catalog.content_sha256
+                    if catalog is not None
+                    else ""
+                ),
                 evidence=evidence,
                 evidence_summary=item.evidence_summary,
                 resolution_scope_key="",
                 created_by=created_by,
+                plan_rows=plan_rows,
             )
             stored = major_class_resolution.MajorClassResolution(
                 **{
                     **item.__dict__,
                     "resolution_id": resolution_id,
+                    "definition_key": definition_key,
+                    "input_sha256": dependency_sha256,
+                    "dependency_sha256": dependency_sha256,
+                    "upstream_dependency_sha256": upstream_hash,
+                    "dependency_legacy_backfill": False,
                 }
             )
             if existing is not None:
@@ -1545,6 +1914,118 @@ def ensure_major_class_resolutions(
             created_by=created_by,
         )
     return current
+
+
+def enqueue_major_class_dependency_change(
+    conn,
+    *,
+    university_id: int,
+    application_year: int,
+    change_kind: str,
+    source_id: str,
+    source_sha256: str,
+    class_names: Sequence[str],
+    provinces: Sequence[str] = (),
+    payload: Mapping[str, Any] | None = None,
+    idempotency_key: str,
+) -> dict[str, Any]:
+    row = conn.execute(
+        """
+        SELECT event_id::text,
+               recompute_job_id::text,
+               requeued_rule_set_count
+        FROM enqueue_major_class_dependency_change(
+            %s, %s, %s, %s, %s,
+            %s::text[], %s::text[], %s, %s
+        )
+        """,
+        (
+            int(university_id),
+            int(application_year),
+            str(change_kind),
+            str(source_id),
+            str(source_sha256 or ""),
+            list(class_names or []),
+            list(provinces or []),
+            Jsonb(dict(payload or {})),
+            str(idempotency_key),
+        ),
+    ).fetchone()
+    if row is None:
+        raise ValueError("MAJOR_CLASS_DEPENDENCY_CHANGE_NOT_RECORDED")
+    return {
+        "event_id": str(row["event_id"]),
+        "recompute_job_id": str(row["recompute_job_id"]),
+        "requeued_rule_set_count": int(
+            row["requeued_rule_set_count"] or 0
+        ),
+    }
+
+
+def _enqueue_major_catalog_dependency_changes(
+    conn,
+    *,
+    catalog_version: str,
+    content_sha256: str,
+    effective_year: int,
+    class_names: Sequence[str],
+) -> None:
+    rows = conn.execute(
+        """
+        SELECT DISTINCT template.university_id,
+               template.application_year,
+               template.source_major_names,
+               template.major_selectors
+        FROM rule_template template
+        JOIN rule_extraction_candidate candidate
+          ON candidate.rule_template_id = template.template_id
+        JOIN charter_rule_set_candidate member
+          ON member.candidate_id = candidate.candidate_id
+        WHERE template.application_year >= %s
+        ORDER BY template.university_id, template.application_year
+        """,
+        (int(effective_year),),
+    ).fetchall()
+    affected: dict[tuple[int, int], set[str]] = {}
+    for row in rows:
+        names: set[str] = set()
+        for value in list(row["source_major_names"] or []) + list(
+            row["major_selectors"] or []
+        ):
+            canonical = major_class_resolution.canonical_major_name(
+                value
+            )
+            if canonical.endswith("类"):
+                names.add(canonical)
+        if not names:
+            continue
+        key = (
+            int(row["university_id"]),
+            int(row["application_year"]),
+        )
+        affected.setdefault(key, set()).update(names)
+    for (university_id, application_year), names in sorted(
+        affected.items()
+    ):
+        enqueue_major_class_dependency_change(
+            conn,
+            university_id=university_id,
+            application_year=application_year,
+            change_kind="NATIONAL_CATALOG",
+            source_id=str(catalog_version),
+            source_sha256=str(content_sha256),
+            class_names=sorted(names),
+            provinces=[],
+            payload={
+                "catalog_version": str(catalog_version),
+                "effective_year": int(effective_year),
+                "catalog_class_names": list(class_names),
+            },
+            idempotency_key=(
+                f"NATIONAL_CATALOG:{catalog_version}:"
+                f"{university_id}:{application_year}"
+            ),
+        )
 
 
 def decide_major_class_resolution(
@@ -1640,6 +2121,96 @@ def decide_major_class_resolution(
     scope_value = scope_key or str(
         source["resolution_scope_key"] or ""
     )
+    dependency_row = conn.execute(
+        """
+        SELECT dependency_payload
+        FROM major_class_definition_dependency
+        WHERE resolution_id = %s::uuid
+        """,
+        (resolution_id,),
+    ).fetchone()
+    base_dependency_payload = (
+        dict(dependency_row["dependency_payload"])
+        if dependency_row is not None
+        and isinstance(
+            dependency_row["dependency_payload"],
+            Mapping,
+        )
+        else None
+    )
+    if base_dependency_payload is None:
+        catalog_content_row = conn.execute(
+            """
+            SELECT COALESCE(content_sha256::text, '')
+            FROM major_catalog_version
+            WHERE catalog_version = %s
+            """,
+            (str(source["catalog_version"] or ""),),
+        ).fetchone()
+        catalog_content_sha256 = (
+            str(catalog_content_row["content_sha256"] or "")
+            if catalog_content_row is not None
+            else ""
+        )
+        source_snapshot_ids = []
+        source_run_ids = []
+        if str(source.get("source_snapshot_id") or "").strip():
+            source_snapshot_ids.append(
+                str(source.get("source_snapshot_id"))
+            )
+        if str(source.get("source_extraction_run_id") or "").strip():
+            source_run_ids.append(
+                str(source.get("source_extraction_run_id"))
+            )
+        base_dependency_payload = {
+            "version": "major-class-definition-dependency-v1",
+            "upstream": {
+                "version": "major-class-definition-upstream-v1",
+                "university_id": int(source["university_id"]),
+                "definition_key": definition_key,
+                "normalized_class_name": str(
+                    source["normalized_class_name"]
+                ),
+                "status": str(source["status"]),
+                "source_type": str(source["source_type"]),
+                "source_version": str(
+                    source["source_version"] or ""
+                ),
+                "catalog_version": str(
+                    source["catalog_version"] or ""
+                ),
+                "catalog_content_sha256": catalog_content_sha256,
+                "official_snapshot_ids": source_snapshot_ids,
+                "official_snapshot_sha256s": [],
+                "official_extraction_run_ids": source_run_ids,
+                "plan_revision_ids": [],
+                "plan_snapshot_sha256": str(
+                    source["input_sha256"]
+                ),
+                "definition_scope": dict(
+                    source["definition_scope"] or {}
+                ),
+                "definition_scope_sha256": _sha256_json(
+                    dict(source["definition_scope"] or {})
+                ),
+                "member_major_names": list(
+                    source["member_major_names"] or []
+                ),
+                "member_set_sha256": _sha256_json(
+                    sorted(
+                        set(
+                            str(name)
+                            for name in (
+                                source["member_major_names"] or []
+                            )
+                        )
+                    )
+                ),
+                "evidence_sha256": str(
+                    source["evidence_sha256"]
+                ),
+            },
+        }
     decision_input_sha256 = _sha256_json(
         {
             "version": "major-class-decision-input-v1",
@@ -1675,13 +2246,19 @@ def decide_major_class_resolution(
         ),
         evidence=evidence,
     )
-    new_resolution_id = _insert_resolution(
+    new_resolution_id, dependency_sha256 = _insert_resolution(
         conn,
         university_id=int(source["university_id"]),
         application_year=int(source["application_year"]),
         source_revision_id=str(source["source_revision_id"]),
         item=item,
         catalog_version=str(source["catalog_version"] or ""),
+        catalog_content_sha256=str(
+            (
+                base_dependency_payload.get("upstream") or {}
+            ).get("catalog_content_sha256")
+            or ""
+        ),
         evidence=evidence,
         evidence_summary=evidence_summary,
         resolution_scope_key=scope_value,
@@ -1689,6 +2266,13 @@ def decide_major_class_resolution(
         confirmed_by=actor_id,
         decision_note=note.strip(),
         definition_scope=dict(source["definition_scope"] or {}),
+        base_dependency_payload=base_dependency_payload,
+        decision={
+            "action": action,
+            "decision_note": note.strip(),
+            "supersedes_resolution_id": resolution_id,
+            "decision_input_sha256": decision_input_sha256,
+        },
         action={
             "CONFIRM": "CONFIRMED",
             "ADJUST": "ADJUSTED",
@@ -1696,6 +2280,23 @@ def decide_major_class_resolution(
             "DEFER": "DEFERRED",
         }[action],
         idempotency_key=idempotency_key,
+    )
+    enqueue_major_class_dependency_change(
+        conn,
+        university_id=int(source["university_id"]),
+        application_year=int(source["application_year"]),
+        change_kind="CATEGORY_DISPOSITION",
+        source_id=new_resolution_id,
+        source_sha256=dependency_sha256,
+        class_names=[str(source["normalized_class_name"])],
+        provinces=[],
+        payload={
+            "action": action,
+            "decision_note": note.strip(),
+            "supersedes_resolution_id": resolution_id,
+            "member_major_names": members,
+        },
+        idempotency_key=f"CATEGORY_DISPOSITION:{new_resolution_id}",
     )
     return new_resolution_id
 
@@ -1707,6 +2308,34 @@ def requeue_rule_set_projections_for_major_class(
     application_year: int,
     normalized_class_name: str,
 ) -> int:
+    return requeue_rule_set_projections_for_major_classes(
+        conn,
+        university_id=university_id,
+        application_year=application_year,
+        class_names=[normalized_class_name],
+    )
+
+
+def requeue_rule_set_projections_for_major_classes(
+    conn,
+    *,
+    university_id: int,
+    application_year: int,
+    class_names: Sequence[str],
+) -> int:
+    normalized_names = _ordered_unique_strings(
+        [
+            name
+            for raw in class_names
+            if (
+                name := major_class_resolution.canonical_major_name(
+                    raw
+                )
+            )
+        ]
+    )
+    if not normalized_names:
+        return 0
     rows = conn.execute(
         """
         SELECT DISTINCT rule_set.rule_set_id
@@ -1720,16 +2349,16 @@ def requeue_rule_set_projections_for_major_class(
         WHERE template.university_id = %s
           AND template.application_year = %s
           AND (
-              %s = ANY(template.source_major_names)
-              OR %s = ANY(template.major_selectors)
+              template.source_major_names && %s::text[]
+              OR template.major_selectors && %s::text[]
           )
         ORDER BY rule_set.rule_set_id
         """,
         (
             int(university_id),
             int(application_year),
-            normalized_class_name,
-            normalized_class_name,
+            normalized_names,
+            normalized_names,
         ),
     ).fetchall()
     for row in rows:
@@ -1750,10 +2379,6 @@ def requeue_rule_set_projections_for_major_class(
                 lease_expires_at = NULL,
                 heartbeat_at = NULL,
                 lease_epoch = charter_rule_projection_job.lease_epoch + 1
-            WHERE charter_rule_projection_job.status IN (
-                'SUCCEEDED',
-                'FAILED'
-            )
             """,
             (str(row["rule_set_id"]),),
         )

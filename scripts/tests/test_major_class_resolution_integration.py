@@ -17,11 +17,15 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from major_class_resolution_store import (  # noqa: E402
     decide_major_class_resolution,
+    enqueue_major_class_dependency_change,
     ensure_major_class_resolutions,
     import_major_catalog_version,
     load_current_major_class_resolutions,
     load_national_catalog,
     load_school_major_directory_candidates,
+)
+from major_class_resolution_recompute import (  # noqa: E402
+    process_major_class_resolution_recompute_job,
 )
 import rule_projection  # noqa: E402
 
@@ -31,6 +35,9 @@ def create_charter_revision(
     *,
     university_name: str,
     sha_character: str,
+    province: str = "湖南",
+    category: str = "物理类",
+    batch: str = "本科批",
 ) -> tuple[int, str]:
     university_id = conn.execute(
         "SELECT nextval('university_id_seq') AS id"
@@ -67,8 +74,8 @@ def create_charter_revision(
             provenance_status, status, created_by
         ) VALUES (
             %s::uuid, %s::uuid, 1, %s, %s, 2025,
-            %s, ARRAY['湖南'],
-            ARRAY['物理类'], ARRAY['本科批'],
+            %s, ARRAY[%s],
+            ARRAY[%s], ARRAY[%s],
             clock_timestamp(), 'TEST', CURRENT_DATE,
             'test://major-class-resolution', %s, 1,
             'text/plain', 'SOURCE_DECLARED',
@@ -81,10 +88,331 @@ def create_charter_revision(
             university_id,
             f"mcr-{uuid4().hex[:8]}",
             university_name + "章程",
+            province,
+            category,
+            batch,
             sha_character * 64,
         ),
     )
     return university_id, revision_id
+
+
+def create_rule_set_fixture(
+    conn,
+    *,
+    university_id: int,
+    source_revision_id: str,
+    normalized_class_name: str,
+    province: str,
+    category: str = "物理类",
+    batch: str = "本科批",
+) -> dict[str, str]:
+    batch_id = str(uuid4())
+    template_id = "rule_template_" + uuid4().hex[:24]
+    candidate_id = str(uuid4())
+    rule_set_id = str(uuid4())
+    doc_id = f"charter:{source_revision_id}"
+    conn.execute(
+        """
+        INSERT INTO rule_extraction_batch (
+            batch_id, source_snapshot_sha256, status,
+            prompt_template_key, prompt_template_version,
+            response_schema_key, response_schema_version,
+            model_id, created_by, extraction_contract_version
+        ) VALUES (
+            %s::uuid, %s, 'REVIEW_READY',
+            'major-class-dependency-test', 'v1',
+            'major-class-dependency-test', 'v1',
+            'major-class-dependency-test', 'integration-test',
+            'SOURCE_UNIT_COVERAGE_V1'
+        )
+        """,
+        (batch_id, "a" * 64),
+    )
+    conn.execute(
+        """
+        INSERT INTO rule_template (
+            template_id, university_id, application_year,
+            source_revision_id, source_chunk_id, source_sha256,
+            rule_key, rule_type, expression,
+            required_profile_fields, reason_code,
+            major_selectors, source_major_names, created_by
+        ) VALUES (
+            %s, %s, 2025, %s::uuid, 'chunk-1', %s,
+            'dependency-test', 'OTHER_HARD', '{}'::jsonb,
+            '[]'::jsonb, 'TEST',
+            ARRAY[%s], ARRAY[%s], 'integration-test'
+        )
+        """,
+        (
+            template_id,
+            int(university_id),
+            source_revision_id,
+            "b" * 64,
+            normalized_class_name,
+            normalized_class_name,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO rule_extraction_candidate (
+            candidate_id, batch_id, doc_id, chunk_id, source_text,
+            source_sha256, clause_classification,
+            compile_status, rule_template_id
+        ) VALUES (
+            %s::uuid, %s::uuid, %s, 'chunk-1', '限制专业类别',
+            %s, 'HARD_REQUIREMENT', 'VALID', %s
+        )
+        """,
+        (
+            candidate_id,
+            batch_id,
+            doc_id,
+            "c" * 64,
+            template_id,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO charter_rule_set (
+            rule_set_id, batch_id, doc_id, revision, status,
+            selected_provinces, rule_count, rules_sha256,
+            source_snapshot_sha256, approved_by
+        ) VALUES (
+            %s::uuid, %s::uuid, %s, 1, 'REVIEW_READY',
+            ARRAY[%s], 1, %s, %s, 'integration-test'
+        )
+        """,
+        (
+            rule_set_id,
+            batch_id,
+            doc_id,
+            province,
+            "d" * 64,
+            "a" * 64,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO charter_rule_set_candidate (
+            rule_set_id, candidate_id
+        ) VALUES (%s::uuid, %s::uuid)
+        """,
+        (rule_set_id, candidate_id),
+    )
+    return {
+        "batch_id": batch_id,
+        "template_id": template_id,
+        "candidate_id": candidate_id,
+        "rule_set_id": rule_set_id,
+        "doc_id": doc_id,
+    }
+
+
+def create_admission_plan_fixture(
+    conn,
+    *,
+    university_id: int,
+    university_name: str,
+    province: str,
+    category: str = "物理类",
+    batch: str = "本科批",
+    major_name: str = "材料类",
+    major_note: str = "",
+    plan_count: int = 1,
+) -> dict[str, str]:
+    major_id = conn.execute(
+        """
+        INSERT INTO major (
+            university_id, major_code, major_name,
+            major_group, major_note, tuition
+        ) VALUES (
+            %s, '37', %s, '（105）', %s, 5000
+        )
+        RETURNING id
+        """,
+        (int(university_id), major_name, major_note),
+    ).fetchone()["id"]
+    university_code = "T" + uuid4().hex[:9].upper()
+    conn.execute(
+        """
+        INSERT INTO enrollment_plan (
+            university_id, major_id, province, year,
+            category, batch, university_code, university_name,
+            major_group, major_code, major_name, plan_count
+        ) VALUES (
+            %s, %s, %s, 2025, %s, %s, %s, %s,
+            '（105）', '37', %s, %s
+        )
+        """,
+        (
+            int(university_id),
+            major_id,
+            province,
+            category,
+            batch,
+            university_code,
+            university_name,
+            major_name,
+            int(plan_count),
+        ),
+    )
+    revision_id = conn.execute(
+        """
+        SELECT ensure_admission_data_revision(
+            %s, 2025, %s, %s, 'major-class-dependency-test'
+        ) AS revision_id
+        """,
+        (province, category, batch),
+    ).fetchone()["revision_id"]
+    return {
+        "major_id": str(major_id),
+        "university_code": university_code,
+        "revision_id": str(revision_id),
+        "plan_row": {
+            "province": province,
+            "year": 2025,
+            "category": category,
+            "batch": batch,
+            "major_group": "（105）",
+            "major_code": "37",
+            "major_name": major_name,
+            "major_note": major_note,
+            "data_revision_id": str(revision_id),
+        },
+    }
+
+
+def create_plan_binding_fixture(
+    conn,
+    *,
+    rule_set_id: str,
+    template_id: str,
+    data_revision_id: str,
+    province: str,
+    category: str = "物理类",
+    batch: str = "本科批",
+) -> str:
+    binding_id = str(uuid4())
+    conn.execute(
+        """
+        INSERT INTO rule_template_plan_binding (
+            binding_id, template_id, rule_set_id, data_revision_id,
+            province, application_year, category, batch,
+            status, matched_offers, quality_status, sample_status
+        ) VALUES (
+            %s::uuid, %s, %s::uuid, %s,
+            %s, 2025, %s, %s,
+            'COMPLETE', '[]'::jsonb, 'PENDING', 'NOT_REQUIRED'
+        )
+        """,
+        (
+            binding_id,
+            template_id,
+            rule_set_id,
+            data_revision_id,
+            province,
+            category,
+            batch,
+        ),
+    )
+    return binding_id
+
+
+def load_recompute_job(conn, university_id: int) -> dict:
+    return conn.execute(
+        """
+        SELECT job_id::text, university_id, application_year,
+               status, generation, affected_class_names
+        FROM major_class_resolution_recompute_job
+        WHERE university_id = %s
+          AND application_year = 2025
+        """,
+        (int(university_id),),
+    ).fetchone()
+
+
+def create_official_snapshot_fixture(
+    conn,
+    *,
+    university_id: int,
+    source_url: str,
+    source_version: str,
+    fetched_at: str,
+    class_name: str,
+    members: list[str],
+    sha_character: str,
+) -> tuple[str, str]:
+    snapshot_id = str(uuid4())
+    run_id = str(uuid4())
+    parsed_text = (
+        f"{class_name}：包含专业：" + "、".join(members)
+    )
+    raw_content = parsed_text.encode("utf-8")
+    conn.execute(
+        """
+        INSERT INTO school_major_directory_snapshot (
+            snapshot_id, university_id, application_year,
+            source_url, source_version, fetched_at,
+            media_type, file_name, content_sha256,
+            content_size, parser_version, parsed_text,
+            raw_content, created_by
+        ) VALUES (
+            %s::uuid, %s, 2025, %s, %s, %s,
+            'text/plain', 'directory.txt', %s,
+            %s, 'school-major-directory-v1', %s,
+            %s, 'integration-test'
+        )
+        """,
+        (
+            snapshot_id,
+            int(university_id),
+            source_url,
+            source_version,
+            fetched_at,
+            sha_character * 64,
+            len(raw_content),
+            parsed_text,
+            raw_content,
+        ),
+    )
+    candidates = [
+        {
+            "class_name": class_name,
+            "normalized_class_name": class_name,
+            "complete": True,
+            "members": [
+                {
+                    "national_major_code": "",
+                    "school_major_name": member,
+                    "base_major_name": member,
+                }
+                for member in members
+            ],
+            "evidence": [],
+            "extraction_method": "DETERMINISTIC_TABLE",
+        }
+    ]
+    conn.execute(
+        """
+        INSERT INTO school_major_directory_extraction_run (
+            run_id, snapshot_id, extraction_method,
+            parser_version, status, candidates, issues,
+            output_sha256, created_by
+        ) VALUES (
+            %s::uuid, %s::uuid, 'DETERMINISTIC_TABLE',
+            'school-major-directory-v1', 'PARSED',
+            %s::jsonb, '[]'::jsonb, %s, 'integration-test'
+        )
+        """,
+        (
+            run_id,
+            snapshot_id,
+            json.dumps(candidates, ensure_ascii=False),
+            "e" * 64,
+        ),
+    )
+    return snapshot_id, run_id
 
 
 class MajorClassResolutionIntegrationTests(unittest.TestCase):
@@ -1656,6 +1984,1055 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
                     row["definition_scope"]["province"],
                     "湖南",
                 )
+            finally:
+                conn.rollback()
+
+    def test_national_catalog_update_creates_version_and_requeues(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        suffix = uuid4().hex[:8]
+        v1 = f"cn-2025-v1-{suffix}"
+        v2 = f"cn-2025-v2-{suffix}"
+        classes = [
+            {
+                "class_code": "0804",
+                "class_name": "材料类",
+                "members": [
+                    {
+                        "major_code": "080401",
+                        "major_name": "材料科学与工程",
+                        "major_type": "BASIC",
+                    },
+                    {
+                        "major_code": "080402T",
+                        "major_name": "材料物理",
+                        "major_type": "SPECIAL",
+                    },
+                    {
+                        "major_code": "080403K",
+                        "major_name": "材料化学",
+                        "major_type": "STATE_CONTROLLED",
+                    },
+                ],
+            },
+        ]
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name=f"目录重算测试大学-{suffix}",
+                    sha_character="1",
+                    province=f"目录省-{suffix}",
+                )
+                fixture = create_rule_set_fixture(
+                    conn,
+                    university_id=university_id,
+                    source_revision_id=revision_id,
+                    normalized_class_name="材料类",
+                    province=f"目录省-{suffix}",
+                )
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=v1,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/catalog/v1",
+                    coverage_status="COMPLETE",
+                    classes=classes,
+                )
+                first_job = load_recompute_job(conn, university_id)
+                first_event = conn.execute(
+                    """
+                    SELECT change_kind, source_id,
+                           requeued_rule_set_count
+                    FROM major_class_dependency_change_event
+                    WHERE university_id = %s
+                      AND source_id = %s
+                    """,
+                    (university_id, v1),
+                ).fetchone()
+                self.assertEqual(first_event["change_kind"], "NATIONAL_CATALOG")
+                self.assertEqual(first_event["requeued_rule_set_count"], 1)
+                first_result = (
+                    process_major_class_resolution_recompute_job(
+                        conn,
+                        job=first_job,
+                        worker_id="dependency-test",
+                    )
+                )
+                self.assertEqual(first_result["new_version_count"], 1)
+                self.assertEqual(
+                    first_result["requeued_rule_set_count"],
+                    1,
+                )
+                first_resolutions = (
+                    load_current_major_class_resolutions(
+                        conn,
+                        university_id=university_id,
+                        application_year=2025,
+                    )["材料类"]
+                )
+                old_resolution_id = first_resolutions[0].resolution_id
+
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=v2,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/catalog/v2",
+                    coverage_status="COMPLETE",
+                    classes=classes,
+                )
+                second_job = load_recompute_job(conn, university_id)
+                self.assertEqual(second_job["status"], "QUEUED")
+                self.assertEqual(second_job["generation"], 2)
+                second_event = conn.execute(
+                    """
+                    SELECT change_kind, requeued_rule_set_count
+                    FROM major_class_dependency_change_event
+                    WHERE university_id = %s
+                      AND source_id = %s
+                    """,
+                    (university_id, v2),
+                ).fetchone()
+                self.assertEqual(
+                    second_event["change_kind"],
+                    "NATIONAL_CATALOG",
+                )
+                self.assertEqual(
+                    second_event["requeued_rule_set_count"],
+                    1,
+                )
+                projection_status = conn.execute(
+                    """
+                    SELECT status
+                    FROM charter_rule_projection_job
+                    WHERE rule_set_id = %s::uuid
+                    """,
+                    (fixture["rule_set_id"],),
+                ).fetchone()["status"]
+                self.assertEqual(projection_status, "QUEUED")
+
+                second_result = (
+                    process_major_class_resolution_recompute_job(
+                        conn,
+                        job=second_job,
+                        worker_id="dependency-test",
+                    )
+                )
+                self.assertEqual(second_result["new_version_count"], 1)
+                self.assertEqual(
+                    second_result["requeued_rule_set_count"],
+                    1,
+                )
+                versions = conn.execute(
+                    """
+                    SELECT resolution.resolution_id::text,
+                           resolution.version,
+                           dependency.catalog_version,
+                           dependency.dependency_sha256::text
+                               AS dependency_sha256
+                    FROM major_class_resolution resolution
+                    JOIN major_class_definition_dependency dependency
+                      ON dependency.resolution_id =
+                         resolution.resolution_id
+                    WHERE resolution.university_id = %s
+                      AND resolution.application_year = 2025
+                      AND resolution.normalized_class_name = '材料类'
+                    ORDER BY resolution.version
+                    """,
+                    (university_id,),
+                ).fetchall()
+                self.assertEqual(
+                    [row["catalog_version"] for row in versions],
+                    [v1, v2],
+                )
+                self.assertNotEqual(
+                    versions[0]["dependency_sha256"],
+                    versions[1]["dependency_sha256"],
+                )
+                self.assertEqual(
+                    versions[0]["resolution_id"],
+                    old_resolution_id,
+                )
+                with self.assertRaises(psycopg.DatabaseError):
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE major_class_resolution
+                            SET status = 'STALE'
+                            WHERE resolution_id = %s::uuid
+                            """,
+                            (old_resolution_id,),
+                        )
+                with self.assertRaises(psycopg.DatabaseError):
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE major_class_definition_dependency
+                            SET catalog_version = 'tampered'
+                            WHERE resolution_id = %s::uuid
+                            """,
+                            (old_resolution_id,),
+                        )
+            finally:
+                conn.rollback()
+
+    def test_official_snapshot_update_creates_new_version(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        suffix = uuid4().hex[:8]
+        province = f"快照省-{suffix}"
+        source_url = (
+            f"https://admissions.snapshot-{suffix}.edu.cn/2025/directory"
+        )
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name=f"快照重算测试大学-{suffix}",
+                    sha_character="2",
+                    province=province,
+                )
+                fixture = create_rule_set_fixture(
+                    conn,
+                    university_id=university_id,
+                    source_revision_id=revision_id,
+                    normalized_class_name="材料类",
+                    province=province,
+                )
+                first_snapshot_id, first_run_id = (
+                    create_official_snapshot_fixture(
+                        conn,
+                        university_id=university_id,
+                        source_url=source_url,
+                        source_version="2025-v1",
+                        fetched_at="2026-12-19T08:00:00+00:00",
+                        class_name="材料类",
+                        members=["材料科学与工程", "材料物理"],
+                        sha_character="3",
+                    )
+                )
+                initial = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["材料类"],
+                    created_by="test",
+                )["材料类"][0]
+                self.assertEqual(
+                    initial.source_snapshot_id,
+                    first_snapshot_id,
+                )
+
+                second_snapshot_id, second_run_id = (
+                    create_official_snapshot_fixture(
+                        conn,
+                        university_id=university_id,
+                        source_url=source_url,
+                        source_version="2025-v2",
+                        fetched_at="2026-12-19T09:00:00+00:00",
+                        class_name="材料类",
+                        members=["材料科学与工程", "材料化学"],
+                        sha_character="4",
+                    )
+                )
+                enqueue = enqueue_major_class_dependency_change(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    change_kind="OFFICIAL_SNAPSHOT",
+                    source_id=f"{second_snapshot_id}:{second_run_id}",
+                    source_sha256="4" * 64,
+                    class_names=["材料类"],
+                    provinces=[province],
+                    payload={
+                        "snapshot_id": second_snapshot_id,
+                        "extraction_run_id": second_run_id,
+                    },
+                    idempotency_key=(
+                        f"OFFICIAL_SNAPSHOT:{second_snapshot_id}:"
+                        f"{second_run_id}"
+                    ),
+                )
+                self.assertEqual(enqueue["requeued_rule_set_count"], 1)
+                job = load_recompute_job(conn, university_id)
+                self.assertEqual(job["status"], "QUEUED")
+                result = process_major_class_resolution_recompute_job(
+                    conn,
+                    job=job,
+                    worker_id="dependency-test",
+                )
+                self.assertEqual(result["new_version_count"], 1)
+                versions = conn.execute(
+                    """
+                    SELECT resolution.resolution_id::text,
+                           resolution.version,
+                           resolution.source_snapshot_id::text,
+                           dependency.official_snapshot_ids
+                    FROM major_class_resolution resolution
+                    JOIN major_class_definition_dependency dependency
+                      ON dependency.resolution_id =
+                         resolution.resolution_id
+                    WHERE resolution.university_id = %s
+                      AND resolution.application_year = 2025
+                      AND resolution.normalized_class_name = '材料类'
+                    ORDER BY resolution.version
+                    """,
+                    (university_id,),
+                ).fetchall()
+                self.assertEqual(len(versions), 2)
+                self.assertEqual(
+                    versions[0]["source_snapshot_id"],
+                    first_snapshot_id,
+                )
+                self.assertEqual(
+                    versions[1]["source_snapshot_id"],
+                    second_snapshot_id,
+                )
+                self.assertEqual(
+                    versions[0]["official_snapshot_ids"],
+                    [first_snapshot_id],
+                )
+                self.assertEqual(
+                    versions[1]["official_snapshot_ids"],
+                    [second_snapshot_id],
+                )
+                self.assertEqual(
+                    conn.execute(
+                        """
+                        SELECT status
+                        FROM charter_rule_projection_job
+                        WHERE rule_set_id = %s::uuid
+                        """,
+                        (fixture["rule_set_id"],),
+                    ).fetchone()["status"],
+                    "QUEUED",
+                )
+            finally:
+                conn.rollback()
+
+    def test_admission_plan_and_member_note_changes_trigger_recompute(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+
+        def run_case(
+            conn,
+            *,
+            suffix: str,
+            major_note: str,
+            expected_change_kind: str,
+        ) -> None:
+            province = f"计划省-{suffix}"
+            university_name = f"计划重算测试大学-{suffix}"
+            university_id, revision_id = create_charter_revision(
+                conn,
+                university_name=university_name,
+                sha_character="5",
+                province=province,
+            )
+            fixture = create_rule_set_fixture(
+                conn,
+                university_id=university_id,
+                source_revision_id=revision_id,
+                normalized_class_name="材料类",
+                province=province,
+            )
+            plan = create_admission_plan_fixture(
+                conn,
+                university_id=university_id,
+                university_name=university_name,
+                province=province,
+                major_note=major_note,
+            )
+            create_plan_binding_fixture(
+                conn,
+                rule_set_id=fixture["rule_set_id"],
+                template_id=fixture["template_id"],
+                data_revision_id=plan["revision_id"],
+                province=province,
+            )
+            initial = ensure_major_class_resolutions(
+                conn,
+                university_id=university_id,
+                application_year=2025,
+                source_revision_id=revision_id,
+                charter_text="",
+                class_names=["材料类"],
+                plan_rows=[plan["plan_row"]],
+                created_by="test",
+            )["材料类"][0]
+            conn.execute(
+                """
+                UPDATE enrollment_plan
+                SET plan_count = plan_count + 1
+                WHERE university_id = %s
+                  AND province = %s
+                """,
+                (university_id, province),
+            )
+            new_revision_id = conn.execute(
+                """
+                SELECT ensure_admission_data_revision(
+                    %s, 2025, '物理类', '本科批',
+                    'major-class-dependency-test'
+                ) AS revision_id
+                """,
+                (province,),
+            ).fetchone()["revision_id"]
+            self.assertNotEqual(new_revision_id, plan["revision_id"])
+            job = load_recompute_job(conn, university_id)
+            self.assertEqual(job["status"], "QUEUED")
+            event = conn.execute(
+                """
+                SELECT change_kind, affected_provinces,
+                       requeued_rule_set_count
+                FROM major_class_dependency_change_event
+                WHERE university_id = %s
+                  AND source_id = %s
+                """,
+                (university_id, new_revision_id),
+            ).fetchone()
+            self.assertEqual(
+                event["change_kind"],
+                expected_change_kind,
+            )
+            self.assertEqual(event["affected_provinces"], [province])
+            self.assertEqual(event["requeued_rule_set_count"], 1)
+            result = process_major_class_resolution_recompute_job(
+                conn,
+                job=job,
+                worker_id="dependency-test",
+            )
+            self.assertEqual(result["new_version_count"], 1)
+            versions = conn.execute(
+                """
+                SELECT resolution.version,
+                       dependency.plan_revision_ids
+                FROM major_class_resolution resolution
+                JOIN major_class_definition_dependency dependency
+                  ON dependency.resolution_id =
+                     resolution.resolution_id
+                WHERE resolution.university_id = %s
+                  AND resolution.application_year = 2025
+                  AND resolution.normalized_class_name = '材料类'
+                ORDER BY resolution.version
+                """,
+                (university_id,),
+            ).fetchall()
+            self.assertGreaterEqual(len(versions), 2)
+            self.assertIn(
+                new_revision_id,
+                versions[-1]["plan_revision_ids"],
+            )
+            self.assertEqual(
+                conn.execute(
+                    """
+                    SELECT status
+                    FROM charter_rule_projection_job
+                    WHERE rule_set_id = %s::uuid
+                    """,
+                    (fixture["rule_set_id"],),
+                ).fetchone()["status"],
+                "QUEUED",
+            )
+            self.assertEqual(initial.normalized_class_name, "材料类")
+
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                run_case(
+                    conn,
+                    suffix="plan-" + uuid4().hex[:6],
+                    major_note="",
+                    expected_change_kind="ADMISSION_PLAN",
+                )
+                run_case(
+                    conn,
+                    suffix="note-" + uuid4().hex[:6],
+                    major_note="包含专业：材料科学与工程、材料物理",
+                    expected_change_kind="COMPLETE_MEMBER_NOTE",
+                )
+            finally:
+                conn.rollback()
+
+    def test_category_disposition_creates_event_without_auto_overwrite(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        suffix = uuid4().hex[:8]
+        province = f"处置省-{suffix}"
+        catalog_version = f"cn-2025-disposition-{suffix}"
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name=f"类别处置测试大学-{suffix}",
+                    sha_character="6",
+                    province=province,
+                )
+                fixture = create_rule_set_fixture(
+                    conn,
+                    university_id=university_id,
+                    source_revision_id=revision_id,
+                    normalized_class_name="材料类",
+                    province=province,
+                )
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/catalog/disposition",
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0804",
+                            "class_name": "材料类",
+                            "members": [
+                                {
+                                    "major_code": "080401",
+                                    "major_name": "材料科学与工程",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "080402T",
+                                    "major_name": "材料物理",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "080403K",
+                                    "major_name": "材料化学",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        },
+                    ],
+                )
+                initial_job = load_recompute_job(conn, university_id)
+                process_major_class_resolution_recompute_job(
+                    conn,
+                    job=initial_job,
+                    worker_id="dependency-test",
+                )
+                initial = load_current_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                )["材料类"][0]
+                decided_id = decide_major_class_resolution(
+                    conn,
+                    resolution_id=initial.resolution_id,
+                    action="ADJUST",
+                    member_major_names=[
+                        "材料科学与工程",
+                        "材料物理",
+                    ],
+                    note="按学校培养方向仅保留两个成员专业",
+                    scope_key="",
+                    actor_id="governance-test",
+                    idempotency_key=f"adjust-{suffix}",
+                )
+                event = conn.execute(
+                    """
+                    SELECT change_kind, requeued_rule_set_count
+                    FROM major_class_dependency_change_event
+                    WHERE university_id = %s
+                      AND source_id = %s
+                    """,
+                    (university_id, decided_id),
+                ).fetchone()
+                self.assertEqual(
+                    event["change_kind"],
+                    "CATEGORY_DISPOSITION",
+                )
+                self.assertEqual(event["requeued_rule_set_count"], 1)
+                disposition_job = load_recompute_job(
+                    conn,
+                    university_id,
+                )
+                self.assertEqual(disposition_job["status"], "QUEUED")
+                result = process_major_class_resolution_recompute_job(
+                    conn,
+                    job=disposition_job,
+                    worker_id="dependency-test",
+                )
+                self.assertEqual(result["new_version_count"], 0)
+                current = load_current_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                )["材料类"][0]
+                self.assertEqual(current.resolution_id, decided_id)
+                self.assertEqual(
+                    current.source_type,
+                    "MANUAL_CONFIRMATION",
+                )
+                dependencies = conn.execute(
+                    """
+                    SELECT resolution.version,
+                           dependency.decision_sha256,
+                           dependency.dependency_payload
+                    FROM major_class_resolution resolution
+                    JOIN major_class_definition_dependency dependency
+                      ON dependency.resolution_id =
+                         resolution.resolution_id
+                    WHERE resolution.university_id = %s
+                      AND resolution.application_year = 2025
+                      AND resolution.normalized_class_name = '材料类'
+                    ORDER BY resolution.version
+                    """,
+                    (university_id,),
+                ).fetchall()
+                self.assertEqual(
+                    [row["version"] for row in dependencies],
+                    [1, 2],
+                )
+                self.assertEqual(dependencies[0]["decision_sha256"], "")
+                self.assertEqual(
+                    len(dependencies[1]["decision_sha256"]),
+                    64,
+                )
+                self.assertEqual(
+                    dependencies[1]["dependency_payload"]["manual"][
+                        "action"
+                    ],
+                    "ADJUST",
+                )
+                self.assertEqual(
+                    conn.execute(
+                        """
+                        SELECT status
+                        FROM charter_rule_projection_job
+                        WHERE rule_set_id = %s::uuid
+                        """,
+                        (fixture["rule_set_id"],),
+                    ).fetchone()["status"],
+                    "QUEUED",
+                )
+            finally:
+                conn.rollback()
+
+    def test_projection_version_is_scoped_and_immutable(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        root = Path(__file__).resolve().parents[2]
+        pb_path = str(root / "services/orchestrator/pb")
+        if pb_path not in sys.path:
+            sys.path.insert(0, pb_path)
+        from process_charter_extractions import (  # noqa: E402
+            persist_rule_template_binding,
+        )
+
+        suffix = uuid4().hex[:8]
+        province = f"投影省-{suffix}"
+        catalog_version = f"cn-2025-projection-{suffix}"
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name=f"投影版本测试大学-{suffix}",
+                    sha_character="7",
+                    province=province,
+                )
+                first_rule_set = create_rule_set_fixture(
+                    conn,
+                    university_id=university_id,
+                    source_revision_id=revision_id,
+                    normalized_class_name="材料类",
+                    province=province,
+                )
+                second_rule_set = create_rule_set_fixture(
+                    conn,
+                    university_id=university_id,
+                    source_revision_id=revision_id,
+                    normalized_class_name="材料类",
+                    province=province,
+                )
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/catalog/projection",
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0804",
+                            "class_name": "材料类",
+                            "members": [
+                                {
+                                    "major_code": "080401",
+                                    "major_name": "材料科学与工程",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "080402T",
+                                    "major_name": "材料物理",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "080403K",
+                                    "major_name": "材料化学",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        },
+                    ],
+                )
+                initial_job = load_recompute_job(conn, university_id)
+                process_major_class_resolution_recompute_job(
+                    conn,
+                    job=initial_job,
+                    worker_id="dependency-test",
+                )
+                resolution = load_current_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                )["材料类"][0]
+                plan = create_admission_plan_fixture(
+                    conn,
+                    university_id=university_id,
+                    university_name=f"投影版本测试大学-{suffix}",
+                    province=province,
+                )
+                projection_sha256 = "8" * 64
+
+                def binding_for(
+                    rule_set: dict[str, str],
+                ) -> dict:
+                    return {
+                        "template_id": rule_set["template_id"],
+                        "rule_set_id": rule_set["rule_set_id"],
+                        "data_revision_id": plan["revision_id"],
+                        "province": province,
+                        "application_year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "status": "COMPLETE",
+                        "matched_offers": [
+                            {
+                                "major_group": "（105）",
+                                "major_code": "37",
+                                "major_name": "材料类",
+                            }
+                        ],
+                        "missing_major_names": [],
+                        "ambiguous_major_names": [],
+                        "missing_reason": "",
+                        "ambiguous_reason": "",
+                        "adapter_version": "test-adapter-v1",
+                        "adapter_sha256": "9" * 64,
+                        "plan_snapshot_sha256": "a" * 64,
+                        "dependency_sha256": "b" * 64,
+                        "projection_sha256": projection_sha256,
+                        "quality_status": "CLEAN",
+                        "sample_status": "NOT_REQUIRED",
+                        "blocking_reason": "",
+                        "major_class_resolution_ids": [
+                            resolution.resolution_id
+                        ],
+                        "unresolved_major_class_names": [],
+                        "major_class_diagnostics": [
+                            {
+                                "source_class_name": "材料类",
+                                "resolution_id": resolution.resolution_id,
+                            }
+                        ],
+                        "academic_unit_resolution_ids": [],
+                        "unresolved_academic_unit_names": [],
+                        "academic_unit_diagnostics": [],
+                        "exception_clusters": [],
+                    }
+
+                first_binding_id = persist_rule_template_binding(
+                    dsn,
+                    binding_for(first_rule_set),
+                    conn=conn,
+                )
+                second_binding_id = persist_rule_template_binding(
+                    dsn,
+                    binding_for(second_rule_set),
+                    conn=conn,
+                )
+                bindings = conn.execute(
+                    """
+                    SELECT binding_id::text,
+                           major_class_projection_version_id::text,
+                           major_class_resolution_ids
+                    FROM rule_template_plan_binding
+                    WHERE binding_id = ANY(%s::uuid[])
+                    ORDER BY binding_id
+                    """,
+                    ([first_binding_id, second_binding_id],),
+                ).fetchall()
+                self.assertEqual(len(bindings), 2)
+                projection_ids = [
+                    row["major_class_projection_version_id"]
+                    for row in bindings
+                ]
+                self.assertTrue(all(projection_ids))
+                self.assertEqual(len(set(projection_ids)), 2)
+                for row in bindings:
+                    self.assertEqual(
+                        [
+                            str(value)
+                            for value in row[
+                                "major_class_resolution_ids"
+                            ]
+                        ],
+                        [resolution.resolution_id],
+                    )
+                versions = conn.execute(
+                    """
+                    SELECT projection_version_id::text,
+                           application_year,
+                           projection_sha256::text,
+                           major_class_resolution_ids,
+                           major_class_dependency_sha256s
+                    FROM major_class_projection_version
+                    WHERE projection_version_id = ANY(%s::uuid[])
+                    ORDER BY projection_version_id
+                    """,
+                    (projection_ids,),
+                ).fetchall()
+                self.assertEqual(len(versions), 2)
+                self.assertEqual(
+                    {row["application_year"] for row in versions},
+                    {2025},
+                )
+                self.assertEqual(
+                    {row["projection_sha256"] for row in versions},
+                    {projection_sha256},
+                )
+                for row in versions:
+                    self.assertEqual(
+                        [
+                            str(value)
+                            for value in row[
+                                "major_class_resolution_ids"
+                            ]
+                        ],
+                        [resolution.resolution_id],
+                    )
+                    self.assertEqual(
+                        row["major_class_dependency_sha256s"],
+                        [resolution.dependency_sha256],
+                    )
+                with self.assertRaises(psycopg.DatabaseError):
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE major_class_projection_version
+                            SET quality_status = 'STALE'
+                            WHERE projection_version_id = %s::uuid
+                            """,
+                            (projection_ids[0],),
+                        )
+            finally:
+                conn.rollback()
+
+    def test_legacy_manual_backfill_survives_until_recompute_event(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        suffix = uuid4().hex[:8]
+        province = f"迁移省-{suffix}"
+        catalog_version = f"cn-2025-legacy-{suffix}"
+        resolution_id = str(uuid4())
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name=f"迁移兼容测试大学-{suffix}",
+                    sha_character="8",
+                    province=province,
+                )
+                definition_key = (
+                    f"school:{university_id}:2025:材料类"
+                )
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/catalog/legacy",
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0804",
+                            "class_name": "材料类",
+                            "members": [
+                                {
+                                    "major_code": "080401",
+                                    "major_name": "材料科学与工程",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "080402T",
+                                    "major_name": "材料物理",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "080403K",
+                                    "major_name": "材料化学",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        },
+                    ],
+                )
+                conn.execute(
+                    """
+                    INSERT INTO major_class_resolution (
+                        resolution_id, university_id, application_year,
+                        source_revision_id, source_class_name,
+                        normalized_class_name, status,
+                        standard_class_code, standard_class_name,
+                        member_major_names, evidence, evidence_summary,
+                        evidence_sha256, version, created_by,
+                        confirmed_by, confirmed_at, decision_note,
+                        definition_key, definition_scope,
+                        member_majors, source_type, source_version,
+                        input_sha256
+                    ) VALUES (
+                        %s::uuid, %s, 2025, %s::uuid, '材料类',
+                        '材料类', 'AUTO_VERIFIED',
+                        '0804', '材料类',
+                        ARRAY['材料科学与工程'], '[]'::jsonb,
+                        '迁移前人工确认', %s, 1, 'legacy',
+                        'legacy-reviewer', clock_timestamp(),
+                        '保留人工确认', %s, '{}'::jsonb,
+                        '[]'::jsonb, 'MANUAL_CONFIRMATION', 'legacy-v1',
+                        %s
+                    )
+                    """,
+                    (
+                        resolution_id,
+                        university_id,
+                        revision_id,
+                        "1" * 64,
+                        definition_key,
+                        "1" * 64,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO major_class_definition_dependency (
+                        resolution_id, university_id, application_year,
+                        definition_key, normalized_class_name,
+                        definition_scope, definition_scope_sha256,
+                        catalog_version, catalog_content_sha256,
+                        official_snapshot_ids, official_snapshot_sha256s,
+                        official_extraction_run_ids,
+                        plan_revision_ids, plan_snapshot_sha256,
+                        member_major_names, member_set_sha256,
+                        evidence_sha256, upstream_dependency_sha256,
+                        decision_sha256, dependency_sha256,
+                        dependency_payload
+                    ) VALUES (
+                        %s::uuid, %s, 2025, %s, '材料类',
+                        '{}'::jsonb, %s, %s, '',
+                        ARRAY[]::text[], ARRAY[]::text[],
+                        ARRAY[]::text[], ARRAY[]::text[], %s,
+                        ARRAY['材料科学与工程'], %s, %s,
+                        %s, %s, %s,
+                        '{"version":"major-class-definition-dependency-v1","legacy_backfill":true,"upstream":{}}'::jsonb
+                    )
+                    """,
+                    (
+                        resolution_id,
+                        university_id,
+                        definition_key,
+                        "1" * 64,
+                        catalog_version,
+                        "1" * 64,
+                        "1" * 64,
+                        "1" * 64,
+                        "1" * 64,
+                        "1" * 64,
+                        "1" * 64,
+                    ),
+                )
+                normal = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["材料类"],
+                    created_by="projection-worker",
+                )
+                self.assertEqual(
+                    normal["材料类"][0].resolution_id,
+                    resolution_id,
+                )
+                refresher = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["材料类"],
+                    created_by="recompute-worker",
+                    force_dependency_refresh=True,
+                )
+                self.assertNotEqual(
+                    refresher["材料类"][0].resolution_id,
+                    resolution_id,
+                )
+                self.assertEqual(
+                    refresher["材料类"][0].source_type,
+                    "NATIONAL_CATALOG",
+                )
+                count = conn.execute(
+                    """
+                    SELECT COUNT(*)::int AS count
+                    FROM major_class_resolution
+                    WHERE university_id = %s
+                      AND application_year = 2025
+                      AND normalized_class_name = '材料类'
+                    """,
+                    (university_id,),
+                ).fetchone()["count"]
+                self.assertEqual(count, 2)
             finally:
                 conn.rollback()
 

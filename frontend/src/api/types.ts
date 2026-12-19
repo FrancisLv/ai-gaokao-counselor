@@ -679,6 +679,84 @@ export interface AdminMajorClassResolution {
   created_at: string;
 }
 
+export interface MajorClassResolutionDependencySummary {
+  resolution_id: string;
+  version: number;
+  status: string;
+  source_type: string;
+  source_version: string;
+  catalog_version: string;
+  source_snapshot_id: string;
+  source_extraction_run_id: string;
+  member_major_names: string[];
+  evidence_sha256: string;
+  input_sha256: string;
+  dependency_sha256: string;
+  upstream_dependency_sha256: string;
+  plan_revision_ids: string[];
+  official_snapshot_sha256s: string[];
+  plan_snapshot_sha256: string;
+  decision_sha256: string;
+  created_by: string;
+  created_at: string;
+  current: boolean;
+}
+
+export interface MajorClassResolutionVersionChain {
+  definition_key: string;
+  university_id: number;
+  university_name: string;
+  application_year: number;
+  normalized_class_name: string;
+  definition_scope_json: string;
+  current_version: number;
+  versions: MajorClassResolutionDependencySummary[];
+}
+
+export interface MajorClassDependencyChangeEvent {
+  event_id: string;
+  recompute_job_id: string;
+  university_id: number;
+  university_name: string;
+  application_year: number;
+  change_kind: string;
+  source_id: string;
+  source_sha256: string;
+  affected_class_names: string[];
+  affected_provinces: string[];
+  requeued_rule_set_count: number;
+  payload: Record<string, unknown>;
+  detected_at: string;
+}
+
+export interface MajorClassResolutionRecomputeJobView {
+  job_id: string;
+  university_id: number;
+  university_name: string;
+  application_year: number;
+  status: string;
+  generation: number;
+  affected_class_names: string[];
+  affected_provinces: string[];
+  new_version_count: number;
+  requeued_rule_set_count: number;
+  attempt_count: number;
+  last_event_kind: string;
+  last_source_id: string;
+  last_source_sha256: string;
+  error_message: string;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface MajorClassResolutionHistoryView {
+  changes: MajorClassDependencyChangeEvent[];
+  recompute_jobs: MajorClassResolutionRecomputeJobView[];
+  version_chains: MajorClassResolutionVersionChain[];
+}
+
 export interface MajorCatalogMember {
   national_major_code: string;
   national_major_name: string;

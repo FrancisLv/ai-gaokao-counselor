@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
@@ -127,6 +128,9 @@ from province_adapter import load_province_adapter
 from major_class_resolution_store import (
     ensure_major_class_resolutions,
     load_current_major_class_resolutions,
+)
+from major_class_resolution_recompute import (
+    process_major_class_resolution_recompute_jobs_once,
 )
 from major_class_resolution import major_class_needs_resolution
 from rule_binding_suggestions import (
@@ -1283,11 +1287,154 @@ def persist_rule_template(
         )
 
 
+def _persist_major_class_projection_version(
+    conn,
+    binding: Mapping[str, Any],
+) -> str:
+    resolution_ids = [
+        str(value)
+        for value in binding.get("major_class_resolution_ids") or []
+        if str(value).strip()
+    ]
+    unresolved_names = [
+        str(value)
+        for value in binding.get("unresolved_major_class_names") or []
+        if str(value).strip()
+    ]
+    diagnostics = list(binding.get("major_class_diagnostics") or [])
+    projection_sha256 = str(binding.get("projection_sha256") or "").strip()
+    if (
+        not projection_sha256
+        or not (resolution_ids or unresolved_names or diagnostics)
+    ):
+        return ""
+    dependency_hashes: dict[str, str] = {}
+    if resolution_ids:
+        rows = conn.execute(
+            """
+            SELECT resolution_id::text, dependency_sha256::text
+            FROM major_class_definition_dependency
+            WHERE resolution_id = ANY(%s::uuid[])
+            ORDER BY resolution_id
+            """,
+            (resolution_ids,),
+        ).fetchall()
+        dependency_hashes = {
+            str(
+                row["resolution_id"]
+                if isinstance(row, Mapping)
+                else row[0]
+            ): str(
+                row["dependency_sha256"]
+                if isinstance(row, Mapping)
+                else row[1]
+            )
+            for row in rows
+        }
+    row = conn.execute(
+        """
+        INSERT INTO major_class_projection_version (
+            projection_sha256, rule_set_id, template_id,
+            data_revision_id, application_year,
+            province, category, batch,
+            major_class_resolution_ids,
+            major_class_dependency_sha256s,
+            plan_snapshot_sha256, dependency_sha256,
+            matched_offers, unresolved_major_class_names,
+            major_class_diagnostics, binding_status,
+            quality_status, blocking_reason
+        ) VALUES (
+            %s, %s::uuid, %s, %s, %s, %s, %s, %s,
+            %s::uuid[], %s::text[],
+            %s, %s, %s, %s, %s, %s, %s, %s
+        )
+        ON CONFLICT (
+            rule_set_id, template_id, data_revision_id, application_year,
+            province, category, batch, projection_sha256
+        ) DO NOTHING
+        RETURNING projection_version_id::text
+        """,
+        (
+            projection_sha256,
+            binding["rule_set_id"],
+            binding["template_id"],
+            binding["data_revision_id"],
+            binding["application_year"],
+            binding["province"],
+            binding["category"],
+            binding["batch"],
+            resolution_ids,
+            [
+                dependency_hashes.get(resolution_id, "")
+                for resolution_id in resolution_ids
+            ],
+            str(binding.get("plan_snapshot_sha256") or ""),
+            str(binding.get("dependency_sha256") or ""),
+            Jsonb(binding.get("matched_offers", [])),
+            unresolved_names,
+            Jsonb(diagnostics),
+            str(binding.get("status") or ""),
+            str(binding.get("quality_status") or ""),
+            str(binding.get("blocking_reason") or ""),
+        ),
+    ).fetchone()
+    if row is not None:
+        return str(
+            row["projection_version_id"]
+            if isinstance(row, Mapping)
+            else row[0]
+        )
+    existing = conn.execute(
+        """
+        SELECT projection_version_id::text
+        FROM major_class_projection_version
+        WHERE rule_set_id = %s::uuid
+          AND template_id = %s
+          AND data_revision_id = %s
+          AND application_year = %s
+          AND province = %s
+          AND category = %s
+          AND batch = %s
+          AND projection_sha256 = %s
+        """,
+        (
+            binding["rule_set_id"],
+            binding["template_id"],
+            binding["data_revision_id"],
+            binding["application_year"],
+            binding["province"],
+            binding["category"],
+            binding["batch"],
+            projection_sha256,
+        ),
+    ).fetchone()
+    return (
+        str(
+            existing["projection_version_id"]
+            if isinstance(existing, Mapping)
+            else existing[0]
+        )
+        if existing is not None
+        else ""
+    )
+
+
 def persist_rule_template_binding(
     dsn: str,
     binding: dict[str, Any],
+    *,
+    conn=None,
 ) -> str:
-    with psycopg.connect(dsn, autocommit=False) as conn:
+    if conn is None:
+        with psycopg.connect(dsn, autocommit=False) as owned:
+            binding_id = persist_rule_template_binding(
+                dsn,
+                binding,
+                conn=owned,
+            )
+            owned.commit()
+            return binding_id
+    with nullcontext(conn) as conn:
         conn.execute(
             """
             UPDATE rule_province_activation
@@ -1327,7 +1474,10 @@ def persist_rule_template_binding(
                 binding.get("dependency_sha256"),
             ),
         )
-        binding_id = conn.execute(
+        projection_version_id = (
+            _persist_major_class_projection_version(conn, binding)
+        )
+        binding_row = conn.execute(
             """
             INSERT INTO rule_template_plan_binding (
                 template_id, rule_set_id, data_revision_id,
@@ -1344,11 +1494,13 @@ def persist_rule_template_binding(
                 academic_unit_resolution_ids,
                 unresolved_academic_unit_names,
                 academic_unit_diagnostics,
+                major_class_projection_version_id,
                 projected_at
             ) VALUES (
                 %s, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                 %s, %s, %s, %s, %s, %s, %s, %s, %s::uuid[],
                 %s, %s, %s::uuid[], %s, %s,
+                NULLIF(%s, '')::uuid,
                 CASE WHEN %s::text IS NULL
                      THEN NULL
                      ELSE clock_timestamp()
@@ -1383,6 +1535,8 @@ def persist_rule_template_binding(
                     EXCLUDED.unresolved_academic_unit_names,
                 academic_unit_diagnostics =
                     EXCLUDED.academic_unit_diagnostics,
+                major_class_projection_version_id =
+                    EXCLUDED.major_class_projection_version_id,
                 projected_at = EXCLUDED.projected_at
             RETURNING binding_id::text
             """,
@@ -1443,9 +1597,15 @@ def persist_rule_template_binding(
                 binding.get("academic_unit_resolution_ids", []),
                 binding.get("unresolved_academic_unit_names", []),
                 Jsonb(binding.get("academic_unit_diagnostics", [])),
+                projection_version_id,
                 binding.get("projection_sha256"),
             ),
-        ).fetchone()[0]
+        ).fetchone()
+        binding_id = str(
+            binding_row["binding_id"]
+            if isinstance(binding_row, Mapping)
+            else binding_row[0]
+        )
         for cluster in binding.get("exception_clusters") or []:
             conn.execute(
                 """
@@ -1484,7 +1644,6 @@ def persist_rule_template_binding(
                 """,
                 (cluster["cluster_id"], binding_id),
             )
-        conn.commit()
         return binding_id
 
 
@@ -2908,6 +3067,12 @@ def process_charter_rule_projection_jobs_once(
 ) -> dict[str, Any]:
     processed = []
     failures = []
+    recompute = process_major_class_resolution_recompute_jobs_once(
+        args.dsn,
+        limit=5,
+    )
+    processed.extend(recompute["results"])
+    failures.extend(recompute["failures"])
     for _ in range(limit):
         job = claim_charter_rule_projection_job(
             args.dsn,

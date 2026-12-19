@@ -460,22 +460,45 @@ func (p *PostgresAdmin) ImportSchoolMajorDirectorySnapshot(
 		return SchoolMajorDirectorySnapshotDetail{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	changeClassNames := []string{}
+	if jobID := strings.TrimSpace(input.DiscoveryJobID); jobID != "" {
+		if parsedJobID, parseErr := uuid.Parse(jobID); parseErr == nil {
+			var triggerClassNames []string
+			lookupErr := tx.QueryRow(ctx, `
+				SELECT trigger_class_names
+				FROM major_category_discovery_job
+				WHERE job_id = $1::uuid
+				FOR UPDATE`,
+				parsedJobID,
+			).Scan(&triggerClassNames)
+			if lookupErr != nil && !errors.Is(
+				lookupErr,
+				pgx.ErrNoRows,
+			) {
+				return SchoolMajorDirectorySnapshotDetail{}, lookupErr
+			}
+			if lookupErr == nil {
+				changeClassNames = triggerClassNames
+			}
+		}
+	}
 	stored, err := persistSchoolMajorDirectorySnapshot(
 		ctx,
 		tx,
 		schoolMajorDirectoryPersistInput{
-			UniversityID:    input.UniversityID,
-			ApplicationYear: input.ApplicationYear,
-			FileName:        input.FileName,
-			MediaType:       normalizedMediaType,
-			Content:         input.Content,
-			SourceURL:       input.SourceURL,
-			SourceVersion:   input.SourceVersion,
-			FetchedAt:       input.FetchedAt,
-			Parsed:          parsed,
-			SourceKind:      "MANUAL_UPLOAD",
-			HTTPMetadata:    json.RawMessage(`{}`),
-			CreatedBy:       accountID,
+			UniversityID:     input.UniversityID,
+			ApplicationYear:  input.ApplicationYear,
+			FileName:         input.FileName,
+			MediaType:        normalizedMediaType,
+			Content:          input.Content,
+			SourceURL:        input.SourceURL,
+			SourceVersion:    input.SourceVersion,
+			FetchedAt:        input.FetchedAt,
+			Parsed:           parsed,
+			SourceKind:       "MANUAL_UPLOAD",
+			HTTPMetadata:     json.RawMessage(`{}`),
+			CreatedBy:        accountID,
+			ChangeClassNames: changeClassNames,
 		},
 	)
 	if err != nil {
@@ -492,6 +515,8 @@ func (p *PostgresAdmin) ImportSchoolMajorDirectorySnapshot(
 			stored.SnapshotID,
 			stored.RunID,
 			parsed,
+			stored.RequeuedRuleSetCount,
+			stored.RunReused,
 		); err != nil {
 			return SchoolMajorDirectorySnapshotDetail{}, err
 		}
@@ -507,25 +532,27 @@ func (p *PostgresAdmin) ImportSchoolMajorDirectorySnapshot(
 }
 
 type schoolMajorDirectoryPersistInput struct {
-	UniversityID    int64
-	ApplicationYear int
-	FileName        string
-	MediaType       string
-	Content         []byte
-	SourceURL       string
-	SourceVersion   string
-	FetchedAt       time.Time
-	Parsed          SchoolMajorDirectoryParseResult
-	SourceKind      string
-	HTTPMetadata    json.RawMessage
-	CreatedBy       string
+	UniversityID     int64
+	ApplicationYear  int
+	FileName         string
+	MediaType        string
+	Content          []byte
+	SourceURL        string
+	SourceVersion    string
+	FetchedAt        time.Time
+	Parsed           SchoolMajorDirectoryParseResult
+	SourceKind       string
+	HTTPMetadata     json.RawMessage
+	CreatedBy        string
+	ChangeClassNames []string
 }
 
 type schoolMajorDirectoryPersistResult struct {
-	SnapshotID     string
-	RunID          string
-	SnapshotReused bool
-	RunReused      bool
+	SnapshotID           string
+	RunID                string
+	SnapshotReused       bool
+	RunReused            bool
+	RequeuedRuleSetCount int
 }
 
 func persistSchoolMajorDirectorySnapshot(
@@ -656,6 +683,53 @@ func persistSchoolMajorDirectorySnapshot(
 	}
 	if err != nil {
 		return schoolMajorDirectoryPersistResult{}, err
+	}
+	if !result.RunReused {
+		classNames := append(
+			[]string(nil),
+			input.ChangeClassNames...,
+		)
+		for _, candidate := range input.Parsed.Candidates {
+			if candidate.NormalizedClassName != "" {
+				classNames = append(
+					classNames,
+					candidate.NormalizedClassName,
+				)
+			}
+		}
+		classNames = uniqueSortedStringValues(classNames)
+		if len(classNames) > 0 {
+			change, err := enqueueMajorClassDependencyChange(
+				ctx,
+				tx,
+				MajorClassDependencyChangeInput{
+					UniversityID:    input.UniversityID,
+					ApplicationYear: input.ApplicationYear,
+					ChangeKind:      "OFFICIAL_SNAPSHOT",
+					SourceID: result.SnapshotID +
+						":" + result.RunID,
+					SourceSHA256: contentSHA256,
+					ClassNames:   classNames,
+					Payload: map[string]any{
+						"snapshot_id":       result.SnapshotID,
+						"extraction_run_id": result.RunID,
+						"source_url": strings.TrimSpace(
+							input.SourceURL,
+						),
+						"source_kind":    sourceKind,
+						"content_sha256": contentSHA256,
+						"parser_version": parserVersion,
+					},
+					IdempotencyKey: "OFFICIAL_SNAPSHOT:" +
+						result.SnapshotID + ":" + result.RunID,
+				},
+			)
+			if err != nil {
+				return schoolMajorDirectoryPersistResult{}, err
+			}
+			result.RequeuedRuleSetCount =
+				change.RequeuedRuleSetCount
+		}
 	}
 	return result, nil
 }

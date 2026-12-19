@@ -395,6 +395,36 @@ Schema 版本追溯，不原地重新解释。
 与当前依赖哈希、计划快照一致时，才成为 `ALL_MAJORS`。省份投影生成执行规则时按专业组
 拆分，规则身份包含专业组；同一专业代码跨组写回时不得被压成一个执行范围。
 
+类别定义的依赖以不可变账本记录，包含国家目录版本与内容哈希、学校官方快照 ID/哈希、
+官方抽取运行 ID、招生计划修订 ID 与计划快照哈希、定义作用域、成员集合、证据哈希、
+上游依赖哈希和人工处置哈希。`major_class_resolution` 仍按 `definition_key` 追加版本，
+数据库触发器禁止修改或删除既有版本及其依赖账本；同一 `definition_key` 的当前版本取
+最高版本号，旧版本继续保留来源、成员和证据供审计。
+
+国家目录导入、学校官方快照保存、招生计划修订、完整成员备注变化或人工类别处置分别写入
+`NATIONAL_CATALOG`、`OFFICIAL_SNAPSHOT`、`ADMISSION_PLAN`、`COMPLETE_MEMBER_NOTE`、
+`CATEGORY_DISPOSITION` 依赖变化事件。事件以幂等键防重，并按学校年度合并到唯一的
+`major_class_resolution_recompute_job`：多次变化累加 `generation`，把受影响类别和省份
+取并集，同时将受影响规则集的省份投影任务重新排队。已发布或待审核规则集回到
+`PROJECTING`，命中的省份激活置为 `SUSPENDED`，并用
+`MAJOR_CLASS_DEPENDENCY_CHANGED` 说明失效原因。
+
+类别重算 worker 在租约内加载当前计划、章程解析文本和最新官方快照，调用统一
+`ensure_major_class_resolutions`；只有依赖哈希确实变化才创建新版本。人工确认版本在
+上游依赖未变化时保留；上游依赖变化后自动生成新的自动解析版本，不原地改写人工证据。
+重算完成后再次排队相关省份投影，实际省份绑定仍由既有投影 worker 生成。
+
+每次含类别解析结果的省份绑定都写入不可变的 `major_class_projection_version`，按
+`rule_set_id + template_id + data_revision_id + application_year + province + category +
+batch + projection_sha256` 唯一确定；记录本次明确引用的类别解析 ID、各自依赖哈希、
+匹配计划、未解析类别、诊断、绑定状态和质量状态。相同投影哈希在不同规则集之间不会
+互相复用，旧投影版本禁止更新或删除。
+
+执行快照和省份高风险复核身份都包含 `major_class_resolution_ids` 与
+`major_class_projection_version_id`。依赖变化产生新投影版本后，执行快照哈希和高风险
+复核哈希随之变化：旧查看确认不再满足发布条件，旧高风险通过记录不再计入当前省份，
+但它们仍保留为不可变审计记录。未带类别版本的历史绑定省略这两个字段，保持旧哈希兼容。
+
 `MAJOR_GROUP` 先按省份、报考年、科类、批次和原文/上下文给出的专业组编号筛选计划行，
 再要求唯一 `(category, batch, major_group)`；筛选后唯一时由组内专业名称生成学校级模板，
 不会因计划中同时存在其他组而直接判歧义。`ALL_MAJORS_EXPLICIT` 必须扣除

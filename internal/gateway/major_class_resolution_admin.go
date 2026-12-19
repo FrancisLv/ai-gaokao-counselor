@@ -315,6 +315,11 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 	if definitionScopeJSON == "" {
 		definitionScopeJSON = "{}"
 	}
+	dependency, hasDependency, err :=
+		loadMajorClassDecisionDependency(ctx, tx, resolutionID)
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
 	hashPayload, err := json.Marshal(map[string]any{
 		"source_evidence_sha256":   source.EvidenceSHA256,
 		"member_major_names":       members,
@@ -338,6 +343,117 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 		return MajorClassResolution{}, err
 	}
 	inputHash := sha256.Sum256(inputPayload)
+	scopeHash, err := majorClassJSONSHA256(definitionScopeJSON)
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
+	upstreamPayload := ""
+	upstreamHash := ""
+	definitionScopeSHA256 := scopeHash
+	catalogContentSHA256 := ""
+	officialSnapshotIDs := []string{}
+	officialSnapshotSHA256s := []string{}
+	officialExtractionRunIDs := []string{}
+	planRevisionIDs := []string{}
+	planSnapshotSHA256 := ""
+	legacyBackfill := false
+	if hasDependency {
+		upstreamPayload = dependency.UpstreamPayload
+		upstreamHash = dependency.UpstreamDependencySHA256
+		definitionScopeSHA256 = dependency.DefinitionScopeSHA256
+		catalogContentSHA256 = dependency.CatalogContentSHA256
+		officialSnapshotIDs = dependency.OfficialSnapshotIDs
+		officialSnapshotSHA256s =
+			dependency.OfficialSnapshotSHA256s
+		officialExtractionRunIDs =
+			dependency.OfficialExtractionRunIDs
+		planRevisionIDs = dependency.PlanRevisionIDs
+		planSnapshotSHA256 = dependency.PlanSnapshotSHA256
+		legacyBackfill = dependency.LegacyBackfill
+	} else {
+		var scopeValue any = map[string]any{}
+		if err := json.Unmarshal(
+			[]byte(definitionScopeJSON),
+			&scopeValue,
+		); err != nil {
+			return MajorClassResolution{}, err
+		}
+		definitionScopeSHA256, err = majorClassValueSHA256(scopeValue)
+		if err != nil {
+			return MajorClassResolution{}, err
+		}
+		if strings.TrimSpace(source.SourceSnapshotID) != "" {
+			officialSnapshotIDs = []string{source.SourceSnapshotID}
+		}
+		if strings.TrimSpace(source.SourceExtractionRunID) != "" {
+			officialExtractionRunIDs =
+				[]string{source.SourceExtractionRunID}
+		}
+		planSnapshotSHA256 = source.InputSHA256
+		if !majorClassSHA256Valid(planSnapshotSHA256) {
+			planSnapshotSHA256, err = majorClassValueSHA256([]any{})
+			if err != nil {
+				return MajorClassResolution{}, err
+			}
+		}
+		upstream := map[string]any{
+			"version":                     "major-class-definition-upstream-v1",
+			"university_id":               source.UniversityID,
+			"definition_key":              definitionKey,
+			"normalized_class_name":       source.NormalizedClassName,
+			"status":                      source.Status,
+			"source_type":                 source.SourceType,
+			"source_version":              source.SourceVersion,
+			"catalog_version":             source.CatalogVersion,
+			"catalog_content_sha256":      catalogContentSHA256,
+			"official_snapshot_ids":       officialSnapshotIDs,
+			"official_snapshot_sha256s":   officialSnapshotSHA256s,
+			"official_extraction_run_ids": officialExtractionRunIDs,
+			"plan_revision_ids":           planRevisionIDs,
+			"plan_snapshot_sha256":        planSnapshotSHA256,
+			"definition_scope":            scopeValue,
+			"definition_scope_sha256":     definitionScopeSHA256,
+			"member_major_names":          source.MemberMajorNames,
+			"member_set_sha256":           source.InputSHA256,
+			"evidence_sha256":             source.EvidenceSHA256,
+		}
+		upstreamHash, err = majorClassValueSHA256(upstream)
+		if err != nil {
+			return MajorClassResolution{}, err
+		}
+		upstreamBytes, err := json.Marshal(upstream)
+		if err != nil {
+			return MajorClassResolution{}, err
+		}
+		upstreamPayload = string(upstreamBytes)
+	}
+	sortedMembers := uniqueSortedStringValues(members)
+	memberSetSHA256, err := majorClassValueSHA256(sortedMembers)
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
+	manualPayload := map[string]any{
+		"action":                   input.Action,
+		"decision_note":            strings.TrimSpace(input.Note),
+		"supersedes_resolution_id": resolutionID,
+		"decision_input_sha256":    hex.EncodeToString(inputHash[:]),
+		"status":                   status,
+		"member_major_names":       members,
+		"member_set_sha256":        memberSetSHA256,
+		"evidence_sha256":          source.EvidenceSHA256,
+		"definition_scope_sha256":  definitionScopeSHA256,
+	}
+	decisionSHA256, err := majorClassValueSHA256(manualPayload)
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
+	dependencySHA256, err := majorClassValueSHA256(map[string]any{
+		"upstream_sha256": upstreamHash,
+		"decision_sha256": decisionSHA256,
+	})
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
 	var newVersion int
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(MAX(version), 0) + 1
@@ -395,10 +511,67 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 			source.SourceVersion,
 			source.CatalogVersion,
 		),
-		hex.EncodeToString(inputHash[:]),
+		dependencySHA256,
 		majorClassNullableString(source.SourceSnapshotID),
 		majorClassNullableString(source.SourceExtractionRunID),
 	).Scan(&newResolutionID); err != nil {
+		return MajorClassResolution{}, err
+	}
+	dependencyPayload := map[string]any{
+		"version":  "major-class-definition-dependency-v1",
+		"upstream": json.RawMessage(upstreamPayload),
+		"manual":   manualPayload,
+	}
+	if legacyBackfill {
+		dependencyPayload["legacy_backfill"] = true
+	}
+	dependencyPayloadJSON, err := json.Marshal(dependencyPayload)
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO major_class_definition_dependency (
+		    resolution_id, university_id, application_year,
+		    definition_key, normalized_class_name,
+		    definition_scope, definition_scope_sha256,
+		    catalog_version, catalog_content_sha256,
+		    official_snapshot_ids, official_snapshot_sha256s,
+		    official_extraction_run_ids,
+		    plan_revision_ids, plan_snapshot_sha256,
+		    member_major_names, member_set_sha256,
+		    evidence_sha256, upstream_dependency_sha256,
+		    decision_sha256, dependency_sha256,
+		    dependency_payload
+		) VALUES (
+		    $1::uuid, $2, $3, $4, $5,
+		    $6::jsonb, $7, $8, $9,
+		    $10::text[], $11::text[], $12::text[],
+		    $13::text[], $14,
+		    $15::text[], $16, $17, $18,
+		    $19, $20, $21::jsonb
+		)`,
+		newResolutionID,
+		source.UniversityID,
+		source.ApplicationYear,
+		definitionKey,
+		source.NormalizedClassName,
+		definitionScopeJSON,
+		definitionScopeSHA256,
+		source.CatalogVersion,
+		catalogContentSHA256,
+		officialSnapshotIDs,
+		officialSnapshotSHA256s,
+		officialExtractionRunIDs,
+		planRevisionIDs,
+		planSnapshotSHA256,
+		members,
+		memberSetSHA256,
+		source.EvidenceSHA256,
+		upstreamHash,
+		decisionSHA256,
+		dependencySHA256,
+		string(dependencyPayloadJSON),
+	); err != nil {
 		return MajorClassResolution{}, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -414,12 +587,27 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 	); err != nil {
 		return MajorClassResolution{}, err
 	}
-	if err := requeueMajorClassProjectionJobs(
+	if _, err := enqueueMajorClassDependencyChange(
 		ctx,
 		tx,
-		source.UniversityID,
-		source.ApplicationYear,
-		source.NormalizedClassName,
+		MajorClassDependencyChangeInput{
+			UniversityID:    source.UniversityID,
+			ApplicationYear: source.ApplicationYear,
+			ChangeKind:      "CATEGORY_DISPOSITION",
+			SourceID:        newResolutionID,
+			SourceSHA256:    dependencySHA256,
+			ClassNames: []string{
+				source.NormalizedClassName,
+			},
+			Payload: map[string]any{
+				"action":                   action,
+				"decision_note":            strings.TrimSpace(input.Note),
+				"supersedes_resolution_id": resolutionID,
+				"member_major_names":       members,
+			},
+			IdempotencyKey: "CATEGORY_DISPOSITION:" +
+				newResolutionID,
+		},
 	); err != nil {
 		return MajorClassResolution{}, err
 	}
@@ -447,6 +635,93 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 type majorClassDecisionSource struct {
 	MajorClassResolution
 	MemberMajorsJSON string
+}
+
+type majorClassDecisionDependency struct {
+	DefinitionScopeSHA256    string
+	CatalogContentSHA256     string
+	OfficialSnapshotIDs      []string
+	OfficialSnapshotSHA256s  []string
+	OfficialExtractionRunIDs []string
+	PlanRevisionIDs          []string
+	PlanSnapshotSHA256       string
+	UpstreamDependencySHA256 string
+	UpstreamPayload          string
+	LegacyBackfill           bool
+}
+
+func loadMajorClassDecisionDependency(
+	ctx context.Context,
+	tx pgx.Tx,
+	resolutionID string,
+) (majorClassDecisionDependency, bool, error) {
+	var item majorClassDecisionDependency
+	err := tx.QueryRow(ctx, `
+		SELECT definition_scope_sha256::text,
+		       catalog_content_sha256,
+		       official_snapshot_ids,
+		       official_snapshot_sha256s,
+		       official_extraction_run_ids,
+		       plan_revision_ids,
+		       plan_snapshot_sha256::text,
+		       upstream_dependency_sha256::text,
+		       COALESCE(
+		           dependency_payload->'upstream',
+		           '{}'::jsonb
+		       )::text,
+		       COALESCE(
+		           (dependency_payload->>'legacy_backfill')::boolean,
+		           FALSE
+		       )
+		FROM major_class_definition_dependency
+		WHERE resolution_id = $1::uuid`,
+		resolutionID,
+	).Scan(
+		&item.DefinitionScopeSHA256,
+		&item.CatalogContentSHA256,
+		&item.OfficialSnapshotIDs,
+		&item.OfficialSnapshotSHA256s,
+		&item.OfficialExtractionRunIDs,
+		&item.PlanRevisionIDs,
+		&item.PlanSnapshotSHA256,
+		&item.UpstreamDependencySHA256,
+		&item.UpstreamPayload,
+		&item.LegacyBackfill,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return majorClassDecisionDependency{}, false, nil
+	}
+	if err != nil {
+		return majorClassDecisionDependency{}, false, err
+	}
+	return item, true, nil
+}
+
+func majorClassValueSHA256(value any) (string, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func majorClassJSONSHA256(raw string) (string, error) {
+	var value any = map[string]any{}
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			return "", err
+		}
+	}
+	return majorClassValueSHA256(value)
+}
+
+func majorClassSHA256Valid(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
 }
 
 func loadMajorClassResolutionForDecision(

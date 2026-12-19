@@ -921,4 +921,156 @@ describe("major class resolution page", () => {
     expect(wrapper.text()).toContain("官方招生目录发现任务已重新排队");
     wrapper.unmount();
   });
+
+  it("shows dependency changes, recompute status and version chains", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/major-class-resolutions.html?tab=major-class-history",
+    );
+    let requestedURL = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["DATA_GOVERNANCE"] });
+        }
+        if (
+          url.startsWith(
+            "/v1/admin/major-class-resolution-history?",
+          )
+        ) {
+          requestedURL = url;
+          return jsonResponse({
+            changes: [
+              {
+                event_id: "event-1",
+                recompute_job_id: "recompute-job-1",
+                university_id: 1676,
+                university_name: "北京工业大学",
+                application_year: 2025,
+                change_kind: "OFFICIAL_SNAPSHOT",
+                source_id: "snapshot-2:run-2",
+                source_sha256: "a".repeat(64),
+                affected_class_names: ["材料类"],
+                affected_provinces: ["湖南"],
+                requeued_rule_set_count: 2,
+                payload: {},
+                detected_at: "2026-12-19T10:00:00Z",
+              },
+            ],
+            recompute_jobs: [
+              {
+                job_id: "recompute-job-1",
+                university_id: 1676,
+                university_name: "北京工业大学",
+                application_year: 2025,
+                status: "SUCCEEDED",
+                generation: 2,
+                affected_class_names: ["材料类"],
+                affected_provinces: ["湖南"],
+                new_version_count: 1,
+                requeued_rule_set_count: 2,
+                attempt_count: 1,
+                last_event_kind: "OFFICIAL_SNAPSHOT",
+                last_source_id: "snapshot-2:run-2",
+                last_source_sha256: "a".repeat(64),
+                error_message: "",
+                created_at: "2026-12-19T10:00:00Z",
+                updated_at: "2026-12-19T10:00:01Z",
+                started_at: "2026-12-19T10:00:00Z",
+                completed_at: "2026-12-19T10:00:01Z",
+              },
+            ],
+            version_chains: [
+              {
+                definition_key: "school:1676:2025:材料类",
+                university_id: 1676,
+                university_name: "北京工业大学",
+                application_year: 2025,
+                normalized_class_name: "材料类",
+                definition_scope_json: "{}",
+                current_version: 2,
+                versions: [
+                  {
+                    resolution_id: "resolution-2",
+                    version: 2,
+                    status: "AUTO_VERIFIED",
+                    source_type: "SCHOOL_DIRECTORY",
+                    source_version: "2025-v2",
+                    catalog_version: "",
+                    source_snapshot_id: "snapshot-2",
+                    source_extraction_run_id: "run-2",
+                    member_major_names: [
+                      "材料科学与工程",
+                      "材料化学",
+                    ],
+                    evidence_sha256: "b".repeat(64),
+                    input_sha256: "b".repeat(64),
+                    dependency_sha256: "b".repeat(64),
+                    upstream_dependency_sha256: "b".repeat(64),
+                    plan_revision_ids: ["adr_revision_2"],
+                    official_snapshot_sha256s: ["c".repeat(64)],
+                    plan_snapshot_sha256: "d".repeat(64),
+                    decision_sha256: "",
+                    created_by: "worker",
+                    created_at: "2026-12-19T10:00:01Z",
+                    current: true,
+                  },
+                  {
+                    resolution_id: "resolution-1",
+                    version: 1,
+                    status: "AUTO_VERIFIED",
+                    source_type: "SCHOOL_DIRECTORY",
+                    source_version: "2025-v1",
+                    catalog_version: "",
+                    source_snapshot_id: "snapshot-1",
+                    source_extraction_run_id: "run-1",
+                    member_major_names: [
+                      "材料科学与工程",
+                      "材料物理",
+                    ],
+                    evidence_sha256: "e".repeat(64),
+                    input_sha256: "e".repeat(64),
+                    dependency_sha256: "e".repeat(64),
+                    upstream_dependency_sha256: "e".repeat(64),
+                    plan_revision_ids: ["adr_revision_1"],
+                    official_snapshot_sha256s: ["f".repeat(64)],
+                    plan_snapshot_sha256: "1".repeat(64),
+                    decision_sha256: "",
+                    created_by: "worker",
+                    created_at: "2026-12-19T09:00:00Z",
+                    current: false,
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+
+    expect(requestedURL).toContain(
+      "/v1/admin/major-class-resolution-history?",
+    );
+    expect(requestedURL).toContain("limit=200");
+    expect(wrapper.text()).toContain("依赖变化");
+    expect(wrapper.text()).toContain("学校官方目录快照更新");
+    expect(wrapper.text()).toContain("受影响类别 材料类");
+    expect(wrapper.text()).toContain("受影响省份 湖南");
+    expect(wrapper.text()).toContain("重新排队 2 个规则集");
+    expect(wrapper.text()).toContain("第 2 代");
+    expect(wrapper.text()).toContain("新增版本 1 个");
+    expect(wrapper.text()).toContain("当前版本");
+    expect(wrapper.text()).toContain("历史版本");
+    expect(wrapper.text()).toContain("官方快照 snapshot-2");
+    expect(wrapper.text()).toContain("计划修订 adr_revision_2");
+    expect(wrapper.text()).toContain("材料化学");
+    wrapper.unmount();
+  });
 });

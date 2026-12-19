@@ -5536,6 +5536,20 @@ details[open] > .charter-details-summary::after {
   font-size: 13px;
 }
 
+.major-class-history-shell {
+  display: grid;
+  gap: 16px;
+}
+
+.major-class-version-entry {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #dce5ef;
+  border-radius: 11px;
+  background: #f8fafc;
+}
+
 .major-name-chips {
   display: flex;
   flex-wrap: wrap;

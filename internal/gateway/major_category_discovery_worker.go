@@ -1058,32 +1058,36 @@ func (w *MajorCategoryDiscoveryWorker) finishSuccess(
 		ctx,
 		tx,
 		schoolMajorDirectoryPersistInput{
-			UniversityID:    job.UniversityID,
-			ApplicationYear: job.ApplicationYear,
-			FileName:        fileName,
-			MediaType:       success.response.MediaType,
-			Content:         success.response.Content,
-			SourceURL:       success.response.FinalURL,
-			SourceVersion:   "auto-" + success.response.ContentSHA256[:16],
-			FetchedAt:       success.response.FetchedAt,
-			Parsed:          success.parsed,
-			SourceKind:      "AUTO_DISCOVERY",
-			HTTPMetadata:    success.httpMetadata,
-			CreatedBy:       w.workerID,
+			UniversityID:     job.UniversityID,
+			ApplicationYear:  job.ApplicationYear,
+			FileName:         fileName,
+			MediaType:        success.response.MediaType,
+			Content:          success.response.Content,
+			SourceURL:        success.response.FinalURL,
+			SourceVersion:    "auto-" + success.response.ContentSHA256[:16],
+			FetchedAt:        success.response.FetchedAt,
+			Parsed:           success.parsed,
+			SourceKind:       "AUTO_DISCOVERY",
+			HTTPMetadata:     success.httpMetadata,
+			CreatedBy:        w.workerID,
+			ChangeClassNames: job.TriggerClassNames,
 		},
 	)
 	if err != nil {
 		return MajorCategoryDiscoveryProcessResult{}, err
 	}
-	requeuedCount, err := requeueMajorClassProjectionJobsForClasses(
-		ctx,
-		tx,
-		job.UniversityID,
-		job.ApplicationYear,
-		job.TriggerClassNames,
-	)
-	if err != nil {
-		return MajorCategoryDiscoveryProcessResult{}, err
+	requeuedCount := stored.RequeuedRuleSetCount
+	if requeuedCount == 0 {
+		requeuedCount, err = requeueMajorClassProjectionJobsForClasses(
+			ctx,
+			tx,
+			job.UniversityID,
+			job.ApplicationYear,
+			job.TriggerClassNames,
+		)
+		if err != nil {
+			return MajorCategoryDiscoveryProcessResult{}, err
+		}
 	}
 	resultPayload, _ := json.Marshal(map[string]any{
 		"resolution_mode":         "AUTO_DISCOVERY",

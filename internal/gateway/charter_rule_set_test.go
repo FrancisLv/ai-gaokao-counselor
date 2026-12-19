@@ -524,6 +524,70 @@ func TestHighRiskReviewHashesIncludeLegacyBindingIdentity(t *testing.T) {
 	}
 }
 
+func TestHighRiskReviewHashesBindMajorClassVersions(t *testing.T) {
+	base := charterHighRiskBindingIdentity{
+		TemplateID:         "rule_template_1",
+		DataRevisionID:     "adr_revision_1",
+		Province:           "湖南",
+		Category:           "物理类",
+		Batch:              "本科批",
+		PlanSnapshotSHA256: strings.Repeat("b", 64),
+		ProjectionSHA256:   strings.Repeat("c", 64),
+		MatchedOffers:      json.RawMessage(`[{"major_code":"001"}]`),
+	}
+	previousHash, err := charterPreviousHighRiskReviewIdentity(
+		[]charterHighRiskBindingIdentity{base},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withVersion := base
+	withVersion.MajorClassResolutionIDs = []string{"resolution-1"}
+	withVersion.MajorClassProjectionVersionID = "projection-version-1"
+	current, _, err := charterHighRiskReviewIdentity(
+		[]charterHighRiskBindingIdentity{withVersion},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current == previousHash {
+		t.Fatal("high-risk review ignored major class versions")
+	}
+	hashes, _, err := charterHighRiskReviewHashes(
+		[]charterHighRiskBindingIdentity{withVersion},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(hashes, previousHash) {
+		t.Fatalf("previous high-risk hash missing: %#v", hashes)
+	}
+	changedResolution := withVersion
+	changedResolution.MajorClassResolutionIDs =
+		[]string{"resolution-2"}
+	changedResolutionHash, _, err := charterHighRiskReviewIdentity(
+		[]charterHighRiskBindingIdentity{changedResolution},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedResolutionHash == current {
+		t.Fatal("high-risk review ignored the resolution version")
+	}
+	changedProjection := withVersion
+	changedProjection.MajorClassProjectionVersionID =
+		"projection-version-2"
+	changedProjectionHash, _, err := charterHighRiskReviewIdentity(
+		[]charterHighRiskBindingIdentity{changedProjection},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedProjectionHash == current {
+		t.Fatal("high-risk review ignored the projection version")
+	}
+}
+
 func TestOptionalQualitySamplingDoesNotBlockActivationUnlessFailed(
 	t *testing.T,
 ) {
@@ -668,6 +732,77 @@ func TestCharterExecutionSnapshotBindsProjectionDependencies(t *testing.T) {
 	}
 	if first.SnapshotSHA256 == second.SnapshotSHA256 {
 		t.Fatal("projection change must change execution snapshot")
+	}
+}
+
+func TestCharterExecutionSnapshotBindsMajorClassVersions(t *testing.T) {
+	ruleSet := CharterRuleSet{
+		RuleSetID:         "rule-set-1",
+		BatchID:           "batch-1",
+		DocID:             "charter:revision-1",
+		Revision:          1,
+		RulesSHA256:       strings.Repeat("a", 64),
+		SelectedProvinces: []string{"湖南"},
+	}
+	binding := charterExecutionBindingIdentity{
+		TemplateID:                    "rule_template_1",
+		DataRevisionID:                "adr_revision_1",
+		Province:                      "湖南",
+		Category:                      "物理类",
+		Batch:                         "本科批",
+		PlanSnapshotSHA256:            strings.Repeat("d", 64),
+		ProjectionSHA256:              strings.Repeat("1", 64),
+		MajorClassResolutionIDs:       []string{"resolution-1"},
+		MajorClassProjectionVersionID: "projection-version-1",
+		QualityStatus:                 "CLEAN",
+		MatchedOffers:                 json.RawMessage(`[]`),
+	}
+	baseline, err := charterExecutionSnapshotIdentity(
+		ruleSet,
+		strings.Repeat("2", 64),
+		json.RawMessage(`[]`),
+		nil,
+		nil,
+		[]charterExecutionBindingIdentity{binding},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedResolution := binding
+	changedResolution.MajorClassResolutionIDs = []string{"resolution-2"}
+	resolutionSnapshot, err := charterExecutionSnapshotIdentity(
+		ruleSet,
+		strings.Repeat("2", 64),
+		json.RawMessage(`[]`),
+		nil,
+		nil,
+		[]charterExecutionBindingIdentity{changedResolution},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolutionSnapshot.SnapshotSHA256 == baseline.SnapshotSHA256 {
+		t.Fatal("execution snapshot ignored major class resolutions")
+	}
+	changedProjection := binding
+	changedProjection.MajorClassProjectionVersionID =
+		"projection-version-2"
+	projectionSnapshot, err := charterExecutionSnapshotIdentity(
+		ruleSet,
+		strings.Repeat("2", 64),
+		json.RawMessage(`[]`),
+		nil,
+		nil,
+		[]charterExecutionBindingIdentity{changedProjection},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projectionSnapshot.SnapshotSHA256 == baseline.SnapshotSHA256 {
+		t.Fatal("execution snapshot ignored the projection version")
 	}
 }
 

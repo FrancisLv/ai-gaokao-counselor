@@ -242,6 +242,42 @@ func TestPostgresSchoolMajorDirectorySnapshotsStayImmutableAndReusable(
 		confirmed.Version != 2 {
 		t.Fatalf("confirmed = %#v", confirmed)
 	}
+	var dependencyInputSHA, dependencySHA, decisionSHA,
+		upstreamSHA, manualAction string
+	if err := pool.QueryRow(ctx, `
+		SELECT resolution.input_sha256::text,
+		       dependency.dependency_sha256::text,
+		       dependency.decision_sha256,
+		       dependency.upstream_dependency_sha256::text,
+		       dependency.dependency_payload
+		           ->'manual'->>'action'
+		FROM major_class_resolution resolution
+		JOIN major_class_definition_dependency dependency
+		  ON dependency.resolution_id = resolution.resolution_id
+		WHERE resolution.resolution_id = $1::uuid`,
+		confirmed.ResolutionID,
+	).Scan(
+		&dependencyInputSHA,
+		&dependencySHA,
+		&decisionSHA,
+		&upstreamSHA,
+		&manualAction,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if dependencyInputSHA != dependencySHA ||
+		len(decisionSHA) != 64 ||
+		len(upstreamSHA) != 64 ||
+		manualAction != "CONFIRM" {
+		t.Fatalf(
+			"decision dependency input=%s dependency=%s decision=%s upstream=%s action=%s",
+			dependencyInputSHA,
+			dependencySHA,
+			decisionSHA,
+			upstreamSHA,
+			manualAction,
+		)
+	}
 
 	if _, err := admin.ImportSchoolMajorDirectorySnapshot(
 		ctx,

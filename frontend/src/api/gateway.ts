@@ -12,6 +12,7 @@ import type {
   AdminExtractionBatch,
   AdminExtractionCandidate,
   AdminMajorClassResolution,
+  MajorClassResolutionHistoryView,
   AcademicUnitPlanOffering,
   AdminRuleBindingSample,
   AdminRuleProvinceProjection,
@@ -1163,6 +1164,27 @@ export async function listAdminMajorClassResolutions(input: {
     items?: AdminMajorClassResolution[];
   }>(response);
   return payload.items ?? [];
+}
+
+export async function getAdminMajorClassResolutionHistory(input: {
+  universityQuery?: string;
+  applicationYear?: number;
+  limit?: number;
+} = {}): Promise<MajorClassResolutionHistoryView> {
+  const query = new URLSearchParams();
+  if (input.universityQuery?.trim()) {
+    query.set("university_query", input.universityQuery.trim());
+  }
+  if ((input.applicationYear ?? 0) > 0) {
+    query.set("application_year", String(input.applicationYear));
+  }
+  if ((input.limit ?? 0) > 0) query.set("limit", String(input.limit));
+  const suffix = query.size > 0 ? `?${query}` : "";
+  const response = await fetch(
+    `/v1/admin/major-class-resolution-history${suffix}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<MajorClassResolutionHistoryView>(response);
 }
 
 export async function resolveAdminCharterRulePlanCheckContext(input: {

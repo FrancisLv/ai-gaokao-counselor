@@ -169,6 +169,9 @@ class MajorClassResolution:
     source_type: str = ""
     source_version: str = ""
     input_sha256: str = ""
+    dependency_sha256: str = ""
+    upstream_dependency_sha256: str = ""
+    dependency_legacy_backfill: bool = False
     source_snapshot_id: str = ""
     source_extraction_run_id: str = ""
     evidence: list[dict[str, Any]] = field(default_factory=list)

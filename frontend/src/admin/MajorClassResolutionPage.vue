@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from "vue";
 import {
   decideAdminAcademicUnitResolution,
   decideAdminMajorClassResolution,
+  getAdminMajorClassResolutionHistory,
   getAdminSchoolMajorDirectory,
   GatewayError,
   getAdminSession,
@@ -22,6 +23,7 @@ import type {
   AdminSession,
   CharterUniversity,
   MajorCategoryDiscoveryJob,
+  MajorClassResolutionHistoryView,
   MajorCatalogMember,
   SchoolMajorDirectorySnapshot,
   SchoolMajorDirectorySnapshotDetail,
@@ -38,7 +40,8 @@ type DecisionAction = "ADJUST" | "NOT_OFFERED" | "DEFER";
 type ResolutionTab =
   | "major-classes"
   | "academic-units"
-  | "official-directories";
+  | "official-directories"
+  | "major-class-history";
 type AcademicUnitDecisionAction = "ADJUST" | "NOT_OFFERED";
 
 const session = ref<AdminSession>({ roles: [] });
@@ -46,6 +49,11 @@ const items = ref<AdminMajorClassResolution[]>([]);
 const academicUnitItems = ref<AdminAcademicUnitResolution[]>([]);
 const officialSnapshots = ref<SchoolMajorDirectorySnapshot[]>([]);
 const discoveryJobs = ref<MajorCategoryDiscoveryJob[]>([]);
+const history = ref<MajorClassResolutionHistoryView>({
+  changes: [],
+  recompute_jobs: [],
+  version_chains: [],
+});
 const selectedDiscoveryJob =
   ref<MajorCategoryDiscoveryJob | null>(null);
 const discoveryActionJobID = ref("");
@@ -111,6 +119,11 @@ const pendingCount = computed(() => {
       ["PROPOSED", "UNRESOLVED", "STALE"].includes(item.status),
     ).length;
   }
+  if (activeTab.value === "major-class-history") {
+    return history.value.recompute_jobs.filter((job) =>
+      ["QUEUED", "RUNNING"].includes(job.status),
+    ).length;
+  }
   return (
     officialSnapshots.value.filter(
       (item) => item.latest_status !== "PARSED",
@@ -156,7 +169,9 @@ onMounted(() => {
       ? "academic-units"
       : tab === "official-directories"
         ? "official-directories"
-        : "major-classes";
+        : tab === "major-class-history"
+          ? "major-class-history"
+          : "major-classes";
   void loadPage(params.get("snapshot_id") ?? "");
 });
 
@@ -211,6 +226,14 @@ async function loadItems(): Promise<void> {
     discoveryJobs.value = jobs;
     return;
   }
+  if (activeTab.value === "major-class-history") {
+    history.value = await getAdminMajorClassResolutionHistory({
+      universityQuery: universityQuery.value,
+      applicationYear: Number(applicationYear.value) || 0,
+      limit: 200,
+    });
+    return;
+  }
   items.value = await listAdminMajorClassResolutions({
     universityQuery: universityQuery.value,
     applicationYear: Number(applicationYear.value) || 0,
@@ -231,6 +254,9 @@ async function selectTab(tab: ResolutionTab): Promise<void> {
     url.searchParams.set("tab", "academic-units");
   } else if (tab === "official-directories") {
     url.searchParams.set("tab", "official-directories");
+    url.searchParams.delete("snapshot_id");
+  } else if (tab === "major-class-history") {
+    url.searchParams.set("tab", "major-class-history");
     url.searchParams.delete("snapshot_id");
   } else {
     url.searchParams.delete("tab");
@@ -845,6 +871,61 @@ function availableProvincesForUnit(
   );
 }
 
+function dependencyChangeKindLabel(value: string): string {
+  return (
+    {
+      NATIONAL_CATALOG: "国家专业目录更新",
+      OFFICIAL_SNAPSHOT: "学校官方目录快照更新",
+      ADMISSION_PLAN: "招生计划修订",
+      COMPLETE_MEMBER_NOTE: "完整成员备注更新",
+      CATEGORY_DISPOSITION: "人工类别处置",
+    }[value] ?? value
+  );
+}
+
+function recomputeJobStatusLabel(value: string): string {
+  return (
+    {
+      QUEUED: "待重算",
+      RUNNING: "重算中",
+      SUCCEEDED: "已完成",
+      FAILED: "失败",
+    }[value] ?? value
+  );
+}
+
+function recomputeJobStatusTone(value: string): string {
+  return (
+    {
+      QUEUED: "warning",
+      RUNNING: "warning",
+      SUCCEEDED: "success",
+      FAILED: "danger",
+    }[value] ?? "neutral"
+  );
+}
+
+function shortDigest(value?: string): string {
+  const normalized = String(value ?? "").trim();
+  if (!normalized) return "—";
+  return normalized.length > 16
+    ? `${normalized.slice(0, 16)}…`
+    : normalized;
+}
+
+function resolutionStatusLabel(status: string): string {
+  return (
+    {
+      AUTO_VERIFIED: "已核验通过",
+      PROPOSED: "待确认推荐映射",
+      UNRESOLVED: "待补充证据",
+      CONFIRMED_NOT_OFFERED: "本范围未投放",
+      DEFERRED: "已暂缓",
+      STALE: "依赖已变化",
+    }[status] ?? status
+  );
+}
+
 function statusLabel(status: AdminMajorClassResolution["status"]): string {
   return {
     AUTO_VERIFIED: "已核验通过",
@@ -1026,6 +1107,13 @@ function actionSubmitLabel(action: DecisionAction): string {
       >
         官方招生目录
       </button>
+      <button
+        type="button"
+        :class="{ active: activeTab === 'major-class-history' }"
+        @click="selectTab('major-class-history')"
+      >
+        变更与版本
+      </button>
     </nav>
 
     <p v-if="authRequired" class="admin-alert error">
@@ -1060,7 +1148,10 @@ function actionSubmitLabel(action: DecisionAction): string {
       <label>
         状态
         <select
-          v-if="activeTab !== 'official-directories'"
+          v-if="
+            activeTab === 'major-classes' ||
+            activeTab === 'academic-units'
+          "
           v-model="statusFilter"
           @change="applyFilters"
         >
@@ -1082,7 +1173,11 @@ function actionSubmitLabel(action: DecisionAction): string {
           </template>
         </select>
         <span v-else class="official-filter-note">
-          按解析状态在下方查看
+          {{
+            activeTab === "official-directories"
+              ? "按解析状态在下方查看"
+              : "按依赖变化与版本链在下方查看"
+          }}
         </span>
       </label>
       <button
@@ -1961,6 +2056,230 @@ function actionSubmitLabel(action: DecisionAction): string {
                 {{ evidence.start_offset }}–{{ evidence.end_offset }} ·
                 SHA-256 {{ evidence.quote_sha256.slice(0, 12) }}…
               </small>
+            </div>
+          </div>
+        </article>
+      </section>
+    </div>
+
+    <div
+      v-if="!authRequired && activeTab === 'major-class-history'"
+      class="major-class-history-shell"
+    >
+      <section class="admin-panel">
+        <header class="charter-panel-header">
+          <div>
+            <span class="panel-kicker">依赖变化</span>
+            <h2>{{ history.changes.length }} 次触发记录</h2>
+            <p class="major-class-note">
+              国家目录、学校官方目录、招生计划、完整成员备注或类别处置变化后，
+              系统保留旧版本并自动重新排队受影响规则集。
+            </p>
+          </div>
+          <span
+            class="admin-status"
+            :data-tone="pendingCount ? 'warning' : 'success'"
+          >
+            {{ pendingCount }} 个重算任务待处理
+          </span>
+        </header>
+
+        <div v-if="!history.changes.length" class="major-class-empty">
+          当前筛选下没有类别依赖变化记录。
+        </div>
+
+        <article
+          v-for="change in history.changes"
+          :key="change.event_id"
+          class="major-class-card major-class-change-card"
+        >
+          <header>
+            <div>
+              <small>
+                {{ change.university_name }} ·
+                {{ change.application_year }}年 ·
+                {{ formatDateTime(change.detected_at) }}
+              </small>
+              <h3>{{ dependencyChangeKindLabel(change.change_kind) }}</h3>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="
+                change.requeued_rule_set_count ? 'warning' : 'neutral'
+              "
+            >
+              重新排队 {{ change.requeued_rule_set_count }} 个规则集
+            </span>
+          </header>
+          <div class="major-class-impact">
+            <span v-if="change.affected_class_names.length">
+              受影响类别
+              {{ change.affected_class_names.join("、") }}
+            </span>
+            <span v-if="change.affected_provinces.length">
+              受影响省份
+              {{ change.affected_provinces.join("、") }}
+            </span>
+            <span>来源 {{ change.source_id }}</span>
+            <span v-if="change.source_sha256">
+              来源哈希 {{ shortDigest(change.source_sha256) }}
+            </span>
+          </div>
+        </article>
+      </section>
+
+      <section class="admin-panel">
+        <header class="charter-panel-header">
+          <div>
+            <span class="panel-kicker">自动重算</span>
+            <h2>{{ history.recompute_jobs.length }} 个重算任务</h2>
+          </div>
+        </header>
+
+        <div
+          v-if="!history.recompute_jobs.length"
+          class="major-class-empty"
+        >
+          当前筛选下没有类别重算任务。
+        </div>
+
+        <article
+          v-for="job in history.recompute_jobs"
+          :key="job.job_id"
+          class="major-class-card major-class-recompute-card"
+        >
+          <header>
+            <div>
+              <small>
+                {{ job.university_name }} · {{ job.application_year }}年 ·
+                第 {{ job.generation }} 代 · 已尝试
+                {{ job.attempt_count }} 次
+              </small>
+              <h3>
+                {{ job.affected_class_names.join("、") || "学校年度类别" }}
+              </h3>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="recomputeJobStatusTone(job.status)"
+            >
+              {{ recomputeJobStatusLabel(job.status) }}
+            </span>
+          </header>
+          <div class="major-class-impact">
+            <span v-if="job.affected_provinces.length">
+              受影响省份 {{ job.affected_provinces.join("、") }}
+            </span>
+            <span>新增版本 {{ job.new_version_count }} 个</span>
+            <span>重新排队 {{ job.requeued_rule_set_count }} 个规则集</span>
+            <span v-if="job.last_event_kind">
+              最近触发
+              {{ dependencyChangeKindLabel(job.last_event_kind) }}
+            </span>
+            <span v-if="job.completed_at">
+              完成于 {{ formatDateTime(job.completed_at) }}
+            </span>
+          </div>
+          <p v-if="job.error_message" class="admin-alert error">
+            {{ job.error_message }}
+          </p>
+        </article>
+      </section>
+
+      <section class="admin-panel">
+        <header class="charter-panel-header">
+          <div>
+            <span class="panel-kicker">不可变版本链</span>
+            <h2>{{ history.version_chains.length }} 条定义版本链</h2>
+          </div>
+        </header>
+
+        <div
+          v-if="!history.version_chains.length"
+          class="major-class-empty"
+        >
+          当前筛选下没有类别定义版本链。
+        </div>
+
+        <article
+          v-for="chain in history.version_chains"
+          :key="chain.definition_key"
+          class="major-class-card major-class-version-card"
+        >
+          <header>
+            <div>
+              <small>
+                {{ chain.university_name }} ·
+                {{ chain.application_year }}年
+              </small>
+              <h3>{{ chain.normalized_class_name }}</h3>
+            </div>
+            <span class="admin-status" data-tone="neutral">
+              当前第 {{ chain.current_version }} 版
+            </span>
+          </header>
+          <div class="major-class-impact">
+            <span>
+              作用域
+              {{
+                definitionScopeLabel(
+                  parseDefinitionScope(chain.definition_scope_json),
+                )
+              }}
+            </span>
+            <span>定义键 {{ chain.definition_key }}</span>
+          </div>
+
+          <div
+            v-for="version in chain.versions"
+            :key="version.resolution_id"
+            class="major-class-version-entry"
+          >
+            <div class="major-class-impact">
+              <span
+                class="admin-status"
+                :data-tone="version.current ? 'success' : 'neutral'"
+              >
+                {{ version.current ? "当前版本" : "历史版本" }}
+              </span>
+              <span>第 {{ version.version }} 版</span>
+              <span>状态 {{ resolutionStatusLabel(version.status) }}</span>
+              <span
+                v-if="version.source_type"
+              >
+                来源
+                {{
+                  resolutionSourceLabel(version.source_type) ||
+                  version.source_type
+                }}
+              </span>
+              <span v-if="version.catalog_version">
+                国家目录 {{ version.catalog_version }}
+              </span>
+              <span v-if="version.source_snapshot_id">
+                官方快照 {{ version.source_snapshot_id }}
+              </span>
+              <span v-if="version.plan_revision_ids.length">
+                计划修订 {{ version.plan_revision_ids.join("、") }}
+              </span>
+              <span>
+                依赖哈希 {{ shortDigest(version.dependency_sha256) }}
+              </span>
+              <span v-if="version.decision_sha256">
+                处置哈希 {{ shortDigest(version.decision_sha256) }}
+              </span>
+              <span>创建于 {{ formatDateTime(version.created_at) }}</span>
+            </div>
+            <div
+              v-if="version.member_major_names.length"
+              class="major-name-chips"
+            >
+              <span
+                v-for="name in version.member_major_names"
+                :key="name"
+              >
+                {{ name }}
+              </span>
             </div>
           </div>
         </article>

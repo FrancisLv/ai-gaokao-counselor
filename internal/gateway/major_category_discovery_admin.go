@@ -460,6 +460,8 @@ func completeDiscoveryJobFromManualUpload(
 	snapshotID string,
 	runID string,
 	parsed SchoolMajorDirectoryParseResult,
+	preRequeuedCount int,
+	runReused bool,
 ) error {
 	parsedJobID, err := uuid.Parse(strings.TrimSpace(jobID))
 	if err != nil {
@@ -525,15 +527,19 @@ func completeDiscoveryJobFromManualUpload(
 		errorKind = ""
 		errorCode = ""
 		errorMessage = ""
-		requeuedCount, err = requeueMajorClassProjectionJobsForClasses(
-			ctx,
-			tx,
-			universityID,
-			applicationYear,
-			append([]string(nil), targetClasses...),
-		)
-		if err != nil {
-			return err
+		if !runReused && preRequeuedCount > 0 {
+			requeuedCount = preRequeuedCount
+		} else {
+			requeuedCount, err = requeueMajorClassProjectionJobsForClasses(
+				ctx,
+				tx,
+				universityID,
+				applicationYear,
+				append([]string(nil), targetClasses...),
+			)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	resultPayload, err := json.Marshal(map[string]any{

@@ -1087,19 +1087,21 @@ type charterExecutionTemplateIdentity struct {
 }
 
 type charterExecutionBindingIdentity struct {
-	TemplateID         string          `json:"template_id"`
-	DataRevisionID     string          `json:"data_revision_id"`
-	Province           string          `json:"province"`
-	Category           string          `json:"category"`
-	Batch              string          `json:"batch"`
-	PlanSnapshotSHA256 string          `json:"plan_snapshot_sha256"`
-	AdapterVersion     string          `json:"adapter_version"`
-	AdapterSHA256      string          `json:"adapter_sha256"`
-	DependencySHA256   string          `json:"dependency_sha256"`
-	ProjectionSHA256   string          `json:"projection_sha256"`
-	QualityStatus      string          `json:"quality_status"`
-	SampleStatus       string          `json:"sample_status"`
-	MatchedOffers      json.RawMessage `json:"matched_offers"`
+	TemplateID                    string          `json:"template_id"`
+	DataRevisionID                string          `json:"data_revision_id"`
+	Province                      string          `json:"province"`
+	Category                      string          `json:"category"`
+	Batch                         string          `json:"batch"`
+	PlanSnapshotSHA256            string          `json:"plan_snapshot_sha256"`
+	AdapterVersion                string          `json:"adapter_version"`
+	AdapterSHA256                 string          `json:"adapter_sha256"`
+	DependencySHA256              string          `json:"dependency_sha256"`
+	ProjectionSHA256              string          `json:"projection_sha256"`
+	MajorClassResolutionIDs       []string        `json:"major_class_resolution_ids,omitempty"`
+	MajorClassProjectionVersionID string          `json:"major_class_projection_version_id,omitempty"`
+	QualityStatus                 string          `json:"quality_status"`
+	SampleStatus                  string          `json:"sample_status"`
+	MatchedOffers                 json.RawMessage `json:"matched_offers"`
 }
 
 func charterExecutionSampleStatus(qualityStatus string) string {
@@ -1318,6 +1320,16 @@ func loadCharterRuleSetExecutionSnapshot(
 		       COALESCE(binding.adapter_sha256::text, ''),
 		       COALESCE(binding.dependency_sha256::text, ''),
 		       COALESCE(binding.projection_sha256::text, ''),
+		       ARRAY(
+		           SELECT resolution_id::text
+		           FROM unnest(binding.major_class_resolution_ids)
+		                AS resolution_id
+		           ORDER BY resolution_id::text
+		       ),
+		       COALESCE(
+		           binding.major_class_projection_version_id::text,
+		           ''
+		       ),
 		       binding.quality_status, binding.sample_status,
 		       binding.matched_offers
 		FROM rule_template_plan_binding binding
@@ -1355,6 +1367,8 @@ func loadCharterRuleSetExecutionSnapshot(
 			&item.AdapterSHA256,
 			&item.DependencySHA256,
 			&item.ProjectionSHA256,
+			&item.MajorClassResolutionIDs,
+			&item.MajorClassProjectionVersionID,
 			&item.QualityStatus,
 			&item.SampleStatus,
 			&item.MatchedOffers,
@@ -1899,8 +1913,20 @@ func insertManualExclusionsForRuleSet(
 }
 
 type charterHighRiskBindingIdentity struct {
+	TemplateID                    string          `json:"template_id"`
+	DataRevisionID                string          `json:"data_revision_id"`
+	Province                      string          `json:"province"`
+	Category                      string          `json:"category"`
+	Batch                         string          `json:"batch"`
+	PlanSnapshotSHA256            string          `json:"plan_snapshot_sha256"`
+	ProjectionSHA256              string          `json:"projection_sha256"`
+	MajorClassResolutionIDs       []string        `json:"major_class_resolution_ids,omitempty"`
+	MajorClassProjectionVersionID string          `json:"major_class_projection_version_id,omitempty"`
+	MatchedOffers                 json.RawMessage `json:"matched_offers"`
+}
+
+type charterLegacyHighRiskBindingIdentity struct {
 	TemplateID         string          `json:"template_id"`
-	DataRevisionID     string          `json:"data_revision_id"`
 	Province           string          `json:"province"`
 	Category           string          `json:"category"`
 	Batch              string          `json:"batch"`
@@ -1909,8 +1935,9 @@ type charterHighRiskBindingIdentity struct {
 	MatchedOffers      json.RawMessage `json:"matched_offers"`
 }
 
-type charterLegacyHighRiskBindingIdentity struct {
+type charterPreviousHighRiskBindingIdentity struct {
 	TemplateID         string          `json:"template_id"`
+	DataRevisionID     string          `json:"data_revision_id"`
 	Province           string          `json:"province"`
 	Category           string          `json:"category"`
 	Batch              string          `json:"batch"`
@@ -1929,6 +1956,16 @@ func loadCharterHighRiskBindings(
 		       binding.province, binding.category, binding.batch,
 		       COALESCE(binding.plan_snapshot_sha256::text, ''),
 		       COALESCE(binding.projection_sha256::text, ''),
+		       ARRAY(
+		           SELECT resolution_id::text
+		           FROM unnest(binding.major_class_resolution_ids)
+		                AS resolution_id
+		           ORDER BY resolution_id::text
+		       ),
+		       COALESCE(
+		           binding.major_class_projection_version_id::text,
+		           ''
+		       ),
 		       binding.matched_offers
 		FROM rule_template_plan_binding binding
 		WHERE binding.rule_set_id = $1::uuid
@@ -1963,6 +2000,8 @@ func loadCharterHighRiskBindings(
 			&item.Batch,
 			&item.PlanSnapshotSHA256,
 			&item.ProjectionSHA256,
+			&item.MajorClassResolutionIDs,
+			&item.MajorClassProjectionVersionID,
 			&item.MatchedOffers,
 		); err != nil {
 			return nil, err
@@ -2038,6 +2077,39 @@ func charterLegacyHighRiskReviewIdentity(
 	return hex.EncodeToString(digest[:]), nil
 }
 
+func charterPreviousHighRiskReviewIdentity(
+	bindings []charterHighRiskBindingIdentity,
+) (string, error) {
+	if len(bindings) == 0 {
+		return "", ErrAdminConflict
+	}
+	previousBindings := make(
+		[]charterPreviousHighRiskBindingIdentity,
+		len(bindings),
+	)
+	for index, binding := range bindings {
+		previousBindings[index] = charterPreviousHighRiskBindingIdentity{
+			TemplateID:         binding.TemplateID,
+			DataRevisionID:     binding.DataRevisionID,
+			Province:           binding.Province,
+			Category:           binding.Category,
+			Batch:              binding.Batch,
+			PlanSnapshotSHA256: binding.PlanSnapshotSHA256,
+			ProjectionSHA256:   binding.ProjectionSHA256,
+			MatchedOffers:      binding.MatchedOffers,
+		}
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"version":  "high-risk-review-v1",
+		"bindings": previousBindings,
+	})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
+}
+
 func charterHighRiskReviewHashes(
 	bindings []charterHighRiskBindingIdentity,
 ) ([]string, []string, error) {
@@ -2050,9 +2122,16 @@ func charterHighRiskReviewHashes(
 	if err != nil {
 		return nil, nil, err
 	}
+	previousHash, err := charterPreviousHighRiskReviewIdentity(bindings)
+	if err != nil {
+		return nil, nil, err
+	}
 	hashes := []string{currentHash}
 	if legacyHash != currentHash {
 		hashes = append(hashes, legacyHash)
+	}
+	if previousHash != currentHash && previousHash != legacyHash {
+		hashes = append(hashes, previousHash)
 	}
 	return hashes, templateIDs, nil
 }
