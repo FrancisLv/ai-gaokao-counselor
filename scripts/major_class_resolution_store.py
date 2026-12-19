@@ -361,11 +361,25 @@ def load_current_major_class_resolutions(
     *,
     university_id: int,
     application_year: int,
-) -> dict[str, major_class_resolution.MajorClassResolution]:
+) -> dict[
+    str,
+    list[major_class_resolution.MajorClassResolution],
+]:
     rows = conn.execute(
         """
-        SELECT DISTINCT ON (normalized_class_name)
-               resolution.resolution_id::text,
+        WITH ranked AS (
+            SELECT resolution.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY university_id,
+                                    application_year,
+                                    definition_key
+                       ORDER BY version DESC, created_at DESC
+                   ) AS current_rank
+            FROM major_class_resolution resolution
+            WHERE resolution.university_id = %s
+              AND resolution.application_year = %s
+        )
+        SELECT resolution.resolution_id::text,
                resolution.source_class_name,
                resolution.normalized_class_name,
                resolution.status,
@@ -390,18 +404,20 @@ def load_current_major_class_resolutions(
                resolution.source_type,
                resolution.source_version,
                resolution.input_sha256
-        FROM major_class_resolution resolution
+        FROM ranked resolution
         LEFT JOIN major_catalog_version catalog
           ON catalog.catalog_version = resolution.catalog_version
-        WHERE resolution.university_id = %s
-          AND resolution.application_year = %s
+        WHERE resolution.current_rank = 1
         ORDER BY resolution.normalized_class_name,
-                 resolution.version DESC,
-                 resolution.created_at DESC
+                 resolution.definition_key,
+                 resolution.created_at
         """,
         (int(university_id), int(application_year)),
     ).fetchall()
-    result: dict[str, major_class_resolution.MajorClassResolution] = {}
+    result: dict[
+        str,
+        list[major_class_resolution.MajorClassResolution],
+    ] = {}
     for row in rows:
         status = str(row["status"])
         if status == major_class_resolution.PROPOSED and str(
@@ -442,7 +458,7 @@ def load_current_major_class_resolutions(
                 if isinstance(item, Mapping)
             ],
         )
-        result[item.normalized_class_name] = item
+        result.setdefault(item.normalized_class_name, []).append(item)
     return result
 
 
@@ -621,7 +637,10 @@ def ensure_major_class_resolutions(
     class_names: Sequence[str],
     plan_rows: Sequence[Mapping[str, Any]] = (),
     created_by: str = DEFAULT_CREATED_BY,
-) -> dict[str, major_class_resolution.MajorClassResolution]:
+) -> dict[
+    str,
+    list[major_class_resolution.MajorClassResolution],
+]:
     catalog = load_national_catalog(
         conn,
         application_year,
@@ -637,59 +656,98 @@ def ensure_major_class_resolutions(
         university_id=university_id,
         application_year=application_year,
     )
-    missing_names = [
-        name
-        for name in class_names
-        if major_class_resolution.canonical_major_name(name) not in current
-    ]
-    if not missing_names:
-        return current
-    confirmed_definitions = {
-        name: major_class_resolution.ConfirmedClassDefinition(
-            member_major_names=item.member_major_names,
-            evidence_summary=item.evidence_summary,
+    normalized_class_names = list(
+        dict.fromkeys(
+            name
+            for raw_name in class_names
+            if (
+                name := major_class_resolution.canonical_major_name(
+                    raw_name
+                )
+            )
         )
-        for name, item in current.items()
-        if item.status == major_class_resolution.AUTO_VERIFIED
+    )
+    if not normalized_class_names:
+        return current
+    confirmed_definitions: dict[
+        str,
+        major_class_resolution.ConfirmedClassDefinition,
+    ] = {}
+    non_confirmed_sources = {
+        major_class_resolution.SOURCE_NATIONAL_CATALOG,
+        major_class_resolution.SOURCE_PLAN_MEMBER_NOTE,
+        major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_CANDIDATE,
+        major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_CONFLICT,
+        major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_AMBIGUOUS,
+        major_class_resolution.SOURCE_LOCAL_NOTE_ONLY,
     }
+    for name, items in current.items():
+        global_school = [
+            item
+            for item in items
+            if (
+                not item.definition_scope
+                and item.status
+                == major_class_resolution.AUTO_VERIFIED
+                and item.source_type not in non_confirmed_sources
+            )
+        ]
+        if len(global_school) == 1:
+            item = global_school[0]
+            confirmed_definitions[name] = (
+                major_class_resolution.ConfirmedClassDefinition(
+                    member_major_names=item.member_major_names,
+                    evidence_summary=item.evidence_summary,
+                )
+            )
     resolved = (
         major_class_resolution.resolve_school_major_class_definitions(
             university_id=university_id,
             application_year=application_year,
             source_revision_id=source_revision_id,
-            class_names=missing_names,
+            class_names=normalized_class_names,
             catalog=catalog,
             school_major_rows=school_rows,
             plan_rows=plan_rows,
             confirmed_definitions=confirmed_definitions,
         )
     )
-    for item in resolved.values():
-        evidence = item.evidence or _evidence_for_resolution(
-            source_revision_id=source_revision_id,
-            member_names=item.member_major_names,
-            school_major_rows=school_rows,
-        )
-        resolution_id = _insert_resolution(
-            conn,
-            university_id=university_id,
-            application_year=application_year,
-            source_revision_id=source_revision_id,
-            item=item,
-            catalog_version=catalog_version,
-            evidence=evidence,
-            evidence_summary=item.evidence_summary,
-            resolution_scope_key="",
-            created_by=created_by,
-        )
-        current[item.normalized_class_name] = (
-            major_class_resolution.MajorClassResolution(
+    existing_by_key = {
+        (name, item.definition_key): item
+        for name, items in current.items()
+        for item in items
+        if item.definition_key
+    }
+    for class_name, items in resolved.items():
+        for item in items:
+            key = (class_name, item.definition_key)
+            if key in existing_by_key:
+                continue
+            evidence = item.evidence or _evidence_for_resolution(
+                source_revision_id=source_revision_id,
+                member_names=item.member_major_names,
+                school_major_rows=school_rows,
+            )
+            resolution_id = _insert_resolution(
+                conn,
+                university_id=university_id,
+                application_year=application_year,
+                source_revision_id=source_revision_id,
+                item=item,
+                catalog_version=catalog_version,
+                evidence=evidence,
+                evidence_summary=item.evidence_summary,
+                resolution_scope_key="",
+                created_by=created_by,
+            )
+            stored = major_class_resolution.MajorClassResolution(
                 **{
                     **item.__dict__,
                     "resolution_id": resolution_id,
                 }
             )
-        )
+            current.setdefault(class_name, []).append(stored)
+            existing_by_key[key] = stored
     return current
 
 

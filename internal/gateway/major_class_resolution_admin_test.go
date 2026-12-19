@@ -19,7 +19,7 @@ func (f *fakeMajorClassResolutionStore) ListMajorClassResolutions(
 	string,
 	MajorClassResolutionFilter,
 ) ([]MajorClassResolution, error) {
-	return []MajorClassResolution{{
+	first := MajorClassResolution{
 		ResolutionID:          "resolution-1",
 		UniversityID:          2360,
 		UniversityName:        "长沙理工大学",
@@ -50,11 +50,19 @@ func (f *fakeMajorClassResolutionStore) ListMajorClassResolutions(
 		},
 		EvidenceSummary:       "国家专业代码族 1305；所属学院：设计艺术学院",
 		EvidenceJSON:          "[]",
+		DefinitionKey:         "school:2360:2025:设计艺术类:scope:105",
+		DefinitionScopeJSON:   `{"province":"湖南","major_group":"（105）"}`,
 		ResolutionScopeKey:    "",
 		Version:               1,
 		ImpactRuleCount:       3,
 		ImpactMajorGroupCount: 2,
-	}}, nil
+	}
+	second := first
+	second.ResolutionID = "resolution-2"
+	second.DefinitionKey = "school:2360:2025:设计艺术类:scope:106"
+	second.DefinitionScopeJSON = `{"province":"湖南","major_group":"（106）"}`
+	second.MemberMajorNames = []string{"工艺美术", "数字媒体艺术"}
+	return []MajorClassResolution{first, second}, nil
 }
 
 func (f *fakeMajorClassResolutionStore) DecideMajorClassResolution(
@@ -124,8 +132,12 @@ func TestMajorClassResolutionHTTPListsAndDecides(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Items) != 1 ||
-		listed.Items[0].NormalizedClassName != "设计艺术类" {
+	if len(listed.Items) != 2 ||
+		listed.Items[0].NormalizedClassName != "设计艺术类" ||
+		listed.Items[1].NormalizedClassName != "设计艺术类" ||
+		listed.Items[0].DefinitionKey == listed.Items[1].DefinitionKey ||
+		listed.Items[0].DefinitionScopeJSON == "" ||
+		listed.Items[1].DefinitionScopeJSON == "" {
 		t.Fatalf("items = %#v", listed.Items)
 	}
 	if listed.Items[0].CatalogVersion != "cn-undergraduate-2025-full-v1" ||

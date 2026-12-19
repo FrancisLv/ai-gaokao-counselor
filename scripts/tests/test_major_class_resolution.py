@@ -117,7 +117,7 @@ class MajorClassResolutionTests(unittest.TestCase):
             catalog=catalog,
             school_major_rows=[],
             plan_rows=[],
-        )["计算机类"]
+        )["计算机类"][0]
 
         self.assertEqual(result.status, "AUTO_VERIFIED")
         self.assertEqual(result.standard_class_code, "0809")
@@ -198,7 +198,7 @@ class MajorClassResolutionTests(unittest.TestCase):
             catalog=catalog,
             school_major_rows=[],
             plan_rows=[],
-        )["计算机类"]
+        )["计算机类"][0]
 
         self.assertEqual(result.status, "UNRESOLVED")
         self.assertEqual(result.member_major_names, [])
@@ -290,7 +290,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                     )
                 )
             },
-        )["计算机类"]
+        )["计算机类"][0]
 
         self.assertEqual(result.status, "AUTO_VERIFIED")
         self.assertEqual(result.member_major_names, ["软件工程"])
@@ -352,7 +352,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                     "材料物理（新能源材料方向））",
                 )
             ],
-        )["材料类"]
+        )["材料类"][0]
 
         self.assertEqual(result.status, "AUTO_VERIFIED")
         self.assertEqual(
@@ -377,6 +377,18 @@ class MajorClassResolutionTests(unittest.TestCase):
             ],
         )
         self.assertEqual(result.source_type, "PLAN_MEMBER_NOTE")
+        self.assertEqual(
+            result.definition_scope["major_group"],
+            "（105）",
+        )
+        self.assertEqual(
+            result.definition_scope["province"],
+            "湖南",
+        )
+        self.assertNotEqual(
+            result.definition_key,
+            "school:1676:2025:材料类",
+        )
         self.assertEqual(len(result.source_version), 64)
         self.assertEqual(len(result.input_sha256), 64)
         self.assertEqual(
@@ -408,7 +420,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                         catalog=None,
                         school_major_rows=[],
                         plan_rows=[plan_row("设计艺术类", note)],
-                    )["设计艺术类"]
+                    )["设计艺术类"][0]
                 )
 
                 self.assertEqual(result.status, "UNRESOLVED")
@@ -466,7 +478,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                     "（包含专业：080402 材料科学与工程）",
                 )
             ],
-        )["材料类"]
+        )["材料类"][0]
 
         self.assertEqual(result.status, "AUTO_VERIFIED")
         self.assertEqual(
@@ -527,7 +539,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                     "（含专业：材料物理（新能源方向））",
                 )
             ],
-        )["材料类"]
+        )["材料类"][0]
 
         self.assertEqual(result.status, "AUTO_VERIFIED")
         self.assertEqual(
@@ -590,7 +602,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                     "（包括：材料物理（实验班））",
                 )
             ],
-        )["材料类"]
+        )["材料类"][0]
 
         self.assertEqual(result.status, "AUTO_VERIFIED")
         self.assertEqual(
@@ -653,7 +665,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                     "（包含专业：材料物理（实验班））",
                 )
             ],
-        )["材料类"]
+        )["材料类"][0]
 
         self.assertEqual(result.status, "UNRESOLVED")
         self.assertEqual(result.member_major_names, [])
@@ -683,7 +695,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                     "（包含专业：材料科学与工程、材料物理等专业）",
                 )
             ],
-        )["材料类"]
+        )["材料类"][0]
 
         self.assertEqual(result.status, "PROPOSED")
         self.assertEqual(
@@ -696,13 +708,16 @@ class MajorClassResolutionTests(unittest.TestCase):
         )
         self.assertIn("不完整", result.evidence_summary)
 
-    def test_conflicting_complete_member_notes_do_not_choose_one(self) -> None:
+    def test_different_complete_member_notes_create_scoped_definitions(
+        self,
+    ) -> None:
         other_row = plan_row(
             "材料类",
             "（包含专业：材料化学、材料物理）",
         )
         other_row["province"] = "湖北"
-        result = major_class_resolution.resolve_school_major_class_definitions(
+        definitions = (
+            major_class_resolution.resolve_school_major_class_definitions(
             university_id=1676,
             application_year=2025,
             source_revision_id="revision-1",
@@ -716,16 +731,76 @@ class MajorClassResolutionTests(unittest.TestCase):
                 ),
                 other_row,
             ],
-        )["材料类"]
-
-        self.assertEqual(result.status, "UNRESOLVED")
-        self.assertEqual(result.member_major_names, [])
-        self.assertEqual(result.member_majors, [])
-        self.assertEqual(
-            result.source_type,
-            "PLAN_MEMBER_NOTE_CONFLICT",
+            )["材料类"]
         )
-        self.assertIn("多个不同完整成员备注", result.evidence_summary)
+
+        self.assertEqual(len(definitions), 2)
+        by_province = {
+            item.definition_scope["province"]: item
+            for item in definitions
+        }
+        self.assertEqual(set(by_province), {"湖南", "湖北"})
+        self.assertEqual(
+            by_province["湖南"].member_major_names,
+            ["材料科学与工程", "材料物理"],
+        )
+        self.assertEqual(
+            by_province["湖北"].member_major_names,
+            ["材料化学", "材料物理"],
+        )
+        self.assertTrue(
+            all(
+                item.status == "AUTO_VERIFIED"
+                and item.source_type == "PLAN_MEMBER_NOTE"
+                for item in definitions
+            )
+        )
+        self.assertNotEqual(
+            by_province["湖南"].definition_key,
+            by_province["湖北"].definition_key,
+        )
+
+    def test_same_group_different_notes_create_note_scoped_definitions(
+        self,
+    ) -> None:
+        second_row = plan_row(
+            "工科试验班",
+            "（包含专业：软件工程）",
+        )
+        second_row["major_code"] = "38"
+        definitions = (
+            major_class_resolution.resolve_school_major_class_definitions(
+                university_id=1676,
+                application_year=2025,
+                source_revision_id="revision-1",
+                class_names=["工科试验班"],
+                catalog=None,
+                school_major_rows=[],
+                plan_rows=[
+                    plan_row(
+                        "工科试验班",
+                        "（包含专业：计算机科学与技术）",
+                    ),
+                    second_row,
+                ],
+            )["工科试验班"]
+        )
+
+        self.assertEqual(len(definitions), 2)
+        self.assertNotEqual(
+            definitions[0].definition_scope["member_note_sha256"],
+            definitions[1].definition_scope["member_note_sha256"],
+        )
+        self.assertEqual(
+            {
+                tuple(item.member_major_names)
+                for item in definitions
+            },
+            {
+                ("计算机科学与技术",),
+                ("软件工程",),
+            },
+        )
 
     def test_structured_major_table_auto_verifies_with_variant(self) -> None:
         catalog = major_class_resolution.NationalCatalog(
@@ -777,7 +852,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                 major_row("080402", "材料物理", "材料学院"),
             ],
             plan_rows=[],
-        )["材料类"]
+        )["材料类"][0]
 
         self.assertEqual(result.status, "AUTO_VERIFIED")
         self.assertEqual(
@@ -826,7 +901,7 @@ class MajorClassResolutionTests(unittest.TestCase):
                     "材料化学（外语要求：英语））",
                 )
             ],
-        )["材料类"]
+        )["材料类"][0]
 
         self.assertEqual(result.status, "AUTO_VERIFIED")
         self.assertEqual(

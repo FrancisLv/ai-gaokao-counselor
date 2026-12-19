@@ -448,6 +448,109 @@ function executionMajorGroup(rule: AdminCharterRuleSetRuleView): string {
   );
 }
 
+function classResolutionStatusLabel(status?: string): string {
+  return (
+    {
+      AUTO_VERIFIED: "已核验",
+      PROPOSED: "待确认",
+      UNRESOLVED: "未解析",
+      CONFIRMED_NOT_OFFERED: "本范围未投放",
+      DEFERRED: "已暂缓",
+      STALE: "已失效",
+      CONFLICT: "冲突",
+    }[status ?? ""] ??
+    status ??
+    ""
+  );
+}
+
+function definitionScopeLabel(
+  scope?: Record<string, unknown>,
+): string {
+  if (!scope || !Object.keys(scope).length) {
+    return "学校年度通用定义";
+  }
+  const parts: string[] = [];
+  for (const key of [
+    "province",
+    "category",
+    "batch",
+    "major_group",
+    "plan_program_type",
+    "member_note_sha256",
+  ]) {
+    const value = String(scope[key] ?? "").trim();
+    if (!value) continue;
+    if (key === "major_group") {
+      parts.push(`${value}组`);
+    } else if (key === "plan_program_type") {
+      parts.push(
+        {
+          NORMAL: "普通计划",
+          OTHER: "其他特殊类型",
+          NATIONAL_SPECIAL: "国家专项",
+          LOCAL_SPECIAL: "地方专项",
+          UNIVERSITY_SPECIAL: "高校专项",
+          UNKNOWN: "计划类型待确认",
+        }[value] ?? value,
+      );
+    } else if (key === "member_note_sha256") {
+      parts.push(`备注哈希 ${value.slice(0, 8)}`);
+    } else {
+      parts.push(value);
+    }
+  }
+  return parts.join(" · ");
+}
+
+function majorClassSelectionLines(
+  rule: AdminCharterRuleSetRuleView,
+): string[] {
+  const result = new Set<string>();
+  for (const diagnostic of rule.major_class_diagnostics ?? []) {
+    if (diagnostic.conflict) {
+      result.add(
+        `${diagnostic.source_class_name} → 作用域冲突，阻断启用`,
+      );
+      continue;
+    }
+    const definitions =
+      diagnostic.selected_definitions?.length
+        ? diagnostic.selected_definitions
+        : diagnostic.definition_key
+          ? [
+              {
+                definition_scope:
+                  diagnostic.definition_scope ?? {},
+                status: diagnostic.status,
+                resolution_id: diagnostic.resolution_id,
+                definition_key: diagnostic.definition_key,
+              },
+            ]
+          : [];
+    for (const definition of definitions) {
+      result.add(
+        `${diagnostic.source_class_name} → ${definitionScopeLabel(
+          definition.definition_scope,
+        )}（${classResolutionStatusLabel(definition.status)}）`,
+      );
+    }
+  }
+  return Array.from(result);
+}
+
+function ruleGroupMajorClassScopes(
+  group: RuleSetRuleDisplayGroup,
+): string[] {
+  const result = new Set<string>();
+  for (const binding of group.bindings) {
+    for (const line of majorClassSelectionLines(binding)) {
+      result.add(`${executionMajorGroup(binding)}组：${line}`);
+    }
+  }
+  return Array.from(result);
+}
+
 function groupMatchedOfferCount(group: RuleSetRuleDisplayGroup): number {
   return group.bindings.reduce(
     (total, binding) => total + binding.matched_offers.length,
@@ -1097,6 +1200,18 @@ function formatTime(value: string | null): string {
               生成 {{ ruleGroup.bindings.length }} 条执行绑定，覆盖
               {{ groupMatchedOfferCount(ruleGroup) }} 条计划行。
             </p>
+            <div
+              v-if="ruleGroupMajorClassScopes(ruleGroup).length"
+              class="admin-alert info"
+            >
+              <p
+                v-for="line in ruleGroupMajorClassScopes(ruleGroup)"
+                :key="line"
+                class="rule-set-mapping-summary"
+              >
+                专业类别作用域：{{ line }}
+              </p>
+            </div>
             <p
               v-if="ruleGroup.representative.missing_major_names?.length"
               class="admin-alert info"

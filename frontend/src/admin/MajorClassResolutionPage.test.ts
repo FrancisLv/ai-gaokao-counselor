@@ -293,6 +293,128 @@ describe("major class resolution page", () => {
     wrapper.unmount();
   });
 
+  it("shows definition scopes and conflicts for same-name definitions", async () => {
+    const first = {
+      ...proposed,
+      resolution_id: "resolution-scope-105",
+      normalized_class_name: "工科试验班",
+      source_class_name: "工科试验班",
+      status: "AUTO_VERIFIED",
+      source_type: "PLAN_MEMBER_NOTE",
+      definition_key: "school:1676:2025:工科试验班:scope:105",
+      definition_scope_json: JSON.stringify({
+        province: "湖南",
+        category: "物理类",
+        batch: "本科批",
+        major_group: "（105）",
+        plan_program_type: "NORMAL",
+        member_note_sha256: "a".repeat(64),
+      }),
+      member_major_names: ["计算机科学与技术"],
+      evidence_summary: "105组完整成员备注",
+    };
+    const conflict = {
+      ...proposed,
+      resolution_id: "resolution-scope-106",
+      normalized_class_name: "工科试验班",
+      source_class_name: "工科试验班",
+      status: "UNRESOLVED",
+      source_type: "PLAN_MEMBER_NOTE_CONFLICT",
+      definition_key: "school:1676:2025:工科试验班:scope:106",
+      definition_scope_json: JSON.stringify({
+        province: "湖南",
+        category: "物理类",
+        batch: "本科批",
+        major_group: "（106）",
+        plan_program_type: "NORMAL",
+        member_note_sha256: "b".repeat(64),
+      }),
+      member_major_names: [],
+      evidence_summary: "招生计划存在多个不同完整成员备注",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["DATA_GOVERNANCE"] });
+        }
+        if (url.startsWith("/v1/admin/major-class-resolutions?")) {
+          return jsonResponse({ items: [first, conflict] });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "作用域 湖南 · 物理类 · 本科批 · （105）组 · 普通计划 · 备注哈希 aaaaaaaa",
+    );
+    expect(wrapper.text()).toContain(
+      "作用域 湖南 · 物理类 · 本科批 · （106）组 · 普通计划 · 备注哈希 bbbbbbbb",
+    );
+    expect(wrapper.text()).toContain(
+      "冲突：同一计划行作用域下存在多个不同定义，当前省份不能启用。",
+    );
+    expect(wrapper.text()).toContain("105组完整成员备注");
+    expect(wrapper.text()).toContain(
+      "招生计划存在多个不同完整成员备注",
+    );
+    wrapper.unmount();
+  });
+
+  it("marks same-layer duplicate definitions as a conflict", async () => {
+    const first = {
+      ...proposed,
+      resolution_id: "resolution-layer-a",
+      normalized_class_name: "工科试验班",
+      source_class_name: "工科试验班",
+      status: "AUTO_VERIFIED",
+      source_type: "SCHOOL_MATERIAL",
+      definition_key: "school:1676:2025:工科试验班:a",
+      definition_scope_json: "{}",
+      member_major_names: ["计算机科学与技术"],
+    };
+    const second = {
+      ...first,
+      resolution_id: "resolution-layer-b",
+      source_type: "MANUAL_CONFIRMATION",
+      definition_key: "school:1676:2025:工科试验班:b",
+      member_major_names: ["软件工程"],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/major-class-resolutions?")) {
+          return jsonResponse({ items: [first, second] });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+
+    expect(
+      wrapper.findAll(".major-class-card").every((card) =>
+        card
+          .text()
+          .includes(
+            "冲突：同一学校年度、同一类别和作用域存在多个不同定义，当前省份不能启用。",
+          ),
+      ),
+    ).toBe(true);
+    expect(wrapper.text()).toContain("计算机科学与技术");
+    expect(wrapper.text()).toContain("软件工程");
+    wrapper.unmount();
+  });
+
   it("requires a reason before deferring an unresolved class", async () => {
     const unresolved = {
       ...proposed,

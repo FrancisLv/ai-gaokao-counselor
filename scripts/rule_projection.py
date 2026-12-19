@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from typing import Any, Callable
 
@@ -316,10 +317,7 @@ def projection_dependency_sha256(
     batch: str,
     plan_rows: list[dict[str, Any]],
     adapter: ProvinceAdapter,
-    major_class_resolutions: dict[
-        str,
-        major_class_resolution.MajorClassResolution,
-    ] | None = None,
+    major_class_resolutions: MajorClassResolutionLookup | None = None,
     academic_unit_resolutions: dict[
         str,
         academic_unit_resolution.AcademicUnitResolution,
@@ -328,10 +326,15 @@ def projection_dependency_sha256(
         tuple[str, str, str]
     ] | None = None,
 ) -> str:
+    normalized_major_classes = (
+        _normalized_major_class_resolutions(
+            major_class_resolutions
+        )
+    )
     class_snapshot = {
-        name: asdict(resolution)
-        for name, resolution in sorted(
-            (major_class_resolutions or {}).items()
+        name: [asdict(resolution) for resolution in resolutions]
+        for name, resolutions in sorted(
+            normalized_major_classes.items()
         )
     }
     relevant_academic_unit_names = set(
@@ -385,177 +388,670 @@ def projection_dependency_sha256(
     )
 
 
-def _expand_major_class_selectors(
-    template: dict[str, Any],
-    major_class_resolutions: dict[
+DEFINITION_CONFLICT_REASON = "MAJOR_CLASS_SCOPE_CONFLICT"
+
+MajorClassResolutionValue = (
+    major_class_resolution.MajorClassResolution
+    | Sequence[major_class_resolution.MajorClassResolution]
+)
+MajorClassResolutionLookup = Mapping[
+    str,
+    MajorClassResolutionValue,
+]
+
+
+def _resolution_identity(
+    resolution: major_class_resolution.MajorClassResolution,
+) -> str:
+    return (
+        str(resolution.definition_key or "").strip()
+        or str(resolution.resolution_id or "").strip()
+        or _sha256_json(asdict(resolution))
+    )
+
+
+def _normalized_major_class_resolutions(
+    values: MajorClassResolutionLookup | None,
+) -> dict[str, list[major_class_resolution.MajorClassResolution]]:
+    result: dict[
         str,
-        major_class_resolution.MajorClassResolution,
-    ],
-    scope_key: str,
-) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
-    expanded_names: list[str] = []
+        list[major_class_resolution.MajorClassResolution],
+    ] = {}
+    for raw_name, raw_value in (values or {}).items():
+        normalized_name = canonical_major_name(raw_name)
+        if not normalized_name:
+            continue
+        resolutions = (
+            [raw_value]
+            if isinstance(
+                raw_value,
+                major_class_resolution.MajorClassResolution,
+            )
+            else list(raw_value)
+        )
+        by_identity: dict[
+            str,
+            major_class_resolution.MajorClassResolution,
+        ] = {}
+        for resolution in resolutions:
+            identity = _resolution_identity(resolution)
+            by_identity.setdefault(identity, resolution)
+        result[normalized_name] = sorted(
+            by_identity.values(),
+            key=lambda item: (
+                item.definition_key,
+                item.resolution_id,
+                item.status,
+            ),
+        )
+    return result
+
+
+def _effective_resolution_status(
+    resolution: major_class_resolution.MajorClassResolution,
+    binding_scope_key: str,
+) -> str:
+    if (
+        resolution.status
+        == major_class_resolution.CONFIRMED_NOT_OFFERED
+        and resolution.resolution_scope_key != binding_scope_key
+    ):
+        return (
+            major_class_resolution.AUTO_VERIFIED
+            if resolution.member_major_names
+            else major_class_resolution.UNRESOLVED
+        )
+    return resolution.status
+
+
+def _row_matching_names(row: dict[str, Any]) -> set[str]:
+    return {
+        *physical._plan_aliases(row),
+        *(
+            physical._normalized_name(name)
+            for name in physical._contained_majors(row)
+        ),
+    }
+
+
+def _row_category_match(
+    row: dict[str, Any],
+    source_class_name: str,
+) -> bool:
+    category_name = physical._normalized_name(
+        canonical_major_name(source_class_name)
+    )
+    return category_name in _row_matching_names(row)
+
+
+def _row_definition_match(
+    row: dict[str, Any],
+    source_class_name: str,
+    resolution: major_class_resolution.MajorClassResolution,
+) -> tuple[str, str] | None:
+    aliases = _row_matching_names(row)
+    category_name = physical._normalized_name(
+        canonical_major_name(source_class_name)
+    )
+    if category_name in aliases:
+        return "CATEGORY", source_class_name
+    for member_name in resolution.member_major_names:
+        normalized = physical._normalized_name(
+            canonical_major_name(member_name)
+        )
+        if normalized in aliases:
+            return "MEMBER", str(member_name)
+    return None
+
+
+def _select_definition_for_row(
+    definitions: Sequence[major_class_resolution.MajorClassResolution],
+    row: dict[str, Any],
+) -> tuple[
+    major_class_resolution.MajorClassResolution | None,
+    list[major_class_resolution.MajorClassResolution],
+]:
+    scoped = [
+        item for item in definitions if item.definition_scope
+    ]
+    context_matches = [
+        item
+        for item in scoped
+        if major_class_resolution.definition_scope_matches_row(
+            item.definition_scope,
+            row,
+            include_note_hash=False,
+        )
+    ]
+    if context_matches:
+        exact_matches = [
+            item
+            for item in context_matches
+            if major_class_resolution.definition_scope_matches_row(
+                item.definition_scope,
+                row,
+                include_note_hash=True,
+            )
+        ]
+        candidates = exact_matches or context_matches
+        candidates = list(
+            {
+                _resolution_identity(item): item
+                for item in candidates
+            }.values()
+        )
+        if len(candidates) == 1:
+            return candidates[0], []
+        return None, candidates
+
+    unscoped_plan_note_sources = {
+        major_class_resolution.SOURCE_PLAN_MEMBER_NOTE,
+        major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_CANDIDATE,
+        major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_CONFLICT,
+        major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_AMBIGUOUS,
+    }
+    school_global = [
+        item
+        for item in definitions
+        if (
+            not item.definition_scope
+            and item.source_type
+            != major_class_resolution.SOURCE_NATIONAL_CATALOG
+            and (
+                not scoped
+                or item.source_type
+                not in unscoped_plan_note_sources
+            )
+        )
+    ]
+    school_global = list(
+        {
+            _resolution_identity(item): item
+            for item in school_global
+        }.values()
+    )
+    if school_global:
+        if len(school_global) == 1:
+            return school_global[0], []
+        return None, school_global
+
+    national = [
+        item
+        for item in definitions
+        if (
+            not item.definition_scope
+            and item.source_type
+            == major_class_resolution.SOURCE_NATIONAL_CATALOG
+        )
+    ]
+    national = list(
+        {
+            _resolution_identity(item): item
+            for item in national
+        }.values()
+    )
+    if len(national) == 1:
+        return national[0], []
+    if len(national) > 1:
+        return None, national
+    return None, []
+
+
+def _selected_definition_trace(
+    resolution: major_class_resolution.MajorClassResolution,
+    matched_rows: Sequence[dict[str, str]] = (),
+) -> dict[str, Any]:
+    return {
+        "resolution_id": resolution.resolution_id,
+        "definition_key": resolution.definition_key,
+        "definition_scope": dict(
+            resolution.definition_scope or {}
+        ),
+        "status": resolution.status,
+        "source_type": resolution.source_type,
+        "source_version": resolution.source_version,
+        "member_major_names": list(resolution.member_major_names),
+        "member_majors": [
+            dict(member) for member in resolution.member_majors
+        ],
+        "evidence_summary": resolution.evidence_summary,
+        "matched_plan_rows": list(matched_rows),
+    }
+
+
+def _single_value(
+    values: Sequence[Any],
+) -> Any:
+    unique: list[Any] = []
+    for value in values:
+        if value not in unique:
+            unique.append(value)
+    return unique[0] if len(unique) == 1 else ""
+
+
+def _resolve_major_class_selectors(
+    *,
+    template: dict[str, Any],
+    major_class_resolutions: MajorClassResolutionLookup,
+    binding_rows: list[dict[str, Any]],
+    binding_scope_key: str,
+    adapter: ProvinceAdapter,
+) -> tuple[
+    dict[str, Any],
+    dict[str, list[dict[str, Any]]],
+    list[str],
+    list[dict[str, Any]],
+]:
+    resolved_names: list[str] = []
+    selector_row_matches: dict[str, list[dict[str, Any]]] = {}
     unresolved_names: list[str] = []
     diagnostics: list[dict[str, Any]] = []
     for raw_name in template.get("major_names") or []:
         source_name = str(raw_name or "").strip()
+        if not source_name:
+            continue
         normalized = canonical_major_name(source_name)
-        resolution = major_class_resolutions.get(normalized)
-        if resolution is None:
-            expanded_names.append(source_name)
+        definitions = major_class_resolutions.get(normalized, [])
+        if not definitions:
+            resolved_names.append(source_name)
             continue
-        effective_status = resolution.status
-        if (
-            resolution.status
-            == major_class_resolution.CONFIRMED_NOT_OFFERED
-            and resolution.resolution_scope_key != scope_key
-        ):
-            effective_status = (
-                major_class_resolution.AUTO_VERIFIED
-                if resolution.member_major_names
-                else major_class_resolution.UNRESOLVED
+
+        selected_by_identity: dict[
+            str,
+            major_class_resolution.MajorClassResolution,
+        ] = {}
+        conflict_by_identity: dict[
+            str,
+            major_class_resolution.MajorClassResolution,
+        ] = {}
+        matched_rows_by_identity: dict[str, list[dict[str, Any]]] = {}
+        matched_plan_rows: list[dict[str, Any]] = []
+        direct_category_rows: list[dict[str, Any]] = []
+        matched_row_objects: list[dict[str, Any]] = []
+        non_executable_statuses: list[str] = []
+        conflict_rows: list[dict[str, Any]] = []
+        not_offered_for_binding = False
+
+        for row in binding_rows:
+            selected, conflicts = _select_definition_for_row(
+                definitions,
+                row,
             )
-        diagnostics.append(
-            {
-                "source_class_name": resolution.source_class_name,
-                "status": effective_status,
-                "source_status": resolution.status,
-                "standard_class_code": resolution.standard_class_code,
-                "standard_class_name": resolution.standard_class_name,
-                "member_major_names": list(
-                    resolution.member_major_names
+            if conflicts:
+                conflict_rows.append(
+                    {
+                        "major_group": str(
+                            row.get("major_group") or ""
+                        ),
+                        "major_code": str(
+                            row.get("major_code") or ""
+                        ),
+                        "major_name": str(
+                            row.get("major_name") or ""
+                        ),
+                        "candidate_definition_keys": sorted(
+                            str(
+                                item.definition_key
+                                or item.resolution_id
+                            )
+                            for item in conflicts
+                        ),
+                    }
+                )
+                for item in conflicts:
+                    conflict_by_identity[
+                        _resolution_identity(item)
+                    ] = item
+                continue
+            if selected is None:
+                if _row_category_match(row, source_name):
+                    direct_category_rows.append(row)
+                    matched_row_objects.append(row)
+                    matched_plan_rows.append(
+                        {
+                            "major_group": str(
+                                row.get("major_group") or ""
+                            ),
+                            "major_code": str(
+                                row.get("major_code") or ""
+                            ),
+                            "major_name": str(
+                                row.get("major_name") or ""
+                            ),
+                            "match_kind": "CATEGORY",
+                            "matched_source_name": source_name,
+                            "selected_resolution_id": "",
+                            "selected_definition_key": "",
+                            "selected_definition_scope": {},
+                        }
+                    )
+                continue
+
+            identity = _resolution_identity(selected)
+            selected_by_identity[identity] = selected
+            effective_status = _effective_resolution_status(
+                selected,
+                binding_scope_key,
+            )
+            if (
+                effective_status
+                == major_class_resolution.CONFIRMED_NOT_OFFERED
+            ):
+                if selected.resolution_scope_key == binding_scope_key:
+                    not_offered_for_binding = True
+                continue
+            if (
+                effective_status
+                != major_class_resolution.AUTO_VERIFIED
+            ):
+                non_executable_statuses.append(effective_status)
+                continue
+            match = _row_definition_match(
+                row,
+                source_name,
+                selected,
+            )
+            if match is None:
+                continue
+            match_kind, matched_source_name = match
+            matched_row = {
+                "major_group": str(
+                    row.get("major_group") or ""
                 ),
-                "member_majors": [
-                    dict(member) for member in resolution.member_majors
-                ],
-                "evidence_summary": resolution.evidence_summary,
-                "resolution_id": resolution.resolution_id,
-                "definition_key": resolution.definition_key,
-                "definition_scope": dict(
-                    resolution.definition_scope or {}
+                "major_code": str(row.get("major_code") or ""),
+                "major_name": str(row.get("major_name") or ""),
+                "match_kind": match_kind,
+                "matched_source_name": matched_source_name,
+                "selected_resolution_id": selected.resolution_id,
+                "selected_definition_key": selected.definition_key,
+                "selected_definition_scope": dict(
+                    selected.definition_scope or {}
                 ),
-                "catalog_version": resolution.catalog_version,
-                "catalog_source_uri": resolution.catalog_source_uri,
-                "catalog_coverage_status": (
-                    resolution.catalog_coverage_status
-                ),
-                "source_type": resolution.source_type,
-                "source_version": resolution.source_version,
             }
+            matched_plan_rows.append(matched_row)
+            matched_row_objects.append(row)
+            matched_rows_by_identity.setdefault(
+                identity,
+                [],
+            ).append(matched_row)
+
+        conflicting = bool(conflict_rows)
+        has_non_executable = bool(non_executable_statuses)
+        all_selected = {
+            **selected_by_identity,
+            **conflict_by_identity,
+        }
+        if conflicting or has_non_executable:
+            unresolved_names.append(normalized)
+            status = (
+                "CONFLICT"
+                if conflicting
+                else non_executable_statuses[0]
+            )
+            diagnostics.append(
+                _major_class_diagnostic(
+                    source_name=source_name,
+                    status=status,
+                    definitions=list(all_selected.values()),
+                    matched_plan_rows=[],
+                    matched_rows_by_identity={
+                        identity: [
+                            {
+                                key: value
+                                for key, value in row.items()
+                                if key
+                                not in {
+                                    "selected_resolution_id",
+                                    "selected_definition_key",
+                                    "selected_definition_scope",
+                                }
+                            }
+                            for row in rows
+                        ]
+                        for identity, rows
+                        in matched_rows_by_identity.items()
+                    },
+                    conflicting=conflicting,
+                    conflict_rows=conflict_rows,
+                    not_applicable_reason="",
+                )
+            )
+            continue
+
+        selector_key = adapter.normalize_major_name(
+            canonical_major_name(source_name)
         )
-        if effective_status == major_class_resolution.AUTO_VERIFIED:
-            expanded_names.append(source_name)
-            expanded_names.extend(resolution.member_major_names)
+        if selected_by_identity:
+            selector_row_matches[selector_key] = matched_row_objects
+            if not_offered_for_binding:
+                selector_row_matches[selector_key] = []
+            resolved_names.append(source_name)
+            diagnostics.append(
+                _major_class_diagnostic(
+                    source_name=source_name,
+                    status=_single_value(
+                        [
+                            _effective_resolution_status(
+                                item,
+                                binding_scope_key,
+                            )
+                            for item in selected_by_identity.values()
+                        ]
+                    )
+                    or major_class_resolution.AUTO_VERIFIED,
+                    definitions=list(
+                        selected_by_identity.values()
+                    ),
+                    matched_plan_rows=matched_plan_rows,
+                    matched_rows_by_identity={
+                        identity: [
+                            {
+                                key: value
+                                for key, value in row.items()
+                                if key
+                                not in {
+                                    "selected_resolution_id",
+                                    "selected_definition_key",
+                                    "selected_definition_scope",
+                                }
+                            }
+                            for row in rows
+                        ]
+                        for identity, rows
+                        in matched_rows_by_identity.items()
+                    },
+                    conflicting=False,
+                    conflict_rows=[],
+                    not_applicable_reason=(
+                        "CATEGORY_NOT_PRESENT_IN_PROVINCE_PLAN"
+                        if not matched_plan_rows
+                        else ""
+                    ),
+                )
+            )
             continue
-        if effective_status == major_class_resolution.CONFIRMED_NOT_OFFERED:
+
+        if direct_category_rows:
+            selector_row_matches[selector_key] = matched_row_objects
+            resolved_names.append(source_name)
             continue
-        unresolved_names.append(normalized)
-    expanded = dict(template)
-    expanded["major_names"] = ordered_canonical_major_names(
-        expanded_names
+
+        resolved_names.append(source_name)
+        selector_row_matches[selector_key] = []
+        diagnostics.append(
+            _major_class_diagnostic(
+                source_name=source_name,
+                status="NOT_APPLICABLE",
+                definitions=[],
+                matched_plan_rows=[],
+                matched_rows_by_identity={},
+                conflicting=False,
+                conflict_rows=[],
+                not_applicable_reason=(
+                    "CATEGORY_NOT_PRESENT_IN_PROVINCE_PLAN"
+                ),
+            )
+        )
+
+    resolved = dict(template)
+    resolved["major_names"] = ordered_canonical_major_names(
+        resolved_names
     )
-    return expanded, unresolved_names, diagnostics
+    return (
+        resolved,
+        selector_row_matches,
+        unresolved_names,
+        diagnostics,
+    )
+
+
+def _major_class_diagnostic(
+    *,
+    source_name: str,
+    status: str,
+    definitions: Sequence[
+        major_class_resolution.MajorClassResolution
+    ],
+    matched_plan_rows: Sequence[Mapping[str, Any]],
+    matched_rows_by_identity: Mapping[
+        str,
+        Sequence[Mapping[str, Any]],
+    ],
+    conflicting: bool,
+    conflict_rows: Sequence[Mapping[str, Any]],
+    not_applicable_reason: str,
+) -> dict[str, Any]:
+    ordered_definitions = sorted(
+        definitions,
+        key=lambda item: (
+            item.definition_key,
+            item.resolution_id,
+            item.status,
+        ),
+    )
+    single = (
+        ordered_definitions[0]
+        if len(ordered_definitions) == 1
+        else None
+    )
+    member_names: list[str] = []
+    member_majors: list[dict[str, str]] = []
+    if not conflicting:
+        for item in ordered_definitions:
+            for name in item.member_major_names:
+                if name not in member_names:
+                    member_names.append(name)
+            for member in item.member_majors:
+                if member not in member_majors:
+                    member_majors.append(dict(member))
+    return {
+        "source_class_name": source_name,
+        "status": status,
+        "source_status": (
+            single.status if single is not None else status
+        ),
+        "standard_class_code": (
+            single.standard_class_code if single is not None else ""
+        ),
+        "standard_class_name": (
+            single.standard_class_name if single is not None else ""
+        ),
+        "member_major_names": member_names,
+        "member_majors": member_majors,
+        "evidence_summary": "；".join(
+            dict.fromkeys(
+                item.evidence_summary
+                for item in ordered_definitions
+                if item.evidence_summary
+            )
+        ),
+        "resolution_id": (
+            single.resolution_id if single is not None else ""
+        ),
+        "definition_key": (
+            single.definition_key if single is not None else ""
+        ),
+        "definition_scope": (
+            dict(single.definition_scope or {})
+            if single is not None
+            else {}
+        ),
+        "catalog_version": (
+            single.catalog_version if single is not None else ""
+        ),
+        "catalog_source_uri": (
+            single.catalog_source_uri if single is not None else ""
+        ),
+        "catalog_coverage_status": (
+            single.catalog_coverage_status
+            if single is not None
+            else ""
+        ),
+        "source_type": (
+            single.source_type if single is not None else ""
+        ),
+        "source_version": (
+            single.source_version if single is not None else ""
+        ),
+        "matched_plan_rows": [
+            dict(row) for row in matched_plan_rows
+        ],
+        "plan_applicability_status": (
+            "CONFLICT"
+            if conflicting
+            else (
+                "NOT_APPLICABLE"
+                if not matched_plan_rows
+                else "APPLICABLE"
+            )
+        ),
+        "plan_applicability_reason": (
+            DEFINITION_CONFLICT_REASON
+            if conflicting
+            else not_applicable_reason
+        ),
+        "conflict": conflicting,
+        "conflict_reason": (
+            DEFINITION_CONFLICT_REASON if conflicting else ""
+        ),
+        "conflict_plan_rows": [
+            dict(row) for row in conflict_rows
+        ],
+        "selected_definitions": [
+            _selected_definition_trace(
+                item,
+                matched_rows_by_identity.get(
+                    _resolution_identity(item),
+                    (),
+                ),
+            )
+            for item in ordered_definitions
+        ],
+    }
 
 
 def _apply_major_class_plan_matches(
     binding: dict[str, Any],
     diagnostics: list[dict[str, Any]],
-    plan_rows: list[dict[str, Any]],
 ) -> None:
-    offers = list(binding.get("matched_offers") or [])
-    rows_by_offer: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for row in plan_rows:
-        key = (
-            str(row.get("major_group") or ""),
-            str(row.get("major_code") or ""),
-            str(row.get("major_name") or ""),
-        )
-        rows_by_offer.setdefault(key, row)
     for diagnostic in diagnostics:
-        if diagnostic.get("status") != major_class_resolution.AUTO_VERIFIED:
-            continue
         category_name = physical._normalized_name(
             canonical_major_name(
                 diagnostic.get("source_class_name") or ""
             )
         )
-        member_names = [
-            (
-                str(name),
-                physical._normalized_name(
-                    canonical_major_name(name)
-                ),
-            )
-            for name in diagnostic.get("member_major_names") or []
-            if canonical_major_name(name)
-        ]
-        matched_plan_rows: list[dict[str, str]] = []
-        for offer in offers:
-            offer_key = (
-                str(offer.get("major_group") or ""),
-                str(offer.get("major_code") or ""),
-                str(offer.get("major_name") or ""),
-            )
-            row = rows_by_offer.get(offer_key)
-            aliases = (
-                physical._plan_aliases(row)
-                if row is not None
-                else {
-                    physical._normalized_name(
-                        canonical_major_name(
-                            offer.get("major_name") or ""
-                        )
-                    )
-                }
-            )
-            contained = (
-                {
-                    physical._normalized_name(name)
-                    for name in physical._contained_majors(row)
-                }
-                if row is not None
-                else set()
-            )
-            if category_name in aliases or category_name in contained:
-                match_kind = "CATEGORY"
-                matched_source_name = str(
-                    diagnostic.get("source_class_name") or ""
-                )
-            else:
-                matched_source_name = ""
-                for member_name, normalized_name in member_names:
-                    if (
-                        normalized_name in aliases
-                        or normalized_name in contained
-                    ):
-                        matched_source_name = member_name
-                        break
-                if not matched_source_name:
-                    continue
-                match_kind = "MEMBER"
-            matched_plan_rows.append(
-                {
-                    "major_group": str(
-                        offer.get("major_group") or ""
-                    ),
-                    "major_code": str(offer.get("major_code") or ""),
-                    "major_name": str(offer.get("major_name") or ""),
-                    "match_kind": match_kind,
-                    "matched_source_name": matched_source_name,
-                }
-            )
-        diagnostic["matched_plan_rows"] = matched_plan_rows
-        if matched_plan_rows:
-            diagnostic["plan_applicability_status"] = "APPLICABLE"
-            diagnostic["plan_applicability_reason"] = ""
-        else:
-            diagnostic["plan_applicability_status"] = "NOT_APPLICABLE"
-            diagnostic["plan_applicability_reason"] = (
-                "CATEGORY_NOT_PRESENT_IN_PROVINCE_PLAN"
-            )
-
         expanded_class_names = {
             category_name,
-            *(name for _, name in member_names),
+            *(
+                physical._normalized_name(
+                    canonical_major_name(name)
+                )
+                for name in diagnostic.get(
+                    "member_major_names",
+                )
+                or []
+                if canonical_major_name(name)
+            ),
         }
         binding["missing_major_names"] = [
             name
@@ -565,21 +1061,29 @@ def _apply_major_class_plan_matches(
             )
             not in expanded_class_names
         ]
+        if diagnostic.get("conflict"):
+            binding["blocking_reason"] = (
+                DEFINITION_CONFLICT_REASON
+            )
+            binding["missing_reason"] = (
+                "同一类别在当前计划行作用域下命中多个不同定义，"
+                "不能回退或串用"
+            )
         if (
-            matched_plan_rows
+            diagnostic.get("matched_plan_rows")
             and not binding.get("missing_major_names")
             and not binding.get("ambiguous_major_names")
         ):
             binding["missing_reason"] = ""
-        if (
-            not matched_plan_rows
-            and not binding.get("matched_offers")
-            and not binding.get("unresolved_major_class_names")
-        ):
-            binding["missing_reason"] = (
-                "当前省份、科类、批次的完整招生计划未出现该专业类别"
-                "或任何成员专业"
-            )
+    if (
+        not binding.get("matched_offers")
+        and not binding.get("unresolved_major_class_names")
+        and not binding.get("blocking_reason")
+    ):
+        binding["missing_reason"] = (
+            "当前省份、科类、批次的完整招生计划未出现该专业类别"
+            "或任何成员专业"
+        )
 
 
 def projection_quality(
@@ -708,10 +1212,7 @@ def project_rule_template(
     data_revision_id: str = "",
     plan_rows: list[dict[str, Any]],
     adapter_loader: Callable[[str, int], ProvinceAdapter] = load_province_adapter,
-    major_class_resolutions: dict[
-        str,
-        major_class_resolution.MajorClassResolution,
-    ] | None = None,
+    major_class_resolutions: MajorClassResolutionLookup | None = None,
     academic_unit_resolutions: dict[
         str,
         academic_unit_resolution.AcademicUnitResolution,
@@ -758,7 +1259,9 @@ def project_rule_template(
 
     bindings = []
     deferred = []
-    resolutions = major_class_resolutions or {}
+    resolutions = _normalized_major_class_resolutions(
+        major_class_resolutions
+    )
     academic_resolutions = academic_unit_resolutions or {}
     not_offered_confirmations = (
         confirmed_academic_unit_not_offered or set()
@@ -825,12 +1328,17 @@ def project_rule_template(
                 supported_rows or rows
             ),
         )
-        expanded_template, unresolved_class_names, class_diagnostics = (
-            _expand_major_class_selectors(
-                template,
-                resolutions,
-                scope_key,
-            )
+        (
+            expanded_template,
+            selector_row_matches,
+            unresolved_class_names,
+            class_diagnostics,
+        ) = _resolve_major_class_selectors(
+            template=template,
+            major_class_resolutions=resolutions,
+            binding_rows=binding_rows,
+            binding_scope_key=scope_key,
+            adapter=adapter,
         )
         unresolved_academic_unit_names: list[str] = []
         academic_unit_resolution_ids: list[str] = []
@@ -964,6 +1472,7 @@ def project_rule_template(
                 category=category,
                 batch=batch,
                 province_adapter=adapter,
+                selector_row_matches=selector_row_matches,
             )
         binding["academic_unit_resolution_ids"] = sorted(
             set(academic_unit_resolution_ids)
@@ -999,6 +1508,7 @@ def project_rule_template(
                     category=category,
                     batch=batch,
                     province_adapter=adapter,
+                    selector_row_matches=selector_row_matches,
                 )
                 special_plan_match_status = "MATCHED"
             elif probe_matched_rows:
@@ -1014,14 +1524,25 @@ def project_rule_template(
         _apply_major_class_plan_matches(
             binding,
             class_diagnostics,
-            rows,
         )
         binding["major_class_diagnostics"] = class_diagnostics
         binding["major_class_resolution_ids"] = sorted(
             {
-                str(item.get("resolution_id") or "")
+                resolution_id
                 for item in class_diagnostics
-                if str(item.get("resolution_id") or "")
+                for resolution_id in (
+                    [
+                        str(item.get("resolution_id") or "")
+                    ]
+                    + [
+                        str(selected.get("resolution_id") or "")
+                        for selected in item.get(
+                            "selected_definitions",
+                        )
+                        or []
+                    ]
+                )
+                if resolution_id
             }
         )
         dependency_sha256 = projection_dependency_sha256(
@@ -1071,6 +1592,7 @@ def project_rule_template(
             not is_named_special_plan_scope
             and not is_academic_unit_scope
             and not list(expanded_template.get("major_names") or [])
+            and not unresolved_class_names
             and scope_basis
             not in {"ALL_MAJORS_EXPLICIT", "MAJOR_GROUP"}
             and not bool(expanded_template.get("all_majors_explicit"))

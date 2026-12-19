@@ -80,6 +80,33 @@ const pendingCount = computed(
           ["PROPOSED", "UNRESOLVED", "STALE"].includes(item.status),
         ).length,
 );
+const conflictingResolutionIds = computed(() => {
+  const groups = new Map<string, AdminMajorClassResolution[]>();
+  for (const item of items.value) {
+    const scope = parseDefinitionScope(item.definition_scope_json);
+    const layer =
+      Object.keys(scope).length > 0
+        ? "SCOPED"
+        : item.source_type === "NATIONAL_CATALOG"
+          ? "NATIONAL"
+          : "GLOBAL";
+    const scopeKey = Object.keys(scope)
+      .sort()
+      .map((key) => `${key}=${String(scope[key] ?? "")}`)
+      .join("\u0000");
+    const key = [
+      item.normalized_class_name,
+      layer,
+      scopeKey,
+    ].join("\u0001");
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  return new Set(
+    Array.from(groups.values())
+      .filter((group) => group.length > 1)
+      .flatMap((group) => group.map((item) => item.resolution_id)),
+  );
+});
 
 onMounted(() => {
   activeTab.value =
@@ -475,6 +502,62 @@ function resolutionSourceLabel(value?: string): string {
   );
 }
 
+function parseDefinitionScope(
+  value?: string,
+): Record<string, unknown> {
+  if (!value?.trim()) return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed)
+      ? parsed
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function definitionScopeLabel(
+  scope: Record<string, unknown>,
+): string {
+  const parts: string[] = [];
+  for (const key of [
+    "province",
+    "category",
+    "batch",
+    "major_group",
+    "plan_program_type",
+    "member_note_sha256",
+  ]) {
+    const value = String(scope[key] ?? "").trim();
+    if (!value) continue;
+    if (key === "major_group") {
+      parts.push(`${value}组`);
+    } else if (key === "plan_program_type") {
+      parts.push(planProgramTypeLabel(value));
+    } else if (key === "member_note_sha256") {
+      parts.push(`备注哈希 ${value.slice(0, 8)}`);
+    } else {
+      parts.push(value);
+    }
+  }
+  return parts.length ? parts.join(" · ") : "学校年度通用范围";
+}
+
+function resolutionConflictLabel(
+  sourceType?: string,
+): string {
+  return (
+    {
+      PLAN_MEMBER_NOTE_CONFLICT:
+        "冲突：同一计划行作用域下存在多个不同定义，当前省份不能启用。",
+      PLAN_MEMBER_NOTE_AMBIGUOUS:
+        "冲突：成员无法唯一定位到国家目录，当前省份不能启用。",
+    }[sourceType ?? ""] ?? ""
+  );
+}
+
 function actionTitle(action: DecisionAction): string {
   return {
     ADJUST: "调整专业成员",
@@ -651,8 +734,28 @@ function actionSubmitLabel(action: DecisionAction): string {
           <span v-if="item.source_type">
             解析来源 {{ resolutionSourceLabel(item.source_type) }}
           </span>
+          <span>
+            作用域
+            {{
+              definitionScopeLabel(
+                parseDefinitionScope(item.definition_scope_json),
+              )
+            }}
+          </span>
         </div>
 
+        <p
+          v-if="
+            resolutionConflictLabel(item.source_type) ||
+            conflictingResolutionIds.has(item.resolution_id)
+          "
+          class="admin-alert error"
+        >
+          {{
+            resolutionConflictLabel(item.source_type) ||
+            "冲突：同一学校年度、同一类别和作用域存在多个不同定义，当前省份不能启用。"
+          }}
+        </p>
         <p class="major-class-evidence">{{ item.evidence_summary }}</p>
         <div
           v-if="item.member_majors?.length"
@@ -850,6 +953,16 @@ function actionSubmitLabel(action: DecisionAction): string {
             <h2>
               {{ actionTitle(dialog.action) }} · {{ dialog.item.normalized_class_name }}
             </h2>
+            <p class="major-class-note">
+              作用域：
+              {{
+                definitionScopeLabel(
+                  parseDefinitionScope(
+                    dialog.item.definition_scope_json,
+                  ),
+                )
+              }}
+            </p>
           </div>
           <button
             type="button"

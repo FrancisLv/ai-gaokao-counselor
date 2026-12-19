@@ -18,8 +18,10 @@ from major_class_resolution_store import (  # noqa: E402
     decide_major_class_resolution,
     ensure_major_class_resolutions,
     import_major_catalog_version,
+    load_current_major_class_resolutions,
     load_national_catalog,
 )
+import rule_projection  # noqa: E402
 
 
 def create_charter_revision(
@@ -381,7 +383,7 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
                         }
                     ],
                     created_by="test",
-                )["计算机类"]
+                )["计算机类"][0]
 
                 row = conn.execute(
                     """
@@ -493,6 +495,262 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
             finally:
                 conn.rollback()
 
+    def test_multiple_scoped_definitions_persist_without_overwrite(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name="多作用域类别测试大学",
+                    sha_character="9",
+                )
+                plan_rows = [
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（105）",
+                        "major_code": "37",
+                        "major_name": "工科试验班",
+                        "major_note": "（包含专业：计算机科学与技术）",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（106）",
+                        "major_code": "38",
+                        "major_name": "工科试验班",
+                        "major_note": "（包含专业：软件工程）",
+                    },
+                ]
+
+                current = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["工科试验班"],
+                    plan_rows=plan_rows,
+                    created_by="test",
+                )
+
+                definitions = current["工科试验班"]
+                self.assertEqual(len(definitions), 2)
+                by_group = {
+                    item.definition_scope["major_group"]: item
+                    for item in definitions
+                }
+                self.assertEqual(set(by_group), {"（105）", "（106）"})
+                self.assertEqual(
+                    by_group["（105）"].member_major_names,
+                    ["计算机科学与技术"],
+                )
+                self.assertEqual(
+                    by_group["（106）"].member_major_names,
+                    ["软件工程"],
+                )
+                self.assertNotEqual(
+                    by_group["（105）"].definition_key,
+                    by_group["（106）"].definition_key,
+                )
+                self.assertEqual(
+                    by_group["（105）"].definition_scope[
+                        "province"
+                    ],
+                    "湖南",
+                )
+                self.assertEqual(
+                    len(
+                        by_group["（105）"].definition_scope[
+                            "member_note_sha256"
+                        ]
+                    ),
+                    64,
+                )
+
+                repeated = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["工科试验班"],
+                    plan_rows=plan_rows,
+                    created_by="test",
+                )
+                self.assertEqual(len(repeated["工科试验班"]), 2)
+                stored_count = conn.execute(
+                    """
+                    SELECT count(*)::int
+                    FROM major_class_resolution
+                    WHERE university_id = %s
+                      AND application_year = 2025
+                      AND normalized_class_name = '工科试验班'
+                    """,
+                    (university_id,),
+                ).fetchone()["count"]
+                self.assertEqual(stored_count, 2)
+
+                reloaded = load_current_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                )
+                self.assertEqual(
+                    {
+                        item.definition_key
+                        for item in reloaded["工科试验班"]
+                    },
+                    {
+                        by_group["（105）"].definition_key,
+                        by_group["（106）"].definition_key,
+                    },
+                )
+
+                projection_rows = [
+                    *plan_rows,
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（105）",
+                        "major_code": "39",
+                        "major_name": "计算机科学与技术",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（106）",
+                        "major_code": "40",
+                        "major_name": "软件工程",
+                        "major_note": "",
+                    },
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": "物理类",
+                        "batch": "本科批",
+                        "major_group": "（106）",
+                        "major_code": "41",
+                        "major_name": "计算机科学与技术",
+                        "major_note": "",
+                    },
+                ]
+                projection = rule_projection.project_rule_template(
+                    {
+                        "template_id": "major-class-scope-test",
+                        "condition": "subject_physics",
+                        "university_id": university_id,
+                        "application_year": 2025,
+                        "source_revision_id": revision_id,
+                        "source_chunk_id": "chunk-1",
+                        "source_sha256": "a" * 64,
+                        "rule_key": "major-class-scope-test",
+                        "rule_type": "PHYSICAL_RESTRICTION",
+                        "expression": {
+                            "op": "EQ",
+                            "field": "physical_exam.color_vision",
+                            "value": "COLOR_WEAK",
+                        },
+                        "required_profile_fields": [
+                            "physical_exam.color_vision"
+                        ],
+                        "reason_code": "COLOR_WEAK_RESTRICTED_MAJOR",
+                        "major_names": ["工科试验班"],
+                        "academic_unit_names": [],
+                        "special_plan_names": [],
+                        "source_scope_basis": "NAMED_MAJORS",
+                        "applicability_mode": (
+                            rule_projection.APPLICABILITY_ALL
+                        ),
+                        "applicable_provinces": [],
+                        "excluded_provinces": [],
+                    },
+                    rule_set_id="rule-set-1",
+                    data_revision_id="revision-1",
+                    plan_rows=projection_rows,
+                    major_class_resolutions=reloaded,
+                )
+                binding = projection["bindings"][0]
+                self.assertEqual(
+                    {
+                        (
+                            offer["major_group"],
+                            offer["major_code"],
+                            offer["major_name"],
+                        )
+                        for offer in binding["matched_offers"]
+                    },
+                    {
+                        ("（105）", "37", "工科试验班"),
+                        ("（105）", "39", "计算机科学与技术"),
+                        ("（106）", "38", "工科试验班"),
+                        ("（106）", "40", "软件工程"),
+                    },
+                )
+                self.assertEqual(
+                    binding["unresolved_major_class_names"],
+                    [],
+                )
+
+                adjusted_id = decide_major_class_resolution(
+                    conn,
+                    resolution_id=by_group["（105）"].resolution_id,
+                    action="ADJUST",
+                    member_major_names=[
+                        "计算机科学与技术",
+                        "人工智能",
+                    ],
+                    note="仅调整105组定义",
+                    scope_key="",
+                    actor_id="governor-1",
+                    idempotency_key="scoped-adjust-105",
+                )
+                after_adjust = load_current_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                )["工科试验班"]
+                self.assertEqual(len(after_adjust), 2)
+                adjusted_by_group = {
+                    item.definition_scope["major_group"]: item
+                    for item in after_adjust
+                }
+                self.assertEqual(
+                    adjusted_by_group["（105）"].resolution_id,
+                    adjusted_id,
+                )
+                self.assertEqual(
+                    adjusted_by_group["（105）"].member_major_names,
+                    ["计算机科学与技术", "人工智能"],
+                )
+                self.assertEqual(
+                    adjusted_by_group["（106）"].resolution_id,
+                    by_group["（106）"].resolution_id,
+                )
+                self.assertEqual(
+                    adjusted_by_group["（106）"].member_major_names,
+                    ["软件工程"],
+                )
+            finally:
+                conn.rollback()
+
     def test_unresolved_class_does_not_bind_catalog_version(
         self,
     ) -> None:
@@ -561,7 +819,7 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
                     charter_text="",
                     class_names=["材料类"],
                     created_by="test",
-                )["材料类"]
+                )["材料类"][0]
                 row = conn.execute(
                     """
                     SELECT status, catalog_version, standard_class_code
@@ -652,14 +910,15 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
                         }
                     ],
                     created_by="test",
-                )["材料类"]
+                )["材料类"][0]
 
                 row = conn.execute(
                     """
                     SELECT status, source_type, source_version,
                            member_major_names, member_majors,
                            catalog_version, evidence,
-                           evidence_sha256, input_sha256
+                           evidence_sha256, input_sha256,
+                           definition_scope
                     FROM major_class_resolution
                     WHERE resolution_id = %s::uuid
                     """,
@@ -707,6 +966,14 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(len(row["evidence_sha256"]), 64)
                 self.assertEqual(len(row["input_sha256"]), 64)
+                self.assertEqual(
+                    row["definition_scope"]["major_group"],
+                    "（105）",
+                )
+                self.assertEqual(
+                    row["definition_scope"]["province"],
+                    "湖南",
+                )
             finally:
                 conn.rollback()
 

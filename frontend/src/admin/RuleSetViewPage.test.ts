@@ -154,6 +154,50 @@ describe("rule set view page", () => {
                 contained_offer_count: 1,
                 missing_major_names: ["园林"],
                 ambiguous_major_names: [],
+                major_class_diagnostics: [
+                  {
+                    source_class_name: "工科试验班",
+                    status: "AUTO_VERIFIED",
+                    standard_class_code: "",
+                    standard_class_name: "",
+                    member_major_names: ["计算机科学与技术"],
+                    member_majors: [],
+                    evidence_summary: "105组完整成员备注",
+                    resolution_id: "resolution-105",
+                    definition_key:
+                      "school:2360:2025:工科试验班:scope:105",
+                    definition_scope: {
+                      province: "湖南",
+                      category: "物理类",
+                      batch: "本科批",
+                      major_group: "（103）",
+                      plan_program_type: "NORMAL",
+                      member_note_sha256: "a".repeat(64),
+                    },
+                    selected_definitions: [
+                      {
+                        resolution_id: "resolution-105",
+                        definition_key:
+                          "school:2360:2025:工科试验班:scope:105",
+                        definition_scope: {
+                          province: "湖南",
+                          category: "物理类",
+                          batch: "本科批",
+                          major_group: "（103）",
+                          plan_program_type: "NORMAL",
+                          member_note_sha256: "a".repeat(64),
+                        },
+                        status: "AUTO_VERIFIED",
+                        source_type: "PLAN_MEMBER_NOTE",
+                        member_major_names: ["计算机科学与技术"],
+                        member_majors: [],
+                        evidence_summary: "105组完整成员备注",
+                        matched_plan_rows: [],
+                      },
+                    ],
+                    conflict: false,
+                  },
+                ],
                 scope_json:
                   '{"province":"湖南","application_year":2025,"category":"物理类","batch":"本科批","university_id":2578,"major_codes":["16"]}',
                 required_profile_fields_json:
@@ -374,6 +418,9 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain("2 条执行绑定");
     expect(wrapper.text()).toContain("（103）组");
     expect(wrapper.text()).toContain("（106）组");
+    expect(wrapper.text()).toContain(
+      "专业类别作用域：（103）组：工科试验班 → 湖南 · 物理类 · 本科批 · （103）组 · 普通计划 · 备注哈希 aaaaaaaa（已核验）",
+    );
     expect(wrapper.text()).toContain("特殊计划待处理");
     expect(wrapper.text()).toContain(
       "本省当前招生计划未匹配特殊计划“外培计划”",

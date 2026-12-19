@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import sys
 import unittest
 from pathlib import Path
@@ -901,6 +902,9 @@ class RuleProjectionTests(unittest.TestCase):
                     "major_name": "材料类",
                     "match_kind": "CATEGORY",
                     "matched_source_name": "材料类",
+                    "selected_resolution_id": "resolution-material-1",
+                    "selected_definition_key": "school:1676:2025:材料类",
+                    "selected_definition_scope": {},
                 },
                 {
                     "major_group": "（105）",
@@ -908,6 +912,9 @@ class RuleProjectionTests(unittest.TestCase):
                     "major_name": "材料科学与工程",
                     "match_kind": "MEMBER",
                     "matched_source_name": "材料科学与工程",
+                    "selected_resolution_id": "resolution-material-1",
+                    "selected_definition_key": "school:1676:2025:材料类",
+                    "selected_definition_scope": {},
                 },
                 {
                     "major_group": "（106）",
@@ -915,6 +922,9 @@ class RuleProjectionTests(unittest.TestCase):
                     "major_name": "材料物理",
                     "match_kind": "MEMBER",
                     "matched_source_name": "材料物理",
+                    "selected_resolution_id": "resolution-material-1",
+                    "selected_definition_key": "school:1676:2025:材料类",
+                    "selected_definition_scope": {},
                 },
             ],
         )
@@ -1057,6 +1067,11 @@ class RuleProjectionTests(unittest.TestCase):
                     "major_name": "材料物理",
                     "match_kind": "MEMBER",
                     "matched_source_name": "材料物理(实验班)",
+                    "selected_resolution_id": (
+                        "resolution-material-variant"
+                    ),
+                    "selected_definition_key": "school:1676:2025:材料类",
+                    "selected_definition_scope": {},
                 },
                 {
                     "major_group": "（106）",
@@ -1064,6 +1079,11 @@ class RuleProjectionTests(unittest.TestCase):
                     "major_name": "材料物理（实验班）",
                     "match_kind": "MEMBER",
                     "matched_source_name": "材料物理(实验班)",
+                    "selected_resolution_id": (
+                        "resolution-material-variant"
+                    ),
+                    "selected_definition_key": "school:1676:2025:材料类",
+                    "selected_definition_scope": {},
                 },
             ],
         )
@@ -1119,6 +1139,680 @@ class RuleProjectionTests(unittest.TestCase):
             ["材料类"],
         )
         self.assertEqual(binding["quality_status"], "PENDING")
+
+    def test_scoped_major_class_definitions_do_not_cross_major_groups(
+        self,
+    ) -> None:
+        first = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-105",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["计算机科学与技术"],
+            member_majors=[
+                {
+                    "national_major_code": "080901",
+                    "national_major_name": "计算机科学与技术",
+                    "school_major_name": "计算机科学与技术",
+                    "base_major_name": "计算机科学与技术",
+                }
+            ],
+            definition_key=(
+                "school:1676:2025:工科试验班:scope:first"
+            ),
+            definition_scope={
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（105）",
+                "plan_program_type": "NORMAL",
+                "member_note_sha256": "a" * 64,
+            },
+            source_type="PLAN_MEMBER_NOTE",
+            source_version="a" * 64,
+            input_sha256="1" * 64,
+            evidence_summary="105组完整成员备注",
+        )
+        second = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-106",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["软件工程"],
+            member_majors=[
+                {
+                    "national_major_code": "080902",
+                    "national_major_name": "软件工程",
+                    "school_major_name": "软件工程",
+                    "base_major_name": "软件工程",
+                }
+            ],
+            definition_key=(
+                "school:1676:2025:工科试验班:scope:second"
+            ),
+            definition_scope={
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（106）",
+                "plan_program_type": "NORMAL",
+                "member_note_sha256": "b" * 64,
+            },
+            source_type="PLAN_MEMBER_NOTE",
+            source_version="b" * 64,
+            input_sha256="2" * 64,
+            evidence_summary="106组完整成员备注",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["工科试验班"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "计算机科学与技术",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（106）",
+                    "39",
+                    "软件工程",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（106）",
+                    "40",
+                    "计算机科学与技术",
+                ),
+            ],
+            major_class_resolutions={
+                "工科试验班": [first, second],
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            binding["matched_offers"],
+            [
+                {
+                    "major_group": "（105）",
+                    "major_code": "38",
+                    "major_name": "计算机科学与技术",
+                },
+                {
+                    "major_group": "（106）",
+                    "major_code": "39",
+                    "major_name": "软件工程",
+                },
+            ],
+        )
+        self.assertEqual(binding["unresolved_major_class_names"], [])
+        diagnostic = binding["major_class_diagnostics"][0]
+        self.assertEqual(
+            {
+                item["resolution_id"]
+                for item in diagnostic["selected_definitions"]
+            },
+            {"resolution-105", "resolution-106"},
+        )
+        self.assertEqual(
+            {
+                (
+                    row["major_group"],
+                    row["major_code"],
+                    row["selected_resolution_id"],
+                )
+                for row in diagnostic["matched_plan_rows"]
+            },
+            {
+                ("（105）", "38", "resolution-105"),
+                ("（106）", "39", "resolution-106"),
+            },
+        )
+
+    def test_scoped_definitions_match_category_rows_by_note_hash(
+        self,
+    ) -> None:
+        first_note = "（包含专业：计算机科学与技术）"
+        second_note = "（包含专业：软件工程）"
+        first_hash = hashlib.sha256(
+            first_note.encode("utf-8")
+        ).hexdigest()
+        second_hash = hashlib.sha256(
+            second_note.encode("utf-8")
+        ).hexdigest()
+        first = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-note-a",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["计算机科学与技术"],
+            definition_key="school:1676:2025:工科试验班:note:a",
+            definition_scope={
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（105）",
+                "plan_program_type": "NORMAL",
+                "member_note_sha256": first_hash,
+            },
+            source_type="PLAN_MEMBER_NOTE",
+            evidence_summary="第一份备注",
+        )
+        second = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-note-b",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["软件工程"],
+            definition_key="school:1676:2025:工科试验班:note:b",
+            definition_scope={
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（105）",
+                "plan_program_type": "NORMAL",
+                "member_note_sha256": second_hash,
+            },
+            source_type="PLAN_MEMBER_NOTE",
+            evidence_summary="第二份备注",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["工科试验班"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "37",
+                    "工科试验班",
+                    note=first_note,
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "工科试验班",
+                    note=second_note,
+                ),
+            ],
+            major_class_resolutions={
+                "工科试验班": [first, second],
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            {
+                (
+                    row["major_code"],
+                    row["selected_resolution_id"],
+                    row["match_kind"],
+                )
+                for row in binding["major_class_diagnostics"][0][
+                    "matched_plan_rows"
+                ]
+            },
+            {
+                ("37", "resolution-note-a", "CATEGORY"),
+                ("38", "resolution-note-b", "CATEGORY"),
+            },
+        )
+
+    def test_scoped_member_row_ambiguity_blocks_without_global_fallback(
+        self,
+    ) -> None:
+        first = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-note-a",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["计算机科学与技术"],
+            definition_key="school:1676:2025:工科试验班:note:a",
+            definition_scope={
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（105）",
+                "plan_program_type": "NORMAL",
+                "member_note_sha256": "a" * 64,
+            },
+            source_type="PLAN_MEMBER_NOTE",
+            evidence_summary="第一份备注",
+        )
+        second = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-note-b",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["软件工程"],
+            definition_key="school:1676:2025:工科试验班:note:b",
+            definition_scope={
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（105）",
+                "plan_program_type": "NORMAL",
+                "member_note_sha256": "b" * 64,
+            },
+            source_type="PLAN_MEMBER_NOTE",
+            evidence_summary="第二份备注",
+        )
+        global_definition = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-global",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["计算机科学与技术"],
+            definition_key="school:1676:2025:工科试验班",
+            definition_scope={},
+            source_type="SCHOOL_MATERIAL",
+            evidence_summary="学校年度唯一定义",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["工科试验班"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "计算机科学与技术",
+                ),
+            ],
+            major_class_resolutions={
+                "工科试验班": [
+                    first,
+                    second,
+                    global_definition,
+                ],
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["matched_offers"], [])
+        self.assertEqual(
+            binding["unresolved_major_class_names"],
+            ["工科试验班"],
+        )
+        self.assertEqual(binding["quality_status"], "PENDING")
+        self.assertEqual(
+            binding["blocking_reason"],
+            rule_projection.DEFINITION_CONFLICT_REASON,
+        )
+        diagnostic = binding["major_class_diagnostics"][0]
+        self.assertTrue(diagnostic["conflict"])
+        self.assertEqual(
+            {
+                item["resolution_id"]
+                for item in diagnostic["selected_definitions"]
+            },
+            {"resolution-note-a", "resolution-note-b"},
+        )
+
+    def test_scoped_definition_overrides_school_global_fallback(
+        self,
+    ) -> None:
+        scoped = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-scoped",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["计算机科学与技术"],
+            definition_key=(
+                "school:1676:2025:工科试验班:scope:scoped"
+            ),
+            definition_scope={
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（105）",
+                "plan_program_type": "NORMAL",
+            },
+            source_type="PLAN_MEMBER_NOTE",
+            evidence_summary="105组作用域定义",
+        )
+        school_global = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-global",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["软件工程"],
+            definition_key="school:1676:2025:工科试验班",
+            definition_scope={},
+            source_type="SCHOOL_MATERIAL",
+            evidence_summary="学校年度唯一定义",
+        )
+        national = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-national",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="0809",
+            standard_class_name="计算机类",
+            member_major_names=["人工智能"],
+            definition_key="school:1676:2025:工科试验班:national",
+            definition_scope={},
+            source_type="NATIONAL_CATALOG",
+            evidence_summary="国家目录回退",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["工科试验班"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "软件工程",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "39",
+                    "计算机科学与技术",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（106）",
+                    "40",
+                    "软件工程",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（106）",
+                    "41",
+                    "人工智能",
+                ),
+            ],
+            major_class_resolutions={
+                "工科试验班": [
+                    scoped,
+                    school_global,
+                    national,
+                ],
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            binding["matched_offers"],
+            [
+                {
+                    "major_group": "（105）",
+                    "major_code": "39",
+                    "major_name": "计算机科学与技术",
+                },
+                {
+                    "major_group": "（106）",
+                    "major_code": "40",
+                    "major_name": "软件工程",
+                },
+            ],
+        )
+        diagnostic = binding["major_class_diagnostics"][0]
+        self.assertEqual(
+            {
+                item["resolution_id"]
+                for item in diagnostic["selected_definitions"]
+            },
+            {"resolution-scoped", "resolution-global"},
+        )
+        self.assertNotIn(
+            "resolution-national",
+            {
+                item["resolution_id"]
+                for item in diagnostic["selected_definitions"]
+            },
+        )
+
+    def test_national_catalog_definition_is_last_fallback(self) -> None:
+        scoped = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-scoped",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["计算机科学与技术"],
+            definition_key=(
+                "school:1676:2025:工科试验班:scope:scoped"
+            ),
+            definition_scope={
+                "province": "湖南",
+                "category": "物理类",
+                "batch": "本科批",
+                "major_group": "（105）",
+                "plan_program_type": "NORMAL",
+            },
+            source_type="PLAN_MEMBER_NOTE",
+            evidence_summary="105组作用域定义",
+        )
+        national = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-national",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="0809",
+            standard_class_name="计算机类",
+            member_major_names=["人工智能"],
+            definition_key="school:1676:2025:工科试验班:national",
+            definition_scope={},
+            source_type="NATIONAL_CATALOG",
+            evidence_summary="国家目录回退",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["工科试验班"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "计算机科学与技术",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（106）",
+                    "39",
+                    "人工智能",
+                ),
+            ],
+            major_class_resolutions={
+                "工科试验班": [scoped, national],
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            binding["matched_offers"],
+            [
+                {
+                    "major_group": "（105）",
+                    "major_code": "38",
+                    "major_name": "计算机科学与技术",
+                },
+                {
+                    "major_group": "（106）",
+                    "major_code": "39",
+                    "major_name": "人工智能",
+                },
+            ],
+        )
+        diagnostic = binding["major_class_diagnostics"][0]
+        self.assertEqual(
+            {
+                item["resolution_id"]
+                for item in diagnostic["selected_definitions"]
+            },
+            {"resolution-scoped", "resolution-national"},
+        )
+        by_resolution = {
+            item["resolution_id"]: item
+            for item in diagnostic["selected_definitions"]
+        }
+        self.assertEqual(
+            by_resolution["resolution-national"]["source_type"],
+            "NATIONAL_CATALOG",
+        )
+        self.assertEqual(
+            by_resolution["resolution-national"]["definition_scope"],
+            {},
+        )
+
+    def test_same_layer_major_class_conflict_blocks_without_fallback(
+        self,
+    ) -> None:
+        first = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-global-a",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["软件工程"],
+            definition_key="school:1676:2025:工科试验班:a",
+            definition_scope={},
+            source_type="SCHOOL_MATERIAL",
+            evidence_summary="学校材料定义一",
+        )
+        second = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-global-b",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="",
+            standard_class_name="",
+            member_major_names=["计算机科学与技术"],
+            definition_key="school:1676:2025:工科试验班:b",
+            definition_scope={},
+            source_type="MANUAL_CONFIRMATION",
+            evidence_summary="学校材料定义二",
+        )
+        national = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-national",
+            source_class_name="工科试验班",
+            normalized_class_name="工科试验班",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="0809",
+            standard_class_name="计算机类",
+            member_major_names=["人工智能"],
+            definition_key="school:1676:2025:工科试验班:national",
+            definition_scope={},
+            source_type="NATIONAL_CATALOG",
+            evidence_summary="国家目录回退",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["工科试验班"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "软件工程",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（106）",
+                    "39",
+                    "人工智能",
+                ),
+            ],
+            major_class_resolutions={
+                "工科试验班": [first, second, national],
+            },
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["matched_offers"], [])
+        self.assertEqual(
+            binding["unresolved_major_class_names"],
+            ["工科试验班"],
+        )
+        self.assertEqual(binding["quality_status"], "PENDING")
+        self.assertEqual(
+            binding["blocking_reason"],
+            rule_projection.DEFINITION_CONFLICT_REASON,
+        )
+        diagnostic = binding["major_class_diagnostics"][0]
+        self.assertEqual(diagnostic["status"], "CONFLICT")
+        self.assertTrue(diagnostic["conflict"])
+        self.assertEqual(
+            diagnostic["conflict_reason"],
+            rule_projection.DEFINITION_CONFLICT_REASON,
+        )
+        self.assertEqual(
+            {
+                item["resolution_id"]
+                for item in diagnostic["selected_definitions"]
+            },
+            {"resolution-global-a", "resolution-global-b"},
+        )
+        self.assertEqual(len(diagnostic["conflict_plan_rows"]), 2)
 
     def test_proposed_major_class_blocks_even_when_other_majors_match(
         self,

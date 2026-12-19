@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import charter_physical_rules as physical
@@ -653,6 +654,10 @@ def bind_rule_template(
     category: str,
     batch: str,
     province_adapter: ProvinceAdapter | None = None,
+    selector_row_matches: Mapping[
+        str,
+        Sequence[dict[str, Any]],
+    ] | None = None,
 ) -> dict[str, Any]:
     scope_basis = str(
         template.get("source_scope_basis")
@@ -754,15 +759,27 @@ def bind_rule_template(
             missing_special_plan_names = list(special_plan_names)
     elif source_names:
         selected_names = set(source_names)
+        allowed_row_ids = {id(row) for row in scoped_rows}
         matched_rows = []
         missing_names = []
         ambiguous_names = []
         for name in source_names:
-            matches, ambiguous = _match_selector(
-                name,
-                scoped_rows,
-                selected_names,
-            )
+            if (
+                selector_row_matches is not None
+                and name in selector_row_matches
+            ):
+                matches = [
+                    row
+                    for row in selector_row_matches[name]
+                    if id(row) in allowed_row_ids
+                ]
+                ambiguous = False
+            else:
+                matches, ambiguous = _match_selector(
+                    name,
+                    scoped_rows,
+                    selected_names,
+                )
             if matches:
                 matched_rows.extend(matches)
             if ambiguous:

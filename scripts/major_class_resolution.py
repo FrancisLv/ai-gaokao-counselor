@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from charter_major_names import canonical_major_name
+from enrollment_plan_support import resolved_plan_program_type
 
 
 AUTO_VERIFIED = "AUTO_VERIFIED"
@@ -420,6 +421,40 @@ def _catalog_member_identity(
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def plan_row_definition_scope(
+    row: Mapping[str, Any],
+) -> dict[str, str]:
+    note = str(row.get("major_note") or "").strip()
+    return {
+        "province": str(row.get("province") or "").strip(),
+        "category": str(row.get("category") or "").strip(),
+        "batch": str(row.get("batch") or "").strip(),
+        "major_group": str(row.get("major_group") or "").strip(),
+        "plan_program_type": resolved_plan_program_type(row),
+        "member_note_sha256": _sha256_text(note) if note else "",
+    }
+
+
+def definition_scope_matches_row(
+    scope: Mapping[str, Any] | None,
+    row: Mapping[str, Any],
+    *,
+    include_note_hash: bool = True,
+) -> bool:
+    expected = dict(scope or {})
+    if not expected:
+        return False
+    actual = plan_row_definition_scope(row)
+    for key, value in expected.items():
+        if key not in actual:
+            return False
+        if key == "member_note_sha256" and not include_note_hash:
+            continue
+        if str(value or "").strip() != actual[key]:
+            return False
+    return True
 
 
 def _member_note_segment_end(text: str, start: int) -> int:
@@ -865,7 +900,19 @@ def _resolve_member_note(
     application_year: int,
     source_revision_id: str,
     plan_rows: Sequence[Mapping[str, Any]],
+    definition_scope: Mapping[str, Any] | None = None,
+    definition_key: str = "",
 ) -> MajorClassResolution | None:
+    scope_payload = dict(definition_scope or {})
+    resolved_definition_key = (
+        str(definition_key or "").strip()
+        or school_definition_key(
+            university_id=university_id,
+            application_year=application_year,
+            normalized_class_name=normalized_class_name,
+            definition_scope=scope_payload,
+        )
+    )
     complete_notes = [note for note in notes if note.complete]
     complete_signatures = {
         tuple(sorted(note.members)) for note in complete_notes
@@ -912,12 +959,8 @@ def _resolve_member_note(
                 + "”，不能在规则解析阶段自动选择"
             ),
             member_majors=[],
-            definition_key=school_definition_key(
-                university_id=university_id,
-                application_year=application_year,
-                normalized_class_name=normalized_class_name,
-            ),
-            definition_scope={},
+            definition_key=resolved_definition_key,
+            definition_scope=scope_payload,
             source_type=SOURCE_PLAN_MEMBER_NOTE_CONFLICT,
             source_version=source_version,
             input_sha256=_definition_input_sha256(
@@ -960,6 +1003,8 @@ def _resolve_member_note(
                 "招生计划存在多个不同的不完整成员备注，"
                 "无法形成唯一候选"
             ),
+            definition_key=resolved_definition_key,
+            definition_scope=scope_payload,
             source_type=SOURCE_PLAN_MEMBER_NOTE_CONFLICT,
             source_version=_note_source_version(selected_notes),
             input_sha256=_definition_input_sha256(
@@ -1043,6 +1088,8 @@ def _resolve_member_note(
                     for match in ambiguous
                 )
             ),
+            definition_key=resolved_definition_key,
+            definition_scope=scope_payload,
             source_type=SOURCE_PLAN_MEMBER_NOTE_AMBIGUOUS,
             source_version=source_version,
             input_sha256=_definition_input_sha256(
@@ -1090,12 +1137,8 @@ def _resolve_member_note(
         member_major_names=member_names,
         evidence_summary=evidence_summary,
         member_majors=member_majors,
-        definition_key=school_definition_key(
-            university_id=university_id,
-            application_year=application_year,
-            normalized_class_name=normalized_class_name,
-        ),
-        definition_scope={},
+        definition_key=resolved_definition_key,
+        definition_scope=scope_payload,
         source_type=(
             SOURCE_PLAN_MEMBER_NOTE
             if complete
@@ -1116,6 +1159,367 @@ def _resolve_member_note(
     )
 
 
+def _scope_group_key(scope: Mapping[str, Any]) -> str:
+    return json.dumps(
+        dict(scope),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _source_row_key(row: Mapping[str, Any]) -> tuple[str, ...]:
+    return (
+        str(row.get("province") or "").strip(),
+        str(row.get("category") or "").strip(),
+        str(row.get("batch") or "").strip(),
+        str(row.get("major_group") or "").strip(),
+        str(row.get("major_code") or "").strip(),
+        canonical_major_name(row.get("major_name") or ""),
+        str(row.get("major_note") or "").strip(),
+    )
+
+
+def _resolve_plan_note_definitions(
+    *,
+    source_name: str,
+    normalized_class_name: str,
+    notes: Sequence[PlanMemberNote],
+    local_note_rows: Sequence[Mapping[str, Any]],
+    catalog: NationalCatalog | None,
+    catalog_index: tuple[
+        dict[str, list[tuple[str, str]]],
+        dict[str, list[tuple[str, str]]],
+        dict[str, list[tuple[str, str]]],
+    ],
+    exact_class: NationalCatalogClass | None,
+    university_id: int,
+    application_year: int,
+    source_revision_id: str,
+    plan_rows: Sequence[Mapping[str, Any]],
+) -> list[MajorClassResolution]:
+    by_scope: dict[
+        str,
+        tuple[dict[str, str], list[PlanMemberNote]],
+    ] = {}
+    parsed_row_keys: set[tuple[str, ...]] = set()
+    for note in notes:
+        scope = plan_row_definition_scope(note.source_row)
+        key = _scope_group_key(scope)
+        parsed_row_keys.add(_source_row_key(note.source_row))
+        if key not in by_scope:
+            by_scope[key] = (scope, [])
+        by_scope[key][1].append(note)
+
+    result: list[MajorClassResolution] = []
+    for key in sorted(by_scope):
+        scope, scoped_notes = by_scope[key]
+        definition_key = school_definition_key(
+            university_id=university_id,
+            application_year=application_year,
+            normalized_class_name=normalized_class_name,
+            definition_scope=scope,
+        )
+        resolution = _resolve_member_note(
+            source_name=source_name,
+            normalized_class_name=normalized_class_name,
+            notes=scoped_notes,
+            catalog=catalog,
+            catalog_index=catalog_index,
+            exact_class=exact_class,
+            university_id=university_id,
+            application_year=application_year,
+            source_revision_id=source_revision_id,
+            plan_rows=plan_rows,
+            definition_scope=scope,
+            definition_key=definition_key,
+        )
+        if resolution is not None:
+            result.append(resolution)
+
+    local_by_scope: dict[
+        str,
+        tuple[dict[str, str], list[Mapping[str, Any]]],
+    ] = {}
+    for row in local_note_rows:
+        if _source_row_key(row) in parsed_row_keys:
+            continue
+        scope = plan_row_definition_scope(row)
+        key = _scope_group_key(scope)
+        if key not in local_by_scope:
+            local_by_scope[key] = (scope, [])
+        local_by_scope[key][1].append(row)
+
+    for key in sorted(local_by_scope):
+        scope, rows = local_by_scope[key]
+        evidence = [
+            {
+                "kind": "LOCAL_MEMBER_NOTE",
+                "source_text": str(
+                    row.get("major_note") or ""
+                ).strip(),
+                "source_sha256": _sha256_text(
+                    str(row.get("major_note") or "").strip()
+                ),
+                "plan_row": _plan_row_evidence(row),
+            }
+            for row in rows
+            if str(row.get("major_note") or "").strip()
+        ]
+        if not evidence:
+            continue
+        definition_key = school_definition_key(
+            university_id=university_id,
+            application_year=application_year,
+            normalized_class_name=normalized_class_name,
+            definition_scope=scope,
+        )
+        source_texts = list(
+            dict.fromkeys(
+                str(item["source_text"])
+                for item in evidence
+            )
+        )
+        evidence_summary = (
+            "招生计划备注仅含局部说明，未形成完整成员列表：“"
+            + "；".join(source_texts)
+            + "”"
+        )
+        result.append(
+            MajorClassResolution(
+                source_class_name=source_name,
+                normalized_class_name=normalized_class_name,
+                status=UNRESOLVED,
+                standard_class_code=(
+                    exact_class.class_code if exact_class else ""
+                ),
+                standard_class_name=(
+                    exact_class.class_name if exact_class else ""
+                ),
+                member_major_names=[],
+                evidence_summary=evidence_summary,
+                definition_key=definition_key,
+                definition_scope=scope,
+                source_type=SOURCE_LOCAL_NOTE_ONLY,
+                source_version=_sha256_json(evidence),
+                input_sha256=_definition_input_sha256(
+                    university_id=university_id,
+                    application_year=application_year,
+                    source_revision_id=source_revision_id,
+                    normalized_class_name=normalized_class_name,
+                    catalog=catalog,
+                    plan_rows=plan_rows,
+                    evidence_summary=evidence_summary,
+                ),
+                evidence=evidence,
+            )
+        )
+    return result
+
+
+def _resolve_structured_table_definition(
+    *,
+    source_name: str,
+    normalized_class_name: str,
+    exact_class: NationalCatalogClass | None,
+    catalog: NationalCatalog | None,
+    catalog_index: tuple[
+        dict[str, list[tuple[str, str]]],
+        dict[str, list[tuple[str, str]]],
+        dict[str, list[tuple[str, str]]],
+    ],
+    school_major_rows: Sequence[Mapping[str, Any]],
+    university_id: int,
+    application_year: int,
+    source_revision_id: str,
+    plan_rows: Sequence[Mapping[str, Any]],
+) -> MajorClassResolution | None:
+    table_rows = _structured_table_rows(
+        class_definition=exact_class,
+        school_major_rows=school_major_rows,
+    )
+    if not table_rows:
+        return None
+    unique_table_rows: list[Mapping[str, Any]] = []
+    seen_table_rows: set[tuple[str, str]] = set()
+    for row in table_rows:
+        key = (
+            str(row.get("major_code") or "").strip(),
+            canonical_major_name(row.get("major_name") or ""),
+        )
+        if key in seen_table_rows:
+            continue
+        seen_table_rows.add(key)
+        unique_table_rows.append(row)
+    table_matches = [
+        _match_national_major(
+            school_major_name=str(row.get("major_name") or ""),
+            national_major_code=str(row.get("major_code") or ""),
+            catalog=catalog,
+            catalog_index=catalog_index,
+        )
+        for row in unique_table_rows
+    ]
+    table_members = [
+        _member_identity_from_match(match)
+        for match in table_matches
+    ]
+    table_member_names = [
+        match.school_major_name for match in table_matches
+    ]
+    table_evidence = [
+        {
+            "kind": "STRUCTURED_MEMBER_TABLE",
+            "member_count": len(table_members),
+            "member_names": table_member_names,
+            "member_mappings": [
+                _member_match_evidence(match)
+                for match in table_matches
+            ],
+            "source_rows": [
+                {
+                    "major_code": str(row.get("major_code") or ""),
+                    "major_name": str(row.get("major_name") or ""),
+                    "college": str(row.get("college") or ""),
+                }
+                for row in unique_table_rows
+            ],
+            "catalog_version_used": (
+                catalog.catalog_version
+                if catalog is not None
+                else ""
+            ),
+        }
+    ]
+    table_summary = (
+        f"学校招生专业表列出{exact_class.class_name}的"
+        f" {len(table_member_names)} 个成员专业"
+    )
+    return MajorClassResolution(
+        source_class_name=source_name,
+        normalized_class_name=normalized_class_name,
+        status=AUTO_VERIFIED,
+        standard_class_code=exact_class.class_code,
+        standard_class_name=exact_class.class_name,
+        member_major_names=table_member_names,
+        evidence_summary=table_summary,
+        member_majors=table_members,
+        definition_key=school_definition_key(
+            university_id=university_id,
+            application_year=application_year,
+            normalized_class_name=normalized_class_name,
+        ),
+        definition_scope={},
+        source_type=SOURCE_STRUCTURED_MEMBER_TABLE,
+        source_version=_sha256_json(table_evidence),
+        input_sha256=_definition_input_sha256(
+            university_id=university_id,
+            application_year=application_year,
+            source_revision_id=source_revision_id,
+            normalized_class_name=normalized_class_name,
+            catalog=catalog,
+            plan_rows=plan_rows,
+            member_major_names=table_member_names,
+            evidence_summary=table_summary,
+        ),
+        evidence=table_evidence,
+    )
+
+
+def _resolve_national_catalog_definition(
+    *,
+    source_name: str,
+    normalized_class_name: str,
+    catalog: NationalCatalog | None,
+    complete_classes_by_name: Mapping[
+        str,
+        Sequence[NationalCatalogClass],
+    ],
+    university_id: int,
+    application_year: int,
+    source_revision_id: str,
+    plan_rows: Sequence[Mapping[str, Any]],
+) -> MajorClassResolution | None:
+    exact_definitions = list(
+        complete_classes_by_name.get(normalized_class_name, [])
+    )
+    if catalog is None or len(exact_definitions) != 1:
+        return None
+    class_definition = exact_definitions[0]
+    member_majors = [
+        _catalog_member_identity(member)
+        for member in class_definition.members
+    ]
+    member_names = [
+        item["national_major_name"] for item in member_majors
+    ]
+    evidence = [
+        {
+            "kind": "NATIONAL_CATALOG_CLASS",
+            "catalog_version": catalog.catalog_version,
+            "catalog_source_uri": catalog.source_uri,
+            "catalog_content_sha256": catalog.content_sha256,
+            "coverage_status": catalog.coverage_status,
+            "class_code": class_definition.class_code,
+            "class_name": class_definition.class_name,
+            "member_count": len(member_majors),
+            "members": [
+                {
+                    "major_code": member.major_code,
+                    "major_name": canonical_major_name(
+                        member.major_name
+                    ),
+                    "major_type": member.major_type,
+                    "member_order": member.member_order,
+                }
+                for member in class_definition.members
+            ],
+        }
+    ]
+    return MajorClassResolution(
+        source_class_name=source_name,
+        normalized_class_name=normalized_class_name,
+        status=AUTO_VERIFIED,
+        standard_class_code=str(class_definition.class_code),
+        standard_class_name=str(class_definition.class_name),
+        member_major_names=member_names,
+        evidence_summary=(
+            "完整国家本科专业目录"
+            f" {catalog.catalog_version} 标准专业类"
+            f" {class_definition.class_code}"
+            f" {class_definition.class_name}，包含"
+            f" {len(member_majors)} 个标准成员专业"
+        ),
+        catalog_version=catalog.catalog_version,
+        catalog_source_uri=catalog.source_uri,
+        catalog_content_sha256=catalog.content_sha256,
+        catalog_coverage_status=catalog.coverage_status,
+        member_majors=member_majors,
+        definition_key=school_definition_key(
+            university_id=university_id,
+            application_year=application_year,
+            normalized_class_name=normalized_class_name,
+        ),
+        definition_scope={},
+        source_type=SOURCE_NATIONAL_CATALOG,
+        source_version=catalog.catalog_version,
+        input_sha256=_definition_input_sha256(
+            university_id=university_id,
+            application_year=application_year,
+            source_revision_id=source_revision_id,
+            normalized_class_name=normalized_class_name,
+            catalog=catalog,
+            plan_rows=plan_rows,
+            member_major_names=member_names,
+            evidence_summary=(
+                f"国家目录 {catalog.catalog_version}"
+                f" {class_definition.class_code}"
+            ),
+        ),
+        evidence=evidence,
+    )
+
+
 def resolve_school_major_class_definitions(
     *,
     university_id: int,
@@ -1131,11 +1535,10 @@ def resolve_school_major_class_definitions(
     ] | None = None,
     confirmed_not_offered: Mapping[str, ConfirmedNotOffered] | None = None,
     resolution_scope_key: str = "",
-) -> dict[str, MajorClassResolution]:
+) -> dict[str, list[MajorClassResolution]]:
     """Resolve school-year definitions through the confirmed public seam."""
-    result: dict[str, MajorClassResolution] = {}
+    result: dict[str, list[MajorClassResolution]] = {}
     remaining_names: list[str] = []
-    local_note_rows_by_class: dict[str, list[Mapping[str, Any]]] = {}
     definitions = confirmed_definitions or {}
     not_offered = confirmed_not_offered or {}
     catalog_index = _catalog_member_index(catalog)
@@ -1170,36 +1573,38 @@ def resolve_school_major_class_definitions(
             not_offered_definition is not None
             and not_offered_definition.scope_key == resolution_scope_key
         ):
-            result[normalized] = MajorClassResolution(
-                source_class_name=source_name,
-                normalized_class_name=normalized,
-                status=CONFIRMED_NOT_OFFERED,
-                standard_class_code="",
-                standard_class_name="",
-                member_major_names=[],
-                evidence_summary=not_offered_definition.evidence_summary,
-                resolution_scope_key=resolution_scope_key,
-                member_majors=[],
-                definition_key=school_definition_key(
-                    university_id=university_id,
-                    application_year=application_year,
+            result[normalized] = [
+                MajorClassResolution(
+                    source_class_name=source_name,
                     normalized_class_name=normalized,
-                ),
-                definition_scope={},
-                source_type=CONFIRMED_NOT_OFFERED,
-                source_version=str(source_revision_id or ""),
-                input_sha256=_definition_input_sha256(
-                    university_id=university_id,
-                    application_year=application_year,
-                    source_revision_id=source_revision_id,
-                    normalized_class_name=normalized,
-                    catalog=catalog,
-                    plan_rows=plan_rows,
-                    evidence_summary=(
-                        not_offered_definition.evidence_summary
+                    status=CONFIRMED_NOT_OFFERED,
+                    standard_class_code="",
+                    standard_class_name="",
+                    member_major_names=[],
+                    evidence_summary=not_offered_definition.evidence_summary,
+                    resolution_scope_key=resolution_scope_key,
+                    member_majors=[],
+                    definition_key=school_definition_key(
+                        university_id=university_id,
+                        application_year=application_year,
+                        normalized_class_name=normalized,
                     ),
-                ),
-            )
+                    definition_scope={},
+                    source_type=CONFIRMED_NOT_OFFERED,
+                    source_version=str(source_revision_id or ""),
+                    input_sha256=_definition_input_sha256(
+                        university_id=university_id,
+                        application_year=application_year,
+                        source_revision_id=source_revision_id,
+                        normalized_class_name=normalized,
+                        catalog=catalog,
+                        plan_rows=plan_rows,
+                        evidence_summary=(
+                            not_offered_definition.evidence_summary
+                        ),
+                    ),
+                )
+            ]
             continue
         confirmed = definitions.get(normalized)
         if confirmed is not None:
@@ -1209,49 +1614,51 @@ def resolve_school_major_class_definitions(
                     for name in confirmed.member_major_names
                 ]
             )
-            result[normalized] = MajorClassResolution(
-                source_class_name=source_name,
-                normalized_class_name=normalized,
-                status=AUTO_VERIFIED,
-                standard_class_code="",
-                standard_class_name="",
-                member_major_names=confirmed_names,
-                evidence_summary=confirmed.evidence_summary,
-                resolution_scope_key=resolution_scope_key,
-                member_majors=_member_identities_from_names(
-                    confirmed_names,
-                    school_major_rows,
-                ),
-                definition_key=school_definition_key(
-                    university_id=university_id,
-                    application_year=application_year,
+            result[normalized] = [
+                MajorClassResolution(
+                    source_class_name=source_name,
                     normalized_class_name=normalized,
-                ),
-                definition_scope={},
-                source_type="SCHOOL_MATERIAL",
-                source_version=str(source_revision_id or ""),
-                input_sha256=_definition_input_sha256(
-                    university_id=university_id,
-                    application_year=application_year,
-                    source_revision_id=source_revision_id,
-                    normalized_class_name=normalized,
-                    catalog=catalog,
-                    plan_rows=plan_rows,
+                    status=AUTO_VERIFIED,
+                    standard_class_code="",
+                    standard_class_name="",
                     member_major_names=confirmed_names,
                     evidence_summary=confirmed.evidence_summary,
-                ),
-            )
+                    resolution_scope_key=resolution_scope_key,
+                    member_majors=_member_identities_from_names(
+                        confirmed_names,
+                        school_major_rows,
+                    ),
+                    definition_key=school_definition_key(
+                        university_id=university_id,
+                        application_year=application_year,
+                        normalized_class_name=normalized,
+                    ),
+                    definition_scope={},
+                    source_type="SCHOOL_MATERIAL",
+                    source_version=str(source_revision_id or ""),
+                    input_sha256=_definition_input_sha256(
+                        university_id=university_id,
+                        application_year=application_year,
+                        source_revision_id=source_revision_id,
+                        normalized_class_name=normalized,
+                        catalog=catalog,
+                        plan_rows=plan_rows,
+                        member_major_names=confirmed_names,
+                        evidence_summary=confirmed.evidence_summary,
+                    ),
+                )
+            ]
             continue
         exact_class = _exact_catalog_class(catalog, normalized)
         plan_notes, local_note_rows = _plan_member_notes_for_class(
             normalized_class_name=normalized,
             plan_rows=plan_rows,
         )
-        local_note_rows_by_class[normalized] = local_note_rows
-        note_resolution = _resolve_member_note(
+        scoped_definitions = _resolve_plan_note_definitions(
             source_name=source_name,
             normalized_class_name=normalized,
             notes=plan_notes,
+            local_note_rows=local_note_rows,
             catalog=catalog,
             catalog_index=catalog_index,
             exact_class=exact_class,
@@ -1260,191 +1667,45 @@ def resolve_school_major_class_definitions(
             source_revision_id=source_revision_id,
             plan_rows=plan_rows,
         )
-        if note_resolution is not None:
-            result[normalized] = note_resolution
-            continue
-
-        table_rows = _structured_table_rows(
-            class_definition=exact_class,
-            school_major_rows=school_major_rows,
-        )
-        if table_rows:
-            unique_table_rows: list[Mapping[str, Any]] = []
-            seen_table_rows: set[tuple[str, str]] = set()
-            for row in table_rows:
-                key = (
-                    str(row.get("major_code") or "").strip(),
-                    canonical_major_name(row.get("major_name") or ""),
-                )
-                if key in seen_table_rows:
-                    continue
-                seen_table_rows.add(key)
-                unique_table_rows.append(row)
-            table_matches = [
-                _match_national_major(
-                    school_major_name=str(
-                        row.get("major_name") or ""
-                    ),
-                    national_major_code=str(
-                        row.get("major_code") or ""
-                    ),
-                    catalog=catalog,
-                    catalog_index=catalog_index,
-                )
-                for row in unique_table_rows
-            ]
-            table_members = [
-                _member_identity_from_match(match)
-                for match in table_matches
-            ]
-            table_member_names = [
-                match.school_major_name for match in table_matches
-            ]
-            table_evidence = [
-                {
-                    "kind": "STRUCTURED_MEMBER_TABLE",
-                    "member_count": len(table_members),
-                    "member_names": table_member_names,
-                    "member_mappings": [
-                        _member_match_evidence(match)
-                        for match in table_matches
-                    ],
-                    "source_rows": [
-                        {
-                            "major_code": str(
-                                row.get("major_code") or ""
-                            ),
-                            "major_name": str(
-                                row.get("major_name") or ""
-                            ),
-                            "college": str(
-                                row.get("college") or ""
-                            ),
-                        }
-                        for row in unique_table_rows
-                    ],
-                    "catalog_version_used": (
-                        catalog.catalog_version
-                        if catalog is not None
-                        else ""
-                    ),
-                }
-            ]
-            table_source_version = _sha256_json(table_evidence)
-            table_summary = (
-                f"学校招生专业表列出{exact_class.class_name}的"
-                f" {len(table_member_names)} 个成员专业"
-            )
-            result[normalized] = MajorClassResolution(
-                source_class_name=source_name,
-                normalized_class_name=normalized,
-                status=AUTO_VERIFIED,
-                standard_class_code=exact_class.class_code,
-                standard_class_name=exact_class.class_name,
-                member_major_names=table_member_names,
-                evidence_summary=table_summary,
-                resolution_scope_key=resolution_scope_key,
-                member_majors=table_members,
-                definition_key=school_definition_key(
-                    university_id=university_id,
-                    application_year=application_year,
-                    normalized_class_name=normalized,
-                ),
-                definition_scope={},
-                source_type=SOURCE_STRUCTURED_MEMBER_TABLE,
-                source_version=table_source_version,
-                input_sha256=_definition_input_sha256(
-                    university_id=university_id,
-                    application_year=application_year,
-                    source_revision_id=source_revision_id,
-                    normalized_class_name=normalized,
-                    catalog=catalog,
-                    plan_rows=plan_rows,
-                    member_major_names=table_member_names,
-                    evidence_summary=table_summary,
-                ),
-                evidence=table_evidence,
-            )
-            continue
-
-        exact_definitions = complete_classes_by_name.get(normalized, [])
-        if len(exact_definitions) != 1:
-            remaining_names.append(normalized)
-            continue
-        class_definition = exact_definitions[0]
-        member_majors = [
-            _catalog_member_identity(member)
-            for member in class_definition.members
-        ]
-        member_names = [
-            item["national_major_name"] for item in member_majors
-        ]
-        evidence = [
-            {
-                "kind": "NATIONAL_CATALOG_CLASS",
-                "catalog_version": catalog.catalog_version,
-                "catalog_source_uri": catalog.source_uri,
-                "catalog_content_sha256": catalog.content_sha256,
-                "coverage_status": catalog.coverage_status,
-                "class_code": class_definition.class_code,
-                "class_name": class_definition.class_name,
-                "member_count": len(member_majors),
-                "members": [
-                    {
-                        "major_code": member.major_code,
-                        "major_name": canonical_major_name(
-                            member.major_name
-                        ),
-                        "major_type": member.major_type,
-                        "member_order": member.member_order,
-                    }
-                    for member in class_definition.members
-                ],
-            }
-        ]
-        result[normalized] = MajorClassResolution(
-            source_class_name=source_name,
+        table_definition = _resolve_structured_table_definition(
+            source_name=source_name,
             normalized_class_name=normalized,
-            status=AUTO_VERIFIED,
-            standard_class_code=str(class_definition.class_code),
-            standard_class_name=str(class_definition.class_name),
-            member_major_names=member_names,
-            evidence_summary=(
-                "完整国家本科专业目录"
-                f" {catalog.catalog_version} 标准专业类"
-                f" {class_definition.class_code}"
-                f" {class_definition.class_name}，包含"
-                f" {len(member_majors)} 个标准成员专业"
-            ),
-            resolution_scope_key=resolution_scope_key,
-            catalog_version=catalog.catalog_version,
-            catalog_source_uri=catalog.source_uri,
-            catalog_content_sha256=catalog.content_sha256,
-            catalog_coverage_status=catalog.coverage_status,
-            member_majors=member_majors,
-            definition_key=school_definition_key(
-                university_id=university_id,
-                application_year=application_year,
+            exact_class=exact_class,
+            catalog=catalog,
+            catalog_index=catalog_index,
+            school_major_rows=school_major_rows,
+            university_id=university_id,
+            application_year=application_year,
+            source_revision_id=source_revision_id,
+            plan_rows=plan_rows,
+        )
+        national_definition = (
+            None
+            if table_definition is not None
+            else _resolve_national_catalog_definition(
+                source_name=source_name,
                 normalized_class_name=normalized,
-            ),
-            definition_scope={},
-            source_type=SOURCE_NATIONAL_CATALOG,
-            source_version=catalog.catalog_version,
-            input_sha256=_definition_input_sha256(
+                catalog=catalog,
+                complete_classes_by_name=complete_classes_by_name,
                 university_id=university_id,
                 application_year=application_year,
                 source_revision_id=source_revision_id,
-                normalized_class_name=normalized,
-                catalog=catalog,
                 plan_rows=plan_rows,
-                member_major_names=member_names,
-                evidence_summary=(
-                    f"国家目录 {catalog.catalog_version}"
-                    f" {class_definition.class_code}"
-                ),
-            ),
-            evidence=evidence,
+            )
         )
+        if scoped_definitions:
+            fallback = table_definition or national_definition
+            result[normalized] = list(scoped_definitions)
+            if fallback is not None:
+                result[normalized].append(fallback)
+            continue
+        if table_definition is not None:
+            result[normalized] = [table_definition]
+            continue
+        if national_definition is not None:
+            result[normalized] = [national_definition]
+            continue
+        remaining_names.append(normalized)
 
     fallback = resolve_major_classes(
         class_names=remaining_names,
@@ -1524,56 +1785,11 @@ def resolve_school_major_class_definitions(
                 evidence_summary=item.evidence_summary,
             ),
         }
-        local_note_rows = local_note_rows_by_class.get(normalized, [])
-        if item.status == UNRESOLVED and local_note_rows:
-            note_texts = list(
-                dict.fromkeys(
-                    str(row.get("major_note") or "").strip()
-                    for row in local_note_rows
-                    if str(row.get("major_note") or "").strip()
-                )
+        result[normalized] = [
+            MajorClassResolution(
+                **{**item.__dict__, **enrichment}
             )
-            local_evidence = [
-                {
-                    "kind": "LOCAL_MEMBER_NOTE",
-                    "source_text": note_text,
-                    "source_sha256": _sha256_text(note_text),
-                    "plan_rows": [
-                        _plan_row_evidence(row)
-                        for row in local_note_rows
-                        if str(row.get("major_note") or "").strip()
-                        == note_text
-                    ],
-                }
-                for note_text in note_texts
-            ]
-            enrichment.update(
-                {
-                    "evidence_summary": (
-                        "招生计划备注仅含局部说明，"
-                        "未形成完整成员列表：“"
-                        + "；".join(note_texts)
-                        + "”"
-                    ),
-                    "source_type": SOURCE_LOCAL_NOTE_ONLY,
-                    "source_version": _sha256_json(local_evidence),
-                    "evidence": local_evidence,
-                    "input_sha256": _definition_input_sha256(
-                        university_id=university_id,
-                        application_year=application_year,
-                        source_revision_id=source_revision_id,
-                        normalized_class_name=normalized,
-                        catalog=catalog,
-                        plan_rows=plan_rows,
-                        evidence_summary=(
-                            "招生计划备注仅含局部说明"
-                        ),
-                    ),
-                }
-            )
-        result[normalized] = MajorClassResolution(
-            **{**item.__dict__, **enrichment}
-        )
+        ]
     return result
 
 

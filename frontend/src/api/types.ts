@@ -862,6 +862,30 @@ export interface AdminCharterRuleSetRuleView {
   review_status: string;
 }
 
+export interface MajorClassMatchedPlanRow {
+  major_group: string;
+  major_code: string;
+  major_name: string;
+  match_kind: "CATEGORY" | "MEMBER";
+  matched_source_name?: string;
+  selected_resolution_id?: string;
+  selected_definition_key?: string;
+  selected_definition_scope?: Record<string, unknown>;
+}
+
+export interface MajorClassSelectedDefinition {
+  resolution_id: string;
+  definition_key: string;
+  definition_scope: Record<string, unknown>;
+  status: string;
+  source_type: string;
+  source_version?: string;
+  member_major_names: string[];
+  member_majors: MajorCatalogMember[];
+  evidence_summary: string;
+  matched_plan_rows: MajorClassMatchedPlanRow[];
+}
+
 export interface MajorClassDiagnostic {
   source_class_name: string;
   status: string;
@@ -879,14 +903,20 @@ export interface MajorClassDiagnostic {
   catalog_coverage_status?: string;
   source_type?: string;
   source_version?: string;
-  plan_applicability_status?: "APPLICABLE" | "NOT_APPLICABLE";
+  plan_applicability_status?:
+    | "APPLICABLE"
+    | "NOT_APPLICABLE"
+    | "CONFLICT";
   plan_applicability_reason?: string;
-  matched_plan_rows?: Array<{
+  matched_plan_rows?: MajorClassMatchedPlanRow[];
+  selected_definitions?: MajorClassSelectedDefinition[];
+  conflict?: boolean;
+  conflict_reason?: string;
+  conflict_plan_rows?: Array<{
     major_group: string;
     major_code: string;
     major_name: string;
-    match_kind: "CATEGORY" | "MEMBER";
-    matched_source_name?: string;
+    candidate_definition_keys: string[];
   }>;
 }
 

@@ -105,9 +105,10 @@ func (p *PostgresAdmin) ListMajorClassResolutions(
 		WITH ranked AS (
 		    SELECT resolution.*,
 		           ROW_NUMBER() OVER (
-		               PARTITION BY university_id, application_year,
-		                            normalized_class_name
-		               ORDER BY version DESC
+		               PARTITION BY university_id,
+		                            application_year,
+		                            definition_key
+		               ORDER BY version DESC, created_at DESC
 		           ) AS current_rank
 		    FROM major_class_resolution resolution
 		)
