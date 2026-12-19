@@ -68,6 +68,9 @@ EXCLUDED_PROVINCES
 
 ### 2.3 专业类别解析的目录身份
 
+专业类别解析的三层模型、自动发现、同名作用域和计划绑定细节见
+[专业类别程序化发现与三层解析契约](./major-category-discovery.md)。
+
 `major_class_resolution` 只有取得标准专业类代码时才能绑定
 `catalog_version + standard_class_code`。当证据不足以确定具体代码、状态为
 `UNRESOLVED`，或处置为 `CONFIRMED_NOT_OFFERED` 时，两者必须保持为空；不能仅因系统

@@ -27,6 +27,7 @@
 | [Evaluation and SLO Contract](./evaluation-slo-contract.md) | golden set、指标公式、基线、CI 与发布门禁 | 已确认 |
 | [Charter Rule Extraction Evaluation](./charter-rule-extraction-evaluation.md) | 规则抽取 golden set、影子差异、指标与版本化切换 | 已实现切片 |
 | [Charter Rule Extraction Efficiency](./charter-rule-extraction-efficiency.md) | 来源单元有界并发、失败隔离、批次检查点、恢复与独立预筛门禁 | 已实现，待按门禁启用 |
+| [Major Category Discovery](./major-category-discovery.md) | 国家目录、学校年度类别范围、官方目录发现与省份类别计划绑定 | 设计已确认 |
 | [Shared Official Policy Reference V1](./shared-official-policy-reference-v1.md) | 共享官方政策正文、完整条款索引、引用绑定与用户展示 | 设计已确认 |
 | [Operation Error Feedback Contract](./operation-error-feedback.md) | 操作失败弹窗、字段校验提示与后台状态异常的边界 | 已确认 |
 | [Security and Retention Contract](./security-retention-contract.md) | 身份授权、同意、敏感数据、删除与保留策略 | 已确认 |
