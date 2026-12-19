@@ -403,7 +403,13 @@ def load_current_major_class_resolutions(
                resolution.definition_scope,
                resolution.source_type,
                resolution.source_version,
-               resolution.input_sha256
+               resolution.input_sha256,
+               COALESCE(resolution.source_snapshot_id::text, '')
+                   AS source_snapshot_id,
+               COALESCE(
+                   resolution.source_extraction_run_id::text,
+                   ''
+               ) AS source_extraction_run_id
         FROM ranked resolution
         LEFT JOIN major_catalog_version catalog
           ON catalog.catalog_version = resolution.catalog_version
@@ -452,6 +458,12 @@ def load_current_major_class_resolutions(
             source_type=str(row["source_type"] or ""),
             source_version=str(row["source_version"] or ""),
             input_sha256=str(row["input_sha256"] or ""),
+            source_snapshot_id=str(
+                row["source_snapshot_id"] or ""
+            ),
+            source_extraction_run_id=str(
+                row["source_extraction_run_id"] or ""
+            ),
             evidence=[
                 dict(item)
                 for item in (row["evidence"] or [])
@@ -459,6 +471,162 @@ def load_current_major_class_resolutions(
             ],
         )
         result.setdefault(item.normalized_class_name, []).append(item)
+    return result
+
+
+def load_school_major_directory_candidates(
+    conn,
+    *,
+    university_id: int,
+    application_year: int,
+) -> list[major_class_resolution.SchoolDirectoryCandidate]:
+    rows = conn.execute(
+        """
+        WITH active_snapshots AS (
+            SELECT snapshot.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY snapshot.university_id,
+                                    snapshot.application_year,
+                                    snapshot.source_url
+                       ORDER BY snapshot.fetched_at DESC,
+                                snapshot.created_at DESC,
+                                snapshot.snapshot_id DESC
+                   ) AS snapshot_rank
+            FROM school_major_directory_snapshot snapshot
+            WHERE snapshot.university_id = %s
+              AND snapshot.application_year = %s
+        ),
+        ranked AS (
+            SELECT run.run_id,
+                   run.snapshot_id,
+                   run.extraction_method,
+                   run.parser_version,
+                   run.candidates,
+                   run.issues,
+                   snapshot.source_url,
+                   snapshot.source_version,
+                   snapshot.content_sha256,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY run.snapshot_id,
+                                    run.extraction_method
+                       ORDER BY run.created_at DESC,
+                                run.run_id DESC
+                   ) AS run_rank
+            FROM school_major_directory_extraction_run run
+            JOIN active_snapshots snapshot
+              ON snapshot.snapshot_id = run.snapshot_id
+            WHERE snapshot.snapshot_rank = 1
+              AND run.status IN ('PARSED', 'NEEDS_REVIEW')
+        )
+        SELECT run_id::text,
+               snapshot_id::text,
+               extraction_method,
+               parser_version,
+               candidates,
+               issues,
+               source_url,
+               source_version,
+               content_sha256::text
+        FROM ranked
+        WHERE run_rank = 1
+        ORDER BY snapshot_id,
+                 extraction_method,
+                 run_id
+        """,
+        (int(university_id), int(application_year)),
+    ).fetchall()
+    result: list[
+        major_class_resolution.SchoolDirectoryCandidate
+    ] = []
+    for row in rows:
+        run_issues = [
+            dict(issue)
+            for issue in (row["issues"] or [])
+            if isinstance(issue, Mapping)
+        ]
+        for raw_candidate in row["candidates"] or []:
+            if not isinstance(raw_candidate, Mapping):
+                continue
+            class_name = str(
+                raw_candidate.get("class_name") or ""
+            ).strip()
+            normalized_class_name = str(
+                raw_candidate.get("normalized_class_name") or ""
+            ).strip()
+            normalized_class_name = (
+                major_class_resolution.canonical_major_name(
+                    normalized_class_name or class_name
+                )
+            )
+            if not normalized_class_name:
+                continue
+            members: list[
+                major_class_resolution.SchoolDirectoryMember
+            ] = []
+            for raw_member in raw_candidate.get("members") or []:
+                if not isinstance(raw_member, Mapping):
+                    continue
+                school_name = str(
+                    raw_member.get("school_major_name") or ""
+                ).strip()
+                if not school_name:
+                    continue
+                members.append(
+                    major_class_resolution.SchoolDirectoryMember(
+                        national_major_code=str(
+                            raw_member.get("national_major_code")
+                            or ""
+                        ).strip(),
+                        school_major_name=school_name,
+                        base_major_name=str(
+                            raw_member.get("base_major_name") or ""
+                        ).strip(),
+                    )
+                )
+            candidate_issues = [
+                issue
+                for issue in run_issues
+                if (
+                    not str(issue.get("class_name") or "").strip()
+                    or major_class_resolution.canonical_major_name(
+                        issue.get("class_name")
+                    )
+                    == normalized_class_name
+                )
+            ]
+            result.append(
+                major_class_resolution.SchoolDirectoryCandidate(
+                    snapshot_id=str(row["snapshot_id"]),
+                    run_id=str(row["run_id"]),
+                    source_url=str(row["source_url"] or ""),
+                    source_version=str(
+                        row["source_version"] or ""
+                    ),
+                    content_sha256=str(
+                        row["content_sha256"] or ""
+                    ),
+                    parser_version=str(
+                        row["parser_version"] or ""
+                    ),
+                    extraction_method=str(
+                        row["extraction_method"] or ""
+                    ),
+                    class_name=class_name,
+                    normalized_class_name=normalized_class_name,
+                    complete=bool(
+                        raw_candidate.get("complete")
+                    ),
+                    members=tuple(members),
+                    evidence=tuple(
+                        dict(item)
+                        for item in (
+                            raw_candidate.get("evidence") or []
+                        )
+                        if isinstance(item, Mapping)
+                    ),
+                    issues=tuple(candidate_issues),
+                )
+            )
     return result
 
 
@@ -569,13 +737,15 @@ def _insert_resolution(
             supersedes_resolution_id, created_by, confirmed_by,
             confirmed_at, decision_note, definition_key,
             definition_scope, member_majors, source_type,
-            source_version, input_sha256
+            source_version, input_sha256,
+            source_snapshot_id, source_extraction_run_id
         ) VALUES (
             %s, %s, %s::uuid, %s, %s, %s, %s, NULLIF(%s, ''),
             %s, %s, %s, %s, %s, %s, %s, NULLIF(%s, '')::uuid,
             %s, %s,
             CASE WHEN %s = '' THEN NULL ELSE clock_timestamp() END,
-            %s, %s, %s, %s, %s, %s, %s
+            %s, %s, %s, %s, %s, %s, %s,
+            NULLIF(%s, '')::uuid, NULLIF(%s, '')::uuid
         )
         RETURNING resolution_id::text
         """,
@@ -606,6 +776,8 @@ def _insert_resolution(
             source_type,
             source_version,
             input_sha256,
+            str(item.source_snapshot_id or "").strip(),
+            str(item.source_extraction_run_id or "").strip(),
         ),
     ).fetchone()
     resolution_id = str(row["resolution_id"])
@@ -656,6 +828,13 @@ def ensure_major_class_resolutions(
         university_id=university_id,
         application_year=application_year,
     )
+    school_directory_candidates = (
+        load_school_major_directory_candidates(
+            conn,
+            university_id=university_id,
+            application_year=application_year,
+        )
+    )
     normalized_class_names = list(
         dict.fromkeys(
             name
@@ -680,6 +859,10 @@ def ensure_major_class_resolutions(
         major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_CONFLICT,
         major_class_resolution.SOURCE_PLAN_MEMBER_NOTE_AMBIGUOUS,
         major_class_resolution.SOURCE_LOCAL_NOTE_ONLY,
+        major_class_resolution.SOURCE_SCHOOL_DIRECTORY,
+        major_class_resolution.SOURCE_SCHOOL_DIRECTORY_CANDIDATE,
+        major_class_resolution.SOURCE_SCHOOL_DIRECTORY_CONFLICT,
+        major_class_resolution.SOURCE_SCHOOL_DIRECTORY_INCOMPLETE,
     }
     for name, items in current.items():
         global_school = [
@@ -710,6 +893,7 @@ def ensure_major_class_resolutions(
             school_major_rows=school_rows,
             plan_rows=plan_rows,
             confirmed_definitions=confirmed_definitions,
+            school_directory_candidates=school_directory_candidates,
         )
     )
     existing_by_key = {
@@ -721,8 +905,25 @@ def ensure_major_class_resolutions(
     for class_name, items in resolved.items():
         for item in items:
             key = (class_name, item.definition_key)
-            if key in existing_by_key:
-                continue
+            existing = existing_by_key.get(key)
+            if existing is not None:
+                is_official = str(item.source_type or "").startswith(
+                    "SCHOOL_DIRECTORY"
+                )
+                same_official = (
+                    is_official
+                    and existing.source_type == item.source_type
+                    and existing.status == item.status
+                    and existing.input_sha256 == item.input_sha256
+                    and list(existing.member_major_names)
+                    == list(item.member_major_names)
+                    and existing.source_snapshot_id
+                    == item.source_snapshot_id
+                    and existing.source_extraction_run_id
+                    == item.source_extraction_run_id
+                )
+                if not is_official or same_official:
+                    continue
             evidence = item.evidence or _evidence_for_resolution(
                 source_revision_id=source_revision_id,
                 member_names=item.member_major_names,
@@ -746,6 +947,13 @@ def ensure_major_class_resolutions(
                     "resolution_id": resolution_id,
                 }
             )
+            if existing is not None:
+                current[class_name] = [
+                    current_item
+                    for current_item in current.get(class_name, [])
+                    if current_item.definition_key
+                    != stored.definition_key
+                ]
             current.setdefault(class_name, []).append(stored)
             existing_by_key[key] = stored
     return current
@@ -871,6 +1079,12 @@ def decide_major_class_resolution(
         source_type="MANUAL_CONFIRMATION",
         source_version=str(source["source_version"] or ""),
         input_sha256=decision_input_sha256,
+        source_snapshot_id=str(
+            source.get("source_snapshot_id") or ""
+        ),
+        source_extraction_run_id=str(
+            source.get("source_extraction_run_id") or ""
+        ),
         evidence=evidence,
     )
     new_resolution_id = _insert_resolution(

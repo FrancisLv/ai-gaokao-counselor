@@ -38,6 +38,9 @@ import type {
   RuleExtractionSkill,
   RunEvent,
   RunView,
+  SchoolMajorDirectoryModelCandidate,
+  SchoolMajorDirectorySnapshot,
+  SchoolMajorDirectorySnapshotDetail,
   StructuredProfileForm,
   SessionSummary,
   WishlistDraft,
@@ -1205,6 +1208,87 @@ export async function decideAdminMajorClassResolution(input: {
     },
   );
   return parseResponse<AdminMajorClassResolution>(response);
+}
+
+export async function listAdminSchoolMajorDirectories(input: {
+  universityQuery?: string;
+  applicationYear?: number;
+  limit?: number;
+} = {}): Promise<SchoolMajorDirectorySnapshot[]> {
+  const query = new URLSearchParams();
+  if (input.universityQuery?.trim()) {
+    query.set("university_query", input.universityQuery.trim());
+  }
+  if ((input.applicationYear ?? 0) > 0) {
+    query.set("application_year", String(input.applicationYear));
+  }
+  if ((input.limit ?? 0) > 0) {
+    query.set("limit", String(input.limit));
+  }
+  const suffix = query.size > 0 ? `?${query}` : "";
+  const response = await fetch(
+    `/v1/admin/school-major-directories${suffix}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    items?: SchoolMajorDirectorySnapshot[];
+  }>(response);
+  return payload.items ?? [];
+}
+
+export async function getAdminSchoolMajorDirectory(
+  snapshotId: string,
+): Promise<SchoolMajorDirectorySnapshotDetail> {
+  const response = await fetch(
+    `/v1/admin/school-major-directories/${encodeURIComponent(snapshotId)}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<SchoolMajorDirectorySnapshotDetail>(response);
+}
+
+export async function importAdminSchoolMajorDirectory(input: {
+  universityId: number;
+  applicationYear: number;
+  fileName: string;
+  mediaType: string;
+  contentBase64: string;
+  sourceUrl: string;
+  sourceVersion?: string;
+  fetchedAt: string;
+}): Promise<SchoolMajorDirectorySnapshotDetail> {
+  const response = await fetch(
+    "/v1/admin/school-major-directories:import",
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        university_id: input.universityId,
+        application_year: input.applicationYear,
+        file_name: input.fileName,
+        media_type: input.mediaType,
+        content_base64: input.contentBase64,
+        source_url: input.sourceUrl,
+        source_version: input.sourceVersion ?? "",
+        fetched_at: input.fetchedAt,
+      }),
+    },
+  );
+  return parseResponse<SchoolMajorDirectorySnapshotDetail>(response);
+}
+
+export async function recordAdminSchoolMajorDirectoryModelCandidates(input: {
+  snapshotId: string;
+  candidates: SchoolMajorDirectoryModelCandidate[];
+}): Promise<SchoolMajorDirectorySnapshotDetail> {
+  const response = await fetch(
+    `/v1/admin/school-major-directories/${encodeURIComponent(input.snapshotId)}:model-candidates`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({ candidates: input.candidates }),
+    },
+  );
+  return parseResponse<SchoolMajorDirectorySnapshotDetail>(response);
 }
 
 export async function listAdminAcademicUnitResolutions(input: {

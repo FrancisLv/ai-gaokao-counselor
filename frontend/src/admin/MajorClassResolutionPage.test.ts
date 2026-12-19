@@ -94,6 +94,77 @@ const proposedAcademicUnit = {
   created_at: "2026-12-18T10:00:00Z",
 };
 
+const officialDirectoryDetail = {
+  snapshot_id: "snapshot-1",
+  university_id: 1676,
+  university_name: "北京工业大学",
+  application_year: 2025,
+  source_url:
+    "https://admissions.bjut.edu.cn/2025/major-directory.html",
+  source_version: "2025-v1",
+  fetched_at: "2026-12-19T08:00:00Z",
+  media_type: "text/html",
+  file_name: "major-directory.html",
+  content_sha256: "a".repeat(64),
+  content_size: 2048,
+  parser_version: "school-major-directory-v1",
+  latest_run_id: "run-1",
+  latest_extraction_method: "MODEL_ASSISTED",
+  latest_status: "NEEDS_REVIEW",
+  candidate_count: 1,
+  issue_count: 1,
+  raw_content_url:
+    "/v1/admin/school-major-directories/snapshot-1/raw",
+  created_by: "governor-1",
+  created_at: "2026-12-19T08:01:00Z",
+  runs: [
+    {
+      run_id: "run-1",
+      snapshot_id: "snapshot-1",
+      extraction_method: "MODEL_ASSISTED",
+      parser_version: "school-major-directory-v1",
+      status: "NEEDS_REVIEW",
+      candidates: [
+        {
+          class_name: "材料类",
+          normalized_class_name: "材料类",
+          complete: true,
+          members: [
+            {
+              national_major_code: "080401",
+              school_major_name: "材料科学与工程",
+              base_major_name: "材料科学与工程",
+            },
+            {
+              national_major_code: "080402T",
+              school_major_name: "材料物理",
+              base_major_name: "材料物理",
+            },
+          ],
+          evidence: [
+            {
+              quote: "材料类：包含专业：材料科学与工程、材料物理",
+              start_offset: 0,
+              end_offset: 63,
+              quote_sha256: "b".repeat(64),
+            },
+          ],
+          extraction_method: "MODEL_ASSISTED",
+        },
+      ],
+      issues: [
+        {
+          code: "NON_COMPLETE_MEMBER_NOTE",
+          message: "备注仅包含局部说明，不能作为完整成员定义",
+        },
+      ],
+      output_sha256: "c".repeat(64),
+      created_by: "governor-1",
+      created_at: "2026-12-19T08:02:00Z",
+    },
+  ],
+};
+
 describe("major class resolution page", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -532,6 +603,183 @@ describe("major class resolution page", () => {
 
     expect(decision).toMatchObject({ action: "CONFIRM" });
     expect(wrapper.text()).toContain("学院专业集合已确认");
+    wrapper.unmount();
+  });
+
+  it("shows official directory source, checksum, evidence and failures", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/major-class-resolutions.html?tab=official-directories&snapshot_id=snapshot-1",
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (
+          url.startsWith("/v1/admin/school-major-directories?")
+        ) {
+          return jsonResponse({
+            items: [officialDirectoryDetail],
+          });
+        }
+        if (
+          url ===
+          "/v1/admin/school-major-directories/snapshot-1"
+        ) {
+          return jsonResponse(officialDirectoryDetail);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("官方招生目录");
+    expect(wrapper.text()).toContain("北京工业大学 · 2025年");
+    expect(wrapper.text()).toContain("待人工核对");
+    expect(wrapper.text()).toContain(
+      "https://admissions.bjut.edu.cn/2025/major-directory.html",
+    );
+    expect(wrapper.text()).toContain("school-major-directory-v1");
+    expect(wrapper.text()).toContain("完整成员列表");
+    expect(wrapper.text()).toContain("材料科学与工程");
+    expect(wrapper.text()).toContain(
+      "材料类：包含专业：材料科学与工程、材料物理",
+    );
+    expect(wrapper.text()).toContain(
+      "备注仅包含局部说明，不能作为完整成员定义",
+    );
+    expect(
+      wrapper
+        .findAll('a.official-raw-link')
+        .some(
+          (link) =>
+            link.attributes("href") ===
+            "/v1/admin/school-major-directories/snapshot-1/raw",
+        ),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("uploads an official HTML snapshot with source metadata", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/major-class-resolutions.html?tab=official-directories",
+    );
+    let imported: Record<string, unknown> | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["DATA_GOVERNANCE"] });
+        }
+        if (
+          url.startsWith("/v1/admin/school-major-directories?")
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        if (
+          url.startsWith("/v1/admin/universities?")
+        ) {
+          return jsonResponse({
+            universities: [
+              {
+                university_id: 1676,
+                school_id: "10005",
+                name: "北京工业大学",
+                province: "北京",
+              },
+            ],
+          });
+        }
+        if (
+          url === "/v1/admin/school-major-directories:import"
+        ) {
+          imported = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse(officialDirectoryDetail);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+    await wrapper
+      .get(
+        'input[placeholder="输入学校名称，例如 北京工业大学"]',
+      )
+      .setValue("北京工业大学");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "查询学校")!
+      .trigger("click");
+    await flushPromises();
+    await wrapper
+      .findAll("button")
+      .find((button) =>
+        button.text().includes("北京工业大学 · 北京"),
+      )!
+      .trigger("click");
+
+    const sourceInput = wrapper.get(
+      'input[placeholder^="https://admissions.example.edu.cn"]',
+    );
+    await sourceInput.setValue(
+      "https://admissions.bjut.edu.cn/2025/directory.html",
+    );
+    await wrapper
+      .findAll("input")
+      .find(
+        (input) =>
+          input.attributes("placeholder") === "可选，例如 2025-v1",
+      )!
+      .setValue("2025-v1");
+    const fileInput = wrapper.get('input[type="file"]');
+    const file = new File(
+      ["<table><tr><td>材料类</td></tr></table>"],
+      "directory.html",
+      { type: "text/html" },
+    );
+    Object.defineProperty(fileInput.element, "files", {
+      value: [file],
+      configurable: true,
+    });
+    await fileInput.trigger("change");
+    expect(wrapper.text()).toContain("directory.html");
+    const importButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "保存快照并解析")!
+    expect(importButton.attributes("disabled")).toBeUndefined();
+    await wrapper
+      .get("form.official-directory-form")
+      .trigger("submit");
+    await vi.waitFor(() => {
+      expect(imported).not.toBeNull();
+    });
+    await flushPromises();
+
+    const importedBody = imported as Record<
+      string,
+      unknown
+    > | null;
+    expect(importedBody).toMatchObject({
+      university_id: 1676,
+      application_year: 2025,
+      file_name: "directory.html",
+      media_type: "text/html",
+      source_url:
+        "https://admissions.bjut.edu.cn/2025/directory.html",
+      source_version: "2025-v1",
+    });
+    expect(String(importedBody?.content_base64 ?? "")).not.toBe("");
+    expect(wrapper.text()).toContain("官方招生目录快照已保存");
     wrapper.unmount();
   });
 });

@@ -5600,9 +5600,265 @@ details[open] > .charter-details-summary::after {
   font-size: 22px;
 }
 
+.official-filter-note {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  padding: 0 10px;
+  border: 1px dashed #cbd6e4;
+  border-radius: 9px;
+  color: #718097;
+  font-size: 12px;
+}
+
+.official-directory-shell {
+  display: grid;
+  gap: 18px;
+}
+
+.official-directory-shell .admin-panel {
+  margin-bottom: 0;
+}
+
+.official-directory-upload {
+  display: grid;
+  gap: 14px;
+}
+
+.official-directory-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.official-directory-form label {
+  display: grid;
+  gap: 6px;
+  color: #53627a;
+  font-size: 13px;
+}
+
+.official-directory-form input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #cbd6e4;
+  border-radius: 9px;
+  background: #fff;
+  box-sizing: border-box;
+}
+
+.official-directory-form input[type="file"] {
+  padding: 7px;
+}
+
+.official-university-search {
+  display: flex;
+  gap: 8px;
+}
+
+.official-university-search input {
+  flex: 1;
+}
+
+.official-university-search button {
+  white-space: nowrap;
+}
+
+.official-university-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 4px;
+}
+
+.official-selected-source {
+  color: #52627a;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.official-upload-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.official-upload-actions small {
+  color: #718097;
+}
+
+.school-directory-card {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 18px;
+  border: 1px solid #d4deea;
+  border-radius: 15px;
+  background: #fff;
+  box-shadow: 0 8px 18px rgb(27 47 74 / 5%);
+}
+
+.school-directory-card[data-status="needs_review"],
+.school-directory-card[data-status="failed"] {
+  border-color: #e3bcb8;
+}
+
+.school-directory-card > header,
+.school-directory-run > header,
+.official-candidate-card > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.school-directory-card h3,
+.school-directory-run h3 {
+  margin: 3px 0 0;
+  font-size: 19px;
+}
+
+.school-directory-card small,
+.school-directory-run small {
+  color: #74839a;
+}
+
+.school-directory-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+  margin: 0;
+}
+
+.school-directory-meta div {
+  min-width: 0;
+}
+
+.school-directory-meta dt {
+  margin-bottom: 3px;
+  color: #718097;
+  font-size: 12px;
+}
+
+.school-directory-meta dd {
+  margin: 0;
+  color: #334b69;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.official-hash {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px !important;
+}
+
+.official-raw-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.official-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 16px;
+}
+
+.official-directory-detail {
+  display: grid;
+  gap: 14px;
+}
+
+.school-directory-run {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #d9e2ed;
+  border-radius: 13px;
+  background: #fbfcfe;
+}
+
+.official-issue-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.official-issue-list li {
+  padding: 9px 11px;
+  border: 1px solid #f0cbc7;
+  border-radius: 9px;
+  background: #fff7f6;
+  color: #8d3831;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.official-issue-list code {
+  margin-left: 6px;
+  color: #a14b43;
+  font-size: 11px;
+}
+
+.official-candidate-card {
+  display: grid;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid #dbe4ef;
+  border-radius: 11px;
+  background: #fff;
+}
+
+.official-candidate-card h4 {
+  margin: 0;
+  color: #223d60;
+  font-size: 16px;
+}
+
+.official-evidence {
+  display: grid;
+  gap: 5px;
+}
+
+.official-evidence blockquote {
+  margin: 0;
+  padding: 9px 11px;
+  border-left: 3px solid #7aa2d8;
+  border-radius: 0 8px 8px 0;
+  background: #f1f6fc;
+  color: #334b69;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.official-evidence small {
+  color: #7a899e;
+  font-size: 11px;
+}
+
 @media (max-width: 760px) {
   .major-class-resolution-filters {
     grid-template-columns: 1fr;
+  }
+
+  .official-directory-form,
+  .school-directory-meta {
+    grid-template-columns: 1fr;
+  }
+
+  .official-university-search,
+  .official-detail-actions,
+  .official-upload-actions {
+    align-items: stretch;
+    flex-direction: column;
   }
 
   .major-class-card > header,

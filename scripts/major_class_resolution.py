@@ -60,6 +60,10 @@ SOURCE_PLAN_MEMBER_NOTE_CONFLICT = "PLAN_MEMBER_NOTE_CONFLICT"
 SOURCE_PLAN_MEMBER_NOTE_AMBIGUOUS = "PLAN_MEMBER_NOTE_AMBIGUOUS"
 SOURCE_STRUCTURED_MEMBER_TABLE = "STRUCTURED_MEMBER_TABLE"
 SOURCE_LOCAL_NOTE_ONLY = "LOCAL_NOTE_ONLY"
+SOURCE_SCHOOL_DIRECTORY = "SCHOOL_DIRECTORY"
+SOURCE_SCHOOL_DIRECTORY_CANDIDATE = "SCHOOL_DIRECTORY_CANDIDATE"
+SOURCE_SCHOOL_DIRECTORY_CONFLICT = "SCHOOL_DIRECTORY_CONFLICT"
+SOURCE_SCHOOL_DIRECTORY_INCOMPLETE = "SCHOOL_DIRECTORY_INCOMPLETE"
 MAJOR_TYPES = frozenset({"BASIC", "SPECIAL", "STATE_CONTROLLED"})
 
 
@@ -121,6 +125,30 @@ class ConfirmedNotOffered:
 
 
 @dataclass(frozen=True)
+class SchoolDirectoryMember:
+    national_major_code: str
+    school_major_name: str
+    base_major_name: str = ""
+
+
+@dataclass(frozen=True)
+class SchoolDirectoryCandidate:
+    snapshot_id: str
+    run_id: str
+    source_url: str
+    source_version: str
+    content_sha256: str
+    parser_version: str
+    extraction_method: str
+    class_name: str
+    normalized_class_name: str
+    complete: bool
+    members: Sequence[SchoolDirectoryMember]
+    evidence: Sequence[Mapping[str, Any]] = ()
+    issues: Sequence[Mapping[str, Any]] = ()
+
+
+@dataclass(frozen=True)
 class MajorClassResolution:
     source_class_name: str
     normalized_class_name: str
@@ -141,6 +169,8 @@ class MajorClassResolution:
     source_type: str = ""
     source_version: str = ""
     input_sha256: str = ""
+    source_snapshot_id: str = ""
+    source_extraction_run_id: str = ""
     evidence: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -222,6 +252,7 @@ def _definition_input_sha256(
     plan_rows: Sequence[Mapping[str, Any]],
     member_major_names: Sequence[str] = (),
     evidence_summary: str = "",
+    source_evidence_sha256: str = "",
 ) -> str:
     relevant_plans = sorted(
         (
@@ -263,6 +294,9 @@ def _definition_input_sha256(
             ),
             "member_major_names": list(member_major_names),
             "evidence_summary": str(evidence_summary or ""),
+            "source_evidence_sha256": str(
+                source_evidence_sha256 or ""
+            ),
             "plan_rows": relevant_plans,
         }
     )
@@ -786,6 +820,408 @@ def _member_match_evidence(
             for code, name in match.candidates
         ],
     }
+
+
+def _school_directory_signature(
+    candidate: SchoolDirectoryCandidate,
+) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            {
+                name
+                for member in candidate.members
+                if (
+                    name := canonical_major_name(
+                        member.school_major_name
+                    )
+                )
+            }
+        )
+    )
+
+
+def _school_directory_candidate_order(
+    candidate: SchoolDirectoryCandidate,
+) -> tuple[Any, ...]:
+    return (
+        0
+        if candidate.extraction_method == "DETERMINISTIC_TABLE"
+        else 1,
+        str(candidate.snapshot_id or ""),
+        str(candidate.run_id or ""),
+        _school_directory_signature(candidate),
+    )
+
+
+def _school_directory_evidence_entry(
+    candidate: SchoolDirectoryCandidate,
+) -> dict[str, Any]:
+    return {
+        "kind": "SCHOOL_OFFICIAL_DIRECTORY",
+        "snapshot_id": str(candidate.snapshot_id or ""),
+        "run_id": str(candidate.run_id or ""),
+        "source_url": str(candidate.source_url or ""),
+        "source_version": str(candidate.source_version or ""),
+        "content_sha256": str(candidate.content_sha256 or ""),
+        "parser_version": str(candidate.parser_version or ""),
+        "extraction_method": str(
+            candidate.extraction_method or ""
+        ),
+        "class_name": str(candidate.class_name or ""),
+        "complete": bool(candidate.complete),
+        "members": [
+            {
+                "national_major_code": str(
+                    member.national_major_code or ""
+                ),
+                "school_major_name": canonical_major_name(
+                    member.school_major_name
+                ),
+                "base_major_name": base_major_name(
+                    member.base_major_name
+                    or member.school_major_name
+                ),
+            }
+            for member in candidate.members
+        ],
+        "evidence": [
+            dict(item)
+            for item in candidate.evidence
+            if isinstance(item, Mapping)
+        ],
+        "issues": [
+            dict(item)
+            for item in candidate.issues
+            if isinstance(item, Mapping)
+        ],
+    }
+
+
+def _school_directory_member_identities(
+    candidate: SchoolDirectoryCandidate,
+    *,
+    catalog: NationalCatalog | None,
+    catalog_index: tuple[
+        dict[str, list[tuple[str, str]]],
+        dict[str, list[tuple[str, str]]],
+        dict[str, list[tuple[str, str]]],
+    ],
+) -> list[dict[str, str]]:
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for member in candidate.members:
+        name = canonical_major_name(member.school_major_name)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        code = str(member.national_major_code or "").strip()
+        if not _NATIONAL_MAJOR_CODE.fullmatch(code):
+            code = ""
+        match = _match_national_major(
+            school_major_name=name,
+            national_major_code=code,
+            catalog=catalog,
+            catalog_index=catalog_index,
+        )
+        national_code = (
+            match.national_major_code
+            if match.status == "MATCHED"
+            and match.national_major_code
+            else code
+        )
+        national_name = (
+            match.national_major_name
+            if match.status == "MATCHED"
+            and match.national_major_name
+            else name
+        )
+        result.append(
+            {
+                "national_major_code": national_code,
+                "national_major_name": national_name,
+                "school_major_name": name,
+                "base_major_name": base_major_name(
+                    member.base_major_name or name
+                ),
+            }
+        )
+    return result
+
+
+def _resolve_school_directory_definition(
+    *,
+    source_name: str,
+    normalized_class_name: str,
+    candidates: Sequence[SchoolDirectoryCandidate],
+    catalog: NationalCatalog | None,
+    catalog_index: tuple[
+        dict[str, list[tuple[str, str]]],
+        dict[str, list[tuple[str, str]]],
+        dict[str, list[tuple[str, str]]],
+    ],
+    exact_class: NationalCatalogClass | None,
+    university_id: int,
+    application_year: int,
+    source_revision_id: str,
+    plan_rows: Sequence[Mapping[str, Any]],
+) -> MajorClassResolution:
+    ordered = sorted(
+        candidates,
+        key=_school_directory_candidate_order,
+    )
+    evidence = [
+        _school_directory_evidence_entry(candidate)
+        for candidate in ordered
+    ]
+    evidence_sha256 = _sha256_json(evidence)
+    primary = ordered[0]
+    primary_snapshot_id = str(primary.snapshot_id or "")
+    primary_run_id = str(primary.run_id or "")
+    standard_code = (
+        exact_class.class_code if exact_class else ""
+    )
+    standard_name = (
+        exact_class.class_name if exact_class else ""
+    )
+    source_version = (
+        str(primary.source_version or "").strip()
+        or str(primary.content_sha256 or "").strip()
+    )
+    definition_key = school_definition_key(
+        university_id=university_id,
+        application_year=application_year,
+        normalized_class_name=normalized_class_name,
+    )
+    complete_candidates = [
+        candidate
+        for candidate in ordered
+        if candidate.complete
+        and _school_directory_signature(candidate)
+    ]
+    complete_signatures = {
+        _school_directory_signature(candidate)
+        for candidate in complete_candidates
+    }
+    invalid_complete = any(
+        candidate.complete
+        and not _school_directory_signature(candidate)
+        for candidate in ordered
+    )
+    conflict = (
+        invalid_complete or len(complete_signatures) > 1
+    )
+
+    if len(complete_signatures) == 1 and not invalid_complete:
+        chosen_signature = next(iter(complete_signatures))
+        chosen_names = set(chosen_signature)
+        for candidate in ordered:
+            candidate_names = set(
+                _school_directory_signature(candidate)
+            )
+            if (
+                candidate_names
+                and not candidate_names.issubset(chosen_names)
+            ):
+                conflict = True
+                break
+
+    if conflict:
+        return MajorClassResolution(
+            source_class_name=source_name,
+            normalized_class_name=normalized_class_name,
+            status=UNRESOLVED,
+            standard_class_code=standard_code,
+            standard_class_name=standard_name,
+            member_major_names=[],
+            evidence_summary=(
+                "学校官方招生目录对"
+                f"“{normalized_class_name}”给出了冲突或"
+                "不完整的成员集合，不能自动选择"
+            ),
+            definition_key=definition_key,
+            definition_scope={},
+            source_type=SOURCE_SCHOOL_DIRECTORY_CONFLICT,
+            source_version=source_version,
+            source_snapshot_id=primary_snapshot_id,
+            source_extraction_run_id=primary_run_id,
+            input_sha256=_definition_input_sha256(
+                university_id=university_id,
+                application_year=application_year,
+                source_revision_id=source_revision_id,
+                normalized_class_name=normalized_class_name,
+                catalog=catalog,
+                plan_rows=plan_rows,
+                evidence_summary=(
+                    "学校官方招生目录成员冲突"
+                ),
+                source_evidence_sha256=evidence_sha256,
+            ),
+            evidence=evidence,
+        )
+
+    if len(complete_signatures) == 1:
+        selected = sorted(
+            complete_candidates,
+            key=_school_directory_candidate_order,
+        )[0]
+        members = _school_directory_member_identities(
+            selected,
+            catalog=catalog,
+            catalog_index=catalog_index,
+        )
+        member_names = [
+            item["school_major_name"] for item in members
+        ]
+        evidence_summary = (
+            "学校官方招生目录"
+            f"“{selected.source_url or '来源快照'}”"
+            f"明确列出“{normalized_class_name}”的"
+            f" {len(members)} 个成员专业"
+        )
+        return MajorClassResolution(
+            source_class_name=source_name,
+            normalized_class_name=normalized_class_name,
+            status=AUTO_VERIFIED,
+            standard_class_code=standard_code,
+            standard_class_name=standard_name,
+            member_major_names=member_names,
+            evidence_summary=evidence_summary,
+            member_majors=members,
+            definition_key=definition_key,
+            definition_scope={},
+            source_type=SOURCE_SCHOOL_DIRECTORY,
+            source_version=source_version,
+            source_snapshot_id=str(selected.snapshot_id or ""),
+            source_extraction_run_id=str(selected.run_id or ""),
+            input_sha256=_definition_input_sha256(
+                university_id=university_id,
+                application_year=application_year,
+                source_revision_id=source_revision_id,
+                normalized_class_name=normalized_class_name,
+                catalog=catalog,
+                plan_rows=plan_rows,
+                member_major_names=member_names,
+                evidence_summary=evidence_summary,
+                source_evidence_sha256=evidence_sha256,
+            ),
+            evidence=evidence,
+        )
+
+    partial_candidates = [
+        candidate
+        for candidate in ordered
+        if _school_directory_signature(candidate)
+    ]
+    partial_signatures = {
+        _school_directory_signature(candidate)
+        for candidate in partial_candidates
+    }
+    if len(partial_signatures) > 1:
+        return MajorClassResolution(
+            source_class_name=source_name,
+            normalized_class_name=normalized_class_name,
+            status=UNRESOLVED,
+            standard_class_code=standard_code,
+            standard_class_name=standard_name,
+            member_major_names=[],
+            evidence_summary=(
+                "学校官方招生目录仅提供多个不同的不完整"
+                f"“{normalized_class_name}”候选，无法形成唯一定义"
+            ),
+            definition_key=definition_key,
+            definition_scope={},
+            source_type=SOURCE_SCHOOL_DIRECTORY_CONFLICT,
+            source_version=source_version,
+            source_snapshot_id=primary_snapshot_id,
+            source_extraction_run_id=primary_run_id,
+            input_sha256=_definition_input_sha256(
+                university_id=university_id,
+                application_year=application_year,
+                source_revision_id=source_revision_id,
+                normalized_class_name=normalized_class_name,
+                catalog=catalog,
+                plan_rows=plan_rows,
+                evidence_summary="多个不完整官方目录候选",
+                source_evidence_sha256=evidence_sha256,
+            ),
+            evidence=evidence,
+        )
+
+    if not partial_candidates:
+        return MajorClassResolution(
+            source_class_name=source_name,
+            normalized_class_name=normalized_class_name,
+            status=UNRESOLVED,
+            standard_class_code=standard_code,
+            standard_class_name=standard_name,
+            member_major_names=[],
+            evidence_summary=(
+                "学校官方招生目录提到"
+                f"“{normalized_class_name}”，但未给出可核验的成员专业"
+            ),
+            definition_key=definition_key,
+            definition_scope={},
+            source_type=SOURCE_SCHOOL_DIRECTORY_INCOMPLETE,
+            source_version=source_version,
+            source_snapshot_id=primary_snapshot_id,
+            source_extraction_run_id=primary_run_id,
+            input_sha256=_definition_input_sha256(
+                university_id=university_id,
+                application_year=application_year,
+                source_revision_id=source_revision_id,
+                normalized_class_name=normalized_class_name,
+                catalog=catalog,
+                plan_rows=plan_rows,
+                evidence_summary="官方目录缺少成员专业",
+                source_evidence_sha256=evidence_sha256,
+            ),
+            evidence=evidence,
+        )
+
+    selected = sorted(
+        partial_candidates,
+        key=_school_directory_candidate_order,
+    )[0]
+    members = _school_directory_member_identities(
+        selected,
+        catalog=catalog,
+        catalog_index=catalog_index,
+    )
+    member_names = [
+        item["school_major_name"] for item in members
+    ]
+    evidence_summary = (
+        "学校官方招生目录仅给出"
+        f"“{normalized_class_name}”的不完整成员候选，需人工核对"
+    )
+    return MajorClassResolution(
+        source_class_name=source_name,
+        normalized_class_name=normalized_class_name,
+        status=PROPOSED,
+        standard_class_code=standard_code,
+        standard_class_name=standard_name,
+        member_major_names=member_names,
+        evidence_summary=evidence_summary,
+        member_majors=members,
+        definition_key=definition_key,
+        definition_scope={},
+        source_type=SOURCE_SCHOOL_DIRECTORY_CANDIDATE,
+        source_version=source_version,
+        source_snapshot_id=str(selected.snapshot_id or ""),
+        source_extraction_run_id=str(selected.run_id or ""),
+        input_sha256=_definition_input_sha256(
+            university_id=university_id,
+            application_year=application_year,
+            source_revision_id=source_revision_id,
+            normalized_class_name=normalized_class_name,
+            catalog=catalog,
+            plan_rows=plan_rows,
+            member_major_names=member_names,
+            evidence_summary=evidence_summary,
+            source_evidence_sha256=evidence_sha256,
+        ),
+        evidence=evidence,
+    )
 
 
 def _exact_catalog_class(
@@ -1535,6 +1971,9 @@ def resolve_school_major_class_definitions(
     ] | None = None,
     confirmed_not_offered: Mapping[str, ConfirmedNotOffered] | None = None,
     resolution_scope_key: str = "",
+    school_directory_candidates: Sequence[
+        SchoolDirectoryCandidate
+    ] = (),
 ) -> dict[str, list[MajorClassResolution]]:
     """Resolve school-year definitions through the confirmed public seam."""
     result: dict[str, list[MajorClassResolution]] = {}
@@ -1551,6 +1990,21 @@ def resolve_school_major_class_definitions(
         else {}
     )
     complete_classes_by_name: dict[str, list[NationalCatalogClass]] = {}
+    school_directory_by_class: dict[
+        str,
+        list[SchoolDirectoryCandidate],
+    ] = {}
+    for candidate in school_directory_candidates:
+        normalized_candidate_class = canonical_major_name(
+            candidate.normalized_class_name
+            or candidate.class_name
+        )
+        if not normalized_candidate_class:
+            continue
+        school_directory_by_class.setdefault(
+            normalized_candidate_class,
+            [],
+        ).append(candidate)
     if catalog is not None:
         for class_definition in catalog.classes:
             if not _complete_catalog_class(catalog, class_definition):
@@ -1606,6 +2060,46 @@ def resolve_school_major_class_definitions(
                 )
             ]
             continue
+        exact_class = _exact_catalog_class(catalog, normalized)
+        plan_notes, local_note_rows = _plan_member_notes_for_class(
+            normalized_class_name=normalized,
+            plan_rows=plan_rows,
+        )
+        scoped_definitions = _resolve_plan_note_definitions(
+            source_name=source_name,
+            normalized_class_name=normalized,
+            notes=plan_notes,
+            local_note_rows=local_note_rows,
+            catalog=catalog,
+            catalog_index=catalog_index,
+            exact_class=exact_class,
+            university_id=university_id,
+            application_year=application_year,
+            source_revision_id=source_revision_id,
+            plan_rows=plan_rows,
+        )
+        official_candidates = school_directory_by_class.get(
+            normalized,
+            [],
+        )
+        if official_candidates:
+            official_definition = (
+                _resolve_school_directory_definition(
+                    source_name=source_name,
+                    normalized_class_name=normalized,
+                    candidates=official_candidates,
+                    catalog=catalog,
+                    catalog_index=catalog_index,
+                    exact_class=exact_class,
+                    university_id=university_id,
+                    application_year=application_year,
+                    source_revision_id=source_revision_id,
+                    plan_rows=plan_rows,
+                )
+            )
+            result[normalized] = list(scoped_definitions)
+            result[normalized].append(official_definition)
+            continue
         confirmed = definitions.get(normalized)
         if confirmed is not None:
             confirmed_names = _member_names(
@@ -1649,24 +2143,6 @@ def resolve_school_major_class_definitions(
                 )
             ]
             continue
-        exact_class = _exact_catalog_class(catalog, normalized)
-        plan_notes, local_note_rows = _plan_member_notes_for_class(
-            normalized_class_name=normalized,
-            plan_rows=plan_rows,
-        )
-        scoped_definitions = _resolve_plan_note_definitions(
-            source_name=source_name,
-            normalized_class_name=normalized,
-            notes=plan_notes,
-            local_note_rows=local_note_rows,
-            catalog=catalog,
-            catalog_index=catalog_index,
-            exact_class=exact_class,
-            university_id=university_id,
-            application_year=application_year,
-            source_revision_id=source_revision_id,
-            plan_rows=plan_rows,
-        )
         table_definition = _resolve_structured_table_definition(
             source_name=source_name,
             normalized_class_name=normalized,

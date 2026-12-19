@@ -4,17 +4,24 @@ import { computed, onMounted, ref } from "vue";
 import {
   decideAdminAcademicUnitResolution,
   decideAdminMajorClassResolution,
+  getAdminSchoolMajorDirectory,
   GatewayError,
   getAdminSession,
+  importAdminSchoolMajorDirectory,
   listAdminAcademicUnitResolutions,
   listAdminMajorClassResolutions,
+  listAdminSchoolMajorDirectories,
+  searchCharterUniversities,
 } from "../api/gateway";
 import type {
   AcademicUnitPlanOffering,
   AdminAcademicUnitResolution,
   AdminMajorClassResolution,
   AdminSession,
+  CharterUniversity,
   MajorCatalogMember,
+  SchoolMajorDirectorySnapshot,
+  SchoolMajorDirectorySnapshotDetail,
 } from "../api/types";
 import OperationErrorDialog from "../components/OperationErrorDialog.vue";
 import {
@@ -25,12 +32,18 @@ import AdminHeader from "./AdminHeader.vue";
 import { humanizeReviewMessage } from "./charterRuleReviewModel";
 
 type DecisionAction = "ADJUST" | "NOT_OFFERED" | "DEFER";
-type ResolutionTab = "major-classes" | "academic-units";
+type ResolutionTab =
+  | "major-classes"
+  | "academic-units"
+  | "official-directories";
 type AcademicUnitDecisionAction = "ADJUST" | "NOT_OFFERED";
 
 const session = ref<AdminSession>({ roles: [] });
 const items = ref<AdminMajorClassResolution[]>([]);
 const academicUnitItems = ref<AdminAcademicUnitResolution[]>([]);
+const officialSnapshots = ref<SchoolMajorDirectorySnapshot[]>([]);
+const selectedOfficialSnapshot =
+  ref<SchoolMajorDirectorySnapshotDetail | null>(null);
 const activeTab = ref<ResolutionTab>("major-classes");
 const universityQuery = ref("");
 const applicationYear = ref("");
@@ -38,6 +51,16 @@ const statusFilter = ref("");
 const busy = ref(false);
 const notice = ref("");
 const authRequired = ref(false);
+const officialUniversityQuery = ref("");
+const officialUniversities = ref<CharterUniversity[]>([]);
+const selectedOfficialUniversity = ref<CharterUniversity | null>(null);
+const officialApplicationYear = ref("2025");
+const officialSourceUrl = ref("");
+const officialSourceVersion = ref("");
+const officialFetchedAt = ref(defaultFetchedAtValue());
+const officialFile = ref<File | null>(null);
+const officialFileInput = ref<HTMLInputElement | null>(null);
+const officialImporting = ref(false);
 const dialog = ref<{
   item: AdminMajorClassResolution;
   action: DecisionAction;
@@ -68,18 +91,23 @@ const {
 const canGovern = computed(() =>
   session.value.roles.includes("DATA_GOVERNANCE"),
 );
-const pendingCount = computed(
-  () =>
-    activeTab.value === "major-classes"
-      ? items.value.filter((item) =>
-          ["PROPOSED", "UNRESOLVED", "DEFERRED", "STALE"].includes(
-            item.status,
-          ),
-        ).length
-      : academicUnitItems.value.filter((item) =>
-          ["PROPOSED", "UNRESOLVED", "STALE"].includes(item.status),
-        ).length,
-);
+const pendingCount = computed(() => {
+  if (activeTab.value === "major-classes") {
+    return items.value.filter((item) =>
+      ["PROPOSED", "UNRESOLVED", "DEFERRED", "STALE"].includes(
+        item.status,
+      ),
+    ).length;
+  }
+  if (activeTab.value === "academic-units") {
+    return academicUnitItems.value.filter((item) =>
+      ["PROPOSED", "UNRESOLVED", "STALE"].includes(item.status),
+    ).length;
+  }
+  return officialSnapshots.value.filter(
+    (item) => item.latest_status !== "PARSED",
+  ).length;
+});
 const conflictingResolutionIds = computed(() => {
   const groups = new Map<string, AdminMajorClassResolution[]>();
   for (const item of items.value) {
@@ -109,23 +137,33 @@ const conflictingResolutionIds = computed(() => {
 });
 
 onMounted(() => {
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get("tab");
   activeTab.value =
-    new URLSearchParams(window.location.search).get("tab") ===
-    "academic-units"
+    tab === "academic-units"
       ? "academic-units"
-      : "major-classes";
-  void loadPage();
+      : tab === "official-directories"
+        ? "official-directories"
+        : "major-classes";
+  void loadPage(params.get("snapshot_id") ?? "");
 });
 
 function newKey(prefix: string): string {
   return `${prefix}:${crypto.randomUUID()}`;
 }
 
-async function loadPage(): Promise<void> {
+async function loadPage(snapshotId = ""): Promise<void> {
   busy.value = true;
   try {
     session.value = await getAdminSession();
     await loadItems();
+    if (
+      activeTab.value === "official-directories" &&
+      snapshotId.trim()
+    ) {
+      selectedOfficialSnapshot.value =
+        await getAdminSchoolMajorDirectory(snapshotId.trim());
+    }
   } catch (cause) {
     handleError(cause, "加载范围解析失败");
   } finally {
@@ -144,6 +182,15 @@ async function loadItems(): Promise<void> {
       });
     return;
   }
+  if (activeTab.value === "official-directories") {
+    officialSnapshots.value =
+      await listAdminSchoolMajorDirectories({
+        universityQuery: universityQuery.value,
+        applicationYear: Number(applicationYear.value) || 0,
+        limit: 200,
+      });
+    return;
+  }
   items.value = await listAdminMajorClassResolutions({
     universityQuery: universityQuery.value,
     applicationYear: Number(applicationYear.value) || 0,
@@ -156,11 +203,18 @@ async function selectTab(tab: ResolutionTab): Promise<void> {
   if (activeTab.value === tab || busy.value) return;
   activeTab.value = tab;
   statusFilter.value = "";
+  if (tab !== "official-directories") {
+    selectedOfficialSnapshot.value = null;
+  }
   const url = new URL(window.location.href);
   if (tab === "academic-units") {
     url.searchParams.set("tab", "academic-units");
+  } else if (tab === "official-directories") {
+    url.searchParams.set("tab", "official-directories");
+    url.searchParams.delete("snapshot_id");
   } else {
     url.searchParams.delete("tab");
+    url.searchParams.delete("snapshot_id");
   }
   window.history.replaceState(null, "", url);
   await applyFilters();
@@ -395,6 +449,228 @@ async function submitAcademicUnitDecision(): Promise<void> {
   }
 }
 
+function defaultFetchedAtValue(): string {
+  const now = new Date();
+  const local = new Date(
+    now.getTime() - now.getTimezoneOffset() * 60_000,
+  );
+  return local.toISOString().slice(0, 16);
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      resolve(
+        result.includes(",") ? result.split(",", 2)[1] : result,
+      );
+    };
+    reader.onerror = () =>
+      reject(reader.error ?? new Error("FILE_READ_FAILED"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function officialMediaType(fileName: string): string {
+  const extension = fileName.toLowerCase().split(".").pop();
+  if (extension === "pdf") return "application/pdf";
+  if (extension === "html" || extension === "htm") {
+    return "text/html";
+  }
+  return "text/plain";
+}
+
+function onOfficialFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  officialFile.value = input.files?.[0] ?? null;
+}
+
+async function searchOfficialUniversities(): Promise<void> {
+  const query = officialUniversityQuery.value.trim();
+  if (!query) {
+    officialUniversities.value = [];
+    return;
+  }
+  busy.value = true;
+  try {
+    officialUniversities.value =
+      await searchCharterUniversities(query);
+  } catch (cause) {
+    handleError(cause, "查询学校失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+function selectOfficialUniversity(
+  university: CharterUniversity,
+): void {
+  selectedOfficialUniversity.value = university;
+  officialUniversityQuery.value = university.name;
+  officialUniversities.value = [];
+}
+
+async function importOfficialDirectory(): Promise<void> {
+  if (!canGovern.value || officialImporting.value) return;
+  const university = selectedOfficialUniversity.value;
+  const file = officialFile.value;
+  const year = Number(officialApplicationYear.value);
+  const sourceUrl = officialSourceUrl.value.trim();
+  if (!university) {
+    showOperationError(
+      new Error("请先查询并选择学校。"),
+      "导入官方招生目录失败",
+    );
+    return;
+  }
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+    showOperationError(
+      new Error("请填写有效的报考年份。"),
+      "导入官方招生目录失败",
+    );
+    return;
+  }
+  if (!sourceUrl) {
+    showOperationError(
+      new Error("请填写官方来源 URL。"),
+      "导入官方招生目录失败",
+    );
+    return;
+  }
+  if (!file) {
+    showOperationError(
+      new Error("请选择 HTML、PDF 或 TXT 官方目录文件。"),
+      "导入官方招生目录失败",
+    );
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    showOperationError(
+      new Error("官方目录文件不能超过 20MB。"),
+      "导入官方招生目录失败",
+    );
+    return;
+  }
+  if (!officialFetchedAt.value) {
+    showOperationError(
+      new Error("请填写抓取时间。"),
+      "导入官方招生目录失败",
+    );
+    return;
+  }
+  officialImporting.value = true;
+  notice.value = "";
+  try {
+    const detail = await importAdminSchoolMajorDirectory({
+      universityId: university.university_id,
+      applicationYear: year,
+      fileName: file.name,
+      mediaType: officialMediaType(file.name),
+      contentBase64: await fileToBase64(file),
+      sourceUrl,
+      sourceVersion: officialSourceVersion.value.trim(),
+      fetchedAt: new Date(officialFetchedAt.value).toISOString(),
+    });
+    selectedOfficialSnapshot.value = detail;
+    officialSnapshots.value = await listAdminSchoolMajorDirectories({
+      universityQuery: universityQuery.value,
+      applicationYear: Number(applicationYear.value) || 0,
+      limit: 200,
+    });
+    officialFile.value = null;
+    if (officialFileInput.value) {
+      officialFileInput.value.value = "";
+    }
+    notice.value =
+      detail.latest_status === "PARSED"
+        ? "官方招生目录快照已保存，成员证据已解析。"
+        : "官方招生目录快照已保存，但需要人工核对解析状态和失败原因。";
+  } catch (cause) {
+    handleError(cause, "导入官方招生目录失败");
+  } finally {
+    officialImporting.value = false;
+  }
+}
+
+async function openOfficialSnapshot(snapshotId: string): Promise<void> {
+  busy.value = true;
+  try {
+    selectedOfficialSnapshot.value =
+      await getAdminSchoolMajorDirectory(snapshotId);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", "official-directories");
+    url.searchParams.set("snapshot_id", snapshotId);
+    window.history.replaceState(null, "", url);
+  } catch (cause) {
+    handleError(cause, "加载官方目录快照失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+function closeOfficialSnapshot(): void {
+  selectedOfficialSnapshot.value = null;
+  const url = new URL(window.location.href);
+  url.searchParams.delete("snapshot_id");
+  window.history.replaceState(null, "", url);
+}
+
+function officialRawURL(snapshot: SchoolMajorDirectorySnapshot): string {
+  return (
+    snapshot.raw_content_url ||
+    `/v1/admin/school-major-directories/${encodeURIComponent(snapshot.snapshot_id)}/raw`
+  );
+}
+
+function formatDateTime(value?: string): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) {
+    return `${(value / 1024).toFixed(1)} KB`;
+  }
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function officialSnapshotStatusLabel(status?: string): string {
+  return (
+    {
+      PARSED: "已解析",
+      NEEDS_REVIEW: "待人工核对",
+      FAILED: "解析失败",
+    }[status ?? ""] ?? "尚无解析结果"
+  );
+}
+
+function officialSnapshotStatusTone(status?: string): string {
+  return (
+    {
+      PARSED: "success",
+      NEEDS_REVIEW: "warning",
+      FAILED: "danger",
+    }[status ?? ""] ?? "neutral"
+  );
+}
+
+function extractionMethodLabel(method?: string): string {
+  return (
+    {
+      DETERMINISTIC_TABLE: "确定性表格解析",
+      MODEL_ASSISTED: "模型辅助（逐字证据校验）",
+      HYBRID: "确定性 + 模型混合解析",
+    }[method ?? ""] ??
+    method ??
+    ""
+  );
+}
+
 function academicUnitStatusLabel(
   status: AdminAcademicUnitResolution["status"],
 ): string {
@@ -495,6 +771,10 @@ function resolutionSourceLabel(value?: string): string {
       MANUAL_CONFIRMATION: "人工确认",
       CONFIRMED_NOT_OFFERED: "人工确认未投放",
       LOCAL_NOTE_ONLY: "局部备注（不完整）",
+      SCHOOL_DIRECTORY: "学校官方招生目录",
+      SCHOOL_DIRECTORY_CANDIDATE: "官方目录不完整候选",
+      SCHOOL_DIRECTORY_CONFLICT: "官方目录冲突",
+      SCHOOL_DIRECTORY_INCOMPLETE: "官方目录证据不足",
       LEGACY: "历史解析",
     }[value ?? ""] ??
     value ??
@@ -554,6 +834,8 @@ function resolutionConflictLabel(
         "冲突：同一计划行作用域下存在多个不同定义，当前省份不能启用。",
       PLAN_MEMBER_NOTE_AMBIGUOUS:
         "冲突：成员无法唯一定位到国家目录，当前省份不能启用。",
+      SCHOOL_DIRECTORY_CONFLICT:
+        "冲突：学校官方招生目录对同一类别给出了不同或不足的成员集合。",
     }[sourceType ?? ""] ?? ""
   );
 }
@@ -609,6 +891,13 @@ function actionSubmitLabel(action: DecisionAction): string {
       >
         校内教学单位
       </button>
+      <button
+        type="button"
+        :class="{ active: activeTab === 'official-directories' }"
+        @click="selectTab('official-directories')"
+      >
+        官方招生目录
+      </button>
     </nav>
 
     <p v-if="authRequired" class="admin-alert error">
@@ -643,6 +932,7 @@ function actionSubmitLabel(action: DecisionAction): string {
       <label>
         状态
         <select
+          v-if="activeTab !== 'official-directories'"
           v-model="statusFilter"
           @change="applyFilters"
         >
@@ -663,6 +953,9 @@ function actionSubmitLabel(action: DecisionAction): string {
             <option value="AUTO_VERIFIED">官方证据已核验</option>
           </template>
         </select>
+        <span v-else class="official-filter-note">
+          按解析状态在下方查看
+        </span>
       </label>
       <button
         type="button"
@@ -733,6 +1026,14 @@ function actionSubmitLabel(action: DecisionAction): string {
           </span>
           <span v-if="item.source_type">
             解析来源 {{ resolutionSourceLabel(item.source_type) }}
+          </span>
+          <span v-if="item.source_snapshot_id">
+            官方快照
+            <a
+              :href="`/admin/major-class-resolutions.html?tab=official-directories&snapshot_id=${encodeURIComponent(item.source_snapshot_id)}`"
+            >
+              查看来源与证据
+            </a>
           </span>
           <span>
             作用域
@@ -936,6 +1237,399 @@ function actionSubmitLabel(action: DecisionAction): string {
         </footer>
       </article>
     </section>
+
+    <div
+      v-if="!authRequired && activeTab === 'official-directories'"
+      class="official-directory-shell"
+    >
+      <section class="admin-panel official-directory-upload">
+        <header class="charter-panel-header">
+          <div>
+            <span class="panel-kicker">官方证据</span>
+            <h2>导入学校官方招生目录快照</h2>
+          </div>
+          <span class="admin-status" data-tone="neutral">
+            原始文件不可变保存
+          </span>
+        </header>
+        <p class="major-class-note">
+          仅接受教育部、省级考试机构或学校官网域名下的 HTTPS 来源。
+          支持 HTML、PDF、TXT；系统不会自动访问外网。
+        </p>
+
+        <form
+          class="official-directory-form"
+          @submit.prevent="importOfficialDirectory"
+        >
+          <label>
+            学校
+            <div class="official-university-search">
+              <input
+                v-model="officialUniversityQuery"
+                type="search"
+                placeholder="输入学校名称，例如 北京工业大学"
+                @keydown.enter.prevent="searchOfficialUniversities"
+              />
+              <button
+                type="button"
+                class="admin-secondary-button"
+                :disabled="busy || !officialUniversityQuery.trim()"
+                @click="searchOfficialUniversities"
+              >
+                查询学校
+              </button>
+            </div>
+            <span
+              v-if="selectedOfficialUniversity"
+              class="official-selected-source"
+            >
+              已选择：{{ selectedOfficialUniversity.name }}（ID
+              {{ selectedOfficialUniversity.university_id }}）
+            </span>
+            <div
+              v-if="officialUniversities.length"
+              class="official-university-results"
+            >
+              <button
+                v-for="university in officialUniversities"
+                :key="university.university_id"
+                type="button"
+                class="admin-secondary-button"
+                @click="selectOfficialUniversity(university)"
+              >
+                {{ university.name }} ·
+                {{ university.province || "省份未知" }}
+              </button>
+            </div>
+          </label>
+          <label>
+            报考年份
+            <input
+              v-model="officialApplicationYear"
+              type="number"
+              min="2000"
+              max="2100"
+              required
+            />
+          </label>
+          <label>
+            官方来源 URL
+            <input
+              v-model="officialSourceUrl"
+              type="url"
+              placeholder="https://admissions.example.edu.cn/..."
+              required
+            />
+          </label>
+          <label>
+            来源版本
+            <input
+              v-model="officialSourceVersion"
+              type="text"
+              placeholder="可选，例如 2025-v1"
+            />
+          </label>
+          <label>
+            抓取时间
+            <input
+              v-model="officialFetchedAt"
+              type="datetime-local"
+              required
+            />
+          </label>
+          <label>
+            官方目录文件
+            <input
+              ref="officialFileInput"
+              type="file"
+              accept=".html,.htm,.pdf,.txt,text/html,application/pdf,text/plain"
+              @change="onOfficialFileChange"
+            />
+            <span v-if="officialFile" class="official-selected-source">
+              {{ officialFile.name }} · {{ formatBytes(officialFile.size) }}
+            </span>
+          </label>
+          <div class="official-upload-actions">
+            <button
+              type="submit"
+              class="admin-primary-button"
+              :disabled="
+                busy ||
+                officialImporting ||
+                !canGovern ||
+                !selectedOfficialUniversity ||
+                !officialFile
+              "
+            >
+              {{
+                officialImporting
+                  ? "正在保存并解析…"
+                  : "保存快照并解析"
+              }}
+            </button>
+            <small v-if="!canGovern">
+              当前账号没有数据治理权限，只能查看。
+            </small>
+          </div>
+        </form>
+      </section>
+
+      <section class="admin-panel">
+        <header class="charter-panel-header">
+          <div>
+            <span class="panel-kicker">快照列表</span>
+            <h2>{{ officialSnapshots.length }} 份官方招生目录</h2>
+          </div>
+          <span
+            class="admin-status"
+            :data-tone="pendingCount ? 'warning' : 'success'"
+          >
+            {{ pendingCount }} 份需要关注
+          </span>
+        </header>
+
+        <div
+          v-if="!officialSnapshots.length"
+          class="major-class-empty"
+        >
+          尚未导入学校官方招生目录快照。
+        </div>
+
+        <article
+          v-for="snapshot in officialSnapshots"
+          :key="snapshot.snapshot_id"
+          class="school-directory-card"
+          :data-status="snapshot.latest_status.toLowerCase()"
+        >
+          <header>
+            <div>
+              <small>
+                {{ snapshot.university_name }} ·
+                {{ snapshot.application_year }}年 ·
+                {{ snapshot.source_version }}
+              </small>
+              <h3>{{ snapshot.file_name || "未命名官方目录" }}</h3>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="
+                officialSnapshotStatusTone(snapshot.latest_status)
+              "
+            >
+              {{ officialSnapshotStatusLabel(snapshot.latest_status) }}
+            </span>
+          </header>
+
+          <dl class="school-directory-meta">
+            <div>
+              <dt>官方来源</dt>
+              <dd>
+                <a
+                  :href="snapshot.source_url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {{ snapshot.source_url }}
+                </a>
+              </dd>
+            </div>
+            <div>
+              <dt>抓取时间</dt>
+              <dd>{{ formatDateTime(snapshot.fetched_at) }}</dd>
+            </div>
+            <div>
+              <dt>文件</dt>
+              <dd>
+                {{ snapshot.media_type }} ·
+                {{ formatBytes(snapshot.content_size) }}
+              </dd>
+            </div>
+            <div>
+              <dt>内容哈希</dt>
+              <dd class="official-hash">
+                {{ snapshot.content_sha256 }}
+              </dd>
+            </div>
+            <div>
+              <dt>解析器</dt>
+              <dd>{{ snapshot.parser_version }}</dd>
+            </div>
+            <div>
+              <dt>解析结果</dt>
+              <dd>
+                {{
+                  extractionMethodLabel(
+                    snapshot.latest_extraction_method,
+                  )
+                }}
+                · {{ snapshot.candidate_count }} 个候选 ·
+                {{ snapshot.issue_count }} 个问题
+              </dd>
+            </div>
+          </dl>
+
+          <footer class="major-class-actions">
+            <button
+              type="button"
+              class="admin-primary-button"
+              :disabled="busy"
+              @click="openOfficialSnapshot(snapshot.snapshot_id)"
+            >
+              查看成员证据与状态
+            </button>
+            <a
+              class="admin-secondary-button official-raw-link"
+              :href="officialRawURL(snapshot)"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              打开原始快照
+            </a>
+          </footer>
+        </article>
+      </section>
+
+      <section
+        v-if="selectedOfficialSnapshot"
+        class="admin-panel official-directory-detail"
+      >
+        <header class="charter-panel-header">
+          <div>
+            <span class="panel-kicker">快照详情</span>
+            <h2>
+              {{ selectedOfficialSnapshot.university_name }} ·
+              {{ selectedOfficialSnapshot.application_year }}年
+            </h2>
+            <p class="major-class-note">
+              {{ selectedOfficialSnapshot.source_url }}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="admin-secondary-button"
+            @click="closeOfficialSnapshot"
+          >
+            收起详情
+          </button>
+        </header>
+
+        <div class="official-detail-actions">
+          <a
+            class="admin-secondary-button official-raw-link"
+            :href="officialRawURL(selectedOfficialSnapshot)"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            打开不可变原始快照
+          </a>
+          <span class="official-selected-source">
+            SHA-256 {{ selectedOfficialSnapshot.content_sha256 }}
+          </span>
+        </div>
+
+        <div
+          v-if="!selectedOfficialSnapshot.runs.length"
+          class="major-class-empty"
+        >
+          该快照尚无解析运行记录。
+        </div>
+
+        <article
+          v-for="run in selectedOfficialSnapshot.runs"
+          :key="run.run_id"
+          class="school-directory-run"
+        >
+          <header>
+            <div>
+              <small>
+                运行 {{ run.run_id }} · {{ formatDateTime(run.created_at) }}
+              </small>
+              <h3>{{ extractionMethodLabel(run.extraction_method) }}</h3>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="officialSnapshotStatusTone(run.status)"
+            >
+              {{ officialSnapshotStatusLabel(run.status) }}
+            </span>
+          </header>
+
+          <div class="major-class-impact">
+            <span>解析器 {{ run.parser_version }}</span>
+            <span>{{ run.candidates.length }} 个类别候选</span>
+            <span>{{ run.issues.length }} 个问题</span>
+            <span>输出哈希 {{ run.output_sha256.slice(0, 12) }}…</span>
+          </div>
+
+          <ul
+            v-if="run.issues.length"
+            class="official-issue-list"
+          >
+            <li
+              v-for="(issue, index) in run.issues"
+              :key="`${issue.code}:${issue.class_name ?? ''}:${index}`"
+            >
+              <strong>{{ issue.class_name || "整体解析" }}</strong>
+              {{ issue.message }}
+              <code>{{ issue.code }}</code>
+            </li>
+          </ul>
+
+          <p
+            v-if="!run.candidates.length"
+            class="major-class-note"
+          >
+            该运行没有生成成员候选，请根据上方失败原因补充或修正官方材料。
+          </p>
+
+          <div
+            v-for="candidate in run.candidates"
+            :key="`${candidate.normalized_class_name}:${candidate.extraction_method}`"
+            class="official-candidate-card"
+          >
+            <header>
+              <h4>{{ candidate.normalized_class_name }}</h4>
+              <span
+                class="admin-status"
+                :data-tone="candidate.complete ? 'success' : 'warning'"
+              >
+                {{
+                  candidate.complete
+                    ? "完整成员列表"
+                    : "不完整候选，需核对"
+                }}
+              </span>
+            </header>
+            <div class="major-name-chips">
+              <span
+                v-for="member in candidate.members"
+                :key="
+                  `${member.national_major_code ?? ''}:${member.school_major_name}`
+                "
+              >
+                {{
+                  member.national_major_code
+                    ? `${member.national_major_code} · ${member.school_major_name}`
+                    : member.school_major_name
+                }}
+              </span>
+            </div>
+            <div
+              v-for="(evidence, index) in candidate.evidence"
+              :key="`${evidence.start_offset}:${evidence.quote_sha256}`"
+              class="official-evidence"
+            >
+              <blockquote>{{ evidence.quote }}</blockquote>
+              <small>
+                证据 {{ index + 1 }} · UTF-8 字节偏移
+                {{ evidence.start_offset }}–{{ evidence.end_offset }} ·
+                SHA-256 {{ evidence.quote_sha256.slice(0, 12) }}…
+              </small>
+            </div>
+          </div>
+        </article>
+      </section>
+    </div>
 
     <div
       v-if="dialog"

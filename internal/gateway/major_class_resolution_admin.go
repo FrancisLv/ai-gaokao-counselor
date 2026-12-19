@@ -45,6 +45,8 @@ type MajorClassResolution struct {
 	SourceType            string               `json:"source_type"`
 	SourceVersion         string               `json:"source_version"`
 	InputSHA256           string               `json:"input_sha256"`
+	SourceSnapshotID      string               `json:"source_snapshot_id"`
+	SourceExtractionRunID string               `json:"source_extraction_run_id"`
 	ResolutionScopeKey    string               `json:"resolution_scope_key"`
 	Version               int                  `json:"version"`
 	ImpactRuleCount       int                  `json:"impact_rule_count"`
@@ -173,7 +175,12 @@ func (p *PostgresAdmin) ListMajorClassResolutions(
 		       resolution.definition_scope::text,
 		       resolution.source_type,
 		       resolution.source_version,
-		       resolution.input_sha256
+		       resolution.input_sha256,
+		       COALESCE(resolution.source_snapshot_id::text, ''),
+		       COALESCE(
+		           resolution.source_extraction_run_id::text,
+		           ''
+		       )
 		FROM ranked resolution
 		JOIN university ON university.id = resolution.university_id
 		LEFT JOIN major_catalog_version catalog
@@ -309,9 +316,11 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 		definitionScopeJSON = "{}"
 	}
 	hashPayload, err := json.Marshal(map[string]any{
-		"source_evidence_sha256": source.EvidenceSHA256,
-		"member_major_names":     members,
-		"decision_note":          strings.TrimSpace(input.Note),
+		"source_evidence_sha256":   source.EvidenceSHA256,
+		"member_major_names":       members,
+		"decision_note":            strings.TrimSpace(input.Note),
+		"source_snapshot_id":       source.SourceSnapshotID,
+		"source_extraction_run_id": source.SourceExtractionRunID,
 	})
 	if err != nil {
 		return MajorClassResolution{}, err
@@ -349,12 +358,14 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 		    supersedes_resolution_id, created_by,
 		    confirmed_by, confirmed_at, decision_note,
 		    definition_key, definition_scope, member_majors,
-		    source_type, source_version, input_sha256
+		    source_type, source_version, input_sha256,
+		    source_snapshot_id, source_extraction_run_id
 		) VALUES (
 		    $1, $2, $3::uuid, $4, $5, $6, $7, $8, $9,
 		    $10, $11::jsonb, $12, $13, $14, $15,
 		    $16::uuid, $17, $18, clock_timestamp(), $19,
-		    $20, $21::jsonb, $22::jsonb, $23, $24, $25
+		    $20, $21::jsonb, $22::jsonb, $23, $24, $25,
+		    $26::uuid, $27::uuid
 		)
 		RETURNING resolution_id::text`,
 		source.UniversityID,
@@ -385,6 +396,8 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 			source.CatalogVersion,
 		),
 		hex.EncodeToString(inputHash[:]),
+		majorClassNullableString(source.SourceSnapshotID),
+		majorClassNullableString(source.SourceExtractionRunID),
 	).Scan(&newResolutionID); err != nil {
 		return MajorClassResolution{}, err
 	}
@@ -454,7 +467,9 @@ func loadMajorClassResolutionForDecision(
 		       member_majors::text,
 		       definition_key,
 		       definition_scope::text,
-		       source_type, source_version, input_sha256
+		       source_type, source_version, input_sha256,
+		       COALESCE(source_snapshot_id::text, ''),
+		       COALESCE(source_extraction_run_id::text, '')
 		FROM major_class_resolution
 		WHERE resolution_id = $1::uuid
 		FOR UPDATE`,
@@ -482,6 +497,8 @@ func loadMajorClassResolutionForDecision(
 		&item.SourceType,
 		&item.SourceVersion,
 		&item.InputSHA256,
+		&item.SourceSnapshotID,
+		&item.SourceExtractionRunID,
 	)
 	return item, err
 }
@@ -619,6 +636,8 @@ func scanMajorClassResolution(
 		&item.SourceType,
 		&item.SourceVersion,
 		&item.InputSHA256,
+		&item.SourceSnapshotID,
+		&item.SourceExtractionRunID,
 	)
 	if err != nil {
 		return MajorClassResolution{}, err

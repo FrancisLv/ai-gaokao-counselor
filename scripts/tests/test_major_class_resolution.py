@@ -1032,6 +1032,314 @@ class MajorClassResolutionTests(unittest.TestCase):
             ],
         )
 
+    def test_official_school_directory_overrides_lower_priority_evidence(
+        self,
+    ) -> None:
+        official = major_class_resolution.SchoolDirectoryCandidate(
+            snapshot_id="snapshot-1",
+            run_id="run-1",
+            source_url="https://admissions.example.edu.cn/directory",
+            source_version="2025-v1",
+            content_sha256="a" * 64,
+            parser_version="school-major-directory-v1",
+            extraction_method="DETERMINISTIC_TABLE",
+            class_name="计算机类",
+            normalized_class_name="计算机类",
+            complete=True,
+            members=(
+                major_class_resolution.SchoolDirectoryMember(
+                    national_major_code="080901",
+                    school_major_name="计算机科学与技术",
+                    base_major_name="计算机科学与技术",
+                ),
+                major_class_resolution.SchoolDirectoryMember(
+                    national_major_code="080902",
+                    school_major_name="软件工程",
+                    base_major_name="软件工程",
+                ),
+            ),
+            evidence=(
+                {
+                    "quote": "计算机类 | 计算机科学与技术、软件工程",
+                    "start_offset": 0,
+                    "end_offset": 29,
+                    "quote_sha256": "b" * 64,
+                },
+            ),
+        )
+        catalog = major_class_resolution.NationalCatalog(
+            catalog_version="cn-undergraduate-2025-full-v1",
+            effective_year=2025,
+            source_uri="https://www.moe.gov.cn/catalog/2025",
+            content_sha256="d" * 64,
+            coverage_status="COMPLETE",
+            classes=(
+                major_class_resolution.NationalCatalogClass(
+                    class_code="0809",
+                    class_name="计算机类",
+                    members=(
+                        major_class_resolution.NationalCatalogMajor(
+                            major_code="080901",
+                            major_name="计算机科学与技术",
+                            major_type="BASIC",
+                            member_order=1,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["计算机类"],
+            catalog=catalog,
+            school_major_rows=self.rows,
+            school_directory_candidates=[official],
+        )["计算机类"][0]
+
+        self.assertEqual(result.status, "AUTO_VERIFIED")
+        self.assertEqual(
+            result.source_type,
+            major_class_resolution.SOURCE_SCHOOL_DIRECTORY,
+        )
+        self.assertEqual(
+            result.member_major_names,
+            ["计算机科学与技术", "软件工程"],
+        )
+        self.assertEqual(result.source_snapshot_id, "snapshot-1")
+        self.assertEqual(result.source_extraction_run_id, "run-1")
+        self.assertEqual(
+            result.evidence[0]["snapshot_id"],
+            "snapshot-1",
+        )
+
+    def test_official_school_directory_conflict_blocks_lower_fallback(
+        self,
+    ) -> None:
+        first = major_class_resolution.SchoolDirectoryCandidate(
+            snapshot_id="snapshot-1",
+            run_id="run-1",
+            source_url="https://admissions.example.edu.cn/a",
+            source_version="a",
+            content_sha256="a" * 64,
+            parser_version="school-major-directory-v1",
+            extraction_method="DETERMINISTIC_TABLE",
+            class_name="计算机类",
+            normalized_class_name="计算机类",
+            complete=True,
+            members=(
+                major_class_resolution.SchoolDirectoryMember(
+                    national_major_code="",
+                    school_major_name="计算机科学与技术",
+                    base_major_name="计算机科学与技术",
+                ),
+            ),
+            evidence=({"quote": "计算机类：计算机科学与技术"},),
+        )
+        second = major_class_resolution.SchoolDirectoryCandidate(
+            snapshot_id="snapshot-2",
+            run_id="run-2",
+            source_url="https://admissions.example.edu.cn/b",
+            source_version="b",
+            content_sha256="c" * 64,
+            parser_version="school-major-directory-v1",
+            extraction_method="DETERMINISTIC_TABLE",
+            class_name="计算机类",
+            normalized_class_name="计算机类",
+            complete=True,
+            members=(
+                major_class_resolution.SchoolDirectoryMember(
+                    national_major_code="",
+                    school_major_name="软件工程",
+                    base_major_name="软件工程",
+                ),
+            ),
+            evidence=({"quote": "计算机类：软件工程"},),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["计算机类"],
+            catalog=None,
+            school_major_rows=self.rows,
+            school_directory_candidates=[first, second],
+        )["计算机类"][0]
+
+        self.assertEqual(result.status, "UNRESOLVED")
+        self.assertEqual(
+            result.source_type,
+            major_class_resolution.SOURCE_SCHOOL_DIRECTORY_CONFLICT,
+        )
+        self.assertEqual(result.member_major_names, [])
+
+    def test_incomplete_official_directory_does_not_fall_back(self) -> None:
+        incomplete = major_class_resolution.SchoolDirectoryCandidate(
+            snapshot_id="snapshot-1",
+            run_id="run-1",
+            source_url="https://admissions.example.edu.cn/directory",
+            source_version="2025-v1",
+            content_sha256="a" * 64,
+            parser_version="school-major-directory-v1",
+            extraction_method="DETERMINISTIC_TABLE",
+            class_name="计算机类",
+            normalized_class_name="计算机类",
+            complete=False,
+            members=(
+                major_class_resolution.SchoolDirectoryMember(
+                    national_major_code="",
+                    school_major_name="计算机科学与技术",
+                    base_major_name="计算机科学与技术",
+                ),
+            ),
+            evidence=({"quote": "计算机类：包含计算机科学与技术等"},),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["计算机类"],
+            catalog=None,
+            school_major_rows=self.rows,
+            school_directory_candidates=[incomplete],
+        )["计算机类"][0]
+
+        self.assertEqual(result.status, "PROPOSED")
+        self.assertEqual(
+            result.source_type,
+            major_class_resolution.SOURCE_SCHOOL_DIRECTORY_CANDIDATE,
+        )
+        self.assertEqual(result.source_snapshot_id, "snapshot-1")
+
+    def test_official_global_definition_keeps_more_specific_plan_scope(
+        self,
+    ) -> None:
+        official = major_class_resolution.SchoolDirectoryCandidate(
+            snapshot_id="snapshot-1",
+            run_id="run-1",
+            source_url="https://admissions.example.edu.cn/directory",
+            source_version="2025-v1",
+            content_sha256="a" * 64,
+            parser_version="school-major-directory-v1",
+            extraction_method="DETERMINISTIC_TABLE",
+            class_name="计算机类",
+            normalized_class_name="计算机类",
+            complete=True,
+            members=(
+                major_class_resolution.SchoolDirectoryMember(
+                    national_major_code="080901",
+                    school_major_name="计算机科学与技术",
+                    base_major_name="计算机科学与技术",
+                ),
+                major_class_resolution.SchoolDirectoryMember(
+                    national_major_code="080902",
+                    school_major_name="软件工程",
+                    base_major_name="软件工程",
+                ),
+            ),
+            evidence=({"quote": "计算机类 | 计算机科学与技术、软件工程"},),
+        )
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["计算机类"],
+            catalog=None,
+            school_major_rows=self.rows,
+            plan_rows=[
+                plan_row(
+                    "计算机类",
+                    "包含专业：计算机科学与技术、人工智能",
+                )
+            ],
+            school_directory_candidates=[official],
+        )["计算机类"]
+
+        self.assertEqual(len(result), 2)
+        scoped = next(
+            item
+            for item in result
+            if item.definition_scope
+        )
+        official_global = next(
+            item
+            for item in result
+            if not item.definition_scope
+        )
+        self.assertEqual(scoped.source_type, "PLAN_MEMBER_NOTE")
+        self.assertEqual(
+            scoped.member_major_names,
+            ["计算机科学与技术", "人工智能"],
+        )
+        self.assertEqual(
+            official_global.source_type,
+            major_class_resolution.SOURCE_SCHOOL_DIRECTORY,
+        )
+        self.assertEqual(
+            official_global.member_major_names,
+            ["计算机科学与技术", "软件工程"],
+        )
+
+    def test_multiple_classes_share_one_official_snapshot(self) -> None:
+        candidates = [
+            major_class_resolution.SchoolDirectoryCandidate(
+                snapshot_id="snapshot-shared",
+                run_id="run-shared",
+                source_url="https://admissions.example.edu.cn/directory",
+                source_version="2025-v1",
+                content_sha256="d" * 64,
+                parser_version="school-major-directory-v1",
+                extraction_method="DETERMINISTIC_TABLE",
+                class_name=class_name,
+                normalized_class_name=class_name,
+                complete=True,
+                members=(
+                    major_class_resolution.SchoolDirectoryMember(
+                        national_major_code="",
+                        school_major_name=member_name,
+                        base_major_name=member_name,
+                    ),
+                ),
+                evidence=({"quote": f"{class_name} | {member_name}"},),
+            )
+            for class_name, member_name in (
+                ("计算机类", "计算机科学与技术"),
+                ("交通运输类", "交通运输"),
+            )
+        ]
+
+        result = major_class_resolution.resolve_school_major_class_definitions(
+            university_id=1,
+            application_year=2025,
+            source_revision_id="revision-1",
+            class_names=["计算机类", "交通运输类"],
+            catalog=None,
+            school_major_rows=self.rows,
+            school_directory_candidates=candidates,
+        )
+
+        self.assertEqual(
+            result["计算机类"][0].source_snapshot_id,
+            "snapshot-shared",
+        )
+        self.assertEqual(
+            result["交通运输类"][0].source_snapshot_id,
+            "snapshot-shared",
+        )
+        self.assertEqual(
+            result["计算机类"][0].source_extraction_run_id,
+            "run-shared",
+        )
+        self.assertEqual(
+            result["交通运输类"][0].source_extraction_run_id,
+            "run-shared",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

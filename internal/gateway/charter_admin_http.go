@@ -197,6 +197,7 @@ type enrollmentPlanQueryHTTPRequest struct {
 
 func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 	route := server.Route("/")
+	RegisterSchoolMajorDirectoryAdminRoutes(server, service)
 	route.GET("/v1/admin/charter-imports", func(ctx khttp.Context) error {
 		if _, err := service.requireCharterAdmin(ctx); err != nil {
 			return err

@@ -65,6 +65,7 @@ type Service struct {
 	ruleBindingSampling     RuleBindingSamplingStore
 	charterRuleSets         CharterRuleSetStore
 	majorClassResolutions   MajorClassResolutionStore
+	schoolMajorDirectories  SchoolMajorDirectoryStore
 	academicUnitResolutions AcademicUnitResolutionStore
 	profileScopes           ProfileScopeResolver
 	charterRulePlanCheck    CharterRulePlanCheckStore
@@ -100,6 +101,12 @@ func (s *Service) SetMajorClassResolutions(
 	store MajorClassResolutionStore,
 ) {
 	s.majorClassResolutions = store
+}
+
+func (s *Service) SetSchoolMajorDirectories(
+	store SchoolMajorDirectoryStore,
+) {
+	s.schoolMajorDirectories = store
 }
 
 func (s *Service) SetAcademicUnitResolutions(

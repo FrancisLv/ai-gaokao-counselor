@@ -130,6 +130,7 @@ func main() {
 		service.SetRuleBindingSampling(admin)
 		service.SetCharterRuleSets(admin)
 		service.SetMajorClassResolutions(admin)
+		service.SetSchoolMajorDirectories(admin)
 		service.SetAcademicUnitResolutions(admin)
 		service.SetCharterRulePlanCheck(admin)
 		service.SetProfileScopeResolver(

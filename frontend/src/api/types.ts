@@ -663,6 +663,8 @@ export interface AdminMajorClassResolution {
   source_type?: string;
   source_version?: string;
   input_sha256?: string;
+  source_snapshot_id?: string;
+  source_extraction_run_id?: string;
   member_major_names: string[];
   evidence_summary: string;
   evidence_json: string;
@@ -682,6 +684,86 @@ export interface MajorCatalogMember {
   national_major_name: string;
   school_major_name: string;
   base_major_name: string;
+}
+
+export interface SchoolMajorDirectoryMember {
+  national_major_code?: string;
+  school_major_name: string;
+  base_major_name: string;
+}
+
+export interface SchoolMajorDirectoryEvidence {
+  quote: string;
+  start_offset: number;
+  end_offset: number;
+  quote_sha256: string;
+}
+
+export interface SchoolMajorDirectoryCandidate {
+  class_name: string;
+  normalized_class_name: string;
+  complete: boolean;
+  members: SchoolMajorDirectoryMember[];
+  evidence: SchoolMajorDirectoryEvidence[];
+  extraction_method: string;
+}
+
+export interface SchoolMajorDirectoryModelCandidate {
+  class_name: string;
+  member_major_names: string[];
+  complete: boolean;
+  evidence: Array<{
+    quote: string;
+    start_offset?: number;
+    end_offset?: number;
+  }>;
+}
+
+export interface SchoolMajorDirectoryIssue {
+  code: string;
+  message: string;
+  class_name?: string;
+}
+
+export interface SchoolMajorDirectoryExtractionRun {
+  run_id: string;
+  snapshot_id: string;
+  extraction_method: string;
+  parser_version: string;
+  status: "PARSED" | "NEEDS_REVIEW" | "FAILED";
+  candidates: SchoolMajorDirectoryCandidate[];
+  issues: SchoolMajorDirectoryIssue[];
+  output_sha256: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface SchoolMajorDirectorySnapshot {
+  snapshot_id: string;
+  university_id: number;
+  university_name: string;
+  application_year: number;
+  source_url: string;
+  source_version: string;
+  fetched_at: string;
+  media_type: string;
+  file_name: string;
+  content_sha256: string;
+  content_size: number;
+  parser_version: string;
+  latest_run_id: string;
+  latest_extraction_method: string;
+  latest_status: "PARSED" | "NEEDS_REVIEW" | "FAILED" | "";
+  candidate_count: number;
+  issue_count: number;
+  raw_content_url: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface SchoolMajorDirectorySnapshotDetail
+  extends SchoolMajorDirectorySnapshot {
+  runs: SchoolMajorDirectoryExtractionRun[];
 }
 
 export interface AcademicUnitPlanOffering {

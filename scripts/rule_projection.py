@@ -610,6 +610,10 @@ def _selected_definition_trace(
         "status": resolution.status,
         "source_type": resolution.source_type,
         "source_version": resolution.source_version,
+        "source_snapshot_id": resolution.source_snapshot_id,
+        "source_extraction_run_id": (
+            resolution.source_extraction_run_id
+        ),
         "member_major_names": list(resolution.member_major_names),
         "member_majors": [
             dict(member) for member in resolution.member_majors
@@ -992,6 +996,16 @@ def _major_class_diagnostic(
         ),
         "source_version": (
             single.source_version if single is not None else ""
+        ),
+        "source_snapshot_id": (
+            single.source_snapshot_id
+            if single is not None
+            else ""
+        ),
+        "source_extraction_run_id": (
+            single.source_extraction_run_id
+            if single is not None
+            else ""
         ),
         "matched_plan_rows": [
             dict(row) for row in matched_plan_rows

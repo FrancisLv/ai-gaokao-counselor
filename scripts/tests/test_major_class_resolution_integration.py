@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,6 +21,7 @@ from major_class_resolution_store import (  # noqa: E402
     import_major_catalog_version,
     load_current_major_class_resolutions,
     load_national_catalog,
+    load_school_major_directory_candidates,
 )
 import rule_projection  # noqa: E402
 
@@ -86,6 +88,398 @@ def create_charter_revision(
 
 
 class MajorClassResolutionIntegrationTests(unittest.TestCase):
+    def test_official_directory_becomes_highest_priority_and_is_reused(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name=(
+                        "官方目录集成测试大学"
+                        + uuid4().hex[:6]
+                    ),
+                    sha_character="e",
+                )
+                catalog_version = (
+                    "cn-undergraduate-2025-directory-"
+                    + uuid4().hex[:8]
+                )
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/test-directory",
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0804",
+                            "class_name": "材料类",
+                            "members": [
+                                {
+                                    "major_code": "080401",
+                                    "major_name": "材料科学与工程",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "080402T",
+                                    "major_name": "材料物理",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "080403K",
+                                    "major_name": "材料化学",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        },
+                    ],
+                )
+                lower_priority = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["材料类"],
+                    created_by="test",
+                )["材料类"][0]
+                self.assertEqual(
+                    lower_priority.source_type,
+                    "NATIONAL_CATALOG",
+                )
+
+                snapshot_id = str(uuid4())
+                run_id = str(uuid4())
+                raw_content = (
+                    "材料类：包含专业：材料科学与工程、材料物理\n"
+                    "交通运输类：包含专业：交通运输、交通工程"
+                ).encode("utf-8")
+                parsed_text = raw_content.decode("utf-8")
+                candidates = [
+                    {
+                        "class_name": "材料类",
+                        "normalized_class_name": "材料类",
+                        "complete": True,
+                        "members": [
+                            {
+                                "national_major_code": "080401",
+                                "school_major_name": "材料科学与工程",
+                                "base_major_name": "材料科学与工程",
+                            },
+                            {
+                                "national_major_code": "080402T",
+                                "school_major_name": "材料物理",
+                                "base_major_name": "材料物理",
+                            },
+                        ],
+                        "evidence": [
+                            {
+                                "quote": (
+                                    "材料类：包含专业："
+                                    "材料科学与工程、材料物理"
+                                ),
+                                "start_offset": 0,
+                                "end_offset": len(
+                                    "材料类：包含专业："
+                                    "材料科学与工程、材料物理".encode(
+                                        "utf-8"
+                                    )
+                                ),
+                                "quote_sha256": "a" * 64,
+                            }
+                        ],
+                        "extraction_method": "DETERMINISTIC_TABLE",
+                    },
+                    {
+                        "class_name": "交通运输类",
+                        "normalized_class_name": "交通运输类",
+                        "complete": True,
+                        "members": [
+                            {
+                                "national_major_code": "081801",
+                                "school_major_name": "交通运输",
+                                "base_major_name": "交通运输",
+                            },
+                            {
+                                "national_major_code": "081802",
+                                "school_major_name": "交通工程",
+                                "base_major_name": "交通工程",
+                            },
+                        ],
+                        "evidence": [
+                            {
+                                "quote": "交通运输类：包含专业：交通运输、交通工程",
+                                "start_offset": 0,
+                                "end_offset": 0,
+                                "quote_sha256": "b" * 64,
+                            }
+                        ],
+                        "extraction_method": "DETERMINISTIC_TABLE",
+                    },
+                ]
+                conn.execute(
+                    """
+                    INSERT INTO school_major_directory_snapshot (
+                        snapshot_id, university_id, application_year,
+                        source_url, source_version, fetched_at,
+                        media_type, file_name, content_sha256,
+                        content_size, parser_version, parsed_text,
+                        raw_content, created_by
+                    ) VALUES (
+                        %s::uuid, %s, 2025,
+                        'https://admissions.example.edu.cn/directory',
+                        '2025-v1', clock_timestamp(),
+                        'text/plain', 'directory.txt', %s,
+                        %s, 'school-major-directory-v1', %s,
+                        %s, 'test'
+                    )
+                    """,
+                    (
+                        snapshot_id,
+                        university_id,
+                        "c" * 64,
+                        len(raw_content),
+                        parsed_text,
+                        raw_content,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO school_major_directory_extraction_run (
+                        run_id, snapshot_id, extraction_method,
+                        parser_version, status, candidates, issues,
+                        output_sha256, created_by
+                    ) VALUES (
+                        %s::uuid, %s::uuid, 'DETERMINISTIC_TABLE',
+                        'school-major-directory-v1', 'PARSED',
+                        %s::jsonb, '[]'::jsonb, %s, 'test'
+                    )
+                    """,
+                    (
+                        run_id,
+                        snapshot_id,
+                        json.dumps(candidates, ensure_ascii=False),
+                        "d" * 64,
+                    ),
+                )
+
+                loaded = load_school_major_directory_candidates(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                )
+                self.assertEqual(len(loaded), 2)
+                self.assertEqual(
+                    {candidate.snapshot_id for candidate in loaded},
+                    {snapshot_id},
+                )
+                self.assertEqual(
+                    {candidate.run_id for candidate in loaded},
+                    {run_id},
+                )
+
+                resolved = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["材料类", "交通运输类"],
+                    created_by="test",
+                )
+                rows = conn.execute(
+                    """
+                    SELECT resolution_id::text,
+                           normalized_class_name,
+                           version,
+                           status,
+                           source_type,
+                           source_snapshot_id::text,
+                           source_extraction_run_id::text,
+                           member_major_names
+                    FROM major_class_resolution
+                    WHERE university_id = %s
+                      AND application_year = 2025
+                      AND normalized_class_name IN (
+                          '材料类', '交通运输类'
+                      )
+                    ORDER BY normalized_class_name, version
+                    """,
+                    (university_id,),
+                ).fetchall()
+                latest = {
+                    row["normalized_class_name"]: row
+                    for row in rows
+                }
+                self.assertEqual(len(rows), 3)
+                for class_name, expected_members in {
+                    "材料类": [
+                        "材料科学与工程",
+                        "材料物理",
+                    ],
+                    "交通运输类": ["交通运输", "交通工程"],
+                }.items():
+                    row = latest[class_name]
+                    self.assertEqual(row["status"], "AUTO_VERIFIED")
+                    self.assertEqual(
+                        row["source_type"],
+                        "SCHOOL_DIRECTORY",
+                    )
+                    self.assertEqual(
+                        row["source_snapshot_id"],
+                        snapshot_id,
+                    )
+                    self.assertEqual(
+                        row["source_extraction_run_id"],
+                        run_id,
+                    )
+                    self.assertEqual(
+                        row["member_major_names"],
+                        expected_members,
+                    )
+                self.assertEqual(latest["材料类"]["version"], 2)
+                self.assertEqual(
+                    resolved["材料类"][0].source_snapshot_id,
+                    snapshot_id,
+                )
+                self.assertEqual(
+                    resolved["交通运输类"][0].source_snapshot_id,
+                    snapshot_id,
+                )
+                decided_id = decide_major_class_resolution(
+                    conn,
+                    resolution_id=latest["材料类"][
+                        "resolution_id"
+                    ],
+                    action="CONFIRM",
+                    member_major_names=[],
+                    note="按学校官方目录确认",
+                    scope_key="",
+                    actor_id="test",
+                    idempotency_key="official-directory-confirm-test",
+                )
+                decided = conn.execute(
+                    """
+                    SELECT version,
+                           source_snapshot_id::text,
+                           source_extraction_run_id::text
+                    FROM major_class_resolution
+                    WHERE resolution_id = %s::uuid
+                    """,
+                    (decided_id,),
+                ).fetchone()
+                self.assertEqual(decided["version"], 3)
+                self.assertEqual(
+                    decided["source_snapshot_id"],
+                    snapshot_id,
+                )
+                self.assertEqual(
+                    decided["source_extraction_run_id"],
+                    run_id,
+                )
+
+                refreshed_snapshot_id = str(uuid4())
+                refreshed_run_id = str(uuid4())
+                refreshed_candidates = json.loads(
+                    json.dumps(candidates, ensure_ascii=False)
+                )
+                refreshed_candidates[0]["members"][1] = {
+                    "national_major_code": "080403K",
+                    "school_major_name": "材料化学",
+                    "base_major_name": "材料化学",
+                }
+                conn.execute(
+                    """
+                    INSERT INTO school_major_directory_snapshot (
+                        snapshot_id, university_id, application_year,
+                        source_url, source_version, fetched_at,
+                        media_type, file_name, content_sha256,
+                        content_size, parser_version, parsed_text,
+                        raw_content, created_by
+                    ) VALUES (
+                        %s::uuid, %s, 2025,
+                        'https://admissions.example.edu.cn/directory',
+                        '2025-v2',
+                        clock_timestamp() + interval '1 minute',
+                        'text/plain', 'directory-v2.txt', %s,
+                        %s, 'school-major-directory-v1', %s,
+                        %s, 'test'
+                    )
+                    """,
+                    (
+                        refreshed_snapshot_id,
+                        university_id,
+                        "f" * 64,
+                        len(raw_content),
+                        parsed_text,
+                        raw_content,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO school_major_directory_extraction_run (
+                        run_id, snapshot_id, extraction_method,
+                        parser_version, status, candidates, issues,
+                        output_sha256, created_by
+                    ) VALUES (
+                        %s::uuid, %s::uuid, 'DETERMINISTIC_TABLE',
+                        'school-major-directory-v1', 'PARSED',
+                        %s::jsonb, '[]'::jsonb, %s, 'test'
+                    )
+                    """,
+                    (
+                        refreshed_run_id,
+                        refreshed_snapshot_id,
+                        json.dumps(
+                            refreshed_candidates,
+                            ensure_ascii=False,
+                        ),
+                        "9" * 64,
+                    ),
+                )
+                active_candidates = (
+                    load_school_major_directory_candidates(
+                        conn,
+                        university_id=university_id,
+                        application_year=2025,
+                    )
+                )
+                self.assertEqual(
+                    {
+                        candidate.snapshot_id
+                        for candidate in active_candidates
+                    },
+                    {refreshed_snapshot_id},
+                )
+                refreshed = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["材料类"],
+                    created_by="test",
+                )["材料类"][0]
+                self.assertEqual(refreshed.status, "AUTO_VERIFIED")
+                self.assertEqual(
+                    refreshed.source_snapshot_id,
+                    refreshed_snapshot_id,
+                )
+                self.assertEqual(
+                    refreshed.member_major_names,
+                    ["材料科学与工程", "材料化学"],
+                )
+            finally:
+                conn.rollback()
+
     def test_complete_catalog_import_is_versioned_and_immutable(
         self,
     ) -> None:
