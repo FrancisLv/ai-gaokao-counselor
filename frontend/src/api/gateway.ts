@@ -31,6 +31,7 @@ import type {
   ConversationReply,
   CreatePlanReply,
   EnrollmentPlanQueryResult,
+  MajorCategoryDiscoveryJob,
   PolicyQueryForm,
   ProfileFieldView,
   ProfileScopeResolution,
@@ -1255,6 +1256,7 @@ export async function importAdminSchoolMajorDirectory(input: {
   sourceUrl: string;
   sourceVersion?: string;
   fetchedAt: string;
+  discoveryJobId?: string;
 }): Promise<SchoolMajorDirectorySnapshotDetail> {
   const response = await fetch(
     "/v1/admin/school-major-directories:import",
@@ -1270,10 +1272,58 @@ export async function importAdminSchoolMajorDirectory(input: {
         source_url: input.sourceUrl,
         source_version: input.sourceVersion ?? "",
         fetched_at: input.fetchedAt,
+        discovery_job_id: input.discoveryJobId ?? "",
       }),
     },
   );
   return parseResponse<SchoolMajorDirectorySnapshotDetail>(response);
+}
+
+export async function listAdminMajorCategoryDiscoveryJobs(input: {
+  universityQuery?: string;
+  applicationYear?: number;
+  status?: string;
+  limit?: number;
+} = {}): Promise<MajorCategoryDiscoveryJob[]> {
+  const query = new URLSearchParams();
+  if (input.universityQuery?.trim()) {
+    query.set("university_query", input.universityQuery.trim());
+  }
+  if ((input.applicationYear ?? 0) > 0) {
+    query.set("application_year", String(input.applicationYear));
+  }
+  if (input.status) query.set("status", input.status);
+  if ((input.limit ?? 0) > 0) {
+    query.set("limit", String(input.limit));
+  }
+  const suffix = query.size > 0 ? `?${query}` : "";
+  const response = await fetch(
+    `/v1/admin/major-category-discovery-jobs${suffix}`,
+    { headers: headers(false, true) },
+  );
+  const payload = await parseResponse<{
+    items?: MajorCategoryDiscoveryJob[];
+  }>(response);
+  return payload.items ?? [];
+}
+
+export async function retryAdminMajorCategoryDiscoveryJob(input: {
+  jobId: string;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<MajorCategoryDiscoveryJob> {
+  const response = await fetch(
+    `/v1/admin/major-category-discovery-jobs/${encodeURIComponent(input.jobId)}:retry`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        reason: input.reason,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<MajorCategoryDiscoveryJob>(response);
 }
 
 export async function recordAdminSchoolMajorDirectoryModelCandidates(input: {

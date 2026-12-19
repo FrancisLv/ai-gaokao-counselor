@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urlparse
 
 from psycopg.types.json import Jsonb
 
@@ -15,6 +16,26 @@ import major_class_resolution
 DEFAULT_CREATED_BY = "rule-extraction-service"
 CATALOG_MAJOR_TYPES = frozenset(
     {"BASIC", "SPECIAL", "STATE_CONTROLLED"}
+)
+DISCOVERY_URL_PATTERN = re.compile(
+    r"https?://[^\s，。；、“”<>\"']+",
+    re.IGNORECASE,
+)
+DISCOVERY_LINK_KEYWORDS = (
+    "招生专业目录",
+    "专业目录",
+    "招生专业一览",
+    "专业一览",
+    "分省分专业",
+    "分专业计划",
+    "专业计划",
+    "招生计划",
+    "选科要求",
+    "专业设置",
+    "本科招生",
+    "招生信息",
+    "招生网",
+    "附件",
 )
 
 
@@ -799,6 +820,554 @@ def _insert_resolution(
     return resolution_id
 
 
+def _normalized_discovery_url(value: Any) -> str:
+    raw = str(value or "").strip().rstrip(
+        ".,;:!?)]}，。；：！？）】"
+    )
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return ""
+    if not parsed.hostname:
+        return ""
+    return parsed._replace(fragment="").geturl()
+
+
+def _ordered_unique_strings(values: Sequence[Any]) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = str(value or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        result.append(text)
+    return result
+
+
+def major_category_discovery_source_candidates(
+    conn,
+    *,
+    university_id: int,
+    source_revision_id: str,
+    charter_text: str,
+) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def append(url: Any, origin: str, explicit: bool) -> None:
+        normalized = _normalized_discovery_url(url)
+        if not normalized or normalized in seen:
+            return
+        seen.add(normalized)
+        candidates.append(
+            {
+                "url": normalized,
+                "origin": origin,
+                "explicit": explicit,
+            }
+        )
+
+    text = str(charter_text or "")
+    charter_link_count = 0
+    for match in DISCOVERY_URL_PATTERN.finditer(text):
+        if charter_link_count >= 12:
+            break
+        context_start = max(0, match.start() - 80)
+        context_end = min(len(text), match.end() + 80)
+        context = text[context_start:context_end]
+        if not any(
+            keyword in context
+            for keyword in DISCOVERY_LINK_KEYWORDS
+        ):
+            continue
+        append(match.group(0), "CHARTER_LINK", True)
+        charter_link_count += 1
+
+    revision_id = str(source_revision_id or "").strip()
+    revision_urls: list[str] = []
+    if revision_id:
+        row = conn.execute(
+            """
+            SELECT COALESCE(source_uri, '') AS source_uri,
+                   COALESCE(acquired_from_uri, '') AS acquired_from_uri
+            FROM charter_revision
+            WHERE revision_id = %s::uuid
+            """,
+            (revision_id,),
+        ).fetchone()
+        if row is not None:
+            revision_urls = [
+                str(row["source_uri"] or ""),
+                str(row["acquired_from_uri"] or ""),
+            ]
+    for url in revision_urls:
+        append(url, "CHARTER_SOURCE", False)
+
+    university = conn.execute(
+        """
+        SELECT COALESCE(website, '') AS website
+        FROM university
+        WHERE id = %s
+        """,
+        (int(university_id),),
+    ).fetchone()
+    if university is not None:
+        append(
+            university["website"],
+            "SCHOOL_WEBSITE",
+            False,
+        )
+    return candidates
+
+
+def _successful_school_directory_snapshot(
+    conn,
+    *,
+    university_id: int,
+    application_year: int,
+) -> Mapping[str, Any] | None:
+    return conn.execute(
+        """
+        SELECT snapshot.snapshot_id::text,
+               run.run_id::text,
+               snapshot.source_kind,
+               run.candidates
+        FROM school_major_directory_snapshot snapshot
+        JOIN school_major_directory_extraction_run run
+          ON run.snapshot_id = snapshot.snapshot_id
+        WHERE snapshot.university_id = %s
+          AND snapshot.application_year = %s
+          AND run.status IN ('PARSED', 'NEEDS_REVIEW')
+          AND jsonb_array_length(run.candidates) > 0
+        ORDER BY snapshot.fetched_at DESC,
+                 snapshot.created_at DESC,
+                 run.created_at DESC,
+                 run.run_id DESC
+        LIMIT 1
+        """,
+        (int(university_id), int(application_year)),
+    ).fetchone()
+
+
+def _snapshot_resolves_any_target(
+    snapshot: Mapping[str, Any],
+    target_class_names: Sequence[str],
+) -> bool:
+    targets = {
+        major_class_resolution.canonical_major_name(name)
+        for name in target_class_names
+    }
+    for candidate in snapshot.get("candidates") or []:
+        if not isinstance(candidate, Mapping) or not candidate.get(
+            "complete"
+        ):
+            continue
+        normalized = major_class_resolution.canonical_major_name(
+            candidate.get("normalized_class_name")
+            or candidate.get("class_name")
+        )
+        if normalized and normalized in targets:
+            return True
+    return False
+
+
+def enqueue_major_category_discovery_job(
+    conn,
+    *,
+    university_id: int,
+    application_year: int,
+    source_revision_id: str,
+    trigger_class_names: Sequence[str],
+    charter_text: str,
+    created_by: str = DEFAULT_CREATED_BY,
+) -> str | None:
+    names = _ordered_unique_strings(
+        [
+            normalized
+            for raw in trigger_class_names
+            if (
+                normalized := major_class_resolution.canonical_major_name(
+                    raw
+                )
+            )
+        ]
+    )
+    if not names:
+        return None
+
+    existing = conn.execute(
+        """
+        SELECT job_id::text, status, trigger_class_names,
+               source_candidates, last_error_code,
+               COALESCE(snapshot_id::text, '') AS snapshot_id
+        FROM major_category_discovery_job
+        WHERE university_id = %s
+          AND application_year = %s
+        FOR UPDATE
+        """,
+        (int(university_id), int(application_year)),
+    ).fetchone()
+    source_candidates = major_category_discovery_source_candidates(
+        conn,
+        university_id=university_id,
+        source_revision_id=source_revision_id,
+        charter_text=charter_text,
+    )
+    successful = _successful_school_directory_snapshot(
+        conn,
+        university_id=university_id,
+        application_year=application_year,
+    )
+    if successful is not None:
+        resolution_mode = (
+            "MANUAL_UPLOAD"
+            if str(successful["source_kind"] or "")
+            == "MANUAL_UPLOAD"
+            else "AUTO_DISCOVERY"
+        )
+        if _snapshot_resolves_any_target(successful, names):
+            if (
+                existing is not None
+                and str(existing["status"]) != "RUNNING"
+                and str(existing["status"]) != "SUCCEEDED"
+            ):
+                conn.execute(
+                    """
+                    UPDATE major_category_discovery_job
+                    SET status = 'SUCCEEDED',
+                        progress_stage = 'COMPLETED',
+                        progress_detail = '复用已有成功的官方目录快照',
+                        last_error_kind = '',
+                        last_error_code = '',
+                        error_message = '',
+                        snapshot_id = %s::uuid,
+                        extraction_run_id = %s::uuid,
+                        resolution_mode = %s,
+                        next_attempt_at = NULL,
+                        lease_owner = '',
+                        lease_epoch = lease_epoch + 1,
+                        lease_expires_at = NULL,
+                        heartbeat_at = NULL,
+                        deadline_at = NULL,
+                        completed_at = clock_timestamp(),
+                        updated_by = %s,
+                        updated_at = clock_timestamp()
+                    WHERE job_id = %s::uuid
+                    """,
+                    (
+                        str(successful["snapshot_id"]),
+                        str(successful["run_id"]),
+                        resolution_mode,
+                        str(created_by or DEFAULT_CREATED_BY),
+                        str(existing["job_id"]),
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO major_category_discovery_job_event (
+                        job_id, action, actor_id, note,
+                        idempotency_key
+                    ) VALUES (
+                        %s::uuid, 'AUTO_SUCCEEDED', %s, %s, %s
+                    )
+                    ON CONFLICT (job_id, idempotency_key) DO NOTHING
+                    """,
+                    (
+                        str(existing["job_id"]),
+                        str(created_by or DEFAULT_CREATED_BY),
+                        "复用已有成功的官方目录快照",
+                        "reused:"
+                        + str(successful["snapshot_id"])
+                        + ":"
+                        + str(successful["run_id"]),
+                    ),
+                )
+            return str(existing["job_id"]) if existing is not None else None
+        detail = (
+            "已有成功官方目录快照未覆盖目标类别，需人工补充官方材料"
+        )
+        if existing is not None:
+            if (
+                str(existing["status"]) == "NEEDS_MATERIAL"
+                and str(existing["last_error_code"])
+                == "EXISTING_SNAPSHOT_MISSING_TARGET_CLASSES"
+                and str(existing["snapshot_id"])
+                == str(successful["snapshot_id"])
+            ):
+                merged_names = _ordered_unique_strings(
+                    [
+                        *list(existing["trigger_class_names"] or []),
+                        *names,
+                    ]
+                )
+                if merged_names != list(
+                    existing["trigger_class_names"] or []
+                ):
+                    conn.execute(
+                        """
+                        UPDATE major_category_discovery_job
+                        SET trigger_class_names = %s,
+                            updated_by = %s,
+                            updated_at = clock_timestamp()
+                        WHERE job_id = %s::uuid
+                        """,
+                        (
+                            merged_names,
+                            str(created_by or DEFAULT_CREATED_BY),
+                            str(existing["job_id"]),
+                        ),
+                    )
+                return str(existing["job_id"])
+            if str(existing["status"]) not in {"RUNNING", "SUCCEEDED"}:
+                conn.execute(
+                    """
+                    UPDATE major_category_discovery_job
+                    SET status = 'NEEDS_MATERIAL',
+                        progress_stage = 'NEEDS_MATERIAL',
+                        progress_detail = %s,
+                        last_error_kind = 'PARSE',
+                        last_error_code =
+                            'EXISTING_SNAPSHOT_MISSING_TARGET_CLASSES',
+                        error_message = %s,
+                        snapshot_id = %s::uuid,
+                        extraction_run_id = %s::uuid,
+                        resolution_mode = %s,
+                        result_json = %s,
+                        next_attempt_at = NULL,
+                        lease_owner = '',
+                        lease_epoch = lease_epoch + 1,
+                        lease_expires_at = NULL,
+                        heartbeat_at = NULL,
+                        deadline_at = NULL,
+                        completed_at = clock_timestamp(),
+                        updated_by = %s,
+                        updated_at = clock_timestamp()
+                    WHERE job_id = %s::uuid
+                    """,
+                    (
+                        detail,
+                        detail,
+                        str(successful["snapshot_id"]),
+                        str(successful["run_id"]),
+                        resolution_mode,
+                        Jsonb(
+                            {
+                                "reason": (
+                                    "EXISTING_SNAPSHOT_MISSING_"
+                                    "TARGET_CLASSES"
+                                ),
+                                "missing_target_classes": names,
+                            }
+                        ),
+                        str(created_by or DEFAULT_CREATED_BY),
+                        str(existing["job_id"]),
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO major_category_discovery_job_event (
+                        job_id, action, actor_id, note,
+                        idempotency_key
+                    ) VALUES (
+                        %s::uuid, 'AUTO_NEEDS_MATERIAL', %s, %s, %s
+                    )
+                    ON CONFLICT (job_id, idempotency_key) DO NOTHING
+                    """,
+                    (
+                        str(existing["job_id"]),
+                        str(created_by or DEFAULT_CREATED_BY),
+                        detail,
+                        "existing-snapshot-missing:"
+                        + str(existing["job_id"])
+                        + ":"
+                        + ",".join(names),
+                    ),
+                )
+            return str(existing["job_id"])
+        row = conn.execute(
+            """
+            INSERT INTO major_category_discovery_job (
+                university_id, application_year, source_revision_id,
+                trigger_class_names, status, progress_stage,
+                progress_detail, source_candidates,
+                last_error_kind, last_error_code, error_message,
+                snapshot_id, extraction_run_id, resolution_mode,
+                result_json, force_refresh, created_by, updated_by,
+                completed_at
+            ) VALUES (
+                %s, %s, NULLIF(%s, '')::uuid,
+                %s, 'NEEDS_MATERIAL', 'NEEDS_MATERIAL',
+                %s, %s, 'PARSE',
+                'EXISTING_SNAPSHOT_MISSING_TARGET_CLASSES', %s,
+                %s::uuid, %s::uuid, %s, %s, TRUE, %s, %s,
+                clock_timestamp()
+            )
+            ON CONFLICT (university_id, application_year) DO NOTHING
+            RETURNING job_id::text
+            """,
+            (
+                int(university_id),
+                int(application_year),
+                str(source_revision_id or "").strip(),
+                names,
+                detail,
+                Jsonb(source_candidates),
+                detail,
+                str(successful["snapshot_id"]),
+                str(successful["run_id"]),
+                resolution_mode,
+                Jsonb(
+                    {
+                        "reason": (
+                            "EXISTING_SNAPSHOT_MISSING_TARGET_CLASSES"
+                        ),
+                        "missing_target_classes": names,
+                    }
+                ),
+                str(created_by or DEFAULT_CREATED_BY),
+                str(created_by or DEFAULT_CREATED_BY),
+            ),
+        ).fetchone()
+        if row is None:
+            repeated = conn.execute(
+                """
+                SELECT job_id::text
+                FROM major_category_discovery_job
+                WHERE university_id = %s
+                  AND application_year = %s
+                FOR UPDATE
+                """,
+                (int(university_id), int(application_year)),
+            ).fetchone()
+            return (
+                str(repeated["job_id"])
+                if repeated is not None
+                else None
+            )
+        job_id = str(row["job_id"])
+        conn.execute(
+            """
+            INSERT INTO major_category_discovery_job_event (
+                job_id, action, actor_id, note, idempotency_key
+            ) VALUES (
+                %s::uuid, 'AUTO_NEEDS_MATERIAL', %s, %s, %s
+            )
+            ON CONFLICT (job_id, idempotency_key) DO NOTHING
+            """,
+            (
+                job_id,
+                str(created_by or DEFAULT_CREATED_BY),
+                detail,
+                "existing-snapshot-missing:"
+                + job_id
+                + ":"
+                + ",".join(names),
+            ),
+        )
+        return job_id
+
+    if existing is not None:
+        status = str(existing["status"])
+        if status in {"QUEUED", "RETRY_WAIT"}:
+            merged_names = _ordered_unique_strings(
+                [
+                    *list(existing["trigger_class_names"] or []),
+                    *names,
+                ]
+            )
+            existing_candidates = [
+                dict(item)
+                for item in (existing["source_candidates"] or [])
+                if isinstance(item, Mapping)
+            ]
+            merged_candidates: list[dict[str, Any]] = []
+            seen_urls: set[str] = set()
+            for item in existing_candidates + source_candidates:
+                url = _normalized_discovery_url(item.get("url"))
+                if not url or url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                merged_candidates.append(
+                    {
+                        **item,
+                        "url": url,
+                    }
+                )
+            conn.execute(
+                """
+                UPDATE major_category_discovery_job
+                SET trigger_class_names = %s,
+                    source_candidates = %s,
+                    updated_by = %s,
+                    updated_at = clock_timestamp()
+                WHERE job_id = %s::uuid
+                """,
+                (
+                    merged_names,
+                    Jsonb(merged_candidates),
+                    str(created_by or DEFAULT_CREATED_BY),
+                    str(existing["job_id"]),
+                ),
+            )
+        return str(existing["job_id"])
+
+    row = conn.execute(
+        """
+        INSERT INTO major_category_discovery_job (
+            university_id, application_year, source_revision_id,
+            trigger_class_names, source_candidates, created_by,
+            updated_by
+        ) VALUES (
+            %s, %s, NULLIF(%s, '')::uuid,
+            %s, %s, %s, %s
+        )
+        ON CONFLICT (university_id, application_year) DO NOTHING
+        RETURNING job_id::text
+        """,
+        (
+            int(university_id),
+            int(application_year),
+            str(source_revision_id or "").strip(),
+            names,
+            Jsonb(source_candidates),
+            str(created_by or DEFAULT_CREATED_BY),
+            str(created_by or DEFAULT_CREATED_BY),
+        ),
+    ).fetchone()
+    if row is None:
+        existing = conn.execute(
+            """
+            SELECT job_id::text
+            FROM major_category_discovery_job
+            WHERE university_id = %s
+              AND application_year = %s
+            FOR UPDATE
+            """,
+            (int(university_id), int(application_year)),
+        ).fetchone()
+        return str(existing["job_id"]) if existing is not None else None
+    job_id = str(row["job_id"])
+    conn.execute(
+        """
+        INSERT INTO major_category_discovery_job_event (
+            job_id, action, actor_id, note, idempotency_key
+        ) VALUES (
+            %s::uuid, 'TRIGGERED', %s, %s, %s
+        )
+        ON CONFLICT (job_id, idempotency_key) DO NOTHING
+        """,
+        (
+            job_id,
+            str(created_by or DEFAULT_CREATED_BY),
+            "UNRESOLVED 类别触发按需官方目录发现",
+            "triggered:" + job_id,
+        ),
+    )
+    return job_id
+
+
 def ensure_major_class_resolutions(
     conn,
     *,
@@ -956,6 +1525,25 @@ def ensure_major_class_resolutions(
                 ]
             current.setdefault(class_name, []).append(stored)
             existing_by_key[key] = stored
+    unresolved_class_names = [
+        name
+        for name in normalized_class_names
+        if any(
+            item.status
+            == major_class_resolution.UNRESOLVED
+            for item in current.get(name, [])
+        )
+    ]
+    if unresolved_class_names:
+        enqueue_major_category_discovery_job(
+            conn,
+            university_id=university_id,
+            application_year=application_year,
+            source_revision_id=source_revision_id,
+            trigger_class_names=unresolved_class_names,
+            charter_text=charter_text,
+            created_by=created_by,
+        )
     return current
 
 

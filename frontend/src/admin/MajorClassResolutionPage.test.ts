@@ -105,6 +105,7 @@ const officialDirectoryDetail = {
   fetched_at: "2026-12-19T08:00:00Z",
   media_type: "text/html",
   file_name: "major-directory.html",
+  source_kind: "AUTO_DISCOVERY",
   content_sha256: "a".repeat(64),
   content_size: 2048,
   parser_version: "school-major-directory-v1",
@@ -163,6 +164,69 @@ const officialDirectoryDetail = {
       created_at: "2026-12-19T08:02:00Z",
     },
   ],
+};
+
+const discoveryJob = {
+  job_id: "discovery-job-1",
+  university_id: 1676,
+  university_name: "北京工业大学",
+  university_website: "https://www.bjut.edu.cn/",
+  application_year: 2025,
+  source_revision_id: "revision-1",
+  trigger_class_names: ["材料类"],
+  status: "NEEDS_MATERIAL",
+  attempt_count: 3,
+  max_attempts: 3,
+  progress_stage: "NEEDS_MATERIAL",
+  progress_detail: "自动发现连续失败，需要人工上传官方目录",
+  source_candidates: [
+    {
+      url: "https://admissions.bjut.edu.cn/2025/major-directory.html",
+      origin: "CHARTER_LINK",
+      explicit: true,
+    },
+  ],
+  attempt_history: [
+    {
+      attempt: 3,
+      url: "https://admissions.bjut.edu.cn/2025/major-directory.html",
+      origin: "CHARTER_LINK",
+      stage: "FETCHED",
+      error_kind: "NETWORK",
+      error_code: "DIRECTORY_FETCH_NETWORK_FAILED",
+      error_message: "官方网站暂时无法访问",
+      http_status: 0,
+      media_type: "",
+      content_sha256: "",
+      redirect_chain: [],
+      started_at: "2026-12-19T08:00:00Z",
+      finished_at: "2026-12-19T08:00:01Z",
+      matched_classes: [],
+    },
+  ],
+  last_error_kind: "NETWORK",
+  last_error_code: "DIRECTORY_FETCH_NETWORK_FAILED",
+  error_message: "官方网站暂时无法访问",
+  last_http_status: 0,
+  http_metadata: {},
+  result_json: {},
+  next_attempt_at: null,
+  lease_owner: "",
+  lease_epoch: 0,
+  lease_expires_at: null,
+  heartbeat_at: null,
+  deadline_at: null,
+  snapshot_id: "",
+  extraction_run_id: "",
+  resolution_mode: "",
+  requeued_rule_set_count: 0,
+  force_refresh: false,
+  created_by: "worker",
+  updated_by: "worker",
+  created_at: "2026-12-19T08:00:00Z",
+  updated_at: "2026-12-19T08:00:00Z",
+  started_at: "2026-12-19T08:00:00Z",
+  completed_at: "2026-12-19T08:00:01Z",
 };
 
 describe("major class resolution page", () => {
@@ -627,6 +691,13 @@ describe("major class resolution page", () => {
           });
         }
         if (
+          url.startsWith(
+            "/v1/admin/major-category-discovery-jobs?",
+          )
+        ) {
+          return jsonResponse({ items: [discoveryJob] });
+        }
+        if (
           url ===
           "/v1/admin/school-major-directories/snapshot-1"
         ) {
@@ -641,6 +712,9 @@ describe("major class resolution page", () => {
 
     expect(wrapper.text()).toContain("官方招生目录");
     expect(wrapper.text()).toContain("北京工业大学 · 2025年");
+    expect(wrapper.text()).toContain("待补充官方材料");
+    expect(wrapper.text()).toContain("官方网站暂时无法访问");
+    expect(wrapper.text()).toContain("第 3/3 次");
     expect(wrapper.text()).toContain("待人工核对");
     expect(wrapper.text()).toContain(
       "https://admissions.bjut.edu.cn/2025/major-directory.html",
@@ -686,6 +760,13 @@ describe("major class resolution page", () => {
           return jsonResponse({ items: [] });
         }
         if (
+          url.startsWith(
+            "/v1/admin/major-category-discovery-jobs?",
+          )
+        ) {
+          return jsonResponse({ items: [discoveryJob] });
+        }
+        if (
           url.startsWith("/v1/admin/universities?")
         ) {
           return jsonResponse({
@@ -712,19 +793,10 @@ describe("major class resolution page", () => {
     const wrapper = mount(MajorClassResolutionPage);
     await flushPromises();
     await wrapper
-      .get(
-        'input[placeholder="输入学校名称，例如 北京工业大学"]',
-      )
-      .setValue("北京工业大学");
-    await wrapper
       .findAll("button")
-      .find((button) => button.text() === "查询学校")!
-      .trigger("click");
-    await flushPromises();
-    await wrapper
-      .findAll("button")
-      .find((button) =>
-        button.text().includes("北京工业大学 · 北京"),
+      .find(
+        (button) =>
+          button.text() === "上传官方快照完成",
       )!
       .trigger("click");
 
@@ -777,9 +849,76 @@ describe("major class resolution page", () => {
       source_url:
         "https://admissions.bjut.edu.cn/2025/directory.html",
       source_version: "2025-v1",
+      discovery_job_id: "discovery-job-1",
     });
     expect(String(importedBody?.content_base64 ?? "")).not.toBe("");
-    expect(wrapper.text()).toContain("官方招生目录快照已保存");
+    expect(wrapper.text()).toContain(
+      "发现任务已按同一证据契约处理",
+    );
+    wrapper.unmount();
+  });
+
+  it("retries a failed official directory discovery job", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/major-class-resolutions.html?tab=official-directories",
+    );
+    let retriedBody: Record<string, unknown> | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["DATA_GOVERNANCE"] });
+        }
+        if (
+          url.startsWith("/v1/admin/school-major-directories?")
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        if (
+          url.startsWith(
+            "/v1/admin/major-category-discovery-jobs?",
+          )
+        ) {
+          return jsonResponse({ items: [discoveryJob] });
+        }
+        if (
+          url ===
+          "/v1/admin/major-category-discovery-jobs/discovery-job-1:retry"
+        ) {
+          retriedBody = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse({
+            ...discoveryJob,
+            status: "QUEUED",
+            attempt_count: 0,
+            error_message: "",
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "重试发现")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(retriedBody).toMatchObject({
+      reason: "数据治理员手动重新发现学校官方招生目录",
+    });
+    const retriedPayload = retriedBody as Record<
+      string,
+      unknown
+    > | null;
+    expect(String(retriedPayload?.idempotency_key ?? "")).toMatch(
+      /^major-category-discovery-retry:/,
+    );
+    expect(wrapper.text()).toContain("官方招生目录发现任务已重新排队");
     wrapper.unmount();
   });
 });

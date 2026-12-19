@@ -31,6 +31,7 @@ type SchoolMajorDirectoryImportInput struct {
 	SourceURL       string
 	SourceVersion   string
 	FetchedAt       time.Time
+	DiscoveryJobID  string
 }
 
 type SchoolMajorDirectorySnapshot struct {
@@ -43,6 +44,7 @@ type SchoolMajorDirectorySnapshot struct {
 	FetchedAt              time.Time `json:"fetched_at"`
 	MediaType              string    `json:"media_type"`
 	FileName               string    `json:"file_name"`
+	SourceKind             string    `json:"source_kind"`
 	ContentSHA256          string    `json:"content_sha256"`
 	ContentSize            int       `json:"content_size"`
 	ParserVersion          string    `json:"parser_version"`
@@ -137,6 +139,7 @@ func (p *PostgresAdmin) ListSchoolMajorDirectorySnapshots(
 		       snapshot.fetched_at,
 		       snapshot.media_type,
 		       snapshot.file_name,
+		       snapshot.source_kind,
 		       snapshot.content_sha256::text,
 		       snapshot.content_size,
 		       snapshot.parser_version,
@@ -207,6 +210,7 @@ func scanSchoolMajorDirectorySnapshot(
 		&item.FetchedAt,
 		&item.MediaType,
 		&item.FileName,
+		&item.SourceKind,
 		&item.ContentSHA256,
 		&item.ContentSize,
 		&item.ParserVersion,
@@ -254,6 +258,7 @@ func (p *PostgresAdmin) GetSchoolMajorDirectorySnapshot(
 		       snapshot.fetched_at,
 		       snapshot.media_type,
 		       snapshot.file_name,
+		       snapshot.source_kind,
 		       snapshot.content_sha256::text,
 		       snapshot.content_size,
 		       snapshot.parser_version,
@@ -450,43 +455,126 @@ func (p *PostgresAdmin) ImportSchoolMajorDirectorySnapshot(
 			err.Error(),
 		)
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return SchoolMajorDirectorySnapshotDetail{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	stored, err := persistSchoolMajorDirectorySnapshot(
+		ctx,
+		tx,
+		schoolMajorDirectoryPersistInput{
+			UniversityID:    input.UniversityID,
+			ApplicationYear: input.ApplicationYear,
+			FileName:        input.FileName,
+			MediaType:       normalizedMediaType,
+			Content:         input.Content,
+			SourceURL:       input.SourceURL,
+			SourceVersion:   input.SourceVersion,
+			FetchedAt:       input.FetchedAt,
+			Parsed:          parsed,
+			SourceKind:      "MANUAL_UPLOAD",
+			HTTPMetadata:    json.RawMessage(`{}`),
+			CreatedBy:       accountID,
+		},
+	)
+	if err != nil {
+		return SchoolMajorDirectorySnapshotDetail{}, err
+	}
+	if strings.TrimSpace(input.DiscoveryJobID) != "" {
+		if err := completeDiscoveryJobFromManualUpload(
+			ctx,
+			tx,
+			input.DiscoveryJobID,
+			accountID,
+			input.UniversityID,
+			input.ApplicationYear,
+			stored.SnapshotID,
+			stored.RunID,
+			parsed,
+		); err != nil {
+			return SchoolMajorDirectorySnapshotDetail{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return SchoolMajorDirectorySnapshotDetail{}, err
+	}
+	return p.GetSchoolMajorDirectorySnapshot(
+		ctx,
+		accountID,
+		stored.SnapshotID,
+	)
+}
+
+type schoolMajorDirectoryPersistInput struct {
+	UniversityID    int64
+	ApplicationYear int
+	FileName        string
+	MediaType       string
+	Content         []byte
+	SourceURL       string
+	SourceVersion   string
+	FetchedAt       time.Time
+	Parsed          SchoolMajorDirectoryParseResult
+	SourceKind      string
+	HTTPMetadata    json.RawMessage
+	CreatedBy       string
+}
+
+type schoolMajorDirectoryPersistResult struct {
+	SnapshotID     string
+	RunID          string
+	SnapshotReused bool
+	RunReused      bool
+}
+
+func persistSchoolMajorDirectorySnapshot(
+	ctx context.Context,
+	tx pgx.Tx,
+	input schoolMajorDirectoryPersistInput,
+) (schoolMajorDirectoryPersistResult, error) {
 	sum := sha256.Sum256(input.Content)
 	contentSHA256 := hex.EncodeToString(sum[:])
 	sourceVersion := strings.TrimSpace(input.SourceVersion)
 	if sourceVersion == "" {
 		sourceVersion = "directory-" + contentSHA256[:16]
 	}
-	parserVersion := parsed.ParserVersion
+	parserVersion := input.Parsed.ParserVersion
 	if parserVersion == "" {
 		parserVersion = schoolMajorDirectoryParserVersion
 	}
 	runInput := SchoolMajorDirectoryParseResult{
 		ParserVersion:    parserVersion,
 		ExtractionMethod: SchoolMajorDirectoryMethodDeterministic,
-		Status:           parsed.Status,
-		Candidates:       parsed.Candidates,
-		Issues:           parsed.Issues,
+		Status:           input.Parsed.Status,
+		Candidates:       input.Parsed.Candidates,
+		Issues:           input.Parsed.Issues,
 	}
 	outputSHA256, candidatesJSON, issuesJSON, err :=
 		schoolMajorDirectoryRunPayload(runInput)
 	if err != nil {
-		return SchoolMajorDirectorySnapshotDetail{}, err
+		return schoolMajorDirectoryPersistResult{}, err
 	}
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return SchoolMajorDirectorySnapshotDetail{}, err
+	sourceKind := strings.TrimSpace(input.SourceKind)
+	if sourceKind == "" {
+		sourceKind = "MANUAL_UPLOAD"
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var snapshotID string
+	httpMetadata := input.HTTPMetadata
+	if len(httpMetadata) == 0 {
+		httpMetadata = json.RawMessage(`{}`)
+	}
+	result := schoolMajorDirectoryPersistResult{}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO school_major_directory_snapshot (
 		    university_id, application_year, source_url,
 		    source_version, fetched_at, media_type, file_name,
+		    source_kind, http_metadata,
 		    content_sha256, content_size, parser_version,
 		    parsed_text, raw_content, created_by
 		) VALUES (
 		    $1, $2, $3, $4, $5, $6, $7,
-		    $8, $9, $10, $11, $12, $13
+		    $8, $9::jsonb,
+		    $10, $11, $12, $13, $14, $15
 		)
 		ON CONFLICT (
 		    university_id, application_year, source_url,
@@ -498,16 +586,19 @@ func (p *PostgresAdmin) ImportSchoolMajorDirectorySnapshot(
 		strings.TrimSpace(input.SourceURL),
 		sourceVersion,
 		input.FetchedAt,
-		normalizedMediaType,
+		input.MediaType,
 		strings.TrimSpace(input.FileName),
+		sourceKind,
+		string(httpMetadata),
 		contentSHA256,
 		len(input.Content),
 		parserVersion,
-		parsed.ParsedText,
+		input.Parsed.ParsedText,
 		input.Content,
-		accountID,
-	).Scan(&snapshotID)
+		input.CreatedBy,
+	).Scan(&result.SnapshotID)
 	if errors.Is(err, pgx.ErrNoRows) {
+		result.SnapshotReused = true
 		err = tx.QueryRow(ctx, `
 			SELECT snapshot_id::text
 			FROM school_major_directory_snapshot
@@ -523,12 +614,12 @@ func (p *PostgresAdmin) ImportSchoolMajorDirectorySnapshot(
 			sourceVersion,
 			contentSHA256,
 			parserVersion,
-		).Scan(&snapshotID)
+		).Scan(&result.SnapshotID)
 	}
 	if err != nil {
-		return SchoolMajorDirectorySnapshotDetail{}, err
+		return schoolMajorDirectoryPersistResult{}, err
 	}
-	if _, err := tx.Exec(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO school_major_directory_extraction_run (
 		    snapshot_id, extraction_method, parser_version,
 		    status, candidates, issues, output_sha256,
@@ -539,26 +630,34 @@ func (p *PostgresAdmin) ImportSchoolMajorDirectorySnapshot(
 		)
 		ON CONFLICT (
 		    snapshot_id, extraction_method, output_sha256
-		) DO NOTHING`,
-		snapshotID,
+		) DO NOTHING
+		RETURNING run_id::text`,
+		result.SnapshotID,
 		runInput.ExtractionMethod,
 		parserVersion,
 		runInput.Status,
 		candidatesJSON,
 		issuesJSON,
 		outputSHA256,
-		accountID,
-	); err != nil {
-		return SchoolMajorDirectorySnapshotDetail{}, err
+		input.CreatedBy,
+	).Scan(&result.RunID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		result.RunReused = true
+		err = tx.QueryRow(ctx, `
+			SELECT run_id::text
+			FROM school_major_directory_extraction_run
+			WHERE snapshot_id = $1::uuid
+			  AND extraction_method = $2
+			  AND output_sha256 = $3`,
+			result.SnapshotID,
+			runInput.ExtractionMethod,
+			outputSHA256,
+		).Scan(&result.RunID)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return SchoolMajorDirectorySnapshotDetail{}, err
+	if err != nil {
+		return schoolMajorDirectoryPersistResult{}, err
 	}
-	return p.GetSchoolMajorDirectorySnapshot(
-		ctx,
-		accountID,
-		snapshotID,
-	)
+	return result, nil
 }
 
 func (p *PostgresAdmin) RecordSchoolMajorDirectoryModelCandidates(

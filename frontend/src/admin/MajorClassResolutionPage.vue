@@ -9,8 +9,10 @@ import {
   getAdminSession,
   importAdminSchoolMajorDirectory,
   listAdminAcademicUnitResolutions,
+  listAdminMajorCategoryDiscoveryJobs,
   listAdminMajorClassResolutions,
   listAdminSchoolMajorDirectories,
+  retryAdminMajorCategoryDiscoveryJob,
   searchCharterUniversities,
 } from "../api/gateway";
 import type {
@@ -19,6 +21,7 @@ import type {
   AdminMajorClassResolution,
   AdminSession,
   CharterUniversity,
+  MajorCategoryDiscoveryJob,
   MajorCatalogMember,
   SchoolMajorDirectorySnapshot,
   SchoolMajorDirectorySnapshotDetail,
@@ -42,6 +45,10 @@ const session = ref<AdminSession>({ roles: [] });
 const items = ref<AdminMajorClassResolution[]>([]);
 const academicUnitItems = ref<AdminAcademicUnitResolution[]>([]);
 const officialSnapshots = ref<SchoolMajorDirectorySnapshot[]>([]);
+const discoveryJobs = ref<MajorCategoryDiscoveryJob[]>([]);
+const selectedDiscoveryJob =
+  ref<MajorCategoryDiscoveryJob | null>(null);
+const discoveryActionJobID = ref("");
 const selectedOfficialSnapshot =
   ref<SchoolMajorDirectorySnapshotDetail | null>(null);
 const activeTab = ref<ResolutionTab>("major-classes");
@@ -104,9 +111,14 @@ const pendingCount = computed(() => {
       ["PROPOSED", "UNRESOLVED", "STALE"].includes(item.status),
     ).length;
   }
-  return officialSnapshots.value.filter(
-    (item) => item.latest_status !== "PARSED",
-  ).length;
+  return (
+    officialSnapshots.value.filter(
+      (item) => item.latest_status !== "PARSED",
+    ).length +
+    discoveryJobs.value.filter(
+      (item) => item.status !== "SUCCEEDED",
+    ).length
+  );
 });
 const conflictingResolutionIds = computed(() => {
   const groups = new Map<string, AdminMajorClassResolution[]>();
@@ -183,12 +195,20 @@ async function loadItems(): Promise<void> {
     return;
   }
   if (activeTab.value === "official-directories") {
-    officialSnapshots.value =
-      await listAdminSchoolMajorDirectories({
+    const [snapshots, jobs] = await Promise.all([
+      listAdminSchoolMajorDirectories({
         universityQuery: universityQuery.value,
         applicationYear: Number(applicationYear.value) || 0,
         limit: 200,
-      });
+      }),
+      listAdminMajorCategoryDiscoveryJobs({
+        universityQuery: universityQuery.value,
+        applicationYear: Number(applicationYear.value) || 0,
+        limit: 200,
+      }),
+    ]);
+    officialSnapshots.value = snapshots;
+    discoveryJobs.value = jobs;
     return;
   }
   items.value = await listAdminMajorClassResolutions({
@@ -571,21 +591,21 @@ async function importOfficialDirectory(): Promise<void> {
       sourceUrl,
       sourceVersion: officialSourceVersion.value.trim(),
       fetchedAt: new Date(officialFetchedAt.value).toISOString(),
+      discoveryJobId: selectedDiscoveryJob.value?.job_id,
     });
     selectedOfficialSnapshot.value = detail;
-    officialSnapshots.value = await listAdminSchoolMajorDirectories({
-      universityQuery: universityQuery.value,
-      applicationYear: Number(applicationYear.value) || 0,
-      limit: 200,
-    });
+    await loadItems();
     officialFile.value = null;
     if (officialFileInput.value) {
       officialFileInput.value.value = "";
     }
     notice.value =
-      detail.latest_status === "PARSED"
-        ? "官方招生目录快照已保存，成员证据已解析。"
-        : "官方招生目录快照已保存，但需要人工核对解析状态和失败原因。";
+      selectedDiscoveryJob.value
+        ? "官方招生目录快照已上传，发现任务已按同一证据契约处理。"
+        : detail.latest_status === "PARSED"
+          ? "官方招生目录快照已保存，成员证据已解析。"
+          : "官方招生目录快照已保存，但需要人工核对解析状态和失败原因。";
+    selectedDiscoveryJob.value = null;
   } catch (cause) {
     handleError(cause, "导入官方招生目录失败");
   } finally {
@@ -614,6 +634,114 @@ function closeOfficialSnapshot(): void {
   const url = new URL(window.location.href);
   url.searchParams.delete("snapshot_id");
   window.history.replaceState(null, "", url);
+}
+
+function officialSnapshotSourceLabel(kind?: string): string {
+  return (
+    {
+      AUTO_DISCOVERY: "自动发现",
+      MANUAL_UPLOAD: "人工上传",
+    }[kind ?? ""] ??
+    kind ??
+    "人工上传"
+  );
+}
+
+function discoveryJobStatusLabel(status?: string): string {
+  return (
+    {
+      QUEUED: "等待发现",
+      RUNNING: "正在发现",
+      RETRY_WAIT: "等待重试",
+      SUCCEEDED: "已完成",
+      NEEDS_MATERIAL: "待补充官方材料",
+    }[status ?? ""] ?? status ?? ""
+  );
+}
+
+function discoveryJobStatusTone(status?: string): string {
+  return (
+    {
+      QUEUED: "neutral",
+      RUNNING: "warning",
+      RETRY_WAIT: "warning",
+      SUCCEEDED: "success",
+      NEEDS_MATERIAL: "danger",
+    }[status ?? ""] ?? "neutral"
+  );
+}
+
+function discoverySourceOriginLabel(origin?: string): string {
+  return (
+    {
+      CHARTER_LINK: "章程明确链接",
+      CHARTER_SOURCE: "章程来源页",
+      SCHOOL_WEBSITE: "学校官网",
+      DIRECTORY_LINK: "官网目录链接",
+    }[origin ?? ""] ?? origin ?? ""
+  );
+}
+
+function discoveryJobResolvedClasses(job: MajorCategoryDiscoveryJob): string[] {
+  const value = job.result_json?.resolved_class_names;
+  return Array.isArray(value)
+    ? value.map((item) => String(item))
+    : [];
+}
+
+function discoveryJobSnapshotHref(job: MajorCategoryDiscoveryJob): string {
+  return `/admin/major-class-resolutions.html?tab=official-directories&snapshot_id=${encodeURIComponent(job.snapshot_id)}`;
+}
+
+function selectDiscoveryJobForUpload(job: MajorCategoryDiscoveryJob): void {
+  selectedDiscoveryJob.value = job;
+  selectedOfficialUniversity.value = {
+    university_id: job.university_id,
+    school_id: "",
+    name: job.university_name,
+    province: "",
+  };
+  officialUniversityQuery.value = job.university_name;
+  officialApplicationYear.value = String(job.application_year);
+  const preferred = job.source_candidates.find((item) => item.explicit);
+  officialSourceUrl.value =
+    preferred?.url ||
+    job.source_candidates[0]?.url ||
+    job.university_website;
+  officialSourceVersion.value = "";
+  selectedOfficialSnapshot.value = null;
+  const uploadSection = document.querySelector(
+    ".official-directory-upload",
+  ) as HTMLElement | null;
+  uploadSection?.scrollIntoView?.({
+    behavior: "smooth",
+    block: "start",
+  });
+}
+
+function clearSelectedDiscoveryJob(): void {
+  selectedDiscoveryJob.value = null;
+}
+
+async function retryDiscoveryJob(
+  job: MajorCategoryDiscoveryJob,
+): Promise<void> {
+  if (!canGovern.value || discoveryActionJobID.value) return;
+  discoveryActionJobID.value = job.job_id;
+  notice.value = "";
+  try {
+    await retryAdminMajorCategoryDiscoveryJob({
+      jobId: job.job_id,
+      reason: "数据治理员手动重新发现学校官方招生目录",
+      idempotencyKey: newKey("major-category-discovery-retry"),
+    });
+    notice.value = "官方招生目录发现任务已重新排队。";
+    await loadItems();
+  } catch (cause) {
+    handleError(cause, "重试官方目录发现失败");
+  } finally {
+    discoveryActionJobID.value = "";
+  }
 }
 
 function officialRawURL(snapshot: SchoolMajorDirectorySnapshot): string {
@@ -1256,6 +1384,24 @@ function actionSubmitLabel(action: DecisionAction): string {
           仅接受教育部、省级考试机构或学校官网域名下的 HTTPS 来源。
           支持 HTML、PDF、TXT；系统不会自动访问外网。
         </p>
+        <div
+          v-if="selectedDiscoveryJob"
+          class="admin-alert official-job-context"
+        >
+          正在为
+          <strong>
+            {{ selectedDiscoveryJob.university_name }} ·
+            {{ selectedDiscoveryJob.application_year }}年
+          </strong>
+          的发现任务上传官方目录。上传快照将沿用同一解析与证据契约。
+          <button
+            type="button"
+            class="admin-secondary-button"
+            @click="clearSelectedDiscoveryJob"
+          >
+            取消关联
+          </button>
+        </div>
 
         <form
           class="official-directory-form"
@@ -1377,6 +1523,195 @@ function actionSubmitLabel(action: DecisionAction): string {
       <section class="admin-panel">
         <header class="charter-panel-header">
           <div>
+            <span class="panel-kicker">按需发现</span>
+            <h2>{{ discoveryJobs.length }} 个官方目录发现任务</h2>
+          </div>
+          <span
+            class="admin-status"
+            :data-tone="
+              discoveryJobs.some(
+                (job) => job.status === 'NEEDS_MATERIAL',
+              )
+                ? 'danger'
+                : 'neutral'
+            "
+          >
+            仅由 UNRESOLVED 类别触发
+          </span>
+        </header>
+
+        <div
+          v-if="!discoveryJobs.length"
+          class="major-class-empty"
+        >
+          当前筛选下没有待执行的官方目录发现任务。
+        </div>
+
+        <article
+          v-for="job in discoveryJobs"
+          :key="job.job_id"
+          class="discovery-job-card"
+          :data-status="job.status.toLowerCase()"
+        >
+          <header>
+            <div>
+              <small>
+                {{ job.university_name }} · {{ job.application_year }}年 ·
+                第 {{ job.attempt_count }}/{{ job.max_attempts }} 次
+              </small>
+              <h3>
+                {{ discoveryJobStatusLabel(job.status) }}
+                · {{ job.progress_stage }}
+              </h3>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="discoveryJobStatusTone(job.status)"
+            >
+              {{ discoveryJobStatusLabel(job.status) }}
+            </span>
+          </header>
+
+          <div class="major-class-impact">
+            <span
+              v-for="name in job.trigger_class_names"
+              :key="name"
+            >
+              未解析类别 {{ name }}
+            </span>
+            <span>
+              {{ job.source_candidates.length }} 个候选官方来源
+            </span>
+            <span v-if="job.requeued_rule_set_count">
+              已重新排队 {{ job.requeued_rule_set_count }} 个规则集
+            </span>
+            <span v-if="job.next_attempt_at">
+              下次自动重试
+              {{ formatDateTime(job.next_attempt_at ?? "") }}
+            </span>
+          </div>
+
+          <p
+            v-if="job.progress_detail"
+            class="major-class-evidence"
+          >
+            {{ job.progress_detail }}
+          </p>
+          <p
+            v-if="job.error_message || job.last_error_code"
+            class="admin-alert error"
+          >
+            {{ job.error_message || job.last_error_code }}
+            <template v-if="job.last_error_code">
+              · {{ job.last_error_code }}
+            </template>
+            <template v-if="job.last_error_kind">
+              · {{ job.last_error_kind }}
+            </template>
+          </p>
+
+          <details
+            v-if="job.source_candidates.length"
+            class="discovery-source-details"
+          >
+            <summary>查看候选官方来源</summary>
+            <ul>
+              <li
+                v-for="candidate in job.source_candidates"
+                :key="candidate.url"
+              >
+                {{ discoverySourceOriginLabel(candidate.origin) }} ·
+                {{ candidate.url }}
+              </li>
+            </ul>
+          </details>
+
+          <details
+            v-if="job.attempt_history.length"
+            class="discovery-source-details"
+          >
+            <summary>
+              查看最近失败与抓取记录（{{ job.attempt_history.length }}）
+            </summary>
+            <ul>
+              <li
+                v-for="(attempt, index) in job.attempt_history"
+                :key="`${attempt.url}:${index}`"
+              >
+                第 {{ attempt.attempt }} 次 ·
+                {{ attempt.url }}
+                <template v-if="attempt.http_status">
+                  · HTTP {{ attempt.http_status }}
+                </template>
+                <template v-if="attempt.error_code">
+                  · {{ attempt.error_code }}
+                  {{ attempt.error_message }}
+                </template>
+              </li>
+            </ul>
+          </details>
+
+          <div
+            v-if="discoveryJobResolvedClasses(job).length"
+            class="major-name-chips"
+          >
+            <span
+              v-for="name in discoveryJobResolvedClasses(job)"
+              :key="name"
+            >
+              已核验 {{ name }}
+            </span>
+          </div>
+
+          <footer class="major-class-actions">
+            <button
+              v-if="job.status !== 'RUNNING'"
+              type="button"
+              class="admin-secondary-button"
+              :disabled="
+                busy ||
+                !canGovern ||
+                discoveryActionJobID === job.job_id
+              "
+              @click="retryDiscoveryJob(job)"
+            >
+              {{
+                discoveryActionJobID === job.job_id
+                  ? "正在重排…"
+                  : job.status === "SUCCEEDED"
+                    ? "重新发现"
+                    : "重试发现"
+              }}
+            </button>
+            <button
+              v-if="
+                job.status !== 'RUNNING' &&
+                job.status !== 'SUCCEEDED'
+              "
+              type="button"
+              class="admin-primary-button"
+              :disabled="busy || !canGovern"
+              @click="selectDiscoveryJobForUpload(job)"
+            >
+              上传官方快照完成
+            </button>
+            <a
+              v-if="job.snapshot_id"
+              class="admin-secondary-button official-raw-link"
+              :href="discoveryJobSnapshotHref(job)"
+            >
+              查看关联快照
+            </a>
+            <small v-if="!canGovern">
+              当前账号没有数据治理权限，只能查看。
+            </small>
+          </footer>
+        </article>
+      </section>
+
+      <section class="admin-panel">
+        <header class="charter-panel-header">
+          <div>
             <span class="panel-kicker">快照列表</span>
             <h2>{{ officialSnapshots.length }} 份官方招生目录</h2>
           </div>
@@ -1406,7 +1741,8 @@ function actionSubmitLabel(action: DecisionAction): string {
               <small>
                 {{ snapshot.university_name }} ·
                 {{ snapshot.application_year }}年 ·
-                {{ snapshot.source_version }}
+                {{ snapshot.source_version }} ·
+                {{ officialSnapshotSourceLabel(snapshot.source_kind) }}
               </small>
               <h3>{{ snapshot.file_name || "未命名官方目录" }}</h3>
             </div>

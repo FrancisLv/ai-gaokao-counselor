@@ -162,6 +162,7 @@ func TestSchoolMajorDirectoryHTTPImportsSnapshot(t *testing.T) {
 		"source_url":       "https://admissions.bjut.edu.cn/directory.txt",
 		"source_version":   "2025-v1",
 		"fetched_at":       "2026-12-19T08:00:00Z",
+		"discovery_job_id": "discovery-job-1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +190,7 @@ func TestSchoolMajorDirectoryHTTPImportsSnapshot(t *testing.T) {
 		store.imported.ApplicationYear != 2025 ||
 		!reflect.DeepEqual(store.imported.Content, raw) ||
 		store.imported.SourceVersion != "2025-v1" ||
+		store.imported.DiscoveryJobID != "discovery-job-1" ||
 		store.imported.SourceURL !=
 			"https://admissions.bjut.edu.cn/directory.txt" {
 		t.Fatalf("imported = %#v", store.imported)

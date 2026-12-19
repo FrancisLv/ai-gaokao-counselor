@@ -28,6 +28,7 @@ type schoolMajorDirectoryImportHTTPRequest struct {
 	SourceURL       string `json:"source_url"`
 	SourceVersion   string `json:"source_version"`
 	FetchedAt       string `json:"fetched_at"`
+	DiscoveryJobID  string `json:"discovery_job_id"`
 }
 
 func RegisterSchoolMajorDirectoryAdminRoutes(
@@ -131,6 +132,7 @@ func RegisterSchoolMajorDirectoryAdminRoutes(
 					SourceURL:       request.SourceURL,
 					SourceVersion:   request.SourceVersion,
 					FetchedAt:       fetchedAt,
+					DiscoveryJobID:  request.DiscoveryJobID,
 				},
 			)
 		if err != nil {

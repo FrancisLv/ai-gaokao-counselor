@@ -748,6 +748,7 @@ export interface SchoolMajorDirectorySnapshot {
   fetched_at: string;
   media_type: string;
   file_name: string;
+  source_kind: "MANUAL_UPLOAD" | "AUTO_DISCOVERY";
   content_sha256: string;
   content_size: number;
   parser_version: string;
@@ -764,6 +765,74 @@ export interface SchoolMajorDirectorySnapshot {
 export interface SchoolMajorDirectorySnapshotDetail
   extends SchoolMajorDirectorySnapshot {
   runs: SchoolMajorDirectoryExtractionRun[];
+}
+
+export interface MajorCategoryDiscoverySourceCandidate {
+  url: string;
+  origin: string;
+  explicit: boolean;
+}
+
+export interface MajorCategoryDiscoveryAttempt {
+  attempt: number;
+  url: string;
+  origin: string;
+  stage: string;
+  error_kind: string;
+  error_code: string;
+  error_message: string;
+  http_status: number;
+  media_type: string;
+  content_sha256: string;
+  redirect_chain: string[];
+  started_at: string;
+  finished_at: string;
+  matched_classes: string[];
+}
+
+export interface MajorCategoryDiscoveryJob {
+  job_id: string;
+  university_id: number;
+  university_name: string;
+  university_website: string;
+  application_year: number;
+  source_revision_id: string;
+  trigger_class_names: string[];
+  status:
+    | "QUEUED"
+    | "RUNNING"
+    | "RETRY_WAIT"
+    | "SUCCEEDED"
+    | "NEEDS_MATERIAL";
+  attempt_count: number;
+  max_attempts: number;
+  progress_stage: string;
+  progress_detail: string;
+  source_candidates: MajorCategoryDiscoverySourceCandidate[];
+  attempt_history: MajorCategoryDiscoveryAttempt[];
+  last_error_kind: string;
+  last_error_code: string;
+  error_message: string;
+  last_http_status: number;
+  http_metadata: Record<string, unknown>;
+  result_json: Record<string, unknown>;
+  next_attempt_at: string | null;
+  lease_owner: string;
+  lease_epoch: number;
+  lease_expires_at: string | null;
+  heartbeat_at: string | null;
+  deadline_at: string | null;
+  snapshot_id: string;
+  extraction_run_id: string;
+  resolution_mode: string;
+  requeued_rule_set_count: number;
+  force_refresh: boolean;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  completed_at: string | null;
 }
 
 export interface AcademicUnitPlanOffering {

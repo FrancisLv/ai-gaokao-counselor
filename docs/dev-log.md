@@ -11914,3 +11914,63 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
   回归；29 个测试文件、225 项测试和生产构建通过。
 - Python 全量检查与 457 项离线测试通过（22 项需外部 DSN 的既有测试跳过）；Go
   PostgreSQL 快照集成测试通过；`make build check test` 通过。
+
+## 393. 实现按需学校官方招生目录自动发现任务（#98）
+
+**日期**：2026-12-19。完成父规格 #93 的 #98：只有学校年度存在 `UNRESOLVED` 类别时
+才创建官方目录发现任务，由受控 worker 抓取、解析和保存官方快照，失败重试，持续失败
+转人工上传；成功快照会被同学校年度后续类别和规则复用。
+
+### 实现
+
+- 新增迁移 `138_major_category_discovery_jobs.sql`：
+  - 学校官方目录快照增加 `source_kind`（人工上传/自动发现）与 `http_metadata`，保存
+    最终 URL、状态码、响应头、重定向链、抓取时间和内容哈希。
+  - 新增同一学校年度唯一的 `major_category_discovery_job`，记录触发类别、候选来源、
+    进度、尝试历史、错误分类、租约、心跳、截止时间、快照/运行引用和重排队数量。
+  - 新增发现任务事件表，为人工重试、自动成功、自动重试、人工上传完成等动作提供幂等
+    审计；持续失败状态为 `NEEDS_MATERIAL`。
+- Python 类别解析接入按需触发：
+  - `ensure_major_class_resolutions` 仅在最终仍有 `UNRESOLVED` 类别时创建任务；
+    `PROPOSED` 与已核验类别、空类别调用不触发。
+  - 同一学校年度任务复用并合并新触发类别；已有覆盖目标类别的成功快照直接复用，不重复
+    建任务。已有快照不覆盖目标类别时不访问网站，任务转 `NEEDS_MATERIAL` 并关联原快照。
+  - 从章程明确目录链接、章程来源页和学校官网域名生成初始候选来源。
+- 新增 Go 官方目录发现 worker（`cmd/major-category-discovery` 与
+  `internal/gateway/major_category_discovery_worker.go`）：
+  - 复用现有任务租约语义：`QUEUED/RUNNING/RETRY_WAIT/SUCCEEDED/NEEDS_MATERIAL`、
+    `attempt_count`、`lease_owner`、`lease_epoch`、心跳续租、deadline 与过期接管；
+    提交结果前按 owner + epoch 做 fencing。
+  - 网络请求只允许 HTTPS 官方域名；自定义 DNS 解析与拨号拒绝回环、私网、链路本地、
+    文档保留地址和 CGNAT 等非公网地址；重定向逐跳重新校验白名单，禁止第三方跳转。
+  - 使用现有 #97 确定性解析器；章程/官网 HTML 仅按招生目录强相关关键词做有界的一层
+    链接发现，不调用搜索、模型记忆或第三方站点。
+  - 网络错误、HTTP 失效、响应超限/媒体类型错误、无成员、无目标类别等写入尝试历史；
+    未达上限进入 `RETRY_WAIT` 并保留重试入口，耗尽后转 `NEEDS_MATERIAL`。
+  - 成功任务把快照与运行写入同一证据契约，按触发类别重排队受影响规则集投影；复用已有
+    成功快照时不发起网络请求。
+- 后台接口与“范围解析 / 官方招生目录”页新增发现任务区：
+  - 展示任务状态、触发类别、进度、尝试次数、候选来源、失败原因和尝试历史；
+  - 支持数据治理员幂等重试/重新发现，以及针对失败任务上传官方页面/PDF；
+  - 上传接口支持 `discovery_job_id`，成功快照会完成并关联任务，不完整上传保持
+    `NEEDS_MATERIAL` 供继续处理。
+- 增加 `bin/major-category-discovery` 构建目标、`make major-category-discovery` 与
+  `make major-category-discovery-worker` 运维入口。
+
+### 范围说明
+
+- 本票只实现 #98 的按需发现链路；未实现 #99 的国家目录/计划/快照变化的统一版本失效与
+  自动重算体系，也未实现 #100 的端到端验收。
+- 发现任务成功只负责保存官方快照并重新排队受影响规则集；类别定义仍由既有投影 worker
+  通过统一 `ensure_major_class_resolutions` 接缝自动生成和核验，避免复制第二套解析器。
+
+### 验证
+
+- Go 新增来源 DNS/私网地址防护、官方链接提取、重定向越界、HTTP 状态/媒体错误、租约
+  心跳/fencing、自动成功、解析+网络失败重试、重试耗尽、人工上传回退、快照复用和投影
+  重排队集成回归；`make build check test` 通过，相关 PostgreSQL 集成测试通过。
+- Python 新增仅 `UNRESOLVED` 触发、任务唯一复用、`PROPOSED` 不触发、成功快照复用与
+  未覆盖目标类别转人工补充的 PostgreSQL 集成回归；全量检查与 458 项离线测试通过
+  （23 项需外部 DSN 的既有测试跳过），专业类别 PostgreSQL 集成套件 7 项通过。
+- 前端新增发现任务展示、失败原因/尝试历史、幂等重试和带 `discovery_job_id` 的上传
+  回退回归；29 个测试文件、226 项测试及生产构建通过。

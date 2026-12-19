@@ -110,6 +110,19 @@ $PY scripts/process_charter_extractions.py \
   --extraction-version legacy-v1
 ```
 
+学校官方招生专业目录的按需抓取由独立 worker 处理。规则投影发现 `UNRESOLVED` 类别时
+只创建发现任务；worker 负责租约、抓取、解析、快照保存和投影重排队：
+
+```bash
+go run ./cmd/major-category-discovery \
+  --dsn "$ADMIN_ACCEPTANCE_DSN" \
+  --watch
+```
+
+也可以使用 `make major-category-discovery-worker DSN=...`。worker 只访问教育部、省级
+考试机构和学校官网域名；失败按任务重试策略退避，持续失败后在“范围解析 / 官方招生
+目录”页提示上传官方页面或 PDF。上传会沿用同一快照与解析契约，并完成对应发现任务。
+
 worker 为一次章程导入批次创建一个共享 staging release 和一个
 `rule_extraction_batch`，把所有文档候选放入同一审核计划来源池；不会为每份章程各建一个
 审核计划。Prompt 会注入 release 绑定画像字段和湖南 2025 招生计划专业映射。

@@ -88,6 +88,294 @@ def create_charter_revision(
 
 
 class MajorClassResolutionIntegrationTests(unittest.TestCase):
+    def test_only_unresolved_classes_enqueue_one_reusable_discovery_job(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name=(
+                        "按需发现任务测试大学"
+                        + uuid4().hex[:6]
+                    ),
+                    sha_character="1",
+                )
+                conn.execute(
+                    """
+                    UPDATE university
+                    SET website = 'https://www.discovery-job.edu.cn/'
+                    WHERE id = %s
+                    """,
+                    (university_id,),
+                )
+                charter_text = (
+                    "招生专业目录："
+                    "https://admissions.discovery-job.edu.cn/"
+                    "2025/major-directory.html"
+                )
+                unresolved = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text=charter_text,
+                    class_names=["未知类"],
+                    created_by="worker-1",
+                )
+                self.assertEqual(
+                    unresolved["未知类"][0].status,
+                    "UNRESOLVED",
+                )
+                rows = conn.execute(
+                    """
+                    SELECT job_id::text, status, trigger_class_names,
+                           source_candidates
+                    FROM major_category_discovery_job
+                    WHERE university_id = %s
+                      AND application_year = 2025
+                    """,
+                    (university_id,),
+                ).fetchall()
+                self.assertEqual(len(rows), 1)
+                job = rows[0]
+                self.assertEqual(job["status"], "QUEUED")
+                self.assertEqual(job["trigger_class_names"], ["未知类"])
+                candidates = job["source_candidates"]
+                self.assertTrue(
+                    any(
+                        item["url"].endswith(
+                            "/2025/major-directory.html"
+                        )
+                        and item["origin"] == "CHARTER_LINK"
+                        and item["explicit"]
+                        for item in candidates
+                    )
+                )
+                self.assertTrue(
+                    any(
+                        item["origin"] == "SCHOOL_WEBSITE"
+                        for item in candidates
+                    )
+                )
+
+                ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text=charter_text,
+                    class_names=["未知类", "另一未知类"],
+                    created_by="worker-2",
+                )
+                repeated = conn.execute(
+                    """
+                    SELECT job_id::text, trigger_class_names,
+                           attempt_count
+                    FROM major_category_discovery_job
+                    WHERE university_id = %s
+                      AND application_year = 2025
+                    """,
+                    (university_id,),
+                ).fetchall()
+                self.assertEqual(len(repeated), 1)
+                self.assertEqual(
+                    repeated[0]["job_id"],
+                    job["job_id"],
+                )
+                self.assertEqual(
+                    repeated[0]["trigger_class_names"],
+                    ["未知类", "另一未知类"],
+                )
+                self.assertEqual(repeated[0]["attempt_count"], 0)
+
+                proposed_university, proposed_revision = (
+                    create_charter_revision(
+                        conn,
+                        university_name=(
+                            "PROPOSED 不触发发现"
+                            + uuid4().hex[:6]
+                        ),
+                        sha_character="2",
+                    )
+                )
+                proposed = ensure_major_class_resolutions(
+                    conn,
+                    university_id=proposed_university,
+                    application_year=2025,
+                    source_revision_id=proposed_revision,
+                    charter_text="",
+                    class_names=["材料类"],
+                    plan_rows=[
+                        {
+                            "province": "湖南",
+                            "year": 2025,
+                            "category": "物理类",
+                            "batch": "本科批",
+                            "major_group": "（105）",
+                            "major_code": "37",
+                            "major_name": "材料类",
+                            "major_note": (
+                                "包含专业：材料科学与工程等"
+                            ),
+                        }
+                    ],
+                    created_by="worker",
+                )
+                self.assertEqual(
+                    proposed["材料类"][0].status,
+                    "PROPOSED",
+                )
+                self.assertIsNone(
+                    conn.execute(
+                        """
+                        SELECT job_id
+                        FROM major_category_discovery_job
+                        WHERE university_id = %s
+                          AND application_year = 2025
+                        """,
+                        (proposed_university,),
+                    ).fetchone()
+                )
+
+                reuse_university, reuse_revision = (
+                    create_charter_revision(
+                        conn,
+                        university_name=(
+                            "成功快照复用大学"
+                            + uuid4().hex[:6]
+                        ),
+                        sha_character="3",
+                    )
+                )
+                snapshot_id = str(uuid4())
+                run_id = str(uuid4())
+                raw_content = b"other"
+                candidates = [
+                    {
+                        "class_name": "其他类",
+                        "normalized_class_name": "其他类",
+                        "complete": True,
+                        "members": [
+                            {
+                                "national_major_code": "",
+                                "school_major_name": "其他专业",
+                                "base_major_name": "其他专业",
+                            }
+                        ],
+                        "evidence": [],
+                        "extraction_method": "DETERMINISTIC_TABLE",
+                    }
+                ]
+                conn.execute(
+                    """
+                    INSERT INTO school_major_directory_snapshot (
+                        snapshot_id, university_id, application_year,
+                        source_url, source_version, fetched_at,
+                        media_type, file_name, source_kind,
+                        content_sha256, content_size, parser_version,
+                        parsed_text, raw_content, created_by
+                    ) VALUES (
+                        %s::uuid, %s, 2025,
+                        'https://admissions.reuse.example.edu.cn/',
+                        'auto-v1', clock_timestamp(),
+                        'text/html', 'directory.html', 'AUTO_DISCOVERY',
+                        %s, %s, 'school-major-directory-v1',
+                        'other', %s, 'worker'
+                    )
+                    """,
+                    (
+                        snapshot_id,
+                        reuse_university,
+                        "4" * 64,
+                        len(raw_content),
+                        raw_content,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO school_major_directory_extraction_run (
+                        run_id, snapshot_id, extraction_method,
+                        parser_version, status, candidates, issues,
+                        output_sha256, created_by
+                    ) VALUES (
+                        %s::uuid, %s::uuid, 'DETERMINISTIC_TABLE',
+                        'school-major-directory-v1', 'PARSED',
+                        %s::jsonb, '[]'::jsonb, %s, 'worker'
+                    )
+                    """,
+                    (
+                        run_id,
+                        snapshot_id,
+                        json.dumps(candidates, ensure_ascii=False),
+                        "5" * 64,
+                    ),
+                )
+                ensure_major_class_resolutions(
+                    conn,
+                    university_id=reuse_university,
+                    application_year=2025,
+                    source_revision_id=reuse_revision,
+                    charter_text="",
+                    class_names=["仍未解析类"],
+                    created_by="worker",
+                )
+                reuse_job = conn.execute(
+                    """
+                    SELECT status, snapshot_id::text,
+                           extraction_run_id::text,
+                           last_error_code, force_refresh
+                    FROM major_category_discovery_job
+                    WHERE university_id = %s
+                      AND application_year = 2025
+                    """,
+                    (reuse_university,),
+                ).fetchone()
+                self.assertEqual(reuse_job["status"], "NEEDS_MATERIAL")
+                self.assertEqual(
+                    reuse_job["snapshot_id"],
+                    snapshot_id,
+                )
+                self.assertEqual(
+                    reuse_job["extraction_run_id"],
+                    run_id,
+                )
+                self.assertEqual(
+                    reuse_job["last_error_code"],
+                    "EXISTING_SNAPSHOT_MISSING_TARGET_CLASSES",
+                )
+                self.assertTrue(reuse_job["force_refresh"])
+                ensure_major_class_resolutions(
+                    conn,
+                    university_id=reuse_university,
+                    application_year=2025,
+                    source_revision_id=reuse_revision,
+                    charter_text="",
+                    class_names=["仍未解析类"],
+                    created_by="worker",
+                )
+                self.assertEqual(
+                    conn.execute(
+                        """
+                        SELECT COUNT(*)::int AS count
+                        FROM major_category_discovery_job
+                        WHERE university_id = %s
+                          AND application_year = 2025
+                        """,
+                        (reuse_university,),
+                    ).fetchone()["count"],
+                    1,
+                )
+            finally:
+                conn.rollback()
+
     def test_official_directory_becomes_highest_priority_and_is_reused(
         self,
     ) -> None:

@@ -27,7 +27,7 @@ TORCH_INDEX_URL ?= https://download.pytorch.org/whl/cpu
 SQLC_VERSION := v1.30.0
 SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
-.PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import charter-urls charter-manifest charter-import charter-extract charter-extract-worker \
+.PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery charter-urls charter-manifest charter-import charter-extract charter-extract-worker major-category-discovery major-category-discovery-worker \
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
 
 help:
@@ -66,7 +66,7 @@ sqlc-check: $(SQLC) ## 校验 SQL 与已保存的生成代码一致，不改生�
 tidy: ## 拉取/整理 Go 依赖
 	go mod tidy
 
-build: build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import ## 编译服务与内部工具
+build: build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery ## 编译服务与内部工具
 
 build-gateway: ## 编译 svc-gateway
 	go build -o bin/gateway ./cmd/gateway
@@ -79,6 +79,9 @@ build-algo: ## 编译 svc-algo
 
 build-charter-import: ## 编译招生章程批量导入工具
 	go build -o bin/charter-import ./cmd/charter-import
+
+build-major-category-discovery: ## 编译官方招生目录自动发现 worker
+	go build -o bin/major-category-discovery ./cmd/major-category-discovery
 
 charter-urls: ## 补全招生章程官方 URL
 	$(PY) scripts/enrich_charter_urls.py
@@ -103,6 +106,17 @@ charter-extract-worker: ## 常驻轮询并处理已启动的章程抽取任务�
 		--extraction-version "$(if $(EXTRACTION_VERSION),$(EXTRACTION_VERSION),legacy-v1)" \
 		--watch \
 		--poll-interval "$(if $(POLL_INTERVAL),$(POLL_INTERVAL),5)"
+
+major-category-discovery: ## 处理一次待执行的官方招生目录发现任务
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	go run ./cmd/major-category-discovery --dsn "$(DSN)"
+
+major-category-discovery-worker: ## 常驻轮询学校官方招生目录发现任务
+	@test -n "$(DSN)" || (echo '需设置 DSN'; exit 1)
+	go run ./cmd/major-category-discovery \
+		--dsn "$(DSN)" \
+		--watch \
+		--poll-interval-seconds "$(if $(POLL_INTERVAL),$(POLL_INTERVAL),5)"
 
 .PHONY: test-integration test-integration-llmgw test-race coverage bench test-fuzz py-test m5b-release-gate tcp-smoke perf check compose-check docker-build
 

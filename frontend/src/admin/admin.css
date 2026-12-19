@@ -5691,7 +5691,8 @@ details[open] > .charter-details-summary::after {
   color: #718097;
 }
 
-.school-directory-card {
+.school-directory-card,
+.discovery-job-card {
   display: grid;
   gap: 14px;
   margin-top: 14px;
@@ -5703,11 +5704,14 @@ details[open] > .charter-details-summary::after {
 }
 
 .school-directory-card[data-status="needs_review"],
-.school-directory-card[data-status="failed"] {
+.school-directory-card[data-status="failed"],
+.discovery-job-card[data-status="needs_material"],
+.discovery-job-card[data-status="retry_wait"] {
   border-color: #e3bcb8;
 }
 
 .school-directory-card > header,
+.discovery-job-card > header,
 .school-directory-run > header,
 .official-candidate-card > header {
   display: flex;
@@ -5717,14 +5721,45 @@ details[open] > .charter-details-summary::after {
 }
 
 .school-directory-card h3,
+.discovery-job-card h3,
 .school-directory-run h3 {
   margin: 3px 0 0;
   font-size: 19px;
 }
 
 .school-directory-card small,
+.discovery-job-card small,
 .school-directory-run small {
   color: #74839a;
+}
+
+.official-job-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.discovery-source-details {
+  padding: 9px 11px;
+  border: 1px solid #dbe4ef;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #52627a;
+  font-size: 13px;
+}
+
+.discovery-source-details summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.discovery-source-details ul {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
 }
 
 .school-directory-meta {
@@ -5856,12 +5891,15 @@ details[open] > .charter-details-summary::after {
 
   .official-university-search,
   .official-detail-actions,
-  .official-upload-actions {
+  .official-upload-actions,
+  .official-job-context {
     align-items: stretch;
     flex-direction: column;
   }
 
   .major-class-card > header,
+  .discovery-job-card > header,
+  .school-directory-card > header,
   .major-class-actions {
     align-items: flex-start;
     flex-direction: column;
