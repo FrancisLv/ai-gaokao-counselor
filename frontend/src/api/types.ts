@@ -764,6 +764,47 @@ export interface MajorCatalogMember {
   base_major_name: string;
 }
 
+export type NationalMajorType =
+  | "BASIC"
+  | "SPECIAL"
+  | "STATE_CONTROLLED";
+
+export interface NationalMajorCatalogVersion {
+  catalog_version: string;
+  effective_year: number;
+  source_uri: string;
+  content_sha256: string;
+  coverage_status: "COMPLETE" | "PARTIAL";
+  is_sealed: boolean;
+  created_at: string;
+  class_count: number;
+  major_count: number;
+  basic_major_count: number;
+  special_major_count: number;
+  state_controlled_major_count: number;
+}
+
+export interface NationalMajorCatalogMajor {
+  major_code: string;
+  major_name: string;
+  major_type: NationalMajorType;
+  member_order: number;
+}
+
+export interface NationalMajorCatalogClass {
+  class_code: string;
+  class_name: string;
+  class_order: number;
+  major_count: number;
+  majors: NationalMajorCatalogMajor[];
+}
+
+export interface NationalMajorCatalogView {
+  versions: NationalMajorCatalogVersion[];
+  catalog_version: string;
+  classes: NationalMajorCatalogClass[];
+}
+
 export interface SchoolMajorDirectoryMember {
   national_major_code?: string;
   school_major_name: string;

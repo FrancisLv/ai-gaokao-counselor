@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from "vue";
 import {
   decideAdminAcademicUnitResolution,
   decideAdminMajorClassResolution,
+  getAdminNationalMajorCatalog,
   getAdminMajorClassResolutionHistory,
   getAdminSchoolMajorDirectory,
   GatewayError,
@@ -25,6 +26,9 @@ import type {
   MajorCategoryDiscoveryJob,
   MajorClassResolutionHistoryView,
   MajorCatalogMember,
+  NationalMajorCatalogClass,
+  NationalMajorCatalogMajor,
+  NationalMajorCatalogView,
   SchoolMajorDirectorySnapshot,
   SchoolMajorDirectorySnapshotDetail,
 } from "../api/types";
@@ -39,6 +43,7 @@ import { humanizeReviewMessage } from "./charterRuleReviewModel";
 type DecisionAction = "ADJUST" | "NOT_OFFERED" | "DEFER";
 type ResolutionTab =
   | "major-classes"
+  | "national-catalog"
   | "academic-units"
   | "official-directories"
   | "major-class-history";
@@ -46,6 +51,14 @@ type AcademicUnitDecisionAction = "ADJUST" | "NOT_OFFERED";
 
 const session = ref<AdminSession>({ roles: [] });
 const items = ref<AdminMajorClassResolution[]>([]);
+const nationalCatalog = ref<NationalMajorCatalogView>({
+  versions: [],
+  catalog_version: "",
+  classes: [],
+});
+const selectedCatalogVersion = ref("");
+const selectedCatalogClassCode = ref("");
+const nationalCatalogQuery = ref("");
 const academicUnitItems = ref<AdminAcademicUnitResolution[]>([]);
 const officialSnapshots = ref<SchoolMajorDirectorySnapshot[]>([]);
 const discoveryJobs = ref<MajorCategoryDiscoveryJob[]>([]);
@@ -106,6 +119,47 @@ const {
 const canGovern = computed(() =>
   session.value.roles.includes("DATA_GOVERNANCE"),
 );
+const selectedNationalCatalogVersion = computed(
+  () =>
+    nationalCatalog.value.versions.find(
+      (version) =>
+        version.catalog_version ===
+        nationalCatalog.value.catalog_version,
+    ) ??
+    nationalCatalog.value.versions[0] ??
+    null,
+);
+const filteredNationalCatalogClasses = computed(() => {
+  const keyword = nationalCatalogQuery.value.trim().toLowerCase();
+  if (!keyword) return nationalCatalog.value.classes;
+  const matches = (value: string) =>
+    value.toLowerCase().includes(keyword);
+  return nationalCatalog.value.classes.filter(
+    (item) =>
+      matches(item.class_code) ||
+      matches(item.class_name) ||
+      item.majors.some(
+        (major) =>
+          matches(major.major_code) ||
+          matches(major.major_name),
+      ),
+  );
+});
+const selectedNationalCatalogClass = computed(
+  () =>
+    filteredNationalCatalogClasses.value.find(
+      (item) =>
+        item.class_code === selectedCatalogClassCode.value,
+    ) ??
+    filteredNationalCatalogClasses.value[0] ??
+    null,
+);
+const filteredNationalMajorCount = computed(() =>
+  filteredNationalCatalogClasses.value.reduce(
+    (total, item) => total + item.major_count,
+    0,
+  ),
+);
 const pendingCount = computed(() => {
   if (activeTab.value === "major-classes") {
     return items.value.filter((item) =>
@@ -123,6 +177,9 @@ const pendingCount = computed(() => {
     return history.value.recompute_jobs.filter((job) =>
       ["QUEUED", "RUNNING"].includes(job.status),
     ).length;
+  }
+  if (activeTab.value === "national-catalog") {
+    return 0;
   }
   return (
     officialSnapshots.value.filter(
@@ -167,6 +224,8 @@ onMounted(() => {
   activeTab.value =
     tab === "academic-units"
       ? "academic-units"
+      : tab === "national-catalog"
+        ? "national-catalog"
       : tab === "official-directories"
         ? "official-directories"
         : tab === "major-class-history"
@@ -199,6 +258,10 @@ async function loadPage(snapshotId = ""): Promise<void> {
 }
 
 async function loadItems(): Promise<void> {
+  if (activeTab.value === "national-catalog") {
+    await loadNationalCatalog();
+    return;
+  }
   if (activeTab.value === "academic-units") {
     academicUnitItems.value =
       await listAdminAcademicUnitResolutions({
@@ -252,6 +315,9 @@ async function selectTab(tab: ResolutionTab): Promise<void> {
   const url = new URL(window.location.href);
   if (tab === "academic-units") {
     url.searchParams.set("tab", "academic-units");
+  } else if (tab === "national-catalog") {
+    url.searchParams.set("tab", "national-catalog");
+    url.searchParams.delete("snapshot_id");
   } else if (tab === "official-directories") {
     url.searchParams.set("tab", "official-directories");
     url.searchParams.delete("snapshot_id");
@@ -271,10 +337,38 @@ async function applyFilters(): Promise<void> {
   try {
     await loadItems();
   } catch (cause) {
-    handleError(cause, "筛选范围解析失败");
+    handleError(
+      cause,
+      activeTab.value === "national-catalog"
+        ? "加载国家专业目录失败"
+        : "筛选范围解析失败",
+    );
   } finally {
     busy.value = false;
   }
+}
+
+async function loadNationalCatalog(): Promise<void> {
+  const result = await getAdminNationalMajorCatalog({
+    catalogVersion: selectedCatalogVersion.value || undefined,
+  });
+  nationalCatalog.value = result;
+  selectedCatalogVersion.value = result.catalog_version;
+  if (
+    !result.classes.some(
+      (item) =>
+        item.class_code === selectedCatalogClassCode.value,
+    )
+  ) {
+    selectedCatalogClassCode.value =
+      result.classes[0]?.class_code ?? "";
+  }
+}
+
+function selectNationalCatalogClass(
+  item: NationalMajorCatalogClass,
+): void {
+  selectedCatalogClassCode.value = item.class_code;
 }
 
 function handleError(cause: unknown, title: string): void {
@@ -958,6 +1052,16 @@ function catalogCoverageLabel(value?: string): string {
   );
 }
 
+function nationalMajorTypeLabel(
+  majorType: NationalMajorCatalogMajor["major_type"],
+): string {
+  return {
+    BASIC: "基本专业",
+    SPECIAL: "特设专业",
+    STATE_CONTROLLED: "国家控制布点专业",
+  }[majorType];
+}
+
 function catalogMemberLabel(member: MajorCatalogMember): string {
   const name =
     member.school_major_name || member.national_major_name;
@@ -1077,7 +1181,7 @@ function actionSubmitLabel(action: DecisionAction): string {
         <h1>范围解析</h1>
         <p>
           核对规则中的专业类别或校内教学单位与官方材料、当年招生计划。
-          未解析的范围不能直接忽略。
+          未解析的范围不能直接忽略；国家专业目录作为只读标准参考。
         </p>
       </div>
     </section>
@@ -1093,6 +1197,13 @@ function actionSubmitLabel(action: DecisionAction): string {
         @click="selectTab('major-classes')"
       >
         专业类别
+      </button>
+      <button
+        type="button"
+        :class="{ active: activeTab === 'national-catalog' }"
+        @click="selectTab('national-catalog')"
+      >
+        国家专业目录
       </button>
       <button
         type="button"
@@ -1123,7 +1234,7 @@ function actionSubmitLabel(action: DecisionAction): string {
     <p v-if="notice" class="admin-alert success">{{ notice }}</p>
 
     <section
-      v-if="!authRequired"
+      v-if="!authRequired && activeTab !== 'national-catalog'"
       class="admin-panel major-class-resolution-filters"
     >
       <label>
@@ -1189,6 +1300,311 @@ function actionSubmitLabel(action: DecisionAction): string {
       >
         查询
       </button>
+    </section>
+
+    <section
+      v-if="!authRequired && activeTab === 'national-catalog'"
+      class="admin-panel major-class-resolution-filters national-catalog-filters"
+    >
+      <label>
+        搜索专业类或专业
+        <input
+          v-model="nationalCatalogQuery"
+          type="search"
+          placeholder="输入专业类、专业名称或代码"
+        />
+      </label>
+      <label>
+        目录版本
+        <select
+          v-model="selectedCatalogVersion"
+          :disabled="!nationalCatalog.versions.length"
+          @change="applyFilters"
+        >
+          <option
+            v-for="version in nationalCatalog.versions"
+            :key="version.catalog_version"
+            :value="version.catalog_version"
+          >
+            {{ version.catalog_version }} ·
+            {{ catalogCoverageLabel(version.coverage_status) }} ·
+            {{ version.class_count }} 类 /
+            {{ version.major_count }} 专业
+          </option>
+        </select>
+      </label>
+      <button
+        type="button"
+        class="admin-primary-button"
+        :disabled="busy"
+        @click="applyFilters"
+      >
+        重新加载
+      </button>
+    </section>
+
+    <section
+      v-if="!authRequired && activeTab === 'national-catalog'"
+      class="national-catalog-shell"
+    >
+      <div
+        v-if="!nationalCatalog.versions.length"
+        class="admin-panel major-class-empty"
+      >
+        当前没有可查看的国家专业目录版本。
+      </div>
+
+      <template v-else>
+        <section class="admin-panel national-catalog-overview">
+          <header class="charter-panel-header">
+            <div>
+              <span class="panel-kicker">只读参考</span>
+              <h2>国家本科专业目录</h2>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="
+                selectedNationalCatalogVersion?.coverage_status ===
+                'COMPLETE'
+                  ? 'success'
+                  : 'warning'
+              "
+            >
+              {{
+                catalogCoverageLabel(
+                  selectedNationalCatalogVersion?.coverage_status,
+                ) || "目录版本"
+              }}
+            </span>
+          </header>
+
+          <p class="major-class-note">
+            国家专业目录用于说明标准专业类及成员专业，
+            不代表某所学校在具体省份的实际招生范围。
+            学校年度范围和省份计划绑定仍在“专业类别”中核对。
+          </p>
+
+          <div
+            v-if="selectedNationalCatalogVersion"
+            class="national-catalog-stats"
+          >
+            <div>
+              <strong>
+                {{ selectedNationalCatalogVersion.class_count }}
+              </strong>
+              <span>专业类</span>
+            </div>
+            <div>
+              <strong>
+                {{ selectedNationalCatalogVersion.major_count }}
+              </strong>
+              <span>专业</span>
+            </div>
+            <div>
+              <strong>
+                {{ selectedNationalCatalogVersion.basic_major_count }}
+              </strong>
+              <span>基本专业</span>
+            </div>
+            <div>
+              <strong>
+                {{ selectedNationalCatalogVersion.special_major_count }}
+              </strong>
+              <span>特设专业</span>
+            </div>
+            <div>
+              <strong>
+                {{
+                  selectedNationalCatalogVersion.state_controlled_major_count
+                }}
+              </strong>
+              <span>国家控制布点专业</span>
+            </div>
+          </div>
+
+          <dl
+            v-if="selectedNationalCatalogVersion"
+            class="school-directory-meta national-catalog-meta"
+          >
+            <div>
+              <dt>目录版本</dt>
+              <dd>
+                {{ selectedNationalCatalogVersion.catalog_version }}
+              </dd>
+            </div>
+            <div>
+              <dt>生效年份</dt>
+              <dd>
+                {{ selectedNationalCatalogVersion.effective_year }} 年
+              </dd>
+            </div>
+            <div>
+              <dt>封存状态</dt>
+              <dd>
+                {{
+                  selectedNationalCatalogVersion.is_sealed
+                    ? "已封存（不可修改）"
+                    : "未封存"
+                }}
+              </dd>
+            </div>
+            <div>
+              <dt>创建时间</dt>
+              <dd>
+                {{ formatDateTime(selectedNationalCatalogVersion.created_at) }}
+              </dd>
+            </div>
+            <div>
+              <dt>规范化内容哈希</dt>
+              <dd class="official-hash">
+                {{ selectedNationalCatalogVersion.content_sha256 }}
+              </dd>
+            </div>
+            <div>
+              <dt>官方来源</dt>
+              <dd>
+                <a
+                  :href="selectedNationalCatalogVersion.source_uri"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {{ selectedNationalCatalogVersion.source_uri }}
+                </a>
+              </dd>
+            </div>
+          </dl>
+
+          <p
+            v-if="
+              selectedNationalCatalogVersion?.coverage_status ===
+              'PARTIAL'
+            "
+            class="admin-alert warning"
+          >
+            当前选择的是部分目录版本，只包含已导入的
+            {{ selectedNationalCatalogVersion.class_count }}
+            个专业类，不能作为完整国家目录使用。
+          </p>
+        </section>
+
+        <section class="admin-panel national-catalog-results">
+          <header class="charter-panel-header">
+            <div>
+              <span class="panel-kicker">标准专业类</span>
+              <h2>
+                {{ filteredNationalCatalogClasses.length }} 个专业类
+              </h2>
+            </div>
+            <span class="admin-status" data-tone="neutral">
+              {{ filteredNationalMajorCount }} 个专业
+            </span>
+          </header>
+
+          <div
+            v-if="!filteredNationalCatalogClasses.length"
+            class="major-class-empty"
+          >
+            没有匹配的国家专业类或专业。
+          </div>
+
+          <div
+            v-else
+            class="national-catalog-layout"
+          >
+            <div
+              class="national-catalog-class-list"
+              aria-label="国家专业类列表"
+            >
+              <button
+                v-for="item in filteredNationalCatalogClasses"
+                :key="item.class_code"
+                type="button"
+                class="national-catalog-class-button"
+                :class="{
+                  active:
+                    selectedNationalCatalogClass?.class_code ===
+                    item.class_code,
+                }"
+                :aria-pressed="
+                  selectedNationalCatalogClass?.class_code ===
+                  item.class_code
+                "
+                @click="selectNationalCatalogClass(item)"
+              >
+                <code>{{ item.class_code }}</code>
+                <strong>{{ item.class_name }}</strong>
+                <small>{{ item.major_count }} 个专业</small>
+              </button>
+            </div>
+
+            <article
+              v-if="selectedNationalCatalogClass"
+              class="national-catalog-detail"
+            >
+              <header>
+                <div>
+                  <small>
+                    专业类顺序
+                    {{ selectedNationalCatalogClass.class_order }}
+                  </small>
+                  <h3>
+                    {{ selectedNationalCatalogClass.class_code }} ·
+                    {{ selectedNationalCatalogClass.class_name }}
+                  </h3>
+                </div>
+                <span class="admin-status" data-tone="neutral">
+                  {{ selectedNationalCatalogClass.major_count }} 个标准专业
+                </span>
+              </header>
+
+              <div
+                v-if="
+                  !selectedNationalCatalogClass.majors.length
+                "
+                class="major-class-empty"
+              >
+                当前目录版本未包含该专业类的成员专业。
+              </div>
+
+              <div
+                v-else
+                class="national-major-table-wrap"
+              >
+                <table class="national-major-table">
+                  <thead>
+                    <tr>
+                      <th>国家专业代码</th>
+                      <th>专业名称</th>
+                      <th>专业类型</th>
+                      <th>顺序</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="major in selectedNationalCatalogClass.majors"
+                      :key="major.major_code"
+                    >
+                      <td><code>{{ major.major_code }}</code></td>
+                      <td>{{ major.major_name }}</td>
+                      <td>
+                        <span
+                          class="major-type-badge"
+                          :data-major-type="
+                            major.major_type.toLowerCase()
+                          "
+                        >
+                          {{ nationalMajorTypeLabel(major.major_type) }}
+                        </span>
+                      </td>
+                      <td>{{ major.member_order }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+      </template>
     </section>
 
     <section

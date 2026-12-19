@@ -131,6 +131,7 @@ func main() {
 		service.SetCharterRuleSets(admin)
 		service.SetMajorClassResolutions(admin)
 		service.SetMajorClassResolutionHistory(admin)
+		service.SetNationalMajorCatalogs(admin)
 		service.SetSchoolMajorDirectories(admin)
 		service.SetMajorCategoryDiscoveryJobs(admin)
 		service.SetAcademicUnitResolutions(admin)

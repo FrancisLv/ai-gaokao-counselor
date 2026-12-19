@@ -5374,6 +5374,7 @@ details[open] > .charter-details-summary::after {
 
 .scope-resolution-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 18px;
 }
@@ -5623,6 +5624,210 @@ details[open] > .charter-details-summary::after {
   border-radius: 9px;
   color: #718097;
   font-size: 12px;
+}
+
+.national-catalog-filters {
+  grid-template-columns:
+    minmax(260px, 2fr)
+    minmax(280px, 1.6fr)
+    auto;
+}
+
+.national-catalog-shell {
+  display: grid;
+  gap: 18px;
+}
+
+.national-catalog-shell .admin-panel {
+  margin-bottom: 0;
+}
+
+.national-catalog-overview {
+  display: grid;
+  gap: 14px;
+}
+
+.national-catalog-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.national-catalog-stats > div {
+  display: grid;
+  gap: 3px;
+  padding: 12px;
+  border: 1px solid #dbe4ef;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.national-catalog-stats strong {
+  color: #1d467f;
+  font-size: 24px;
+  line-height: 1.1;
+}
+
+.national-catalog-stats span {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.national-catalog-meta {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.national-catalog-results {
+  display: grid;
+  gap: 14px;
+}
+
+.national-catalog-layout {
+  display: grid;
+  grid-template-columns:
+    minmax(260px, 0.9fr)
+    minmax(0, 1.7fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.national-catalog-class-list {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  max-height: 660px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.national-catalog-class-button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #d6e0ec;
+  border-radius: 10px;
+  background: #fff;
+  color: #334b69;
+  text-align: left;
+}
+
+.national-catalog-class-button:hover {
+  border-color: #9bb7da;
+  background: #f7faff;
+}
+
+.national-catalog-class-button.active {
+  border-color: #2457a7;
+  background: #edf4ff;
+  color: #173f7d;
+  box-shadow: inset 3px 0 0 #2457a7;
+}
+
+.national-catalog-class-button code {
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: #e8eef6;
+  color: #365678;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.national-catalog-class-button strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.national-catalog-class-button small {
+  color: #74839a;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.national-catalog-detail {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #d4deea;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.national-catalog-detail > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.national-catalog-detail h3 {
+  margin: 4px 0 0;
+  color: #213c5f;
+  font-size: 19px;
+}
+
+.national-catalog-detail small {
+  color: #74839a;
+}
+
+.national-major-table-wrap {
+  overflow-x: auto;
+  border: 1px solid #dbe4ef;
+  border-radius: 11px;
+}
+
+.national-major-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.national-major-table th {
+  padding: 10px 12px;
+  background: #f4f7fb;
+  color: #5a6d87;
+  font-size: 12px;
+  font-weight: 650;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.national-major-table td {
+  padding: 9px 12px;
+  border-top: 1px solid #e6edf5;
+  color: #334b69;
+  vertical-align: middle;
+}
+
+.national-major-table code {
+  color: #365678;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.major-type-badge {
+  display: inline-flex;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: #edf3fa;
+  color: #435b79;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.major-type-badge[data-major-type="special"] {
+  background: #eaf5f0;
+  color: #276449;
+}
+
+.major-type-badge[data-major-type="state_controlled"] {
+  background: #fff3df;
+  color: #8a5a12;
 }
 
 .official-directory-shell {
@@ -5898,6 +6103,18 @@ details[open] > .charter-details-summary::after {
     grid-template-columns: 1fr;
   }
 
+  .national-catalog-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .national-catalog-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .national-catalog-class-list {
+    max-height: 320px;
+  }
+
   .official-directory-form,
   .school-directory-meta {
     grid-template-columns: 1fr;
@@ -5912,6 +6129,7 @@ details[open] > .charter-details-summary::after {
   }
 
   .major-class-card > header,
+  .national-catalog-detail > header,
   .discovery-job-card > header,
   .school-directory-card > header,
   .major-class-actions {

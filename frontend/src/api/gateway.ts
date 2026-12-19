@@ -13,6 +13,7 @@ import type {
   AdminExtractionCandidate,
   AdminMajorClassResolution,
   MajorClassResolutionHistoryView,
+  NationalMajorCatalogView,
   AcademicUnitPlanOffering,
   AdminRuleBindingSample,
   AdminRuleProvinceProjection,
@@ -1164,6 +1165,21 @@ export async function listAdminMajorClassResolutions(input: {
     items?: AdminMajorClassResolution[];
   }>(response);
   return payload.items ?? [];
+}
+
+export async function getAdminNationalMajorCatalog(input: {
+  catalogVersion?: string;
+} = {}): Promise<NationalMajorCatalogView> {
+  const query = new URLSearchParams();
+  if (input.catalogVersion?.trim()) {
+    query.set("catalog_version", input.catalogVersion.trim());
+  }
+  const suffix = query.size > 0 ? `?${query}` : "";
+  const response = await fetch(
+    `/v1/admin/major-catalogs${suffix}`,
+    { headers: headers(false, true) },
+  );
+  return parseResponse<NationalMajorCatalogView>(response);
 }
 
 export async function getAdminMajorClassResolutionHistory(input: {

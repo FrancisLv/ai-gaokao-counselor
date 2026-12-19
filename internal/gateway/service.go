@@ -66,6 +66,7 @@ type Service struct {
 	charterRuleSets             CharterRuleSetStore
 	majorClassResolutions       MajorClassResolutionStore
 	majorClassResolutionHistory MajorClassResolutionHistoryStore
+	nationalMajorCatalogs       NationalMajorCatalogStore
 	schoolMajorDirectories      SchoolMajorDirectoryStore
 	majorCategoryDiscoveryJobs  MajorCategoryDiscoveryJobStore
 	academicUnitResolutions     AcademicUnitResolutionStore
@@ -109,6 +110,12 @@ func (s *Service) SetMajorClassResolutionHistory(
 	store MajorClassResolutionHistoryStore,
 ) {
 	s.majorClassResolutionHistory = store
+}
+
+func (s *Service) SetNationalMajorCatalogs(
+	store NationalMajorCatalogStore,
+) {
+	s.nationalMajorCatalogs = store
 }
 
 func (s *Service) SetSchoolMajorDirectories(

@@ -229,6 +229,79 @@ const discoveryJob = {
   completed_at: "2026-12-19T08:00:01Z",
 };
 
+const nationalCatalogFull = {
+  versions: [
+    {
+      catalog_version: "cn-undergraduate-2025-full-v1",
+      effective_year: 2025,
+      source_uri:
+        "http://www.moe.gov.cn/srcsite/A08/moe_1034/s4930/202504/W020250422312780837078.pdf",
+      content_sha256:
+        "064d7b4d8d48fc203bf1be769a1022efa8d206bb0374c78b22823f60e56f04f8",
+      coverage_status: "COMPLETE",
+      is_sealed: true,
+      created_at: "2026-12-19T06:01:20Z",
+      class_count: 93,
+      major_count: 845,
+      basic_major_count: 319,
+      special_major_count: 372,
+      state_controlled_major_count: 154,
+    },
+    {
+      catalog_version: "cn-undergraduate-2025-partial-v1",
+      effective_year: 2025,
+      source_uri: "https://www.moe.gov.cn/",
+      content_sha256:
+        "790046393ef00e909f21d46f44596e2146766346ab2507994fe039ead2665979",
+      coverage_status: "PARTIAL",
+      is_sealed: true,
+      created_at: "2026-12-14T08:03:25Z",
+      class_count: 3,
+      major_count: 0,
+      basic_major_count: 0,
+      special_major_count: 0,
+      state_controlled_major_count: 0,
+    },
+  ],
+  catalog_version: "cn-undergraduate-2025-full-v1",
+  classes: [
+    {
+      class_code: "0804",
+      class_name: "材料类",
+      class_order: 1,
+      major_count: 2,
+      majors: [
+        {
+          major_code: "080401",
+          major_name: "材料科学与工程",
+          major_type: "BASIC",
+          member_order: 1,
+        },
+        {
+          major_code: "080402T",
+          major_name: "材料物理",
+          major_type: "SPECIAL",
+          member_order: 2,
+        },
+      ],
+    },
+    {
+      class_code: "0818",
+      class_name: "交通运输类",
+      class_order: 2,
+      major_count: 1,
+      majors: [
+        {
+          major_code: "081801",
+          major_name: "交通运输",
+          major_type: "BASIC",
+          member_order: 1,
+        },
+      ],
+    },
+  ],
+};
+
 describe("major class resolution page", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -357,6 +430,97 @@ describe("major class resolution page", () => {
     expect(wrapper.text()).toContain("080901 · 计算机科学与技术");
     expect(wrapper.text()).toContain("080904K · 信息安全");
     expect(wrapper.text()).not.toContain("采用推荐映射");
+    wrapper.unmount();
+  });
+
+  it("shows the national major catalog as a read-only peer tab", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/major-class-resolutions.html?tab=national-catalog",
+    );
+    const requestedURLs: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedURLs.push(url);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (
+          url ===
+          "/v1/admin/major-catalogs?catalog_version=cn-undergraduate-2025-partial-v1"
+        ) {
+          return jsonResponse({
+            ...nationalCatalogFull,
+            catalog_version: "cn-undergraduate-2025-partial-v1",
+            classes: [
+              {
+                class_code: "0809",
+                class_name: "计算机类",
+                class_order: 1,
+                major_count: 0,
+                majors: [],
+              },
+            ],
+          });
+        }
+        if (url === "/v1/admin/major-catalogs") {
+          return jsonResponse(nationalCatalogFull);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+
+    const activeTab = wrapper
+      .findAll(".scope-resolution-tabs button")
+      .find((button) => button.classes().includes("active"));
+    expect(activeTab?.text()).toBe("国家专业目录");
+    expect(wrapper.text()).toContain("国家本科专业目录");
+    expect(wrapper.text()).toContain("93");
+    expect(wrapper.text()).toContain("845");
+    expect(wrapper.text()).toContain("319");
+    expect(wrapper.text()).toContain("已封存（不可修改）");
+    expect(wrapper.text()).toContain("080401");
+    expect(wrapper.text()).toContain("材料科学与工程");
+    expect(wrapper.text()).toContain("基本专业");
+
+    await wrapper
+      .findAll(".national-catalog-class-button")
+      .find((button) => button.text().includes("交通运输类"))!
+      .trigger("click");
+    expect(wrapper.text()).toContain("0818 · 交通运输类");
+    expect(wrapper.text()).toContain("081801");
+
+    const searchInput = wrapper.get(
+      'input[placeholder="输入专业类、专业名称或代码"]',
+    );
+    await searchInput.setValue("080402T");
+    expect(wrapper.text()).toContain("1 个专业类");
+    expect(wrapper.text()).toContain("0804 · 材料类");
+    expect(wrapper.text()).toContain("材料物理");
+    expect(wrapper.text()).toContain("特设专业");
+
+    await searchInput.setValue("");
+    await wrapper.get("select").setValue(
+      "cn-undergraduate-2025-partial-v1",
+    );
+    await flushPromises();
+    expect(requestedURLs).toContain(
+      "/v1/admin/major-catalogs?catalog_version=cn-undergraduate-2025-partial-v1",
+    );
+    expect(wrapper.text()).toContain("部分目录");
+    expect(wrapper.text()).toContain(
+      "当前选择的是部分目录版本",
+    );
+    expect(wrapper.text()).toContain("计算机类");
+    expect(wrapper.text()).toContain(
+      "当前目录版本未包含该专业类的成员专业",
+    );
     wrapper.unmount();
   });
 

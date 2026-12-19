@@ -925,6 +925,28 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 		}
 		return ctx.Result(http.StatusOK, map[string]any{"items": items})
 	})
+	route.GET("/v1/admin/major-catalogs", func(ctx khttp.Context) error {
+		principal, err := service.requireCharterAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if service.nationalMajorCatalogs == nil {
+			return status.Error(
+				codes.Unavailable,
+				"MAJOR_CATALOG_STORE_UNAVAILABLE",
+			)
+		}
+		view, err := service.nationalMajorCatalogs.
+			GetNationalMajorCatalog(
+				ctx,
+				principal,
+				ctx.Query().Get("catalog_version"),
+			)
+		if err != nil {
+			return adminStatusError(err)
+		}
+		return ctx.Result(http.StatusOK, view)
+	})
 	route.POST("/v1/admin/major-class-resolutions/{resolution_id}:decide", func(ctx khttp.Context) error {
 		principal, err := service.requireCharterAdmin(ctx)
 		if err != nil {
