@@ -129,6 +129,20 @@ go run ./cmd/major-category-discovery \
 轮询开始时自动处理，不需要另起进程。后台“范围解析 / 变更与版本”页可查看依赖变化
 事件、受影响省份、重排队规则集数量、重算任务状态和不可变版本链。
 
+旧数据库升级类别定义模型时，按编号依次执行 `136`–`140` 迁移；`136` 自带事务，
+会临时关闭旧解析记录的不可变触发器完成回填后再恢复。`140` 会修正已升级库中的历史
+来源、作用域和结构化成员，写入迁移审计，并创建 `LEGACY_MIGRATION` 重算任务；该迁移
+支持重复执行。升级后可重复运行以下校验，结果必须为空：
+
+```sql
+SELECT *
+FROM major_class_resolution_migration_verification_v1();
+```
+
+若旧记录包含无法识别的 `resolution_scope_key`，迁移会直接失败并回滚，不会静默删除
+或跳过旧记录。启动规则投影 worker 后，`LEGACY_MIGRATION` 任务会自动用最新国家目录、
+官方目录快照和完整计划备注生成新版本。
+
 worker 为一次章程导入批次创建一个共享 staging release 和一个
 `rule_extraction_batch`，把所有文档候选放入同一审核计划来源池；不会为每份章程各建一个
 审核计划。Prompt 会注入 release 绑定画像字段和湖南 2025 招生计划专业映射。

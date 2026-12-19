@@ -1755,6 +1755,8 @@ def ensure_major_class_resolutions(
         major_class_resolution.SOURCE_SCHOOL_DIRECTORY_INCOMPLETE,
     }
     for name, items in current.items():
+        # 旧模型曾把“查到专业类代码但成员为空”的记录标成 AUTO_VERIFIED。
+        # 兼容迁移后必须让这类占位记录重新走完整目录/官方证据解析。
         global_school = [
             item
             for item in items
@@ -1763,6 +1765,7 @@ def ensure_major_class_resolutions(
                 and item.status
                 == major_class_resolution.AUTO_VERIFIED
                 and item.source_type not in non_confirmed_sources
+                and bool(item.member_major_names)
             )
         ]
         if len(global_school) == 1:

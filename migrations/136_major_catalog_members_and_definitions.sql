@@ -1,5 +1,152 @@
 -- ADR-0102：完整国家专业目录成员与版本化学校年度类别定义。
 
+BEGIN;
+
+CREATE OR REPLACE FUNCTION major_class_legacy_definition_scope(
+    p_scope_key TEXT
+) RETURNS JSONB
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_key TEXT := btrim(COALESCE(p_scope_key, ''));
+    v_parts TEXT[];
+BEGIN
+    IF v_key = '' THEN
+        RETURN '{}'::jsonb;
+    END IF;
+    v_parts := string_to_array(v_key, ':');
+    IF cardinality(v_parts) <> 5
+       OR btrim(COALESCE(v_parts[1], '')) = ''
+       OR COALESCE(v_parts[2], '') !~ '^[0-9]{4}$'
+       OR btrim(COALESCE(v_parts[3], '')) = ''
+       OR btrim(COALESCE(v_parts[4], '')) = ''
+       OR COALESCE(v_parts[5], '') !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'MAJOR_CLASS_LEGACY_SCOPE_UNRECOGNIZED: %', v_key;
+    END IF;
+    RETURN jsonb_build_object(
+        'province', btrim(v_parts[1]),
+        'application_year', v_parts[2]::INTEGER,
+        'category', btrim(v_parts[3]),
+        'batch', btrim(v_parts[4]),
+        'plan_snapshot_sha256', v_parts[5]
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION major_class_legacy_definition_scope_sha256(
+    p_scope_key TEXT
+) RETURNS CHAR(64)
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_scope JSONB :=
+        major_class_legacy_definition_scope(p_scope_key);
+    v_canonical TEXT;
+BEGIN
+    IF v_scope = '{}'::jsonb THEN
+        v_canonical := '{}';
+    ELSE
+        v_canonical :=
+            '{"application_year":'
+            || (v_scope ->> 'application_year')::INTEGER::TEXT
+            || ',"batch":' || to_json(v_scope ->> 'batch')::TEXT
+            || ',"category":' || to_json(v_scope ->> 'category')::TEXT
+            || ',"plan_snapshot_sha256":'
+            || to_json(v_scope ->> 'plan_snapshot_sha256')::TEXT
+            || ',"province":' || to_json(v_scope ->> 'province')::TEXT
+            || '}';
+    END IF;
+    RETURN encode(
+        sha256(convert_to(v_canonical, 'UTF8')),
+        'hex'
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION major_class_legacy_definition_key(
+    p_university_id BIGINT,
+    p_application_year INTEGER,
+    p_normalized_class_name TEXT,
+    p_scope_key TEXT
+) RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_base TEXT;
+BEGIN
+    v_base := 'school:'
+        || p_university_id::TEXT || ':'
+        || p_application_year::TEXT || ':'
+        || p_normalized_class_name;
+    IF btrim(COALESCE(p_scope_key, '')) = '' THEN
+        RETURN v_base;
+    END IF;
+    RETURN v_base
+        || ':scope:'
+        || left(
+            major_class_legacy_definition_scope_sha256(p_scope_key),
+            16
+        );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION major_class_legacy_member_majors(
+    p_member_names TEXT[]
+) RETURNS JSONB
+LANGUAGE sql
+IMMUTABLE
+AS $$
+SELECT COALESCE(
+    jsonb_agg(
+        jsonb_build_object(
+            'national_major_code', '',
+            'national_major_name', btrim(member.member_name),
+            'school_major_name', btrim(member.member_name),
+            'base_major_name', btrim(member.member_name)
+        )
+        ORDER BY member.member_order
+    ),
+    '[]'::jsonb
+)
+FROM unnest(COALESCE(p_member_names, ARRAY[]::TEXT[]))
+     WITH ORDINALITY AS member(member_name, member_order)
+WHERE btrim(member.member_name) <> '';
+$$;
+
+CREATE OR REPLACE FUNCTION major_class_legacy_member_set_sha256(
+    p_member_names TEXT[]
+) RETURNS CHAR(64)
+LANGUAGE sql
+IMMUTABLE
+AS $$
+WITH distinct_names AS (
+    SELECT DISTINCT btrim(member_name) AS member_name
+    FROM unnest(COALESCE(p_member_names, ARRAY[]::TEXT[])) AS member_name
+    WHERE btrim(member_name) <> ''
+)
+SELECT encode(
+    sha256(
+        convert_to(
+            COALESCE(
+                to_json(
+                    array_agg(
+                        member_name COLLATE "C"
+                        ORDER BY member_name COLLATE "C"
+                    )
+                ),
+                '[]'::json
+            )::text,
+            'UTF8'
+        )
+    ),
+    'hex'
+)
+FROM distinct_names;
+$$;
+
 ALTER TABLE major_catalog_version
     ADD COLUMN is_sealed BOOLEAN NOT NULL DEFAULT TRUE;
 
@@ -121,28 +268,26 @@ ALTER TABLE major_class_resolution
     ADD COLUMN source_version TEXT NOT NULL DEFAULT '',
     ADD COLUMN input_sha256 CHAR(64);
 
+ALTER TABLE major_class_resolution
+    DISABLE TRIGGER major_class_resolution_immutable;
+
 UPDATE major_class_resolution
-SET definition_key = 'school:'
-        || university_id::TEXT || ':'
-        || application_year::TEXT || ':'
-        || normalized_class_name,
-    member_majors = COALESCE(
-        (
-            SELECT jsonb_agg(
-                jsonb_build_object(
-                    'national_major_code', '',
-                    'national_major_name', member_name,
-                    'school_major_name', member_name,
-                    'base_major_name', member_name
-                )
-                ORDER BY member_order
-            )
-            FROM unnest(member_major_names)
-                 WITH ORDINALITY AS member(member_name, member_order)
-        ),
-        '[]'::jsonb
+SET definition_key = major_class_legacy_definition_key(
+        university_id,
+        application_year,
+        normalized_class_name,
+        resolution_scope_key
+    ),
+    definition_scope = major_class_legacy_definition_scope(
+        resolution_scope_key
+    ),
+    member_majors = major_class_legacy_member_majors(
+        member_major_names
     ),
     input_sha256 = evidence_sha256;
+
+ALTER TABLE major_class_resolution
+    ENABLE TRIGGER major_class_resolution_immutable;
 
 ALTER TABLE major_class_resolution
     ALTER COLUMN definition_key SET NOT NULL,
@@ -172,3 +317,5 @@ COMMENT ON COLUMN major_class_resolution.definition_key IS
     'Stable school-year definition identity; scoped definitions add a scope hash';
 COMMENT ON COLUMN major_class_resolution.member_majors IS
     'Structured member identities; member_major_names remains compatibility projection';
+
+COMMIT;

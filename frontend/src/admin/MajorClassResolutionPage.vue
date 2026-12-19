@@ -879,6 +879,7 @@ function dependencyChangeKindLabel(value: string): string {
       ADMISSION_PLAN: "招生计划修订",
       COMPLETE_MEMBER_NOTE: "完整成员备注更新",
       CATEGORY_DISPOSITION: "人工类别处置",
+      LEGACY_MIGRATION: "历史类别迁移回算",
     }[value] ?? value
   );
 }

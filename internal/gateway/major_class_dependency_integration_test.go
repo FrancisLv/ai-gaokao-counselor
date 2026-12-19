@@ -354,6 +354,24 @@ func TestPostgresOfficialSnapshotRequeuesAndExposesHistory(
 			projectionVersionID {
 		t.Fatalf("high-risk bindings = %#v", highRiskBindings)
 	}
+	resolutionItems, err := admin.ListMajorClassResolutions(
+		ctx,
+		accountID,
+		MajorClassResolutionFilter{
+			UniversityQuery: universityName,
+			ApplicationYear: 2025,
+			Limit:           20,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolutionItems) != 1 ||
+		resolutionItems[0].ResolutionID != secondResolutionID ||
+		resolutionItems[0].Version != 2 ||
+		resolutionItems[0].SourceSnapshotID != second.SnapshotID {
+		t.Fatalf("resolution items = %#v", resolutionItems)
+	}
 
 	history, err := admin.GetMajorClassResolutionHistory(
 		ctx,

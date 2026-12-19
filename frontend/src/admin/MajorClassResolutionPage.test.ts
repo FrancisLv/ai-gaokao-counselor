@@ -959,6 +959,24 @@ describe("major class resolution page", () => {
                 payload: {},
                 detected_at: "2026-12-19T10:00:00Z",
               },
+              {
+                event_id: "event-2",
+                recompute_job_id: "recompute-job-1",
+                university_id: 1676,
+                university_name: "北京工业大学",
+                application_year: 2025,
+                change_kind: "LEGACY_MIGRATION",
+                source_id: "major-class-definition-backfill-v1",
+                source_sha256: "b".repeat(64),
+                affected_class_names: [
+                  "材料类",
+                  "交通运输类",
+                ],
+                affected_provinces: ["湖南"],
+                requeued_rule_set_count: 1,
+                payload: {},
+                detected_at: "2026-12-19T09:00:00Z",
+              },
             ],
             recompute_jobs: [
               {
@@ -1061,6 +1079,7 @@ describe("major class resolution page", () => {
     expect(requestedURL).toContain("limit=200");
     expect(wrapper.text()).toContain("依赖变化");
     expect(wrapper.text()).toContain("学校官方目录快照更新");
+    expect(wrapper.text()).toContain("历史类别迁移回算");
     expect(wrapper.text()).toContain("受影响类别 材料类");
     expect(wrapper.text()).toContain("受影响省份 湖南");
     expect(wrapper.text()).toContain("重新排队 2 个规则集");

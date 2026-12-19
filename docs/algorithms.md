@@ -403,7 +403,8 @@ Schema 版本追溯，不原地重新解释。
 
 国家目录导入、学校官方快照保存、招生计划修订、完整成员备注变化或人工类别处置分别写入
 `NATIONAL_CATALOG`、`OFFICIAL_SNAPSHOT`、`ADMISSION_PLAN`、`COMPLETE_MEMBER_NOTE`、
-`CATEGORY_DISPOSITION` 依赖变化事件。事件以幂等键防重，并按学校年度合并到唯一的
+`CATEGORY_DISPOSITION` 依赖变化事件；旧模型升级还会写入一次
+`LEGACY_MIGRATION` 回算事件。事件以幂等键防重，并按学校年度合并到唯一的
 `major_class_resolution_recompute_job`：多次变化累加 `generation`，把受影响类别和省份
 取并集，同时将受影响规则集的省份投影任务重新排队。已发布或待审核规则集回到
 `PROJECTING`，命中的省份激活置为 `SUSPENDED`，并用
@@ -424,6 +425,22 @@ batch + projection_sha256` 唯一确定；记录本次明确引用的类别解�
 `major_class_projection_version_id`。依赖变化产生新投影版本后，执行快照哈希和高风险
 复核哈希随之变化：旧查看确认不再满足发布条件，旧高风险通过记录不再计入当前省份，
 但它们仍保留为不可变审计记录。未带类别版本的历史绑定省略这两个字段，保持旧哈希兼容。
+
+历史 `major_class_resolution` 的升级回填遵循只追加、失败关闭原则。迁移先临时关闭
+不可变触发器，在事务内回填定义键、作用域、`LEGACY` 来源标记与结构化成员，再恢复
+触发器；旧 `resolution_scope_key` 必须严格符合
+`province:application_year:category:batch:plan_snapshot_sha256`，无法识别的值直接使迁移
+失败，不删除或跳过旧记录。定义键中的作用域哈希与 Python 新模型使用相同的紧凑 JSON
+算法，作用域记录和旧成员名不会丢失。
+
+后续迁移为每条历史记录写入不可变迁移审计（保存迁移前/后的定义键、作用域、来源、
+版本和成员），把可识别的目录占位记录来源修正为 `NATIONAL_CATALOG`，把已确认记录修正
+为 `MANUAL_CONFIRMATION`，其余保持 `LEGACY`；源版本记录目录版本或 `legacy:<证据哈希>`。
+迁移为受影响学校年度写入 `LEGACY_MIGRATION` 事件和重算任务，使 worker 在完整目录、
+官方快照和完整计划备注就绪后生成新版本。旧模型“查到专业类代码但成员为空”的
+`AUTO_VERIFIED` 占位记录不再被视为已确认定义，必须重新由权威来源解析；普通投影仍保留
+迁移前人工确认，只有真实重算事件才触发版本更新。迁移验证函数可重复调用，任一审计
+记录缺失或迁移后字段不一致均失败关闭。
 
 `MAJOR_GROUP` 先按省份、报考年、科类、批次和原文/上下文给出的专业组编号筛选计划行，
 再要求唯一 `(category, batch, major_group)`；筛选后唯一时由组内专业名称生成学校级模板，

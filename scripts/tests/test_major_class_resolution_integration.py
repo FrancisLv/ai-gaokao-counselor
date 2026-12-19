@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
 import unittest
-import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from major_class_resolution_store import (  # noqa: E402
     load_national_catalog,
     load_school_major_directory_candidates,
 )
+import major_class_resolution  # noqa: E402
 from major_class_resolution_recompute import (  # noqa: E402
     process_major_class_resolution_recompute_job,
 )
@@ -106,7 +108,11 @@ def create_rule_set_fixture(
     province: str,
     category: str = "物理类",
     batch: str = "本科批",
+    normalized_class_names: list[str] | None = None,
 ) -> dict[str, str]:
+    class_names = list(
+        normalized_class_names or [normalized_class_name]
+    )
     batch_id = str(uuid4())
     template_id = "rule_template_" + uuid4().hex[:24]
     candidate_id = str(uuid4())
@@ -141,7 +147,7 @@ def create_rule_set_fixture(
             %s, %s, 2025, %s::uuid, 'chunk-1', %s,
             'dependency-test', 'OTHER_HARD', '{}'::jsonb,
             '[]'::jsonb, 'TEST',
-            ARRAY[%s], ARRAY[%s], 'integration-test'
+            %s::text[], %s::text[], 'integration-test'
         )
         """,
         (
@@ -149,8 +155,8 @@ def create_rule_set_fixture(
             int(university_id),
             source_revision_id,
             "b" * 64,
-            normalized_class_name,
-            normalized_class_name,
+            class_names,
+            class_names,
         ),
     )
     conn.execute(
@@ -180,7 +186,7 @@ def create_rule_set_fixture(
             source_snapshot_sha256, approved_by
         ) VALUES (
             %s::uuid, %s::uuid, %s, 1, 'REVIEW_READY',
-            ARRAY[%s], 1, %s, %s, 'integration-test'
+            ARRAY[%s], %s, %s, %s, 'integration-test'
         )
         """,
         (
@@ -188,6 +194,7 @@ def create_rule_set_fixture(
             batch_id,
             doc_id,
             province,
+            len(class_names),
             "d" * 64,
             "a" * 64,
         ),
@@ -330,6 +337,235 @@ def load_recompute_job(conn, university_id: int) -> dict:
         """,
         (int(university_id),),
     ).fetchone()
+
+
+def create_plan_rows_fixture(
+    conn,
+    *,
+    university_id: int,
+    university_name: str,
+    province: str,
+    rows: list[dict[str, str]],
+    category: str = "物理类",
+    batch: str = "本科批",
+) -> tuple[str, list[dict[str, str]]]:
+    university_code = "T" + uuid4().hex[:9].upper()
+    inserted: list[dict[str, str]] = []
+    for row in rows:
+        major_id = conn.execute(
+            """
+            INSERT INTO major (
+                university_id, major_code, major_name,
+                major_group, major_note, tuition
+            ) VALUES (
+                %s, %s, %s, %s, %s, 5000
+            )
+            RETURNING id
+            """,
+            (
+                int(university_id),
+                row["major_code"],
+                row["major_name"],
+                row["major_group"],
+                row.get("major_note", ""),
+            ),
+        ).fetchone()["id"]
+        conn.execute(
+            """
+            INSERT INTO enrollment_plan (
+                university_id, major_id, province, year,
+                category, batch, university_code, university_name,
+                major_group, major_code, major_name,
+                plan_program_type, plan_count
+            ) VALUES (
+                %s, %s, %s, 2025, %s, %s, %s, %s,
+                %s, %s, %s, 'NORMAL', 1
+            )
+            """,
+            (
+                int(university_id),
+                major_id,
+                province,
+                category,
+                batch,
+                university_code,
+                university_name,
+                row["major_group"],
+                row["major_code"],
+                row["major_name"],
+            ),
+        )
+        inserted.append(
+            {
+                **row,
+                "province": province,
+                "year": 2025,
+                "category": category,
+                "batch": batch,
+                "plan_program_type": "NORMAL",
+                "tuition": 5000,
+            }
+        )
+    revision_id = str(
+        conn.execute(
+            """
+            SELECT ensure_admission_data_revision(
+                %s, 2025, %s, %s, 'major-category-acceptance-test'
+            ) AS revision_id
+            """,
+            (province, category, batch),
+        ).fetchone()["revision_id"]
+    )
+    for row in inserted:
+        row["data_revision_id"] = revision_id
+    return revision_id, inserted
+
+
+def insert_legacy_major_class_resolution(
+    conn,
+    *,
+    university_id: int,
+    source_revision_id: str,
+    class_name: str,
+    status: str,
+    catalog_version: str | None = None,
+    standard_class_code: str | None = None,
+    standard_class_name: str = "",
+    evidence_summary: str = "",
+    confirmed_by: str = "",
+) -> str:
+    resolution_id = str(uuid4())
+    evidence_sha256 = "1" * 64
+    definition_key = major_class_resolution.school_definition_key(
+        university_id=university_id,
+        application_year=2025,
+        normalized_class_name=class_name,
+        definition_scope={},
+    )
+    conn.execute(
+        """
+        INSERT INTO major_class_resolution (
+            resolution_id, university_id, application_year,
+            source_revision_id, source_class_name,
+            normalized_class_name, status,
+            catalog_version, standard_class_code,
+            standard_class_name, member_major_names,
+            evidence, evidence_summary, evidence_sha256,
+            resolution_scope_key, version, created_by,
+            confirmed_by, confirmed_at, decision_note,
+            definition_key, definition_scope, member_majors,
+            source_type, source_version, input_sha256
+        ) VALUES (
+            %s::uuid, %s, 2025, %s::uuid, %s,
+            %s, %s, %s, %s, %s, ARRAY[]::text[],
+            '[]'::jsonb, %s, %s, '', 1, 'legacy-worker',
+            %s,
+            CASE WHEN %s = '' THEN NULL
+                 ELSE clock_timestamp() END,
+            '', %s, '{}'::jsonb, '[]'::jsonb,
+            'LEGACY', %s, %s
+        )
+        """,
+        (
+            resolution_id,
+            int(university_id),
+            source_revision_id,
+            class_name,
+            class_name,
+            status,
+            catalog_version,
+            standard_class_code,
+            standard_class_name,
+            evidence_summary,
+            evidence_sha256,
+            confirmed_by,
+            confirmed_by,
+            definition_key,
+            "legacy:" + evidence_sha256,
+            evidence_sha256,
+        ),
+    )
+    scope_sha256 = hashlib.sha256(b"{}").hexdigest()
+    member_set_sha256 = hashlib.sha256(b"[]").hexdigest()
+    dependency_payload = {
+        "version": "major-class-definition-dependency-v1",
+        "legacy_backfill": True,
+        "upstream": {
+            "version": "major-class-definition-upstream-v1",
+            "university_id": int(university_id),
+            "definition_key": definition_key,
+            "normalized_class_name": class_name,
+            "status": status,
+            "source_type": "LEGACY",
+            "source_version": "legacy:" + evidence_sha256,
+            "catalog_version": catalog_version or "",
+            "catalog_content_sha256": "",
+            "official_snapshot_ids": [],
+            "official_snapshot_sha256s": [],
+            "official_extraction_run_ids": [],
+            "plan_revision_ids": [],
+            "plan_snapshot_sha256": evidence_sha256,
+            "definition_scope": {},
+            "definition_scope_sha256": scope_sha256,
+            "member_major_names": [],
+            "member_set_sha256": member_set_sha256,
+            "evidence_sha256": evidence_sha256,
+        },
+    }
+    conn.execute(
+        """
+        INSERT INTO major_class_definition_dependency (
+            resolution_id, university_id, application_year,
+            definition_key, normalized_class_name,
+            definition_scope, definition_scope_sha256,
+            catalog_version, catalog_content_sha256,
+            official_snapshot_ids, official_snapshot_sha256s,
+            official_extraction_run_ids,
+            plan_revision_ids, plan_snapshot_sha256,
+            member_major_names, member_set_sha256,
+            evidence_sha256, upstream_dependency_sha256,
+            decision_sha256, dependency_sha256,
+            dependency_payload
+        ) VALUES (
+            %s::uuid, %s, 2025, %s, %s,
+            '{}'::jsonb, %s, %s, '',
+            ARRAY[]::text[], ARRAY[]::text[],
+            ARRAY[]::text[], ARRAY[]::text[], %s,
+            ARRAY[]::text[], %s, %s, %s,
+            %s, %s, %s::jsonb
+        )
+        """,
+        (
+            resolution_id,
+            int(university_id),
+            definition_key,
+            class_name,
+            scope_sha256,
+            catalog_version or "",
+            evidence_sha256,
+            member_set_sha256,
+            evidence_sha256,
+            evidence_sha256,
+            (
+                hashlib.sha256(
+                    json.dumps(
+                        {
+                            "decision_note": "",
+                            "status": status,
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+                if confirmed_by
+                else ""
+            ),
+            evidence_sha256,
+            json.dumps(dependency_payload, ensure_ascii=False),
+        ),
+    )
+    return resolution_id
 
 
 def create_official_snapshot_fixture(
@@ -3033,6 +3269,607 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
                     (university_id,),
                 ).fetchone()["count"]
                 self.assertEqual(count, 2)
+            finally:
+                conn.rollback()
+
+    def test_legacy_scope_backfill_helpers_are_deterministic_and_verified(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        plan_snapshot = "a" * 64
+        scope_key = f"湖南:2025:物理类:本科批:{plan_snapshot}"
+        expected_scope = {
+            "province": "湖南",
+            "application_year": 2025,
+            "category": "物理类",
+            "batch": "本科批",
+            "plan_snapshot_sha256": plan_snapshot,
+        }
+        expected_sha256 = hashlib.sha256(
+            json.dumps(
+                expected_scope,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                row = conn.execute(
+                    """
+                    SELECT
+                        major_class_legacy_definition_scope(
+                            %s
+                        ) AS scope,
+                        major_class_legacy_definition_scope_sha256(
+                            %s
+                        ) AS scope_sha256,
+                        major_class_legacy_definition_key(
+                            1676, 2025, '材料类', %s
+                        ) AS definition_key,
+                        major_class_legacy_definition_scope(
+                            ''
+                        ) AS empty_scope
+                    """,
+                    (scope_key, scope_key, scope_key),
+                ).fetchone()
+                self.assertEqual(row["scope"], expected_scope)
+                self.assertEqual(row["scope_sha256"], expected_sha256)
+                self.assertEqual(row["empty_scope"], {})
+                self.assertEqual(
+                    row["definition_key"],
+                    major_class_resolution.school_definition_key(
+                        university_id=1676,
+                        application_year=2025,
+                        normalized_class_name="材料类",
+                        definition_scope=expected_scope,
+                    ),
+                )
+                with self.assertRaises(psycopg.DatabaseError) as error:
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            SELECT major_class_legacy_definition_scope(
+                                '无法识别的旧作用域'
+                            )
+                            """
+                        )
+                self.assertIn(
+                    "MAJOR_CLASS_LEGACY_SCOPE_UNRECOGNIZED",
+                    str(error.exception),
+                )
+                issues = conn.execute(
+                    """
+                    SELECT resolution_id::text, issue
+                    FROM major_class_resolution_migration_verification_v1()
+                    """
+                ).fetchall()
+                self.assertEqual(issues, [])
+            finally:
+                conn.rollback()
+
+    def test_beijing_industrial_university_category_acceptance(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        suffix = uuid4().hex[:8]
+        province = "湖南"
+        standard_classes = [
+            "材料类",
+            "环境科学与工程类",
+            "美术学类",
+            "交通运输类",
+            "设计学类",
+        ]
+        all_classes = [*standard_classes, "设计艺术类"]
+        catalog_version = f"cn-2025-bjut-100-{suffix}"
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id, revision_id = create_charter_revision(
+                    conn,
+                    university_name=f"北京工业大学-{suffix}",
+                    sha_character="c",
+                    province=province,
+                )
+                rule_fixture = create_rule_set_fixture(
+                    conn,
+                    university_id=university_id,
+                    source_revision_id=revision_id,
+                    normalized_class_name=standard_classes[0],
+                    normalized_class_names=all_classes,
+                    province=province,
+                )
+                legacy_ids = {
+                    item[0]: insert_legacy_major_class_resolution(
+                        conn,
+                        university_id=university_id,
+                        source_revision_id=revision_id,
+                        class_name=item[0],
+                        status=item[1],
+                        catalog_version=item[2],
+                        standard_class_code=item[3],
+                        standard_class_name=item[4],
+                        evidence_summary=item[5],
+                    )
+                    for item in [
+                        (
+                            "交通运输类",
+                            "AUTO_VERIFIED",
+                            "cn-undergraduate-2025-partial-v1",
+                            "0818",
+                            "交通运输类",
+                            "国家专业代码族 0818 对应交通运输类",
+                        ),
+                        (
+                            "材料类",
+                            "UNRESOLVED",
+                            None,
+                            None,
+                            "",
+                            "没有唯一可验证的专业代码族或学校专业目录成员",
+                        ),
+                        (
+                            "环境科学与工程类",
+                            "UNRESOLVED",
+                            None,
+                            None,
+                            "",
+                            "没有唯一可验证的专业代码族或学校专业目录成员",
+                        ),
+                        (
+                            "美术学类",
+                            "UNRESOLVED",
+                            None,
+                            None,
+                            "",
+                            "没有唯一可验证的专业代码族或学校专业目录成员",
+                        ),
+                        (
+                            "设计学类",
+                            "AUTO_VERIFIED",
+                            "cn-undergraduate-2025-partial-v1",
+                            "1305",
+                            "设计学类",
+                            "国家专业代码族 1305 对应设计学类",
+                        ),
+                    ]
+                }
+                snapshot_id, run_id = create_official_snapshot_fixture(
+                    conn,
+                    university_id=university_id,
+                    source_url=(
+                        "https://admissions.bjut.edu.cn/2025/"
+                        "major-directory.txt"
+                    ),
+                    source_version="2025-v1",
+                    fetched_at="2026-12-19T08:00:00+00:00",
+                    class_name="美术学类",
+                    members=["美术学", "绘画"],
+                    sha_character="d",
+                )
+                _, plan_rows = create_plan_rows_fixture(
+                    conn,
+                    university_id=university_id,
+                    university_name=f"北京工业大学-{suffix}",
+                    province=province,
+                    rows=[
+                        {
+                            "major_group": "（105）",
+                            "major_code": "37",
+                            "major_name": "材料类",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（105）",
+                            "major_code": "38",
+                            "major_name": "材料科学与工程",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（105）",
+                            "major_code": "39",
+                            "major_name": "材料物理",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（106）",
+                            "major_code": "40",
+                            "major_name": "环境科学与工程类",
+                            "major_note": (
+                                "（包含专业：环境科学与工程、环境工程）"
+                            ),
+                        },
+                        {
+                            "major_group": "（106）",
+                            "major_code": "41",
+                            "major_name": "环境科学与工程",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（106）",
+                            "major_code": "42",
+                            "major_name": "环境工程",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（107）",
+                            "major_code": "43",
+                            "major_name": "美术学类",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（107）",
+                            "major_code": "44",
+                            "major_name": "美术学",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（108）",
+                            "major_code": "45",
+                            "major_name": "交通运输",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（108）",
+                            "major_code": "46",
+                            "major_name": "交通工程",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（109）",
+                            "major_code": "47",
+                            "major_name": "视觉传达设计",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（109）",
+                            "major_code": "48",
+                            "major_name": "环境设计",
+                            "major_note": "",
+                        },
+                        {
+                            "major_group": "（110）",
+                            "major_code": "49",
+                            "major_name": "设计艺术类",
+                            "major_note": "（可参加某学院选拔）",
+                        },
+                    ],
+                )
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri=(
+                        "https://www.moe.gov.cn/"
+                        "2025-undergraduate-catalog"
+                    ),
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0804",
+                            "class_name": "材料类",
+                            "members": [
+                                {
+                                    "major_code": "080401",
+                                    "major_name": "材料科学与工程",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "080402T",
+                                    "major_name": "材料物理",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "080403K",
+                                    "major_name": "材料化学",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        },
+                        {
+                            "class_code": "0825",
+                            "class_name": "环境科学与工程类",
+                            "members": [
+                                {
+                                    "major_code": "082501",
+                                    "major_name": "环境科学与工程",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "082502T",
+                                    "major_name": "环境工程",
+                                    "major_type": "SPECIAL",
+                                },
+                            ],
+                        },
+                        {
+                            "class_code": "1304",
+                            "class_name": "美术学类",
+                            "members": [
+                                {
+                                    "major_code": "130401",
+                                    "major_name": "美术学",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "130402T",
+                                    "major_name": "绘画",
+                                    "major_type": "SPECIAL",
+                                },
+                            ],
+                        },
+                        {
+                            "class_code": "0818",
+                            "class_name": "交通运输类",
+                            "members": [
+                                {
+                                    "major_code": "081801",
+                                    "major_name": "交通运输",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "081802T",
+                                    "major_name": "交通工程",
+                                    "major_type": "SPECIAL",
+                                },
+                            ],
+                        },
+                        {
+                            "class_code": "1305",
+                            "class_name": "设计学类",
+                            "members": [
+                                {
+                                    "major_code": "130501",
+                                    "major_name": "视觉传达设计",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "130502T",
+                                    "major_name": "环境设计",
+                                    "major_type": "SPECIAL",
+                                },
+                            ],
+                        },
+                    ],
+                )
+                job = load_recompute_job(conn, university_id)
+                self.assertEqual(job["status"], "QUEUED")
+                self.assertIn("材料类", job["affected_class_names"])
+                result = process_major_class_resolution_recompute_job(
+                    conn,
+                    job=job,
+                    worker_id="bjut-acceptance-worker",
+                )
+                self.assertGreaterEqual(result["new_version_count"], 6)
+                current = load_current_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                )
+                material = current["材料类"][0]
+                self.assertEqual(material.status, "AUTO_VERIFIED")
+                self.assertEqual(
+                    material.source_type,
+                    major_class_resolution.SOURCE_NATIONAL_CATALOG,
+                )
+                self.assertEqual(
+                    material.member_major_names,
+                    ["材料科学与工程", "材料物理", "材料化学"],
+                )
+
+                environment_definitions = current[
+                    "环境科学与工程类"
+                ]
+                environment_note = next(
+                    item
+                    for item in environment_definitions
+                    if item.source_type
+                    == major_class_resolution.SOURCE_PLAN_MEMBER_NOTE
+                )
+                self.assertEqual(
+                    environment_note.member_major_names,
+                    ["环境科学与工程", "环境工程"],
+                )
+                self.assertTrue(environment_note.definition_scope)
+                self.assertTrue(
+                    any(
+                        item.source_type
+                        == major_class_resolution.SOURCE_NATIONAL_CATALOG
+                        for item in environment_definitions
+                    )
+                )
+
+                art = current["美术学类"][0]
+                self.assertEqual(art.status, "AUTO_VERIFIED")
+                self.assertEqual(
+                    art.source_type,
+                    major_class_resolution.SOURCE_SCHOOL_DIRECTORY,
+                )
+                self.assertEqual(
+                    art.source_snapshot_id,
+                    snapshot_id,
+                )
+                self.assertEqual(
+                    art.source_extraction_run_id,
+                    run_id,
+                )
+                self.assertEqual(
+                    art.member_major_names,
+                    ["美术学", "绘画"],
+                )
+
+                transport = current["交通运输类"][0]
+                self.assertEqual(transport.status, "AUTO_VERIFIED")
+                self.assertEqual(
+                    transport.source_type,
+                    major_class_resolution.SOURCE_NATIONAL_CATALOG,
+                )
+                self.assertEqual(
+                    transport.member_major_names,
+                    ["交通运输", "交通工程"],
+                )
+                design = current["设计学类"][0]
+                self.assertEqual(design.status, "AUTO_VERIFIED")
+                self.assertEqual(
+                    design.member_major_names,
+                    ["视觉传达设计", "环境设计"],
+                )
+
+                custom_definitions = current["设计艺术类"]
+                self.assertEqual(len(custom_definitions), 1)
+                custom = custom_definitions[0]
+                self.assertIn(
+                    custom.status,
+                    {"PROPOSED", "UNRESOLVED"},
+                )
+                self.assertEqual(custom.member_major_names, [])
+                self.assertEqual(custom.member_majors, [])
+
+                retained = conn.execute(
+                    """
+                    SELECT COUNT(*)::int AS count
+                    FROM major_class_resolution
+                    WHERE resolution_id = ANY(%s::uuid[])
+                    """,
+                    (list(legacy_ids.values()),),
+                ).fetchone()["count"]
+                self.assertEqual(retained, 5)
+                self.assertEqual(
+                    conn.execute(
+                        """
+                        SELECT status
+                        FROM charter_rule_set
+                        WHERE rule_set_id = %s::uuid
+                        """,
+                        (rule_fixture["rule_set_id"],),
+                    ).fetchone()["status"],
+                    "PROJECTING",
+                )
+
+                standard_template = {
+                    "template_id": rule_fixture["template_id"],
+                    "university_id": university_id,
+                    "application_year": 2025,
+                    "source_revision_id": revision_id,
+                    "source_chunk_id": "chunk-1",
+                    "source_sha256": "b" * 64,
+                    "rule_key": "bjut-category-acceptance",
+                    "rule_type": "PHYSICAL_RESTRICTION",
+                    "condition": "color_blind",
+                    "expression": {
+                        "field": "physical_exam.color_vision",
+                        "op": "NEQ",
+                        "value": "COLOR_BLIND",
+                    },
+                    "required_profile_fields": [
+                        "physical_exam.color_vision"
+                    ],
+                    "reason_code": "COLOR_BLIND_RESTRICTED_MAJOR",
+                    "major_names": list(standard_classes),
+                    "source_major_names": list(standard_classes),
+                    "academic_unit_names": [],
+                    "special_plan_names": [],
+                    "source_scope_basis": "NAMED_MAJORS",
+                    "applicability_mode": (
+                        rule_projection.APPLICABILITY_ALL
+                    ),
+                    "applicable_provinces": [],
+                    "excluded_provinces": [],
+                }
+                standard_projection = rule_projection.project_rule_template(
+                    standard_template,
+                    rule_set_id=rule_fixture["rule_set_id"],
+                    plan_rows=plan_rows,
+                    major_class_resolutions=current,
+                    selected_provinces=[province],
+                )
+                standard_binding = standard_projection["bindings"][0]
+                self.assertEqual(
+                    standard_binding["unresolved_major_class_names"],
+                    [],
+                )
+                self.assertNotEqual(
+                    standard_binding["quality_status"],
+                    "PENDING",
+                )
+                self.assertTrue(
+                    {
+                        "材料类",
+                        "材料科学与工程",
+                        "材料物理",
+                        "环境科学与工程类",
+                        "环境科学与工程",
+                        "环境工程",
+                        "美术学类",
+                        "美术学",
+                        "交通运输",
+                        "交通工程",
+                        "视觉传达设计",
+                        "环境设计",
+                    }.issubset(
+                        set(standard_binding["matched_major_names"])
+                    )
+                )
+                diagnostics = {
+                    item["source_class_name"]: item
+                    for item in standard_binding[
+                        "major_class_diagnostics"
+                    ]
+                }
+                for class_name in standard_classes:
+                    self.assertEqual(
+                        diagnostics[class_name]["status"],
+                        "AUTO_VERIFIED",
+                    )
+                self.assertGreaterEqual(
+                    len(
+                        set(
+                            standard_binding[
+                                "major_class_resolution_ids"
+                            ]
+                        )
+                    ),
+                    5,
+                )
+
+                custom_template = {
+                    **standard_template,
+                    "rule_key": "bjut-custom-category-acceptance",
+                    "major_names": ["设计艺术类"],
+                    "source_major_names": ["设计艺术类"],
+                }
+                custom_projection = rule_projection.project_rule_template(
+                    custom_template,
+                    rule_set_id=rule_fixture["rule_set_id"],
+                    plan_rows=plan_rows,
+                    major_class_resolutions=current,
+                    selected_provinces=[province],
+                )
+                custom_binding = custom_projection["bindings"][0]
+                self.assertIn(
+                    "设计艺术类",
+                    custom_binding["unresolved_major_class_names"],
+                )
+                self.assertEqual(
+                    custom_binding["quality_status"],
+                    "PENDING",
+                )
+                self.assertEqual(
+                    custom_binding["matched_offers"],
+                    [],
+                )
             finally:
                 conn.rollback()
 
