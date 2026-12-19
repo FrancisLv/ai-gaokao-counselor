@@ -17,6 +17,8 @@ import type {
   AdminCharterRuleSetNonExecutableView,
   AdminCharterRuleSetViewOptions,
   AdminSession,
+  MajorClassDiagnostic,
+  MajorClassMatchedPlanRow,
 } from "../api/types";
 import AdminHeader from "./AdminHeader.vue";
 import OperationErrorDialog from "../components/OperationErrorDialog.vue";
@@ -503,18 +505,68 @@ function definitionScopeLabel(
   return parts.join(" · ");
 }
 
+type MajorClassScopeLine = {
+  text: string;
+  kind: "applicable" | "not-applicable" | "conflict";
+};
+
+type ScopeDefinition = {
+  definition_scope?: Record<string, unknown>;
+  status?: string;
+  definition_key?: string;
+  matched_plan_rows?: MajorClassMatchedPlanRow[];
+};
+
+function majorGroupDisplay(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "未匹配专业组";
+  return trimmed.endsWith("组") ? trimmed : `${trimmed}组`;
+}
+
+function matchedGroupLabels(
+  rows: MajorClassMatchedPlanRow[],
+): string {
+  return Array.from(
+    new Set(
+      rows
+        .map((row) => majorGroupDisplay(row.major_group))
+        .filter(Boolean),
+    ),
+  ).join("、");
+}
+
+function matchedRowsForDefinition(
+  diagnostic: MajorClassDiagnostic,
+  definition: ScopeDefinition,
+): MajorClassMatchedPlanRow[] {
+  const direct = definition.matched_plan_rows ?? [];
+  if (direct.length) return direct;
+  const rows = diagnostic.matched_plan_rows ?? [];
+  if (!definition.definition_key) return rows;
+  const exact = rows.filter(
+    (row) =>
+      row.selected_definition_key === definition.definition_key,
+  );
+  return exact.length ? exact : [];
+}
+
 function majorClassSelectionLines(
   rule: AdminCharterRuleSetRuleView,
-): string[] {
-  const result = new Set<string>();
+): MajorClassScopeLine[] {
+  const result = new Map<string, MajorClassScopeLine>();
   for (const diagnostic of rule.major_class_diagnostics ?? []) {
-    if (diagnostic.conflict) {
-      result.add(
-        `${diagnostic.source_class_name} → 作用域冲突，阻断启用`,
-      );
+    const isConflict =
+      Boolean(diagnostic.conflict) ||
+      diagnostic.plan_applicability_status === "CONFLICT";
+    if (isConflict) {
+      const text =
+        `专业类别作用域冲突：${diagnostic.source_class_name}` +
+        " → 阻断启用";
+      result.set(text, { text, kind: "conflict" });
       continue;
     }
-    const definitions =
+
+    const definitions: ScopeDefinition[] =
       diagnostic.selected_definitions?.length
         ? diagnostic.selected_definitions
         : diagnostic.definition_key
@@ -523,32 +575,68 @@ function majorClassSelectionLines(
                 definition_scope:
                   diagnostic.definition_scope ?? {},
                 status: diagnostic.status,
-                resolution_id: diagnostic.resolution_id,
                 definition_key: diagnostic.definition_key,
+                matched_plan_rows:
+                  diagnostic.matched_plan_rows ?? [],
               },
             ]
           : [];
+    const notApplicable =
+      diagnostic.plan_applicability_status === "NOT_APPLICABLE";
+
+    if (!definitions.length) {
+      if (notApplicable) {
+        const text =
+          `本省当前科类、批次未投放：${diagnostic.source_class_name}` +
+          "（不生成执行规则）";
+        result.set(text, { text, kind: "not-applicable" });
+      }
+      continue;
+    }
+
     for (const definition of definitions) {
-      result.add(
-        `${diagnostic.source_class_name} → ${definitionScopeLabel(
-          definition.definition_scope,
-        )}（${classResolutionStatusLabel(definition.status)}）`,
+      const scope = definitionScopeLabel(
+        definition.definition_scope,
       );
+      const status = classResolutionStatusLabel(definition.status);
+      if (notApplicable) {
+        const text =
+          `本省当前科类、批次未投放：${diagnostic.source_class_name}` +
+          ` → ${scope}（${status}，不生成执行规则）`;
+        result.set(text, { text, kind: "not-applicable" });
+        continue;
+      }
+
+      const matchedRows = matchedRowsForDefinition(
+        diagnostic,
+        definition,
+      );
+      const groups =
+        matchedGroupLabels(matchedRows) ||
+        majorGroupDisplay(executionMajorGroup(rule));
+      const hitSummary = matchedRows.length
+        ? `，命中 ${matchedRows.length} 条计划行`
+        : "";
+      const text =
+        `专业类别作用域：${groups}：` +
+        `${diagnostic.source_class_name} → ${scope}` +
+        `（${status}${hitSummary}）`;
+      result.set(text, { text, kind: "applicable" });
     }
   }
-  return Array.from(result);
+  return Array.from(result.values());
 }
 
 function ruleGroupMajorClassScopes(
   group: RuleSetRuleDisplayGroup,
-): string[] {
-  const result = new Set<string>();
+): MajorClassScopeLine[] {
+  const result = new Map<string, MajorClassScopeLine>();
   for (const binding of group.bindings) {
     for (const line of majorClassSelectionLines(binding)) {
-      result.add(`${executionMajorGroup(binding)}组：${line}`);
+      result.set(line.text, line);
     }
   }
-  return Array.from(result);
+  return Array.from(result.values());
 }
 
 function groupMatchedOfferCount(group: RuleSetRuleDisplayGroup): number {
@@ -1202,14 +1290,15 @@ function formatTime(value: string | null): string {
             </p>
             <div
               v-if="ruleGroupMajorClassScopes(ruleGroup).length"
-              class="admin-alert info"
+              class="rule-set-category-scopes"
             >
               <p
                 v-for="line in ruleGroupMajorClassScopes(ruleGroup)"
-                :key="line"
+                :key="line.text"
                 class="rule-set-mapping-summary"
+                :data-kind="line.kind"
               >
-                专业类别作用域：{{ line }}
+                {{ line.text }}
               </p>
             </div>
             <p

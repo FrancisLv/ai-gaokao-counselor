@@ -197,6 +197,38 @@ describe("rule set view page", () => {
                     ],
                     conflict: false,
                   },
+                  {
+                    source_class_name: "环境科学与工程类",
+                    status: "AUTO_VERIFIED",
+                    standard_class_code: "0825",
+                    standard_class_name: "环境科学与工程类",
+                    member_major_names: ["环境科学与工程"],
+                    member_majors: [],
+                    evidence_summary: "完整国家目录 0825",
+                    resolution_id: "resolution-env",
+                    definition_key:
+                      "school:2360:2025:环境科学与工程类",
+                    definition_scope: {},
+                    selected_definitions: [
+                      {
+                        resolution_id: "resolution-env",
+                        definition_key:
+                          "school:2360:2025:环境科学与工程类",
+                        definition_scope: {},
+                        status: "AUTO_VERIFIED",
+                        source_type: "NATIONAL_CATALOG",
+                        member_major_names: ["环境科学与工程"],
+                        member_majors: [],
+                        evidence_summary: "完整国家目录 0825",
+                        matched_plan_rows: [],
+                      },
+                    ],
+                    matched_plan_rows: [],
+                    plan_applicability_status: "NOT_APPLICABLE",
+                    plan_applicability_reason:
+                      "CATEGORY_NOT_PRESENT_IN_PROVINCE_PLAN",
+                    conflict: false,
+                  },
                 ],
                 scope_json:
                   '{"province":"湖南","application_year":2025,"category":"物理类","batch":"本科批","university_id":2578,"major_codes":["16"]}',
@@ -421,6 +453,19 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain(
       "专业类别作用域：（103）组：工科试验班 → 湖南 · 物理类 · 本科批 · （103）组 · 普通计划 · 备注哈希 aaaaaaaa（已核验）",
     );
+    expect(wrapper.text()).toContain(
+      "本省当前科类、批次未投放：环境科学与工程类 → 学校年度通用定义（已核验，不生成执行规则）",
+    );
+    expect(wrapper.text()).not.toContain(
+      "（103）组：环境科学与工程类",
+    );
+    expect(
+      wrapper
+        .get(
+          '.rule-set-mapping-summary[data-kind="not-applicable"]',
+        )
+        .text(),
+    ).toContain("不生成执行规则");
     expect(wrapper.text()).toContain("特殊计划待处理");
     expect(wrapper.text()).toContain(
       "本省当前招生计划未匹配特殊计划“外培计划”",

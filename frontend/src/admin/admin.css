@@ -1341,6 +1341,26 @@ button:disabled {
   color: #52657c;
 }
 
+.rule-set-category-scopes {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.rule-set-category-scopes .rule-set-mapping-summary {
+  margin: 0;
+}
+
+.rule-set-mapping-summary[data-kind="not-applicable"] {
+  background: #fff7e0;
+  color: #765618;
+}
+
+.rule-set-mapping-summary[data-kind="conflict"] {
+  background: #fbecec;
+  color: #8a2929;
+}
+
 .rule-set-group-members {
   padding: 10px 12px;
   border: 1px solid #e1e8f0;
