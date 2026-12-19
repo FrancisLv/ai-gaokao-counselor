@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
+	"time"
 )
 
 type fakeAcademicUnitResolutionStore struct {
@@ -195,5 +198,89 @@ func TestAcademicUnitOfferingKeyMatchesCanonicalPlanIdentity(t *testing.T) {
 		if got != expected {
 			t.Fatalf("key %q = %q, want %q", majorName, got, expected)
 		}
+	}
+}
+
+type fakeAcademicUnitResolutionRow struct {
+	values []any
+}
+
+func (r fakeAcademicUnitResolutionRow) Scan(dest ...any) error {
+	if len(dest) != len(r.values) {
+		return fmt.Errorf(
+			"scan destination count = %d, want %d",
+			len(dest),
+			len(r.values),
+		)
+	}
+	for index, value := range r.values {
+		target := reflect.ValueOf(dest[index])
+		if target.Kind() != reflect.Pointer || target.IsNil() {
+			return fmt.Errorf("scan destination %d is not a pointer", index)
+		}
+		if value == nil {
+			target.Elem().SetZero()
+			continue
+		}
+		source := reflect.ValueOf(value)
+		if !source.Type().AssignableTo(target.Elem().Type()) {
+			return fmt.Errorf(
+				"scan destination %d type = %s, value type = %s",
+				index,
+				target.Elem().Type(),
+				source.Type(),
+			)
+		}
+		target.Elem().Set(source)
+	}
+	return nil
+}
+
+func TestScanAcademicUnitResolutionMapsProvincesAndOfferings(t *testing.T) {
+	createdAt := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	row := fakeAcademicUnitResolutionRow{values: []any{
+		"resolution-1",
+		int64(1676),
+		"北京工业大学",
+		2025,
+		"revision-1",
+		"北京工业大学北京-都柏林国际学院",
+		"北京工业大学北京-都柏林国际学院",
+		"PROPOSED",
+		`[{"major_name":"电子信息工程","plan_program_type":"OTHER"}]`,
+		"学院事实与招生计划形成唯一候选",
+		`[{"kind":"CHARTER_FACT"}]`,
+		"evidence-sha-256",
+		"plan-snapshot-sha-256",
+		1,
+		"",
+		"",
+		(*time.Time)(nil),
+		createdAt,
+		`["湖南"]`,
+		`[{"major_name":"电子信息工程","plan_program_type":"OTHER","tuition":95000,"major_groups":["（203）"]}]`,
+		`[]`,
+		1,
+		1,
+	}}
+
+	item, err := scanAcademicUnitResolution(row)
+	if err != nil {
+		t.Fatalf("scanAcademicUnitResolution() error = %v", err)
+	}
+	if len(item.AvailableProvinces) != 1 ||
+		item.AvailableProvinces[0] != "湖南" {
+		t.Fatalf(
+			"available provinces = %#v",
+			item.AvailableProvinces,
+		)
+	}
+	if len(item.AvailableOfferings) != 1 ||
+		item.AvailableOfferings[0].MajorName != "电子信息工程" ||
+		item.AvailableOfferings[0].Tuition != 95000 {
+		t.Fatalf(
+			"available offerings = %#v",
+			item.AvailableOfferings,
+		)
 	}
 }

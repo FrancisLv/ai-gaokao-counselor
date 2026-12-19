@@ -265,7 +265,7 @@ func (p *PostgresAdmin) ListAcademicUnitResolutions(
 
 func scanAcademicUnitResolution(row pgx.Row) (AcademicUnitResolution, error) {
 	var item AcademicUnitResolution
-	var membersRaw, availableRaw, availableProvincesRaw,
+	var membersRaw, availableOfferingsRaw, availableProvincesRaw,
 		notOfferedRaw, evidenceRaw string
 	if err := row.Scan(
 		&item.ResolutionID,
@@ -286,8 +286,8 @@ func scanAcademicUnitResolution(row pgx.Row) (AcademicUnitResolution, error) {
 		&item.ConfirmedBy,
 		&item.ConfirmedAt,
 		&item.CreatedAt,
-		&availableRaw,
 		&availableProvincesRaw,
+		&availableOfferingsRaw,
 		&notOfferedRaw,
 		&item.ImpactRuleCount,
 		&item.ImpactMajorGroupCount,
@@ -306,9 +306,9 @@ func scanAcademicUnitResolution(row pgx.Row) (AcademicUnitResolution, error) {
 			return AcademicUnitResolution{}, err
 		}
 	}
-	if availableRaw != "" {
+	if availableOfferingsRaw != "" {
 		if err := json.Unmarshal(
-			[]byte(availableRaw),
+			[]byte(availableOfferingsRaw),
 			&item.AvailableOfferings,
 		); err != nil {
 			return AcademicUnitResolution{}, err

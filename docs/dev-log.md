@@ -12152,3 +12152,32 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
 - Gateway 与前端已重新构建重启，charter-extract-worker 已重启加载新代码。
 - Python 全量检查与 468 项离线测试通过（32 项外部 DSN 既有测试跳过），类别解析
   PostgreSQL 集成套件 16 项通过；Go `make build check test` 通过。
+
+## 397. 修复“校内教学单位”页签报“筛选范围解析失败”
+
+**日期与范围**：2026-12-19。修复范围解析页“校内教学单位”页签无法加载的问题。
+
+### 根本原因
+
+- `ListAcademicUnitResolutions` 的 SQL 先返回 `available_provinces`，再返回
+  `available_offerings`，但 `scanAcademicUnitResolution` 按相反顺序接收列。
+- 真实存在学院解析记录时，省份数组 `["湖南"]` 被错误交给
+  `[]AcademicUnitPlanOffering` 做 JSON 解码，触发
+  `json: cannot unmarshal string into .0 of type gateway.AcademicUnitPlanOffering`。
+- 前端把列表请求异常统一包装为“筛选范围解析失败”。此前集成测试只查询不存在的学校，
+  没有扫描真实记录，因此未暴露列顺序错误。
+
+### 修复
+
+- 按 SQL 列顺序接收 `available_provinces` 与 `available_offerings`，并将变量明确命名，
+  分别解码到 `AvailableProvinces` 与 `AvailableOfferings`。
+- 新增扫描单测、真实数据库查询集成测试及完整 HTTP 路由集成测试，覆盖当前北京工业大学
+  学院解析记录；无数据库结构或迁移变更。
+
+### 验证与部署
+
+- 修复前真实数据集成测试稳定复现上述 JSON 解码错误；修复后扫描单测、真实数据库查询
+  及 HTTP 列表接口测试均通过。
+- Go `make build check test` 全部通过，包括 `sqlc diff`、`go vet` 与全量单元测试。
+- 已重启本机验收 Gateway；`GET /v1/admin/academic-unit-resolutions` 未登录返回预期
+  `401 EMPLOYEE_SESSION_REQUIRED`，服务正常加载修复后的二进制。
