@@ -103,6 +103,188 @@ const groupedRules = computed(() => {
   }
   return Array.from(groups.values());
 });
+type ExtractedRuleState =
+  | "executable"
+  | "blocked"
+  | "special"
+  | "not-applicable";
+
+interface ExtractedRuleStatusRow {
+  templateID: string;
+  ruleKey: string;
+  ruleType: string;
+  state: ExtractedRuleState;
+  statusLabels: string[];
+  scopeSummary: string;
+  detail: string;
+}
+
+const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
+  const current = detail.value;
+  if (!current) return [];
+  type Accumulator = {
+    templateID: string;
+    ruleKey: string;
+    ruleType: string;
+    state: ExtractedRuleState;
+    statusLabels: Set<string>;
+    scopeSummary: string;
+    matchedOfferCount: number;
+    matchedGroups: Set<string>;
+    reasons: Set<string>;
+  };
+  const stateRank: Record<ExtractedRuleState, number> = {
+    executable: 4,
+    blocked: 3,
+    special: 2,
+    "not-applicable": 1,
+  };
+  const rows = new Map<string, Accumulator>();
+  const add = (input: {
+    templateID: string;
+    ruleKey: string;
+    ruleType: string;
+    state: ExtractedRuleState;
+    statusLabel: string;
+    scopeSummary: string;
+    matchedOffers?: number;
+    matchedGroups?: string[];
+    reason?: string;
+  }): void => {
+    const existing = rows.get(input.templateID);
+    if (!existing) {
+      rows.set(input.templateID, {
+        templateID: input.templateID,
+        ruleKey: input.ruleKey,
+        ruleType: input.ruleType,
+        state: input.state,
+        statusLabels: new Set([input.statusLabel]),
+        scopeSummary: input.scopeSummary,
+        matchedOfferCount: input.matchedOffers ?? 0,
+        matchedGroups: new Set(
+          (input.matchedGroups ?? []).filter(Boolean),
+        ),
+        reasons: new Set(
+          input.reason ? [input.reason] : [],
+        ),
+      });
+      return;
+    }
+    existing.statusLabels.add(input.statusLabel);
+    existing.matchedOfferCount += input.matchedOffers ?? 0;
+    for (const group of input.matchedGroups ?? []) {
+      if (group) existing.matchedGroups.add(group);
+    }
+    if (input.reason) existing.reasons.add(input.reason);
+    if (stateRank[input.state] > stateRank[existing.state]) {
+      existing.state = input.state;
+    }
+    if (
+      existing.scopeSummary === "未限定具体专业" &&
+      input.scopeSummary !== "未限定具体专业"
+    ) {
+      existing.scopeSummary = input.scopeSummary;
+    }
+  };
+
+  for (const rule of current.rules) {
+    add({
+      templateID: rule.template_id || rule.rule_key,
+      ruleKey: rule.rule_key,
+      ruleType: rule.rule_type,
+      state: "executable",
+      statusLabel:
+        rule.quality_status === "HIGH_RISK"
+          ? "本省可执行（高风险）"
+          : "本省可执行",
+      scopeSummary: extractedRuleScopeSummary({
+        majorSelectors: rule.major_selectors,
+        academicUnitNames: rule.academic_unit_names,
+        specialPlanNames: rule.special_plan_names,
+        applicableProvinces: rule.applicable_provinces,
+      }),
+      matchedOffers: rule.matched_offers.length,
+      matchedGroups: rule.matched_offers.map(
+        (offer) => offer.major_group,
+      ),
+    });
+  }
+  for (const item of current.blocked) {
+    add({
+      templateID: item.template_id,
+      ruleKey: item.rule_key,
+      ruleType: item.rule_type,
+      state: "blocked",
+      statusLabel: "暂不可执行",
+      scopeSummary: extractedRuleScopeSummary({
+        majorSelectors: item.major_selectors,
+        academicUnitNames: item.academic_unit_names,
+        specialPlanNames: item.special_plan_names,
+        applicableProvinces: item.applicable_provinces,
+      }),
+      reason: item.reason,
+    });
+  }
+  for (const item of current.unsupported_special_plans) {
+    add({
+      templateID: item.template_id,
+      ruleKey: item.rule_key,
+      ruleType: item.rule_type,
+      state: "special",
+      statusLabel: "特殊计划待处理",
+      scopeSummary: extractedRuleScopeSummary({
+        majorSelectors: item.major_selectors,
+        academicUnitNames: item.academic_unit_names,
+        specialPlanNames: item.special_plan_names,
+        applicableProvinces: item.applicable_provinces,
+      }),
+      reason: item.reason,
+    });
+  }
+  for (const item of current.not_applicable) {
+    add({
+      templateID: item.template_id,
+      ruleKey: item.rule_key,
+      ruleType: item.rule_type,
+      state: "not-applicable",
+      statusLabel: "本省不适用",
+      scopeSummary: extractedRuleScopeSummary({
+        majorSelectors: item.major_selectors,
+        academicUnitNames: item.academic_unit_names,
+        specialPlanNames: item.special_plan_names,
+        applicableProvinces: item.applicable_provinces,
+      }),
+      reason: item.reason,
+    });
+  }
+  return Array.from(rows.values()).map((row) => {
+    const parts: string[] = [];
+    if (row.matchedOfferCount > 0) {
+      parts.push(`命中 ${row.matchedOfferCount} 条计划行`);
+    }
+    if (row.matchedGroups.size > 0) {
+      parts.push(`${row.matchedGroups.size} 个专业组`);
+    }
+    if (row.reasons.size > 0) {
+      parts.push(Array.from(row.reasons).join("；"));
+    }
+    return {
+      templateID: row.templateID,
+      ruleKey: row.ruleKey,
+      ruleType: row.ruleType,
+      state: row.state,
+      statusLabels: Array.from(row.statusLabels),
+      scopeSummary: row.scopeSummary,
+      detail: parts.join(" · "),
+    };
+  });
+});
+const executableExtractedRuleCount = computed(
+  () =>
+    extractedRuleStatusRows.value.filter(
+      (row) => row.state === "executable",
+    ).length,
+);
 const canConfirmSelected = computed(
   () =>
     Boolean(selected.value) &&
@@ -375,6 +557,65 @@ function ruleTypeLabel(ruleType: string): string {
       OTHER_HARD: "其他硬性要求",
     }[ruleType] ?? "资格要求"
   );
+}
+
+function extractedRuleScopeSummary(input: {
+  majorSelectors?: string[];
+  academicUnitNames?: string[];
+  specialPlanNames?: string[];
+  applicableProvinces?: string[];
+}): string {
+  const parts: string[] = [];
+  const specialPlans = (input.specialPlanNames ?? []).filter(
+    (value) => value.trim(),
+  );
+  if (specialPlans.length) {
+    parts.push(`特殊计划：${specialPlans.join("、")}`);
+  }
+  const academicUnits = (input.academicUnitNames ?? []).filter(
+    (value) => value.trim(),
+  );
+  if (academicUnits.length) {
+    parts.push(`校内教学单位：${academicUnits.join("、")}`);
+  }
+  const majors = (input.majorSelectors ?? []).filter(
+    (value) => value.trim(),
+  );
+  if (majors.length) {
+    const preview = majors.slice(0, 3).join("、");
+    const suffix =
+      majors.length > 3 ? ` 等 ${majors.length} 个` : "";
+    parts.push(`原文专业：${preview}${suffix}`);
+  }
+  const provinces = (input.applicableProvinces ?? []).filter(
+    (value) => value.trim(),
+  );
+  if (provinces.length) {
+    parts.push(`适用省份：${provinces.join("、")}`);
+  }
+  return parts.join("；") || "未限定具体专业";
+}
+
+function extractedRuleStateLabel(
+  state: ExtractedRuleState,
+): string {
+  return {
+    executable: "本省可执行",
+    blocked: "暂不可执行",
+    special: "特殊计划待处理",
+    "not-applicable": "本省不适用",
+  }[state];
+}
+
+function extractedRuleStateTone(
+  state: ExtractedRuleState,
+): string {
+  return {
+    executable: "success",
+    blocked: "danger",
+    special: "warning",
+    "not-applicable": "neutral",
+  }[state];
 }
 
 function ruleExplanation(rule: AdminCharterRuleSetRuleView): string {
@@ -932,6 +1173,74 @@ function formatTime(value: string | null): string {
           </span>
         </div>
 
+        <section class="rule-set-extracted-overview">
+          <header>
+            <div>
+              <span class="panel-kicker">规则完整性</span>
+              <h3>抽取规则状态</h3>
+              <p>
+                共抽取 {{ detail.view.rule_count }} 条规则，
+                当前省份有 {{ executableExtractedRuleCount }} 条可进入执行明细，
+                其他规则因本省计划或适用范围限制保留在这里。
+              </p>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="
+                extractedRuleStatusRows.length >=
+                detail.view.rule_count
+                  ? 'success'
+                  : 'warning'
+              "
+            >
+              {{ extractedRuleStatusRows.length }} /
+              {{ detail.view.rule_count }} 条
+            </span>
+          </header>
+
+          <div class="rule-set-extracted-rule-list">
+            <article
+              v-for="row in extractedRuleStatusRows"
+              :key="row.templateID"
+              class="rule-set-extracted-rule"
+              :data-state="row.state"
+            >
+              <header>
+                <span
+                  class="admin-status"
+                  :data-tone="extractedRuleStateTone(row.state)"
+                >
+                  {{ extractedRuleStateLabel(row.state) }}
+                </span>
+                <small>
+                  {{ row.statusLabels.join(" · ") }}
+                </small>
+              </header>
+              <strong>
+                {{ ruleTypeLabel(row.ruleType) }} ·
+                {{ row.scopeSummary }}
+              </strong>
+              <code>{{ row.ruleKey }}</code>
+              <p v-if="row.detail">{{ row.detail }}</p>
+            </article>
+          </div>
+
+          <p
+            v-if="
+              extractedRuleStatusRows.length <
+              detail.view.rule_count
+            "
+            class="admin-alert warning"
+          >
+            仍有
+            {{
+              detail.view.rule_count -
+              extractedRuleStatusRows.length
+            }}
+            条抽取规则未出现在当前省份状态中，请检查规则集候选关联或重新执行投影。
+          </p>
+        </section>
+
         <article
           v-if="
             ['REVIEW_READY', 'PUBLISHED'].includes(detail.view.status) &&
@@ -1027,7 +1336,7 @@ function formatTime(value: string | null): string {
           <header>
             <h3>{{ group.label }}</h3>
             <span>
-              {{ group.rules.length }} 条规则 ·
+              {{ group.rules.length }} 条可执行规则 ·
               {{ group.bindingCount }} 个专业组
             </span>
           </header>

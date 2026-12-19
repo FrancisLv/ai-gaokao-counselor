@@ -442,7 +442,7 @@ describe("rule set view page", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("特殊计划待处理 1");
-    expect(wrapper.text()).toContain("1 条规则 · 2 个专业组");
+    expect(wrapper.text()).toContain("1 条可执行规则 · 2 个专业组");
     const physicalGroup = wrapper
       .findAll(".rule-set-view-group")
       .find((group) => group.get("h3").text() === "物理类 · 本科批")!;
@@ -584,6 +584,265 @@ describe("rule set view page", () => {
       "POST /v1/admin/charter-rule-sets/rule-set-1:confirm-view",
     );
     expect(wrapper.text()).toContain("完成发布前查看确认");
+    wrapper.unmount();
+  });
+
+  it("shows all five extracted rules with their province statuses", async () => {
+    const coverageView = {
+      ...view,
+      rule_set_id: "rule-set-bjut",
+      batch_id: "batch-bjut",
+      doc_id: "charter:00000000-0000-0000-0000-000000000002",
+      university_id: 1676,
+      university_name: "北京工业大学",
+      rule_count: 5,
+      selected_provinces: ["湖南"],
+      execution_snapshot_sha256: "f".repeat(64),
+      readiness: {
+        ...readiness,
+        projection_count: 8,
+        clean_count: 0,
+        high_risk_count: 2,
+        not_applicable_count: 4,
+        unsupported_special_plan_count: 3,
+      },
+    };
+    const executableRule = (
+      templateID: string,
+      ruleKey: string,
+      ruleType: string,
+      majorGroup: string,
+      majorCode: string,
+      majorName: string,
+    ) => ({
+      rule_id: `${ruleKey}:${majorGroup}`,
+      template_id: templateID,
+      rule_key: ruleKey,
+      rule_type: ruleType,
+      category: "物理类",
+      batch: "本科批",
+      quality_status: "HIGH_RISK",
+      source_section: "第四章 录取规则",
+      source_text: "规则原文",
+      major_selectors: [majorName],
+      major_codes: [majorCode],
+      matched_offers: [
+        {
+          major_group: majorGroup,
+          major_code: majorCode,
+          major_name: majorName,
+          rule_selected: true,
+          match_kind: "DIRECT",
+        },
+      ],
+      major_groups: [
+        {
+          major_group: majorGroup,
+          majors: [
+            {
+              major_group: majorGroup,
+              major_code: majorCode,
+              major_name: majorName,
+              rule_selected: true,
+              match_kind: "DIRECT",
+            },
+          ],
+        },
+      ],
+      direct_offer_count: 1,
+      contained_offer_count: 0,
+      missing_major_names: [],
+      ambiguous_major_names: [],
+      scope_json: "{}",
+      required_profile_fields_json: "[]",
+      expression_json: '{"op":"ALWAYS"}',
+      reason_code: "TEST_RULE",
+      source_chunk_id: "chunk-1",
+      source_sha256: "a".repeat(64),
+      evidence_id: "evidence-1",
+      review_status: "PREVIEW",
+    });
+    const nonExecutableRule = (
+      templateID: string,
+      ruleKey: string,
+      ruleType: string,
+      qualityStatus: "NOT_APPLICABLE" | "UNSUPPORTED_SPECIAL_PLAN",
+      category: string,
+      batch: string,
+      reason: string,
+      majorSelectors: string[] = [],
+      specialPlanNames: string[] = [],
+      applicableProvinces: string[] = [],
+    ) => ({
+      template_id: templateID,
+      rule_key: ruleKey,
+      rule_type: ruleType,
+      scope_basis: specialPlanNames.length
+        ? "SPECIAL_PLAN"
+        : "NAMED_MAJORS",
+      category,
+      batch,
+      quality_status: qualityStatus,
+      reason,
+      major_selectors: majorSelectors,
+      academic_unit_names: [],
+      special_plan_names: specialPlanNames,
+      applicability_mode: applicableProvinces.length
+        ? "LISTED_PROVINCES"
+        : "ALL_PLAN_PROVINCES",
+      applicable_provinces: applicableProvinces,
+      missing_major_names: [],
+      ambiguous_major_names: [],
+      can_confirm_special_plan_not_offered: false,
+      special_plan_not_offered_confirmed: false,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-set-views?")) {
+          return jsonResponse({
+            items: [coverageView],
+            options: {
+              application_years: [2025],
+              provinces: ["湖南"],
+              universities: [
+                {
+                  university_id: 1676,
+                  university_name: "北京工业大学",
+                },
+              ],
+            },
+          });
+        }
+        if (
+          url ===
+          "/v1/admin/charter-rule-set-views/rule-set-bjut/provinces/%E6%B9%96%E5%8D%97"
+        ) {
+          return jsonResponse({
+            view: coverageView,
+            rules: [
+              executableRule(
+                "template-dublin",
+                "dublin_college_foreign_language_min",
+                "SINGLE_SUBJECT_MIN",
+                "（203）",
+                "3",
+                "电子信息工程",
+              ),
+              executableRule(
+                "template-color-weak",
+                "rsu_c2ff7389401af7e4b96cbe24_color_blind_weak_restriction",
+                "PHYSICAL_RESTRICTION",
+                "（102）",
+                "6",
+                "建筑学",
+              ),
+            ],
+            not_applicable: [
+              nonExecutableRule(
+                "template-dublin",
+                "dublin_college_foreign_language_min",
+                "SINGLE_SUBJECT_MIN",
+                "NOT_APPLICABLE",
+                "物理类",
+                "本科批（特殊类型）",
+                "本省当前招生计划未投放该学院任何成员专业",
+              ),
+              nonExecutableRule(
+                "template-english",
+                "english_major_foreign_language",
+                "SUBJECT_REQUIREMENT",
+                "NOT_APPLICABLE",
+                "物理类",
+                "本科批",
+                "当前省份、科类、批次的完整招生计划未出现英语",
+                ["英语"],
+              ),
+              nonExecutableRule(
+                "template-color-blind",
+                "rsu_c2ff7389401af7e4b96cbe24_color_blind_restriction",
+                "PHYSICAL_RESTRICTION",
+                "NOT_APPLICABLE",
+                "物理类",
+                "本科批",
+                "当前省份、科类、批次的完整招生计划未出现对应专业",
+                ["土木类", "材料类"],
+              ),
+              nonExecutableRule(
+                "template-waipai",
+                "waipai_plan_foreign_language_min",
+                "SINGLE_SUBJECT_MIN",
+                "NOT_APPLICABLE",
+                "物理类",
+                "本科批",
+                "规则仅适用于北京",
+                [],
+                ["外培计划"],
+                ["北京"],
+              ),
+            ],
+            unsupported_special_plans: [
+              nonExecutableRule(
+                "template-dublin",
+                "dublin_college_foreign_language_min",
+                "SINGLE_SUBJECT_MIN",
+                "UNSUPPORTED_SPECIAL_PLAN",
+                "物理类",
+                "本科批（特殊类型）",
+                "本省当前招生计划未匹配特殊计划",
+              ),
+              nonExecutableRule(
+                "template-english",
+                "english_major_foreign_language",
+                "SUBJECT_REQUIREMENT",
+                "UNSUPPORTED_SPECIAL_PLAN",
+                "物理类",
+                "本科批（特殊类型）",
+                "本省当前招生计划未匹配特殊计划",
+              ),
+              nonExecutableRule(
+                "template-color-weak",
+                "rsu_c2ff7389401af7e4b96cbe24_color_blind_weak_restriction",
+                "PHYSICAL_RESTRICTION",
+                "UNSUPPORTED_SPECIAL_PLAN",
+                "物理类",
+                "本科批（特殊类型）",
+                "本省当前招生计划未匹配特殊计划",
+              ),
+            ],
+            blocked: [],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(RuleSetViewPage);
+    await flushPromises();
+    await wrapper.get(".rule-set-view-card").trigger("click");
+    await flushPromises();
+
+    const overview = wrapper.get(".rule-set-extracted-overview");
+    expect(overview.text()).toContain("抽取规则状态");
+    expect(overview.text()).toContain("5 / 5");
+    expect(overview.findAll(".rule-set-extracted-rule")).toHaveLength(5);
+    for (const ruleKey of [
+      "dublin_college_foreign_language_min",
+      "english_major_foreign_language",
+      "rsu_c2ff7389401af7e4b96cbe24_color_blind_restriction",
+      "rsu_c2ff7389401af7e4b96cbe24_color_blind_weak_restriction",
+      "waipai_plan_foreign_language_min",
+    ]) {
+      expect(overview.text()).toContain(ruleKey);
+    }
+    expect(overview.text()).toContain("本省可执行");
+    expect(overview.text()).toContain("本省不适用");
+    expect(overview.text()).toContain("特殊计划待处理");
     wrapper.unmount();
   });
 });

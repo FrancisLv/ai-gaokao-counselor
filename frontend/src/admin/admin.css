@@ -967,6 +967,91 @@ button:disabled {
   font-size: 12px;
 }
 
+.rule-set-extracted-overview {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #d8e4f1;
+  border-radius: 12px;
+  background: #f8fbff;
+}
+
+.rule-set-extracted-overview > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.rule-set-extracted-overview h3 {
+  margin: 3px 0 0;
+  color: #263d5b;
+  font-size: 17px;
+}
+
+.rule-set-extracted-overview p {
+  margin: 4px 0 0;
+  color: #61738a;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.rule-set-extracted-rule-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.rule-set-extracted-rule {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid #dce5ef;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.rule-set-extracted-rule[data-state="blocked"] {
+  border-color: #e6c5c0;
+}
+
+.rule-set-extracted-rule[data-state="special"] {
+  border-color: #ead9b2;
+}
+
+.rule-set-extracted-rule > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.rule-set-extracted-rule > header small {
+  color: #6e7f93;
+  font-size: 11px;
+}
+
+.rule-set-extracted-rule > strong {
+  color: #2a3f59;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.rule-set-extracted-rule code {
+  color: #536984;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.rule-set-extracted-rule p {
+  margin: 0;
+  color: #66788e;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .rule-set-confirmation {
   display: flex;
   align-items: center;
@@ -1392,8 +1477,14 @@ button:disabled {
   .rule-set-view-filters,
   .rule-set-view-layout,
   .rule-set-view-summary,
-  .rule-set-major-groups {
+  .rule-set-major-groups,
+  .rule-set-extracted-rule-list {
     grid-template-columns: 1fr;
+  }
+
+  .rule-set-extracted-overview > header {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .rule-set-confirmation {
