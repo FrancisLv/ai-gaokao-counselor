@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -12,6 +13,238 @@ import major_class_resolution
 
 
 DEFAULT_CREATED_BY = "rule-extraction-service"
+CATALOG_MAJOR_TYPES = frozenset(
+    {"BASIC", "SPECIAL", "STATE_CONTROLLED"}
+)
+
+
+def _catalog_field(
+    value: Mapping[str, Any] | Any,
+    key: str,
+) -> Any:
+    if isinstance(value, Mapping):
+        return value.get(key)
+    return getattr(value, key, None)
+
+
+def _normalize_catalog_major_type(
+    raw_type: Any,
+    major_code: str,
+) -> str:
+    value = str(raw_type or "").strip().upper()
+    if not value:
+        if major_code.endswith("K"):
+            value = "STATE_CONTROLLED"
+        elif major_code.endswith("T"):
+            value = "SPECIAL"
+        else:
+            value = "BASIC"
+    if value not in CATALOG_MAJOR_TYPES:
+        raise ValueError("MAJOR_CATALOG_MAJOR_TYPE_INVALID")
+    return value
+
+
+def _normalized_catalog_classes(
+    classes: Sequence[Mapping[str, Any] | Any],
+    *,
+    coverage_status: str,
+) -> list[dict[str, Any]]:
+    if not classes:
+        raise ValueError("MAJOR_CATALOG_CLASSES_REQUIRED")
+    result: list[dict[str, Any]] = []
+    seen_class_codes: set[str] = set()
+    seen_major_codes: set[str] = set()
+    covered_types: set[str] = set()
+    for class_order, raw_class in enumerate(classes, start=1):
+        class_code = str(
+            _catalog_field(raw_class, "class_code") or ""
+        ).strip()
+        class_name = str(
+            _catalog_field(raw_class, "class_name") or ""
+        ).strip()
+        if not re.fullmatch(r"\d{4}", class_code):
+            raise ValueError("MAJOR_CATALOG_CLASS_CODE_INVALID")
+        if not class_name:
+            raise ValueError("MAJOR_CATALOG_CLASS_NAME_REQUIRED")
+        if class_code in seen_class_codes:
+            raise ValueError("MAJOR_CATALOG_CLASS_CODE_DUPLICATE")
+        seen_class_codes.add(class_code)
+        raw_members = list(
+            _catalog_field(raw_class, "members") or []
+        )
+        if not raw_members and coverage_status == "COMPLETE":
+            raise ValueError("MAJOR_CATALOG_CLASS_MEMBERS_REQUIRED")
+        members: list[dict[str, Any]] = []
+        for member_order, raw_member in enumerate(raw_members, start=1):
+            major_code = str(
+                _catalog_field(raw_member, "major_code") or ""
+            ).strip()
+            major_name = str(
+                _catalog_field(raw_member, "major_name") or ""
+            ).strip()
+            if not re.fullmatch(r"\d{6}[A-Z]{0,2}", major_code):
+                raise ValueError("MAJOR_CATALOG_MAJOR_CODE_INVALID")
+            if major_code[:4] != class_code:
+                raise ValueError("MAJOR_CATALOG_MAJOR_CLASS_MISMATCH")
+            if not major_name:
+                raise ValueError("MAJOR_CATALOG_MAJOR_NAME_REQUIRED")
+            if major_code in seen_major_codes:
+                raise ValueError("MAJOR_CATALOG_MAJOR_CODE_DUPLICATE")
+            seen_major_codes.add(major_code)
+            major_type = _normalize_catalog_major_type(
+                _catalog_field(raw_member, "major_type"),
+                major_code,
+            )
+            covered_types.add(major_type)
+            members.append(
+                {
+                    "major_code": major_code,
+                    "major_name": major_name,
+                    "major_type": major_type,
+                    "member_order": member_order,
+                }
+            )
+        result.append(
+            {
+                "class_code": class_code,
+                "class_name": class_name,
+                "class_order": class_order,
+                "members": members,
+            }
+        )
+    if (
+        coverage_status == "COMPLETE"
+        and covered_types != CATALOG_MAJOR_TYPES
+    ):
+        raise ValueError("MAJOR_CATALOG_MAJOR_TYPES_INCOMPLETE")
+    return result
+
+
+def normalize_major_catalog_import(
+    *,
+    catalog_version: str,
+    effective_year: int,
+    source_uri: str,
+    coverage_status: str = "COMPLETE",
+    classes: Sequence[Mapping[str, Any] | Any],
+) -> dict[str, Any]:
+    version = str(catalog_version or "").strip()
+    source = str(source_uri or "").strip()
+    coverage = str(coverage_status or "").strip().upper()
+    year = int(effective_year or 0)
+    if not version:
+        raise ValueError("MAJOR_CATALOG_VERSION_REQUIRED")
+    if year <= 0:
+        raise ValueError("MAJOR_CATALOG_EFFECTIVE_YEAR_INVALID")
+    if not source:
+        raise ValueError("MAJOR_CATALOG_SOURCE_REQUIRED")
+    if coverage not in {"PARTIAL", "COMPLETE"}:
+        raise ValueError("MAJOR_CATALOG_COVERAGE_INVALID")
+    normalized_classes = _normalized_catalog_classes(
+        classes,
+        coverage_status=coverage,
+    )
+    content_sha256 = _sha256_json(
+        {
+            "schema": "major-catalog-import-v1",
+            "catalog_version": version,
+            "effective_year": year,
+            "source_uri": source,
+            "coverage_status": coverage,
+            "classes": normalized_classes,
+        }
+    )
+    return {
+        "catalog_version": version,
+        "effective_year": year,
+        "source_uri": source,
+        "content_sha256": content_sha256,
+        "coverage_status": coverage,
+        "classes": normalized_classes,
+    }
+
+
+def import_major_catalog_version(
+    conn,
+    *,
+    catalog_version: str,
+    effective_year: int,
+    source_uri: str,
+    coverage_status: str = "COMPLETE",
+    classes: Sequence[Mapping[str, Any] | Any],
+) -> major_class_resolution.NationalCatalog:
+    payload = normalize_major_catalog_import(
+        catalog_version=catalog_version,
+        effective_year=effective_year,
+        source_uri=source_uri,
+        coverage_status=coverage_status,
+        classes=classes,
+    )
+    version = str(payload["catalog_version"])
+    year = int(payload["effective_year"])
+    source = str(payload["source_uri"])
+    coverage = str(payload["coverage_status"])
+    content_sha256 = str(payload["content_sha256"])
+    normalized_classes = list(payload["classes"])
+    if conn.execute(
+        """
+        SELECT 1
+        FROM major_catalog_version
+        WHERE catalog_version = %s
+        """,
+        (version,),
+    ).fetchone():
+        raise ValueError("MAJOR_CATALOG_VERSION_EXISTS")
+    conn.execute(
+        """
+        INSERT INTO major_catalog_version (
+            catalog_version, effective_year, source_uri,
+            content_sha256, coverage_status, is_sealed
+        ) VALUES (%s, %s, %s, %s, %s, FALSE)
+        """,
+        (version, year, source, content_sha256, coverage),
+    )
+    for class_item in normalized_classes:
+        conn.execute(
+            """
+            INSERT INTO major_catalog_class (
+                catalog_version, class_code, class_name, class_order
+            ) VALUES (%s, %s, %s, %s)
+            """,
+            (
+                version,
+                class_item["class_code"],
+                class_item["class_name"],
+                class_item["class_order"],
+            ),
+        )
+        for member in class_item["members"]:
+            conn.execute(
+                """
+                INSERT INTO major_catalog_major (
+                    catalog_version, class_code, major_code,
+                    major_name, major_type, member_order
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    version,
+                    class_item["class_code"],
+                    member["major_code"],
+                    member["major_name"],
+                    member["major_type"],
+                    member["member_order"],
+                ),
+            )
+    conn.execute(
+        """
+        UPDATE major_catalog_version
+        SET is_sealed = TRUE
+        WHERE catalog_version = %s
+          AND is_sealed = FALSE
+        """,
+        (version,),
+    )
+    return load_national_catalog_version(conn, version)
 
 
 def _sha256_json(value: Any) -> str:
@@ -25,35 +258,101 @@ def _sha256_json(value: Any) -> str:
     ).hexdigest()
 
 
-def load_catalog_classes(
+def load_national_catalog_version(
+    conn,
+    catalog_version: str,
+) -> major_class_resolution.NationalCatalog:
+    version = conn.execute(
+        """
+        SELECT catalog_version, effective_year, source_uri,
+               content_sha256, coverage_status
+        FROM major_catalog_version
+        WHERE catalog_version = %s
+        """,
+        (catalog_version,),
+    ).fetchone()
+    if version is None:
+        raise ValueError("MAJOR_CATALOG_VERSION_NOT_FOUND")
+    class_rows = conn.execute(
+        """
+        SELECT class_code, class_name
+        FROM major_catalog_class
+        WHERE catalog_version = %s
+        ORDER BY class_order, class_code
+        """,
+        (catalog_version,),
+    ).fetchall()
+    major_rows = conn.execute(
+        """
+        SELECT class_code, major_code, major_name,
+               major_type, member_order
+        FROM major_catalog_major
+        WHERE catalog_version = %s
+        ORDER BY class_code, member_order, major_code
+        """,
+        (catalog_version,),
+    ).fetchall()
+    members_by_class: dict[str, list[major_class_resolution.NationalCatalogMajor]] = {}
+    for row in major_rows:
+        members_by_class.setdefault(str(row["class_code"]), []).append(
+            major_class_resolution.NationalCatalogMajor(
+                major_code=str(row["major_code"]),
+                major_name=str(row["major_name"]),
+                major_type=str(row["major_type"]),
+                member_order=int(row["member_order"]),
+            )
+        )
+    return major_class_resolution.NationalCatalog(
+        catalog_version=str(version["catalog_version"]),
+        effective_year=int(version["effective_year"]),
+        source_uri=str(version["source_uri"]),
+        content_sha256=str(version["content_sha256"]),
+        coverage_status=str(version["coverage_status"]),
+        classes=tuple(
+            major_class_resolution.NationalCatalogClass(
+                class_code=str(row["class_code"]),
+                class_name=str(row["class_name"]),
+                members=tuple(
+                    members_by_class.get(str(row["class_code"]), [])
+                ),
+            )
+            for row in class_rows
+        ),
+    )
+
+
+def load_national_catalog(
     conn,
     application_year: int,
-) -> tuple[str, dict[str, str]]:
+) -> major_class_resolution.NationalCatalog | None:
     version = conn.execute(
         """
         SELECT catalog_version
         FROM major_catalog_version
         WHERE effective_year <= %s
-        ORDER BY effective_year DESC, created_at DESC
+          AND is_sealed
+        ORDER BY effective_year DESC, created_at DESC, catalog_version DESC
         LIMIT 1
         """,
         (int(application_year),),
     ).fetchone()
     if version is None:
+        return None
+    return load_national_catalog_version(
+        conn,
+        str(version["catalog_version"]),
+    )
+
+
+def load_catalog_classes(
+    conn,
+    application_year: int,
+) -> tuple[str, dict[str, str]]:
+    catalog = load_national_catalog(conn, application_year)
+    if catalog is None:
         return "", {}
-    catalog_version = str(version["catalog_version"])
-    rows = conn.execute(
-        """
-        SELECT class_code, class_name
-        FROM major_catalog_class
-        WHERE catalog_version = %s
-        ORDER BY class_code
-        """,
-        (catalog_version,),
-    ).fetchall()
-    return catalog_version, {
-        str(row["class_code"]): str(row["class_name"])
-        for row in rows
+    return catalog.catalog_version, {
+        item.class_code: item.class_name for item in catalog.classes
     }
 
 
@@ -66,15 +365,39 @@ def load_current_major_class_resolutions(
     rows = conn.execute(
         """
         SELECT DISTINCT ON (normalized_class_name)
-               resolution_id::text, source_class_name,
-               normalized_class_name, status,
-               COALESCE(standard_class_code, '') AS standard_class_code,
-               standard_class_name, member_major_names,
-               evidence_summary, confirmed_by, resolution_scope_key
-        FROM major_class_resolution
-        WHERE university_id = %s
-          AND application_year = %s
-        ORDER BY normalized_class_name, version DESC
+               resolution.resolution_id::text,
+               resolution.source_class_name,
+               resolution.normalized_class_name,
+               resolution.status,
+               COALESCE(resolution.standard_class_code, '')
+                   AS standard_class_code,
+               resolution.standard_class_name,
+               resolution.member_major_names,
+               resolution.member_majors,
+               resolution.evidence,
+               resolution.evidence_summary,
+               resolution.confirmed_by,
+               resolution.resolution_scope_key,
+               COALESCE(resolution.catalog_version, '')
+                   AS catalog_version,
+               COALESCE(catalog.source_uri, '') AS catalog_source_uri,
+               COALESCE(catalog.content_sha256, '')
+                   AS catalog_content_sha256,
+               COALESCE(catalog.coverage_status, '')
+                   AS catalog_coverage_status,
+               resolution.definition_key,
+               resolution.definition_scope,
+               resolution.source_type,
+               resolution.source_version,
+               resolution.input_sha256
+        FROM major_class_resolution resolution
+        LEFT JOIN major_catalog_version catalog
+          ON catalog.catalog_version = resolution.catalog_version
+        WHERE resolution.university_id = %s
+          AND resolution.application_year = %s
+        ORDER BY resolution.normalized_class_name,
+                 resolution.version DESC,
+                 resolution.created_at DESC
         """,
         (int(university_id), int(application_year)),
     ).fetchall()
@@ -95,6 +418,29 @@ def load_current_major_class_resolutions(
             evidence_summary=str(row["evidence_summary"] or ""),
             resolution_id=str(row["resolution_id"]),
             resolution_scope_key=str(row["resolution_scope_key"] or ""),
+            catalog_version=str(row["catalog_version"] or ""),
+            catalog_source_uri=str(row["catalog_source_uri"] or ""),
+            catalog_content_sha256=str(
+                row["catalog_content_sha256"] or ""
+            ),
+            catalog_coverage_status=str(
+                row["catalog_coverage_status"] or ""
+            ),
+            member_majors=[
+                dict(member)
+                for member in (row["member_majors"] or [])
+                if isinstance(member, Mapping)
+            ],
+            definition_key=str(row["definition_key"] or ""),
+            definition_scope=dict(row["definition_scope"] or {}),
+            source_type=str(row["source_type"] or ""),
+            source_version=str(row["source_version"] or ""),
+            input_sha256=str(row["input_sha256"] or ""),
+            evidence=[
+                dict(item)
+                for item in (row["evidence"] or [])
+                if isinstance(item, Mapping)
+            ],
         )
         result[item.normalized_class_name] = item
     return result
@@ -131,48 +477,71 @@ def _insert_resolution(
     evidence_summary: str,
     resolution_scope_key: str,
     created_by: str,
+    definition_scope: Mapping[str, Any] | None = None,
     confirmed_by: str = "",
     decision_note: str = "",
     action: str = "GENERATED",
     idempotency_key: str = "",
 ) -> str:
+    definition_key = (
+        str(item.definition_key or "").strip()
+        or major_class_resolution.school_definition_key(
+            university_id=university_id,
+            application_year=application_year,
+            normalized_class_name=item.normalized_class_name,
+            definition_scope=definition_scope,
+        )
+    )
     version_row = conn.execute(
         """
         SELECT COALESCE(MAX(version), 0) + 1 AS next_version
         FROM major_class_resolution
-        WHERE university_id = %s
-          AND application_year = %s
-          AND normalized_class_name = %s
+        WHERE definition_key = %s
         """,
-        (
-            int(university_id),
-            int(application_year),
-            item.normalized_class_name,
-        ),
+        (definition_key,),
     ).fetchone()
     version = int(version_row["next_version"])
     previous = conn.execute(
         """
         SELECT resolution_id::text
         FROM major_class_resolution
-        WHERE university_id = %s
-          AND application_year = %s
-          AND normalized_class_name = %s
+        WHERE definition_key = %s
         ORDER BY version DESC
         LIMIT 1
         """,
-        (
-            int(university_id),
-            int(application_year),
-            item.normalized_class_name,
-        ),
+        (definition_key,),
     ).fetchone()
-    evidence_payload = list(evidence)
+    evidence_payload = list(evidence or item.evidence)
     resolved_catalog_version = (
-        catalog_version
+        str(item.catalog_version or "").strip() or None
         if str(item.standard_class_code or "").strip()
         else None
     )
+    scope_payload = dict(item.definition_scope or definition_scope or {})
+    member_majors_payload = [
+        dict(member) for member in item.member_majors
+    ]
+    source_type = str(item.source_type or "LEGACY")
+    source_version = str(
+        item.source_version or catalog_version or ""
+    )
+    input_sha256 = str(item.input_sha256 or "").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", input_sha256):
+        input_sha256 = _sha256_json(
+            {
+                "version": "major-class-definition-v1",
+                "university_id": int(university_id),
+                "application_year": int(application_year),
+                "source_revision_id": str(source_revision_id or ""),
+                "normalized_class_name": item.normalized_class_name,
+                "status": item.status,
+                "standard_class_code": item.standard_class_code,
+                "member_major_names": list(item.member_major_names),
+                "definition_scope": scope_payload,
+                "evidence_sha256": _sha256_json(evidence_payload),
+                "decision_note": decision_note,
+            }
+        )
     row = conn.execute(
         """
         INSERT INTO major_class_resolution (
@@ -182,13 +551,15 @@ def _insert_resolution(
             member_major_names, evidence, evidence_summary,
             evidence_sha256, resolution_scope_key, version,
             supersedes_resolution_id, created_by, confirmed_by,
-            confirmed_at, decision_note
+            confirmed_at, decision_note, definition_key,
+            definition_scope, member_majors, source_type,
+            source_version, input_sha256
         ) VALUES (
             %s, %s, %s::uuid, %s, %s, %s, %s, NULLIF(%s, ''),
             %s, %s, %s, %s, %s, %s, %s, NULLIF(%s, '')::uuid,
             %s, %s,
             CASE WHEN %s = '' THEN NULL ELSE clock_timestamp() END,
-            %s
+            %s, %s, %s, %s, %s, %s, %s
         )
         RETURNING resolution_id::text
         """,
@@ -213,6 +584,12 @@ def _insert_resolution(
             confirmed_by,
             confirmed_by,
             decision_note,
+            definition_key,
+            Jsonb(scope_payload),
+            Jsonb(member_majors_payload),
+            source_type,
+            source_version,
+            input_sha256,
         ),
     ).fetchone()
     resolution_id = str(row["resolution_id"])
@@ -242,11 +619,15 @@ def ensure_major_class_resolutions(
     source_revision_id: str,
     charter_text: str,
     class_names: Sequence[str],
+    plan_rows: Sequence[Mapping[str, Any]] = (),
     created_by: str = DEFAULT_CREATED_BY,
 ) -> dict[str, major_class_resolution.MajorClassResolution]:
-    catalog_version, catalog_classes = load_catalog_classes(
+    catalog = load_national_catalog(
         conn,
         application_year,
+    )
+    catalog_version = (
+        catalog.catalog_version if catalog is not None else ""
     )
     school_rows = major_class_resolution.extract_school_major_rows(
         charter_text
@@ -271,14 +652,20 @@ def ensure_major_class_resolutions(
         for name, item in current.items()
         if item.status == major_class_resolution.AUTO_VERIFIED
     }
-    resolved = major_class_resolution.resolve_major_classes(
-        class_names=missing_names,
-        school_major_rows=school_rows,
-        catalog_classes=catalog_classes,
-        confirmed_definitions=confirmed_definitions,
+    resolved = (
+        major_class_resolution.resolve_school_major_class_definitions(
+            university_id=university_id,
+            application_year=application_year,
+            source_revision_id=source_revision_id,
+            class_names=missing_names,
+            catalog=catalog,
+            school_major_rows=school_rows,
+            plan_rows=plan_rows,
+            confirmed_definitions=confirmed_definitions,
+        )
     )
     for item in resolved.values():
-        evidence = _evidence_for_resolution(
+        evidence = item.evidence or _evidence_for_resolution(
             source_revision_id=source_revision_id,
             member_names=item.member_major_names,
             school_major_rows=school_rows,
@@ -328,20 +715,17 @@ def decide_major_class_resolution(
     ).fetchone()
     if source is None:
         raise ValueError("MAJOR_CLASS_RESOLUTION_NOT_FOUND")
+    definition_key = str(source["definition_key"] or "")
     if conn.execute(
         """
         SELECT 1
         FROM major_class_resolution
-        WHERE university_id = %s
-          AND application_year = %s
-          AND normalized_class_name = %s
+        WHERE definition_key = %s
           AND version > %s
         LIMIT 1
         """,
         (
-            source["university_id"],
-            source["application_year"],
-            source["normalized_class_name"],
+            definition_key,
             source["version"],
         ),
     ).fetchone():
@@ -364,6 +748,56 @@ def decide_major_class_resolution(
         note.strip()
         or str(source["evidence_summary"] or "")
     )
+    source_members = {
+        str(
+            member.get("school_major_name")
+            or member.get("national_major_name")
+            or ""
+        ): dict(member)
+        for member in (source["member_majors"] or [])
+        if isinstance(member, Mapping)
+    }
+    member_majors: list[dict[str, str]] = []
+    for member_name in members:
+        canonical_name = major_class_resolution.canonical_major_name(
+            member_name
+        )
+        existing = source_members.get(canonical_name)
+        if existing is not None:
+            member_majors.append(
+                {
+                    **existing,
+                    "school_major_name": canonical_name,
+                }
+            )
+        else:
+            member_majors.append(
+                {
+                    "national_major_code": "",
+                    "national_major_name": canonical_name,
+                    "school_major_name": canonical_name,
+                    "base_major_name": (
+                        major_class_resolution.base_major_name(
+                            canonical_name
+                        )
+                    ),
+                }
+            )
+    scope_value = scope_key or str(
+        source["resolution_scope_key"] or ""
+    )
+    decision_input_sha256 = _sha256_json(
+        {
+            "version": "major-class-decision-input-v1",
+            "source_input_sha256": str(
+                source["input_sha256"] or ""
+            ),
+            "status": status,
+            "member_major_names": members,
+            "scope_key": scope_value,
+            "note": note.strip(),
+        }
+    )
     item = major_class_resolution.MajorClassResolution(
         source_class_name=str(source["source_class_name"]),
         normalized_class_name=str(source["normalized_class_name"]),
@@ -372,6 +806,14 @@ def decide_major_class_resolution(
         standard_class_name=str(source["standard_class_name"] or ""),
         member_major_names=members,
         evidence_summary=evidence_summary,
+        catalog_version=str(source["catalog_version"] or ""),
+        member_majors=member_majors,
+        definition_key=definition_key,
+        definition_scope=dict(source["definition_scope"] or {}),
+        source_type="MANUAL_CONFIRMATION",
+        source_version=str(source["source_version"] or ""),
+        input_sha256=decision_input_sha256,
+        evidence=evidence,
     )
     new_resolution_id = _insert_resolution(
         conn,
@@ -382,12 +824,11 @@ def decide_major_class_resolution(
         catalog_version=str(source["catalog_version"] or ""),
         evidence=evidence,
         evidence_summary=evidence_summary,
-        resolution_scope_key=scope_key or str(
-            source["resolution_scope_key"] or ""
-        ),
+        resolution_scope_key=scope_value,
         created_by=actor_id,
         confirmed_by=actor_id,
         decision_note=note.strip(),
+        definition_scope=dict(source["definition_scope"] or {}),
         action={
             "CONFIRM": "CONFIRMED",
             "ADJUST": "ADJUSTED",

@@ -13,29 +13,46 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+type MajorCatalogMember struct {
+	NationalMajorCode string `json:"national_major_code"`
+	NationalMajorName string `json:"national_major_name"`
+	SchoolMajorName   string `json:"school_major_name"`
+	BaseMajorName     string `json:"base_major_name"`
+}
+
 type MajorClassResolution struct {
-	ResolutionID          string     `json:"resolution_id"`
-	UniversityID          int64      `json:"university_id"`
-	UniversityName        string     `json:"university_name"`
-	ApplicationYear       int        `json:"application_year"`
-	SourceRevisionID      string     `json:"source_revision_id"`
-	SourceClassName       string     `json:"source_class_name"`
-	NormalizedClassName   string     `json:"normalized_class_name"`
-	Status                string     `json:"status"`
-	StandardClassCode     string     `json:"standard_class_code"`
-	StandardClassName     string     `json:"standard_class_name"`
-	MemberMajorNames      []string   `json:"member_major_names"`
-	EvidenceSummary       string     `json:"evidence_summary"`
-	EvidenceJSON          string     `json:"evidence_json"`
-	EvidenceSHA256        string     `json:"evidence_sha256"`
-	ResolutionScopeKey    string     `json:"resolution_scope_key"`
-	Version               int        `json:"version"`
-	ImpactRuleCount       int        `json:"impact_rule_count"`
-	ImpactMajorGroupCount int        `json:"impact_major_group_count"`
-	DecisionNote          string     `json:"decision_note"`
-	ConfirmedBy           string     `json:"confirmed_by"`
-	ConfirmedAt           *time.Time `json:"confirmed_at"`
-	CreatedAt             time.Time  `json:"created_at"`
+	ResolutionID          string               `json:"resolution_id"`
+	UniversityID          int64                `json:"university_id"`
+	UniversityName        string               `json:"university_name"`
+	ApplicationYear       int                  `json:"application_year"`
+	SourceRevisionID      string               `json:"source_revision_id"`
+	SourceClassName       string               `json:"source_class_name"`
+	NormalizedClassName   string               `json:"normalized_class_name"`
+	Status                string               `json:"status"`
+	StandardClassCode     string               `json:"standard_class_code"`
+	StandardClassName     string               `json:"standard_class_name"`
+	MemberMajorNames      []string             `json:"member_major_names"`
+	EvidenceSummary       string               `json:"evidence_summary"`
+	EvidenceJSON          string               `json:"evidence_json"`
+	EvidenceSHA256        string               `json:"evidence_sha256"`
+	CatalogVersion        string               `json:"catalog_version"`
+	CatalogSourceURI      string               `json:"catalog_source_uri"`
+	CatalogContentSHA256  string               `json:"catalog_content_sha256"`
+	CatalogCoverageStatus string               `json:"catalog_coverage_status"`
+	MemberMajors          []MajorCatalogMember `json:"member_majors"`
+	DefinitionKey         string               `json:"definition_key"`
+	DefinitionScopeJSON   string               `json:"definition_scope_json"`
+	SourceType            string               `json:"source_type"`
+	SourceVersion         string               `json:"source_version"`
+	InputSHA256           string               `json:"input_sha256"`
+	ResolutionScopeKey    string               `json:"resolution_scope_key"`
+	Version               int                  `json:"version"`
+	ImpactRuleCount       int                  `json:"impact_rule_count"`
+	ImpactMajorGroupCount int                  `json:"impact_major_group_count"`
+	DecisionNote          string               `json:"decision_note"`
+	ConfirmedBy           string               `json:"confirmed_by"`
+	ConfirmedAt           *time.Time           `json:"confirmed_at"`
+	CreatedAt             time.Time            `json:"created_at"`
 }
 
 type MajorClassResolutionFilter struct {
@@ -145,9 +162,21 @@ func (p *PostgresAdmin) ListMajorClassResolutions(
 		                   AND current.category = binding.category
 		                   AND current.batch = binding.batch
 		             )
-		       ) AS impact_major_group_count
+		       ) AS impact_major_group_count,
+		       COALESCE(resolution.catalog_version, ''),
+		       COALESCE(catalog.source_uri, ''),
+		       COALESCE(catalog.content_sha256, ''),
+		       COALESCE(catalog.coverage_status, ''),
+		       resolution.member_majors::text,
+		       resolution.definition_key,
+		       resolution.definition_scope::text,
+		       resolution.source_type,
+		       resolution.source_version,
+		       resolution.input_sha256
 		FROM ranked resolution
 		JOIN university ON university.id = resolution.university_id
+		LEFT JOIN major_catalog_version catalog
+		  ON catalog.catalog_version = resolution.catalog_version
 		WHERE ($1 = '' OR university.name ILIKE '%' || $1 || '%')
 		  AND ($2 = 0 OR resolution.application_year = $2)
 		  AND ($3 = '' OR resolution.status = $3)
@@ -229,19 +258,24 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 	if err != nil {
 		return MajorClassResolution{}, err
 	}
+	definitionKey := strings.TrimSpace(source.DefinitionKey)
+	if definitionKey == "" {
+		definitionKey = fmt.Sprintf(
+			"school:%d:%d:%s",
+			source.UniversityID,
+			source.ApplicationYear,
+			source.NormalizedClassName,
+		)
+	}
 	var hasNewer bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
 		    SELECT 1
 		    FROM major_class_resolution
-		    WHERE university_id = $1
-		      AND application_year = $2
-		      AND normalized_class_name = $3
-		      AND version > $4
+		    WHERE definition_key = $1
+		      AND version > $2
 		)`,
-		source.UniversityID,
-		source.ApplicationYear,
-		source.NormalizedClassName,
+		definitionKey,
 		source.Version,
 	).Scan(&hasNewer); err != nil {
 		return MajorClassResolution{}, err
@@ -256,6 +290,23 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 	if len(members) == 0 && status != "CONFIRMED_NOT_OFFERED" {
 		members = append(members, source.MemberMajorNames...)
 	}
+	scopeKey := majorClassFirstNonEmpty(
+		input.ScopeKey,
+		source.ResolutionScopeKey,
+	)
+	memberMajorsJSON, err := majorClassMemberMajorsJSON(
+		source.MemberMajorsJSON,
+		members,
+	)
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
+	definitionScopeJSON := strings.TrimSpace(
+		source.DefinitionScopeJSON,
+	)
+	if definitionScopeJSON == "" {
+		definitionScopeJSON = "{}"
+	}
 	hashPayload, err := json.Marshal(map[string]any{
 		"source_evidence_sha256": source.EvidenceSHA256,
 		"member_major_names":     members,
@@ -265,6 +316,27 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 		return MajorClassResolution{}, err
 	}
 	hash := sha256.Sum256(hashPayload)
+	inputPayload, err := json.Marshal(map[string]any{
+		"version":             "major-class-decision-input-v1",
+		"source_input_sha256": source.InputSHA256,
+		"status":              status,
+		"member_major_names":  members,
+		"scope_key":           scopeKey,
+		"note":                strings.TrimSpace(input.Note),
+	})
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
+	inputHash := sha256.Sum256(inputPayload)
+	var newVersion int
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(MAX(version), 0) + 1
+		FROM major_class_resolution
+		WHERE definition_key = $1`,
+		definitionKey,
+	).Scan(&newVersion); err != nil {
+		return MajorClassResolution{}, err
+	}
 	var newResolutionID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO major_class_resolution (
@@ -274,18 +346,14 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 		    member_major_names, evidence, evidence_summary,
 		    evidence_sha256, resolution_scope_key, version,
 		    supersedes_resolution_id, created_by,
-		    confirmed_by, confirmed_at, decision_note
+		    confirmed_by, confirmed_at, decision_note,
+		    definition_key, definition_scope, member_majors,
+		    source_type, source_version, input_sha256
 		) VALUES (
 		    $1, $2, $3::uuid, $4, $5, $6, $7, $8, $9,
-		    $10, $11::jsonb, $12, $13, $14,
-		    (
-		        SELECT COALESCE(MAX(version), 0) + 1
-		        FROM major_class_resolution
-		        WHERE university_id = $1
-		          AND application_year = $2
-		          AND normalized_class_name = $5
-		    ),
-		    $15::uuid, $16, $16, clock_timestamp(), $17
+		    $10, $11::jsonb, $12, $13, $14, $15,
+		    $16::uuid, $17, $18, clock_timestamp(), $19,
+		    $20, $21::jsonb, $22::jsonb, $23, $24, $25
 		)
 		RETURNING resolution_id::text`,
 		source.UniversityID,
@@ -301,10 +369,21 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 		source.EvidenceJSON,
 		majorClassFirstNonEmpty(input.Note, source.EvidenceSummary),
 		hex.EncodeToString(hash[:]),
-		majorClassFirstNonEmpty(input.ScopeKey, source.ResolutionScopeKey),
+		scopeKey,
+		newVersion,
 		resolutionID,
 		accountID,
+		accountID,
 		strings.TrimSpace(input.Note),
+		definitionKey,
+		definitionScopeJSON,
+		memberMajorsJSON,
+		"MANUAL_CONFIRMATION",
+		majorClassFirstNonEmpty(
+			source.SourceVersion,
+			source.CatalogVersion,
+		),
+		hex.EncodeToString(inputHash[:]),
 	).Scan(&newResolutionID); err != nil {
 		return MajorClassResolution{}, err
 	}
@@ -353,7 +432,7 @@ func (p *PostgresAdmin) DecideMajorClassResolution(
 
 type majorClassDecisionSource struct {
 	MajorClassResolution
-	CatalogVersion string
+	MemberMajorsJSON string
 }
 
 func loadMajorClassResolutionForDecision(
@@ -370,7 +449,11 @@ func loadMajorClassResolutionForDecision(
 		       standard_class_name, member_major_names,
 		       evidence_summary, evidence::text, evidence_sha256,
 		       resolution_scope_key, version,
-		       COALESCE(catalog_version, '')
+		       COALESCE(catalog_version, ''),
+		       member_majors::text,
+		       definition_key,
+		       definition_scope::text,
+		       source_type, source_version, input_sha256
 		FROM major_class_resolution
 		WHERE resolution_id = $1::uuid
 		FOR UPDATE`,
@@ -392,8 +475,61 @@ func loadMajorClassResolutionForDecision(
 		&item.ResolutionScopeKey,
 		&item.Version,
 		&item.CatalogVersion,
+		&item.MemberMajorsJSON,
+		&item.DefinitionKey,
+		&item.DefinitionScopeJSON,
+		&item.SourceType,
+		&item.SourceVersion,
+		&item.InputSHA256,
 	)
 	return item, err
+}
+
+func majorClassMemberMajorsJSON(
+	sourceJSON string,
+	names []string,
+) (string, error) {
+	var sourceMembers []MajorCatalogMember
+	if strings.TrimSpace(sourceJSON) != "" {
+		if err := json.Unmarshal(
+			[]byte(sourceJSON),
+			&sourceMembers,
+		); err != nil {
+			return "", err
+		}
+	}
+	byName := map[string]MajorCatalogMember{}
+	for _, member := range sourceMembers {
+		name := strings.TrimSpace(member.SchoolMajorName)
+		if name == "" {
+			name = strings.TrimSpace(member.NationalMajorName)
+		}
+		if name != "" {
+			byName[name] = member
+		}
+	}
+	result := make([]MajorCatalogMember, 0, len(names))
+	for _, rawName := range names {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
+		if existing, ok := byName[name]; ok {
+			existing.SchoolMajorName = name
+			result = append(result, existing)
+			continue
+		}
+		result = append(result, MajorCatalogMember{
+			NationalMajorName: name,
+			SchoolMajorName:   name,
+			BaseMajorName:     name,
+		})
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
 }
 
 func requeueMajorClassProjectionJobs(
@@ -448,6 +584,7 @@ func scanMajorClassResolution(
 	row pgx.Row,
 ) (MajorClassResolution, error) {
 	var item MajorClassResolution
+	var memberMajorsJSON string
 	err := row.Scan(
 		&item.ResolutionID,
 		&item.UniversityID,
@@ -471,7 +608,31 @@ func scanMajorClassResolution(
 		&item.CreatedAt,
 		&item.ImpactRuleCount,
 		&item.ImpactMajorGroupCount,
+		&item.CatalogVersion,
+		&item.CatalogSourceURI,
+		&item.CatalogContentSHA256,
+		&item.CatalogCoverageStatus,
+		&memberMajorsJSON,
+		&item.DefinitionKey,
+		&item.DefinitionScopeJSON,
+		&item.SourceType,
+		&item.SourceVersion,
+		&item.InputSHA256,
 	)
+	if err != nil {
+		return MajorClassResolution{}, err
+	}
+	if strings.TrimSpace(memberMajorsJSON) != "" {
+		if err := json.Unmarshal(
+			[]byte(memberMajorsJSON),
+			&item.MemberMajors,
+		); err != nil {
+			return MajorClassResolution{}, err
+		}
+	}
+	if item.MemberMajors == nil {
+		item.MemberMajors = []MajorCatalogMember{}
+	}
 	return item, err
 }
 

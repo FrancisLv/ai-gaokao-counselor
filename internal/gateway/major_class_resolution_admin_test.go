@@ -30,7 +30,24 @@ func (f *fakeMajorClassResolutionStore) ListMajorClassResolutions(
 		Status:                "PROPOSED",
 		StandardClassCode:     "1305",
 		StandardClassName:     "设计学类",
+		CatalogVersion:        "cn-undergraduate-2025-full-v1",
+		CatalogSourceURI:      "https://www.moe.gov.cn/catalog/2025",
+		CatalogCoverageStatus: "COMPLETE",
 		MemberMajorNames:      []string{"视觉传达设计", "环境设计"},
+		MemberMajors: []MajorCatalogMember{
+			{
+				NationalMajorCode: "130502",
+				NationalMajorName: "视觉传达设计",
+				SchoolMajorName:   "视觉传达设计",
+				BaseMajorName:     "视觉传达设计",
+			},
+			{
+				NationalMajorCode: "130503",
+				NationalMajorName: "环境设计",
+				SchoolMajorName:   "环境设计",
+				BaseMajorName:     "环境设计",
+			},
+		},
 		EvidenceSummary:       "国家专业代码族 1305；所属学院：设计艺术学院",
 		EvidenceJSON:          "[]",
 		ResolutionScopeKey:    "",
@@ -110,6 +127,14 @@ func TestMajorClassResolutionHTTPListsAndDecides(t *testing.T) {
 	if len(listed.Items) != 1 ||
 		listed.Items[0].NormalizedClassName != "设计艺术类" {
 		t.Fatalf("items = %#v", listed.Items)
+	}
+	if listed.Items[0].CatalogVersion != "cn-undergraduate-2025-full-v1" ||
+		listed.Items[0].CatalogSourceURI !=
+			"https://www.moe.gov.cn/catalog/2025" ||
+		listed.Items[0].CatalogCoverageStatus != "COMPLETE" ||
+		len(listed.Items[0].MemberMajors) != 2 ||
+		listed.Items[0].MemberMajors[0].NationalMajorCode != "130502" {
+		t.Fatalf("catalog metadata = %#v", listed.Items[0])
 	}
 
 	body := []byte(`{

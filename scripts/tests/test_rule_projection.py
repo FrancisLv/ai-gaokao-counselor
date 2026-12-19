@@ -803,6 +803,172 @@ class RuleProjectionTests(unittest.TestCase):
         self.assertEqual(binding["unresolved_major_class_names"], [])
         self.assertNotEqual(binding["quality_status"], "PENDING")
 
+    def test_verified_major_class_matches_category_and_member_rows(
+        self,
+    ) -> None:
+        resolution = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-material-1",
+            source_class_name="材料类",
+            normalized_class_name="材料类",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="0804",
+            standard_class_name="材料类",
+            catalog_version="cn-undergraduate-2025-full-v1",
+            catalog_source_uri="https://www.moe.gov.cn/catalog/2025",
+            catalog_coverage_status="COMPLETE",
+            member_major_names=["材料科学与工程", "材料物理"],
+            member_majors=[
+                {
+                    "national_major_code": "080401",
+                    "national_major_name": "材料科学与工程",
+                    "school_major_name": "材料科学与工程",
+                    "base_major_name": "材料科学与工程",
+                },
+                {
+                    "national_major_code": "080402",
+                    "national_major_name": "材料物理",
+                    "school_major_name": "材料物理",
+                    "base_major_name": "材料物理",
+                },
+            ],
+            definition_key="school:1676:2025:材料类",
+            definition_scope={},
+            source_type="NATIONAL_CATALOG",
+            source_version="cn-undergraduate-2025-full-v1",
+            input_sha256="a" * 64,
+            evidence_summary="完整国家本科专业目录",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["材料类"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "37",
+                    "材料类",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（105）",
+                    "38",
+                    "材料科学与工程",
+                ),
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（106）",
+                    "39",
+                    "材料物理",
+                ),
+            ],
+            major_class_resolutions={"材料类": resolution},
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(
+            binding["matched_major_names"],
+            ["材料物理", "材料科学与工程", "材料类"],
+        )
+        self.assertEqual(
+            binding["major_class_resolution_ids"],
+            ["resolution-material-1"],
+        )
+        self.assertEqual(binding["unresolved_major_class_names"], [])
+        diagnostic = binding["major_class_diagnostics"][0]
+        self.assertEqual(diagnostic["resolution_id"], "resolution-material-1")
+        self.assertEqual(
+            diagnostic["definition_key"],
+            "school:1676:2025:材料类",
+        )
+        self.assertEqual(
+            diagnostic["catalog_version"],
+            "cn-undergraduate-2025-full-v1",
+        )
+        self.assertEqual(
+            diagnostic["matched_plan_rows"],
+            [
+                {
+                    "major_group": "（105）",
+                    "major_code": "37",
+                    "major_name": "材料类",
+                    "match_kind": "CATEGORY",
+                },
+                {
+                    "major_group": "（105）",
+                    "major_code": "38",
+                    "major_name": "材料科学与工程",
+                    "match_kind": "MEMBER",
+                },
+                {
+                    "major_group": "（106）",
+                    "major_code": "39",
+                    "major_name": "材料物理",
+                    "match_kind": "MEMBER",
+                },
+            ],
+        )
+        self.assertEqual(binding["missing_reason"], "")
+        self.assertNotEqual(binding["quality_status"], "PENDING")
+
+    def test_verified_major_class_absent_from_province_plan_is_not_applicable(
+        self,
+    ) -> None:
+        resolution = major_class_resolution.MajorClassResolution(
+            resolution_id="resolution-material-1",
+            source_class_name="材料类",
+            normalized_class_name="材料类",
+            status=major_class_resolution.AUTO_VERIFIED,
+            standard_class_code="0804",
+            standard_class_name="材料类",
+            member_major_names=["材料科学与工程", "材料物理"],
+            definition_key="school:1676:2025:材料类",
+            source_type="NATIONAL_CATALOG",
+            evidence_summary="完整国家本科专业目录",
+        )
+
+        result = rule_projection.project_rule_template(
+            template(
+                rule_type="PHYSICAL_RESTRICTION",
+                major_names=["材料类"],
+            ),
+            rule_set_id="release-2025",
+            data_revision_id="revision-1",
+            plan_rows=[
+                plan_row(
+                    "湖南",
+                    "物理类",
+                    "（103）",
+                    "24",
+                    "会计学",
+                ),
+            ],
+            major_class_resolutions={"材料类": resolution},
+        )
+
+        binding = result["bindings"][0]
+        self.assertEqual(binding["matched_offers"], [])
+        self.assertEqual(binding["unresolved_major_class_names"], [])
+        self.assertEqual(binding["missing_major_names"], [])
+        self.assertEqual(binding["quality_status"], "NOT_APPLICABLE")
+        diagnostic = binding["major_class_diagnostics"][0]
+        self.assertEqual(
+            diagnostic["plan_applicability_status"],
+            "NOT_APPLICABLE",
+        )
+        self.assertEqual(
+            diagnostic["plan_applicability_reason"],
+            "CATEGORY_NOT_PRESENT_IN_PROVINCE_PLAN",
+        )
+        self.assertEqual(diagnostic["matched_plan_rows"], [])
+
     def test_proposed_major_class_blocks_even_when_other_majors_match(
         self,
     ) -> None:

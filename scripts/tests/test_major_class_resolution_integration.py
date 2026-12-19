@@ -15,11 +15,423 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from major_class_resolution_store import (  # noqa: E402
+    decide_major_class_resolution,
     ensure_major_class_resolutions,
+    import_major_catalog_version,
+    load_national_catalog,
 )
 
 
 class MajorClassResolutionIntegrationTests(unittest.TestCase):
+    def test_complete_catalog_import_is_versioned_and_immutable(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        catalog_version = (
+            "cn-undergraduate-2025-integration-"
+            + uuid4().hex[:8]
+        )
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                imported = import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/test-catalog",
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0809",
+                            "class_name": "计算机类",
+                            "members": [
+                                {
+                                    "major_code": "080901",
+                                    "major_name": "计算机科学与技术",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "080910T",
+                                    "major_name": "数据科学与大数据技术",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "080904K",
+                                    "major_name": "信息安全",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        },
+                    ],
+                )
+
+                self.assertEqual(imported.catalog_version, catalog_version)
+                self.assertEqual(imported.coverage_status, "COMPLETE")
+                self.assertEqual(len(imported.content_sha256), 64)
+                self.assertEqual(
+                    load_national_catalog(conn, 2025).catalog_version,
+                    catalog_version,
+                )
+                before_effective_year = load_national_catalog(conn, 2024)
+                if before_effective_year is not None:
+                    self.assertNotEqual(
+                        before_effective_year.catalog_version,
+                        catalog_version,
+                    )
+                version_row = conn.execute(
+                    """
+                    SELECT effective_year, source_uri, coverage_status,
+                           is_sealed
+                    FROM major_catalog_version
+                    WHERE catalog_version = %s
+                    """,
+                    (catalog_version,),
+                ).fetchone()
+                self.assertEqual(
+                    version_row,
+                    {
+                        "effective_year": 2025,
+                        "source_uri": "https://www.moe.gov.cn/test-catalog",
+                        "coverage_status": "COMPLETE",
+                        "is_sealed": True,
+                    },
+                )
+                members = conn.execute(
+                    """
+                    SELECT major_code, class_code, major_name,
+                           major_type, member_order
+                    FROM major_catalog_major
+                    WHERE catalog_version = %s
+                    ORDER BY member_order
+                    """,
+                    (catalog_version,),
+                ).fetchall()
+                self.assertEqual(
+                    members,
+                    [
+                        {
+                            "major_code": "080901",
+                            "class_code": "0809",
+                            "major_name": "计算机科学与技术",
+                            "major_type": "BASIC",
+                            "member_order": 1,
+                        },
+                        {
+                            "major_code": "080910T",
+                            "class_code": "0809",
+                            "major_name": "数据科学与大数据技术",
+                            "major_type": "SPECIAL",
+                            "member_order": 2,
+                        },
+                        {
+                            "major_code": "080904K",
+                            "class_code": "0809",
+                            "major_name": "信息安全",
+                            "major_type": "STATE_CONTROLLED",
+                            "member_order": 3,
+                        },
+                    ],
+                )
+
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "MAJOR_CATALOG_VERSION_EXISTS",
+                ):
+                    import_major_catalog_version(
+                        conn,
+                        catalog_version=catalog_version,
+                        effective_year=2025,
+                        source_uri="https://www.moe.gov.cn/test-catalog",
+                        coverage_status="COMPLETE",
+                        classes=[
+                            {
+                                "class_code": "0809",
+                                "class_name": "计算机类",
+                                "members": [
+                                    {
+                                        "major_code": "080901",
+                                        "major_name": "计算机科学与技术",
+                                        "major_type": "BASIC",
+                                    },
+                                    {
+                                        "major_code": "080910T",
+                                        "major_name": "数据科学与大数据技术",
+                                        "major_type": "SPECIAL",
+                                    },
+                                    {
+                                        "major_code": "080904K",
+                                        "major_name": "信息安全",
+                                        "major_type": "STATE_CONTROLLED",
+                                    },
+                                ],
+                            },
+                        ],
+                    )
+                with self.assertRaises(psycopg.DatabaseError):
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE major_catalog_major
+                            SET major_name = '被篡改专业'
+                            WHERE catalog_version = %s
+                              AND major_code = '080901'
+                            """,
+                            (catalog_version,),
+                        )
+                with self.assertRaises(psycopg.DatabaseError):
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE major_catalog_version
+                            SET source_uri = 'https://example.invalid'
+                            WHERE catalog_version = %s
+                            """,
+                            (catalog_version,),
+                        )
+                with self.assertRaises(psycopg.DatabaseError):
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            DELETE FROM major_catalog_major
+                            WHERE catalog_version = %s
+                              AND major_code = '080901'
+                            """,
+                            (catalog_version,),
+                        )
+            finally:
+                conn.rollback()
+
+    def test_complete_catalog_persists_auto_verified_definition(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        catalog_version = (
+            "cn-undergraduate-2025-resolution-"
+            + uuid4().hex[:8]
+        )
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                university_id = conn.execute(
+                    "SELECT nextval('university_id_seq') AS id"
+                ).fetchone()["id"]
+                conn.execute(
+                    """
+                    INSERT INTO university (id, school_id, name, province)
+                    VALUES (%s, %s, '标准类别自动解析测试大学', '湖南')
+                    """,
+                    (university_id, f"mcr-{uuid4().hex[:12]}"),
+                )
+                charter_id = conn.execute(
+                    """
+                    INSERT INTO charter_identity (
+                        university_id, application_year, document_type
+                    ) VALUES (%s, 2025, 'charter')
+                    RETURNING charter_id::text
+                    """,
+                    (university_id,),
+                ).fetchone()["charter_id"]
+                revision_id = str(uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO charter_revision (
+                        revision_id, charter_id, revision_number,
+                        university_id, school_id, application_year,
+                        title, provinces, categories, batches,
+                        acquired_at, acquired_method, effective_from,
+                        file_uri, file_sha256, file_size, media_type,
+                        provenance_status, status, created_by
+                    ) VALUES (
+                        %s::uuid, %s::uuid, 1, %s, %s, 2025,
+                        '标准类别自动解析测试章程', ARRAY['湖南'],
+                        ARRAY['物理类'], ARRAY['本科批'],
+                        clock_timestamp(), 'TEST', CURRENT_DATE,
+                        'test://major-class-resolution', %s, 1,
+                        'text/plain', 'SOURCE_DECLARED',
+                        'REVIEW_READY', 'test'
+                    )
+                    """,
+                    (
+                        revision_id,
+                        charter_id,
+                        university_id,
+                        f"mcr-auto-{uuid4().hex[:8]}",
+                        "b" * 64,
+                    ),
+                )
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/test-catalog",
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0809",
+                            "class_name": "计算机类",
+                            "members": [
+                                {
+                                    "major_code": "080901",
+                                    "major_name": "计算机科学与技术",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "080910T",
+                                    "major_name": "数据科学与大数据技术",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "080904K",
+                                    "major_name": "信息安全",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        },
+                    ],
+                )
+
+                resolved = ensure_major_class_resolutions(
+                    conn,
+                    university_id=university_id,
+                    application_year=2025,
+                    source_revision_id=revision_id,
+                    charter_text="",
+                    class_names=["计算机类"],
+                    plan_rows=[
+                        {
+                            "province": "湖南",
+                            "year": 2025,
+                            "category": "物理类",
+                            "batch": "本科批",
+                            "major_group": "105",
+                            "major_code": "46",
+                            "major_name": "计算机科学与技术",
+                            "major_note": "",
+                        }
+                    ],
+                    created_by="test",
+                )["计算机类"]
+
+                row = conn.execute(
+                    """
+                    SELECT status, catalog_version, standard_class_code,
+                           member_major_names, member_majors,
+                           definition_key, definition_scope, source_type,
+                           source_version, input_sha256, evidence
+                    FROM major_class_resolution
+                    WHERE resolution_id = %s::uuid
+                    """,
+                    (resolved.resolution_id,),
+                ).fetchone()
+
+                self.assertEqual(row["status"], "AUTO_VERIFIED")
+                self.assertEqual(row["catalog_version"], catalog_version)
+                self.assertEqual(row["standard_class_code"], "0809")
+                self.assertEqual(
+                    row["member_major_names"],
+                    [
+                        "计算机科学与技术",
+                        "数据科学与大数据技术",
+                        "信息安全",
+                    ],
+                )
+                self.assertEqual(
+                    row["member_majors"],
+                    [
+                        {
+                            "national_major_code": "080901",
+                            "national_major_name": "计算机科学与技术",
+                            "school_major_name": "计算机科学与技术",
+                            "base_major_name": "计算机科学与技术",
+                        },
+                        {
+                            "national_major_code": "080910T",
+                            "national_major_name": "数据科学与大数据技术",
+                            "school_major_name": "数据科学与大数据技术",
+                            "base_major_name": "数据科学与大数据技术",
+                        },
+                        {
+                            "national_major_code": "080904K",
+                            "national_major_name": "信息安全",
+                            "school_major_name": "信息安全",
+                            "base_major_name": "信息安全",
+                        },
+                    ],
+                )
+                self.assertEqual(
+                    row["definition_key"],
+                    f"school:{university_id}:2025:计算机类",
+                )
+                self.assertEqual(row["definition_scope"], {})
+                self.assertEqual(row["source_type"], "NATIONAL_CATALOG")
+                self.assertEqual(row["source_version"], catalog_version)
+                self.assertEqual(len(row["input_sha256"]), 64)
+                self.assertEqual(
+                    row["evidence"][0]["catalog_version"],
+                    catalog_version,
+                )
+
+                adjusted_id = decide_major_class_resolution(
+                    conn,
+                    resolution_id=resolved.resolution_id,
+                    action="ADJUST",
+                    member_major_names=[
+                        "计算机科学与技术",
+                        "信息安全",
+                    ],
+                    note="学校官方目录确认仅投放两个成员专业",
+                    scope_key="",
+                    actor_id="governor-1",
+                    idempotency_key="major-class-adjust-1",
+                )
+                adjusted = conn.execute(
+                    """
+                    SELECT status, version, definition_key,
+                           member_major_names, member_majors,
+                           source_type, input_sha256
+                    FROM major_class_resolution
+                    WHERE resolution_id = %s::uuid
+                    """,
+                    (adjusted_id,),
+                ).fetchone()
+                self.assertEqual(adjusted["status"], "AUTO_VERIFIED")
+                self.assertEqual(adjusted["version"], 2)
+                self.assertEqual(
+                    adjusted["definition_key"],
+                    row["definition_key"],
+                )
+                self.assertEqual(
+                    adjusted["member_major_names"],
+                    ["计算机科学与技术", "信息安全"],
+                )
+                self.assertEqual(
+                    [
+                        member["national_major_code"]
+                        for member in adjusted["member_majors"]
+                    ],
+                    ["080901", "080904K"],
+                )
+                self.assertEqual(
+                    adjusted["source_type"],
+                    "MANUAL_CONFIRMATION",
+                )
+                self.assertNotEqual(
+                    adjusted["input_sha256"],
+                    row["input_sha256"],
+                )
+            finally:
+                conn.rollback()
+
     def test_unresolved_class_does_not_bind_catalog_version(
         self,
     ) -> None:

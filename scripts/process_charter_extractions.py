@@ -2986,6 +2986,7 @@ def process_charter_rule_projection_jobs_once(
                             ),
                             charter_text=charter_text,
                             class_names=class_names,
+                            plan_rows=plan_rows,
                             created_by=job["lease_owner"],
                         )
                     if academic_unit_names and str(

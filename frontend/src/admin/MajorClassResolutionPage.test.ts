@@ -159,6 +159,72 @@ describe("major class resolution page", () => {
     wrapper.unmount();
   });
 
+  it("shows catalog source and members for an auto-verified class", async () => {
+    const verified = {
+      ...proposed,
+      resolution_id: "resolution-verified",
+      normalized_class_name: "计算机类",
+      source_class_name: "计算机类",
+      status: "AUTO_VERIFIED",
+      standard_class_code: "0809",
+      standard_class_name: "计算机类",
+      catalog_version: "cn-undergraduate-2025-full-v1",
+      catalog_source_uri: "https://www.moe.gov.cn/catalog/2025",
+      catalog_content_sha256: "c".repeat(64),
+      catalog_coverage_status: "COMPLETE",
+      definition_key: "school:1676:2025:计算机类",
+      source_type: "NATIONAL_CATALOG",
+      source_version: "cn-undergraduate-2025-full-v1",
+      input_sha256: "d".repeat(64),
+      member_major_names: ["计算机科学与技术", "信息安全"],
+      member_majors: [
+        {
+          national_major_code: "080901",
+          national_major_name: "计算机科学与技术",
+          school_major_name: "计算机科学与技术",
+          base_major_name: "计算机科学与技术",
+        },
+        {
+          national_major_code: "080904K",
+          national_major_name: "信息安全",
+          school_major_name: "信息安全",
+          base_major_name: "信息安全",
+        },
+      ],
+      evidence_summary:
+        "完整国家本科专业目录 cn-undergraduate-2025-full-v1 标准专业类 0809 计算机类，包含 2 个标准成员专业",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/major-class-resolutions?")) {
+          return jsonResponse({ items: [verified] });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(MajorClassResolutionPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("已核验通过");
+    expect(wrapper.text()).toContain(
+      "目录版本 cn-undergraduate-2025-full-v1",
+    );
+    expect(wrapper.text()).toContain(
+      "目录来源 https://www.moe.gov.cn/catalog/2025",
+    );
+    expect(wrapper.text()).toContain("目录覆盖 完整目录");
+    expect(wrapper.text()).toContain("080901 · 计算机科学与技术");
+    expect(wrapper.text()).toContain("080904K · 信息安全");
+    expect(wrapper.text()).not.toContain("采用推荐映射");
+    wrapper.unmount();
+  });
+
   it("requires a reason before deferring an unresolved class", async () => {
     const unresolved = {
       ...proposed,

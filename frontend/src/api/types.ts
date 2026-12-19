@@ -653,6 +653,16 @@ export interface AdminMajorClassResolution {
     | "STALE";
   standard_class_code: string;
   standard_class_name: string;
+  catalog_version?: string;
+  catalog_source_uri?: string;
+  catalog_content_sha256?: string;
+  catalog_coverage_status?: string;
+  member_majors?: MajorCatalogMember[];
+  definition_key?: string;
+  definition_scope_json?: string;
+  source_type?: string;
+  source_version?: string;
+  input_sha256?: string;
   member_major_names: string[];
   evidence_summary: string;
   evidence_json: string;
@@ -665,6 +675,13 @@ export interface AdminMajorClassResolution {
   confirmed_by: string;
   confirmed_at: string | null;
   created_at: string;
+}
+
+export interface MajorCatalogMember {
+  national_major_code: string;
+  national_major_name: string;
+  school_major_name: string;
+  base_major_name: string;
 }
 
 export interface AcademicUnitPlanOffering {
@@ -848,11 +865,28 @@ export interface AdminCharterRuleSetRuleView {
 export interface MajorClassDiagnostic {
   source_class_name: string;
   status: string;
+  source_status?: string;
   standard_class_code: string;
   standard_class_name: string;
   member_major_names: string[];
+  member_majors?: MajorCatalogMember[];
   evidence_summary: string;
   resolution_id: string;
+  definition_key?: string;
+  definition_scope?: Record<string, unknown>;
+  catalog_version?: string;
+  catalog_source_uri?: string;
+  catalog_coverage_status?: string;
+  source_type?: string;
+  source_version?: string;
+  plan_applicability_status?: "APPLICABLE" | "NOT_APPLICABLE";
+  plan_applicability_reason?: string;
+  matched_plan_rows?: Array<{
+    major_group: string;
+    major_code: string;
+    major_name: string;
+    match_kind: "CATEGORY" | "MEMBER";
+  }>;
 }
 
 export interface AdminCharterRuleSetNonExecutableView {

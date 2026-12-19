@@ -14,6 +14,7 @@ import type {
   AdminAcademicUnitResolution,
   AdminMajorClassResolution,
   AdminSession,
+  MajorCatalogMember,
 } from "../api/types";
 import OperationErrorDialog from "../components/OperationErrorDialog.vue";
 import {
@@ -435,6 +436,23 @@ function statusTone(status: AdminMajorClassResolution["status"]): string {
   }[status];
 }
 
+function catalogCoverageLabel(value?: string): string {
+  return (
+    {
+      COMPLETE: "完整目录",
+      PARTIAL: "部分目录",
+    }[value ?? ""] ?? value ?? ""
+  );
+}
+
+function catalogMemberLabel(member: MajorCatalogMember): string {
+  const name =
+    member.school_major_name || member.national_major_name;
+  return member.national_major_code
+    ? `${member.national_major_code} · ${name}`
+    : name;
+}
+
 function actionTitle(action: DecisionAction): string {
   return {
     ADJUST: "调整专业成员",
@@ -598,10 +616,36 @@ function actionSubmitLabel(action: DecisionAction): string {
             国家代码族 {{ item.standard_class_code }}
             {{ item.standard_class_name }}
           </span>
+          <span v-if="item.catalog_version">
+            目录版本 {{ item.catalog_version }}
+          </span>
+          <span v-if="item.catalog_source_uri">
+            目录来源 {{ item.catalog_source_uri }}
+          </span>
+          <span v-if="item.catalog_coverage_status">
+            目录覆盖
+            {{ catalogCoverageLabel(item.catalog_coverage_status) }}
+          </span>
         </div>
 
         <p class="major-class-evidence">{{ item.evidence_summary }}</p>
-        <div v-if="item.member_major_names.length" class="major-name-chips">
+        <div
+          v-if="item.member_majors?.length"
+          class="major-name-chips"
+        >
+          <span
+            v-for="member in item.member_majors"
+            :key="
+              `${member.national_major_code}:${member.school_major_name}`
+            "
+          >
+            {{ catalogMemberLabel(member) }}
+          </span>
+        </div>
+        <div
+          v-else-if="item.member_major_names.length"
+          class="major-name-chips"
+        >
           <span
             v-for="name in item.member_major_names"
             :key="name"

@@ -424,11 +424,26 @@ def _expand_major_class_selectors(
                 "member_major_names": list(
                     resolution.member_major_names
                 ),
+                "member_majors": [
+                    dict(member) for member in resolution.member_majors
+                ],
                 "evidence_summary": resolution.evidence_summary,
                 "resolution_id": resolution.resolution_id,
+                "definition_key": resolution.definition_key,
+                "definition_scope": dict(
+                    resolution.definition_scope or {}
+                ),
+                "catalog_version": resolution.catalog_version,
+                "catalog_source_uri": resolution.catalog_source_uri,
+                "catalog_coverage_status": (
+                    resolution.catalog_coverage_status
+                ),
+                "source_type": resolution.source_type,
+                "source_version": resolution.source_version,
             }
         )
         if effective_status == major_class_resolution.AUTO_VERIFIED:
+            expanded_names.append(source_name)
             expanded_names.extend(resolution.member_major_names)
             continue
         if effective_status == major_class_resolution.CONFIRMED_NOT_OFFERED:
@@ -439,6 +454,83 @@ def _expand_major_class_selectors(
         expanded_names
     )
     return expanded, unresolved_names, diagnostics
+
+
+def _apply_major_class_plan_matches(
+    binding: dict[str, Any],
+    diagnostics: list[dict[str, Any]],
+) -> None:
+    offers = list(binding.get("matched_offers") or [])
+    normalized_offers = [
+        (
+            offer,
+            canonical_major_name(offer.get("major_name") or ""),
+        )
+        for offer in offers
+    ]
+    for diagnostic in diagnostics:
+        if diagnostic.get("status") != major_class_resolution.AUTO_VERIFIED:
+            continue
+        category_name = canonical_major_name(
+            diagnostic.get("source_class_name") or ""
+        )
+        member_names = {
+            canonical_major_name(name)
+            for name in diagnostic.get("member_major_names") or []
+            if canonical_major_name(name)
+        }
+        matched_plan_rows: list[dict[str, str]] = []
+        for offer, normalized_name in normalized_offers:
+            if normalized_name == category_name:
+                match_kind = "CATEGORY"
+            elif normalized_name in member_names:
+                match_kind = "MEMBER"
+            else:
+                continue
+            matched_plan_rows.append(
+                {
+                    "major_group": str(
+                        offer.get("major_group") or ""
+                    ),
+                    "major_code": str(offer.get("major_code") or ""),
+                    "major_name": str(offer.get("major_name") or ""),
+                    "match_kind": match_kind,
+                }
+            )
+        diagnostic["matched_plan_rows"] = matched_plan_rows
+        if matched_plan_rows:
+            diagnostic["plan_applicability_status"] = "APPLICABLE"
+            diagnostic["plan_applicability_reason"] = ""
+        else:
+            diagnostic["plan_applicability_status"] = "NOT_APPLICABLE"
+            diagnostic["plan_applicability_reason"] = (
+                "CATEGORY_NOT_PRESENT_IN_PROVINCE_PLAN"
+            )
+
+        expanded_class_names = {
+            category_name,
+            *member_names,
+        }
+        binding["missing_major_names"] = [
+            name
+            for name in binding.get("missing_major_names") or []
+            if canonical_major_name(name) not in expanded_class_names
+        ]
+        if (
+            matched_plan_rows
+            and not binding.get("missing_major_names")
+            and not binding.get("ambiguous_major_names")
+        ):
+            binding["missing_reason"] = ""
+        if (
+            not matched_plan_rows
+            and not binding.get("matched_offers")
+            and not binding.get("unresolved_major_class_names")
+        ):
+            binding["missing_reason"] = (
+                "当前省份、科类、批次的完整招生计划未出现该专业类别"
+                "或任何成员专业"
+            )
 
 
 def projection_quality(
@@ -867,6 +959,21 @@ def project_rule_template(
             else:
                 special_plan_match_status = "MISSING_SELECTOR"
         binding["special_plan_match_status"] = special_plan_match_status
+        binding["unresolved_major_class_names"] = list(
+            unresolved_class_names
+        )
+        _apply_major_class_plan_matches(
+            binding,
+            class_diagnostics,
+        )
+        binding["major_class_diagnostics"] = class_diagnostics
+        binding["major_class_resolution_ids"] = sorted(
+            {
+                str(item.get("resolution_id") or "")
+                for item in class_diagnostics
+                if str(item.get("resolution_id") or "")
+            }
+        )
         dependency_sha256 = projection_dependency_sha256(
             template=template,
             rule_set_id=rule_set_id,
@@ -881,17 +988,6 @@ def project_rule_template(
             confirmed_academic_unit_not_offered=(
                 not_offered_confirmations
             ),
-        )
-        binding["unresolved_major_class_names"] = list(
-            unresolved_class_names
-        )
-        binding["major_class_diagnostics"] = class_diagnostics
-        binding["major_class_resolution_ids"] = sorted(
-            {
-                str(item.get("resolution_id") or "")
-                for item in class_diagnostics
-                if str(item.get("resolution_id") or "")
-            }
         )
         academic_unit_special_plan_only = (
             is_academic_unit_scope
