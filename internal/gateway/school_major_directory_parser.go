@@ -99,7 +99,7 @@ var (
 		`[（(]([^（）()]*)[）)]`,
 	)
 	schoolMajorDirectoryCodePattern = regexp.MustCompile(
-		`^([0-9]{6}[A-Z]{0,2})[\s:：\-—·]*(.+)$`,
+		`^([0-9]{6,7}[A-Z]{0,2})[\s:：\-—·]*(.+)$`,
 	)
 	schoolMajorDirectoryTextNotePattern = regexp.MustCompile(
 		`([^\s，,。；;：:（）()]{1,40}类)\s*[：:]?\s*[（(]?\s*` +

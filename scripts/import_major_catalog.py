@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from psycopg.rows import dict_row
 
 from major_class_resolution_store import (
     import_major_catalog_version,
@@ -114,7 +115,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "缺少 --dsn 或环境变量 AI_GAOKAO_DATABASE_URL"
         )
-    with psycopg.connect(dsn, autocommit=False) as conn:
+    with psycopg.connect(
+        dsn,
+        autocommit=False,
+        row_factory=dict_row,
+    ) as conn:
         try:
             imported = import_major_catalog_version(
                 conn,

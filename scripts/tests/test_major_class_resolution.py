@@ -237,6 +237,56 @@ class MajorClassResolutionTests(unittest.TestCase):
                 ],
             )
 
+    def test_catalog_import_accepts_seven_digit_standard_major_codes(
+        self,
+    ) -> None:
+        payload = major_class_resolution_store.normalize_major_catalog_import(
+            catalog_version="cn-undergraduate-2025-seven-digit-v1",
+            effective_year=2025,
+            source_uri="https://www.moe.gov.cn/catalog/2025",
+            coverage_status="COMPLETE",
+            classes=[
+                {
+                    "class_code": "0502",
+                    "class_name": "外国语言文学类",
+                    "members": [
+                        {
+                            "major_code": "050201",
+                            "major_name": "英语",
+                            "major_type": "BASIC",
+                        },
+                        {
+                            "major_code": "050299T",
+                            "major_name": "塞苏陀语",
+                            "major_type": "SPECIAL",
+                        },
+                        {
+                            "major_code": "0502100T",
+                            "major_name": "语言学",
+                            "major_type": "SPECIAL",
+                        },
+                        {
+                            "major_code": "0502104TK",
+                            "major_name": "区域国别学",
+                            "major_type": "STATE_CONTROLLED",
+                        },
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(
+            [
+                member["major_code"]
+                for member in payload["classes"][0]["members"]
+            ],
+            [
+                "050201",
+                "050299T",
+                "0502100T",
+                "0502104TK",
+            ],
+        )
+
     def test_confirmed_school_definition_overrides_complete_catalog(
         self,
     ) -> None:

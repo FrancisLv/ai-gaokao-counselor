@@ -12104,3 +12104,51 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
   PostgreSQL 集成套件 15 项通过，其中包含迁移规范化校验与北工大端到端验收。
 - Go `make build check test` 通过；相关 PostgreSQL 集成测试 8 项通过。
 - 前端 29 个测试文件、227 项测试及生产构建通过。
+
+## 396. 部署 #100 并导入教育部 2025 年完整本科专业目录
+
+**日期**：2026-12-19。完成 #100 验收环境部署，并从教育部官方附件导入完整
+《普通高等学校本科专业目录（2025年）》，使北京工业大学标准专业类别能够实际自动解析。
+
+### 官方来源与数据校验
+
+- 官方通知：
+  `http://www.moe.gov.cn/srcsite/A08/moe_1034/s4930/202504/t20250422_1188239.html`
+- 官方目录 PDF：
+  `http://www.moe.gov.cn/srcsite/A08/moe_1034/s4930/202504/W020250422312780837078.pdf`
+- PDF SHA-256：
+  `d5cf24154bc6f48f1ea9683e959aa4e292837b2610889171ee157851a443c736`
+- PDF 文本层确定性解析结果：93 个专业类、845 个专业，覆盖基本专业 319 个、特设专业
+  372 个、国家控制布点专业 154 个；无重复专业代码，所有专业代码前四位均匹配所属专业类。
+- 生成的导入 JSON：
+  `/private/tmp/moe-undergraduate-catalog-2025-import.json`，SHA-256
+  `b99e16733dfda32409529518804a428b00a586899016e336011f02294eedc3c2`。
+- 本次导入前备份：
+  `/private/tmp/ai_gaokao_migration_2025_pre_catalog_import_20261219.dump`，SHA-256
+  `6f23df7dc09727e70531b9517c3363b67bd1158b6587727be6249137e3441445`。
+
+### 实现修复
+
+- 新增迁移 `141_allow_seven_digit_national_major_codes.sql`，将
+  `major_catalog_major.major_code` 约束调整为 6–7 位数字加可选 `T/K/TK` 后缀：
+  教育部 2025 目录实际包含 `0502100T`、`0502101T`、`0502102T`、`0502103T`、
+  `0502104TK` 五个 7 位标准专业代码。
+- Python 类别解析与导入校验、Go 学校官方目录解析同步接受 6–7 位标准专业代码，并增加
+  对应单测。
+- 修复 `scripts/import_major_catalog.py` 使用默认 tuple row 导致目录导入仓储读取
+  dict row 字段时报 `tuple indices must be integers or slices, not str` 的问题，CLI
+  连接统一使用 `dict_row`。
+
+### 部署与验证
+
+- 验收库 `ai_gaokao_migration_2025` 已按顺序执行 `136`–`141` 迁移；历史 5 条类别解析、
+  20 条绑定、2 条确认、5 条高风险复核全部保留，迁移验证函数返回 0 问题。
+- 已导入 `cn-undergraduate-2025-full-v1` 并封存；worker 完成 `NATIONAL_CATALOG`
+  重算任务（generation 2、7 个新版本、重新排队 1 个规则集，状态 `SUCCEEDED`）。
+- 北京工业大学 `材料类`、`环境科学与工程类`、`美术学类`、`交通运输类`、`设计学类`
+  当前均为 v3 `AUTO_VERIFIED` 国家目录解析，成员集合完整；v1/v2 历史版本保持可追溯。
+- 三个规则集当前为 2 个 `PUBLISHED`、1 个 `REVIEW_READY`，投影任务均成功；页面与
+  gateway 冒烟检查正常。
+- Gateway 与前端已重新构建重启，charter-extract-worker 已重启加载新代码。
+- Python 全量检查与 468 项离线测试通过（32 项外部 DSN 既有测试跳过），类别解析
+  PostgreSQL 集成套件 16 项通过；Go `make build check test` 通过。

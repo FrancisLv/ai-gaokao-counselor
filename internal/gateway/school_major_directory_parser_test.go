@@ -108,6 +108,38 @@ func TestSchoolMajorDirectoryHTMLTableExtraction(t *testing.T) {
 	}
 }
 
+func TestSchoolMajorDirectoryAcceptsSevenDigitNationalMajorCode(
+	t *testing.T,
+) {
+	content := []byte(`<!doctype html><html><body>
+<table>
+  <thead><tr><th>专业类</th><th>包含专业</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>外国语言文学类</td>
+      <td>0502100T 语言学、0502104TK 区域国别学</td>
+    </tr>
+  </tbody>
+</table>
+</body></html>`)
+	result, err := parseSchoolMajorDirectorySnapshot(
+		content,
+		"directory.html",
+		"text/html",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 ||
+		len(result.Candidates[0].Members) != 2 ||
+		result.Candidates[0].Members[0].NationalMajorCode !=
+			"0502100T" ||
+		result.Candidates[0].Members[1].NationalMajorCode !=
+			"0502104TK" {
+		t.Fatalf("candidates = %#v", result.Candidates)
+	}
+}
+
 func TestSchoolMajorDirectoryRejectsEmptyAndInvalidEncoding(t *testing.T) {
 	if _, err := parseSchoolMajorDirectorySnapshot(
 		[]byte("   \n"),

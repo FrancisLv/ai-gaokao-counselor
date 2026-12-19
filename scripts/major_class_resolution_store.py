@@ -104,7 +104,7 @@ def _normalized_catalog_classes(
             major_name = str(
                 _catalog_field(raw_member, "major_name") or ""
             ).strip()
-            if not re.fullmatch(r"\d{6}[A-Z]{0,2}", major_code):
+            if not re.fullmatch(r"\d{6,7}[A-Z]{0,2}", major_code):
                 raise ValueError("MAJOR_CATALOG_MAJOR_CODE_INVALID")
             if major_code[:4] != class_code:
                 raise ValueError("MAJOR_CATALOG_MAJOR_CLASS_MISMATCH")

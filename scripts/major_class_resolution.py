@@ -18,7 +18,7 @@ CONFIRMED_NOT_OFFERED = "CONFIRMED_NOT_OFFERED"
 DEFERRED = "DEFERRED"
 STALE = "STALE"
 
-_NATIONAL_MAJOR_CODE = re.compile(r"^\d{6}[A-Z]{0,2}$")
+_NATIONAL_MAJOR_CODE = re.compile(r"^\d{6,7}[A-Z]{0,2}$")
 _TRAILING_PROGRAM_TYPE = re.compile(r"[（(][^（）()]*[）)]$")
 _COMPLETE_MEMBER_NOTE_PREFIX = re.compile(
     r"(?:还包括|还包含|包含专业|包括专业|含专业|"
@@ -572,7 +572,7 @@ def _parse_note_member(
         return None, incomplete
     national_code = ""
     code_match = re.match(
-        r"^(?P<code>\d{6}[A-Z]{0,2})[\s:：\-—·]*(?P<name>.+)$",
+        r"^(?P<code>\d{6,7}[A-Z]{0,2})[\s:：\-—·]*(?P<name>.+)$",
         cleaned,
     )
     if code_match:

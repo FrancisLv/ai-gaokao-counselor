@@ -3873,6 +3873,78 @@ class MajorClassResolutionIntegrationTests(unittest.TestCase):
             finally:
                 conn.rollback()
 
+    def test_catalog_persists_seven_digit_national_major_codes(
+        self,
+    ) -> None:
+        dsn = os.environ.get("RULE_SOURCE_COVERAGE_TEST_DSN", "").strip()
+        if not dsn:
+            self.skipTest("RULE_SOURCE_COVERAGE_TEST_DSN 未设置")
+        catalog_version = (
+            "cn-undergraduate-2025-seven-digit-"
+            + uuid4().hex[:8]
+        )
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            autocommit=False,
+        ) as conn:
+            try:
+                import_major_catalog_version(
+                    conn,
+                    catalog_version=catalog_version,
+                    effective_year=2025,
+                    source_uri="https://www.moe.gov.cn/catalog/2025",
+                    coverage_status="COMPLETE",
+                    classes=[
+                        {
+                            "class_code": "0502",
+                            "class_name": "外国语言文学类",
+                            "members": [
+                                {
+                                    "major_code": "050201",
+                                    "major_name": "英语",
+                                    "major_type": "BASIC",
+                                },
+                                {
+                                    "major_code": "050299T",
+                                    "major_name": "塞苏陀语",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "0502100T",
+                                    "major_name": "语言学",
+                                    "major_type": "SPECIAL",
+                                },
+                                {
+                                    "major_code": "0502104TK",
+                                    "major_name": "区域国别学",
+                                    "major_type": "STATE_CONTROLLED",
+                                },
+                            ],
+                        }
+                    ],
+                )
+                rows = conn.execute(
+                    """
+                    SELECT major_code, major_name, major_type
+                    FROM major_catalog_major
+                    WHERE catalog_version = %s
+                    ORDER BY member_order
+                    """,
+                    (catalog_version,),
+                ).fetchall()
+                self.assertEqual(
+                    [row["major_code"] for row in rows],
+                    [
+                        "050201",
+                        "050299T",
+                        "0502100T",
+                        "0502104TK",
+                    ],
+                )
+            finally:
+                conn.rollback()
+
 
 if __name__ == "__main__":
     unittest.main()
