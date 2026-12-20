@@ -625,6 +625,7 @@ describe("rule set view page", () => {
       majorGroup: string,
       majorCode: string,
       majorName: string,
+      extra: Record<string, unknown> = {},
     ) => ({
       rule_id: `${ruleKey}:${majorGroup}`,
       template_id: templateID,
@@ -672,6 +673,7 @@ describe("rule set view page", () => {
       source_sha256: "a".repeat(64),
       evidence_id: "evidence-1",
       review_status: "PREVIEW",
+      ...extra,
     });
     const nonExecutableRule = (
       templateID: string,
@@ -684,10 +686,13 @@ describe("rule set view page", () => {
       majorSelectors: string[] = [],
       specialPlanNames: string[] = [],
       applicableProvinces: string[] = [],
+      extra: Record<string, unknown> = {},
     ) => ({
       template_id: templateID,
       rule_key: ruleKey,
       rule_type: ruleType,
+      reason_code: "",
+      expression_json: "{}",
       scope_basis: specialPlanNames.length
         ? "SPECIAL_PLAN"
         : "NAMED_MAJORS",
@@ -706,6 +711,9 @@ describe("rule set view page", () => {
       ambiguous_major_names: [],
       can_confirm_special_plan_not_offered: false,
       special_plan_not_offered_confirmed: false,
+      source_section: "",
+      source_text: "",
+      ...extra,
     });
 
     vi.stubGlobal(
@@ -744,6 +752,15 @@ describe("rule set view page", () => {
                 "（203）",
                 "3",
                 "电子信息工程",
+                {
+                  reason_code: "FOREIGN_LANGUAGE_SCORE_MIN",
+                  expression_json:
+                    '{"op":"NOT","child":{"op":"GTE","field":"single_subject_scores.外语","value":110}}',
+                  source_section:
+                    "第四章 录取 > 第十五条 专业录取的特殊要求和限制条件",
+                  source_text:
+                    "北京工业大学北京-都柏林国际学院只录取有该学院专业志愿的考生；该学院录取考生的外语单科高考成绩不得低于110分（满分150分）。",
+                },
               ),
               executableRule(
                 "template-color-weak",
@@ -752,6 +769,15 @@ describe("rule set view page", () => {
                 "（102）",
                 "6",
                 "建筑学",
+                {
+                  reason_code: "COLOR_BLIND_OR_WEAK_RESTRICTED",
+                  expression_json:
+                    '{"op":"IN","field":"physical_exam.color_vision","values":["COLOR_BLIND","COLOR_WEAK"]}',
+                  source_section:
+                    "第四章 录取 > 第十五条 专业录取的特殊要求和限制条件",
+                  source_text:
+                    "2.录取的体检标准执行国家相关体检工作指导意见。根据专业（类）特点，土木工程、土木类、智能建造、建筑环境与能源应用工程（建环和信计双学士学位）、材料类、交通运输类、生物医学工程、生物技术、计算机科学与技术、信息安全、物联网工程等专业色盲考生限报，建筑学、城乡规划、工业设计、环境科学与工程类、新能源科学与工程 (新能源和环科双学士学位)、应用化学、化学生物学、生物医学工程（化生医工交叉双学士学位）、设计学类、美术学类等专业色盲、色弱考生限报。",
+                },
               ),
             ],
             not_applicable: [
@@ -773,6 +799,17 @@ describe("rule set view page", () => {
                 "本科批",
                 "当前省份、科类、批次的完整招生计划未出现英语",
                 ["英语"],
+                [],
+                [],
+                {
+                  reason_code: "FOREIGN_LANGUAGE_RESTRICTION",
+                  expression_json:
+                    '{"op":"NEQ","field":"foreign_language","value":"英语"}',
+                  source_section:
+                    "第四章 录取 > 第十五条 专业录取的特殊要求和限制条件",
+                  source_text:
+                    "英语专业只招收英语考生，其它专业不限考生语种，入学后公共外语只开设英语。",
+                },
               ),
               nonExecutableRule(
                 "template-color-blind",
@@ -783,6 +820,17 @@ describe("rule set view page", () => {
                 "本科批",
                 "当前省份、科类、批次的完整招生计划未出现对应专业",
                 ["土木类", "材料类"],
+                [],
+                [],
+                {
+                  reason_code: "COLOR_BLIND_RESTRICTED",
+                  expression_json:
+                    '{"op":"EQ","field":"physical_exam.color_vision","value":"COLOR_BLIND"}',
+                  source_section:
+                    "第四章 录取 > 第十五条 专业录取的特殊要求和限制条件",
+                  source_text:
+                    "土木工程、土木类、材料类等专业色盲考生限报。",
+                },
               ),
               nonExecutableRule(
                 "template-waipai",
@@ -795,6 +843,15 @@ describe("rule set view page", () => {
                 [],
                 ["外培计划"],
                 ["北京"],
+                {
+                  reason_code: "FOREIGN_LANGUAGE_SCORE_MIN",
+                  expression_json:
+                    '{"op":"NOT","child":{"op":"GTE","field":"single_subject_scores.外语","value":120}}',
+                  source_section:
+                    "第四章 录取 > 第十五条 专业录取的特殊要求和限制条件",
+                  source_text:
+                    "4.在京招生的“外培计划”专业，外语单科成绩不得低于120分（满分150分）。",
+                },
               ),
             ],
             unsupported_special_plans: [
@@ -842,19 +899,55 @@ describe("rule set view page", () => {
     expect(overview.text()).toContain("抽取规则状态");
     expect(overview.text()).toContain("5 / 5");
     expect(overview.findAll(".rule-set-extracted-rule")).toHaveLength(5);
-    for (const ruleKey of [
+    expect(overview.text()).toContain("本省可执行");
+    expect(overview.text()).toContain("本省无对应招生计划");
+    expect(overview.text()).not.toContain("特殊计划待处理");
+    expect(overview.text()).not.toContain("需确认特殊计划未投放");
+    expect(overview.text()).toContain(
+      "当“外语单科成绩 ≥ 110分”不成立时，判定为不符合。",
+    );
+    expect(overview.text()).toContain(
+      "当色觉属于（色盲、色弱）时，判定为不符合。",
+    );
+    expect(overview.text()).toContain(
+      "当高考外语语种不等于英语时，判定为不符合。",
+    );
+    expect(overview.text()).toContain(
+      "当色觉等于色盲时，判定为不符合。",
+    );
+    expect(overview.text()).toContain(
+      "当“外语单科成绩 ≥ 120分”不成立时，判定为不符合。",
+    );
+    expect(
+      overview.findAll(".rule-set-extracted-source").length,
+    ).toBe(5);
+    expect(overview.text()).toContain(
+      "第四章 录取 > 第十五条 专业录取的特殊要求和限制条件",
+    );
+    expect(overview.text()).toContain("展开完整原文");
+    const visibleCopy = overview
+      .findAll(".rule-set-extracted-rule-copy")
+      .map((item) => item.text())
+      .join(" ");
+    for (const rawCode of [
       "dublin_college_foreign_language_min",
       "english_major_foreign_language",
       "rsu_c2ff7389401af7e4b96cbe24_color_blind_restriction",
       "rsu_c2ff7389401af7e4b96cbe24_color_blind_weak_restriction",
       "waipai_plan_foreign_language_min",
+      "SINGLE_SUBJECT_MIN",
+      "PHYSICAL_RESTRICTION",
+      "FOREIGN_LANGUAGE_SCORE_MIN",
     ]) {
-      expect(overview.text()).toContain(ruleKey);
+      expect(visibleCopy).not.toContain(rawCode);
     }
-    expect(overview.text()).toContain("本省可执行");
-    expect(overview.text()).toContain("本省无对应招生计划");
-    expect(overview.text()).not.toContain("特殊计划待处理");
-    expect(overview.text()).not.toContain("需确认特殊计划未投放");
+    const technicalInfo = overview.get(
+      ".rule-set-extracted-technical",
+    );
+    expect(technicalInfo.attributes("open")).toBeUndefined();
+    expect(technicalInfo.text()).toContain(
+      "dublin_college_foreign_language_min",
+    );
     wrapper.unmount();
   });
 });

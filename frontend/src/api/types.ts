@@ -1194,6 +1194,8 @@ export interface AdminCharterRuleSetNonExecutableView {
   template_id: string;
   rule_key: string;
   rule_type: string;
+  reason_code?: string;
+  expression_json?: string;
   scope_basis?: string;
   category: string;
   batch: string;
@@ -1212,6 +1214,8 @@ export interface AdminCharterRuleSetNonExecutableView {
   ambiguous_major_names: string[];
   unresolved_major_class_names?: string[];
   major_class_diagnostics?: MajorClassDiagnostic[];
+  source_section?: string;
+  source_text?: string;
 }
 
 export interface AdminCharterRuleSetProvinceDetail {

@@ -114,6 +114,8 @@ type CharterRuleSetNonExecutableView struct {
 	TemplateID                  string          `json:"template_id"`
 	RuleKey                     string          `json:"rule_key"`
 	RuleType                    string          `json:"rule_type"`
+	ReasonCode                  string          `json:"reason_code"`
+	ExpressionJSON              string          `json:"expression_json"`
 	ScopeBasis                  string          `json:"scope_basis"`
 	Category                    string          `json:"category"`
 	Batch                       string          `json:"batch"`
@@ -132,6 +134,8 @@ type CharterRuleSetNonExecutableView struct {
 	AmbiguousMajorNames         []string        `json:"ambiguous_major_names"`
 	UnresolvedMajorClasses      []string        `json:"unresolved_major_class_names"`
 	MajorClassDiagnostics       json.RawMessage `json:"major_class_diagnostics"`
+	SourceSection               string          `json:"source_section"`
+	SourceText                  string          `json:"source_text"`
 }
 
 type CharterRuleSetProvinceDetail struct {
@@ -756,14 +760,16 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 				}
 			}
 			item := CharterRuleSetNonExecutableView{
-				TemplateID:    row.TemplateID,
-				RuleKey:       row.RuleKey,
-				RuleType:      row.RuleType,
-				ScopeBasis:    row.ScopeBasis,
-				Category:      row.Category,
-				Batch:         row.Batch,
-				QualityStatus: row.QualityStatus,
-				Reason:        reason,
+				TemplateID:     row.TemplateID,
+				RuleKey:        row.RuleKey,
+				RuleType:       row.RuleType,
+				ReasonCode:     row.ReasonCode,
+				ExpressionJSON: string(row.Expression),
+				ScopeBasis:     row.ScopeBasis,
+				Category:       row.Category,
+				Batch:          row.Batch,
+				QualityStatus:  row.QualityStatus,
+				Reason:         reason,
 				MajorSelectors: append(
 					[]string(nil),
 					row.MajorSelectors...,
@@ -796,6 +802,8 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 				AmbiguousMajorNames:    row.AmbiguousMajorNames,
 				UnresolvedMajorClasses: row.UnresolvedMajorClasses,
 				MajorClassDiagnostics:  row.MajorClassDiagnostics,
+				SourceSection:          row.SourceSection,
+				SourceText:             row.SourceText,
 			}
 			if row.QualityStatus == "NOT_APPLICABLE" {
 				detail.NotApplicable = append(detail.NotApplicable, item)
@@ -923,12 +931,30 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		       template.special_plan_names,
 		       template.applicability_mode,
 		       template.applicable_provinces,
-		       template.excluded_provinces
+		       template.excluded_provinces,
+		       COALESCE(template.expression::text, '{}'),
+		       COALESCE(template.reason_code, ''),
+		       COALESCE(source.source_section, ''),
+		       COALESCE(source.source_text, '')
 		FROM charter_rule_set_candidate member
 		JOIN rule_extraction_candidate candidate
 		  ON candidate.candidate_id = member.candidate_id
 		JOIN rule_template template
 		  ON template.template_id = candidate.rule_template_id
+		JOIN LATERAL (
+		    SELECT source_candidate.source_section,
+		           source_candidate.source_text
+		    FROM charter_rule_set_candidate source_member
+		    JOIN rule_extraction_candidate source_candidate
+		      ON source_candidate.candidate_id =
+		         source_member.candidate_id
+		    WHERE source_member.rule_set_id = $2::uuid
+		      AND source_candidate.rule_template_id =
+		          template.template_id
+		    ORDER BY source_candidate.created_at,
+		             source_candidate.candidate_id
+		    LIMIT 1
+		) source ON TRUE
 		WHERE member.rule_set_id = $2::uuid
 		  AND NOT (
 		      template.applicability_mode = 'ALL_PLAN_PROVINCES'
@@ -965,7 +991,9 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		return CharterRuleSetProvinceDetail{}, err
 	}
 	for notApplicableRows.Next() {
-		var templateID, ruleKey, ruleType, scopeBasis string
+		var templateID, ruleKey, ruleType, scopeBasis,
+			expressionJSON, reasonCode, sourceSection,
+			sourceText string
 		var majorSelectors, academicUnitNames, specialPlanNames []string
 		var applicabilityMode string
 		var applicableProvinces, excludedProvinces []string
@@ -980,6 +1008,10 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			&applicabilityMode,
 			&applicableProvinces,
 			&excludedProvinces,
+			&expressionJSON,
+			&reasonCode,
+			&sourceSection,
+			&sourceText,
 		); err != nil {
 			notApplicableRows.Close()
 			return CharterRuleSetProvinceDetail{}, err
@@ -987,11 +1019,13 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		detail.NotApplicable = append(
 			detail.NotApplicable,
 			CharterRuleSetNonExecutableView{
-				TemplateID:    templateID,
-				RuleKey:       ruleKey,
-				RuleType:      ruleType,
-				ScopeBasis:    scopeBasis,
-				QualityStatus: "NOT_APPLICABLE",
+				TemplateID:     templateID,
+				RuleKey:        ruleKey,
+				RuleType:       ruleType,
+				ReasonCode:     reasonCode,
+				ExpressionJSON: expressionJSON,
+				ScopeBasis:     scopeBasis,
+				QualityStatus:  "NOT_APPLICABLE",
 				Reason: charterRuleApplicabilityReason(
 					province,
 					applicabilityMode,
@@ -1006,6 +1040,8 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 				ApplicableProvinces: append([]string(nil), applicableProvinces...),
 				MissingMajorNames:   []string{},
 				AmbiguousMajorNames: []string{},
+				SourceSection:       sourceSection,
+				SourceText:          sourceText,
 			},
 		)
 	}

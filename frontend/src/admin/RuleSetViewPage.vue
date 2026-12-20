@@ -115,7 +115,10 @@ interface ExtractedRuleStatusRow {
   ruleType: string;
   state: ExtractedRuleState;
   statusLabels: string[];
+  ruleSummary: string;
   scopeSummary: string;
+  sourceSection: string;
+  sourceText: string;
   detail: string;
   actionItem?: AdminCharterRuleSetNonExecutableView;
 }
@@ -129,7 +132,10 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     ruleType: string;
     state: ExtractedRuleState;
     statusLabels: Set<string>;
+    ruleSummary: string;
     scopeSummary: string;
+    sourceSection: string;
+    sourceText: string;
     matchedOfferCount: number;
     matchedGroups: Set<string>;
     reasons: Set<string>;
@@ -148,7 +154,10 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     ruleType: string;
     state: ExtractedRuleState;
     statusLabel: string;
+    ruleSummary: string;
     scopeSummary: string;
+    sourceSection?: string;
+    sourceText?: string;
     matchedOffers?: number;
     matchedGroups?: string[];
     reason?: string;
@@ -162,7 +171,10 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         ruleType: input.ruleType,
         state: input.state,
         statusLabels: new Set([input.statusLabel]),
+        ruleSummary: input.ruleSummary,
         scopeSummary: input.scopeSummary,
+        sourceSection: input.sourceSection ?? "",
+        sourceText: input.sourceText ?? "",
         matchedOfferCount: input.matchedOffers ?? 0,
         matchedGroups: new Set(
           (input.matchedGroups ?? []).filter(Boolean),
@@ -180,6 +192,15 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       if (group) existing.matchedGroups.add(group);
     }
     if (input.reason) existing.reasons.add(input.reason);
+    if (!existing.ruleSummary && input.ruleSummary) {
+      existing.ruleSummary = input.ruleSummary;
+    }
+    if (!existing.sourceSection && input.sourceSection) {
+      existing.sourceSection = input.sourceSection;
+    }
+    if (!existing.sourceText && input.sourceText) {
+      existing.sourceText = input.sourceText;
+    }
     if (input.actionItem && !existing.actionItem) {
       existing.actionItem = input.actionItem;
     }
@@ -204,12 +225,15 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         rule.quality_status === "HIGH_RISK"
           ? "本省可执行（高风险）"
           : "本省可执行",
+      ruleSummary: ruleExplanation(rule),
       scopeSummary: extractedRuleScopeSummary({
         majorSelectors: rule.major_selectors,
         academicUnitNames: rule.academic_unit_names,
         specialPlanNames: rule.special_plan_names,
         applicableProvinces: rule.applicable_provinces,
       }),
+      sourceSection: rule.source_section ?? "",
+      sourceText: rule.source_text ?? "",
       matchedOffers: rule.matched_offers.length,
       matchedGroups: rule.matched_offers.map(
         (offer) => offer.major_group,
@@ -223,12 +247,15 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       ruleType: item.rule_type,
       state: "blocked",
       statusLabel: "暂不可执行",
+      ruleSummary: nonExecutableRuleSummary(item),
       scopeSummary: extractedRuleScopeSummary({
         majorSelectors: item.major_selectors,
         academicUnitNames: item.academic_unit_names,
         specialPlanNames: item.special_plan_names,
         applicableProvinces: item.applicable_provinces,
       }),
+      sourceSection: item.source_section ?? "",
+      sourceText: item.source_text ?? "",
       reason: item.reason,
     });
   }
@@ -240,12 +267,15 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         ruleType: item.rule_type,
         state: "special",
         statusLabel: "需确认特殊计划未投放",
+        ruleSummary: nonExecutableRuleSummary(item),
         scopeSummary: extractedRuleScopeSummary({
           majorSelectors: item.major_selectors,
           academicUnitNames: item.academic_unit_names,
           specialPlanNames: item.special_plan_names,
           applicableProvinces: item.applicable_provinces,
         }),
+        sourceSection: item.source_section ?? "",
+        sourceText: item.source_text ?? "",
         reason: item.reason,
         actionItem: item,
       });
@@ -258,12 +288,15 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         ruleType: item.rule_type,
         state: "not-applicable",
         statusLabel: "本省无对应招生计划",
+        ruleSummary: nonExecutableRuleSummary(item),
         scopeSummary: extractedRuleScopeSummary({
           majorSelectors: item.major_selectors,
           academicUnitNames: item.academic_unit_names,
           specialPlanNames: item.special_plan_names,
           applicableProvinces: item.applicable_provinces,
         }),
+        sourceSection: item.source_section ?? "",
+        sourceText: item.source_text ?? "",
         reason: item.reason,
       });
     }
@@ -275,12 +308,15 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       ruleType: item.rule_type,
       state: "not-applicable",
       statusLabel: "本省无对应招生计划",
+      ruleSummary: nonExecutableRuleSummary(item),
       scopeSummary: extractedRuleScopeSummary({
         majorSelectors: item.major_selectors,
         academicUnitNames: item.academic_unit_names,
         specialPlanNames: item.special_plan_names,
         applicableProvinces: item.applicable_provinces,
       }),
+      sourceSection: item.source_section ?? "",
+      sourceText: item.source_text ?? "",
       reason: item.reason,
     });
   }
@@ -301,7 +337,10 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       ruleType: row.ruleType,
       state: row.state,
       statusLabels: Array.from(row.statusLabels),
+      ruleSummary: row.ruleSummary,
       scopeSummary: row.scopeSummary,
+      sourceSection: row.sourceSection,
+      sourceText: row.sourceText,
       detail: parts.join(" · "),
       actionItem: row.actionItem,
     };
@@ -631,6 +670,22 @@ function extractedRuleScopeSummary(input: {
   return parts.join("；") || "未限定具体专业";
 }
 
+const ruleSourceExcerptLimit = 80;
+
+function normalizedRuleSource(value?: string): string {
+  return (value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function ruleSourceExcerpt(value?: string): string {
+  const source = normalizedRuleSource(value);
+  if (source.length <= ruleSourceExcerptLimit) return source;
+  return `${source.slice(0, ruleSourceExcerptLimit)}…`;
+}
+
+function ruleSourceHasMore(value?: string): boolean {
+  return normalizedRuleSource(value).length > ruleSourceExcerptLimit;
+}
+
 function extractedRuleStateLabel(
   state: ExtractedRuleState,
 ): string {
@@ -653,40 +708,65 @@ function extractedRuleStateTone(
   }[state];
 }
 
-function ruleExplanation(rule: AdminCharterRuleSetRuleView): string {
+function explainRuleParts(input: {
+  ruleKey?: string;
+  ruleType: string;
+  reasonCode?: string;
+  expressionJSON?: string;
+  scopeJSON?: string;
+}) {
   try {
     return (
       explainRule(
         JSON.stringify({
-          rule_key: rule.rule_key,
-          rule_type: rule.rule_type,
-          reason_code: rule.reason_code,
-          expression: JSON.parse(rule.expression_json),
-          scope: JSON.parse(rule.scope_json),
+          rule_key: input.ruleKey ?? "",
+          rule_type: input.ruleType,
+          reason_code: input.reasonCode ?? "",
+          expression: JSON.parse(input.expressionJSON || "{}"),
+          scope: JSON.parse(input.scopeJSON || "{}"),
         }),
-      )?.summary ?? "该规则无法生成中文解释。"
+      ) ?? null
     );
   } catch {
-    return "该规则无法生成中文解释。";
+    return null;
   }
 }
 
+function ruleExplanation(rule: AdminCharterRuleSetRuleView): string {
+  return (
+    explainRuleParts({
+      ruleKey: rule.rule_key,
+      ruleType: rule.rule_type,
+      reasonCode: rule.reason_code,
+      expressionJSON: rule.expression_json,
+      scopeJSON: rule.scope_json,
+    })?.summary ?? "该规则无法生成中文解释。"
+  );
+}
+
 function ruleCondition(rule: AdminCharterRuleSetRuleView): string {
-  try {
-    return (
-      explainRule(
-        JSON.stringify({
-          rule_key: rule.rule_key,
-          rule_type: rule.rule_type,
-          reason_code: rule.reason_code,
-          expression: JSON.parse(rule.expression_json),
-          scope: JSON.parse(rule.scope_json),
-        }),
-      )?.condition ?? ""
-    );
-  } catch {
-    return "";
-  }
+  return (
+    explainRuleParts({
+      ruleKey: rule.rule_key,
+      ruleType: rule.rule_type,
+      reasonCode: rule.reason_code,
+      expressionJSON: rule.expression_json,
+      scopeJSON: rule.scope_json,
+    })?.condition ?? ""
+  );
+}
+
+function nonExecutableRuleSummary(
+  item: AdminCharterRuleSetNonExecutableView,
+): string {
+  return (
+    explainRuleParts({
+      ruleKey: item.rule_key,
+      ruleType: item.rule_type,
+      reasonCode: item.reason_code,
+      expressionJSON: item.expression_json,
+    })?.summary ?? ruleTypeLabel(item.rule_type)
+  );
 }
 
 function normalizedRuleJSON(rule: AdminCharterRuleSetRuleView): string {
@@ -1311,12 +1391,39 @@ function formatTime(value: string | null): string {
                   {{ row.statusLabels.join(" · ") }}
                 </small>
               </header>
-              <strong>
-                {{ ruleTypeLabel(row.ruleType) }} ·
-                {{ row.scopeSummary }}
-              </strong>
-              <code>{{ row.ruleKey }}</code>
-              <p v-if="row.detail">{{ row.detail }}</p>
+              <div class="rule-set-extracted-rule-copy">
+                <span class="admin-chip">
+                  {{ ruleTypeLabel(row.ruleType) }}
+                </span>
+                <strong>{{ row.ruleSummary }}</strong>
+                <p class="rule-set-extracted-scope">
+                  <span>专业范围：</span>
+                  {{ row.scopeSummary }}
+                </p>
+              </div>
+              <div
+                v-if="row.sourceText"
+                class="rule-set-extracted-source"
+              >
+                <small>
+                  {{ row.sourceSection || "规则原文" }}
+                </small>
+                <blockquote>
+                  {{ ruleSourceExcerpt(row.sourceText) }}
+                </blockquote>
+                <details
+                  v-if="ruleSourceHasMore(row.sourceText)"
+                >
+                  <summary>展开完整原文</summary>
+                  <blockquote>{{ row.sourceText }}</blockquote>
+                </details>
+              </div>
+              <p
+                v-if="row.detail"
+                class="rule-set-extracted-detail"
+              >
+                {{ row.detail }}
+              </p>
               <button
                 v-if="
                   row.actionItem
@@ -1329,6 +1436,21 @@ function formatTime(value: string | null): string {
               >
                 确认本省当前计划不投放
               </button>
+              <details
+                class="technical-details compact-details rule-set-extracted-technical"
+              >
+                <summary>查看技术信息</summary>
+                <dl class="technical-list">
+                  <div>
+                    <dt>规则键</dt>
+                    <dd>{{ row.ruleKey }}</dd>
+                  </div>
+                  <div>
+                    <dt>规则模板 ID</dt>
+                    <dd>{{ row.templateID }}</dd>
+                  </div>
+                </dl>
+              </details>
             </article>
           </div>
 

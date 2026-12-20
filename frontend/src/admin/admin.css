@@ -1032,24 +1032,69 @@ button:disabled {
   font-size: 11px;
 }
 
-.rule-set-extracted-rule > strong {
-  color: #2a3f59;
-  font-size: 13px;
-  line-height: 1.5;
+.rule-set-extracted-rule-copy {
+  display: grid;
+  gap: 5px;
 }
 
-.rule-set-extracted-rule code {
-  color: #536984;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  overflow-wrap: anywhere;
+.rule-set-extracted-rule-copy .admin-chip {
+  justify-self: start;
 }
 
-.rule-set-extracted-rule p {
+.rule-set-extracted-rule-copy strong {
+  color: #223d60;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.rule-set-extracted-scope,
+.rule-set-extracted-detail {
   margin: 0;
-  color: #66788e;
+  color: #52657c;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.rule-set-extracted-scope span {
+  color: #71839a;
+  font-weight: 650;
+}
+
+.rule-set-extracted-detail {
   font-size: 11px;
-  line-height: 1.5;
+}
+
+.rule-set-extracted-source {
+  display: grid;
+  gap: 5px;
+  padding: 9px 10px;
+  border-left: 3px solid #8aacd9;
+  border-radius: 0 8px 8px 0;
+  background: #f6f9fd;
+}
+
+.rule-set-extracted-source > small {
+  color: #71839a;
+  font-size: 11px;
+}
+
+.rule-set-extracted-source blockquote {
+  margin: 0;
+  color: #40546f;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.rule-set-extracted-source summary {
+  color: #2f5d9c;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.rule-set-extracted-technical {
+  margin-top: 2px;
 }
 
 .rule-set-confirmation {
