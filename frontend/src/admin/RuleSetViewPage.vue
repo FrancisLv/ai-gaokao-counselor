@@ -117,6 +117,7 @@ interface ExtractedRuleStatusRow {
   statusLabels: string[];
   scopeSummary: string;
   detail: string;
+  actionItem?: AdminCharterRuleSetNonExecutableView;
 }
 
 const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
@@ -132,6 +133,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     matchedOfferCount: number;
     matchedGroups: Set<string>;
     reasons: Set<string>;
+    actionItem?: AdminCharterRuleSetNonExecutableView;
   };
   const stateRank: Record<ExtractedRuleState, number> = {
     executable: 4,
@@ -150,6 +152,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     matchedOffers?: number;
     matchedGroups?: string[];
     reason?: string;
+    actionItem?: AdminCharterRuleSetNonExecutableView;
   }): void => {
     const existing = rows.get(input.templateID);
     if (!existing) {
@@ -167,6 +170,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         reasons: new Set(
           input.reason ? [input.reason] : [],
         ),
+        actionItem: input.actionItem,
       });
       return;
     }
@@ -176,6 +180,9 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       if (group) existing.matchedGroups.add(group);
     }
     if (input.reason) existing.reasons.add(input.reason);
+    if (input.actionItem && !existing.actionItem) {
+      existing.actionItem = input.actionItem;
+    }
     if (stateRank[input.state] > stateRank[existing.state]) {
       existing.state = input.state;
     }
@@ -226,20 +233,40 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     });
   }
   for (const item of current.unsupported_special_plans) {
-    add({
-      templateID: item.template_id,
-      ruleKey: item.rule_key,
-      ruleType: item.rule_type,
-      state: "special",
-      statusLabel: "特殊计划待处理",
-      scopeSummary: extractedRuleScopeSummary({
-        majorSelectors: item.major_selectors,
-        academicUnitNames: item.academic_unit_names,
-        specialPlanNames: item.special_plan_names,
-        applicableProvinces: item.applicable_provinces,
-      }),
-      reason: item.reason,
-    });
+    if (item.can_confirm_special_plan_not_offered) {
+      add({
+        templateID: item.template_id,
+        ruleKey: item.rule_key,
+        ruleType: item.rule_type,
+        state: "special",
+        statusLabel: "需确认特殊计划未投放",
+        scopeSummary: extractedRuleScopeSummary({
+          majorSelectors: item.major_selectors,
+          academicUnitNames: item.academic_unit_names,
+          specialPlanNames: item.special_plan_names,
+          applicableProvinces: item.applicable_provinces,
+        }),
+        reason: item.reason,
+        actionItem: item,
+      });
+      continue;
+    }
+    if (item.special_plan_not_offered_confirmed) {
+      add({
+        templateID: item.template_id,
+        ruleKey: item.rule_key,
+        ruleType: item.rule_type,
+        state: "not-applicable",
+        statusLabel: "本省无对应招生计划",
+        scopeSummary: extractedRuleScopeSummary({
+          majorSelectors: item.major_selectors,
+          academicUnitNames: item.academic_unit_names,
+          specialPlanNames: item.special_plan_names,
+          applicableProvinces: item.applicable_provinces,
+        }),
+        reason: item.reason,
+      });
+    }
   }
   for (const item of current.not_applicable) {
     add({
@@ -247,7 +274,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       ruleKey: item.rule_key,
       ruleType: item.rule_type,
       state: "not-applicable",
-      statusLabel: "本省不适用",
+      statusLabel: "本省无对应招生计划",
       scopeSummary: extractedRuleScopeSummary({
         majorSelectors: item.major_selectors,
         academicUnitNames: item.academic_unit_names,
@@ -276,6 +303,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       statusLabels: Array.from(row.statusLabels),
       scopeSummary: row.scopeSummary,
       detail: parts.join(" · "),
+      actionItem: row.actionItem,
     };
   });
 });
@@ -517,6 +545,13 @@ async function confirmSpecialPlanNotOffered(
   );
 }
 
+async function confirmRowSpecialPlanNotOffered(
+  row: ExtractedRuleStatusRow,
+): Promise<void> {
+  if (!row.actionItem?.can_confirm_special_plan_not_offered) return;
+  await confirmSpecialPlanNotOffered(row.actionItem);
+}
+
 async function reviewHighRisk(): Promise<void> {
   const current = selected.value;
   const snapshot = detail.value?.view.execution_snapshot_sha256;
@@ -602,8 +637,8 @@ function extractedRuleStateLabel(
   return {
     executable: "本省可执行",
     blocked: "暂不可执行",
-    special: "特殊计划待处理",
-    "not-applicable": "本省不适用",
+    special: "需确认特殊计划未投放",
+    "not-applicable": "本省无对应招生计划",
   }[state];
 }
 
@@ -1148,8 +1183,9 @@ function formatTime(value: string | null): string {
           </p>
           <small>
             可执行 {{ item.readiness.clean_count + item.readiness.high_risk_count }} ·
-            本省不招生 {{ item.readiness.not_applicable_count }} ·
-            特殊计划待处理 {{ item.readiness.unsupported_special_plan_count }} ·
+            本省无对应招生计划 {{ item.readiness.not_applicable_count }} ·
+            需确认特殊计划未投放
+            {{ item.readiness.unsupported_special_plan_count }} ·
             {{ confirmationLabel(item) }}
           </small>
         </button>
@@ -1210,9 +1246,12 @@ function formatTime(value: string | null): string {
         <div class="rule-set-view-metrics">
           <span>完整匹配 {{ detail.view.readiness.clean_count }}</span>
           <span>高风险 {{ detail.view.readiness.high_risk_count }}</span>
-          <span>本省不招生 {{ detail.view.readiness.not_applicable_count }}</span>
           <span>
-            特殊计划待处理
+            本省无对应招生计划
+            {{ detail.view.readiness.not_applicable_count }}
+          </span>
+          <span>
+            需确认特殊计划未投放
             {{ detail.view.readiness.unsupported_special_plan_count }}
           </span>
           <span>映射异常 {{ detail.view.readiness.exception_count }}</span>
@@ -1278,6 +1317,18 @@ function formatTime(value: string | null): string {
               </strong>
               <code>{{ row.ruleKey }}</code>
               <p v-if="row.detail">{{ row.detail }}</p>
+              <button
+                v-if="
+                  row.actionItem
+                    ?.can_confirm_special_plan_not_offered
+                "
+                type="button"
+                class="admin-secondary-button"
+                :disabled="busy"
+                @click="confirmRowSpecialPlanNotOffered(row)"
+              >
+                确认本省当前计划不投放
+              </button>
             </article>
           </div>
 
@@ -1798,38 +1849,6 @@ function formatTime(value: string | null): string {
           </article>
         </section>
 
-        <section
-          v-if="detail.not_applicable.length"
-          class="rule-set-view-group"
-        >
-          <header>
-            <h3>本省不适用</h3>
-            <span>{{ detail.not_applicable.length }} 项</span>
-          </header>
-          <article
-            v-for="item in detail.not_applicable"
-            :key="`${item.template_id}:${item.category}:${item.batch}`"
-          >
-            <p>
-              <template v-if="item.category || item.batch">
-                {{ item.category || "全部科类" }} ·
-                {{ item.batch || "全部批次" }} ·
-              </template>
-              <template v-if="item.special_plan_names?.length">
-                {{ item.special_plan_names.join("、") }} ·
-              </template>
-              <template v-if="item.academic_unit_names?.length">
-                {{ item.academic_unit_names.join("、") }}专业 ·
-              </template>
-              {{ item.reason }}
-            </p>
-            <small v-if="item.applicable_provinces?.length">
-              原文适用范围：
-              {{ item.applicable_provinces.join("、") }}
-            </small>
-          </article>
-        </section>
-
         <section v-if="detail.blocked.length" class="rule-set-view-group blocked">
           <header>
             <h3>暂不可执行</h3>
@@ -1863,48 +1882,11 @@ function formatTime(value: string | null): string {
           </article>
         </section>
 
-        <section
-          v-if="detail.unsupported_special_plans.length"
-          class="rule-set-view-group blocked"
-        >
-          <header>
-            <h3>特殊计划待处理</h3>
-            <span>{{ detail.unsupported_special_plans.length }} 项</span>
-          </header>
-          <article
-            v-for="item in detail.unsupported_special_plans"
-            :key="`${item.template_id}:${item.category}:${item.batch}`"
-          >
-            <p>
-              {{ item.category }} · {{ item.batch }} ·
-              {{ item.reason }}
-            </p>
-            <button
-              v-if="item.can_confirm_special_plan_not_offered"
-              type="button"
-              :disabled="busy"
-              @click="confirmSpecialPlanNotOffered(item)"
-            >
-              确认本省当前计划不投放
-            </button>
-          </article>
-        </section>
-
         <p
-          v-if="!detail.rules.length && detail.not_applicable.length"
+          v-if="!detail.rules.length && !detail.blocked.length"
           class="admin-empty-state compact"
         >
-          当前省份没有可执行规则：相关规则在本省不适用。
-        </p>
-        <p
-          v-else-if="
-            !detail.rules.length &&
-            !detail.blocked.length &&
-            !detail.unsupported_special_plans.length
-          "
-          class="admin-empty-state compact"
-        >
-          当前省份没有可展示的执行规则。
+          当前省份没有可执行规则，抽取规则状态见上方。
         </p>
       </section>
 

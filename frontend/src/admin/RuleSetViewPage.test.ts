@@ -425,8 +425,10 @@ describe("rule set view page", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("中国农业大学");
-    expect(wrapper.text()).toContain("本省不招生 1");
-    expect(wrapper.text()).toContain("特殊计划待处理 1");
+    expect(wrapper.text()).toContain("本省无对应招生计划 1");
+    expect(wrapper.text()).toContain(
+      "需确认特殊计划未投放 1",
+    );
     const universitySearch = wrapper.get('input[aria-label="搜索学校"]');
     await universitySearch.trigger("focus");
     const universityOption = wrapper
@@ -441,7 +443,7 @@ describe("rule set view page", () => {
     await wrapper.get(".rule-set-view-card").trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("特殊计划待处理 1");
+    expect(wrapper.text()).toContain("需确认特殊计划未投放 1");
     expect(wrapper.text()).toContain("1 条可执行规则 · 2 个专业组");
     const physicalGroup = wrapper
       .findAll(".rule-set-view-group")
@@ -475,7 +477,7 @@ describe("rule set view page", () => {
     expect(missingScopes.text()).toContain(
       "环境科学与工程类",
     );
-    expect(wrapper.text()).toContain("特殊计划待处理");
+    expect(wrapper.text()).toContain("需确认特殊计划未投放");
     expect(wrapper.text()).toContain(
       "本省当前招生计划未匹配特殊计划“外培计划”",
     );
@@ -490,6 +492,11 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain(
       "北京工业大学北京-都柏林国际学院",
     );
+    const bottomSectionHeadings = wrapper
+      .findAll(".rule-set-view-group > header h3")
+      .map((heading) => heading.text());
+    expect(bottomSectionHeadings).not.toContain("本省不适用");
+    expect(bottomSectionHeadings).not.toContain("特殊计划待处理");
     expect(wrapper.text()).toContain("前往范围解析");
     expect(wrapper.text()).toContain("前往处理");
     expect(wrapper.text()).toContain("精确同名计划 1 条");
@@ -845,8 +852,9 @@ describe("rule set view page", () => {
       expect(overview.text()).toContain(ruleKey);
     }
     expect(overview.text()).toContain("本省可执行");
-    expect(overview.text()).toContain("本省不适用");
-    expect(overview.text()).toContain("特殊计划待处理");
+    expect(overview.text()).toContain("本省无对应招生计划");
+    expect(overview.text()).not.toContain("特殊计划待处理");
+    expect(overview.text()).not.toContain("需确认特殊计划未投放");
     wrapper.unmount();
   });
 });
