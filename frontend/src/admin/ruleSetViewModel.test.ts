@@ -111,8 +111,38 @@ describe("rule set view model", () => {
       "rule_template_color_blind",
     );
     expect(url.searchParams.get("major_group")).toBe("（105）");
-    expect(url.searchParams.get("plan_program_type")).toBe("NORMAL");
+    expect(url.searchParams.has("plan_program_type")).toBe(false);
     expect(url.searchParams.has("major_names")).toBe(false);
+  });
+
+  it("does not force NORMAL plan type for non-normal major groups", () => {
+    const path = enrollmentPlanCheckPath(
+      rule({
+        template_id: "rule_template_dublin",
+        rule_type: "SINGLE_SUBJECT_MIN",
+        major_selectors: [],
+        matched_offers: [
+          {
+            major_group: "（203）",
+            major_code: "3",
+            major_name: "电子信息工程",
+            rule_selected: true,
+            match_kind: "DIRECT",
+          },
+        ],
+      }),
+      {
+        ruleSetID: "rule-set-bjut",
+        applicationYear: 2025,
+        province: "湖南",
+        universityName: "北京工业大学",
+      },
+      { majorGroup: "（203）" },
+    );
+    const url = new URL(path, "http://localhost");
+
+    expect(url.searchParams.get("major_group")).toBe("（203）");
+    expect(url.searchParams.has("plan_program_type")).toBe(false);
   });
 
   it("omits the major group for a rule-level plan check", () => {

@@ -513,9 +513,7 @@ describe("rule set view page", () => {
     expect(allPlanQueryURL.searchParams.get("template_id")).toBe(
       "rule_template_color_weak",
     );
-    expect(allPlanQueryURL.searchParams.get("plan_program_type")).toBe(
-      "NORMAL",
-    );
+    expect(allPlanQueryURL.searchParams.has("plan_program_type")).toBe(false);
     expect(allPlanQueryURL.searchParams.has("major_names")).toBe(false);
     const groupQueryLinks = physicalGroup.findAll(
       ".rule-set-execution-binding .rule-set-plan-query-link",

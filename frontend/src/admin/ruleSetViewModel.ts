@@ -18,6 +18,7 @@ export interface EnrollmentPlanCheckContext {
 
 export interface EnrollmentPlanCheckScope {
   majorGroup?: string;
+  programType?: string;
 }
 
 function majorGroupOf(rule: AdminCharterRuleSetRuleView): string {
@@ -86,9 +87,10 @@ export function enrollmentPlanCheckPath(
     university_name: context.universityName,
     category: rule.category,
     batch: rule.batch,
-    plan_program_type: "NORMAL",
   });
   const majorGroup = scope.majorGroup?.trim() ?? "";
   if (majorGroup) query.set("major_group", majorGroup);
+  const programType = scope.programType?.trim() ?? "";
+  if (programType) query.set("plan_program_type", programType);
   return `/admin/enrollment-plans.html?${query}`;
 }

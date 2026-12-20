@@ -423,4 +423,93 @@ describe("enrollment plan query page", () => {
     expect(pagination.findAll("button")).toHaveLength(0);
     wrapper.unmount();
   });
+
+  it("queries non-normal plans for a rule-set group without a program type filter", async () => {
+    const params = new URLSearchParams({
+      rule_set_id: "rule-set-bjut",
+      template_id: "rule_template_dublin",
+      application_year: "2025",
+      province: "湖南",
+      university_name: "北京工业大学",
+      category: "物理类",
+      batch: "本科批",
+      major_group: "（203）",
+    });
+    history.replaceState(
+      {},
+      "",
+      `/admin/enrollment-plans.html?${params}`,
+    );
+    let queryBody: Record<string, any> = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-plan-check-context"
+        ) {
+          return jsonResponse({
+            rule_set_id: "rule-set-bjut",
+            template_id: "rule_template_dublin",
+            major_names: [],
+          });
+        }
+        if (url.pathname === "/v1/admin/enrollment-plans:query") {
+          queryBody = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse({
+            items: [
+              {
+                ...planItem(1),
+                university_id: 1676,
+                university_name: "北京工业大学",
+                major_group: "（203）",
+                major_code: "3",
+                major_name: "电子信息工程",
+                plan_program_type: "OTHER",
+              },
+              {
+                ...planItem(2),
+                university_id: 1676,
+                university_name: "北京工业大学",
+                major_group: "（203）",
+                major_code: "8",
+                major_name: "软件工程",
+                plan_program_type: "OTHER",
+              },
+            ],
+            total: 2,
+            total_pages: 1,
+            major_groups: ["（203）"],
+            major_group_count: 1,
+            page: 1,
+            page_size: 20,
+            options: {
+              application_years: [2025],
+              categories: ["物理类"],
+              program_types: ["OTHER"],
+            },
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(EnrollmentPlanQueryPage);
+    await flushPromises();
+
+    expect(queryBody.major_group).toBe("（203）");
+    expect(queryBody.plan_program_type).toBe("");
+    expect(queryBody.major_names).toEqual([]);
+    expect(wrapper.text()).toContain("电子信息工程");
+    expect(wrapper.text()).toContain("软件工程");
+    expect(wrapper.text()).toContain("其他特殊类型");
+    expect(wrapper.text()).toContain(
+      "共 2 条计划，共 1 页，当前显示 1–2 条",
+    );
+    wrapper.unmount();
+  });
 });
