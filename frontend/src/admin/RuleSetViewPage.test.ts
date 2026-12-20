@@ -505,9 +505,9 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain("查看 （106）组内全部专业");
     expect(
       wrapper.get(
-        '.rule-set-high-risk-review textarea[aria-label="高风险规则复核说明"]',
+        '.rule-set-high-risk-review textarea[aria-label="规则人工复核说明"]',
       ).attributes("aria-label"),
-    ).toBe("高风险规则复核说明");
+    ).toBe("规则人工复核说明");
     expect(wrapper.get(".rule-set-high-risk-review button").text()).toContain(
       "提交复核结论",
     );
@@ -899,10 +899,19 @@ describe("rule set view page", () => {
     expect(overview.text()).toContain("抽取规则状态");
     expect(overview.text()).toContain("5 / 5");
     expect(overview.findAll(".rule-set-extracted-rule")).toHaveLength(5);
-    expect(overview.text()).toContain("本省可执行");
+    expect(overview.text()).toContain("可执行 · 需人工复核");
     expect(overview.text()).toContain("本省无对应招生计划");
     expect(overview.text()).not.toContain("特殊计划待处理");
     expect(overview.text()).not.toContain("需确认特殊计划未投放");
+    expect(wrapper.text()).not.toContain("高风险规则复核");
+    expect(wrapper.text()).not.toContain("本省可执行（高风险）");
+    for (const card of overview.findAll(
+      ".rule-set-extracted-rule",
+    )) {
+      expect(
+        card.text().match(/本省无对应招生计划/g)?.length ?? 0,
+      ).toBeLessThanOrEqual(1);
+    }
     expect(overview.text()).toContain(
       "当“外语单科成绩 ≥ 110分”不成立时，判定为不符合。",
     );

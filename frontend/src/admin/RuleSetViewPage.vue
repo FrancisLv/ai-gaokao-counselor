@@ -114,7 +114,9 @@ interface ExtractedRuleStatusRow {
   ruleKey: string;
   ruleType: string;
   state: ExtractedRuleState;
-  statusLabels: string[];
+  primaryStatusLabel: string;
+  primaryStatusTone: string;
+  secondaryStatusLabels: string[];
   ruleSummary: string;
   scopeSummary: string;
   sourceSection: string;
@@ -132,6 +134,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     ruleType: string;
     state: ExtractedRuleState;
     statusLabels: Set<string>;
+    primaryStatusLabel: string;
     ruleSummary: string;
     scopeSummary: string;
     sourceSection: string;
@@ -171,6 +174,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         ruleType: input.ruleType,
         state: input.state,
         statusLabels: new Set([input.statusLabel]),
+        primaryStatusLabel: input.statusLabel,
         ruleSummary: input.ruleSummary,
         scopeSummary: input.scopeSummary,
         sourceSection: input.sourceSection ?? "",
@@ -204,8 +208,14 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     if (input.actionItem && !existing.actionItem) {
       existing.actionItem = input.actionItem;
     }
-    if (stateRank[input.state] > stateRank[existing.state]) {
+    if (
+      stateRank[input.state] > stateRank[existing.state] ||
+      (stateRank[input.state] === stateRank[existing.state] &&
+        input.statusLabel.includes("需人工复核") &&
+        !existing.primaryStatusLabel.includes("需人工复核"))
+    ) {
       existing.state = input.state;
+      existing.primaryStatusLabel = input.statusLabel;
     }
     if (
       existing.scopeSummary === "未限定具体专业" &&
@@ -223,7 +233,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       state: "executable",
       statusLabel:
         rule.quality_status === "HIGH_RISK"
-          ? "本省可执行（高风险）"
+          ? "可执行 · 需人工复核"
           : "本省可执行",
       ruleSummary: ruleExplanation(rule),
       scopeSummary: extractedRuleScopeSummary({
@@ -336,7 +346,14 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       ruleKey: row.ruleKey,
       ruleType: row.ruleType,
       state: row.state,
-      statusLabels: Array.from(row.statusLabels),
+      primaryStatusLabel: row.primaryStatusLabel,
+      primaryStatusTone: extractedRuleStateTone(
+        row.state,
+        row.primaryStatusLabel,
+      ),
+      secondaryStatusLabels: Array.from(row.statusLabels).filter(
+        (label) => label !== row.primaryStatusLabel,
+      ),
       ruleSummary: row.ruleSummary,
       scopeSummary: row.scopeSummary,
       sourceSection: row.sourceSection,
@@ -605,7 +622,7 @@ async function reviewHighRisk(): Promise<void> {
         idempotencyKey: newKey("review-rule-set-high-risk"),
       });
       notice.value =
-        `已完成 ${review.template_ids.length} 个高风险规则模板的具名复核。`;
+        `已完成 ${review.template_ids.length} 条需人工复核规则的具名复核。`;
       highRiskRationale.value = "";
       await loadViews();
       const refreshed = items.value.find(
@@ -615,7 +632,7 @@ async function reviewHighRisk(): Promise<void> {
       );
       if (refreshed) await selectView(refreshed);
     },
-    "提交高风险复核失败",
+    "提交规则人工复核失败",
   );
 }
 
@@ -686,20 +703,16 @@ function ruleSourceHasMore(value?: string): boolean {
   return normalizedRuleSource(value).length > ruleSourceExcerptLimit;
 }
 
-function extractedRuleStateLabel(
-  state: ExtractedRuleState,
-): string {
-  return {
-    executable: "本省可执行",
-    blocked: "暂不可执行",
-    special: "需确认特殊计划未投放",
-    "not-applicable": "本省无对应招生计划",
-  }[state];
-}
-
 function extractedRuleStateTone(
   state: ExtractedRuleState,
+  statusLabel = "",
 ): string {
+  if (
+    state === "executable" &&
+    statusLabel.includes("需人工复核")
+  ) {
+    return "warning";
+  }
   return {
     executable: "success",
     blocked: "danger",
@@ -1325,7 +1338,9 @@ function formatTime(value: string | null): string {
 
         <div class="rule-set-view-metrics">
           <span>完整匹配 {{ detail.view.readiness.clean_count }}</span>
-          <span>高风险 {{ detail.view.readiness.high_risk_count }}</span>
+          <span>
+            需人工复核 {{ detail.view.readiness.high_risk_count }}
+          </span>
           <span>
             本省无对应招生计划
             {{ detail.view.readiness.not_applicable_count }}
@@ -1383,12 +1398,15 @@ function formatTime(value: string | null): string {
               <header>
                 <span
                   class="admin-status"
-                  :data-tone="extractedRuleStateTone(row.state)"
+                  :data-tone="row.primaryStatusTone"
                 >
-                  {{ extractedRuleStateLabel(row.state) }}
+                  {{ row.primaryStatusLabel }}
                 </span>
-                <small>
-                  {{ row.statusLabels.join(" · ") }}
+                <small
+                  v-if="row.secondaryStatusLabels.length"
+                >
+                  其他范围：
+                  {{ row.secondaryStatusLabels.join(" · ") }}
                 </small>
               </header>
               <div class="rule-set-extracted-rule-copy">
@@ -1480,7 +1498,7 @@ function formatTime(value: string | null): string {
           <header class="rule-set-review-header">
             <div>
               <div class="rule-set-review-title">
-                <strong>高风险规则复核</strong>
+                <strong>规则人工复核</strong>
                 <span
                   class="admin-status"
                   :data-tone="
@@ -1508,7 +1526,7 @@ function formatTime(value: string | null): string {
               <textarea
                 v-model="highRiskRationale"
                 rows="3"
-                aria-label="高风险规则复核说明"
+                aria-label="规则人工复核说明"
                 placeholder="说明已核对的专业范围、异常和放行依据"
               />
               <small>请写明本次核对依据，便于后续追溯。</small>
@@ -1524,7 +1542,7 @@ function formatTime(value: string | null): string {
           <div v-else class="rule-set-review-complete">
             <span aria-hidden="true">✓</span>
             <div>
-              <strong>当前执行快照已完成高风险复核</strong>
+              <strong>当前执行快照已完成规则人工复核</strong>
               <p>无需重复填写；计划或投影变化后会自动要求重新复核。</p>
             </div>
           </div>
