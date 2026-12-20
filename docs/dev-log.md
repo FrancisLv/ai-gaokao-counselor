@@ -12299,3 +12299,32 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
 - 前端 `/v1/admin/auth/session` 与 `/v1/admin/major-catalogs` 代理到 Gateway 后
   返回受控 401，说明代理链路正常。
 - 六个 launchd 服务均为 `running`，端口 5173、9001、9002、9100、18002 正常监听。
+
+## 402. 将验收部署迁移到持久目录
+
+**日期与范围**：2026-12-20。为避免 macOS `com.apple.tmp_cleaner` 按 3 天规则
+清理 `/private/tmp` 中的旧文件，迁移整套验收部署及运行数据。
+
+### 迁移内容
+
+- Git worktree 从
+  `/private/tmp/ai-gaokao-rule-extraction-efficiency-integration-20261215`
+  移动到 `/Users/francis/Code/ai-gaokao-counselor-acceptance`，分支与提交保持不变。
+- 六个 LaunchAgent 的程序参数、工作目录和 Python 路径全部切换到持久目录。
+- Gateway 的 `CHARTER_STORAGE_DIR` 从
+  `/private/tmp/ai-gaokao-redeploy-20261213/var/charter-store`
+  切换到
+  `/Users/francis/Library/Application Support/ai-gaokao-counselor/charter-store`；
+  迁移前复制并做过目录一致性校验，原临时副本保留。
+- Worker 日志从 `/private/tmp` 切换到
+  `/Users/francis/Library/Logs/ai-gaokao-counselor/charter-extract-worker.log`。
+- 修改前六个 plist 备份在
+  `/Users/francis/Library/Application Support/ai-gaokao-counselor/backups/launchagents-pre-persistent-migration-20261220`。
+
+### 验证
+
+- 六个服务均从新目录启动并处于 `running`，所有进程工作目录均位于持久路径。
+- 前端 `/`、`/school.html`、`/admin/login.html`、`/admin/rule-set-view.html`、
+  `/admin/major-class-resolutions.html` 返回 200；前端代理 Gateway 返回预期 401。
+- 端口 5173、9001、9002、9100、18002 正常监听；Worker 新日志已持续轮询。
+- 六个 LaunchAgent 均无 `/private/tmp` 残留引用，旧临时工作树已移走。
