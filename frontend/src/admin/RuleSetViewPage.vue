@@ -116,7 +116,6 @@ interface ExtractedRuleStatusRow {
   state: ExtractedRuleState;
   primaryStatusLabel: string;
   primaryStatusTone: string;
-  secondaryStatusLabels: string[];
   ruleSummary: string;
   scopeSummary: string;
   sourceSection: string;
@@ -133,7 +132,6 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     ruleKey: string;
     ruleType: string;
     state: ExtractedRuleState;
-    statusLabels: Set<string>;
     primaryStatusLabel: string;
     ruleSummary: string;
     scopeSummary: string;
@@ -145,9 +143,9 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     actionItem?: AdminCharterRuleSetNonExecutableView;
   };
   const stateRank: Record<ExtractedRuleState, number> = {
-    executable: 4,
-    blocked: 3,
-    special: 2,
+    blocked: 4,
+    special: 3,
+    executable: 2,
     "not-applicable": 1,
   };
   const rows = new Map<string, Accumulator>();
@@ -173,7 +171,6 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         ruleKey: input.ruleKey,
         ruleType: input.ruleType,
         state: input.state,
-        statusLabels: new Set([input.statusLabel]),
         primaryStatusLabel: input.statusLabel,
         ruleSummary: input.ruleSummary,
         scopeSummary: input.scopeSummary,
@@ -190,7 +187,6 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       });
       return;
     }
-    existing.statusLabels.add(input.statusLabel);
     existing.matchedOfferCount += input.matchedOffers ?? 0;
     for (const group of input.matchedGroups ?? []) {
       if (group) existing.matchedGroups.add(group);
@@ -350,9 +346,6 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       primaryStatusTone: extractedRuleStateTone(
         row.state,
         row.primaryStatusLabel,
-      ),
-      secondaryStatusLabels: Array.from(row.statusLabels).filter(
-        (label) => label !== row.primaryStatusLabel,
       ),
       ruleSummary: row.ruleSummary,
       scopeSummary: row.scopeSummary,
@@ -1402,12 +1395,6 @@ function formatTime(value: string | null): string {
                 >
                   {{ row.primaryStatusLabel }}
                 </span>
-                <small
-                  v-if="row.secondaryStatusLabels.length"
-                >
-                  其他范围：
-                  {{ row.secondaryStatusLabels.join(" · ") }}
-                </small>
               </header>
               <div class="rule-set-extracted-rule-copy">
                 <span class="admin-chip">

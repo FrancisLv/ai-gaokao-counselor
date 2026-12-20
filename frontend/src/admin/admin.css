@@ -1027,11 +1027,6 @@ button:disabled {
   gap: 7px;
 }
 
-.rule-set-extracted-rule > header small {
-  color: #6e7f93;
-  font-size: 11px;
-}
-
 .rule-set-extracted-rule-copy {
   display: grid;
   gap: 5px;

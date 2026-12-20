@@ -905,6 +905,21 @@ describe("rule set view page", () => {
     expect(overview.text()).not.toContain("需确认特殊计划未投放");
     expect(wrapper.text()).not.toContain("高风险规则复核");
     expect(wrapper.text()).not.toContain("本省可执行（高风险）");
+    expect(overview.text()).not.toContain("其他范围：");
+    expect(
+      overview.findAll(".rule-set-extracted-rule > header small"),
+    ).toHaveLength(0);
+    const dublinCard = overview
+      .findAll(".rule-set-extracted-rule")
+      .find((card) =>
+        card
+          .get(".rule-set-extracted-rule-copy")
+          .text()
+          .includes("外语单科成绩 ≥ 110分"),
+      );
+    expect(dublinCard?.text()).not.toContain(
+      "本省无对应招生计划",
+    );
     for (const card of overview.findAll(
       ".rule-set-extracted-rule",
     )) {
