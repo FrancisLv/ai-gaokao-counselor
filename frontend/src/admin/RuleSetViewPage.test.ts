@@ -899,6 +899,9 @@ describe("rule set view page", () => {
     expect(overview.text()).toContain("抽取规则状态");
     expect(overview.text()).toContain("5 / 5");
     expect(overview.findAll(".rule-set-extracted-rule")).toHaveLength(5);
+    expect(
+      overview.findAll(".rule-set-rule-type-chip"),
+    ).toHaveLength(5);
     expect(overview.text()).toContain("可执行 · 需人工复核");
     expect(overview.text()).toContain("本省无对应招生计划");
     expect(overview.text()).not.toContain("特殊计划待处理");

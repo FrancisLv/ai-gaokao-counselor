@@ -1005,11 +1005,13 @@ button:disabled {
 .rule-set-extracted-rule {
   display: grid;
   gap: 6px;
+  width: 100%;
   min-width: 0;
   padding: 11px 12px;
   border: 1px solid #dce5ef;
   border-radius: 10px;
   background: #fff;
+  box-sizing: border-box;
 }
 
 .rule-set-extracted-rule[data-state="blocked"] {
@@ -1032,8 +1034,13 @@ button:disabled {
   gap: 5px;
 }
 
-.rule-set-extracted-rule-copy .admin-chip {
+.rule-set-extracted-rule-copy .rule-set-rule-type-chip {
+  display: inline-flex;
+  min-width: 112px;
+  align-items: center;
   justify-self: start;
+  justify-content: center;
+  white-space: nowrap;
 }
 
 .rule-set-extracted-rule-copy strong {

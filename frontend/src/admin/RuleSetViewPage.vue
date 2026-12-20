@@ -1397,7 +1397,9 @@ function formatTime(value: string | null): string {
                 </span>
               </header>
               <div class="rule-set-extracted-rule-copy">
-                <span class="admin-chip">
+                <span
+                  class="admin-chip rule-set-rule-type-chip"
+                >
                   {{ ruleTypeLabel(row.ruleType) }}
                 </span>
                 <strong>{{ row.ruleSummary }}</strong>
