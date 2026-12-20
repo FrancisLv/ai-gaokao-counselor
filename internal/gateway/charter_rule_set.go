@@ -724,7 +724,18 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		       COUNT(*) FILTER (
 		           WHERE binding.sample_status = 'FAILED'
 		       )::int,
-		       COALESCE(MAX(activation.status), 'PENDING'),
+		       CASE WHEN EXISTS (
+		           SELECT 1
+		           FROM rule_province_activation activation
+		           WHERE activation.province = selected.province
+		             AND $2::text = ANY(activation.rule_set_ids)
+		             AND activation.status = 'ACTIVE'
+		             AND activation.data_revision_set_id =
+		                 admission_data_province_revision_set_id(
+		                     activation.province,
+		                     activation.application_year
+		                 )
+		       ) THEN 'ACTIVE' ELSE 'PENDING' END,
 		       COALESCE(MAX(binding.adapter_version), ''),
 		       COALESCE(MAX(binding.adapter_sha256), ''),
 		       COALESCE(MAX(binding.plan_snapshot_sha256), '')
@@ -743,16 +754,6 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 		       AND current.category = binding.category
 		       AND current.batch = binding.batch
 		 )
-		LEFT JOIN rule_province_activation activation
-		  ON activation.province = binding.province
-		 AND activation.application_year = binding.application_year
-		 AND $2::text = ANY(activation.rule_set_ids)
-		 AND activation.status = 'ACTIVE'
-		 AND activation.data_revision_set_id =
-		     admission_data_province_revision_set_id(
-		         activation.province,
-		         activation.application_year
-		     )
 		GROUP BY selected.province
 		ORDER BY selected.province`,
 		ruleSet.SelectedProvinces,

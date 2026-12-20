@@ -12567,3 +12567,34 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
     `#charter-approval` 的规则审核深链；
   - 已发布后按钮切换为“前往启用省份”。
 - 前端 29 个测试文件、232 项测试全部通过，生产构建通过。
+
+## 413. 修复重复 ACTIVE 记录导致省份启用报 ADMIN_CONFLICT
+
+**日期与范围**：2026-12-20。修复北京工业大学已发布规则集启用湖南时报
+“当前规则集状态已变化，请刷新后重试”的问题。
+
+### 根本原因
+
+- 同一 runtime release 下存在 3 个已发布规则集。北京工业大学规则集本身已达到
+  `ReadyForActivation=true`，但启用计划会同时校验该 release 下的旧规则集。
+- `charterRuleSetReadiness` 把 `rule_province_activation` 直接 LEFT JOIN 到
+  `rule_template_plan_binding`。旧规则集同时存在于两条 ACTIVE 启用记录中，
+  使每条绑定被重复连接，3 条高风险绑定被统计成 6 条。
+- 由于实际只完成 3 条高风险复核，readiness 错误得到
+  `HighRiskCount=6 / HighRiskPassedCount=3`，使旧规则集被判定为不可启用，
+  进而让新规则集的启用计划返回 `ADMIN_CONFLICT`。
+
+### 修复
+
+- readiness 聚合不再将启用记录直接 JOIN 到绑定表；改用独立的 `EXISTS` 子查询
+  判断当前规则集是否已有有效的 ACTIVE 启用记录。
+- 绑定数量、复核算数和快照校验不再受同一规则集多条 ACTIVE 记录影响。
+- 新增真实数据库集成回归：使用当前北京工业大学湖南已发布规则集生成启用计划，
+  期望所有同 release 规则集均可启用且计划生成成功。
+
+### 验证
+
+- 修复前集成测试稳定复现 `ADMIN_CONFLICT`；修复后通过。
+- 旧规则集 readiness 恢复为 `ProjectionCount=3`、`HighRiskCount=3`、
+  `HighRiskPassedCount=3`、`ReadyForActivation=true`。
+- Go `make build check test` 全部通过；Gateway 已重启，接口返回受控 401，服务正常。
