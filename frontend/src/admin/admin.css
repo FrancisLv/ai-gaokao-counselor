@@ -1004,6 +1004,7 @@ button:disabled {
 
 .rule-set-extracted-rule {
   display: grid;
+  align-content: start;
   gap: 6px;
   width: 100%;
   min-width: 0;
@@ -1027,16 +1028,26 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 7px;
+  min-height: 22px;
+}
+
+.rule-set-extracted-rule > header .admin-status {
+  display: inline-flex;
+  min-height: 22px;
+  align-items: center;
+  white-space: nowrap;
 }
 
 .rule-set-extracted-rule-copy {
   display: grid;
+  align-content: start;
   gap: 5px;
 }
 
 .rule-set-extracted-rule-copy .rule-set-rule-type-chip {
   display: inline-flex;
   min-width: 112px;
+  min-height: 24px;
   align-items: center;
   justify-self: start;
   justify-content: center;
