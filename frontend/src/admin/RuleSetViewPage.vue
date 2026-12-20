@@ -187,11 +187,6 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       });
       return;
     }
-    existing.matchedOfferCount += input.matchedOffers ?? 0;
-    for (const group of input.matchedGroups ?? []) {
-      if (group) existing.matchedGroups.add(group);
-    }
-    if (input.reason) existing.reasons.add(input.reason);
     if (!existing.ruleSummary && input.ruleSummary) {
       existing.ruleSummary = input.ruleSummary;
     }
@@ -201,17 +196,34 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     if (!existing.sourceText && input.sourceText) {
       existing.sourceText = input.sourceText;
     }
-    if (input.actionItem && !existing.actionItem) {
-      existing.actionItem = input.actionItem;
-    }
-    if (
-      stateRank[input.state] > stateRank[existing.state] ||
-      (stateRank[input.state] === stateRank[existing.state] &&
-        input.statusLabel.includes("需人工复核") &&
-        !existing.primaryStatusLabel.includes("需人工复核"))
-    ) {
+    const inputRank = stateRank[input.state];
+    const existingRank = stateRank[existing.state];
+    if (inputRank > existingRank) {
       existing.state = input.state;
       existing.primaryStatusLabel = input.statusLabel;
+      existing.matchedOfferCount = input.matchedOffers ?? 0;
+      existing.matchedGroups = new Set(
+        (input.matchedGroups ?? []).filter(Boolean),
+      );
+      existing.reasons = new Set(
+        input.reason ? [input.reason] : [],
+      );
+      existing.actionItem = input.actionItem;
+    } else if (inputRank === existingRank) {
+      if (
+        input.statusLabel.includes("需人工复核") &&
+        !existing.primaryStatusLabel.includes("需人工复核")
+      ) {
+        existing.primaryStatusLabel = input.statusLabel;
+      }
+      existing.matchedOfferCount += input.matchedOffers ?? 0;
+      for (const group of input.matchedGroups ?? []) {
+        if (group) existing.matchedGroups.add(group);
+      }
+      if (input.reason) existing.reasons.add(input.reason);
+      if (input.actionItem && !existing.actionItem) {
+        existing.actionItem = input.actionItem;
+      }
     }
     if (
       existing.scopeSummary === "未限定具体专业" &&

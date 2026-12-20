@@ -923,6 +923,12 @@ describe("rule set view page", () => {
     expect(dublinCard?.text()).not.toContain(
       "本省无对应招生计划",
     );
+    expect(dublinCard?.text()).toContain(
+      "命中 1 条计划行 · 1 个专业组",
+    );
+    expect(dublinCard?.text()).not.toContain(
+      "本省当前招生计划未投放该学院任何成员专业",
+    );
     for (const card of overview.findAll(
       ".rule-set-extracted-rule",
     )) {
