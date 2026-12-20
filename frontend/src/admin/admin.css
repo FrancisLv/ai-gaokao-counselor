@@ -1436,14 +1436,37 @@ button:disabled {
   margin: 0;
 }
 
-.rule-set-mapping-summary[data-kind="not-applicable"] {
-  background: #fff7e0;
-  color: #765618;
-}
-
 .rule-set-mapping-summary[data-kind="conflict"] {
   background: #fbecec;
   color: #8a2929;
+}
+
+.rule-set-missing-scopes {
+  padding: 11px 13px;
+  border: 1px solid #dbe4ef;
+  border-radius: 10px;
+  background: #f4f7fb;
+  color: #52657c;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.rule-set-missing-scopes strong {
+  display: block;
+  margin-bottom: 5px;
+  color: #334b69;
+}
+
+.rule-set-missing-scopes ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.rule-set-missing-scopes li span {
+  color: #3d5370;
+  font-weight: 650;
 }
 
 .rule-set-group-members {

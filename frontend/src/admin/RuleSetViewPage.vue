@@ -749,6 +749,7 @@ function definitionScopeLabel(
 type MajorClassScopeLine = {
   text: string;
   kind: "applicable" | "not-applicable" | "conflict";
+  sourceClassName?: string;
 };
 
 type ScopeDefinition = {
@@ -803,7 +804,11 @@ function majorClassSelectionLines(
       const text =
         `专业类别作用域冲突：${diagnostic.source_class_name}` +
         " → 阻断启用";
-      result.set(text, { text, kind: "conflict" });
+      result.set(text, {
+        text,
+        kind: "conflict",
+        sourceClassName: diagnostic.source_class_name,
+      });
       continue;
     }
 
@@ -830,7 +835,11 @@ function majorClassSelectionLines(
         const text =
           `本省当前科类、批次未投放：${diagnostic.source_class_name}` +
           "（不生成执行规则）";
-        result.set(text, { text, kind: "not-applicable" });
+        result.set(text, {
+          text,
+          kind: "not-applicable",
+          sourceClassName: diagnostic.source_class_name,
+        });
       }
       continue;
     }
@@ -844,7 +853,11 @@ function majorClassSelectionLines(
         const text =
           `本省当前科类、批次未投放：${diagnostic.source_class_name}` +
           ` → ${scope}（${status}，不生成执行规则）`;
-        result.set(text, { text, kind: "not-applicable" });
+        result.set(text, {
+          text,
+          kind: "not-applicable",
+          sourceClassName: diagnostic.source_class_name,
+        });
         continue;
       }
 
@@ -862,7 +875,11 @@ function majorClassSelectionLines(
         `专业类别作用域：${groups}：` +
         `${diagnostic.source_class_name} → ${scope}` +
         `（${status}${hitSummary}）`;
-      result.set(text, { text, kind: "applicable" });
+      result.set(text, {
+        text,
+        kind: "applicable",
+        sourceClassName: diagnostic.source_class_name,
+      });
     }
   }
   return Array.from(result.values());
@@ -878,6 +895,45 @@ function ruleGroupMajorClassScopes(
     }
   }
   return Array.from(result.values());
+}
+
+function ruleGroupActiveMajorClassScopes(
+  group: RuleSetRuleDisplayGroup,
+): MajorClassScopeLine[] {
+  return ruleGroupMajorClassScopes(group).filter(
+    (line) => line.kind !== "not-applicable",
+  );
+}
+
+function ruleGroupNotApplicableClassNames(
+  group: RuleSetRuleDisplayGroup,
+): string[] {
+  return Array.from(
+    new Set(
+      ruleGroupMajorClassScopes(group)
+        .filter(
+          (line) =>
+            line.kind === "not-applicable" &&
+            Boolean(line.sourceClassName),
+        )
+        .map((line) => line.sourceClassName!),
+    ),
+  );
+}
+
+function ruleGroupMissingMajorNames(
+  group: RuleSetRuleDisplayGroup,
+): string[] {
+  const classNames = new Set(
+    ruleGroupNotApplicableClassNames(group),
+  );
+  const result = new Set<string>();
+  for (const binding of group.bindings) {
+    for (const name of binding.missing_major_names ?? []) {
+      if (name && !classNames.has(name)) result.add(name);
+    }
+  }
+  return Array.from(result);
 }
 
 function groupMatchedOfferCount(group: RuleSetRuleDisplayGroup): number {
@@ -1598,11 +1654,15 @@ function formatTime(value: string | null): string {
               {{ groupMatchedOfferCount(ruleGroup) }} 条计划行。
             </p>
             <div
-              v-if="ruleGroupMajorClassScopes(ruleGroup).length"
+              v-if="
+                ruleGroupActiveMajorClassScopes(ruleGroup).length
+              "
               class="rule-set-category-scopes"
             >
               <p
-                v-for="line in ruleGroupMajorClassScopes(ruleGroup)"
+                v-for="line in ruleGroupActiveMajorClassScopes(
+                  ruleGroup,
+                )"
                 :key="line.text"
                 class="rule-set-mapping-summary"
                 :data-kind="line.kind"
@@ -1610,13 +1670,42 @@ function formatTime(value: string | null): string {
                 {{ line.text }}
               </p>
             </div>
-            <p
-              v-if="ruleGroup.representative.missing_major_names?.length"
-              class="admin-alert info"
+            <div
+              v-if="
+                ruleGroupMissingMajorNames(ruleGroup).length ||
+                ruleGroupNotApplicableClassNames(ruleGroup).length
+              "
+              class="rule-set-missing-scopes"
             >
-              以下专业在本省当前科类、批次招生计划中没有投放，因此未生成执行规则：
-              {{ ruleGroup.representative.missing_major_names.join("、") }}。
-            </p>
+              <strong>
+                本省当前科类、批次未投放以下招生范围，因此未生成执行规则：
+              </strong>
+              <ul>
+                <li
+                  v-if="ruleGroupMissingMajorNames(ruleGroup).length"
+                >
+                  <span>具体专业：</span>
+                  {{
+                    ruleGroupMissingMajorNames(ruleGroup).join(
+                      "、",
+                    )
+                  }}
+                </li>
+                <li
+                  v-if="
+                    ruleGroupNotApplicableClassNames(ruleGroup)
+                      .length
+                  "
+                >
+                  <span>专业类别（定义已核验）：</span>
+                  {{
+                    ruleGroupNotApplicableClassNames(
+                      ruleGroup,
+                    ).join("、")
+                  }}
+                </li>
+              </ul>
+            </div>
             <p
               v-if="ruleGroup.representative.ambiguous_major_names?.length"
               class="admin-alert info"

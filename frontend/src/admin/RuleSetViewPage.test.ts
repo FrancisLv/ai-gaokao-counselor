@@ -453,19 +453,28 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain(
       "专业类别作用域：（103）组：工科试验班 → 湖南 · 物理类 · 本科批 · （103）组 · 普通计划 · 备注哈希 aaaaaaaa（已核验）",
     );
-    expect(wrapper.text()).toContain(
-      "本省当前科类、批次未投放：环境科学与工程类 → 学校年度通用定义（已核验，不生成执行规则）",
-    );
     expect(wrapper.text()).not.toContain(
       "（103）组：环境科学与工程类",
     );
     expect(
-      wrapper
-        .get(
-          '.rule-set-mapping-summary[data-kind="not-applicable"]',
-        )
-        .text(),
-    ).toContain("不生成执行规则");
+      wrapper.find(
+        '.rule-set-mapping-summary[data-kind="not-applicable"]',
+      ).exists(),
+    ).toBe(false);
+    const missingScopes = wrapper.get(
+      ".rule-set-missing-scopes",
+    );
+    expect(missingScopes.text()).toContain(
+      "本省当前科类、批次未投放以下招生范围，因此未生成执行规则：",
+    );
+    expect(missingScopes.text()).toContain("具体专业：");
+    expect(missingScopes.text()).toContain("园林");
+    expect(missingScopes.text()).toContain(
+      "专业类别（定义已核验）：",
+    );
+    expect(missingScopes.text()).toContain(
+      "环境科学与工程类",
+    );
     expect(wrapper.text()).toContain("特殊计划待处理");
     expect(wrapper.text()).toContain(
       "本省当前招生计划未匹配特殊计划“外培计划”",
@@ -474,9 +483,6 @@ describe("rule set view page", () => {
     expect(wrapper.text()).toContain("（103）组 16 农学");
     expect(wrapper.text()).toContain(
       "轻度色觉异常(俗称色弱)不能录取的专业",
-    );
-    expect(wrapper.text()).toContain(
-      "以下专业在本省当前科类、批次招生计划中没有投放",
     );
     expect(wrapper.text()).toContain("园林");
     expect(wrapper.text()).toContain("专业类别尚未完成展开");
