@@ -12270,3 +12270,32 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
 - 新增页面回归：5 个模板、2 个可执行绑定和非执行项混合时，页面显示 `5 / 5`、
   5 条规则及完整规则键与状态。
 - 前端 29 个测试文件、229 项测试全部通过，生产构建通过。
+
+## 401. 恢复验收工作树并重新部署系统
+
+**日期与范围**：2026-12-20。处理验收系统无法打开的问题。
+
+### 根本原因
+
+- launchd 的 6 个服务仍在运行，但验收工作目录 `frontend/` 下的
+  `package.json`、`vite.config.ts`、`index.html` 等入口文件消失。
+- Vite 进程仍监听 5173，但已没有可服务的应用入口，访问 `/` 及各页面返回 404。
+- 进一步核对发现工作树的 `.git` 指针也被删除，当前部署提交 `41bcaa0` 对应的
+  666 个受版本控制文件缺失；未发现已跟踪文件被修改。
+
+### 恢复
+
+- 重新关联主仓库中仍存在的 worktree 元数据，确认 HEAD 为 `41bcaa0`。
+- 使用 `git restore --source=HEAD --worktree -- .` 从当前验收提交恢复全部 666 个
+  受控文件，保留 `node_modules`、`dist`、`.vite` 等未跟踪生成目录。
+- 重新执行 Go `make build` 与前端 `npm run build`。
+- 按依赖顺序重启 algo、llm-gateway、orchestrator、gateway、frontend 和
+  charter-extract-worker。
+
+### 验证
+
+- 前端 `/`、`/index.html`、`/school.html`、`/login.html`、`/admin/login.html`、
+  `/admin/rule-set-view.html`、`/admin/major-class-resolutions.html` 全部返回 200。
+- 前端 `/v1/admin/auth/session` 与 `/v1/admin/major-catalogs` 代理到 Gateway 后
+  返回受控 401，说明代理链路正常。
+- 六个 launchd 服务均为 `running`，端口 5173、9001、9002、9100、18002 正常监听。
