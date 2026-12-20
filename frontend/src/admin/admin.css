@@ -967,6 +967,74 @@ button:disabled {
   font-size: 12px;
 }
 
+.rule-set-next-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid #cbdff5;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f7fbff, #f0f7ff);
+}
+
+.rule-set-next-step[data-kind="review"],
+.rule-set-next-step[data-kind="confirm"] {
+  border-color: #ead9b2;
+  background: linear-gradient(135deg, #fffdf7, #fff8e8);
+}
+
+.rule-set-next-step h3 {
+  margin: 3px 0 0;
+  color: #223d60;
+  font-size: 17px;
+}
+
+.rule-set-next-step p {
+  margin: 5px 0 0;
+  color: #5d7088;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.rule-set-next-step small {
+  display: block;
+  margin-top: 6px;
+  color: #7a5d24;
+  font-size: 11px;
+}
+
+.rule-set-next-step-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.rule-set-next-step-steps span {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #e8eef6;
+  color: #66768a;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.rule-set-next-step-steps span[data-done="true"] {
+  background: #e3f4ea;
+  color: #267155;
+}
+
+.rule-set-next-step-action {
+  display: inline-flex;
+  flex: 0 0 auto;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
 .rule-set-extracted-overview {
   display: grid;
   gap: 12px;
@@ -1566,6 +1634,16 @@ button:disabled {
   .rule-set-extracted-overview > header {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .rule-set-next-step {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .rule-set-next-step-action {
+    width: 100%;
+    box-sizing: border-box;
   }
 
   .rule-set-confirmation {

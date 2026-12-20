@@ -73,6 +73,9 @@ const {
 const canReview = computed(() =>
   session.value.roles.includes("RULE_REVIEWER"),
 );
+const canPublish = computed(() =>
+  session.value.roles.includes("RULE_PUBLISHER"),
+);
 const selectedKey = computed(() =>
   selected.value
     ? `${selected.value.rule_set_id}:${selected.value.province}`
@@ -400,6 +403,92 @@ const highRiskReviewComplete = computed(
     (selected.value?.readiness.high_risk_passed_count ?? 0) >=
       (selected.value?.readiness.high_risk_count ?? 0),
 );
+type RuleSetNextStep = {
+  kind: "review" | "confirm" | "publish" | "activate" | "done";
+  title: string;
+  description: string;
+  actionLabel: string;
+  href: string;
+};
+const ruleSetNextStep = computed<RuleSetNextStep | null>(() => {
+  const current = detail.value;
+  if (!current) return null;
+  const view = current.view;
+  const readiness = view.readiness;
+  const remainingHighRisk = Math.max(
+    0,
+    readiness.high_risk_count - readiness.high_risk_passed_count,
+  );
+  const query = new URLSearchParams({
+    batch_id: view.batch_id,
+    doc_id: view.doc_id,
+  });
+  const publishGuideURL =
+    `/admin/charter-rule-review.html?${query}#charter-approval`;
+
+  if (view.status === "PUBLISHED") {
+    if (remainingHighRisk > 0) {
+      return {
+        kind: "review",
+        title: "规则集已发布，仍需完成人工复核",
+        description: canReview.value
+          ? `还有 ${remainingHighRisk} 条规则需要人工复核，完成后才能启用省份。`
+          : `还有 ${remainingHighRisk} 条规则需要人工复核，当前账号没有规则审核员权限。`,
+        actionLabel: "完成规则人工复核",
+        href: "#rule-set-high-risk-review",
+      };
+    }
+    if (readiness.activation_status === "ACTIVE") {
+      return {
+        kind: "done",
+        title: "当前省份已启用",
+        description: "当前规则集已发布，且当前省份已经启用。",
+        actionLabel: "当前省份已启用",
+        href: "",
+      };
+    }
+    return {
+      kind: "activate",
+      title: "规则集已发布",
+      description: `下一步前往规则审核页启用${view.province}。`,
+      actionLabel: "前往启用省份",
+      href: publishGuideURL,
+    };
+  }
+
+  if (view.status !== "REVIEW_READY") return null;
+  if (remainingHighRisk > 0) {
+    return {
+      kind: "review",
+      title: "完成规则人工复核",
+      description: canReview.value
+        ? `还有 ${remainingHighRisk} 条规则需要人工复核，完成后才能继续发布流程。`
+        : `还有 ${remainingHighRisk} 条规则需要人工复核，当前账号没有规则审核员权限。`,
+      actionLabel: "完成规则人工复核",
+      href: "#rule-set-high-risk-review",
+    };
+  }
+  if (!view.view_confirmed) {
+    return {
+      kind: "confirm",
+      title: "完成发布前查看确认",
+      description: canReview.value
+        ? "请核对当前规则集内容和执行快照，并完成发布前查看确认。"
+        : "需要规则审核员完成发布前查看确认。",
+      actionLabel: "完成发布前查看确认",
+      href: "#rule-set-view-confirmation",
+    };
+  }
+  return {
+    kind: "publish",
+    title: "可以发布规则集",
+    description:
+      `下一步发布整个规则集，覆盖 ${view.selected_provinces.length} 个省份。`,
+    actionLabel:
+      `前往发布整个规则集（覆盖 ${view.selected_provinces.length} 个省份）`,
+    href: publishGuideURL,
+  };
+});
 const filteredUniversities = computed(() => {
   const keyword = universityQuery.value.trim().toLocaleLowerCase("zh-CN");
   if (!keyword) return options.value.universities;
@@ -1368,6 +1457,70 @@ function formatTime(value: string | null): string {
           </span>
         </div>
 
+        <section
+          v-if="ruleSetNextStep"
+          class="rule-set-next-step"
+          :data-kind="ruleSetNextStep.kind"
+        >
+          <div>
+            <span class="panel-kicker">下一步</span>
+            <h3>{{ ruleSetNextStep.title }}</h3>
+            <p>{{ ruleSetNextStep.description }}</p>
+            <div class="rule-set-next-step-steps">
+              <span
+                :data-done="
+                  detail.view.readiness.high_risk_passed_count >=
+                  detail.view.readiness.high_risk_count
+                "
+              >
+                规则人工复核
+                {{ detail.view.readiness.high_risk_passed_count }} /
+                {{ detail.view.readiness.high_risk_count }}
+              </span>
+              <span :data-done="detail.view.view_confirmed">
+                发布前查看确认
+              </span>
+              <span
+                :data-done="detail.view.status === 'PUBLISHED'"
+              >
+                发布规则集
+              </span>
+              <span
+                :data-done="
+                  detail.view.readiness.activation_status ===
+                  'ACTIVE'
+                "
+              >
+                启用省份
+              </span>
+            </div>
+            <small
+              v-if="
+                !canPublish &&
+                ['publish', 'activate'].includes(
+                  ruleSetNextStep.kind,
+                )
+              "
+            >
+              当前账号没有规则发布员权限，发布和启用需由规则发布员完成。
+            </small>
+          </div>
+          <a
+            v-if="ruleSetNextStep.href"
+            class="admin-primary-button rule-set-next-step-action"
+            :href="ruleSetNextStep.href"
+          >
+            {{ ruleSetNextStep.actionLabel }}
+          </a>
+          <span
+            v-else
+            class="admin-status"
+            data-tone="success"
+          >
+            {{ ruleSetNextStep.actionLabel }}
+          </span>
+        </section>
+
         <section class="rule-set-extracted-overview">
           <header>
             <div>
@@ -1490,6 +1643,7 @@ function formatTime(value: string | null): string {
         </section>
 
         <article
+          id="rule-set-high-risk-review"
           v-if="
             ['REVIEW_READY', 'PUBLISHED'].includes(detail.view.status) &&
             detail.view.readiness.high_risk_count > 0
@@ -1550,6 +1704,7 @@ function formatTime(value: string | null): string {
         </article>
 
         <article
+          id="rule-set-view-confirmation"
           v-if="detail.view.status === 'REVIEW_READY'"
           class="rule-set-confirmation"
         >

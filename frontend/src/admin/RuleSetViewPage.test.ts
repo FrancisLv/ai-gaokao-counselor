@@ -443,6 +443,13 @@ describe("rule set view page", () => {
     await wrapper.get(".rule-set-view-card").trigger("click");
     await flushPromises();
 
+    const initialNextStep = wrapper.get(".rule-set-next-step");
+    expect(initialNextStep.text()).toContain("完成规则人工复核");
+    expect(
+      initialNextStep
+        .get(".rule-set-next-step-action")
+        .attributes("href"),
+    ).toBe("#rule-set-high-risk-review");
     expect(wrapper.text()).toContain("需确认特殊计划未投放 1");
     expect(wrapper.text()).toContain("1 条可执行规则 · 2 个专业组");
     const physicalGroup = wrapper
@@ -982,5 +989,125 @@ describe("rule set view page", () => {
       "dublin_college_foreign_language_min",
     );
     wrapper.unmount();
+  });
+
+  it("guides reviewed rules to whole-ruleset publishing and province activation", async () => {
+    const reviewedView = {
+      ...view,
+      rule_set_id: "rule-set-reviewed",
+      batch_id: "batch-reviewed",
+      doc_id: "doc-reviewed",
+      status: "REVIEW_READY",
+      selected_provinces: ["湖南", "北京"],
+      view_confirmed: true,
+      view_confirmed_by: "reviewer",
+      view_confirmed_at: "2026-12-20T10:00:00Z",
+      readiness: {
+        ...readiness,
+        high_risk_count: 0,
+        high_risk_passed_count: 0,
+        ready_for_publish: true,
+        ready_for_activation: false,
+        blocking_reasons: [],
+      },
+    };
+    let currentView = reviewedView;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-set-views?")) {
+          return jsonResponse({
+            items: [currentView],
+            options: {
+              application_years: [2025],
+              provinces: ["湖南", "北京"],
+              universities: [
+                {
+                  university_id: 2578,
+                  university_name: "中国农业大学",
+                },
+              ],
+            },
+          });
+        }
+        if (
+          url ===
+          "/v1/admin/charter-rule-set-views/rule-set-reviewed/provinces/%E6%B9%96%E5%8D%97"
+        ) {
+          return jsonResponse({
+            view: currentView,
+            rules: [],
+            not_applicable: [],
+            unsupported_special_plans: [],
+            blocked: [],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(RuleSetViewPage);
+    await flushPromises();
+    await wrapper.get(".rule-set-view-card").trigger("click");
+    await flushPromises();
+
+    const publishGuide = wrapper.get(".rule-set-next-step");
+    expect(publishGuide.text()).toContain("可以发布规则集");
+    expect(publishGuide.text()).toContain(
+      "当前账号没有规则发布员权限",
+    );
+    const publishLink = publishGuide.get(
+      ".rule-set-next-step-action",
+    );
+    expect(publishLink.text()).toContain(
+      "前往发布整个规则集（覆盖 2 个省份）",
+    );
+    const publishURL = new URL(
+      publishLink.attributes("href")!,
+      "http://localhost",
+    );
+    expect(publishURL.pathname).toBe(
+      "/admin/charter-rule-review.html",
+    );
+    expect(publishURL.searchParams.get("batch_id")).toBe(
+      "batch-reviewed",
+    );
+    expect(publishURL.searchParams.get("doc_id")).toBe(
+      "doc-reviewed",
+    );
+    expect(publishURL.hash).toBe("#charter-approval");
+    wrapper.unmount();
+
+    currentView = {
+      ...reviewedView,
+      status: "PUBLISHED",
+      readiness: {
+        ...reviewedView.readiness,
+        activation_status: "PENDING",
+        ready_for_activation: true,
+      },
+    };
+    const publishedWrapper = mount(RuleSetViewPage);
+    await flushPromises();
+    await publishedWrapper.get(".rule-set-view-card").trigger("click");
+    await flushPromises();
+
+    const activateGuide = publishedWrapper.get(
+      ".rule-set-next-step",
+    );
+    expect(activateGuide.text()).toContain("规则集已发布");
+    expect(
+      activateGuide.get(".rule-set-next-step-action").text(),
+    ).toContain("前往启用省份");
+    expect(
+      activateGuide
+        .get(".rule-set-next-step-action")
+        .attributes("href"),
+    ).toContain("#charter-approval");
+    publishedWrapper.unmount();
   });
 });
