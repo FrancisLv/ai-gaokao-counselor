@@ -1852,11 +1852,97 @@ func (p *PostgresAdmin) PublishCharterRuleSet(
 	); err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
+	if err := markCharterRevisionPublished(
+		ctx,
+		tx,
+		ruleSet.DocID,
+	); err != nil {
+		return CharterRuleSetReadiness{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return CharterRuleSetReadiness{}, err
 	}
 	ruleSet.Status = "PUBLISHED"
 	return p.charterRuleSetReadiness(ctx, ruleSet)
+}
+
+func markCharterRevisionPublished(
+	ctx context.Context,
+	tx pgx.Tx,
+	docID string,
+) error {
+	revisionID, err := charterRuleSetRevisionID(docID)
+	if err != nil {
+		return err
+	}
+	var revisionStatus string
+	err = tx.QueryRow(ctx, `
+		SELECT status
+		FROM charter_revision
+		WHERE revision_id = $1::uuid
+		FOR UPDATE`,
+		revisionID,
+	).Scan(&revisionStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch revisionStatus {
+	case "REVIEW_READY", "REVIEWING", "PUBLISHED":
+	default:
+		return ErrAdminConflict
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE charter_revision
+		SET status = 'PUBLISHED'
+		WHERE revision_id = $1::uuid`,
+		revisionID,
+	); err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(ctx, `
+		UPDATE charter_import_item
+		SET status = 'PUBLISHED',
+		    error_code = '',
+		    error_message = ''
+		WHERE revision_id = $1::uuid
+		  AND status NOT IN ('VOIDED', 'SUPERSEDED')
+		RETURNING import_id`,
+		revisionID,
+	)
+	if err != nil {
+		return err
+	}
+	importIDs := []string{}
+	for rows.Next() {
+		var importID string
+		if err := rows.Scan(&importID); err != nil {
+			rows.Close()
+			return err
+		}
+		if !slices.Contains(importIDs, importID) {
+			importIDs = append(importIDs, importID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, importID := range importIDs {
+		if err := refreshCharterImportBatchStatusWithQuerier(
+			ctx,
+			tx,
+			importID,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func insertManualExclusionsForRuleSet(

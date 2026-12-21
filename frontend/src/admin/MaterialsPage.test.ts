@@ -74,6 +74,59 @@ afterEach(() => {
 });
 
 describe("charter materials admin", () => {
+  it("shows a published charter as published rather than waiting for review", async () => {
+    const revisionID = "00000000-0000-0000-0000-000000000041";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/charter-imports?")) {
+          return jsonResponse({
+            imports: [
+              {
+                import_id: "charter_import_cccccccccccccccc",
+                source_channel: "MANUAL_UPLOAD",
+                manifest_sha256: "c".repeat(64),
+                status: "PUBLISHED",
+                created_by: "reviewer",
+                created_at: "2026-12-20T10:00:00Z",
+                file_count: 1,
+                university_names: ["北京工业大学"],
+                document_titles: ["北京工业大学2025年本科招生章程"],
+                materials: [
+                  {
+                    charter_id: "00000000-0000-0000-0000-000000000042",
+                    revision_id: revisionID,
+                    file_name: "北京工业大学2025年本科招生章程.txt",
+                    title: "北京工业大学2025年本科招生章程",
+                    university_id: 1001,
+                    university_name: "北京工业大学",
+                    application_year: 2025,
+                    status: "PUBLISHED",
+                    created_at: "2026-12-20T10:00:00Z",
+                    is_current: true,
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(MaterialsPage, { attachTo: document.body });
+    await flushPromises();
+
+    expect(wrapper.find(".material-batch-card").text()).toContain("已发布");
+    expect(wrapper.find(".material-batch-card").text()).not.toContain(
+      "待审核",
+    );
+    wrapper.unmount();
+  });
+
   it("shows one current material and keeps replaced revisions in history", async () => {
     const charterID = "00000000-0000-0000-0000-000000000020";
     vi.stubGlobal(

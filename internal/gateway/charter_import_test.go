@@ -121,6 +121,42 @@ func TestCharterImportBatchStatusMarksFullySupersededAsSuperseded(t *testing.T) 
 	}
 }
 
+func TestCharterImportBatchStatusTracksPublishedItems(t *testing.T) {
+	tests := []struct {
+		name     string
+		statuses []string
+		want     string
+	}{
+		{
+			name:     "all published",
+			statuses: []string{"PUBLISHED", "PUBLISHED"},
+			want:     "PUBLISHED",
+		},
+		{
+			name:     "published and waiting for review",
+			statuses: []string{"PUBLISHED", "REVIEW_READY"},
+			want:     "REVIEW_READY",
+		},
+		{
+			name:     "all waiting for review",
+			statuses: []string{"REVIEW_READY"},
+			want:     "REVIEW_READY",
+		},
+		{
+			name:     "published with failure",
+			statuses: []string{"PUBLISHED", "FAILED"},
+			want:     "PARTIAL",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := charterImportBatchStatus(test.statuses); got != test.want {
+				t.Fatalf("status = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestRetryableFailedCharterImportOnlyRetriesEmptyFailure(t *testing.T) {
 	if !retryableFailedCharterImport(CharterImportBatch{Status: "FAILED"}) {
 		t.Fatal("empty FAILED import should be retryable")

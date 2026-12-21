@@ -904,6 +904,7 @@ function nextStepMessage(status: string): string {
       OCR_PENDING: "下一步：补充可识别文本后重新解析",
       EXTRACTING: "正在抽取规则，完成后可进入规则审核",
       REVIEW_READY: "已完成抽取，下一步进入规则审核",
+      PUBLISHED: "规则集已发布，可进入规则集查看页启用省份",
       PARTIAL: "存在失败文件，下一步重试失败抽取",
       FAILED: "材料处理失败，请先处理文件错误",
       VOIDED: "该修订版已作废",

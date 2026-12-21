@@ -1648,7 +1648,15 @@ func (p *PostgresCharterImports) refreshCharterImportBatchStatus(
 	ctx context.Context,
 	importID string,
 ) error {
-	rows, err := p.pool.Query(ctx, `
+	return refreshCharterImportBatchStatusWithQuerier(ctx, p.pool, importID)
+}
+
+func refreshCharterImportBatchStatusWithQuerier(
+	ctx context.Context,
+	q charterSnapshotQuerier,
+	importID string,
+) error {
+	rows, err := q.Query(ctx, `
 		SELECT status FROM charter_import_item
 		WHERE import_id = $1
 		ORDER BY item_index`,
@@ -1675,7 +1683,7 @@ func (p *PostgresCharterImports) refreshCharterImportBatchStatus(
 	if status == "SUPERSEDED" {
 		return nil
 	}
-	_, err = p.pool.Exec(ctx, `
+	_, err = q.Exec(ctx, `
 		UPDATE charter_import_batch
 		SET status = $2, updated_at = NOW()
 		WHERE import_id = $1`,
@@ -2008,9 +2016,25 @@ func charterImportBatchStatus(statuses []string) string {
 	hasFailed := false
 	failedCount := 0
 	allSuperseded := len(statuses) > 0
+	allPublished := len(statuses) > 0
+	allPublishedOrReviewReady := len(statuses) > 0
 	for _, status := range statuses {
+		if status != "PUBLISHED" {
+			allPublished = false
+		}
+		if status != "PUBLISHED" && status != "REVIEW_READY" {
+			allPublishedOrReviewReady = false
+		}
 		switch status {
 		case "SUPERSEDED":
+		case "REVIEW_READY":
+			allParsed = false
+			allOcr = false
+			allSuperseded = false
+		case "PUBLISHED":
+			allParsed = false
+			allOcr = false
+			allSuperseded = false
 		case "UNVERIFIED_SOURCE":
 			hasUnverified = true
 			allParsed = false
@@ -2048,6 +2072,12 @@ func charterImportBatchStatus(statuses []string) string {
 			return "FAILED"
 		}
 		return "PARTIAL"
+	}
+	if allPublished {
+		return "PUBLISHED"
+	}
+	if allPublishedOrReviewReady {
+		return "REVIEW_READY"
 	}
 	if allParsed {
 		return "PARSED"
