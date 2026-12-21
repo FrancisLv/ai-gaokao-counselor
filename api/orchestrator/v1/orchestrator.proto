@@ -370,7 +370,7 @@ message GetGlobalHealthPrerequisiteStateRequest {
 
 message SubmitGlobalHealthPrerequisiteAnswerRequest {
   common.v1.Trace trace = 1;
-  string answer = 2;
+  string answer = 2; // NONE / PRESENT / UNSURE / CLEAR
   string idempotency_key = 3;
 }
 
@@ -693,6 +693,8 @@ message RunViewReply {
   string parent_result_version = 20;
   string conversation_answer = 21;
   string data_revision_set_id = 22;
+  bool personalized_content_blocked = 23;
+  string personalized_content_block_reason = 24;
 }
 
 message SessionRunView {
@@ -816,6 +818,8 @@ message WishlistDraft {
 
 message WishlistDraftReply {
   optional WishlistDraft draft = 1;
+  bool personalized_content_blocked = 2;
+  string personalized_content_block_reason = 3;
 }
 
 message ListWishlistsRequest {
@@ -845,10 +849,14 @@ message WishlistSummary {
 
 message ListWishlistsReply {
   repeated WishlistSummary wishlists = 1;
+  bool personalized_content_blocked = 2;
+  string personalized_content_block_reason = 3;
 }
 
 message WishlistHistoryReply {
   repeated WishlistDraft drafts = 1;
+  bool personalized_content_blocked = 2;
+  string personalized_content_block_reason = 3;
 }
 
 message RestoreWishlistDraftVersionRequest {

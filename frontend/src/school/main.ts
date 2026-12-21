@@ -1,11 +1,17 @@
 import "../style.css";
 
 import {
+  getGlobalHealthPrerequisiteState,
   getRun,
   getWishlistDraft,
   GatewayError,
 } from "../api/gateway";
-import type { ReportMajor, WishlistDraftGroup } from "../api/types";
+import { renderBlockedGlobalHealthReport } from "../report/health";
+import type {
+  GlobalHealthPrerequisiteView,
+  ReportMajor,
+  WishlistDraftGroup,
+} from "../api/types";
 import {
   candidateSections,
   candidateIntroduction,
@@ -35,6 +41,16 @@ async function loadSchool(): Promise<void> {
   root.innerHTML = '<div class="loading-page">正在读取学校推荐详情…</div>';
   try {
     const run = await getRun(runId);
+    if (run.personalizedContentBlocked) {
+      let health = null;
+      try {
+        health = await getGlobalHealthPrerequisiteState();
+      } catch {
+        // 保留受控阻断页与账户纠正入口。
+      }
+      root.innerHTML = renderBlockedGlobalHealthReport(health);
+      return;
+    }
     if (!run.formalResult) {
       renderError("该结果不是 V1_FORMAL 正式报告。");
       return;
@@ -47,9 +63,20 @@ async function loadSchool(): Promise<void> {
     const candidate = candidateSections(run).find(
       (item) => item.sectionKey === sectionKey,
     );
-    const draft = await getWishlistDraft(run.formalResult.resultVersion).catch(
-      () => null,
-    );
+    const draftRead = await getWishlistDraft(
+      run.formalResult.resultVersion,
+    ).catch(() => null);
+    if (draftRead?.personalizedContentBlocked) {
+      let health: GlobalHealthPrerequisiteView | null = null;
+      try {
+        health = await getGlobalHealthPrerequisiteState();
+      } catch {
+        // 状态读取失败不阻断停止展示。
+      }
+      root.innerHTML = renderBlockedGlobalHealthReport(health);
+      return;
+    }
+    const draft = draftRead?.draft ?? null;
     const draftGroup = mergeDraftWithDefaults([section], draft)[0];
     renderSchool(runId, section, candidate, draftGroup);
   } catch (cause) {

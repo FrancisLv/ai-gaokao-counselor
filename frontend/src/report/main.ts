@@ -1,13 +1,16 @@
 import "../style.css";
 
 import {
+  getGlobalHealthPrerequisiteState,
   getRun,
   getWishlistDraft,
   GatewayError,
   previewWishlistDraftRisk,
   saveWishlistDraft,
 } from "../api/gateway";
+import { renderBlockedGlobalHealthReport } from "./health";
 import type {
+  GlobalHealthPrerequisiteView,
   ReportEligibilityAdvisory,
   ReportMajor,
   RunView,
@@ -79,6 +82,16 @@ async function loadReport(): Promise<void> {
   root.innerHTML = '<div class="loading-page">正在读取已核验推荐报告…</div>';
   try {
     const run = await getRun(runId);
+    if (run.personalizedContentBlocked) {
+      let health: GlobalHealthPrerequisiteView | null = null;
+      try {
+        health = await getGlobalHealthPrerequisiteState();
+      } catch {
+        // 官方依据读取失败时仍保留受控停止页和账户纠正入口。
+      }
+      root.innerHTML = renderBlockedGlobalHealthReport(health);
+      return;
+    }
     if (!run.formalResult) {
       renderError(
         run.state === "SUCCEEDED"
@@ -89,7 +102,20 @@ async function loadReport(): Promise<void> {
     }
     let draft: WishlistDraft | null = null;
     try {
-      draft = await getWishlistDraft(run.formalResult.resultVersion);
+      const draftRead = await getWishlistDraft(
+        run.formalResult.resultVersion,
+      );
+      if (draftRead.personalizedContentBlocked) {
+        let health: GlobalHealthPrerequisiteView | null = null;
+        try {
+          health = await getGlobalHealthPrerequisiteState();
+        } catch {
+          // 状态读取失败不阻断停止展示。
+        }
+        root.innerHTML = renderBlockedGlobalHealthReport(health);
+        return;
+      }
+      draft = draftRead.draft;
     } catch (cause) {
       statusMessage =
         cause instanceof Error

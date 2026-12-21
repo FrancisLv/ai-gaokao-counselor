@@ -52,6 +52,11 @@ const globalHealthQuestion = computed(
 const globalHealthPolicy = computed(
   () => globalHealthQuestion.value?.policy ?? null,
 );
+const globalHealthHistoryBlocked = computed(
+  () =>
+    Boolean(chat.run?.personalizedContentBlocked) &&
+    chat.run?.state === "SUCCEEDED",
+);
 
 watch(
   () => chat.currentInterrupt?.interruptId,
@@ -873,15 +878,25 @@ function showConfirmationField(
             >
               <div class="card-heading">
                 <div>
-                  <h3>已停止生成个性化推荐</h3>
+                  <h3>
+                    {{
+                      globalHealthHistoryBlocked
+                        ? "历史推荐内容已隐藏"
+                        : "已停止生成个性化推荐"
+                    }}
+                  </h3>
                   <p>
-                    系统当前无法完成体检与录取资格核验，因此本次没有生成学校、专业、概率、排序或推荐报告。
+                    {{
+                      globalHealthHistoryBlocked
+                        ? "当前健康前置状态为停止推荐，因此没有展示学校、专业、概率、排序或其他历史个性化内容。"
+                        : "系统当前无法完成体检与录取资格核验，因此本次没有生成学校、专业、概率、排序或推荐报告。"
+                    }}
                   </p>
                 </div>
                 <span class="session-badge">健康前置</span>
               </div>
               <p class="global-health-boundary">
-                该状态不是医学诊断，也不是学校层面的录取结论。学生仍可继续使用政策问答、招生计划查询、学校信息和招生章程查看；具体体检结论请向学校招生办或医疗机构确认。
+                该状态不是医学诊断，也不是学校层面的录取结论。停止展示不会删除后台审计数据，也不会改写历史已发布结果。学生仍可继续使用政策问答、招生计划查询、学校信息和招生章程查看；具体体检结论请向学校招生办或医疗机构确认。
               </p>
               <section
                 v-if="globalHealthPolicy"
@@ -917,6 +932,12 @@ function showConfirmationField(
                 </a>
               </section>
               <div class="region-actions global-health-secondary-links">
+                <a
+                  class="primary-button"
+                  href="/account.html#global-health"
+                >
+                  前往账户纠正健康前置状态
+                </a>
                 <a
                   v-if="globalHealthPolicy?.officialUrl"
                   class="secondary-button"

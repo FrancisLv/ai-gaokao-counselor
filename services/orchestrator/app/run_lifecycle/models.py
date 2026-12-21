@@ -454,6 +454,27 @@ class WishlistSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class WishlistDraftReadResult:
+    draft: WishlistDraft | None
+    personalized_content_blocked: bool = False
+    personalized_content_block_reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class WishlistListReadResult:
+    wishlists: tuple[WishlistSummary, ...]
+    personalized_content_blocked: bool = False
+    personalized_content_block_reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class WishlistHistoryReadResult:
+    drafts: tuple[WishlistDraft, ...]
+    personalized_content_blocked: bool = False
+    personalized_content_block_reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class WishlistDeletionReceipt:
     deleted: bool
     request_id: str
@@ -509,6 +530,8 @@ class RunView:
     created_at: datetime
     updated_at: datetime
     expires_at: datetime
+    personalized_content_blocked: bool = False
+    personalized_content_block_reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)

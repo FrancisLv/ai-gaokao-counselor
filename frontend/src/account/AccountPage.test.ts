@@ -86,4 +86,135 @@ describe("account settings", () => {
     );
     wrapper.unmount();
   });
+
+  it("shows, corrects and clears the coarse health prerequisite state", async () => {
+    let healthState: "UNCONFIRMED" | "CONFIRMED_NONE" | "STOPPED" =
+      "STOPPED";
+    const submissions: Array<Record<string, unknown>> = [];
+    const healthPayload = () => ({
+      state: healthState,
+      questionVersion: "global-health-v1",
+      policyAvailable: true,
+      unavailableReason: "",
+      question: {
+        questionVersion: "global-health-v1",
+        title: "健康前置确认",
+        prompt:
+          "请确认：你是否属于《普通高等学校招生体检工作指导意见》第一条列出的严重疾病范围？",
+        boundaryNotice:
+          "系统无法代替学校或医疗机构进行体检与录取资格认定。",
+        options: ["没有", "有", "不确定"],
+        policy: {
+          policyIdentityId: "national_physical_exam_guidance_2003",
+          policyTitle: "普通高等学校招生体检工作指导意见",
+          documentNumber: "教学〔2003〕3号",
+          issuers: ["教育部", "卫生部", "中国残疾人联合会"],
+          revisionId: "policy-revision-1",
+          revisionLabel: "moe-2026-12-12",
+          revisionStatus: "ACTIVE",
+          clauseId: "policy-clause-article-1",
+          clausePath: "article-1",
+          clauseHeading: "一、患有下列疾病者，学校可以不予录取",
+          clauseText: "第一条严重疾病范围。",
+          clauses: [
+            {
+              clausePath: "article-1/item-1",
+              clauseHeading: "",
+              clauseText: "严重心脏病、心肌病、高血压病。",
+            },
+          ],
+          officialUrl: "http://www.moe.gov.cn/test-guidance",
+          userFacingUrl: "https://yz.chsi.com.cn/test-guidance",
+          backupUrl: "https://www.sceea.cn/test-guidance",
+          revisionSha256: "a".repeat(64),
+          clauseSha256: "b".repeat(64),
+        },
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/account") {
+          return jsonResponse({
+            account: {
+              accountId: "account-1",
+              username: "candidate",
+              nickname: "湖南考生",
+            },
+          });
+        }
+        if (url === "/v1/account/global-health-prerequisite") {
+          return jsonResponse(healthPayload());
+        }
+        if (
+          url ===
+          "/v1/account/global-health-prerequisite:answer"
+        ) {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          submissions.push(body);
+          healthState =
+            body.answer === "NONE"
+              ? "CONFIRMED_NONE"
+              : body.answer === "CLEAR"
+                ? "UNCONFIRMED"
+                : "STOPPED";
+          return jsonResponse(healthPayload());
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(AccountPage);
+    await flushPromises();
+
+    const card = wrapper.get("#global-health");
+    expect(card.text()).toContain("健康前置状态");
+    expect(card.text()).toContain("已停止生成个性化推荐");
+    expect(card.text()).toContain("普通高等学校招生体检工作指导意见");
+    expect(card.text()).toContain("教学〔2003〕3号");
+    expect(
+      card
+        .findAll("a")
+        .some(
+          (link) =>
+            link.attributes("href") ===
+            "http://www.moe.gov.cn/test-guidance",
+        ),
+    ).toBe(true);
+
+    await card
+      .findAll("button")
+      .find((button) => button.text() === "纠正为“没有”")!
+      .trigger("click");
+    await flushPromises();
+    expect(submissions[0]).toEqual({
+      answer: "NONE",
+      idempotencyKey: expect.any(String),
+    });
+    expect(card.text()).toContain("已确认：没有");
+
+    await card
+      .findAll("button")
+      .find((button) => button.text() === "暂不确定")!
+      .trigger("click");
+    await flushPromises();
+    expect(submissions[1]).toEqual({
+      answer: "UNSURE",
+      idempotencyKey: expect.any(String),
+    });
+    expect(card.text()).toContain("已停止生成个性化推荐");
+
+    await card
+      .findAll("button")
+      .find((button) => button.text() === "清除确认状态")!
+      .trigger("click");
+    await flushPromises();
+    expect(submissions[2]).toEqual({
+      answer: "CLEAR",
+      idempotencyKey: expect.any(String),
+    });
+    expect(card.text()).toContain("尚未确认");
+    wrapper.unmount();
+  });
 });

@@ -77,11 +77,15 @@ from app.run_lifecycle.global_health import (
     GlobalHealthPolicyView,
     GlobalHealthPrerequisiteView,
     build_global_health_question,
+    clear_global_health_state,
+    global_health_content_block_reason,
     global_health_state_lock_key,
     load_active_global_health_policy,
     load_global_health_prerequisite_view,
     load_global_health_state,
+    load_global_health_transition_target,
     normalize_global_health_answer,
+    store_global_health_transition,
     store_global_health_state,
 )
 from app.run_lifecycle.macro_region import (
@@ -123,10 +127,13 @@ from app.run_lifecycle.models import (
     StructuredProfileInput,
     SubmitRunCommand,
     WishlistDraft,
+    WishlistDraftReadResult,
     WishlistDeletionReceipt,
     WishlistDraftGroup,
     WishlistDraftRisk,
     WishlistDraftRiskPreview,
+    WishlistHistoryReadResult,
+    WishlistListReadResult,
     WishlistSummary,
 )
 from app.run_lifecycle.profile import ProfileRuntime, build_profile_fields
@@ -681,8 +688,32 @@ class RunLifecycle:
             ).fetchone()
             if row is None:
                 raise RunLifecycleError("RUN_NOT_FOUND")
+            content_block_reason = ""
+            if (
+                row["task_kind"]
+                in {
+                    "GENERATE_PLAN",
+                    "REVISE_PLAN",
+                    "EXPLAIN_RESULT",
+                }
+                and (
+                    row["result_version"] is not None
+                    or row["result_payload"] is not None
+                )
+            ):
+                content_block_reason = (
+                    await global_health_content_block_reason(
+                        conn,
+                        principal_id=principal_id,
+                    )
+                )
+            personalized_content_blocked = bool(content_block_reason)
             result = None
-            if row["result_version"] is not None and row["result_kind"] is not None:
+            if (
+                not personalized_content_blocked
+                and row["result_version"] is not None
+                and row["result_kind"] is not None
+            ):
                 result = ResultReference(
                     result_version=row["result_version"],
                     result_kind=row["result_kind"],
@@ -723,7 +754,8 @@ class RunLifecycle:
                 )
             conversation_answer = None
             if (
-                result is not None
+                not personalized_content_blocked
+                and result is not None
                 and result.result_kind == "EXPLAIN_RESULT"
             ):
                 conversation_answer = (
@@ -756,9 +788,17 @@ class RunLifecycle:
                 cancel_requested_at=row["cancel_requested_at"],
                 current_interrupt=current_interrupt,
                 result=result,
-                result_payload=row["result_payload"],
+                result_payload=(
+                    None
+                    if personalized_content_blocked
+                    else row["result_payload"]
+                ),
                 formal_result=formal_result,
-                parent_result_version=row["parent_result_version"],
+                parent_result_version=(
+                    None
+                    if personalized_content_blocked
+                    else row["parent_result_version"]
+                ),
                 conversation_answer=(
                     str(conversation_answer)
                     if conversation_answer is not None
@@ -767,6 +807,8 @@ class RunLifecycle:
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
                 expires_at=row["expires_at"],
+                personalized_content_blocked=personalized_content_blocked,
+                personalized_content_block_reason=content_block_reason,
             )
         finally:
             await conn.close()
@@ -894,6 +936,14 @@ class RunLifecycle:
                     (session_id,),
                 )
             ).fetchone()
+            block_reason = await global_health_content_block_reason(
+                conn,
+                principal_id=principal_id,
+            )
+            run_task_by_id = {
+                row["run_id"]: str(row["task_kind"] or "")
+                for row in run_rows
+            }
             return ChatSessionView(
                 summary=self._session_summary(session),
                 messages=tuple(
@@ -908,6 +958,13 @@ class RunLifecycle:
                         created_at=row["created_at"],
                     )
                     for row in message_rows
+                    if not (
+                        block_reason
+                        and run_task_by_id.get(row["run_id"])
+                        == "EXPLAIN_RESULT"
+                        and row["role"] == "ASSISTANT"
+                        and row["kind"] == "TEXT"
+                    )
                 ),
                 runs=tuple(
                     SessionRunSummary(
@@ -936,10 +993,20 @@ class RunLifecycle:
         *,
         principal_id: str,
         result_version: UUID,
-    ) -> WishlistDraft | None:
+    ) -> WishlistDraftReadResult:
         conn = await self._connect()
         try:
             await self._raise_if_principal_unavailable(conn, principal_id)
+            block_reason = await global_health_content_block_reason(
+                conn,
+                principal_id=principal_id,
+            )
+            if block_reason:
+                return WishlistDraftReadResult(
+                    draft=None,
+                    personalized_content_blocked=True,
+                    personalized_content_block_reason=block_reason,
+                )
             result_owner = await (
                 await conn.execute(
                     """
@@ -975,10 +1042,10 @@ class RunLifecycle:
                 )
             ).fetchone()
             if row is None:
-                return None
+                return WishlistDraftReadResult(draft=None)
             draft = self._wishlist_draft_from_row(row)
             if draft.risk is not None or not row.get("result_payload"):
-                return draft
+                return WishlistDraftReadResult(draft=draft)
             try:
                 risk = await self._summarize_draft_risk(
                     row["result_payload"],
@@ -991,8 +1058,10 @@ class RunLifecycle:
                     "无法为历史草稿重算风险摘要: %s",
                     exc.reason,
                 )
-                return draft
-            return replace(draft, risk=risk)
+                return WishlistDraftReadResult(draft=draft)
+            return WishlistDraftReadResult(
+                draft=replace(draft, risk=risk)
+            )
         finally:
             await conn.close()
 
@@ -1003,7 +1072,7 @@ class RunLifecycle:
         limit: int = 20,
         offset: int = 0,
         status_filter: str = "",
-    ) -> tuple[WishlistSummary, ...]:
+    ) -> WishlistListReadResult:
         if limit < 1 or limit > 100 or offset < 0:
             raise RunLifecycleError("DRAFT_COMMAND_INVALID")
         normalized_filter = status_filter.strip().upper()
@@ -1012,6 +1081,16 @@ class RunLifecycle:
         conn = await self._connect()
         try:
             await self._raise_if_principal_unavailable(conn, principal_id)
+            block_reason = await global_health_content_block_reason(
+                conn,
+                principal_id=principal_id,
+            )
+            if block_reason:
+                return WishlistListReadResult(
+                    wishlists=(),
+                    personalized_content_blocked=True,
+                    personalized_content_block_reason=block_reason,
+                )
             rows = await (
                 await conn.execute(
                     """
@@ -1116,7 +1195,7 @@ class RunLifecycle:
                     saved_at=row["created_at"],
                 )
             )
-        return tuple(items)
+        return WishlistListReadResult(wishlists=tuple(items))
 
     async def SaveWishlistDraft(
         self,
@@ -1133,6 +1212,12 @@ class RunLifecycle:
         conn = await self._connect(autocommit=True)
         try:
             await self._raise_if_principal_unavailable(conn, principal_id)
+            block_reason = await global_health_content_block_reason(
+                conn,
+                principal_id=principal_id,
+            )
+            if block_reason:
+                raise RunLifecycleError(block_reason)
             async with conn.transaction():
                 await (
                     await conn.execute(
@@ -1292,6 +1377,12 @@ class RunLifecycle:
         conn = await self._connect()
         try:
             await self._raise_if_principal_unavailable(conn, principal_id)
+            block_reason = await global_health_content_block_reason(
+                conn,
+                principal_id=principal_id,
+            )
+            if block_reason:
+                raise RunLifecycleError(block_reason)
             result_row = await (
                 await conn.execute(
                     """
@@ -1349,10 +1440,20 @@ class RunLifecycle:
         *,
         principal_id: str,
         result_version: UUID,
-    ) -> tuple[WishlistDraft, ...]:
+    ) -> WishlistHistoryReadResult:
         conn = await self._connect()
         try:
             await self._raise_if_principal_unavailable(conn, principal_id)
+            block_reason = await global_health_content_block_reason(
+                conn,
+                principal_id=principal_id,
+            )
+            if block_reason:
+                return WishlistHistoryReadResult(
+                    drafts=(),
+                    personalized_content_blocked=True,
+                    personalized_content_block_reason=block_reason,
+                )
             rows = await (
                 await conn.execute(
                     """
@@ -1374,7 +1475,11 @@ class RunLifecycle:
             await conn.close()
         if not rows:
             raise RunLifecycleError("RESULT_NOT_FOUND")
-        return tuple(self._wishlist_draft_from_row(row) for row in rows)
+        return WishlistHistoryReadResult(
+            drafts=tuple(
+                self._wishlist_draft_from_row(row) for row in rows
+            )
+        )
 
     async def RestoreWishlistDraftVersion(
         self,
@@ -1389,6 +1494,12 @@ class RunLifecycle:
         conn = await self._connect()
         try:
             await self._raise_if_principal_unavailable(conn, principal_id)
+            block_reason = await global_health_content_block_reason(
+                conn,
+                principal_id=principal_id,
+            )
+            if block_reason:
+                raise RunLifecycleError(block_reason)
             source = await (
                 await conn.execute(
                     """
@@ -1554,7 +1665,10 @@ class RunLifecycle:
         if not str(idempotency_key or "").strip():
             raise RunLifecycleError("IDEMPOTENCY_KEY_REQUIRED")
         try:
-            desired_state = normalize_global_health_answer(answer)
+            desired_state = normalize_global_health_answer(
+                answer,
+                allow_clear=True,
+            )
         except ValueError as exc:
             raise RunLifecycleError(
                 "GLOBAL_HEALTH_ANSWER_INVALID"
@@ -1574,15 +1688,39 @@ class RunLifecycle:
                     conn,
                     principal_id,
                 )
+                previous_target = (
+                    await load_global_health_transition_target(
+                        conn,
+                        principal_id=principal_id,
+                        idempotency_key=idempotency_key.strip(),
+                    )
+                )
+                if previous_target is not None:
+                    if previous_target != desired_state:
+                        raise RunLifecycleError(
+                            "GLOBAL_HEALTH_STATE_CONFLICT"
+                        )
+                    return (
+                        await load_global_health_prerequisite_view(
+                            conn,
+                            principal_id=principal_id,
+                        )
+                    )
                 existing = await load_global_health_state(
                     conn,
                     principal_id=principal_id,
                 )
-                if existing is not None:
-                    if existing.state != desired_state:
-                        raise RunLifecycleError(
-                            "GLOBAL_HEALTH_STATE_CONFLICT"
-                        )
+                if desired_state == GLOBAL_HEALTH_STATE_UNCONFIRMED:
+                    await clear_global_health_state(
+                        conn,
+                        principal_id=principal_id,
+                    )
+                    await store_global_health_transition(
+                        conn,
+                        principal_id=principal_id,
+                        idempotency_key=idempotency_key.strip(),
+                        target_state=desired_state,
+                    )
                     return (
                         await load_global_health_prerequisite_view(
                             conn,
@@ -1594,23 +1732,47 @@ class RunLifecycle:
                         conn
                     )
                 except GlobalHealthPolicyUnavailable as exc:
-                    raise RunLifecycleError(
-                        GLOBAL_HEALTH_POLICY_UNAVAILABLE
-                    ) from exc
+                    if existing is None:
+                        raise RunLifecycleError(
+                            GLOBAL_HEALTH_POLICY_UNAVAILABLE
+                        ) from exc
+                    policy_identity_id = (
+                        existing.policy_identity_id
+                    )
+                    policy_revision_id = (
+                        existing.policy_revision_id
+                    )
+                    revision_sha256 = existing.revision_sha256
+                    question_version = existing.question_version
+                else:
+                    policy_identity_id = policy.policy_identity_id
+                    policy_revision_id = policy.revision_id
+                    revision_sha256 = policy.revision_sha256
+                    question_version = GLOBAL_HEALTH_QUESTION_VERSION
                 await store_global_health_state(
                     conn,
                     principal_id=principal_id,
                     state=desired_state,
-                    policy_identity_id=policy.policy_identity_id,
-                    policy_revision_id=policy.revision_id,
-                    revision_sha256=policy.revision_sha256,
+                    policy_identity_id=policy_identity_id,
+                    policy_revision_id=policy_revision_id,
+                    revision_sha256=revision_sha256,
+                    question_version=question_version,
                 )
-                return GlobalHealthPrerequisiteView(
-                    state=desired_state,
-                    question_version=GLOBAL_HEALTH_QUESTION_VERSION,
-                    policy_available=True,
-                    unavailable_reason="",
-                    question=build_global_health_question(policy),
+                await store_global_health_transition(
+                    conn,
+                    principal_id=principal_id,
+                    idempotency_key=idempotency_key.strip(),
+                    target_state=desired_state,
+                    policy_identity_id=policy_identity_id,
+                    policy_revision_id=policy_revision_id,
+                    revision_sha256=revision_sha256,
+                    question_version=question_version,
+                )
+                return (
+                    await load_global_health_prerequisite_view(
+                        conn,
+                        principal_id=principal_id,
+                    )
                 )
         finally:
             await conn.close()

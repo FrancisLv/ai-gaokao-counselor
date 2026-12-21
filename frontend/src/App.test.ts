@@ -308,6 +308,7 @@ describe("服务端自然语言采集", () => {
     expect(wrapper.find(".intake-form").exists()).toBe(false);
     wrapper.unmount();
   });
+
 });
 
 describe("conversation-first plan flow", () => {
@@ -1251,6 +1252,68 @@ describe("全局健康前置确认", () => {
     expect(
       wrapper.find('textarea[aria-label="输入消息"]').exists(),
     ).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("在停止状态下隐藏历史推荐内容并提供账户纠正入口", async () => {
+    history.replaceState({}, "", "/?run=run-historical-blocked");
+    const run = {
+      ...formalRunView(),
+      runId: "run-historical-blocked",
+      state: "SUCCEEDED",
+      stage: "FORMAL_READY",
+      stateVersion: 6,
+      formalResult: undefined,
+      personalizedContentBlocked: true,
+      personalizedContentBlockReason:
+        "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+      conversationAnswer: "",
+    };
+    const baseFetch = routeFetch({ run });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (
+          String(input) ===
+          "/v1/account/global-health-prerequisite"
+        ) {
+          return jsonResponse(globalHealthStatePayload("STOPPED"));
+        }
+        return baseFetch(input, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const blocked = wrapper.get(".global-health-blocked-card");
+    expect(blocked.text()).toContain("历史推荐内容已隐藏");
+    expect(blocked.text()).toContain("不会删除后台审计数据");
+    expect(blocked.text()).toContain(
+      "没有展示学校、专业、概率、排序",
+    );
+    expect(
+      blocked
+        .findAll("a")
+        .some(
+          (link) =>
+            link.text().includes("纠正健康前置状态") &&
+            link.attributes("href") ===
+              "/account.html#global-health",
+        ),
+    ).toBe(true);
+    expect(
+      blocked
+        .findAll("a")
+        .some(
+          (link) =>
+            link.text() === "查看官方体检政策原文" &&
+            link.attributes("href") ===
+              "http://www.moe.gov.cn/test-guidance",
+        ),
+    ).toBe(true);
+    expect(wrapper.text()).not.toContain("正式推荐方案已生成");
+    expect(wrapper.find(".report-card").exists()).toBe(false);
     wrapper.unmount();
   });
 });

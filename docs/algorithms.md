@@ -698,6 +698,22 @@ payload 包含问题版本、边界说明、三个选项、官方政策标题、
 严重疾病与例外条款和权威原文链接。回答在同一事务内写回主体状态并消费 interrupt；
 系统不使用模型生成疾病清单或政策正文。
 
+主体可在账户设置中纠正或清除状态：提交 `NONE` 写入 `CONFIRMED_NONE`，提交
+`PRESENT` / `UNSURE` 统一写入 `STOPPED`，提交 `CLEAR` 删除当前状态并回到
+`UNCONFIRMED`。每次更新在主体级 advisory lock 下执行，并以
+`principal_global_health_prerequisite_transition` 记录幂等键与粗粒度目标状态；
+同一幂等键对应不同目标状态时返回 `GLOBAL_HEALTH_STATE_CONFLICT`，不保存具体触发
+答案、病名、诊断、病历或治疗信息。
+
+当主体处于 `STOPPED` 时，个性化任务读取 `GetRun` 只返回运行身份和受控
+`personalized_content_blocked=true` 标记，不返回 `formal_result`、算法预览、
+解释答案或原始结果载荷；`ListWishlists`、`GetWishlistDraft` 和
+`ListWishlistHistory` 同样返回阻断标记并清空列表/草稿，保存前风险预览、保存草稿与
+恢复版本在算法/内容读取前失败关闭。会话读取会过滤来自 `EXPLAIN_RESULT` 的助手
+解释正文。以上限制只作用于读取投影，不删除或改写 `run_result`、正式报告、志愿表
+草稿和审计记录；主体纠正为 `CONFIRMED_NONE` 后，同一历史内容从原存储恢复查看，
+无需重新生成。`POLICY_QA` 等非个性化接口不受该历史展示限制。
+
 ### 10.1 派生事实校验口径
 
 概率、位次、效用、滑档率和期望满意度等派生 Claim 不读取章程原文作真值，而是通过

@@ -13,6 +13,241 @@ from test_run_lifecycle_algorithm_preview import FakeAlgoClient
 class GlobalHealthPrerequisiteGateTests(RunLifecyclePostgresTest):
     auto_confirm_global_health = False
 
+    async def test_health_state_can_be_corrected_and_cleared(
+        self,
+    ) -> None:
+        from app.run_lifecycle import RunLifecycle, RunLifecycleError
+
+        await self.seed_release()
+        await self.seed_global_health_policy()
+        lifecycle = RunLifecycle(self.dsn)
+        self.addAsyncCleanup(lifecycle.close)
+        principal_id = "principal-health-correction"
+
+        initial = await lifecycle.GetGlobalHealthPrerequisiteState(
+            principal_id=principal_id,
+        )
+        self.assertEqual(initial.state, "UNCONFIRMED")
+
+        confirmed = await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="NONE",
+            idempotency_key="health-correction-none-1",
+        )
+        self.assertEqual(confirmed.state, "CONFIRMED_NONE")
+
+        stopped = await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="UNSURE",
+            idempotency_key="health-correction-stop",
+        )
+        self.assertEqual(stopped.state, "STOPPED")
+
+        corrected = await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="NONE",
+            idempotency_key="health-correction-none-2",
+        )
+        self.assertEqual(corrected.state, "CONFIRMED_NONE")
+
+        with self.assertRaises(RunLifecycleError) as conflict:
+            await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+                principal_id=principal_id,
+                answer="PRESENT",
+                idempotency_key="health-correction-none-2",
+            )
+        self.assertEqual(
+            conflict.exception.reason,
+            "GLOBAL_HEALTH_STATE_CONFLICT",
+        )
+
+        cleared = await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="CLEAR",
+            idempotency_key="health-correction-clear",
+        )
+        self.assertEqual(cleared.state, "UNCONFIRMED")
+
+        conn = await self._connect()
+        try:
+            state_count = await (
+                await conn.execute(
+                    """
+                    SELECT COUNT(*) AS count
+                    FROM principal_global_health_prerequisite_state
+                    WHERE principal_id = %s
+                    """,
+                    (principal_id,),
+                )
+            ).fetchone()
+            transitions = await (
+                await conn.execute(
+                    """
+                    SELECT target_state
+                    FROM principal_global_health_prerequisite_transition
+                    WHERE principal_id = %s
+                    ORDER BY created_at, idempotency_key
+                    """,
+                    (principal_id,),
+                )
+            ).fetchall()
+        finally:
+            await conn.close()
+        self.assertEqual(state_count["count"], 0)
+        self.assertEqual(
+            {row["target_state"] for row in transitions},
+            {"CONFIRMED_NONE", "STOPPED", "UNCONFIRMED"},
+        )
+        serialized = json.dumps(
+            [dict(row) for row in transitions],
+            ensure_ascii=False,
+            default=str,
+        )
+        self.assertNotIn("PRESENT", serialized)
+        self.assertNotIn("UNSURE", serialized)
+
+    async def test_stopped_state_hides_existing_report_and_correction_restores_it(
+        self,
+    ) -> None:
+        from app.run_lifecycle import (
+            GlobalHealthPrerequisiteAnswer,
+            ResumeRunCommand,
+            RunLifecycle,
+        )
+        from app.run_lifecycle.worker import RunLifecycleWorker
+
+        await self.seed_release()
+        await self.seed_global_health_policy()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            worker_owner="worker-health-history-toggle",
+            algo_client=FakeAlgoClient(),
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        worker = RunLifecycleWorker(lifecycle, poll_interval=0.01)
+        await worker.start()
+        self.addAsyncCleanup(worker.stop)
+
+        principal_id = "principal-health-history-toggle"
+        submitted = await self._submit_plan(
+            lifecycle,
+            principal_id=principal_id,
+            suffix="history-toggle",
+        )
+        confirmation = await self._wait_for_interrupt(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+            kind="PROFILE_CONFIRM",
+        )
+        await self._confirm_profile(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+            waiting=confirmation,
+            suffix="history-toggle",
+        )
+        health = await self._wait_for_interrupt(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+            kind="GLOBAL_HEALTH_PREREQUISITE",
+        )
+        await lifecycle.ResumeRun(
+            ResumeRunCommand(
+                principal_id=principal_id,
+                run_id=submitted.run_id,
+                interrupt_id=health.current_interrupt.interrupt_id,
+                expected_state_version=health.state_version,
+                profile_version=UUID(
+                    health.current_interrupt.payload["profile_version"]
+                ),
+                answer=GlobalHealthPrerequisiteAnswer("NONE"),
+                idempotency_key="history-toggle-none",
+            )
+        )
+        completed = await self._wait_for_terminal(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+        )
+        self.assertEqual(completed.state, "SUCCEEDED")
+        self.assertIsNotNone(completed.formal_result)
+        original_result_version = completed.formal_result.result_version
+
+        conn = await self._connect()
+        try:
+            before = await (
+                await conn.execute(
+                    """
+                    SELECT payload
+                    FROM run_result
+                    WHERE result_version = %s
+                    """,
+                    (original_result_version,),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+
+        await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="UNSURE",
+            idempotency_key="history-toggle-stop",
+        )
+        blocked = await lifecycle.GetRun(
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+        )
+        self.assertTrue(blocked.personalized_content_blocked)
+        self.assertEqual(
+            blocked.personalized_content_block_reason,
+            "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+        )
+        self.assertIsNone(blocked.formal_result)
+        self.assertIsNone(blocked.result)
+        self.assertIsNone(blocked.result_payload)
+        self.assertIsNone(blocked.conversation_answer)
+        self.assertEqual(blocked.state, "SUCCEEDED")
+
+        conn = await self._connect()
+        try:
+            stored_while_blocked = await (
+                await conn.execute(
+                    """
+                    SELECT payload
+                    FROM run_result
+                    WHERE result_version = %s
+                    """,
+                    (original_result_version,),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        self.assertEqual(
+            stored_while_blocked["payload"],
+            before["payload"],
+        )
+
+        await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="NONE",
+            idempotency_key="history-toggle-restore",
+        )
+        restored = await lifecycle.GetRun(
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+        )
+        self.assertFalse(restored.personalized_content_blocked)
+        self.assertEqual(restored.personalized_content_block_reason, "")
+        self.assertIsNotNone(restored.formal_result)
+        self.assertEqual(
+            restored.formal_result.result_version,
+            original_result_version,
+        )
+        self.assertEqual(restored.result_payload, before["payload"])
+
     async def test_health_question_appears_after_profile_confirmation(
         self,
     ) -> None:
@@ -389,6 +624,9 @@ class GlobalHealthPrerequisiteGateTests(RunLifecyclePostgresTest):
                     run_id=second.run_id,
                     kind="PROFILE_CONFIRM",
                 )
+                self.assertFalse(
+                    second_profile.personalized_content_blocked
+                )
                 await self._confirm_profile(
                     lifecycle,
                     principal_id=principal_id,
@@ -700,6 +938,8 @@ class GlobalHealthPrerequisiteGateTests(RunLifecyclePostgresTest):
         self.assertEqual(completed.state, "SUCCEEDED")
         self.assertEqual(len(retriever.queries), 1)
         self.assertIsNone(completed.current_interrupt)
+        self.assertFalse(completed.personalized_content_blocked)
+        self.assertIsNotNone(completed.result_payload)
 
     async def test_subject_health_api_reads_and_updates_coarse_state(
         self,
@@ -737,16 +977,20 @@ class GlobalHealthPrerequisiteGateTests(RunLifecyclePostgresTest):
             idempotency_key="health-api-none-2",
         )
         self.assertEqual(replayed.state, "CONFIRMED_NONE")
-        with self.assertRaises(RunLifecycleError) as conflict:
+        stopped_after_none = (
             await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
                 principal_id="principal-health-api-none",
                 answer="PRESENT",
-                idempotency_key="health-api-none-conflict",
+                idempotency_key="health-api-none-stop",
             )
-        self.assertEqual(
-            conflict.exception.reason,
-            "GLOBAL_HEALTH_STATE_CONFLICT",
         )
+        self.assertEqual(stopped_after_none.state, "STOPPED")
+        restored = await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id="principal-health-api-none",
+            answer="NONE",
+            idempotency_key="health-api-none-restore",
+        )
+        self.assertEqual(restored.state, "CONFIRMED_NONE")
 
         stopped = await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
             principal_id="principal-health-api-stop",
@@ -805,6 +1049,324 @@ class GlobalHealthPrerequisiteGateTests(RunLifecyclePostgresTest):
             unavailable.exception.reason,
             "GLOBAL_HEALTH_POLICY_UNAVAILABLE",
         )
+
+    async def test_stopped_state_hides_wishlists_and_correction_restores_them(
+        self,
+    ) -> None:
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            WishlistDraftGroup,
+        )
+        from app.run_lifecycle.worker import RunLifecycleWorker
+
+        await self.seed_release()
+        await self.seed_global_health_policy()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            worker_owner="worker-health-wishlist-toggle",
+            algo_client=FakeAlgoClient(),
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        worker = RunLifecycleWorker(lifecycle, poll_interval=0.01)
+        await worker.start()
+        self.addAsyncCleanup(worker.stop)
+
+        principal_id = "principal-health-wishlist-toggle"
+        completed = await self._complete_plan_with_health_answer(
+            lifecycle,
+            principal_id=principal_id,
+            suffix="health-wishlist-toggle",
+            answer="NONE",
+        )
+        result_version = completed.formal_result.result_version
+        groups = (
+            WishlistDraftGroup(
+                university_code="U001",
+                major_group="01",
+                major_codes=("M01",),
+            ),
+        )
+        first = await lifecycle.SaveWishlistDraft(
+            principal_id=principal_id,
+            result_version=result_version,
+            expected_version=0,
+            idempotency_key="health-wishlist-save",
+            groups=groups,
+        )
+
+        await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="PRESENT",
+            idempotency_key="health-wishlist-stop",
+        )
+
+        draft_read = await lifecycle.GetWishlistDraft(
+            principal_id=principal_id,
+            result_version=result_version,
+        )
+        self.assertTrue(draft_read.personalized_content_blocked)
+        self.assertEqual(
+            draft_read.personalized_content_block_reason,
+            "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+        )
+        self.assertIsNone(draft_read.draft)
+
+        list_read = await lifecycle.ListWishlists(
+            principal_id=principal_id,
+        )
+        self.assertTrue(list_read.personalized_content_blocked)
+        self.assertEqual(list_read.wishlists, ())
+
+        history_read = await lifecycle.ListWishlistHistory(
+            principal_id=principal_id,
+            result_version=result_version,
+        )
+        self.assertTrue(history_read.personalized_content_blocked)
+        self.assertEqual(history_read.drafts, ())
+
+        for action in (
+            lifecycle.SaveWishlistDraft(
+                principal_id=principal_id,
+                result_version=result_version,
+                expected_version=1,
+                idempotency_key="health-wishlist-save-blocked",
+                groups=groups,
+            ),
+            lifecycle.PreviewWishlistDraftRisk(
+                principal_id=principal_id,
+                result_version=result_version,
+                groups=groups,
+            ),
+            lifecycle.RestoreWishlistDraftVersion(
+                principal_id=principal_id,
+                result_version=result_version,
+                draft_version=1,
+                idempotency_key="health-wishlist-restore-blocked",
+            ),
+        ):
+            with self.assertRaises(RunLifecycleError) as blocked:
+                await action
+            self.assertEqual(
+                blocked.exception.reason,
+                "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+            )
+
+        conn = await self._connect()
+        try:
+            count = await (
+                await conn.execute(
+                    """
+                    SELECT COUNT(*) AS count
+                    FROM wishlist_draft_version
+                    WHERE principal_id = %s
+                      AND result_version = %s
+                    """,
+                    (principal_id, result_version),
+                )
+            ).fetchone()
+        finally:
+            await conn.close()
+        self.assertEqual(count["count"], 1)
+
+        await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="NONE",
+            idempotency_key="health-wishlist-restore-state",
+        )
+        restored_draft = await lifecycle.GetWishlistDraft(
+            principal_id=principal_id,
+            result_version=result_version,
+        )
+        self.assertFalse(restored_draft.personalized_content_blocked)
+        self.assertIsNotNone(restored_draft.draft)
+        self.assertEqual(
+            restored_draft.draft.draft_version_id,
+            first.draft_version_id,
+        )
+        restored_list = await lifecycle.ListWishlists(
+            principal_id=principal_id,
+        )
+        self.assertFalse(restored_list.personalized_content_blocked)
+        self.assertEqual(len(restored_list.wishlists), 1)
+        restored_history = await lifecycle.ListWishlistHistory(
+            principal_id=principal_id,
+            result_version=result_version,
+        )
+        self.assertFalse(
+            restored_history.personalized_content_blocked
+        )
+        self.assertEqual(len(restored_history.drafts), 1)
+
+    async def test_stopped_state_hides_explanation_until_state_is_corrected(
+        self,
+    ) -> None:
+        from app.run_lifecycle import (
+            RunLifecycle,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+        from app.run_lifecycle.worker import RunLifecycleWorker
+
+        await self.seed_release()
+        await self.seed_global_health_policy()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            auto_profile=True,
+            worker_owner="worker-health-explanation-toggle",
+            algo_client=FakeAlgoClient(),
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        worker = RunLifecycleWorker(lifecycle, poll_interval=0.01)
+        await worker.start()
+        self.addAsyncCleanup(worker.stop)
+
+        principal_id = "principal-health-explanation-toggle"
+        completed = await self._complete_plan_with_health_answer(
+            lifecycle,
+            principal_id=principal_id,
+            suffix="health-explanation-toggle",
+            answer="NONE",
+        )
+        explain = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id=principal_id,
+                session_id=completed.session_id,
+                task_kind="EXPLAIN_RESULT",
+                input=StructuredProfileInput(
+                    province="湖南",
+                    application_year=2025,
+                    category="物理类",
+                    batch="本科批",
+                    score=600,
+                    subjects=("物理", "化学", "生物"),
+                ),
+                parent_result_version=(
+                    completed.formal_result.result_version
+                ),
+                user_message="为什么推荐这所学校？",
+                idempotency_key="health-explanation-toggle-explain",
+            )
+        )
+        explained = await self._wait_for_terminal(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=explain.run_id,
+        )
+        self.assertEqual(explained.state, "SUCCEEDED")
+        self.assertEqual(explained.result.result_kind, "EXPLAIN_RESULT")
+        self.assertTrue(explained.conversation_answer)
+
+        await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="UNSURE",
+            idempotency_key="health-explanation-toggle-stop",
+        )
+        blocked = await lifecycle.GetRun(
+            principal_id=principal_id,
+            run_id=explain.run_id,
+        )
+        self.assertTrue(blocked.personalized_content_blocked)
+        self.assertIsNone(blocked.result)
+        self.assertIsNone(blocked.conversation_answer)
+        blocked_session = await lifecycle.GetSession(
+            principal_id=principal_id,
+            session_id=completed.session_id,
+        )
+        self.assertFalse(
+            any(
+                message.run_id == explain.run_id
+                and message.content == explained.conversation_answer
+                for message in blocked_session.messages
+            )
+        )
+
+        await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+            principal_id=principal_id,
+            answer="NONE",
+            idempotency_key="health-explanation-toggle-restore",
+        )
+        restored = await lifecycle.GetRun(
+            principal_id=principal_id,
+            run_id=explain.run_id,
+        )
+        self.assertFalse(restored.personalized_content_blocked)
+        self.assertEqual(restored.result.result_kind, "EXPLAIN_RESULT")
+        self.assertEqual(
+            restored.conversation_answer,
+            explained.conversation_answer,
+        )
+        restored_session = await lifecycle.GetSession(
+            principal_id=principal_id,
+            session_id=completed.session_id,
+        )
+        self.assertTrue(
+            any(
+                message.run_id == explain.run_id
+                and message.content == explained.conversation_answer
+                for message in restored_session.messages
+            )
+        )
+
+    async def _complete_plan_with_health_answer(
+        self,
+        lifecycle,
+        *,
+        principal_id: str,
+        suffix: str,
+        answer: str,
+    ):
+        from app.run_lifecycle import (
+            GlobalHealthPrerequisiteAnswer,
+            ResumeRunCommand,
+        )
+
+        submitted = await self._submit_plan(
+            lifecycle,
+            principal_id=principal_id,
+            suffix=suffix,
+        )
+        confirmation = await self._wait_for_interrupt(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+            kind="PROFILE_CONFIRM",
+        )
+        await self._confirm_profile(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+            waiting=confirmation,
+            suffix=suffix,
+        )
+        health = await self._wait_for_interrupt(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+            kind="GLOBAL_HEALTH_PREREQUISITE",
+        )
+        await lifecycle.ResumeRun(
+            ResumeRunCommand(
+                principal_id=principal_id,
+                run_id=submitted.run_id,
+                interrupt_id=health.current_interrupt.interrupt_id,
+                expected_state_version=health.state_version,
+                profile_version=UUID(
+                    health.current_interrupt.payload["profile_version"]
+                ),
+                answer=GlobalHealthPrerequisiteAnswer(answer),
+                idempotency_key=f"{suffix}-health",
+            )
+        )
+        completed = await self._wait_for_terminal(
+            lifecycle,
+            principal_id=principal_id,
+            run_id=submitted.run_id,
+        )
+        self.assertEqual(completed.state, "SUCCEEDED")
+        self.assertIsNotNone(completed.formal_result)
+        return completed
 
     async def _submit_plan(
         self,

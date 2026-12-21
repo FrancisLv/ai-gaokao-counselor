@@ -289,7 +289,7 @@ class WishlistDraftLifecycleTests(RunLifecyclePostgresTest):
             principal_id="principal-draft",
             result_version=result_version,
         )
-        self.assertEqual(restored, second)
+        self.assertEqual(restored.draft, second)
 
         from api.orchestrator.v1 import orchestrator_pb2 as pb
         from api.orchestrator.v1 import orchestrator_pb2_grpc as pb_grpc
@@ -711,7 +711,10 @@ class WishlistDraftLifecycleTests(RunLifecyclePostgresTest):
             principal_id="principal-wishlist-restore",
             result_version=result_version,
         )
-        self.assertEqual([item.draft_version for item in history], [2, 1])
+        self.assertEqual(
+            [item.draft_version for item in history.drafts],
+            [2, 1],
+        )
 
         restored = await lifecycle.RestoreWishlistDraftVersion(
             principal_id="principal-wishlist-restore",
@@ -725,7 +728,10 @@ class WishlistDraftLifecycleTests(RunLifecyclePostgresTest):
             principal_id="principal-wishlist-restore",
             result_version=result_version,
         )
-        self.assertEqual([item.draft_version for item in history], [3, 2, 1])
+        self.assertEqual(
+            [item.draft_version for item in history.drafts],
+            [3, 2, 1],
+        )
 
     async def test_delete_wishlist_removes_all_versions_and_checks_owner(self):
         from app.run_lifecycle import (
@@ -777,12 +783,10 @@ class WishlistDraftLifecycleTests(RunLifecyclePostgresTest):
             request_id="delete-owner",
         )
         self.assertTrue(receipt.deleted)
-        self.assertEqual(
-            await lifecycle.ListWishlists(
-                principal_id="principal-wishlist-delete",
-            ),
-            (),
+        listed = await lifecycle.ListWishlists(
+            principal_id="principal-wishlist-delete",
         )
+        self.assertEqual(listed.wishlists, ())
         conn = await self._connect()
         try:
             draft_count = await (

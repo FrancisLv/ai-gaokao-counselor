@@ -514,6 +514,9 @@ export interface RunView {
   policyEvidence?: PolicyEvidenceResult;
   formalResult?: FormalResult;
   expiresAt?: string;
+  conversationAnswer?: string;
+  personalizedContentBlocked?: boolean;
+  personalizedContentBlockReason?: string;
 }
 
 export interface PolicyQueryForm {

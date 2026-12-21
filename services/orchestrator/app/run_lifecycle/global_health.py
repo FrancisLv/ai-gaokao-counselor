@@ -21,6 +21,7 @@ GLOBAL_HEALTH_STATE_STOPPED = "STOPPED"
 GLOBAL_HEALTH_ANSWER_NONE = "NONE"
 GLOBAL_HEALTH_ANSWER_PRESENT = "PRESENT"
 GLOBAL_HEALTH_ANSWER_UNSURE = "UNSURE"
+GLOBAL_HEALTH_ANSWER_CLEAR = "CLEAR"
 GLOBAL_HEALTH_ANSWERS = frozenset(
     {
         GLOBAL_HEALTH_ANSWER_NONE,
@@ -28,6 +29,9 @@ GLOBAL_HEALTH_ANSWERS = frozenset(
         GLOBAL_HEALTH_ANSWER_UNSURE,
     }
 )
+GLOBAL_HEALTH_SUBMITTABLE_ANSWERS = GLOBAL_HEALTH_ANSWERS | {
+    GLOBAL_HEALTH_ANSWER_CLEAR,
+}
 GLOBAL_HEALTH_POLICY_UNAVAILABLE = "GLOBAL_HEALTH_POLICY_UNAVAILABLE"
 GLOBAL_HEALTH_STOPPED_REASON = "GLOBAL_HEALTH_PREREQUISITE_STOPPED"
 
@@ -172,12 +176,23 @@ class GlobalHealthStateRecord:
     revision_sha256: str
 
 
-def normalize_global_health_answer(answer: str) -> str:
+def normalize_global_health_answer(
+    answer: str,
+    *,
+    allow_clear: bool = False,
+) -> str:
     normalized = str(answer or "").strip().upper()
-    if normalized not in GLOBAL_HEALTH_ANSWERS:
+    allowed = (
+        GLOBAL_HEALTH_SUBMITTABLE_ANSWERS
+        if allow_clear
+        else GLOBAL_HEALTH_ANSWERS
+    )
+    if normalized not in allowed:
         raise ValueError("GLOBAL_HEALTH_ANSWER_INVALID")
     if normalized == GLOBAL_HEALTH_ANSWER_NONE:
         return GLOBAL_HEALTH_STATE_CONFIRMED_NONE
+    if normalized == GLOBAL_HEALTH_ANSWER_CLEAR:
+        return GLOBAL_HEALTH_STATE_UNCONFIRMED
     # “有”“不确定”和拒绝/关闭只保存同一个粗粒度停止状态。
     return GLOBAL_HEALTH_STATE_STOPPED
 
@@ -330,6 +345,88 @@ async def load_global_health_state(
         policy_revision_id=str(row["policy_revision_id"]),
         revision_sha256=str(row["revision_sha256"]),
     )
+
+
+async def load_global_health_transition_target(
+    conn: psycopg.AsyncConnection,
+    *,
+    principal_id: str,
+    idempotency_key: str,
+) -> str | None:
+    row = await (
+        await conn.execute(
+            """
+            SELECT target_state
+            FROM principal_global_health_prerequisite_transition
+            WHERE principal_id = %s
+              AND idempotency_key = %s
+            """,
+            (principal_id, idempotency_key),
+        )
+    ).fetchone()
+    return str(row["target_state"]) if row is not None else None
+
+
+async def store_global_health_transition(
+    conn: psycopg.AsyncConnection,
+    *,
+    principal_id: str,
+    idempotency_key: str,
+    target_state: str,
+    policy_identity_id: str | None = None,
+    policy_revision_id: str | None = None,
+    revision_sha256: str | None = None,
+    question_version: str = GLOBAL_HEALTH_QUESTION_VERSION,
+) -> None:
+    await conn.execute(
+        """
+        INSERT INTO principal_global_health_prerequisite_transition (
+            principal_id, idempotency_key, target_state,
+            question_version, policy_identity_id, policy_revision_id,
+            revision_sha256
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            principal_id,
+            idempotency_key,
+            target_state,
+            question_version,
+            policy_identity_id,
+            policy_revision_id,
+            revision_sha256,
+        ),
+    )
+
+
+async def clear_global_health_state(
+    conn: psycopg.AsyncConnection,
+    *,
+    principal_id: str,
+) -> None:
+    await conn.execute(
+        """
+        DELETE FROM principal_global_health_prerequisite_state
+        WHERE principal_id = %s
+        """,
+        (principal_id,),
+    )
+
+
+async def global_health_content_block_reason(
+    conn: psycopg.AsyncConnection,
+    *,
+    principal_id: str,
+) -> str:
+    record = await load_global_health_state(
+        conn,
+        principal_id=principal_id,
+    )
+    if (
+        record is not None
+        and record.state == GLOBAL_HEALTH_STATE_STOPPED
+    ):
+        return GLOBAL_HEALTH_STOPPED_REASON
+    return ""
 
 
 async def store_global_health_state(

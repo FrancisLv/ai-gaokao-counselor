@@ -173,6 +173,24 @@ export type WishlistHistoryDraft = {
   createdAt: string;
 };
 
+export type WishlistListResult = {
+  items: WishlistSummary[];
+  personalizedContentBlocked: boolean;
+  personalizedContentBlockReason: string;
+};
+
+export type WishlistHistoryResult = {
+  drafts: WishlistHistoryDraft[];
+  personalizedContentBlocked: boolean;
+  personalizedContentBlockReason: string;
+};
+
+export type WishlistDraftReadResult = {
+  draft: WishlistDraft | null;
+  personalizedContentBlocked: boolean;
+  personalizedContentBlockReason: string;
+};
+
 export async function registerAccount(input: {
   inviteCode: string;
   username: string;
@@ -1883,7 +1901,7 @@ export async function listWishlists(
   status = "",
   offset = 0,
   limit = 20,
-): Promise<WishlistSummary[]> {
+): Promise<WishlistListResult> {
   const query = new URLSearchParams({
     limit: String(limit),
     offset: String(offset),
@@ -1892,23 +1910,41 @@ export async function listWishlists(
   const response = await fetch(`/v1/wishlists?${query}`, {
     headers: headers(false),
   });
-  const payload = await parseResponse<{ wishlists?: WishlistSummary[] }>(
-    response,
-  );
-  return payload.wishlists ?? [];
+  const payload = await parseResponse<{
+    wishlists?: WishlistSummary[];
+    personalizedContentBlocked?: boolean;
+    personalizedContentBlockReason?: string;
+  }>(response);
+  return {
+    items: payload.wishlists ?? [],
+    personalizedContentBlocked: Boolean(
+      payload.personalizedContentBlocked,
+    ),
+    personalizedContentBlockReason:
+      payload.personalizedContentBlockReason ?? "",
+  };
 }
 
 export async function listWishlistHistory(
   resultVersion: string,
-): Promise<WishlistHistoryDraft[]> {
+): Promise<WishlistHistoryResult> {
   const response = await fetch(
     `/v1/results/${encodeURIComponent(resultVersion)}/wishlist-history`,
     { headers: headers(false) },
   );
-  const payload = await parseResponse<{ drafts?: WishlistHistoryDraft[] }>(
-    response,
-  );
-  return payload.drafts ?? [];
+  const payload = await parseResponse<{
+    drafts?: WishlistHistoryDraft[];
+    personalizedContentBlocked?: boolean;
+    personalizedContentBlockReason?: string;
+  }>(response);
+  return {
+    drafts: payload.drafts ?? [],
+    personalizedContentBlocked: Boolean(
+      payload.personalizedContentBlocked,
+    ),
+    personalizedContentBlockReason:
+      payload.personalizedContentBlockReason ?? "",
+  };
 }
 
 export async function restoreWishlistDraftVersion(
@@ -2047,6 +2083,7 @@ export type IntakeAnswer =
   | { rejectOrEditProfile: { patch: Record<string, ProfileFieldView> } };
 
 export type GlobalHealthAnswer = "NONE" | "PRESENT" | "UNSURE";
+export type GlobalHealthStateAnswer = GlobalHealthAnswer | "CLEAR";
 
 export async function getGlobalHealthPrerequisiteState(): Promise<GlobalHealthPrerequisiteView> {
   const response = await fetch(
@@ -2057,7 +2094,7 @@ export async function getGlobalHealthPrerequisiteState(): Promise<GlobalHealthPr
 }
 
 export async function submitGlobalHealthPrerequisiteAnswer(
-  answer: GlobalHealthAnswer,
+  answer: GlobalHealthStateAnswer,
   idempotencyKey: string,
 ): Promise<GlobalHealthPrerequisiteView> {
   const response = await fetch(
@@ -2274,13 +2311,24 @@ export async function getRun(runId: string): Promise<RunView> {
 
 export async function getWishlistDraft(
   resultVersion: string,
-): Promise<WishlistDraft | null> {
+): Promise<WishlistDraftReadResult> {
   const response = await fetch(
     `/v1/results/${encodeURIComponent(resultVersion)}/wishlist-draft`,
     { headers: headers(false) },
   );
-  const payload = await parseResponse<{ draft?: WishlistDraft }>(response);
-  return normalizeWishlistDraft(payload.draft);
+  const payload = await parseResponse<{
+    draft?: WishlistDraft;
+    personalizedContentBlocked?: boolean;
+    personalizedContentBlockReason?: string;
+  }>(response);
+  return {
+    draft: normalizeWishlistDraft(payload.draft),
+    personalizedContentBlocked: Boolean(
+      payload.personalizedContentBlocked,
+    ),
+    personalizedContentBlockReason:
+      payload.personalizedContentBlockReason ?? "",
+  };
 }
 
 export async function saveWishlistDraft(

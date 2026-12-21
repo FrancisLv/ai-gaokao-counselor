@@ -197,6 +197,35 @@ func TestGlobalHealthPrerequisiteAPIThroughHTTP(t *testing.T) {
 			client.submitGlobalHealthReq,
 		)
 	}
+
+	request, err = http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/account/global-health-prerequisite:answer",
+		strings.NewReader(
+			`{"answer":"CLEAR","idempotencyKey":"health-http-clear"}`,
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateRequest(request, "principal-health-http")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK ||
+		!strings.Contains(string(body), `"state":"UNCONFIRMED"`) {
+		t.Fatalf("clear status=%d body=%s", response.StatusCode, body)
+	}
+	if client.submitGlobalHealthReq.GetAnswer() != "CLEAR" {
+		t.Fatalf(
+			"clear request = %#v",
+			client.submitGlobalHealthReq,
+		)
+	}
 }
 
 func TestGlobalHealthPrerequisiteResumeThroughHTTP(t *testing.T) {
@@ -230,6 +259,119 @@ func TestGlobalHealthPrerequisiteResumeThroughHTTP(t *testing.T) {
 	if client.resumeReq.GetGlobalHealthPrerequisiteAnswer().GetAnswer() !=
 		"UNSURE" {
 		t.Fatalf("resume request = %#v", client.resumeReq)
+	}
+}
+
+func TestGetRunReturnsPersonalizedContentBlockMarkerThroughHTTP(
+	t *testing.T,
+) {
+	client := &fakeRunClient{
+		getReply: &orchestratorv1.RunViewReply{
+			RunId:                          "run-history",
+			SessionId:                      "session-history",
+			State:                          orchestratorv1.RunState_SUCCEEDED,
+			Stage:                          "FORMAL_READY",
+			PersonalizedContentBlocked:     true,
+			PersonalizedContentBlockReason: "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+		},
+	}
+	ts := newGatewayHTTPServer(t, client)
+
+	request, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/runs/run-history",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateRequest(request, "principal-health-history")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.StatusCode, body)
+	}
+	if !strings.Contains(
+		string(body),
+		`"personalizedContentBlocked":true`,
+	) || !strings.Contains(
+		string(body),
+		`"personalizedContentBlockReason":"GLOBAL_HEALTH_PREREQUISITE_STOPPED"`,
+	) {
+		t.Fatalf("body=%s", body)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["formalResult"] != nil {
+		t.Fatalf("blocked run leaked formalResult: %s", body)
+	}
+}
+
+func TestWishlistReadsReturnPersonalizedContentBlockMarkersThroughHTTP(
+	t *testing.T,
+) {
+	reason := "GLOBAL_HEALTH_PREREQUISITE_STOPPED"
+	client := &fakeRunClient{
+		getWishlistDraftReply: &orchestratorv1.WishlistDraftReply{
+			PersonalizedContentBlocked:     true,
+			PersonalizedContentBlockReason: reason,
+		},
+		listWishlistsReply: &orchestratorv1.ListWishlistsReply{
+			PersonalizedContentBlocked:     true,
+			PersonalizedContentBlockReason: reason,
+		},
+		historyReply: &orchestratorv1.WishlistHistoryReply{
+			PersonalizedContentBlocked:     true,
+			PersonalizedContentBlockReason: reason,
+		},
+	}
+	ts := newGatewayHTTPServer(t, client)
+
+	for _, path := range []string{
+		"/v1/wishlists?limit=20",
+		"/v1/results/result-1/wishlist-draft",
+		"/v1/results/result-1/wishlist-history",
+	} {
+		request, err := http.NewRequest(
+			http.MethodGet,
+			ts.URL+path,
+			nil,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authenticateRequest(request, "principal-health-wishlist")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("path=%s status=%d body=%s", path, response.StatusCode, body)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["personalizedContentBlocked"] != true ||
+			payload["personalizedContentBlockReason"] != reason {
+			t.Fatalf("path=%s payload=%s", path, body)
+		}
+		if payload["draft"] != nil {
+			t.Fatalf("path=%s leaked draft=%s", path, body)
+		}
+		for _, key := range []string{"wishlists", "drafts"} {
+			if values, ok := payload[key].([]any); ok && len(values) > 0 {
+				t.Fatalf("path=%s leaked %s=%s", path, key, body)
+			}
+		}
 	}
 }
 

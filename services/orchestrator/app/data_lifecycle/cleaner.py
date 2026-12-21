@@ -89,6 +89,13 @@ class PostgresPrincipalDataCleaner:
             (context.principal_id,),
         )
         await conn.execute(
+            """
+            DELETE FROM principal_global_health_prerequisite_transition
+            WHERE principal_id = %s
+            """,
+            (context.principal_id,),
+        )
+        await conn.execute(
             "DELETE FROM plan_checkpoint WHERE session_id = ANY(%s::uuid[])",
             (list(session_ids),),
         )

@@ -38,6 +38,9 @@ type fakeRunClient struct {
 	watchDelay            time.Duration
 	cancelReply           *orchestratorv1.RunReceiptReply
 	getReply              *orchestratorv1.RunViewReply
+	getWishlistDraftReply *orchestratorv1.WishlistDraftReply
+	listWishlistsReply    *orchestratorv1.ListWishlistsReply
+	historyReply          *orchestratorv1.WishlistHistoryReply
 	submitMeta            metadata.MD
 	resumeMeta            metadata.MD
 	getMeta               metadata.MD
@@ -203,6 +206,9 @@ func (f *fakeRunClient) GetWishlistDraft(
 	_ ...grpc.CallOption,
 ) (*orchestratorv1.WishlistDraftReply, error) {
 	f.sessionMeta, _ = metadata.FromOutgoingContext(ctx)
+	if f.getWishlistDraftReply != nil {
+		return f.getWishlistDraftReply, nil
+	}
 	return &orchestratorv1.WishlistDraftReply{
 		Draft: &orchestratorv1.WishlistDraft{
 			ResultVersion: req.GetResultVersion(),
@@ -253,6 +259,9 @@ func (f *fakeRunClient) ListWishlists(
 ) (*orchestratorv1.ListWishlistsReply, error) {
 	f.listWishlistsReq = req
 	f.sessionMeta, _ = metadata.FromOutgoingContext(ctx)
+	if f.listWishlistsReply != nil {
+		return f.listWishlistsReply, nil
+	}
 	return &orchestratorv1.ListWishlistsReply{
 		Wishlists: []*orchestratorv1.WishlistSummary{
 			{
@@ -271,6 +280,9 @@ func (f *fakeRunClient) ListWishlistHistory(
 ) (*orchestratorv1.WishlistHistoryReply, error) {
 	f.historyReq = req
 	f.sessionMeta, _ = metadata.FromOutgoingContext(ctx)
+	if f.historyReply != nil {
+		return f.historyReply, nil
+	}
 	return &orchestratorv1.WishlistHistoryReply{
 		Drafts: []*orchestratorv1.WishlistDraft{
 			{
@@ -379,6 +391,8 @@ func (f *fakeRunClient) SubmitGlobalHealthPrerequisiteAnswer(
 	state := "STOPPED"
 	if req.GetAnswer() == "NONE" {
 		state = "CONFIRMED_NONE"
+	} else if req.GetAnswer() == "CLEAR" {
+		state = "UNCONFIRMED"
 	}
 	return &orchestratorv1.GlobalHealthPrerequisiteView{
 		State:           state,
@@ -628,6 +642,25 @@ func TestGlobalHealthPrerequisiteAPIsForwardPrincipal(
 	if client.submitGlobalHealthReq.GetAnswer() != "UNSURE" ||
 		client.submitGlobalHealthReq.GetIdempotencyKey() != "health-answer-1" {
 		t.Fatalf("request = %#v", client.submitGlobalHealthReq)
+	}
+
+	cleared, err := svc.SubmitGlobalHealthPrerequisiteAnswer(
+		ctx,
+		&orchestratorv1.SubmitGlobalHealthPrerequisiteAnswerRequest{
+			Answer:         "CLEAR",
+			IdempotencyKey: "health-clear-1",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.GetState() != "UNCONFIRMED" ||
+		client.submitGlobalHealthReq.GetAnswer() != "CLEAR" {
+		t.Fatalf(
+			"cleared = %#v, request = %#v",
+			cleared,
+			client.submitGlobalHealthReq,
+		)
 	}
 }
 

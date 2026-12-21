@@ -460,13 +460,13 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 "INVALID_RESULT_VERSION",
             )
         try:
-            draft = await lifecycle.GetWishlistDraft(
+            draft_read = await lifecycle.GetWishlistDraft(
                 principal_id=principal_id,
                 result_version=result_version,
             )
         except RunLifecycleError as exc:
             await self._abort_lifecycle(context, exc)
-        return self._wishlist_draft_reply(draft)
+        return self._wishlist_draft_read_reply(draft_read)
 
     async def SaveWishlistDraft(
         self,
@@ -552,7 +552,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
         lifecycle = await self._require_lifecycle(context)
         principal_id = await self._principal(context)
         try:
-            items = await lifecycle.ListWishlists(
+            result = await lifecycle.ListWishlists(
                 principal_id=principal_id,
                 limit=request.limit or 20,
                 offset=request.offset,
@@ -563,8 +563,14 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
         return orchestrator_pb2.ListWishlistsReply(
             wishlists=[
                 self._wishlist_summary_reply(item)
-                for item in items
-            ]
+                for item in result.wishlists
+            ],
+            personalized_content_blocked=(
+                result.personalized_content_blocked
+            ),
+            personalized_content_block_reason=(
+                result.personalized_content_block_reason
+            ),
         )
 
     async def ListWishlistHistory(
@@ -582,7 +588,7 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 "INVALID_RESULT_VERSION",
             )
         try:
-            drafts = await lifecycle.ListWishlistHistory(
+            history = await lifecycle.ListWishlistHistory(
                 principal_id=principal_id,
                 result_version=result_version,
             )
@@ -591,8 +597,14 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
         return orchestrator_pb2.WishlistHistoryReply(
             drafts=[
                 self._wishlist_draft_message(draft)
-                for draft in drafts
-            ]
+                for draft in history.drafts
+            ],
+            personalized_content_blocked=(
+                history.personalized_content_blocked
+            ),
+            personalized_content_block_reason=(
+                history.personalized_content_block_reason
+            ),
         )
 
     async def RestoreWishlistDraftVersion(
@@ -877,6 +889,8 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             "GLOBAL_HEALTH_STATE_CONFLICT": grpc.StatusCode.ABORTED,
             "GLOBAL_HEALTH_ANSWER_INVALID":
                 grpc.StatusCode.INVALID_ARGUMENT,
+            "GLOBAL_HEALTH_PREREQUISITE_STOPPED":
+                grpc.StatusCode.FAILED_PRECONDITION,
             "IDEMPOTENCY_KEY_REQUIRED":
                 grpc.StatusCode.INVALID_ARGUMENT,
             "PARENT_RESULT_REQUIRED": grpc.StatusCode.INVALID_ARGUMENT,
@@ -945,6 +959,12 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 else ""
             ),
             conversation_answer=view.conversation_answer or "",
+            personalized_content_blocked=(
+                view.personalized_content_blocked
+            ),
+            personalized_content_block_reason=(
+                view.personalized_content_block_reason
+            ),
         )
         if view.cancel_requested_at is not None:
             reply.cancel_requested_at.FromDatetime(view.cancel_requested_at)
@@ -1109,6 +1129,25 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
         if draft is None:
             return reply
         OrchestratorServicer._populate_wishlist_draft(reply.draft, draft)
+        return reply
+
+    @staticmethod
+    def _wishlist_draft_read_reply(
+        result,
+    ) -> "orchestrator_pb2.WishlistDraftReply":
+        reply = orchestrator_pb2.WishlistDraftReply(
+            personalized_content_blocked=(
+                result.personalized_content_blocked
+            ),
+            personalized_content_block_reason=(
+                result.personalized_content_block_reason
+            ),
+        )
+        if result.draft is not None:
+            OrchestratorServicer._populate_wishlist_draft(
+                reply.draft,
+                result.draft,
+            )
         return reply
 
     @staticmethod

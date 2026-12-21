@@ -1,16 +1,22 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 
 import {
   changePassword,
   deleteAccount,
   getAccount,
+  getGlobalHealthPrerequisiteState,
   logoutAccount,
   regenerateRecoveryCodes,
   revokeSensitiveConsent,
+  submitGlobalHealthPrerequisiteAnswer,
   updateAccount,
 } from "../api/gateway";
-import type { Account } from "../api/gateway";
+import type {
+  Account,
+  GlobalHealthStateAnswer,
+} from "../api/gateway";
+import type { GlobalHealthPrerequisiteView } from "../api/types";
 import OperationErrorDialog from "../components/OperationErrorDialog.vue";
 import {
   loginHrefFor,
@@ -31,6 +37,10 @@ const recoveryValidationError = ref("");
 const deletionValidationError = ref("");
 const sensitiveFeedback = ref("");
 const sensitiveFeedbackError = ref(false);
+const globalHealth = ref<GlobalHealthPrerequisiteView | null>(null);
+const globalHealthBusy = ref(false);
+const globalHealthFeedback = ref("");
+const globalHealthFeedbackError = ref(false);
 const {
   operationError,
   showOperationError,
@@ -45,6 +55,30 @@ onMounted(async () => {
     nickname.value = account.value.nickname;
   } catch (cause) {
     showOperationError(cause, "加载账号信息失败");
+  }
+  try {
+    globalHealth.value =
+      await getGlobalHealthPrerequisiteState();
+  } catch (cause) {
+    globalHealthFeedbackError.value = true;
+    globalHealthFeedback.value =
+      cause instanceof Error
+        ? `加载健康前置状态失败：${cause.message}`
+        : "加载健康前置状态失败。";
+  }
+});
+
+const globalHealthPolicy = computed(
+  () => globalHealth.value?.question?.policy ?? null,
+);
+const globalHealthStateLabel = computed(() => {
+  switch (globalHealth.value?.state) {
+    case "CONFIRMED_NONE":
+      return "已确认：没有";
+    case "STOPPED":
+      return "已停止生成个性化推荐";
+    default:
+      return "尚未确认";
   }
 });
 
@@ -131,6 +165,35 @@ async function revokeSensitive(): Promise<void> {
   }
 }
 
+async function updateGlobalHealth(
+  answer: GlobalHealthStateAnswer,
+): Promise<void> {
+  globalHealthFeedback.value = "";
+  globalHealthFeedbackError.value = false;
+  globalHealthBusy.value = true;
+  try {
+    globalHealth.value =
+      await submitGlobalHealthPrerequisiteAnswer(
+        answer,
+        `account-global-health-${crypto.randomUUID()}`,
+      );
+    globalHealthFeedback.value =
+      answer === "NONE"
+        ? "已将健康前置状态纠正为“没有”。后续可重新生成个性化推荐，历史内容也会恢复查看。"
+        : answer === "CLEAR"
+          ? "已清除健康前置状态。下次个性化推荐前会重新询问。"
+          : "已记录停止推荐状态。个性化推荐暂不可用，历史内容也不会在当前用户端展示。";
+  } catch (cause) {
+    globalHealthFeedbackError.value = true;
+    globalHealthFeedback.value =
+      cause instanceof Error
+        ? cause.message
+        : "更新健康前置状态失败。";
+  } finally {
+    globalHealthBusy.value = false;
+  }
+}
+
 </script>
 
 <template>
@@ -174,6 +237,13 @@ async function revokeSensitive(): Promise<void> {
           </header>
 
           <p v-if="notice" class="form-notice" role="status">{{ notice }}</p>
+          <p
+            v-if="!globalHealth && globalHealthFeedback"
+            class="form-error"
+            role="alert"
+          >
+            {{ globalHealthFeedback }}
+          </p>
 
           <div class="account-settings-grid">
             <article v-if="account" class="settings-card">
@@ -259,6 +329,124 @@ async function revokeSensitive(): Promise<void> {
                 :role="sensitiveFeedbackError ? 'alert' : 'status'"
               >
                 {{ sensitiveFeedback }}
+              </p>
+            </article>
+
+            <article
+              v-if="globalHealth"
+              id="global-health"
+              class="settings-card account-card-wide global-health-settings-card"
+            >
+              <h2>健康前置状态</h2>
+              <p class="settings-description">
+                这里只保存“没有”或“停止推荐”的粗粒度状态，
+                不会保存病名、诊断、病历、治疗信息，也不会保存“有”或“不确定”的具体选择。
+              </p>
+              <div
+                class="global-health-account-status"
+                :data-state="globalHealth.state"
+                role="status"
+              >
+                <span>当前状态</span>
+                <strong>{{ globalHealthStateLabel }}</strong>
+              </div>
+              <p
+                v-if="globalHealth.state === 'STOPPED'"
+                class="global-health-account-alert"
+              >
+                当前不会生成个性化推荐，历史推荐报告和志愿表也会在用户端停止展示；
+                后台审计数据不会被删除。确认不符合严重疾病范围后，可在此纠正为“没有”。
+              </p>
+              <p
+                v-if="!globalHealth.policyAvailable"
+                class="form-error"
+                role="alert"
+              >
+                当前全国体检政策基线不可用，新个性化推荐会失败关闭。
+                你仍可查看或清除已保存的粗粒度状态。
+              </p>
+              <section
+                v-if="globalHealthPolicy"
+                class="global-health-policy global-health-account-policy"
+                aria-label="健康前置官方依据"
+              >
+                <strong>{{ globalHealthPolicy.policyTitle }}</strong>
+                <small>
+                  {{ globalHealthPolicy.documentNumber }}
+                  <template v-if="globalHealthPolicy.revisionLabel">
+                    · {{ globalHealthPolicy.revisionLabel }}
+                  </template>
+                </small>
+                <p>{{ globalHealthPolicy.clauseHeading }}</p>
+                <details>
+                  <summary>查看严重疾病范围与例外说明</summary>
+                  <ol>
+                    <li
+                      v-for="clause in globalHealthPolicy.clauses"
+                      :key="clause.clausePath"
+                    >
+                      {{ clause.clauseText }}
+                    </li>
+                  </ol>
+                </details>
+                <a
+                  v-if="globalHealthPolicy.officialUrl"
+                  :href="globalHealthPolicy.officialUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  查看教育部政府门户网站原文
+                </a>
+              </section>
+              <div class="button-row global-health-account-actions">
+                <button
+                  v-if="globalHealth.state !== 'CONFIRMED_NONE'"
+                  class="primary-button"
+                  type="button"
+                  :disabled="globalHealthBusy"
+                  @click="updateGlobalHealth('NONE')"
+                >
+                  {{
+                    globalHealth.state === "UNCONFIRMED"
+                      ? "确认没有"
+                      : "纠正为“没有”"
+                  }}
+                </button>
+                <button
+                  v-if="globalHealth.state !== 'STOPPED'"
+                  class="secondary-button"
+                  type="button"
+                  :disabled="globalHealthBusy"
+                  @click="updateGlobalHealth('PRESENT')"
+                >
+                  我属于该范围
+                </button>
+                <button
+                  v-if="globalHealth.state !== 'STOPPED'"
+                  class="secondary-button"
+                  type="button"
+                  :disabled="globalHealthBusy"
+                  @click="updateGlobalHealth('UNSURE')"
+                >
+                  暂不确定
+                </button>
+                <button
+                  v-if="globalHealth.state !== 'UNCONFIRMED'"
+                  class="secondary-button"
+                  type="button"
+                  :disabled="globalHealthBusy"
+                  @click="updateGlobalHealth('CLEAR')"
+                >
+                  清除确认状态
+                </button>
+              </div>
+              <p
+                v-if="globalHealthFeedback"
+                class="sensitive-consent-feedback"
+                :class="{ error: globalHealthFeedbackError }"
+                :role="globalHealthFeedbackError ? 'alert' : 'status'"
+              >
+                {{ globalHealthFeedback }}
               </p>
             </article>
 

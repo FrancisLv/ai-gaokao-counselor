@@ -4006,6 +4006,64 @@ body:has(.account-page) {
   margin: 2px 0 0;
 }
 
+.global-health-settings-card {
+  border-color: #cfdcea !important;
+  background:
+    linear-gradient(180deg, rgb(248 251 255 / 96%), #fff) !important;
+}
+
+.global-health-account-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 15px;
+  border: 1px solid #d9e3ef;
+  border-radius: 11px;
+  background: #f8fbfe;
+  color: #55657b;
+}
+
+.global-health-account-status span {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.global-health-account-status strong {
+  color: #2b405a;
+  font-size: 13px;
+}
+
+.global-health-account-status[data-state="confirmed_none"] {
+  border-color: #c8dfd0;
+  background: #f4fbf6;
+}
+
+.global-health-account-status[data-state="confirmed_none"] strong {
+  color: #24633a;
+}
+
+.global-health-account-status[data-state="stopped"] {
+  border-color: #ebd5aa;
+  background: #fffaf0;
+}
+
+.global-health-account-status[data-state="stopped"] strong {
+  color: #805b19;
+}
+
+.global-health-account-alert {
+  padding: 12px 14px;
+  border: 1px solid #ebd5aa;
+  border-radius: 11px;
+  background: #fffaf0;
+  color: #745522 !important;
+}
+
+.global-health-account-actions {
+  margin-top: 4px !important;
+}
+
 .account-page .recovery-code-grid {
   margin: 2px 0 0;
   border: 1px solid #e4e8ee;
@@ -4453,6 +4511,51 @@ body:has(.account-page) {
   padding: 8px 15px;
   border-radius: 9px;
   font-size: 12px;
+}
+
+.wishlist-health-blocked-card,
+.global-health-history-blocked-card {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 30px;
+  border: 1px solid #dfe6f0;
+  border-radius: 16px;
+  background: white;
+  box-shadow: 0 10px 30px rgb(31 44 62 / 5%);
+}
+
+.wishlist-health-blocked-card h2,
+.global-health-history-blocked-card h1 {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 22px;
+  line-height: 1.35;
+}
+
+.wishlist-health-blocked-card p,
+.global-health-history-blocked-card p {
+  margin: 0;
+  color: #657187;
+  line-height: 1.75;
+}
+
+.wishlist-health-blocked-card .global-health-policy,
+.global-health-history-blocked-card .global-health-policy {
+  width: 100%;
+}
+
+.wishlist-health-blocked-card .button-row,
+.global-health-history-blocked-card .button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 4px;
+}
+
+.global-health-history-blocked-card {
+  width: min(760px, calc(100% - 60px));
+  margin: 100px auto;
 }
 
 @media (max-width: 1080px) {

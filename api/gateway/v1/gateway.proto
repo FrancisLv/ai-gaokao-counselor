@@ -109,7 +109,7 @@ service Gateway {
     };
   }
 
-  // 幂等提交健康前置答案；不接受或保存具体病名、诊断或病历。
+  // 幂等提交健康前置答案或清除/纠正状态；不接受或保存具体病名、诊断或病历。
   rpc SubmitGlobalHealthPrerequisiteAnswer(
       orchestrator.v1.SubmitGlobalHealthPrerequisiteAnswerRequest)
       returns (orchestrator.v1.GlobalHealthPrerequisiteView) {

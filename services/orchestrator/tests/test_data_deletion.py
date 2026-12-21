@@ -339,6 +339,19 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
                     '{"profile":{"vision":"色弱"}}',
                 ),
             )
+            await conn.execute(
+                """
+                INSERT INTO principal_global_health_prerequisite_transition (
+                    principal_id, idempotency_key, target_state,
+                    question_version
+                ) VALUES (
+                    'principal-private-data',
+                    'delete-private-data-health-transition',
+                    'UNCONFIRMED',
+                    'global-health-v1'
+                )
+                """
+            )
         finally:
             await conn.close()
         request_id = f"delete-private-data-{uuid4()}"
@@ -383,13 +396,19 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
                             SELECT count(*)
                             FROM principal_global_health_prerequisite_state
                             WHERE principal_id = %s
-                        ) AS health_states
+                        ) AS health_states,
+                        (
+                            SELECT count(*)
+                            FROM principal_global_health_prerequisite_transition
+                            WHERE principal_id = %s
+                        ) AS health_transitions
                     """,
                     (
                         submitted.session_id,
                         submitted.run_id,
                         submitted.session_id,
                         release_id,
+                        "principal-private-data",
                         "principal-private-data",
                     ),
                 )
@@ -428,6 +447,7 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
         self.assertEqual(counts["checkpoints"], 0)
         self.assertEqual(counts["releases"], 1)
         self.assertEqual(counts["health_states"], 0)
+        self.assertEqual(counts["health_transitions"], 0)
         self.assertGreaterEqual(
             {row["resource_kind"] for row in ledger if row["result"] == "SUCCEEDED"},
             {"PROFILE", "RUN_DATA", "SESSION"},

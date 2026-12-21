@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  getWishlistDraft,
   GatewayError,
+  listWishlists,
   reviewAdminCharterEligibilityAdvisory,
 } from "./gateway";
 
@@ -68,5 +70,61 @@ describe("admin charter eligibility advisory review", () => {
 
     await vi.advanceTimersByTimeAsync(15_000);
     await rejection;
+  });
+});
+
+describe("personalized content access", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("preserves blocked markers from wishlist reads", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/v1/wishlists")) {
+          return new Response(
+            JSON.stringify({
+              wishlists: [],
+              personalizedContentBlocked: true,
+              personalizedContentBlockReason:
+                "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
+        if (url.endsWith("/wishlist-draft")) {
+          return new Response(
+            JSON.stringify({
+              personalizedContentBlocked: true,
+              personalizedContentBlockReason:
+                "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    await expect(listWishlists()).resolves.toEqual({
+      items: [],
+      personalizedContentBlocked: true,
+      personalizedContentBlockReason:
+        "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+    });
+    await expect(getWishlistDraft("result-1")).resolves.toEqual({
+      draft: null,
+      personalizedContentBlocked: true,
+      personalizedContentBlockReason:
+        "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+    });
   });
 });

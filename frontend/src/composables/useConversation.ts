@@ -984,6 +984,14 @@ export function useConversation() {
       if (nextRun.sessionId) {
         sessionId.value = nextRun.sessionId;
       }
+      if (nextRun.personalizedContentBlocked) {
+        clearPoll();
+        reportRun.value = null;
+        stage.value = "blocked";
+        error.value = "";
+        await loadGlobalHealthPrerequisite();
+        return;
+      }
       if (nextRun.formalResult) {
         reportRun.value = nextRun;
       }
@@ -1661,7 +1669,16 @@ export function useConversation() {
       );
       const latestFormal = formalRuns.at(-1);
       if (latestFormal) {
-        reportRun.value = await getRun(latestFormal.runId);
+        const formalRun = await getRun(latestFormal.runId);
+        if (formalRun.personalizedContentBlocked) {
+          reportRun.value = null;
+          clearPoll();
+          stage.value = "blocked";
+          error.value = "";
+          await loadGlobalHealthPrerequisite();
+          return;
+        }
+        reportRun.value = formalRun;
       }
       const latestRun =
         detail.runs.find((item) => item.runId === entry.latestRunId) ??
