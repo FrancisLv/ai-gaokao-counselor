@@ -167,10 +167,31 @@ type CharterGlobalHealthPrerequisite struct {
 	MatchMethod       string                      `json:"match_method"`
 	MatchErrorCode    string                      `json:"match_error_code"`
 	MatchErrorMessage string                      `json:"match_error_message"`
+	ScopeKind         string                      `json:"scope_kind"`
 	ReviewStatus      string                      `json:"review_status"`
+	ReviewRationale   string                      `json:"review_rationale"`
 	ReviewedBy        string                      `json:"reviewed_by"`
 	ReviewedAt        string                      `json:"reviewed_at"`
+	DependencyStatus  string                      `json:"dependency_status"`
 	Evidence          []CharterRuleReviewEvidence `json:"evidence"`
+}
+
+type CharterGlobalHealthPrerequisiteReviewInput struct {
+	BatchID        string
+	DocID          string
+	PrerequisiteID string
+	Decision       string
+	Rationale      string
+	IdempotencyKey string
+}
+
+type CharterGlobalHealthPrerequisiteReviewResult struct {
+	PrerequisiteID  string `json:"prerequisite_id"`
+	ReviewStatus    string `json:"review_status"`
+	ScopeKind       string `json:"scope_kind"`
+	ReviewedBy      string `json:"reviewed_by"`
+	ReviewedAt      string `json:"reviewed_at"`
+	ReviewRationale string `json:"review_rationale"`
 }
 
 type CharterEligibilityAdvisoryReviewInput struct {

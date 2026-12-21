@@ -1429,6 +1429,179 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("reviews merged school-specific global health prerequisites with an audit rationale", async () => {
+    const payload = globalHealthPrerequisiteReviewPayload() as any;
+    const prerequisite = payload.global_health_prerequisites[0];
+    prerequisite.source_unit_ids = [
+      "rsu_globalhealth0000000001",
+      "rsu_globalhealth0000000002",
+    ];
+    prerequisite.evidence.push({
+      ...prerequisite.evidence[0],
+      evidence_id: "global-health-evidence-2",
+      source_unit_id: "rsu_globalhealth0000000002",
+      quote: "2、本校自行认定的其他严重疾病。",
+      start_offset: 0,
+      end_offset: 17,
+    });
+    prerequisite.review_status = "PENDING_REVIEW";
+    prerequisite.scope_kind = "SCHOOL_SPECIFIC";
+    prerequisite.match_method = "UNRESOLVED";
+    prerequisite.match_error_code =
+      "GLOBAL_HEALTH_POLICY_SCHOOL_SPECIFIC";
+    prerequisite.match_error_message =
+      "学校条款在共享政策范围之外增加了自定义疾病，需要人工复核。";
+    prerequisite.dependency_status = "CURRENT";
+    let submitted: Record<string, unknown> = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1/global-health-prerequisites/" +
+            "00000000-0000-0000-0000-000000000110:review"
+        ) {
+          submitted = JSON.parse(String(init?.body ?? "{}"));
+          prerequisite.review_status = "APPROVED_SCHOOL_SPECIFIC";
+          prerequisite.review_rationale = String(
+            submitted.rationale ?? "",
+          );
+          return jsonResponse({
+            prerequisite_id: prerequisite.prerequisite_id,
+            review_status: "APPROVED_SCHOOL_SPECIFIC",
+            scope_kind: "SCHOOL_SPECIFIC",
+            reviewed_by: "reviewer",
+            reviewed_at: "2026-12-21T10:00:00Z",
+            review_rationale: prerequisite.review_rationale,
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const panel = wrapper.get("#charter-global-health-prerequisites");
+    expect(panel.text()).toContain("合并 2 个来源单元");
+    expect(panel.text()).toContain("2、本校自行认定的其他严重疾病");
+    const reviewButton = panel
+      .findAll("button")
+      .find((button) => button.text().includes("按学校范围通过"));
+    expect(reviewButton).toBeTruthy();
+    await reviewButton!.trigger("click");
+    await flushPromises();
+
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain("学校级健康前置条款");
+    await dialog.get("textarea").setValue(
+      "学校自定义疾病仅作为本校健康前置，不加入全国统一基线。",
+    );
+    await dialog
+      .findAll("button")
+      .find((button) => button.text().includes("确认学校级结论"))!
+      .trigger("click");
+    await flushPromises();
+
+    expect(submitted).toEqual({
+      doc_id: "charter:00000000-0000-0000-0000-000000000001",
+      decision: "APPROVED_SCHOOL_SPECIFIC",
+      rationale:
+        "学校自定义疾病仅作为本校健康前置，不加入全国统一基线。",
+      idempotency_key: expect.any(String),
+    });
+    expect(panel.text()).toContain("已批准为学校级条款");
+    expect(panel.text()).toContain(
+      "学校自定义疾病仅作为本校健康前置，不加入全国统一基线。",
+    );
+    wrapper.unmount();
+  });
+
+  it("marks a stale shared policy revision as requiring revalidation", async () => {
+    const payload = globalHealthPrerequisiteReviewPayload() as any;
+    const prerequisite = payload.global_health_prerequisites[0];
+    prerequisite.dependency_status = "STALE";
+    prerequisite.revision_status = "SUPERSEDED";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const panel = wrapper.get("#charter-global-health-prerequisites");
+    expect(panel.text()).toContain("1 条待复核");
+    expect(panel.text()).toContain("依赖已经失效");
+    expect(panel.text()).toContain("新发布前必须重新核验");
+    expect(panel.text()).not.toContain("全部已处理");
+    wrapper.unmount();
+  });
+
   it("keeps charter attachments separate from numbered articles", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";

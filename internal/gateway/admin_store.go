@@ -198,6 +198,7 @@ type AdminStore interface {
 	ConfirmCharterRuleAllMajors(context.Context, string, CharterRuleScopeConfirmationInput) (CharterRuleReview, error)
 	SetCharterRuleSourceUnitDisposition(context.Context, string, CharterRuleSourceUnitDispositionInput) (CharterRuleReview, error)
 	ReviewCharterEligibilityAdvisory(context.Context, string, CharterEligibilityAdvisoryReviewInput) (CharterEligibilityAdvisoryReviewResult, error)
+	ReviewCharterGlobalHealthPrerequisite(context.Context, string, CharterGlobalHealthPrerequisiteReviewInput) (CharterGlobalHealthPrerequisiteReviewResult, error)
 	CreateCharterAdvisoryResolutionCase(context.Context, string, CharterAdvisoryResolutionCaseInput) (CharterAdvisoryResolutionCase, error)
 	TransitionCharterAdvisoryResolutionCase(context.Context, string, CharterAdvisoryResolutionTransitionInput) (CharterAdvisoryResolutionCase, error)
 	SetCharterPublicationSuspension(context.Context, string, CharterPublicationSuspensionInput) (CharterPublicationSuspension, error)

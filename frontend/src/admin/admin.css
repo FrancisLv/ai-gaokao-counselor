@@ -4479,6 +4479,36 @@ details[open] > .charter-details-summary::after {
   background: #fffafa;
 }
 
+.charter-health-prerequisite-card[data-status="approved_school_specific"] {
+  border-color: #bed8c6;
+  background: #f8fcf9;
+}
+
+.global-health-source-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+.global-health-source-list li {
+  padding-left: 2px;
+}
+
+.global-health-source-list code {
+  color: #66768a;
+  font-size: 10px;
+}
+
+.global-health-source-list p {
+  margin: 3px 0 0;
+  white-space: pre-wrap;
+}
+
+.global-health-review-dialog {
+  width: min(680px, calc(100vw - 32px));
+}
+
 .charter-advisory-card > summary {
   display: flex;
   align-items: center;

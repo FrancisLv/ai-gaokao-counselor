@@ -19,6 +19,7 @@ import {
   publishAdminRuleExtractionSkill,
   retryAdminRuleReextractionJob,
   reviewAdminCharterEligibilityAdvisory,
+  reviewAdminCharterGlobalHealthPrerequisite,
   setAdminCharterPublicationSuspension,
   setAdminCharterRuleSourceUnitDisposition,
   submitAdminRuleExtractionFeedback,
@@ -209,7 +210,9 @@ const pendingAdvisoryCount = computed(
 const pendingGlobalHealthCount = computed(
   () =>
     globalHealthPrerequisites.value.filter(
-      (prerequisite) => prerequisite.review_status === "PENDING_REVIEW",
+      (prerequisite) =>
+        prerequisite.review_status === "PENDING_REVIEW" ||
+        prerequisite.dependency_status === "STALE",
     ).length,
 );
 const resolutionCases = computed(
@@ -233,6 +236,20 @@ const advisoryResult = ref<{
   title: string;
   message: string;
 } | null>(null);
+type GlobalHealthReviewDecision =
+  | "VERIFIED_NATIONAL_BASELINE"
+  | "APPROVED_SCHOOL_SPECIFIC"
+  | "REJECTED";
+const globalHealthUnderReview = ref<CharterGlobalHealthPrerequisite | null>(
+  null,
+);
+const globalHealthDecision = ref<GlobalHealthReviewDecision>(
+  "APPROVED_SCHOOL_SPECIFIC",
+);
+const globalHealthReviewNote = ref("");
+const globalHealthSubmitting = ref(false);
+const globalHealthError = ref("");
+const globalHealthReviewKey = ref("");
 const refreshAfterAdvisoryResult = ref(false);
 const resolutionDialog = ref<{
   mode: "CREATE" | "TRANSITION" | "SUSPENSION";
@@ -743,6 +760,83 @@ function closeAdvisoryResult(): void {
   }
 }
 
+function openGlobalHealthReview(
+  prerequisite: CharterGlobalHealthPrerequisite,
+  decision: GlobalHealthReviewDecision,
+): void {
+  reviewInteractionVersion += 1;
+  clearAdvisoryReviewRefresh();
+  globalHealthUnderReview.value = prerequisite;
+  globalHealthDecision.value = decision;
+  globalHealthReviewNote.value = "";
+  globalHealthError.value = "";
+  globalHealthReviewKey.value = newKey(
+    "global-health-prerequisite-review",
+  );
+}
+
+function closeGlobalHealthReview(): void {
+  if (globalHealthSubmitting.value) return;
+  globalHealthUnderReview.value = null;
+  globalHealthReviewNote.value = "";
+  globalHealthError.value = "";
+  globalHealthReviewKey.value = "";
+}
+
+async function submitGlobalHealthReview(): Promise<void> {
+  const prerequisite = globalHealthUnderReview.value;
+  const current = review.value;
+  if (!prerequisite || !current) return;
+  const rationale = globalHealthReviewNote.value.trim();
+  if (!rationale) {
+    globalHealthError.value = "请填写审核说明。";
+    return;
+  }
+  globalHealthSubmitting.value = true;
+  globalHealthError.value = "";
+  try {
+    const saved =
+      await reviewAdminCharterGlobalHealthPrerequisite({
+        batchId: current.batch.batch_id,
+        docId: current.selected_document.doc_id,
+        prerequisiteId: prerequisite.prerequisite_id,
+        decision: globalHealthDecision.value,
+        rationale,
+        idempotencyKey: globalHealthReviewKey.value,
+      });
+    const index =
+      review.value?.global_health_prerequisites?.findIndex(
+        (item) =>
+          item.prerequisite_id === saved.prerequisite_id,
+      ) ?? -1;
+    if (
+      index >= 0 &&
+      review.value?.global_health_prerequisites
+    ) {
+      review.value.global_health_prerequisites[index] = {
+        ...review.value.global_health_prerequisites[index],
+        review_status: saved.review_status,
+        scope_kind: saved.scope_kind,
+        review_rationale: saved.review_rationale,
+        reviewed_by: saved.reviewed_by,
+        reviewed_at: saved.reviewed_at,
+      };
+    }
+    globalHealthSubmitting.value = false;
+    closeGlobalHealthReview();
+    void reconcileAdvisoryReviewReadiness(
+      current.batch.batch_id,
+      current.selected_document.doc_id,
+    );
+  } catch (cause) {
+    globalHealthError.value = humanizeReviewMessage(
+      cause instanceof Error ? cause.message : "提交审核结论失败。",
+    );
+  } finally {
+    globalHealthSubmitting.value = false;
+  }
+}
+
 function clearAdvisoryReviewRefresh(): void {
   if (advisoryReviewRefreshTimer !== null) {
     window.clearTimeout(advisoryReviewRefreshTimer);
@@ -753,6 +847,7 @@ function clearAdvisoryReviewRefresh(): void {
 function hasOpenReviewOverlay(): boolean {
   return Boolean(
     advisoryUnderReview.value ||
+      globalHealthUnderReview.value ||
       advisoryResult.value ||
       resolutionDialog.value ||
       feedbackKind.value ||
@@ -813,6 +908,7 @@ function globalHealthPrerequisiteStatusLabel(
 ): string {
   return {
     VERIFIED: "已精确核验",
+    APPROVED_SCHOOL_SPECIFIC: "已批准为学校级条款",
     PENDING_REVIEW: "待复核",
     REJECTED: "已拒绝",
   }[prerequisite.review_status];
@@ -827,6 +923,26 @@ function globalHealthPrerequisiteTitle(
   return prerequisite.clause_path
     ? policyClausePathLabel(prerequisite.clause_path)
     : "严重疾病硬性条款";
+}
+
+function globalHealthSourceCount(
+  prerequisite: CharterGlobalHealthPrerequisite,
+): number {
+  return Math.max(
+    prerequisite.source_unit_ids?.length ?? 0,
+    prerequisite.evidence?.length ?? 0,
+    prerequisite.source_unit_id ? 1 : 0,
+  );
+}
+
+function globalHealthScopeLabel(
+  prerequisite: CharterGlobalHealthPrerequisite,
+): string {
+  return {
+    NATIONAL_BASELINE: "全国统一体检基线",
+    SCHOOL_SPECIFIC: "学校级健康前置范围",
+    UNRESOLVED: "范围待人工确认",
+  }[prerequisite.scope_kind || "UNRESOLVED"];
 }
 
 function resolutionCaseKindLabel(
@@ -4035,7 +4151,8 @@ function parseDiagnosticLocation(
                 {{ globalHealthPrerequisites.length }} 条全局健康前置条款
               </h3>
               <p>
-                用于用户级健康前置核验，不生成普通规则，也不绑定招生计划专业。
+                用于用户级健康前置核验；学校自定义范围单独复核，
+                不加入全国统一基线，也不生成普通规则。
               </p>
             </div>
             <span
@@ -4047,7 +4164,7 @@ function parseDiagnosticLocation(
               {{
                 pendingGlobalHealthCount
                   ? `${pendingGlobalHealthCount} 条待复核`
-                  : "全部已精确核验"
+                  : "全部已处理"
               }}
             </span>
           </header>
@@ -4057,7 +4174,10 @@ function parseDiagnosticLocation(
               :key="prerequisite.prerequisite_id"
               class="charter-advisory-card charter-health-prerequisite-card"
               :data-status="prerequisite.review_status.toLowerCase()"
-              :open="prerequisite.review_status !== 'VERIFIED'"
+              :open="
+                prerequisite.review_status === 'PENDING_REVIEW' ||
+                prerequisite.dependency_status === 'STALE'
+              "
             >
               <summary>
                 <span class="rule-marker">健康</span>
@@ -4078,7 +4198,9 @@ function parseDiagnosticLocation(
                 <span
                   class="admin-status"
                   :data-tone="
-                    prerequisite.review_status === 'VERIFIED'
+                    prerequisite.review_status === 'VERIFIED' ||
+                    prerequisite.review_status ===
+                      'APPROVED_SCHOOL_SPECIFIC'
                       ? 'success'
                       : prerequisite.review_status === 'REJECTED'
                         ? 'danger'
@@ -4101,6 +4223,45 @@ function parseDiagnosticLocation(
                   >
                     定位原文
                   </button>
+                </div>
+                <div class="charter-rule-field" data-kind="scope">
+                  <span>来源单元合并关系</span>
+                  <p>
+                    合并
+                    {{ globalHealthSourceCount(prerequisite) }}
+                    个来源单元 ·
+                    {{ globalHealthScopeLabel(prerequisite) }}
+                  </p>
+                  <details
+                    v-if="
+                      globalHealthSourceCount(prerequisite) > 1
+                    "
+                    class="technical-details"
+                  >
+                    <summary>
+                      查看全部
+                      {{
+                        globalHealthSourceCount(prerequisite)
+                      }}
+                      个来源单元
+                    </summary>
+                    <ol class="global-health-source-list">
+                      <li
+                        v-for="evidence in prerequisite.evidence"
+                        :key="evidence.evidence_id"
+                      >
+                        <code>{{ evidence.source_unit_id }}</code>
+                        <p>{{ evidence.quote }}</p>
+                      </li>
+                    </ol>
+                  </details>
+                </div>
+                <div
+                  v-if="prerequisite.dependency_status === 'STALE'"
+                  class="admin-alert warning charter-advisory-policy-error"
+                >
+                  共享政策修订版已变化，这条健康前置条款的依赖已经失效，
+                  新发布前必须重新核验。
                 </div>
                 <div class="charter-rule-field" data-kind="source">
                   <span>学校原文证据</span>
@@ -4182,6 +4343,69 @@ function parseDiagnosticLocation(
                     prerequisite.match_error_message ||
                     "该严重疾病硬性条款尚未唯一匹配已审核共享政策，暂不能视为已验证。"
                   }}
+                </div>
+                <div
+                  v-if="prerequisite.review_rationale"
+                  class="charter-rule-field"
+                  data-kind="review"
+                >
+                  <span>审核结论</span>
+                  <p>{{ prerequisite.review_rationale }}</p>
+                  <small>
+                    {{ prerequisite.reviewed_by || "审核员" }}
+                    <template v-if="prerequisite.reviewed_at">
+                      · {{ prerequisite.reviewed_at }}
+                    </template>
+                  </small>
+                </div>
+                <div
+                  v-if="
+                    canReview &&
+                    prerequisite.review_status === 'PENDING_REVIEW'
+                  "
+                  class="charter-rule-actions advisory-review-actions"
+                >
+                  <span class="advisory-action-label">处理方式</span>
+                  <button
+                    type="button"
+                    class="advisory-action-button advisory-confirm-button"
+                    :disabled="
+                      busy ||
+                      !prerequisite.policy_clause_id ||
+                      prerequisite.dependency_status === 'STALE'
+                    "
+                    @click="
+                      openGlobalHealthReview(
+                        prerequisite,
+                        'VERIFIED_NATIONAL_BASELINE',
+                      )
+                    "
+                  >
+                    按全国基线核验
+                  </button>
+                  <button
+                    type="button"
+                    class="advisory-action-button advisory-ignore-button"
+                    :disabled="busy"
+                    @click="
+                      openGlobalHealthReview(
+                        prerequisite,
+                        'APPROVED_SCHOOL_SPECIFIC',
+                      )
+                    "
+                  >
+                    按学校范围通过
+                  </button>
+                  <button
+                    type="button"
+                    class="advisory-action-button advisory-reject-button"
+                    :disabled="busy"
+                    @click="
+                      openGlobalHealthReview(prerequisite, 'REJECTED')
+                    "
+                  >
+                    标记错误
+                  </button>
                 </div>
               </div>
             </details>
@@ -4517,6 +4741,122 @@ function parseDiagnosticLocation(
             }}
           </button>
         </footer>
+      </section>
+    </div>
+
+    <div
+      v-if="globalHealthUnderReview"
+      class="coverage-modal-backdrop"
+      @click.self="closeGlobalHealthReview"
+    >
+      <section
+        class="coverage-modal advisory-review-dialog global-health-review-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="global-health-review-title"
+      >
+        <header class="advisory-review-dialog-header">
+          <div>
+            <span class="panel-kicker">全局健康前置条款复核</span>
+            <h2 id="global-health-review-title">
+              {{
+                globalHealthDecision ===
+                "VERIFIED_NATIONAL_BASELINE"
+                  ? "确认按全国统一基线核验？"
+                  : globalHealthDecision ===
+                      "APPROVED_SCHOOL_SPECIFIC"
+                    ? "作为学校级健康前置条款通过？"
+                    : "标记这条全局健康前置为错误？"
+              }}
+            </h2>
+          </div>
+          <button
+            type="button"
+            class="advisory-review-close"
+            aria-label="关闭全局健康前置复核弹窗"
+            :disabled="globalHealthSubmitting"
+            @click="closeGlobalHealthReview"
+          >
+            ×
+          </button>
+        </header>
+        <div class="advisory-review-summary">
+          <span>本次复核</span>
+          <p>{{ globalHealthUnderReview.source_text }}</p>
+          <small>
+            {{ globalHealthScopeLabel(globalHealthUnderReview) }}
+            · 合并
+            {{
+              globalHealthSourceCount(globalHealthUnderReview)
+            }}
+            个来源单元
+          </small>
+        </div>
+        <div
+          v-if="
+            globalHealthDecision ===
+              'APPROVED_SCHOOL_SPECIFIC' &&
+            globalHealthUnderReview.dependency_status === 'STALE'
+          "
+          class="admin-alert warning"
+        >
+          共享政策修订版已变化。可以记录学校级结论，但依赖失效仍会阻止发布，
+          需要重新抽取或核验到当前政策修订版。
+        </div>
+        <label class="feedback-note-field advisory-review-note">
+          <span class="feedback-note-heading">
+            <strong>审核说明</strong>
+            <small>必填，说明歧义、改写或学校自定义疾病的判断依据</small>
+          </span>
+          <textarea
+            v-model="globalHealthReviewNote"
+            rows="5"
+            maxlength="500"
+            placeholder="例如：学校增加了国家基线之外的自定义疾病，仅作为本校健康前置条款保留，不加入全国统一询问范围。"
+          />
+          <span class="feedback-note-meta">
+            <span>说明会随审核人、时间、原文和政策哈希保存</span>
+            <span>{{ globalHealthReviewNote.length }} / 500</span>
+          </span>
+        </label>
+        <p v-if="globalHealthError" class="admin-alert error">
+          {{ globalHealthError }}
+        </p>
+        <div class="advisory-review-dialog-actions">
+          <button
+            type="button"
+            class="secondary"
+            :disabled="globalHealthSubmitting"
+            @click="closeGlobalHealthReview"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="charter-complete-review-button advisory-review-submit"
+            :class="{
+              'is-reject':
+                globalHealthDecision === 'REJECTED',
+              'is-ignore':
+                globalHealthDecision ===
+                'APPROVED_SCHOOL_SPECIFIC',
+            }"
+            :disabled="globalHealthSubmitting"
+            @click="submitGlobalHealthReview"
+          >
+            {{
+              globalHealthSubmitting
+                ? "正在提交…"
+                : globalHealthDecision ===
+                    "VERIFIED_NATIONAL_BASELINE"
+                  ? "确认全国基线"
+                  : globalHealthDecision ===
+                      "APPROVED_SCHOOL_SPECIFIC"
+                    ? "确认学校级结论"
+                    : "确认标记错误"
+            }}
+          </button>
+        </div>
       </section>
     </div>
 

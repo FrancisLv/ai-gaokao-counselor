@@ -37,7 +37,9 @@ func loadCharterGlobalHealthPrerequisites(
 		       prerequisite.match_method,
 		       prerequisite.match_error_code,
 		       prerequisite.match_error_message,
+		       prerequisite.scope_kind,
 		       prerequisite.review_status,
+		       prerequisite.review_rationale,
 		       prerequisite.reviewed_by,
 		       COALESCE(
 		           to_char(
@@ -45,10 +47,30 @@ func loadCharterGlobalHealthPrerequisites(
 		               'YYYY-MM-DD"T"HH24:MI:SS.MS OF'
 		           ),
 		           ''
-		       )
+		       ),
+		       CASE
+		           WHEN prerequisite.policy_identity_id IS NULL
+		               THEN 'UNLINKED'
+		           WHEN active_policy.revision_count = 1
+		                AND active_policy.id =
+		                    prerequisite.policy_revision_id
+		               THEN 'CURRENT'
+		           ELSE 'STALE'
+		       END
 		FROM global_health_prerequisite prerequisite
 		LEFT JOIN LATERAL (
-		    SELECT array_agg(link.unit_id ORDER BY link.unit_id)
+		    SELECT array_agg(
+		               link.unit_id
+		               ORDER BY (
+		                   SELECT MIN(evidence.ordinal)
+		                   FROM global_health_prerequisite_evidence evidence
+		                   WHERE evidence.batch_id = link.batch_id
+		                     AND evidence.prerequisite_id =
+		                         link.prerequisite_id
+		                     AND evidence.source_unit_id = link.unit_id
+		               ),
+		               link.unit_id
+		           )
 		           AS source_unit_ids
 		    FROM global_health_prerequisite_source_unit link
 		    WHERE link.batch_id = prerequisite.batch_id
@@ -61,6 +83,14 @@ func loadCharterGlobalHealthPrerequisites(
 		  ON revision.id = prerequisite.policy_revision_id
 		LEFT JOIN shared_policy_clause clause
 		  ON clause.policy_clause_id = prerequisite.policy_clause_id
+		LEFT JOIN LATERAL (
+		    SELECT MIN(active.id) AS id,
+		           COUNT(*)::int AS revision_count
+		    FROM policy_doc active
+		    WHERE active.policy_identity_id =
+		          prerequisite.policy_identity_id
+		      AND active.review_status = 'ACTIVE'
+		) active_policy ON TRUE
 		WHERE prerequisite.batch_id = $1::uuid
 		  AND prerequisite.doc_id = $2
 		ORDER BY prerequisite.created_at, prerequisite.prerequisite_id`,
@@ -100,9 +130,12 @@ func loadCharterGlobalHealthPrerequisites(
 			&item.MatchMethod,
 			&item.MatchErrorCode,
 			&item.MatchErrorMessage,
+			&item.ScopeKind,
 			&item.ReviewStatus,
+			&item.ReviewRationale,
 			&item.ReviewedBy,
 			&item.ReviewedAt,
+			&item.DependencyStatus,
 		); err != nil {
 			rows.Close()
 			return nil, err

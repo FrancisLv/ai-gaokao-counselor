@@ -922,6 +922,68 @@ func TestAdminHTTPReviewsEligibilityAdvisory(t *testing.T) {
 	}
 }
 
+func TestAdminHTTPReviewsGlobalHealthPrerequisite(t *testing.T) {
+	admin := &fakeAdminStore{roles: []string{"RULE_REVIEWER"}}
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		admin,
+	))
+	service.SetCharterImports(&fakeCharterImportStore{})
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	body := []byte(`{
+		"doc_id":"charter:00000000-0000-0000-0000-000000000001",
+		"decision":"approved_school_specific",
+		"rationale":"学校增加了自定义严重疾病，仅作为本校健康前置条款保留。",
+		"idempotency_key":"global-health-review-1"
+	}`)
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/admin/charter-rule-reviews/batch-1/"+
+			"global-health-prerequisites/prerequisite-1:review",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("review status = %d", response.StatusCode)
+	}
+	var result CharterGlobalHealthPrerequisiteReviewResult
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result.PrerequisiteID != "prerequisite-1" ||
+		result.ReviewStatus != "APPROVED_SCHOOL_SPECIFIC" ||
+		result.ScopeKind != "SCHOOL_SPECIFIC" {
+		t.Fatalf("review result = %#v", result)
+	}
+	if admin.globalHealthReview.BatchID != "batch-1" ||
+		admin.globalHealthReview.DocID !=
+			"charter:00000000-0000-0000-0000-000000000001" ||
+		admin.globalHealthReview.PrerequisiteID != "prerequisite-1" ||
+		admin.globalHealthReview.Decision !=
+			"APPROVED_SCHOOL_SPECIFIC" ||
+		admin.globalHealthReview.Rationale == "" ||
+		admin.globalHealthReview.IdempotencyKey !=
+			"global-health-review-1" {
+		t.Fatalf("global health review input = %#v", admin.globalHealthReview)
+	}
+}
+
 func TestEligibilityAdvisoryReviewRequiresNoteOnlyWhenRejected(t *testing.T) {
 	approved, err := normalizeCharterEligibilityAdvisoryReviewInput(
 		CharterEligibilityAdvisoryReviewInput{

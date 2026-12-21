@@ -25,6 +25,7 @@ import type {
   ChatMessageView,
   ChatSessionDetail,
   CharterEligibilityAdvisoryReviewResult,
+  CharterGlobalHealthPrerequisiteReviewResult,
   CharterImportBatch,
   CharterMetadataInference,
   CharterImportSummary,
@@ -1509,6 +1510,36 @@ export async function reviewAdminCharterEligibilityAdvisory(input: {
         doc_id: input.docId,
         decision: input.decision,
         review_note: input.reviewNote,
+        idempotency_key: input.idempotencyKey,
+      }),
+    },
+  );
+}
+
+export async function reviewAdminCharterGlobalHealthPrerequisite(input: {
+  batchId: string;
+  docId: string;
+  prerequisiteId: string;
+  decision:
+    | "VERIFIED_NATIONAL_BASELINE"
+    | "APPROVED_SCHOOL_SPECIFIC"
+    | "REJECTED";
+  rationale: string;
+  idempotencyKey: string;
+}): Promise<CharterGlobalHealthPrerequisiteReviewResult> {
+  return fetchAdminReview<CharterGlobalHealthPrerequisiteReviewResult>(
+    `/v1/admin/charter-rule-reviews/${encodeURIComponent(
+      input.batchId,
+    )}/global-health-prerequisites/${encodeURIComponent(
+      input.prerequisiteId,
+    )}:review`,
+    {
+      method: "POST",
+      headers: headers(true, true),
+      body: JSON.stringify({
+        doc_id: input.docId,
+        decision: input.decision,
+        rationale: input.rationale,
         idempotency_key: input.idempotencyKey,
       }),
     },

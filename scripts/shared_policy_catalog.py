@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ GLOBAL_HEALTH_PREREQUISITE_POLICY_IDENTITY = (
     "national_physical_exam_guidance_2003"
 )
 GLOBAL_HEALTH_POLICY_MATCH_EXACT = "DETERMINISTIC_EXACT_CLAUSE_TEXT"
+GLOBAL_HEALTH_POLICY_MATCH_GROUP_EXACT = "DETERMINISTIC_GROUP_EXACT_TEXT"
 GLOBAL_HEALTH_POLICY_MATCH_UNRESOLVED = "UNRESOLVED"
 
 _HARD_HEALTH_WORDING_RE = re.compile(
@@ -37,6 +39,21 @@ _POLICY_ARTICLE_RE = re.compile(
 _LEADING_CLAUSE_NUMBER_RE = re.compile(
     r"^\s*(?:[（(][一二三四五六七八九十0-9]+[）)]|"
     r"[一二三四五六七八九十0-9]+[、.．])\s*"
+)
+_TOP_LEVEL_HEALTH_SECTION_RE = re.compile(
+    r"(?m)^[ \t]*[一二三四五六七八九十]+、[^\r\n]*"
+)
+_GLOBAL_SERIOUS_DISEASE_HEADING_RE = re.compile(
+    r"患有下列疾病者.{0,24}(?:不予录取|不得录取|不能录取|不得报考|不能报考)"
+)
+_PROFESSIONAL_HEALTH_RESTRICTION_RE = re.compile(
+    r"(?:有关专业|相关专业).{0,24}(?:不予录取|不得录取|不能录取|不得报考|不能报考|"
+    r"不宜就读)|色弱|色盲|色觉|视力|听力|身高|单色识别"
+)
+_POLICY_REFERENCE_VERB_RE = re.compile(r"参照|按照|依照|依据|根据|遵照")
+_POLICY_REFERENCE_PURPOSE_RE = re.compile(r"执行|规定|要求")
+_LIST_NUMBER_PREFIX_RE = re.compile(
+    r"^[ \t]*(?:[0-9]{1,3}[.、．]|[（(][0-9]{1,3}[）)])[ \t]*$"
 )
 _CHINESE_DIGITS = {
     "零": 0,
@@ -84,6 +101,13 @@ class GlobalHealthPolicyMatch:
     match_method: str = ""
     error_code: str = ""
     error_message: str = ""
+
+
+@dataclass(frozen=True)
+class GlobalHealthGroupPolicyMatch:
+    detected: bool
+    unit_indexes: tuple[int, ...] = ()
+    match: GlobalHealthPolicyMatch | None = None
 
 
 def load_shared_policy_catalog_from_asset(
@@ -291,6 +315,279 @@ def match_global_health_prerequisite(
     )
 
 
+def match_global_health_prerequisite_group(
+    texts: Sequence[str],
+    catalog: tuple[SharedPolicyClauseCatalogItem, ...],
+) -> GlobalHealthGroupPolicyMatch:
+    anchor_index, explicit_identities = (
+        _explicit_complete_policy_reference_anchor(texts, catalog)
+    )
+    if anchor_index is None:
+        incomplete_index = _incomplete_policy_reference_anchor(
+            texts,
+            catalog,
+        )
+        if incomplete_index is not None:
+            participating_indexes = _global_health_group_unit_indexes(
+                texts,
+                incomplete_index,
+            )
+            return GlobalHealthGroupPolicyMatch(
+                detected=True,
+                unit_indexes=participating_indexes,
+                match=GlobalHealthPolicyMatch(
+                    detected=True,
+                    review_status="PENDING_REVIEW",
+                    match_method=GLOBAL_HEALTH_POLICY_MATCH_UNRESOLVED,
+                    error_code="GLOBAL_HEALTH_POLICY_REFERENCE_INCOMPLETE",
+                    error_message=(
+                        "条款组引用的共享政策名称不完整或依赖上下文指代，"
+                        "需要人工复核。"
+                    ),
+                ),
+            )
+        return GlobalHealthGroupPolicyMatch(detected=False)
+
+    participating_indexes = _global_health_group_unit_indexes(
+        texts,
+        anchor_index,
+    )
+    participating_texts = tuple(
+        _trim_global_health_group_text(texts[index])
+        for index in participating_indexes
+    )
+    combined_text = "\n".join(participating_texts)
+    if len(explicit_identities) > 1:
+        return GlobalHealthGroupPolicyMatch(
+            detected=True,
+            unit_indexes=participating_indexes,
+            match=GlobalHealthPolicyMatch(
+                detected=True,
+                review_status="PENDING_REVIEW",
+                match_method=GLOBAL_HEALTH_POLICY_MATCH_UNRESOLVED,
+                error_code="GLOBAL_HEALTH_POLICY_AMBIGUOUS",
+                error_message="条款组引用了多份共享体检政策，需要人工复核。",
+            ),
+        )
+
+    article_match = _group_article_baseline_match(
+        combined_text,
+        explicit_identities,
+        catalog,
+    )
+    if article_match is not None:
+        return GlobalHealthGroupPolicyMatch(
+            detected=True,
+            unit_indexes=participating_indexes,
+            match=GlobalHealthPolicyMatch(
+                detected=True,
+                review_status="VERIFIED",
+                clause=article_match,
+                match_method=GLOBAL_HEALTH_POLICY_MATCH_GROUP_EXACT,
+            ),
+        )
+
+    match = match_global_health_prerequisite(combined_text, catalog)
+    if match.review_status == "VERIFIED":
+        match = GlobalHealthPolicyMatch(
+            detected=True,
+            review_status="PENDING_REVIEW",
+            match_method=GLOBAL_HEALTH_POLICY_MATCH_UNRESOLVED,
+            error_code="GLOBAL_HEALTH_POLICY_SCHOOL_SPECIFIC",
+            error_message=(
+                "学校条款在共享体检政策严重疾病范围之外增加了自定义内容，"
+                "需要人工复核；该条款不会加入全国统一用户健康询问基线。"
+            ),
+        )
+    return GlobalHealthGroupPolicyMatch(
+        detected=True,
+        unit_indexes=participating_indexes,
+        match=match,
+    )
+
+
+def _explicit_complete_policy_reference_anchor(
+    texts: Sequence[str],
+    catalog: tuple[SharedPolicyClauseCatalogItem, ...],
+) -> tuple[int | None, tuple[str, ...]]:
+    anchor_index: int | None = None
+    identities: set[str] = set()
+    for index, text in enumerate(texts):
+        compact_source = _compact_spaces(text)
+        matched_identities: set[str] = set()
+        for item in catalog:
+            complete_aliases = {
+                _compact_spaces(item.policy_title),
+                _compact_spaces(item.document_number),
+            }
+            for alias in complete_aliases:
+                if not alias:
+                    continue
+                for found in re.finditer(re.escape(alias), compact_source):
+                    if not _has_policy_reference_around(
+                        compact_source,
+                        found.start(),
+                        found.end(),
+                    ):
+                        continue
+                    matched_identities.add(item.policy_identity_id)
+                    break
+        if matched_identities:
+            if anchor_index is None:
+                anchor_index = index
+            identities.update(matched_identities)
+    return anchor_index, tuple(sorted(identities))
+
+
+def _has_policy_reference_around(
+    compact_source: str,
+    alias_start: int,
+    alias_end: int,
+) -> bool:
+    prefix = compact_source[max(0, alias_start - 48) : alias_start]
+    suffix = compact_source[alias_end : alias_end + 48]
+    return bool(
+        _POLICY_REFERENCE_VERB_RE.search(prefix)
+        and _POLICY_REFERENCE_PURPOSE_RE.search(suffix)
+    )
+
+
+def _incomplete_policy_reference_anchor(
+    texts: Sequence[str],
+    catalog: tuple[SharedPolicyClauseCatalogItem, ...],
+) -> int | None:
+    for index, text in enumerate(texts):
+        compact_source = _compact_spaces(text)
+        for item in catalog:
+            complete_aliases = {
+                compact
+                for compact in (
+                    _compact_spaces(item.policy_title),
+                    _compact_spaces(item.document_number),
+                )
+                if compact
+            }
+            for alias in item.aliases:
+                compact_alias = _compact_spaces(alias)
+                if (
+                    not compact_alias
+                    or compact_alias in complete_aliases
+                ):
+                    continue
+                for found in re.finditer(
+                    re.escape(compact_alias),
+                    compact_source,
+                ):
+                    if any(
+                        complete_alias in compact_source[
+                            max(0, found.start() - len(complete_alias)) :
+                            found.end() + len(complete_alias)
+                        ]
+                        for complete_alias in complete_aliases
+                    ):
+                        continue
+                    if _has_policy_reference_around(
+                        compact_source,
+                        found.start(),
+                        found.end(),
+                    ):
+                        return index
+        if (
+            _POLICY_REFERENCE_VERB_RE.search(compact_source)
+            and re.search(
+                r"上述(?:指导意见|规定|政策|要求)|"
+                r"前述(?:指导意见|规定|政策|要求)|"
+                r"该(?:指导意见|规定|政策|要求)",
+                compact_source,
+            )
+        ):
+            return index
+    return None
+
+
+def _global_health_group_unit_indexes(
+    texts: Sequence[str],
+    anchor_index: int,
+) -> tuple[int, ...]:
+    indexes: list[int] = []
+    for index in range(anchor_index, len(texts)):
+        text = texts[index]
+        boundary = _professional_health_boundary_start(text)
+        if boundary is not None:
+            prefix = text[:boundary].strip()
+            if index == anchor_index or prefix:
+                indexes.append(index)
+            break
+        indexes.append(index)
+    return tuple(indexes)
+
+
+def _trim_global_health_group_text(text: str) -> str:
+    boundary = _professional_health_boundary_start(text)
+    if boundary is not None and text[:boundary].strip():
+        return text[:boundary]
+    return text
+
+
+def _professional_health_boundary_start(text: str) -> int | None:
+    candidates: list[int] = []
+    for match in _TOP_LEVEL_HEALTH_SECTION_RE.finditer(text):
+        heading = match.group(0)
+        if (
+            _GLOBAL_SERIOUS_DISEASE_HEADING_RE.search(heading)
+            and not _PROFESSIONAL_HEALTH_RESTRICTION_RE.search(heading)
+        ):
+            continue
+        candidates.append(match.start())
+    for match in _PROFESSIONAL_HEALTH_RESTRICTION_RE.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        prefix = text[line_start : match.start()]
+        if _LIST_NUMBER_PREFIX_RE.match(prefix):
+            candidates.append(line_start)
+        else:
+            candidates.append(match.start())
+    return min(candidates) if candidates else None
+
+
+def _group_article_baseline_match(
+    combined_text: str,
+    explicit_identities: tuple[str, ...],
+    catalog: tuple[SharedPolicyClauseCatalogItem, ...],
+) -> SharedPolicyClauseCatalogItem | None:
+    if not explicit_identities:
+        return None
+    heading_match = _GLOBAL_SERIOUS_DISEASE_HEADING_RE.search(combined_text)
+    normalized_candidate = _normalize_policy_text(
+        combined_text[heading_match.start() :]
+        if heading_match is not None
+        else combined_text
+    )
+    matches: list[SharedPolicyClauseCatalogItem] = []
+    for item in catalog:
+        if (
+            item.policy_identity_id not in explicit_identities
+            or item.clause_path != "article-1"
+        ):
+            continue
+        _heading, separator, body = item.clause_text.partition("\n")
+        if not separator:
+            continue
+        normalized_body = _normalize_policy_text(body)
+        if heading_match is not None:
+            if (
+                normalized_candidate
+                == _normalize_policy_text(item.clause_text)
+            ):
+                matches.append(item)
+            continue
+        position = normalized_candidate.find(normalized_body)
+        if position >= 0 and position + len(normalized_body) == len(
+            normalized_candidate
+        ):
+            matches.append(item)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _catalog_identity_ids(
     catalog: tuple[SharedPolicyClauseCatalogItem, ...],
 ) -> list[str]:
@@ -385,6 +682,8 @@ def _exact_clause_matches(
 
 def _normalize_policy_text(value: str) -> str:
     result = _compact_spaces(value)
+    result = result.replace("不得录取", "不予录取")
+    result = result.replace("不能录取", "不予录取")
     result = result.replace("我校可以不予录取", "不予录取")
     result = result.replace("我校不予录取", "不予录取")
     result = result.replace("学校可以不予录取", "不予录取")
@@ -392,6 +691,7 @@ def _normalize_policy_text(value: str) -> str:
     result = result.replace("可以不予录取", "不予录取")
     result = result.replace("可不予录取", "不予录取")
     result = result.replace("结核型胸膜炎", "结核性胸膜炎")
+    result = result.replace("腹膜结核等等", "腹膜结核等")
     result = _LEADING_CLAUSE_NUMBER_RE.sub("", result)
     return "".join(
         char

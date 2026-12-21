@@ -342,6 +342,85 @@ func TestExactGlobalHealthPrerequisiteDoesNotBlockRuleSetApproval(
 	}
 }
 
+func TestApprovedSchoolSpecificGlobalHealthDoesNotBlockRuleSetApproval(
+	t *testing.T,
+) {
+	globalUnitID := "rsu_ffffffffffffffffffffffff"
+	ruleUnitID := "rsu_abababababababababababab"
+	revisionID := "00000000-0000-0000-0000-000000000001"
+	coverage := &CharterRuleReviewCoverage{
+		ExtractionContractVersion:     "SOURCE_UNIT_COVERAGE_V1",
+		SourceSnapshotSHA256:          strings.Repeat("a", 64),
+		UnitSnapshotSHA256:            strings.Repeat("b", 64),
+		LedgerSHA256:                  strings.Repeat("c", 64),
+		TotalUnits:                    2,
+		HardCueUnits:                  2,
+		DisposedUnits:                 2,
+		RuleUnits:                     1,
+		GlobalHealthPrerequisiteUnits: 1,
+	}
+	facts := charterRuleReadinessFacts{
+		ContractVersion:      "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:           revisionID,
+		CurrentRevision:      true,
+		SourceSnapshotSHA256: strings.Repeat("a", 64),
+		Units: []CharterRuleReviewSourceUnit{
+			{
+				UnitID:      globalUnitID,
+				HardCue:     true,
+				Disposition: "GLOBAL_HEALTH_PREREQUISITE",
+				DecidedBy:   "rule-extraction-worker",
+			},
+			{
+				UnitID:      ruleUnitID,
+				HardCue:     true,
+				Disposition: "RULE",
+				DecidedBy:   "rule-extraction-worker",
+			},
+		},
+		GlobalHealthPrerequisites: []CharterGlobalHealthPrerequisite{{
+			PrerequisiteID:   "00000000-0000-0000-0000-000000000094",
+			SourceUnitID:     globalUnitID,
+			SourceUnitIDs:    []string{globalUnitID},
+			ScopeKind:        "SCHOOL_SPECIFIC",
+			ReviewStatus:     "APPROVED_SCHOOL_SPECIFIC",
+			ReviewedBy:       "reviewer-1",
+			RevisionStatus:   "ACTIVE",
+			DependencyStatus: "CURRENT",
+		}},
+		Coverage: coverage,
+		Candidates: []CharterRuleReviewCandidate{{
+			CandidateID:            "candidate-1",
+			ClauseClassification:   "HARD_REQUIREMENT",
+			CompileStatus:          "VALID",
+			RuleTemplateID:         "rule_template_abababababababababababab",
+			ReviewStatus:           "PENDING",
+			SemanticRepresentative: true,
+		}},
+		ReviewStatus: "COMPLETED",
+	}
+	first := evaluateCharterRuleReadiness(facts)
+	facts.ReviewAttestation = &charterReviewAttestation{
+		RevisionID:           revisionID,
+		SourceSnapshotSHA256: coverage.SourceSnapshotSHA256,
+		UnitSnapshotSHA256:   coverage.UnitSnapshotSHA256,
+		CoverageLedgerSHA256: coverage.LedgerSHA256,
+		EvidenceSetSHA256:    facts.EvidenceSetSHA256,
+		ReviewSnapshotSHA256: first.ReviewSnapshot,
+	}
+
+	readiness := evaluateCharterRuleReadiness(facts)
+	if !readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if hasCharterReviewBlocker(
+		readiness.Blockers,
+		"GLOBAL_HEALTH_PREREQUISITE_REVIEW_REQUIRED",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
 func TestCharterRuleReadinessBlocksUnresolvedGlobalHealthPrerequisite(
 	t *testing.T,
 ) {
@@ -401,6 +480,89 @@ func TestCharterRuleReadinessBlocksStaleGlobalHealthPolicy(
 			SourceUnitID:   unitID,
 			SourceUnitIDs:  []string{unitID},
 			ReviewStatus:   "VERIFIED",
+			RevisionStatus: "SUPERSEDED",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion:     "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                    1,
+			HardCueUnits:                  1,
+			DisposedUnits:                 1,
+			GlobalHealthPrerequisiteUnits: 1,
+		},
+	})
+
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"GLOBAL_HEALTH_PREREQUISITE_POLICY_STALE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessAllowsApprovedSchoolSpecificHealthPrerequisite(
+	t *testing.T,
+) {
+	unitID := "rsu_dddddddddddddddddddddddd"
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      unitID,
+			HardCue:     true,
+			Disposition: "GLOBAL_HEALTH_PREREQUISITE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		GlobalHealthPrerequisites: []CharterGlobalHealthPrerequisite{{
+			PrerequisiteID: "00000000-0000-0000-0000-000000000096",
+			SourceUnitID:   unitID,
+			SourceUnitIDs:  []string{unitID},
+			ScopeKind:      "SCHOOL_SPECIFIC",
+			ReviewStatus:   "APPROVED_SCHOOL_SPECIFIC",
+			ReviewedBy:     "reviewer-1",
+			RevisionStatus: "ACTIVE",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion:     "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                    1,
+			HardCueUnits:                  1,
+			DisposedUnits:                 1,
+			GlobalHealthPrerequisiteUnits: 1,
+		},
+	})
+
+	if !readiness.CanCompleteReview {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if hasCharterReviewBlocker(
+		readiness.Blockers,
+		"GLOBAL_HEALTH_PREREQUISITE_REVIEW_REQUIRED",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessBlocksStaleApprovedSchoolSpecificPrerequisite(
+	t *testing.T,
+) {
+	unitID := "rsu_eeeeeeeeeeeeeeeeeeeeeeee"
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      unitID,
+			HardCue:     true,
+			Disposition: "GLOBAL_HEALTH_PREREQUISITE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		GlobalHealthPrerequisites: []CharterGlobalHealthPrerequisite{{
+			PrerequisiteID: "00000000-0000-0000-0000-000000000095",
+			SourceUnitID:   unitID,
+			SourceUnitIDs:  []string{unitID},
+			ScopeKind:      "SCHOOL_SPECIFIC",
+			ReviewStatus:   "APPROVED_SCHOOL_SPECIFIC",
+			ReviewedBy:     "reviewer-1",
 			RevisionStatus: "SUPERSEDED",
 		}},
 		Coverage: &CharterRuleReviewCoverage{

@@ -110,7 +110,7 @@ def _line_major_names(
             r"(?:不能录取|不予录取)(?!的专业|到)"
             r"[：:，,]?\s*(?:包含|还包括|还包含)?\s*"
             r"(?!除)([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
-            r"(?:还包括|还包含|包含)\s*"
+            r"(?:还包括|还包含|包含)[：:]?\s*"
             r"([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
             r"不能录取到([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
         )
@@ -126,11 +126,23 @@ def _logical_rule_lines(text: str) -> list[str]:
         stripped = raw_line.strip()
         if not stripped:
             continue
-        lines.extend(
+        segments = [
             segment.strip()
             for segment in re.findall(r".+?(?:[。；;]|$)", stripped)
             if segment.strip()
-        )
+        ]
+        for segment in segments:
+            if (
+                lines
+                and lines[-1].endswith(("专业；", "专业;"))
+                and re.match(
+                    r"^(?:除|还包括|还包含)",
+                    segment,
+                )
+            ):
+                lines[-1] += segment
+            else:
+                lines.append(segment)
     logical: list[str] = []
     index = 0
     while index < len(lines):

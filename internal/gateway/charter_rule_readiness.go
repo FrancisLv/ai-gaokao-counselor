@@ -237,8 +237,10 @@ func evaluateCharterRuleReadiness(
 					prerequisite.SourceUnitID,
 				),
 			)
-		case "VERIFIED":
-			if prerequisite.RevisionStatus != "ACTIVE" {
+		case "VERIFIED", "APPROVED_SCHOOL_SPECIFIC":
+			if prerequisite.DependencyStatus == "STALE" ||
+				(prerequisite.RevisionStatus != "" &&
+					prerequisite.RevisionStatus != "ACTIVE") {
 				readiness.Blockers = append(
 					readiness.Blockers,
 					charterReadinessBlocker(

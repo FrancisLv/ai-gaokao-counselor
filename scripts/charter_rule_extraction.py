@@ -104,6 +104,7 @@ from shared_policy_catalog import (
     SharedPolicyClauseCatalogItem,
     load_shared_policy_catalog_from_asset,
     match_global_health_prerequisite,
+    match_global_health_prerequisite_group,
 )
 
 LEGACY_EXTRACTION_VERSION = "legacy-v1"
@@ -149,6 +150,17 @@ _EXCEPTION_SUFFIX_RE = re.compile(
 _EXCEPTION_FORBIDDEN_CUES_RE = re.compile(
     r"限招|限报|只招|仅招|不得|须|不予录取|不能录取"
 )
+
+
+def _global_health_scope_kind(match: Any) -> str:
+    if match.review_status == "VERIFIED":
+        return "NATIONAL_BASELINE"
+    if match.error_code in {
+        "GLOBAL_HEALTH_POLICY_TEXT_MISMATCH",
+        "GLOBAL_HEALTH_POLICY_SCHOOL_SPECIFIC",
+    }:
+        return "SCHOOL_SPECIFIC"
+    return "UNRESOLVED"
 
 
 def sha256_text(text: str) -> str:
@@ -2772,12 +2784,21 @@ class SourceUnitCharterRuleExtraction:
             raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
         scoped_outcomes: dict[str, RuleUnitOutcome] = {}
         model_units = []
+        group_global_health_outcomes = (
+            self._deterministic_global_health_group_outcomes(
+                request,
+                units,
+            )
+        )
+        scoped_outcomes.update(group_global_health_outcomes)
         cue_kinds_by_unit: dict[str, list[str]] = {}
         for hit in cue_inventory.hits:
             cue_kinds_by_unit.setdefault(hit.unit_id, []).append(
                 hit.cue_kind
             )
         for unit in units:
+            if unit.unit_id in group_global_health_outcomes:
+                continue
             reason = _out_of_v1_scope_reason(
                 unit.text,
                 tuple(cue_kinds_by_unit.get(unit.unit_id, ())),
@@ -7358,10 +7379,13 @@ class SourceUnitCharterRuleExtraction:
             "policy_clause_path": policy_clause_path,
             "revision_sha256": revision_sha256,
             "clause_sha256": clause_sha256,
+            "scope_kind": _global_health_scope_kind(match),
             "review_status": match.review_status,
             "match_method": match.match_method,
             "match_error_code": match.error_code,
             "match_error_message": match.error_message,
+            "clause_group_id": unit.clause_group_id,
+            "source_unit_ids": [unit.unit_id],
             "evidence": [evidence],
         }
         if match.review_status == "VERIFIED":
@@ -7385,6 +7409,147 @@ class SourceUnitCharterRuleExtraction:
                 DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_DISPOSITION_SOURCE
             ),
         )
+
+    def _deterministic_global_health_group_outcomes(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+    ) -> dict[str, RuleUnitOutcome]:
+        grouped: dict[tuple[str, str], list[RuleSourceUnit]] = {}
+        for unit in units:
+            key = (
+                unit.source_section,
+                unit.clause_group_id,
+            )
+            grouped.setdefault(key, []).append(unit)
+        outcomes: dict[str, RuleUnitOutcome] = {}
+        for group_units in grouped.values():
+            if len(group_units) < 2:
+                continue
+            group_match = match_global_health_prerequisite_group(
+                tuple(unit.text for unit in group_units),
+                request.shared_policy_catalog,
+            )
+            if not group_match.detected or group_match.match is None:
+                continue
+            participating = tuple(
+                group_units[index]
+                for index in group_match.unit_indexes
+                if 0 <= index < len(group_units)
+            )
+            if not participating:
+                continue
+            prerequisite = self._global_health_group_prerequisite(
+                participating,
+                group_match.match,
+            )
+            evidence_by_unit = {
+                item["source_unit_id"]: item
+                for item in prerequisite["evidence"]
+            }
+            for unit in participating:
+                evidence = evidence_by_unit[unit.unit_id]
+                review_note = (
+                    "同一明确条款组继承前置共享政策引用，"
+                    "已按已审核共享政策条款核验学校原文和例外。"
+                    if group_match.match.review_status == "VERIFIED"
+                    else (
+                        group_match.match.error_message
+                        or "条款组存在政策引用歧义或学校自定义内容，"
+                        "需要人工复核。"
+                    )
+                )
+                outcomes[unit.unit_id] = RuleUnitOutcome(
+                    unit_id=unit.unit_id,
+                    disposition="GLOBAL_HEALTH_PREREQUISITE",
+                    rules=(),
+                    evidence=(evidence,),
+                    review_note=review_note,
+                    global_health_prerequisites=(prerequisite,),
+                    disposition_source=(
+                        DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_DISPOSITION_SOURCE
+                    ),
+                )
+        return outcomes
+
+    def _global_health_group_prerequisite(
+        self,
+        units: tuple[RuleSourceUnit, ...],
+        match: Any,
+    ) -> dict[str, Any]:
+        clause = match.clause
+        policy_identity_id = (
+            clause.policy_identity_id if clause is not None else ""
+        )
+        policy_revision_id = (
+            clause.revision_id if clause is not None else ""
+        )
+        policy_clause_id = (
+            clause.clause_id if clause is not None else ""
+        )
+        policy_clause_path = (
+            clause.clause_path if clause is not None else ""
+        )
+        revision_sha256 = (
+            clause.revision_sha256 if clause is not None else ""
+        )
+        clause_sha256 = (
+            clause.clause_sha256 if clause is not None else ""
+        )
+        group_id = units[0].clause_group_id
+        group_units_sha256 = sha256_text(
+            "\n".join(unit.unit_id for unit in units)
+        )
+        identity = "|".join(
+            (
+                group_id,
+                group_units_sha256,
+                match.review_status,
+                policy_identity_id,
+                policy_clause_id,
+                match.error_code,
+            )
+        )
+        prerequisite_key = "ghp_" + sha256_text(identity)[:24]
+        source_parts: list[str] = []
+        evidence: list[dict[str, Any]] = []
+        offset = 0
+        for unit in units:
+            if source_parts:
+                offset += 1
+            source_parts.append(unit.text)
+            evidence.append(
+                {
+                    "source_unit_id": unit.unit_id,
+                    "quote": unit.text,
+                    "start_offset": offset,
+                    "end_offset": offset + len(unit.text),
+                    "quote_sha256": sha256_text(unit.text),
+                    "source_unit_sha256": unit.text_sha256,
+                    "role": "SOURCE_UNIT",
+                }
+            )
+            offset += len(unit.text)
+        source_text = "\n".join(source_parts)
+        return {
+            "prerequisite_key": prerequisite_key,
+            "source_text": source_text,
+            "source_text_sha256": sha256_text(source_text),
+            "policy_identity_id": policy_identity_id,
+            "policy_revision_id": policy_revision_id,
+            "policy_clause_id": policy_clause_id,
+            "policy_clause_path": policy_clause_path,
+            "revision_sha256": revision_sha256,
+            "clause_sha256": clause_sha256,
+            "scope_kind": _global_health_scope_kind(match),
+            "review_status": match.review_status,
+            "match_method": match.match_method,
+            "match_error_code": match.error_code,
+            "match_error_message": match.error_message,
+            "clause_group_id": group_id,
+            "source_unit_ids": [unit.unit_id for unit in units],
+            "evidence": evidence,
+        }
 
     def _validated_advisory(
         self,

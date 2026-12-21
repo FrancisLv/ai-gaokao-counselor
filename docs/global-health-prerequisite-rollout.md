@@ -1,6 +1,7 @@
 # 全局健康前置门禁上线前步骤
 
-本步骤覆盖 Ticket #102 的独立全局健康前置条款和 Ticket #103 的个性化推荐前确认门禁。
+本步骤覆盖 Ticket #102 的独立全局健康前置条款、Ticket #103 的个性化推荐前确认门禁，
+以及 Ticket #104 的条款组政策引用继承、学校自定义范围复核和共享政策依赖失效。
 
 ## 1. 执行数据库迁移
 
@@ -9,12 +10,15 @@
 ```text
 migrations/143_global_health_prerequisite.sql
 migrations/144_global_health_prerequisite_gate.sql
+migrations/145_global_health_prerequisite_review.sql
 ```
 
 `143` 新增全局健康前置条款、来源关联和证据表；`144` 新增主体级粗粒度健康状态表、
-`BLOCKED` 运行终态和 `GLOBAL_HEALTH_PREREQUISITE` interrupt 类型。
+`BLOCKED` 运行终态和 `GLOBAL_HEALTH_PREREQUISITE` interrupt 类型；`145` 增加条款组
+匹配方式、全国基线/学校自定义作用域、人工复核说明和不可变复核事件表，并把既有
+`VERIFIED` 记录回填为 `NATIONAL_BASELINE`。
 
-不要修改已执行的历史迁移，也不要跳过 `143` 直接执行 `144`。
+不要修改已执行的历史迁移，也不要跳过 `143`、`144` 直接执行 `145`。
 
 ## 2. 导入并激活国家体检政策基线
 
@@ -84,3 +88,9 @@ ORDER BY ordinal;
 6. 停止状态下发起 `POLICY_QA`、查看招生计划和学校信息仍可正常执行。
 7. 将国家政策修订版置为非 `ACTIVE` 后，新个性化推荐应失败并返回
    `GLOBAL_HEALTH_POLICY_UNAVAILABLE`。
+8. 在规则审核页打开包含“参照《普通高等学校招生体检工作指导意见》执行”前置句和后续
+   严重疾病清单的章程，确认清单合并为一个全局健康前置条款，并展示全部来源单元证据。
+9. 确认学校改写、例外不一致或增加基线外疾病时显示为学校级待复核；审核员填写说明后
+   可“按学校范围通过”或“标记错误”，结论写入不可变复核事件。
+10. 切换共享政策 `ACTIVE` 修订版后，旧规则批次的相关全局健康前置条款显示依赖失效，
+    新规则集发布被阻断，而既有已发布报告内容保持不变。

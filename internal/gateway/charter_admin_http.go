@@ -79,6 +79,13 @@ type charterEligibilityAdvisoryReviewHTTPRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+type charterGlobalHealthPrerequisiteReviewHTTPRequest struct {
+	DocID          string `json:"doc_id"`
+	Decision       string `json:"decision"`
+	Rationale      string `json:"rationale"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 type charterAdvisoryResolutionCaseHTTPRequest struct {
 	DocID          string `json:"doc_id"`
 	CaseKind       string `json:"case_kind"`
@@ -1373,6 +1380,50 @@ func RegisterCharterAdminRoutes(server *khttp.Server, service *Service) {
 				)
 			}
 			review, err := service.admin.ReviewCharterEligibilityAdvisory(
+				ctx,
+				principal,
+				input,
+			)
+			if err != nil {
+				return adminStatusError(err)
+			}
+			return ctx.Result(http.StatusOK, review)
+		},
+	)
+	route.POST(
+		"/v1/admin/charter-rule-reviews/{batch_id}/global-health-prerequisites/{prerequisite_id}:review",
+		func(ctx khttp.Context) error {
+			principal, err := service.requireRuleReviewer(ctx)
+			if err != nil {
+				return err
+			}
+			if err := validateCSRF(ctx); err != nil {
+				return err
+			}
+			var payload charterGlobalHealthPrerequisiteReviewHTTPRequest
+			if err := decodeJSONBody(ctx.Request(), &payload); err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"INVALID_REQUEST_BODY",
+				)
+			}
+			input, err := normalizeCharterGlobalHealthPrerequisiteReviewInput(
+				CharterGlobalHealthPrerequisiteReviewInput{
+					BatchID:        ctx.Vars().Get("batch_id"),
+					DocID:          payload.DocID,
+					PrerequisiteID: ctx.Vars().Get("prerequisite_id"),
+					Decision:       payload.Decision,
+					Rationale:      payload.Rationale,
+					IdempotencyKey: payload.IdempotencyKey,
+				},
+			)
+			if err != nil {
+				return status.Error(
+					codes.InvalidArgument,
+					"GLOBAL_HEALTH_PREREQUISITE_REVIEW_FIELDS_REQUIRED",
+				)
+			}
+			review, err := service.admin.ReviewCharterGlobalHealthPrerequisite(
 				ctx,
 				principal,
 				input,

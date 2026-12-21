@@ -1840,13 +1840,35 @@ export interface CharterGlobalHealthPrerequisite {
   backup_url: string;
   revision_sha256: string;
   clause_sha256: string;
-  match_method: "DETERMINISTIC_EXACT_CLAUSE_TEXT" | "UNRESOLVED";
+  match_method:
+    | "DETERMINISTIC_EXACT_CLAUSE_TEXT"
+    | "DETERMINISTIC_GROUP_EXACT_TEXT"
+    | "UNRESOLVED";
   match_error_code: string;
   match_error_message: string;
-  review_status: "PENDING_REVIEW" | "VERIFIED" | "REJECTED";
+  scope_kind: "NATIONAL_BASELINE" | "SCHOOL_SPECIFIC" | "UNRESOLVED";
+  review_status:
+    | "PENDING_REVIEW"
+    | "VERIFIED"
+    | "APPROVED_SCHOOL_SPECIFIC"
+    | "REJECTED";
+  review_rationale: string;
   reviewed_by: string;
   reviewed_at: string;
+  dependency_status: "CURRENT" | "STALE" | "UNLINKED";
   evidence: CharterRuleReviewEvidence[];
+}
+
+export interface CharterGlobalHealthPrerequisiteReviewResult {
+  prerequisite_id: string;
+  review_status:
+    | "VERIFIED"
+    | "APPROVED_SCHOOL_SPECIFIC"
+    | "REJECTED";
+  scope_kind: "NATIONAL_BASELINE" | "SCHOOL_SPECIFIC" | "UNRESOLVED";
+  reviewed_by: string;
+  reviewed_at: string;
+  review_rationale: string;
 }
 
 export interface CharterEligibilityAdvisoryReviewResult {

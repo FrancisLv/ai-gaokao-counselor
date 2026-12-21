@@ -263,10 +263,25 @@ def _persist_global_health_prerequisite(
     prerequisite_key = str(prerequisite.get("prerequisite_key") or "")
     prerequisite_id = uuid5(
         NAMESPACE_URL,
-        f"{batch_id}:{unit.unit_id}:{prerequisite_key}",
+        f"{batch_id}:{prerequisite_key}",
     )
     review_status = str(prerequisite.get("review_status") or "")
-    reviewed = review_status in {"VERIFIED", "REJECTED"}
+    reviewed = review_status in {
+        "VERIFIED",
+        "APPROVED_SCHOOL_SPECIFIC",
+        "REJECTED",
+    }
+    scope_kind = str(
+        prerequisite.get("scope_kind")
+        or (
+            "NATIONAL_BASELINE"
+            if review_status == "VERIFIED"
+            else "UNRESOLVED"
+        )
+    )
+    review_rationale = str(
+        prerequisite.get("review_rationale") or ""
+    )
     reviewed_by = (
         "deterministic-policy-match"
         if review_status == "VERIFIED"
@@ -280,6 +295,7 @@ def _persist_global_health_prerequisite(
             policy_identity_id, policy_revision_id, policy_clause_id,
             revision_sha256, clause_sha256,
             match_method, match_error_code, match_error_message,
+            scope_kind, review_rationale,
             review_status, reviewed_by, reviewed_at
         ) VALUES (
             %s::uuid, %s::uuid, %s, %s::uuid,
@@ -287,6 +303,7 @@ def _persist_global_health_prerequisite(
             %s, %s, %s,
             %s, %s,
             %s, %s, %s,
+            %s, %s,
             %s, %s,
             CASE WHEN %s THEN clock_timestamp() ELSE NULL END
         )
@@ -301,6 +318,8 @@ def _persist_global_health_prerequisite(
             match_method = EXCLUDED.match_method,
             match_error_code = EXCLUDED.match_error_code,
             match_error_message = EXCLUDED.match_error_message,
+            scope_kind = EXCLUDED.scope_kind,
+            review_rationale = EXCLUDED.review_rationale,
             review_status = EXCLUDED.review_status,
             reviewed_by = EXCLUDED.reviewed_by,
             reviewed_at = EXCLUDED.reviewed_at
@@ -324,6 +343,8 @@ def _persist_global_health_prerequisite(
             str(prerequisite.get("match_method") or "UNRESOLVED"),
             str(prerequisite.get("match_error_code") or ""),
             str(prerequisite.get("match_error_message") or ""),
+            scope_kind,
+            review_rationale,
             review_status,
             reviewed_by,
             reviewed,

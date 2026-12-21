@@ -35,6 +35,7 @@ type fakeAdminStore struct {
 	scopeConfirmation     CharterRuleScopeConfirmationInput
 	sourceUnitDisposition CharterRuleSourceUnitDispositionInput
 	advisoryReview        CharterEligibilityAdvisoryReviewInput
+	globalHealthReview    CharterGlobalHealthPrerequisiteReviewInput
 	resolutionCase        CharterAdvisoryResolutionCaseInput
 	resolutionTransition  CharterAdvisoryResolutionTransitionInput
 	publicationSuspension CharterPublicationSuspensionInput
@@ -157,6 +158,25 @@ func (f *fakeAdminStore) ReviewCharterEligibilityAdvisory(
 		ReviewStatus: input.Decision,
 		ReviewedBy:   "account-1",
 		ReviewNote:   input.ReviewNote,
+	}, nil
+}
+
+func (f *fakeAdminStore) ReviewCharterGlobalHealthPrerequisite(
+	_ context.Context,
+	_ string,
+	input CharterGlobalHealthPrerequisiteReviewInput,
+) (CharterGlobalHealthPrerequisiteReviewResult, error) {
+	f.globalHealthReview = input
+	reviewStatus, scopeKind := globalHealthReviewResultForDecision(
+		input.Decision,
+	)
+	return CharterGlobalHealthPrerequisiteReviewResult{
+		PrerequisiteID:  input.PrerequisiteID,
+		ReviewStatus:    reviewStatus,
+		ScopeKind:       scopeKind,
+		ReviewedBy:      "account-1",
+		ReviewedAt:      "2026-12-21T12:00:00.000 +08",
+		ReviewRationale: input.Rationale,
 	}, nil
 }
 

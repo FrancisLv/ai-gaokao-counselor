@@ -461,6 +461,486 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(prerequisite["policy_clause_id"], "")
 
+    def test_same_clause_group_inherits_policy_and_merges_serious_disease_list(
+        self,
+    ) -> None:
+        text = (
+            "第一章 体检要求\n"
+            "第一条 专业培养对身体及健康状况的要求\n"
+            "考生身体健康状况要求参照《普通高等学校招生体检工作"
+            "指导意见》及有关补充规定执行。\n"
+            "一、患有下列疾病者，学校可以不予录取\n"
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。\n"
+            "2、重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。\n"
+            "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。\n"
+            "4、重症或难治性癫痫或其他神经系统疾病；严重精神病未治愈、"
+            "精神活性物质滥用和依赖。\n"
+            "5、慢性肝炎病人并且肝功能不正常者"
+            "（肝炎病原携带者但肝功能正常者除外）。\n"
+            "6、结核病除下列情况外可以不予录取。\n"
+            "（1）原发型肺结核、浸润性肺结核已硬结稳定；"
+            "结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；\n"
+            "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、"
+            "血行性播散型肺结核治愈后一年以上未复发，经二级以上医院"
+            "（或结核病防治所）专科检查无变化者；\n"
+            "（3）淋巴腺结核已临床治愈无症状者。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "同组前置政策引用已明确，严重疾病清单不应调用模型。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        self.assertGreater(len(result.source_units.units), 1)
+        self.assertTrue(
+            all(
+                outcome.disposition == "GLOBAL_HEALTH_PREREQUISITE"
+                for outcome in result.unit_outcomes
+            )
+        )
+        prerequisites = [
+            prerequisite
+            for outcome in result.unit_outcomes
+            for prerequisite in outcome.global_health_prerequisites
+        ]
+        self.assertEqual(len(prerequisites), len(result.source_units.units))
+        self.assertEqual(
+            {item["prerequisite_key"] for item in prerequisites},
+            {prerequisites[0]["prerequisite_key"]},
+        )
+        merged = prerequisites[0]
+        self.assertEqual(merged["review_status"], "VERIFIED")
+        self.assertEqual(merged["scope_kind"], "NATIONAL_BASELINE")
+        self.assertEqual(merged["match_method"], "DETERMINISTIC_GROUP_EXACT_TEXT")
+        self.assertEqual(merged["policy_clause_path"], "article-1")
+        self.assertEqual(
+            set(merged["source_unit_ids"]),
+            {unit.unit_id for unit in result.source_units.units},
+        )
+        self.assertEqual(
+            len(merged["evidence"]),
+            len(result.source_units.units),
+        )
+        self.assertEqual(result.candidates, ())
+
+    def test_incomplete_policy_name_keeps_whole_clause_group_pending_review(
+        self,
+    ) -> None:
+        text = (
+            "第一条 专业培养对身体及健康状况的要求\n"
+            "考生身体健康状况要求参照《指导意见》及有关补充规定执行。\n"
+            "一、患有下列疾病者，学校可以不予录取\n"
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。\n"
+            "2、重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。\n"
+            "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。\n"
+            "4、重症或难治性癫痫或其他神经系统疾病；严重精神病未治愈、"
+            "精神活性物质滥用和依赖。\n"
+            "5、慢性肝炎病人并且肝功能不正常者"
+            "（肝炎病原携带者但肝功能正常者除外）。\n"
+            "6、结核病除下列情况外可以不予录取。\n"
+            "（1）原发型肺结核、浸润性肺结核已硬结稳定；"
+            "结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；\n"
+            "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、"
+            "血行性播散型肺结核治愈后一年以上未复发，经二级以上医院"
+            "（或结核病防治所）专科检查无变化者；\n"
+            "（3）淋巴腺结核已临床治愈无症状者。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "政策名称不完整时不能自动确认，也不能交给模型猜测。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(result.candidates, ())
+        self.assertTrue(
+            all(
+                outcome.disposition == "GLOBAL_HEALTH_PREREQUISITE"
+                for outcome in result.unit_outcomes
+            )
+        )
+        prerequisites = [
+            prerequisite
+            for outcome in result.unit_outcomes
+            for prerequisite in outcome.global_health_prerequisites
+        ]
+        self.assertEqual(
+            {item["prerequisite_key"] for item in prerequisites},
+            {prerequisites[0]["prerequisite_key"]},
+        )
+        prerequisite = prerequisites[0]
+        self.assertEqual(
+            prerequisite["review_status"],
+            "PENDING_REVIEW",
+        )
+        self.assertEqual(
+            prerequisite["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_REFERENCE_INCOMPLETE",
+        )
+        self.assertEqual(
+            prerequisite["scope_kind"],
+            "UNRESOLVED",
+        )
+        self.assertEqual(
+            len(prerequisite["source_unit_ids"]),
+            len(result.source_units.units),
+        )
+
+    def test_school_custom_serious_disease_stays_school_specific_pending(
+        self,
+    ) -> None:
+        text = (
+            "第一条 专业培养对身体及健康状况的要求\n"
+            "考生身体健康状况要求参照《普通高等学校招生体检工作"
+            "指导意见》及有关补充规定执行。\n"
+            "一、患有下列疾病者，学校可以不予录取\n"
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。\n"
+            "2、重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。\n"
+            "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。\n"
+            "4、重症或难治性癫痫或其他神经系统疾病；严重精神病未治愈、"
+            "精神活性物质滥用和依赖。\n"
+            "5、慢性肝炎病人并且肝功能不正常者"
+            "（肝炎病原携带者但肝功能正常者除外）。\n"
+            "6、结核病除下列情况外可以不予录取。\n"
+            "（1）原发型肺结核、浸润性肺结核已硬结稳定；"
+            "结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；\n"
+            "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、"
+            "血行性播散型肺结核治愈后一年以上未复发，经二级以上医院"
+            "（或结核病防治所）专科检查无变化者；\n"
+            "（3）淋巴腺结核已临床治愈无症状者。\n"
+            "7、本校自行认定的其他不适合录取的严重疾病。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "学校自定义疾病不能自动归入全国健康基线，也不能交给模型猜测。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(result.candidates, ())
+        self.assertTrue(
+            all(
+                outcome.disposition == "GLOBAL_HEALTH_PREREQUISITE"
+                for outcome in result.unit_outcomes
+            )
+        )
+        prerequisites = [
+            prerequisite
+            for outcome in result.unit_outcomes
+            for prerequisite in outcome.global_health_prerequisites
+        ]
+        self.assertEqual(
+            {item["prerequisite_key"] for item in prerequisites},
+            {prerequisites[0]["prerequisite_key"]},
+        )
+        prerequisite = prerequisites[0]
+        self.assertEqual(
+            prerequisite["review_status"],
+            "PENDING_REVIEW",
+        )
+        self.assertEqual(
+            prerequisite["scope_kind"],
+            "SCHOOL_SPECIFIC",
+        )
+        self.assertEqual(
+            prerequisite["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_SCHOOL_SPECIFIC",
+        )
+
+    def test_cross_article_contextual_reference_does_not_inherit(
+        self,
+    ) -> None:
+        disease_list = (
+            "一、患有下列疾病者，学校可以不予录取\n"
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。\n"
+            "2、重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。\n"
+            "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。\n"
+            "4、重症或难治性癫痫或其他神经系统疾病；严重精神病未治愈、"
+            "精神活性物质滥用和依赖。\n"
+            "5、慢性肝炎病人并且肝功能不正常者"
+            "（肝炎病原携带者但肝功能正常者除外）。\n"
+            "6、结核病除下列情况外可以不予录取。\n"
+            "（1）原发型肺结核、浸润性肺结核已硬结稳定；"
+            "结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；\n"
+            "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、"
+            "血行性播散型肺结核治愈后一年以上未复发，经二级以上医院"
+            "（或结核病防治所）专科检查无变化者；\n"
+            "（3）淋巴腺结核已临床治愈无症状者。\n"
+        )
+        text = (
+            "第一章 体检要求\n"
+            "第十一条 身体健康状况\n"
+            "考生身体健康状况要求参照《普通高等学校招生体检工作"
+            "指导意见》及有关补充规定执行。\n"
+            f"{disease_list}"
+            "第十二条 另一项健康要求\n"
+            "考生继续参照上述体检指导意见执行。\n"
+            f"{disease_list}"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "跨条款的上下文指代不能继承政策引用，也不应交给模型猜测。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(result.candidates, ())
+        prerequisites = {
+            outcome.global_health_prerequisites[0]["prerequisite_key"]:
+            outcome.global_health_prerequisites[0]
+            for outcome in result.unit_outcomes
+            if outcome.global_health_prerequisites
+        }
+        self.assertEqual(len(prerequisites), 2)
+        verified = [
+            prerequisite
+            for prerequisite in prerequisites.values()
+            if prerequisite["review_status"] == "VERIFIED"
+        ]
+        pending = [
+            prerequisite
+            for prerequisite in prerequisites.values()
+            if prerequisite["review_status"] == "PENDING_REVIEW"
+        ]
+        self.assertEqual(len(verified), 1)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(
+            pending[0]["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_REFERENCE_INCOMPLETE",
+        )
+        self.assertTrue(
+            set(verified[0]["source_unit_ids"]).isdisjoint(
+                pending[0]["source_unit_ids"]
+            )
+        )
+
+    def test_baicheng_article_11_merges_baseline_and_keeps_color_rules(
+        self,
+    ) -> None:
+        text = (
+            "第十一条  专业培养对身体及健康状况的要求\n"
+            "考生身体健康状况要求参照教育部、原卫生部、中国残疾人联合会"
+            "制定的《普通高等学校招生体检工作指导意见》及有关补充规定执行。\n"
+            "一、患有下列疾病者，学校不予录取\n"
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。\n"
+            "2、重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。\n"
+            "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。\n"
+            "4、重症或难治性癫痫或其他神经系统疾病；严重精神病未治愈、"
+            "精神活性物质滥用和依赖。\n"
+            "5、慢性肝炎病人并且肝功能不正常者"
+            "（肝炎病原携带者但肝功能正常者除外）。\n"
+            "6、结核病除下列情况外可以不予录取。\n"
+            "（1）原发型肺结核、浸润性肺结核已硬结稳定；"
+            "结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；\n"
+            "（2）一切肺外结核（肾结核、骨结核、腹膜结核等）、"
+            "血行性播散型肺结核治愈后一年以上未复发，经二级以上医院"
+            "（或结核病防治所）专科检查无变化者；\n"
+            "（3）淋巴腺结核已临床治愈无症状者。\n"
+            "二、患有下列疾病者，有关专业不予录取\n"
+            "1、轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学、应用化学、生物科学、生物技术、学前教育、体育教育；\n"
+            "2、色觉异常Ⅱ度（俗称色盲）不能录取的专业，"
+            "除同轻度色觉异常外，还包括：美术学、地理科学；\n"
+            "3、不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的"
+            "导线、按键、信号灯、几何图形者不能录取的专业；"
+            "除同轻度色觉异常、色觉异常Ⅱ度两类列出专业外，"
+            "还包括：计算机科学与技术专业。\n"
+        )
+        model_calls: list[tuple[str, ...]] = []
+
+        class Model:
+            def extract_units(self, request):
+                model_calls.append(
+                    tuple(unit.text for unit in request.units)
+                )
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "由确定性体检规则兜底。",
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        request = replace(
+            source_unit_request(text, Model()),
+            plan=MODULE.EnrollmentPlanSnapshot(rows=()),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertTrue(model_calls)
+        self.assertFalse(
+            any(
+                "严重心脏病" in text
+                for request_units in model_calls
+                for text in request_units
+            )
+        )
+        global_outcomes = [
+            outcome
+            for outcome in result.unit_outcomes
+            if outcome.disposition == "GLOBAL_HEALTH_PREREQUISITE"
+        ]
+        self.assertEqual(len(global_outcomes), 10)
+        prerequisites = {
+            outcome.global_health_prerequisites[0]["prerequisite_key"]:
+            outcome.global_health_prerequisites[0]
+            for outcome in global_outcomes
+        }
+        self.assertEqual(len(prerequisites), 1)
+        prerequisite = next(iter(prerequisites.values()))
+        self.assertEqual(
+            prerequisite["review_status"],
+            "VERIFIED",
+        )
+        self.assertEqual(
+            prerequisite["scope_kind"],
+            "NATIONAL_BASELINE",
+        )
+        self.assertEqual(
+            prerequisite["policy_clause_path"],
+            "article-1",
+        )
+        self.assertEqual(
+            set(prerequisite["source_unit_ids"]),
+            {outcome.unit_id for outcome in global_outcomes},
+        )
+        global_unit_ids = {
+            outcome.unit_id for outcome in global_outcomes
+        }
+        self.assertTrue(
+            all(
+                str(candidate.get("source_unit_id") or "")
+                not in global_unit_ids
+                for candidate in result.candidates
+            )
+        )
+        color_rules = {
+            (
+                str(
+                    (
+                        (candidate.get("normalized_rule") or {}).get(
+                            "expression"
+                        )
+                        or {}
+                    ).get("field")
+                    or ""
+                ),
+                str(
+                    (
+                        (candidate.get("normalized_rule") or {}).get(
+                            "expression"
+                        )
+                        or {}
+                    ).get("value")
+                    or ""
+                ),
+            )
+            for candidate in result.candidates
+        }
+        self.assertIn(
+            ("physical_exam.color_vision", "COLOR_WEAK"),
+            color_rules,
+        )
+        self.assertIn(
+            ("physical_exam.color_vision", "COLOR_BLIND"),
+            color_rules,
+        )
+        self.assertIn(
+            ("physical_exam.color_discrimination", "IMPAIRED"),
+            color_rules,
+        )
+
     def test_default_policy_uses_semantic_requirement_contract(self) -> None:
         policy = MODULE.CharterRuleExtractionPolicy(
             version="source-unit-v3"
