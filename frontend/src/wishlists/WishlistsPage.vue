@@ -13,6 +13,7 @@ import type {
   WishlistSummary,
 } from "../api/gateway";
 import type { GlobalHealthPrerequisiteView } from "../api/types";
+import GlobalHealthPolicyClauses from "../components/GlobalHealthPolicyClauses.vue";
 import OperationErrorDialog from "../components/OperationErrorDialog.vue";
 import {
   loginHrefFor,
@@ -222,14 +223,9 @@ function savedAt(value: string): string {
               <p>{{ globalHealthPolicy.clauseHeading }}</p>
               <details>
                 <summary>查看严重疾病范围与例外说明</summary>
-                <ol>
-                  <li
-                    v-for="clause in globalHealthPolicy.clauses"
-                    :key="clause.clausePath"
-                  >
-                    {{ clause.clauseText }}
-                  </li>
-                </ol>
+                <GlobalHealthPolicyClauses
+                  :clauses="globalHealthPolicy.clauses"
+                />
               </details>
               <a
                 v-if="globalHealthPolicy.officialUrl"

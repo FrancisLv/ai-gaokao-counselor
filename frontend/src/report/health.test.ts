@@ -61,4 +61,45 @@ describe("global health blocked report", () => {
     expect(html).not.toContain("中南大学");
     expect(html).not.toContain("录取概率");
   });
+
+  it("does not duplicate nested tuberculosis clauses or generate list numbers", () => {
+    const health = stoppedHealth();
+    const children = [
+      "（1）原发型肺结核、浸润性肺结核已硬结稳定；结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；",
+      "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、血行性播散型肺结核治愈后一年以上未复发，经二级以上医院（或结核病防治所）专科检查无变化者；",
+      "（3）淋巴腺结核已临床治愈无症状者。",
+    ];
+    health.question!.policy.clauses = [
+      {
+        clausePath: "article-1/item-3",
+        clauseHeading: "",
+        clauseText:
+          "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。",
+      },
+      {
+        clausePath: "article-1/item-6",
+        clauseHeading: "",
+        clauseText:
+          "6、结核病除下列情况外可以不予录取。\n" +
+          children.join("\n"),
+      },
+      ...children.map((text, index) => ({
+        clausePath: `article-1/item-6/subitem-${index + 1}`,
+        clauseHeading: "",
+        clauseText: text,
+      })),
+    ];
+
+    const html = renderBlockedGlobalHealthReport(health);
+
+    expect(html).toContain(
+      '<ul class="global-health-clause-list" role="list">',
+    );
+    expect(html).not.toContain("<ol>");
+    expect(html.split(children[0]).length - 1).toBe(1);
+    expect(html).toContain(
+      "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。",
+    );
+    expect(html).not.toContain("3.3、");
+  });
 });

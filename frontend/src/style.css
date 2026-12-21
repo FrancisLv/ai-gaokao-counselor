@@ -637,16 +637,29 @@ button {
   font-weight: 750;
 }
 
-.global-health-policy ol {
+.global-health-policy ol,
+.global-health-policy .global-health-clause-list {
   display: grid;
   gap: 7px;
   max-height: 280px;
   margin: 10px 0 4px;
   overflow-y: auto;
-  padding-left: 22px;
   color: #4f5f75;
   font-size: 12px;
   line-height: 1.7;
+}
+
+.global-health-policy ol {
+  padding-left: 22px;
+}
+
+.global-health-policy .global-health-clause-list {
+  padding-left: 0;
+  list-style: none;
+}
+
+.global-health-policy .global-health-clause-list li {
+  white-space: pre-line;
 }
 
 .global-health-policy a {

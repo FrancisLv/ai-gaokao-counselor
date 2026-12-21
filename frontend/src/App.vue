@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 
 import type { FormalReportSection, ProfileFieldView } from "./api/types";
+import GlobalHealthPolicyClauses from "./components/GlobalHealthPolicyClauses.vue";
 import ReportCard from "./components/ReportCard.vue";
 import HistoricalScope from "./components/HistoricalScope.vue";
 import ProfileIntakeForm from "./components/ProfileIntakeForm.vue";
@@ -810,14 +811,9 @@ function showConfirmationField(
                 <p>{{ globalHealthPolicy.clauseHeading }}</p>
                 <details>
                   <summary>查看严重疾病范围与例外说明</summary>
-                  <ol>
-                    <li
-                      v-for="clause in globalHealthPolicy.clauses"
-                      :key="clause.clausePath"
-                    >
-                      {{ clause.clauseText }}
-                    </li>
-                  </ol>
+                  <GlobalHealthPolicyClauses
+                    :clauses="globalHealthPolicy.clauses"
+                  />
                 </details>
                 <a
                   v-if="globalHealthPolicy.officialUrl"
@@ -913,14 +909,9 @@ function showConfirmationField(
                 <p>{{ globalHealthPolicy.clauseHeading }}</p>
                 <details>
                   <summary>查看官方严重疾病范围与例外</summary>
-                  <ol>
-                    <li
-                      v-for="clause in globalHealthPolicy.clauses"
-                      :key="clause.clausePath"
-                    >
-                      {{ clause.clauseText }}
-                    </li>
-                  </ol>
+                  <GlobalHealthPolicyClauses
+                    :clauses="globalHealthPolicy.clauses"
+                  />
                 </details>
                 <a
                   v-if="globalHealthPolicy.officialUrl"

@@ -1,4 +1,5 @@
 import type { GlobalHealthPrerequisiteView } from "../api/types";
+import { visibleGlobalHealthPolicyClauses } from "../globalHealthPolicy";
 import { escapeHtml } from "./model";
 
 export function renderBlockedGlobalHealthReport(
@@ -20,14 +21,14 @@ export function renderBlockedGlobalHealthReport(
         <p>${escapeHtml(policy.clauseHeading)}</p>
         <details open>
           <summary>查看严重疾病范围与例外说明</summary>
-          <ol>
-            ${(policy.clauses ?? [])
+          <ul class="global-health-clause-list" role="list">
+            ${visibleGlobalHealthPolicyClauses(policy.clauses ?? [])
               .map(
                 (clause) =>
                   `<li>${escapeHtml(clause.clauseText)}</li>`,
               )
               .join("")}
-          </ol>
+          </ul>
         </details>
         ${
           policy.officialUrl

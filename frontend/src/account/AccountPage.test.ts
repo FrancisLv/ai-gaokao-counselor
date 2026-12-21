@@ -217,4 +217,139 @@ describe("account settings", () => {
     expect(card.text()).toContain("尚未确认");
     wrapper.unmount();
   });
+
+  it("renders duplicated tuberculosis children once without adding another number", async () => {
+    const tuberculosis = [
+      "（1）原发型肺结核、浸润性肺结核已硬结稳定；结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；",
+      "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、血行性播散型肺结核治愈后一年以上未复发，经二级以上医院（或结核病防治所）专科检查无变化者；",
+      "（3）淋巴腺结核已临床治愈无症状者。",
+    ].join("\n");
+    const parentClause =
+      "6、结核病除下列情况外可以不予录取。\n" + tuberculosis;
+    const clauses = [
+      {
+        clausePath: "article-1/item-1",
+        clauseHeading: "",
+        clauseText:
+          "1、严重心脏病、心肌病、高血压病。",
+      },
+      {
+        clausePath: "article-1/item-2",
+        clauseHeading: "",
+        clauseText:
+          "2、重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。",
+      },
+      {
+        clausePath: "article-1/item-3",
+        clauseHeading: "",
+        clauseText:
+          "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。",
+      },
+      {
+        clausePath: "article-1/item-6",
+        clauseHeading: "",
+        clauseText: parentClause,
+      },
+      {
+        clausePath: "article-1/item-6/subitem-1",
+        clauseHeading: "",
+        clauseText:
+          "（1）原发型肺结核、浸润性肺结核已硬结稳定；结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；",
+      },
+      {
+        clausePath: "article-1/item-6/subitem-2",
+        clauseHeading: "",
+        clauseText:
+          "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、血行性播散型肺结核治愈后一年以上未复发，经二级以上医院（或结核病防治所）专科检查无变化者；",
+      },
+      {
+        clausePath: "article-1/item-6/subitem-3",
+        clauseHeading: "",
+        clauseText: "（3）淋巴腺结核已临床治愈无症状者。",
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/account") {
+          return jsonResponse({
+            account: {
+              accountId: "account-1",
+              username: "candidate",
+              nickname: "湖南考生",
+            },
+          });
+        }
+        if (url === "/v1/account/global-health-prerequisite") {
+          return jsonResponse({
+            state: "CONFIRMED_NONE",
+            questionVersion: "global-health-v1",
+            policyAvailable: true,
+            unavailableReason: "",
+            question: {
+              questionVersion: "global-health-v1",
+              title: "健康前置确认",
+              prompt: "请确认是否属于严重疾病范围。",
+              boundaryNotice: "系统无法代替学校或医疗机构进行资格认定。",
+              options: ["没有", "有", "不确定"],
+              policy: {
+                policyIdentityId:
+                  "national_physical_exam_guidance_2003",
+                policyTitle:
+                  "普通高等学校招生体检工作指导意见",
+                documentNumber: "教学〔2003〕3号",
+                issuers: ["教育部"],
+                revisionId: "revision-1",
+                revisionLabel: "moe-2026-12-12",
+                revisionStatus: "ACTIVE",
+                clauseId: "policy-clause-article-1",
+                clausePath: "article-1",
+                clauseHeading:
+                  "一、患有下列疾病者，学校可以不予录取",
+                clauseText: parentClause,
+                clauses,
+                officialUrl:
+                  "http://www.moe.gov.cn/test-guidance",
+                userFacingUrl:
+                  "https://yz.chsi.com.cn/test-guidance",
+                backupUrl:
+                  "https://www.sceea.cn/test-guidance",
+                revisionSha256: "a".repeat(64),
+                clauseSha256: "b".repeat(64),
+              },
+            },
+          });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(AccountPage);
+    await flushPromises();
+
+    const list = wrapper.get(
+      "#global-health details .global-health-clause-list",
+    );
+    expect(list.element.tagName).toBe("UL");
+    const items = list.findAll("li");
+    expect(items).toHaveLength(4);
+    expect(items[2].text()).toBe(
+      "3、严重的血液、内分泌及代谢系统疾病、风湿性疾病。",
+    );
+    const rendered = list.text();
+    const tuberculosisChild =
+      "（1）原发型肺结核、浸润性肺结核已硬结稳定；结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；";
+    expect(
+      rendered.split(tuberculosisChild).length - 1,
+    ).toBe(1);
+    expect(rendered).toContain(
+      "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）",
+    );
+    expect(rendered).toContain(
+      "（3）淋巴腺结核已临床治愈无症状者。",
+    );
+    expect(rendered).not.toContain("3.3、");
+    wrapper.unmount();
+  });
 });
