@@ -5,8 +5,11 @@
 """
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import os
 from pathlib import Path
+import sys
 import unittest
 from uuid import uuid4
 
@@ -16,6 +19,10 @@ from psycopg.rows import dict_row
 
 TEST_DSN = os.getenv("ORCHESTRATOR_TEST_DSN")
 ROOT = Path(__file__).resolve().parents[3]
+SHARED_POLICY_SEED_SCRIPT = ROOT / "scripts" / "seed_shared_policy_asset.py"
+NATIONAL_PHYSICAL_EXAM_GUIDANCE_ASSET = (
+    ROOT / "data" / "policies" / "national-physical-exam-guidance-2003.json"
+)
 BASE_SESSION_DDL = """
 CREATE TABLE IF NOT EXISTS chat_session (
     id UUID PRIMARY KEY,
@@ -37,6 +44,7 @@ CREATE TABLE IF NOT EXISTS chat_session (
 @unittest.skipUnless(TEST_DSN, "ORCHESTRATOR_TEST_DSN 未设置")
 class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
     dsn = TEST_DSN or ""
+    auto_confirm_global_health = True
 
     async def asyncSetUp(self) -> None:
         await self._reset_schema()
@@ -321,6 +329,65 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
                     """,
                     (category,),
                 )
+            await self.seed_global_health_policy()
+            if self.auto_confirm_global_health:
+                # 非 #103 的生命周期套件只验证既有流程，测试前置条件等价于
+                # 主体此前已完成“没有严重疾病范围”的健康前置确认。
+                await conn.execute(
+                    """
+                    CREATE OR REPLACE FUNCTION
+                        run_lifecycle_test_confirm_global_health()
+                    RETURNS TRIGGER
+                    LANGUAGE plpgsql
+                    AS $$
+                    DECLARE
+                        v_revision_id TEXT;
+                        v_revision_sha256 CHAR(64);
+                    BEGIN
+                        SELECT revision.id,
+                               revision.content_sha256
+                        INTO v_revision_id, v_revision_sha256
+                        FROM policy_doc revision
+                        JOIN shared_policy_document document
+                          ON document.policy_identity_id =
+                             revision.policy_identity_id
+                        WHERE document.policy_identity_id =
+                              'national_physical_exam_guidance_2003'
+                          AND revision.review_status = 'ACTIVE'
+                        LIMIT 1;
+                        IF v_revision_id IS NOT NULL THEN
+                            INSERT INTO
+                                principal_global_health_prerequisite_state (
+                                    principal_id, state, question_version,
+                                    policy_identity_id,
+                                    policy_revision_id,
+                                    revision_sha256
+                                )
+                            VALUES (
+                                NEW.principal_id,
+                                'CONFIRMED_NONE',
+                                'global-health-v1',
+                                'national_physical_exam_guidance_2003',
+                                v_revision_id,
+                                v_revision_sha256
+                            )
+                            ON CONFLICT (principal_id) DO NOTHING;
+                        END IF;
+                        RETURN NEW;
+                    END
+                    $$
+                    """
+                )
+                await conn.execute(
+                    """
+                    CREATE TRIGGER
+                        trg_run_lifecycle_test_confirm_global_health
+                    AFTER INSERT ON run
+                    FOR EACH ROW
+                    EXECUTE FUNCTION
+                        run_lifecycle_test_confirm_global_health()
+                    """
+                )
         finally:
             await conn.close()
 
@@ -542,6 +609,28 @@ class RunLifecyclePostgresTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await conn.close()
         return value
+
+    async def seed_global_health_policy(self):
+        spec = importlib.util.spec_from_file_location(
+            "run_lifecycle_test_shared_policy_asset",
+            SHARED_POLICY_SEED_SCRIPT,
+        )
+        if spec is None or spec.loader is None:
+            self.fail("无法加载共享政策种子脚本")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        draft = module.build_policy_draft(
+            module.load_asset(NATIONAL_PHYSICAL_EXAM_GUIDANCE_ASSET)
+        )
+        seeded = await asyncio.to_thread(
+            module.seed_policy,
+            self.dsn,
+            draft,
+            activate=True,
+            reviewed_by="run-lifecycle-test",
+        )
+        return draft, seeded
 
     async def seed_admission_scope(
         self,

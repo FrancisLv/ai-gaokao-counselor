@@ -1,15 +1,18 @@
 import { computed, onMounted, onScopeDispose, reactive, ref } from "vue";
 
 import {
+  answerGlobalHealthPrerequisite,
   answerEligibilityBackfill,
   GatewayError,
   confirmProfile,
   createPlan,
   createNaturalLanguagePlan,
   resumeIntake,
+  type GlobalHealthAnswer,
   type IntakeAnswer,
   getSession,
   getRun,
+  getGlobalHealthPrerequisiteState,
   grantSensitiveConsent,
   listSessions,
   resolveProfileScope,
@@ -21,6 +24,7 @@ import type {
   ChatMessageView,
   CreatePlanReply,
   BackfillFieldSpec,
+  GlobalHealthPrerequisiteView,
   InterruptView,
   ProfileFieldView,
   ProfileScopeOption,
@@ -51,6 +55,8 @@ type Stage =
   | "confirm"
   | "intake"
   | "backfill"
+  | "global-health"
+  | "blocked"
   | "done"
   | "failed";
 
@@ -238,6 +244,9 @@ export function useConversation() {
   const regionMode = ref<"initial" | "report" | null>(null);
   const backfillValues = ref<Record<string, string>>({});
   const backfillHealthConsent = ref(false);
+  const globalHealthPrerequisite = ref<GlobalHealthPrerequisiteView | null>(
+    null,
+  );
   const busy = ref(false);
   const error = ref("");
   const historyEntries = ref<SessionSummary[]>([]);
@@ -300,6 +309,7 @@ export function useConversation() {
   let confirmAttempt: IdempotencyAttempt | null = null;
   let regionAttempt: IdempotencyAttempt | null = null;
   let backfillAttempt: IdempotencyAttempt | null = null;
+  let globalHealthAttempt: IdempotencyAttempt | null = null;
   let lastInterruptId = "";
   let intakeAttempt: IdempotencyAttempt | null = null;
   const canAnswerIntake = computed(() =>
@@ -986,6 +996,7 @@ export function useConversation() {
         intakeAttempt = null;
         regionAttempt = null;
         backfillAttempt = null;
+        globalHealthAttempt = null;
         intakeFormVisible.value = false;
         restoreProfile(nextRun.currentInterrupt.fields ?? {});
         if (nextRun.currentInterrupt.regionClarification) {
@@ -994,6 +1005,19 @@ export function useConversation() {
             "initial",
           );
           stage.value = "region";
+          return;
+        }
+        if (
+          nextRun.currentInterrupt.kind ===
+          "GLOBAL_HEALTH_PREREQUISITE"
+        ) {
+          globalHealthPrerequisite.value =
+            nextRun.currentInterrupt.globalHealthPrerequisite ?? null;
+          stage.value = "global-health";
+          addMessage(
+            "assistant",
+            "基础画像已确认。继续生成个性化推荐前，请完成健康前置确认。",
+          );
           return;
         }
         if (nextRun.currentInterrupt.kind === "BACKFILL_ASK") {
@@ -1066,11 +1090,78 @@ export function useConversation() {
           nextRun.state,
         );
         await syncSession();
+      } else if (nextRun.state === "BLOCKED") {
+        clearPoll();
+        reportRun.value = null;
+        stage.value = "blocked";
+        error.value = "";
+        await loadGlobalHealthPrerequisite();
       }
     } catch (cause) {
       if (disposed || receipt.value?.runId !== runId) return;
       clearPoll();
       failWith(cause);
+    }
+  }
+
+  async function loadGlobalHealthPrerequisite(): Promise<void> {
+    try {
+      globalHealthPrerequisite.value =
+        await getGlobalHealthPrerequisiteState();
+    } catch {
+      // 停止页仍保留通用边界说明；原始读取错误不替代业务结论。
+    }
+  }
+
+  async function submitGlobalHealthPrerequisite(
+    answer: GlobalHealthAnswer,
+  ): Promise<void> {
+    if (
+      busy.value ||
+      !run.value ||
+      !currentInterrupt.value ||
+      currentInterrupt.value.kind !==
+        "GLOBAL_HEALTH_PREREQUISITE"
+    ) {
+      return;
+    }
+    busy.value = true;
+    error.value = "";
+    try {
+      const request = {
+        runId: run.value.runId,
+        interruptId: currentInterrupt.value.interruptId,
+        expectedStateVersion: Number(run.value.stateVersion),
+        profileVersion: currentInterrupt.value.profileVersion,
+        answer,
+      };
+      globalHealthAttempt = stableIdempotencyAttempt(
+        globalHealthAttempt,
+        JSON.stringify(request),
+        () => newKey("global-health"),
+      );
+      const receipt = await answerGlobalHealthPrerequisite({
+        ...request,
+        idempotencyKey: globalHealthAttempt.key,
+      });
+      addMessage("user", "提交健康前置确认");
+      if (receipt.state === "BLOCKED") {
+        clearPoll();
+        reportRun.value = null;
+        stage.value = "blocked";
+        await loadGlobalHealthPrerequisite();
+        return;
+      }
+      addMessage(
+        "assistant",
+        "健康前置确认已通过，正在继续核验招生计划与资格规则。",
+      );
+      stage.value = "running";
+      schedulePoll(run.value.runId, 0);
+    } catch (cause) {
+      failWith(cause);
+    } finally {
+      busy.value = false;
     }
   }
 
@@ -1336,12 +1427,14 @@ export function useConversation() {
     regionMode.value = null;
     backfillValues.value = {};
     backfillHealthConsent.value = false;
+    globalHealthPrerequisite.value = null;
     error.value = "";
     busy.value = false;
     planSubmitAttempt = null;
     confirmAttempt = null;
     regionAttempt = null;
     backfillAttempt = null;
+    globalHealthAttempt = null;
     lastInterruptId = "";
     sessionStorage.removeItem(ACTIVE_RUN_KEY);
     history.replaceState({}, "", location.pathname);
@@ -1541,11 +1634,13 @@ export function useConversation() {
     sessionId.value = entry.sessionId;
     lastInterruptId = "";
     intakeFormVisible.value = false;
+    globalHealthPrerequisite.value = null;
     intakeAttempt = null;
     planSubmitAttempt = null;
     confirmAttempt = null;
     regionAttempt = null;
     backfillAttempt = null;
+    globalHealthAttempt = null;
     const url = new URL(location.href);
     url.searchParams.set("session", entry.sessionId);
     if (entry.latestRunId) url.searchParams.set("run", entry.latestRunId);
@@ -1598,6 +1693,10 @@ export function useConversation() {
       } else if (latestRun.state === "SUCCEEDED") {
         stage.value = "done";
         await refreshRun(latestRun.runId);
+      } else if (latestRun.state === "BLOCKED") {
+        stage.value = "blocked";
+        reportRun.value = null;
+        await refreshRun(latestRun.runId);
       } else {
         if (run.value?.runId === latestRun.runId) {
           stage.value = "failed";
@@ -1628,7 +1727,9 @@ export function useConversation() {
     if (
       !serverIntakeEnabled &&
       !current.currentInterrupt?.intakeParse &&
-      !current.currentInterrupt?.profileVersion
+      !current.currentInterrupt?.profileVersion &&
+      current.currentInterrupt?.kind !==
+        "GLOBAL_HEALTH_PREREQUISITE"
     ) {
       return;
     }
@@ -1783,6 +1884,7 @@ export function useConversation() {
     backfillValues,
     backfillHealthConsent,
     backfillFields,
+    globalHealthPrerequisite,
     busy,
     error,
     historyEntries,
@@ -1804,6 +1906,7 @@ export function useConversation() {
     togglePreference,
     finishPreferences,
     confirmProfileCard,
+    submitGlobalHealthPrerequisite,
     submitEligibilityBackfill,
     declineEligibilityBackfill,
     toggleRegionPreset,
@@ -1934,6 +2037,10 @@ function terminalErrorMessage(
       return "算法或数据处理服务暂时不可用，请稍后重新尝试。";
     case "RELEASE_REVOKED":
       return "本次使用的数据版本已撤销，请重新开始生成。";
+    case "GLOBAL_HEALTH_POLICY_UNAVAILABLE":
+      return "当前没有可用且已审核的全国体检政策基线，系统无法完成健康前置核验，因此不会生成个性化推荐。";
+    case "GLOBAL_HEALTH_PREREQUISITE_STOPPED":
+      return "系统当前无法完成体检与录取资格核验，本次不会生成个性化推荐。";
     case "HITL_TIMEOUT":
       return "画像确认已超时，请重新开始生成。";
     default:

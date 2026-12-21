@@ -35,13 +35,22 @@ const showComposer = computed(
     !["welcome", "preferences", "region", "running"].includes(
       chat.stage,
     ) &&
-    chat.stage !== "backfill" &&
+    !["backfill", "global-health", "blocked"].includes(chat.stage) &&
     (chat.stage !== "confirm" || chat.canAnswerIntake) &&
     !chat.intakeFormVisible &&
     (chat.stage !== "failed" || hasReport.value),
 );
 const reportSections = computed(
   () => chat.reportRun?.formalResult?.report.sections ?? [],
+);
+const globalHealthQuestion = computed(
+  () =>
+    chat.currentInterrupt?.globalHealthPrerequisite?.question ??
+    chat.globalHealthPrerequisite?.question ??
+    null,
+);
+const globalHealthPolicy = computed(
+  () => globalHealthQuestion.value?.policy ?? null,
 );
 
 watch(
@@ -393,7 +402,8 @@ function showConfirmationField(
               v-if="
                 message.kind === 'RESULT' &&
                 message.id === reportMessageId &&
-                chat.reportRun
+                chat.reportRun &&
+                !['global-health', 'blocked'].includes(chat.stage)
               "
               class="chat-message assistant"
             >
@@ -751,6 +761,179 @@ function showConfirmationField(
           </div>
 
           <div
+            v-if="chat.stage === 'global-health' && globalHealthQuestion"
+            class="chat-message assistant"
+          >
+            <div class="avatar">愿</div>
+            <div
+              class="profile-confirm-card global-health-card"
+              role="dialog"
+              aria-labelledby="global-health-title"
+            >
+              <div class="card-heading">
+                <div>
+                  <h3 id="global-health-title">
+                    {{ globalHealthQuestion.title }}
+                  </h3>
+                  <p>{{ globalHealthQuestion.prompt }}</p>
+                </div>
+                <button
+                  type="button"
+                  class="text-button global-health-close"
+                  :disabled="chat.busy"
+                  aria-label="关闭并按不确定处理"
+                  @click="chat.submitGlobalHealthPrerequisite('UNSURE')"
+                >
+                  关闭
+                </button>
+              </div>
+              <p class="global-health-boundary">
+                {{ globalHealthQuestion.boundaryNotice }}
+              </p>
+              <section
+                v-if="globalHealthPolicy"
+                class="global-health-policy"
+                aria-label="官方体检政策依据"
+              >
+                <strong>{{ globalHealthPolicy.policyTitle }}</strong>
+                <small>
+                  {{ globalHealthPolicy.documentNumber }}
+                  <template v-if="globalHealthPolicy.revisionLabel">
+                    · {{ globalHealthPolicy.revisionLabel }}
+                  </template>
+                </small>
+                <p>{{ globalHealthPolicy.clauseHeading }}</p>
+                <details>
+                  <summary>查看严重疾病范围与例外说明</summary>
+                  <ol>
+                    <li
+                      v-for="clause in globalHealthPolicy.clauses"
+                      :key="clause.clausePath"
+                    >
+                      {{ clause.clauseText }}
+                    </li>
+                  </ol>
+                </details>
+                <a
+                  v-if="globalHealthPolicy.officialUrl"
+                  :href="globalHealthPolicy.officialUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  查看教育部政府门户网站原文
+                </a>
+              </section>
+              <div
+                class="global-health-options"
+                role="group"
+                aria-label="健康前置确认选项"
+              >
+                <button
+                  type="button"
+                  class="primary-button"
+                  data-answer="NONE"
+                  :disabled="chat.busy"
+                  @click="chat.submitGlobalHealthPrerequisite('NONE')"
+                >
+                  {{ globalHealthQuestion.options[0] || "没有" }}
+                </button>
+                <button
+                  type="button"
+                  class="secondary-button"
+                  data-answer="PRESENT"
+                  :disabled="chat.busy"
+                  @click="chat.submitGlobalHealthPrerequisite('PRESENT')"
+                >
+                  {{ globalHealthQuestion.options[1] || "有" }}
+                </button>
+                <button
+                  type="button"
+                  class="secondary-button"
+                  data-answer="UNSURE"
+                  :disabled="chat.busy"
+                  @click="chat.submitGlobalHealthPrerequisite('UNSURE')"
+                >
+                  {{ globalHealthQuestion.options[2] || "不确定" }}
+                </button>
+              </div>
+              <p class="muted">
+                只需确认一次，不需要填写具体病名、诊断、病历或治疗信息。
+              </p>
+            </div>
+          </div>
+
+          <div
+            v-if="chat.stage === 'blocked'"
+            class="chat-message assistant"
+          >
+            <div class="avatar">愿</div>
+            <div
+              class="profile-confirm-card global-health-blocked-card"
+              role="status"
+            >
+              <div class="card-heading">
+                <div>
+                  <h3>已停止生成个性化推荐</h3>
+                  <p>
+                    系统当前无法完成体检与录取资格核验，因此本次没有生成学校、专业、概率、排序或推荐报告。
+                  </p>
+                </div>
+                <span class="session-badge">健康前置</span>
+              </div>
+              <p class="global-health-boundary">
+                该状态不是医学诊断，也不是学校层面的录取结论。学生仍可继续使用政策问答、招生计划查询、学校信息和招生章程查看；具体体检结论请向学校招生办或医疗机构确认。
+              </p>
+              <section
+                v-if="globalHealthPolicy"
+                class="global-health-policy"
+                aria-label="官方体检政策依据"
+              >
+                <strong>{{ globalHealthPolicy.policyTitle }}</strong>
+                <small>
+                  {{ globalHealthPolicy.documentNumber }}
+                  <template v-if="globalHealthPolicy.revisionLabel">
+                    · {{ globalHealthPolicy.revisionLabel }}
+                  </template>
+                </small>
+                <p>{{ globalHealthPolicy.clauseHeading }}</p>
+                <details>
+                  <summary>查看官方严重疾病范围与例外</summary>
+                  <ol>
+                    <li
+                      v-for="clause in globalHealthPolicy.clauses"
+                      :key="clause.clausePath"
+                    >
+                      {{ clause.clauseText }}
+                    </li>
+                  </ol>
+                </details>
+                <a
+                  v-if="globalHealthPolicy.officialUrl"
+                  :href="globalHealthPolicy.officialUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  查看教育部政府门户网站原文
+                </a>
+              </section>
+              <div class="region-actions global-health-secondary-links">
+                <a
+                  v-if="globalHealthPolicy?.officialUrl"
+                  class="secondary-button"
+                  :href="globalHealthPolicy.officialUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  查看官方体检政策原文
+                </a>
+                <a class="secondary-button" href="/">
+                  返回首页
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <div
             v-if="chat.stage === 'backfill' && chat.currentInterrupt"
             class="chat-message assistant"
           >
@@ -846,7 +1029,11 @@ function showConfirmationField(
           </div>
 
           <div
-            v-if="chat.reportRun?.formalResult && !reportMessageId"
+            v-if="
+              chat.reportRun?.formalResult &&
+              !reportMessageId &&
+              !['global-health', 'blocked'].includes(chat.stage)
+            "
             class="chat-message assistant"
           >
             <div class="avatar">愿</div>
@@ -918,8 +1105,25 @@ function showConfirmationField(
           <div class="pipeline-step" :class="{ done: profileStep > 0, active: profileStep === 0 }"><span>1</span><p>理解分数与选科</p></div>
           <div class="pipeline-step" :class="{ done: profileStep > 3, active: profileStep === 3 }"><span>2</span><p>整理偏好</p></div>
           <div class="pipeline-step" :class="{ done: profileStep > 4, active: profileStep === 4 }"><span>3</span><p>确认画像</p></div>
-          <div class="pipeline-step" :class="{ done: profileStep > 5, active: profileStep === 5 }"><span>4</span><p>核验数据并生成</p></div>
+          <div
+            class="pipeline-step"
+            :class="{
+              done: profileStep > 5,
+              active:
+                profileStep === 5 &&
+                !['global-health', 'blocked'].includes(chat.stage),
+            }"
+          >
+            <span>4</span>
+            <p>核验数据并生成</p>
+          </div>
         </div>
+        <p v-if="chat.stage === 'global-health'" class="muted">
+          完成健康前置确认后，系统才会开始检索候选和推荐计算。
+        </p>
+        <p v-if="chat.stage === 'blocked'" class="muted">
+          健康前置确认已停止个性化推荐；系统不会检索候选或调用推荐算法。
+        </p>
       </section>
       <section class="inspector-section">
         <h3>数据说明</h3>

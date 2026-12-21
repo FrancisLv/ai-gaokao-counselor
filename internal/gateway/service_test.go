@@ -14,34 +14,36 @@ import (
 )
 
 type fakeRunClient struct {
-	submitReq            *orchestratorv1.SubmitRunRequest
-	resumeReq            *orchestratorv1.ResumeRunRequest
-	resumeKeys           []string
-	getReq               *orchestratorv1.GetRunRequest
-	cancelReq            *orchestratorv1.CancelRunRequest
-	listReq              *orchestratorv1.ListSessionsRequest
-	sessionReq           *orchestratorv1.GetSessionRequest
-	messageReq           *orchestratorv1.SubmitConversationMessageRequest
-	draftReq             *orchestratorv1.SaveWishlistDraftRequest
-	previewDraftReq      *orchestratorv1.PreviewWishlistDraftRiskRequest
-	listWishlistsReq     *orchestratorv1.ListWishlistsRequest
-	historyReq           *orchestratorv1.GetWishlistDraftRequest
-	restoreReq           *orchestratorv1.RestoreWishlistDraftVersionRequest
-	deleteWishlistReq    *orchestratorv1.DeleteWishlistRequest
-	deletePrincipalReq   *orchestratorv1.DeletePrincipalDataRequest
-	deletePrincipalReply *orchestratorv1.DeletePrincipalDataReply
-	revokeConsentReq     *orchestratorv1.RevokeSensitiveConsentRequest
-	watchReq             *orchestratorv1.WatchRunRequest
-	watchEvents          []*orchestratorv1.RunEvent
-	watchDelay           time.Duration
-	cancelReply          *orchestratorv1.RunReceiptReply
-	getReply             *orchestratorv1.RunViewReply
-	submitMeta           metadata.MD
-	resumeMeta           metadata.MD
-	getMeta              metadata.MD
-	cancelMeta           metadata.MD
-	watchMeta            metadata.MD
-	sessionMeta          metadata.MD
+	submitReq             *orchestratorv1.SubmitRunRequest
+	resumeReq             *orchestratorv1.ResumeRunRequest
+	resumeKeys            []string
+	getReq                *orchestratorv1.GetRunRequest
+	cancelReq             *orchestratorv1.CancelRunRequest
+	listReq               *orchestratorv1.ListSessionsRequest
+	sessionReq            *orchestratorv1.GetSessionRequest
+	messageReq            *orchestratorv1.SubmitConversationMessageRequest
+	draftReq              *orchestratorv1.SaveWishlistDraftRequest
+	previewDraftReq       *orchestratorv1.PreviewWishlistDraftRiskRequest
+	listWishlistsReq      *orchestratorv1.ListWishlistsRequest
+	historyReq            *orchestratorv1.GetWishlistDraftRequest
+	restoreReq            *orchestratorv1.RestoreWishlistDraftVersionRequest
+	deleteWishlistReq     *orchestratorv1.DeleteWishlistRequest
+	deletePrincipalReq    *orchestratorv1.DeletePrincipalDataRequest
+	deletePrincipalReply  *orchestratorv1.DeletePrincipalDataReply
+	revokeConsentReq      *orchestratorv1.RevokeSensitiveConsentRequest
+	getGlobalHealthReq    *orchestratorv1.GetGlobalHealthPrerequisiteStateRequest
+	submitGlobalHealthReq *orchestratorv1.SubmitGlobalHealthPrerequisiteAnswerRequest
+	watchReq              *orchestratorv1.WatchRunRequest
+	watchEvents           []*orchestratorv1.RunEvent
+	watchDelay            time.Duration
+	cancelReply           *orchestratorv1.RunReceiptReply
+	getReply              *orchestratorv1.RunViewReply
+	submitMeta            metadata.MD
+	resumeMeta            metadata.MD
+	getMeta               metadata.MD
+	cancelMeta            metadata.MD
+	watchMeta             metadata.MD
+	sessionMeta           metadata.MD
 }
 
 func (f *fakeRunClient) SubmitRun(
@@ -349,6 +351,42 @@ func (f *fakeRunClient) GrantSensitiveConsent(
 	}, nil
 }
 
+func (f *fakeRunClient) GetGlobalHealthPrerequisiteState(
+	ctx context.Context,
+	req *orchestratorv1.GetGlobalHealthPrerequisiteStateRequest,
+	_ ...grpc.CallOption,
+) (*orchestratorv1.GlobalHealthPrerequisiteView, error) {
+	f.getGlobalHealthReq = req
+	f.sessionMeta, _ = metadata.FromOutgoingContext(ctx)
+	return &orchestratorv1.GlobalHealthPrerequisiteView{
+		State:           "UNCONFIRMED",
+		QuestionVersion: "global-health-v1",
+		PolicyAvailable: true,
+		Question: &orchestratorv1.GlobalHealthPrerequisiteQuestionView{
+			QuestionVersion: "global-health-v1",
+			Options:         []string{"没有", "有", "不确定"},
+		},
+	}, nil
+}
+
+func (f *fakeRunClient) SubmitGlobalHealthPrerequisiteAnswer(
+	ctx context.Context,
+	req *orchestratorv1.SubmitGlobalHealthPrerequisiteAnswerRequest,
+	_ ...grpc.CallOption,
+) (*orchestratorv1.GlobalHealthPrerequisiteView, error) {
+	f.submitGlobalHealthReq = req
+	f.sessionMeta, _ = metadata.FromOutgoingContext(ctx)
+	state := "STOPPED"
+	if req.GetAnswer() == "NONE" {
+		state = "CONFIRMED_NONE"
+	}
+	return &orchestratorv1.GlobalHealthPrerequisiteView{
+		State:           state,
+		QuestionVersion: "global-health-v1",
+		PolicyAvailable: true,
+	}, nil
+}
+
 func trustedContext(principal string) context.Context {
 	return metadata.NewIncomingContext(
 		context.Background(),
@@ -548,6 +586,48 @@ func TestConfirmProfileUsesRunLifecycleResume(t *testing.T) {
 	}
 	if got := client.resumeMeta.Get("x-principal-id"); len(got) != 1 || got[0] != "principal-a" {
 		t.Fatalf("principal metadata = %v", got)
+	}
+}
+
+func TestGlobalHealthPrerequisiteAPIsForwardPrincipal(
+	t *testing.T,
+) {
+	client := &fakeRunClient{}
+	svc := NewService(client)
+	ctx := trustedContext("principal-health")
+
+	state, err := svc.GetGlobalHealthPrerequisiteState(
+		ctx,
+		&orchestratorv1.GetGlobalHealthPrerequisiteStateRequest{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.GetState() != "UNCONFIRMED" ||
+		len(state.GetQuestion().GetOptions()) != 3 {
+		t.Fatalf("state = %#v", state)
+	}
+	if got := client.sessionMeta.Get("x-principal-id"); len(got) != 1 ||
+		got[0] != "principal-health" {
+		t.Fatalf("principal metadata = %v", got)
+	}
+
+	updated, err := svc.SubmitGlobalHealthPrerequisiteAnswer(
+		ctx,
+		&orchestratorv1.SubmitGlobalHealthPrerequisiteAnswerRequest{
+			Answer:         "UNSURE",
+			IdempotencyKey: "health-answer-1",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.GetState() != "STOPPED" {
+		t.Fatalf("updated = %#v", updated)
+	}
+	if client.submitGlobalHealthReq.GetAnswer() != "UNSURE" ||
+		client.submitGlobalHealthReq.GetIdempotencyKey() != "health-answer-1" {
+		t.Fatalf("request = %#v", client.submitGlobalHealthReq)
 	}
 }
 

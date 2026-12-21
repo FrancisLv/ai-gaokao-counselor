@@ -5,6 +5,12 @@ from app.run_lifecycle.formal import (
     FormalResultView,
     PublishFormalResultCommand,
 )
+from app.run_lifecycle.global_health import (
+    GlobalHealthPolicyClauseView,
+    GlobalHealthPolicyView,
+    GlobalHealthPrerequisiteView,
+    GlobalHealthQuestionView,
+)
 from app.run_lifecycle.models import (
     AnswerFields,
     CancelRunCommand,
@@ -15,6 +21,7 @@ from app.run_lifecycle.models import (
     ConfirmProfileAnswer,
     ConversationSubmission,
     DeclineFieldsAnswer,
+    GlobalHealthPrerequisiteAnswer,
     InterruptView,
     NaturalLanguageInput,
     NaturalLanguageAnswer,
@@ -54,6 +61,11 @@ __all__ = [
     "NaturalLanguageAnswer",
     "FormalPublication",
     "FormalResultView",
+    "GlobalHealthPolicyClauseView",
+    "GlobalHealthPolicyView",
+    "GlobalHealthPrerequisiteAnswer",
+    "GlobalHealthPrerequisiteView",
+    "GlobalHealthQuestionView",
     "PolicyQaInput",
     "PublishFormalResultCommand",
     "RegionAnswer",

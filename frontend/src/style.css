@@ -577,6 +577,106 @@ button {
   line-height: 1.65;
 }
 
+.global-health-card,
+.global-health-blocked-card {
+  width: min(720px, 100%);
+}
+
+.global-health-card .card-heading p {
+  margin: 6px 0 0;
+  color: #5e687b;
+  line-height: 1.65;
+}
+
+.global-health-close {
+  flex: 0 0 auto;
+}
+
+.global-health-boundary {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid #d9e4f2;
+  border-radius: 11px;
+  background: #f5f9ff;
+  color: #40536d;
+  line-height: 1.75;
+}
+
+.global-health-policy {
+  display: grid;
+  gap: 7px;
+  padding: 14px;
+  border: 1px solid #e0e6ef;
+  border-radius: 11px;
+  background: #fbfcfe;
+}
+
+.global-health-policy > strong {
+  color: #26384f;
+  font-size: 14px;
+}
+
+.global-health-policy > small {
+  color: #718097;
+}
+
+.global-health-policy > p {
+  margin: 2px 0 0;
+  color: #344258;
+  font-weight: 700;
+  line-height: 1.65;
+}
+
+.global-health-policy details {
+  margin-top: 2px;
+}
+
+.global-health-policy summary {
+  cursor: pointer;
+  color: #315f95;
+  font-weight: 750;
+}
+
+.global-health-policy ol {
+  display: grid;
+  gap: 7px;
+  max-height: 280px;
+  margin: 10px 0 4px;
+  overflow-y: auto;
+  padding-left: 22px;
+  color: #4f5f75;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.global-health-policy a {
+  width: fit-content;
+  color: #315f95;
+  font-size: 12px;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.global-health-policy a:hover,
+.global-health-policy a:focus-visible {
+  text-decoration: underline;
+}
+
+.global-health-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 18px 0 12px;
+}
+
+.global-health-options button {
+  min-width: 112px;
+}
+
+.global-health-secondary-links {
+  margin-top: 16px;
+}
+
 .card-heading {
   display: flex;
   align-items: start;

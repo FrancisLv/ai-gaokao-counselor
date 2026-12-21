@@ -378,13 +378,19 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
                         (SELECT count(*) FROM profile_revision WHERE session_id = %s) AS profiles,
                         (SELECT count(*) FROM run_event WHERE run_id = %s) AS events,
                         (SELECT count(*) FROM plan_checkpoint WHERE session_id = %s) AS checkpoints,
-                        (SELECT count(*) FROM release WHERE release_id = %s) AS releases
+                        (SELECT count(*) FROM release WHERE release_id = %s) AS releases,
+                        (
+                            SELECT count(*)
+                            FROM principal_global_health_prerequisite_state
+                            WHERE principal_id = %s
+                        ) AS health_states
                     """,
                     (
                         submitted.session_id,
                         submitted.run_id,
                         submitted.session_id,
                         release_id,
+                        "principal-private-data",
                     ),
                 )
             ).fetchone()
@@ -421,6 +427,7 @@ class PrincipalDataDeletionTests(RunLifecyclePostgresTest):
         self.assertEqual(counts["events"], 0)
         self.assertEqual(counts["checkpoints"], 0)
         self.assertEqual(counts["releases"], 1)
+        self.assertEqual(counts["health_states"], 0)
         self.assertGreaterEqual(
             {row["resource_kind"] for row in ledger if row["result"] == "SUCCEEDED"},
             {"PROFILE", "RUN_DATA", "SESSION"},

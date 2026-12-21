@@ -12705,3 +12705,39 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
 - 前端 29 个测试文件、234 项测试通过，类型检查与生产构建通过。
 - Go `make build check test`、Python `make py-check py-test` 全部通过；迁移 143 已在
   隔离测试库实际执行并通过。
+
+## 417. 实现首次个性化推荐前的健康前置确认与失败关闭
+
+**日期与范围**：2026-12-21。实现 Ticket #103：在个性化推荐、修改方案和解释个性化结果
+之前增加主体级健康前置门禁，不实现 #104 的条款继承和 #105 的状态纠正。
+
+### 实现
+
+- 新增迁移 `144_global_health_prerequisite_gate.sql`：增加主体级健康前置状态表、
+  `BLOCKED` 运行终态和 `GLOBAL_HEALTH_PREREQUISITE` interrupt 类型。状态表只允许
+  `CONFIRMED_NONE` / `STOPPED`，没有保存“有 / 不确定 / 拒绝”或具体病名字段。
+- 新增确定性健康门禁：仅对 `GENERATE_PLAN`、`REVISE_PLAN`、`EXPLAIN_RESULT`
+  生效，且在基础画像确认之后、算法调用前执行。`POLICY_QA` 直接绕过门禁。
+- 门禁从数据库读取当前 `ACTIVE` 国家体检政策，校验第一条六类疾病、结核例外、条款
+  路径和内容哈希。政策缺失、未激活或哈希不一致时，个性化 run 在算法前失败关闭，
+  返回 `GLOBAL_HEALTH_POLICY_UNAVAILABLE`。
+- 未确认主体收到独立持久 interrupt，payload 包含问题版本、边界说明、三个选项、
+  共享政策标题、文号、修订版、严重疾病与例外条款和官方原文链接。
+- 回答“没有”写入 `CONFIRMED_NONE` 并继续；“有”“不确定”及关闭统一归一化为
+  `STOPPED`，不保存具体触发答案。后续个性化 run 直接以稳定原因
+  `GLOBAL_HEALTH_PREREQUISITE_STOPPED` 形成 `BLOCKED` 终态，不调用算法且不生成结果。
+- 新增主体级读取/幂等更新 gRPC 与 Gateway HTTP 接口，以及
+  `frontend` 独立健康确认步骤、停止推荐页面、官方范围展开和非个性化入口。
+- 主体数据删除清理链路同步删除健康前置状态；文档补充
+  `docs/global-health-prerequisite-rollout.md` 与算法说明。
+
+### 验证
+
+- 新增加实库运行生命周期回归：确认问题时机、三态归一化、状态复用、停止后零算法调用、
+  修订/解释阻断、政策不可用、`POLICY_QA` 不受阻断，以及健康状态 API。
+- 新增 gRPC 契约回归：问题 payload 类型、主体状态读取/更新、`BLOCKED` 终态和
+  `GLOBAL_HEALTH_PREREQUISITE_STOPPED` 原因。
+- 隔离测试库共运行 159 项既有 `RunLifecycle` 回归、10 项 #103 健康门禁回归和
+  8 项主体删除回归，全部通过。
+- Go `make build check test` 通过；Gateway HTTP/转发与前端页面测试通过。
+- 前端 29 个测试文件、238 项测试通过，类型检查与生产构建通过。

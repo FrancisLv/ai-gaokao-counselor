@@ -660,6 +660,29 @@ artifact 必须得到同一摘要。后续正式发布必须复核该 artifact�
 `RuleCoverage=NONE/PARTIAL` 都会阻止 `V1_FORMAL`；非本科批返回
 `BATCH_UNSUPPORTED`，缺来源规则返回 `RULE_SOURCE_MISSING`。
 
+#### 全局健康前置门禁
+
+个性化任务 `GENERATE_PLAN`、`REVISE_PLAN` 和 `EXPLAIN_RESULT` 在基础画像确认后、
+候选检索和算法调用前执行一次主体级健康前置门禁。`POLICY_QA`、招生计划查询、
+学校信息和章程查看不经过该门禁。
+
+门禁只把当前 `ACTIVE`、已审核且条款哈希与正文一致的
+`national_physical_exam_guidance_2003` 共享政策作为全国基线，并要求第一条及其
+六类疾病和结核例外子项完整。政策缺失、未激活、条款缺失或哈希不一致时，个性化
+run 在算法前失败关闭并返回 `GLOBAL_HEALTH_POLICY_UNAVAILABLE`。
+
+主体状态由独立表保存，只区分 `UNCONFIRMED`（无记录）、`CONFIRMED_NONE` 和
+`STOPPED`。用户选择“没有”只保存 `CONFIRMED_NONE`；“有”“不确定”、拒绝或关闭
+在写入前统一归一化为 `STOPPED`，不保存具体触发选项，也不收集或保存病名、诊断、
+病历或治疗信息。`STOPPED` 的后续个性化 run 直接进入独立终态 `BLOCKED`，
+`terminal_reason=GLOBAL_HEALTH_PREREQUISITE_STOPPED`，不调用算法、不生成推荐结果。
+`CONFIRMED_NONE` 的主体后续个性化任务不再重复询问。
+
+未确认主体通过持久 `GLOBAL_HEALTH_PREREQUISITE` interrupt 获取独立的健康前置问题，
+payload 包含问题版本、边界说明、三个选项、官方政策标题、文号、修订版、第一条
+严重疾病与例外条款和权威原文链接。回答在同一事务内写回主体状态并消费 interrupt；
+系统不使用模型生成疾病清单或政策正文。
+
 ### 10.1 派生事实校验口径
 
 概率、位次、效用、滑档率和期望满意度等派生 Claim 不读取章程原文作真值，而是通过

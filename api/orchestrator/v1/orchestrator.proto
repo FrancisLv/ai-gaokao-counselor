@@ -76,6 +76,16 @@ service Orchestrator {
       returns (RevokeSensitiveConsentReply);
   rpc GrantSensitiveConsent(GrantSensitiveConsentRequest)
       returns (GrantSensitiveConsentReply);
+
+  // 读取当前主体的粗粒度健康前置状态与官方政策范围。
+  rpc GetGlobalHealthPrerequisiteState(
+      GetGlobalHealthPrerequisiteStateRequest)
+      returns (GlobalHealthPrerequisiteView);
+
+  // 幂等提交“没有 / 有 / 不确定”；后两者统一保存为停止推荐状态。
+  rpc SubmitGlobalHealthPrerequisiteAnswer(
+      SubmitGlobalHealthPrerequisiteAnswerRequest)
+      returns (GlobalHealthPrerequisiteView);
 }
 
 message StartGraphRequest {
@@ -114,6 +124,7 @@ enum RunState {
   FAILED = 6;
   CANCELLED = 7;
   STALE = 8;
+  BLOCKED = 9;
 }
 
 enum RunEventType {
@@ -277,7 +288,13 @@ message ResumeRunRequest {
     DeclineFieldsAnswer decline_fields = 10;
     RegionAnswer region_answer = 11;
     NaturalLanguageInput natural_language_answer = 12;
+    GlobalHealthPrerequisiteAnswer
+        global_health_prerequisite_answer = 13;
   }
+}
+
+message GlobalHealthPrerequisiteAnswer {
+  string answer = 1; // NONE / PRESENT / UNSURE
 }
 
 message CancelRunRequest {
@@ -301,6 +318,60 @@ message InterruptView {
   int32 affected_group_count = 12;
   HistoricalDemoView historical_demo = 13;
   IntakeParseView intake_parse = 14;
+  GlobalHealthPrerequisiteView global_health_prerequisite = 15;
+}
+
+message GlobalHealthPolicyClauseView {
+  string clause_path = 1;
+  string clause_heading = 2;
+  string clause_text = 3;
+}
+
+message GlobalHealthPolicyView {
+  string policy_identity_id = 1;
+  string policy_title = 2;
+  string document_number = 3;
+  repeated string issuers = 4;
+  string revision_id = 5;
+  string revision_label = 6;
+  string revision_status = 7;
+  string clause_id = 8;
+  string clause_path = 9;
+  string clause_heading = 10;
+  string clause_text = 11;
+  repeated GlobalHealthPolicyClauseView clauses = 12;
+  string official_url = 13;
+  string user_facing_url = 14;
+  string backup_url = 15;
+  string revision_sha256 = 16;
+  string clause_sha256 = 17;
+}
+
+message GlobalHealthPrerequisiteQuestionView {
+  string question_version = 1;
+  string title = 2;
+  string prompt = 3;
+  string boundary_notice = 4;
+  repeated string options = 5;
+  GlobalHealthPolicyView policy = 6;
+}
+
+message GlobalHealthPrerequisiteView {
+  string state = 1;
+  string question_version = 2;
+  bool policy_available = 3;
+  string unavailable_reason = 4;
+  GlobalHealthPrerequisiteQuestionView question = 5;
+}
+
+message GetGlobalHealthPrerequisiteStateRequest {
+  common.v1.Trace trace = 1;
+}
+
+message SubmitGlobalHealthPrerequisiteAnswerRequest {
+  common.v1.Trace trace = 1;
+  string answer = 2;
+  string idempotency_key = 3;
 }
 
 // 解析状态不是画像完整性判断；确认始终需要显式命令。

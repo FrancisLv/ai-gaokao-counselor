@@ -33,6 +33,7 @@ import type {
   ConversationReply,
   CreatePlanReply,
   EnrollmentPlanQueryResult,
+  GlobalHealthPrerequisiteView,
   MajorCategoryDiscoveryJob,
   PolicyQueryForm,
   ProfileFieldView,
@@ -2013,6 +2014,67 @@ export type IntakeAnswer =
   | { naturalLanguageAnswer: { text: string } }
   | { answerFields: { fields: Record<string, ProfileFieldView> } }
   | { rejectOrEditProfile: { patch: Record<string, ProfileFieldView> } };
+
+export type GlobalHealthAnswer = "NONE" | "PRESENT" | "UNSURE";
+
+export async function getGlobalHealthPrerequisiteState(): Promise<GlobalHealthPrerequisiteView> {
+  const response = await fetch(
+    "/v1/account/global-health-prerequisite",
+    { headers: headers(false) },
+  );
+  return parseResponse<GlobalHealthPrerequisiteView>(response);
+}
+
+export async function submitGlobalHealthPrerequisiteAnswer(
+  answer: GlobalHealthAnswer,
+  idempotencyKey: string,
+): Promise<GlobalHealthPrerequisiteView> {
+  const response = await fetch(
+    "/v1/account/global-health-prerequisite:answer",
+    {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({
+        answer,
+        idempotencyKey,
+      }),
+    },
+  );
+  return parseResponse<GlobalHealthPrerequisiteView>(response);
+}
+
+export async function answerGlobalHealthPrerequisite(command: {
+  runId: string;
+  interruptId: string;
+  expectedStateVersion: number;
+  profileVersion?: string;
+  idempotencyKey: string;
+  answer: GlobalHealthAnswer;
+}): Promise<{
+  runId: string;
+  sessionId: string;
+  state: "QUEUED" | "BLOCKED" | string;
+  stage: string;
+}> {
+  const response = await fetch(
+    `/v1/runs/${encodeURIComponent(command.runId)}:resume`,
+    {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({
+        runId: command.runId,
+        interruptId: command.interruptId,
+        expectedStateVersion: command.expectedStateVersion,
+        profileVersion: command.profileVersion ?? "",
+        idempotencyKey: command.idempotencyKey,
+        globalHealthPrerequisiteAnswer: {
+          answer: command.answer,
+        },
+      }),
+    },
+  );
+  return parseResponse(response);
+}
 
 export async function resumeIntake(
   command: {

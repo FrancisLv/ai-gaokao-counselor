@@ -53,6 +53,8 @@ type runClient interface {
 	DeletePrincipalData(context.Context, *orchestratorv1.DeletePrincipalDataRequest, ...grpc.CallOption) (*orchestratorv1.DeletePrincipalDataReply, error)
 	RevokeSensitiveConsent(context.Context, *orchestratorv1.RevokeSensitiveConsentRequest, ...grpc.CallOption) (*orchestratorv1.RevokeSensitiveConsentReply, error)
 	GrantSensitiveConsent(context.Context, *orchestratorv1.GrantSensitiveConsentRequest, ...grpc.CallOption) (*orchestratorv1.GrantSensitiveConsentReply, error)
+	GetGlobalHealthPrerequisiteState(context.Context, *orchestratorv1.GetGlobalHealthPrerequisiteStateRequest, ...grpc.CallOption) (*orchestratorv1.GlobalHealthPrerequisiteView, error)
+	SubmitGlobalHealthPrerequisiteAnswer(context.Context, *orchestratorv1.SubmitGlobalHealthPrerequisiteAnswerRequest, ...grpc.CallOption) (*orchestratorv1.GlobalHealthPrerequisiteView, error)
 }
 
 // Service 实现 gateway.v1.GatewayHTTPServer。
@@ -879,6 +881,43 @@ func (s *Service) GrantSensitiveConsent(
 	return &gatewayv1.GrantSensitiveConsentReply{
 		PolicyVersion: reply.GetPolicyVersion(),
 	}, nil
+}
+
+func (s *Service) GetGlobalHealthPrerequisiteState(
+	ctx context.Context,
+	req *orchestratorv1.GetGlobalHealthPrerequisiteStateRequest,
+) (*orchestratorv1.GlobalHealthPrerequisiteView, error) {
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.GetGlobalHealthPrerequisiteState(
+		outgoingPrincipal(ctx, principal),
+		req,
+	)
+}
+
+func (s *Service) SubmitGlobalHealthPrerequisiteAnswer(
+	ctx context.Context,
+	req *orchestratorv1.SubmitGlobalHealthPrerequisiteAnswerRequest,
+) (*orchestratorv1.GlobalHealthPrerequisiteView, error) {
+	principal, err := s.requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCSRF(ctx); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.GetIdempotencyKey()) == "" {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"IDEMPOTENCY_KEY_REQUIRED",
+		)
+	}
+	return s.client.SubmitGlobalHealthPrerequisiteAnswer(
+		outgoingPrincipal(ctx, principal),
+		req,
+	)
 }
 
 // RegisterRunEventStream 将 typed RunEvent 流写入标准 SSE；心跳不进入业务序号。

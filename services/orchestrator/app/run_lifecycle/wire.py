@@ -103,6 +103,12 @@ def populate_interrupt(
     region = payload.get("region_clarification")
     if isinstance(region, dict):
         populate_region_clarification(target.region_clarification, region)
+    global_health = payload.get("global_health_prerequisite")
+    if isinstance(global_health, dict):
+        ParseDict(
+            global_health,
+            target.global_health_prerequisite,
+        )
     if created_at is not None:
         target.created_at.FromDatetime(created_at)
     if expires_at is not None:
@@ -131,6 +137,13 @@ def populate_region_clarification(
         item.provinces.extend(
             str(province) for province in preset.get("provinces") or ()
         )
+
+
+def populate_global_health_prerequisite(
+    target,
+    payload: dict[str, Any],
+) -> None:
+    ParseDict(payload, target)
 
 
 def populate_interrupt_from_event(target, payload: dict[str, Any]) -> None:

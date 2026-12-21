@@ -15,6 +15,7 @@ RunState = Literal[
     "WAITING_HITL",
     "EXPIRED",
     "STALE",
+    "BLOCKED",
     "SUCCEEDED",
     "FAILED",
     "CANCELLED",
@@ -294,6 +295,11 @@ class RegionAnswer:
     cancel_region_restriction: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class GlobalHealthPrerequisiteAnswer:
+    answer: str
+
+
 ResumeAnswer = (
     AnswerFields
     | ConfirmProfileAnswer
@@ -301,6 +307,7 @@ ResumeAnswer = (
     | DeclineFieldsAnswer
     | RegionAnswer
     | NaturalLanguageAnswer
+    | GlobalHealthPrerequisiteAnswer
 )
 
 

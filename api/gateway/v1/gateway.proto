@@ -100,6 +100,25 @@ service Gateway {
     };
   }
 
+  // 读取当前主体的粗粒度健康前置状态与官方政策范围。
+  rpc GetGlobalHealthPrerequisiteState(
+      orchestrator.v1.GetGlobalHealthPrerequisiteStateRequest)
+      returns (orchestrator.v1.GlobalHealthPrerequisiteView) {
+    option (google.api.http) = {
+      get: "/v1/account/global-health-prerequisite"
+    };
+  }
+
+  // 幂等提交健康前置答案；不接受或保存具体病名、诊断或病历。
+  rpc SubmitGlobalHealthPrerequisiteAnswer(
+      orchestrator.v1.SubmitGlobalHealthPrerequisiteAnswerRequest)
+      returns (orchestrator.v1.GlobalHealthPrerequisiteView) {
+    option (google.api.http) = {
+      post: "/v1/account/global-health-prerequisite:answer"
+      body: "*"
+    };
+  }
+
   // 提交一次志愿规划请求（自然语言），返回 session，随后经 SSE 订阅事件。
   rpc CreatePlan(CreatePlanRequest) returns (CreatePlanReply) {
     option (google.api.http) = { post: "/v1/plans" body: "*" };

@@ -115,6 +115,7 @@ class RunLifecycleCaseExecutor:
                 "SUCCEEDED",
                 "FAILED",
                 "EXPIRED",
+                "BLOCKED",
                 "CANCELLED",
             }:
                 return self._outcome(

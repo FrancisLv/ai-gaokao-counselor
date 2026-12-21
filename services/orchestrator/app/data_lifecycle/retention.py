@@ -316,7 +316,8 @@ class DataRetention:
                         SELECT run_id, session_id
                         FROM run
                         WHERE state IN (
-                            'SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED'
+                            'SUCCEEDED', 'FAILED', 'EXPIRED',
+                            'BLOCKED', 'CANCELLED'
                         )
                           AND updated_at < %s
                           AND NOT EXISTS (
@@ -344,7 +345,8 @@ class DataRetention:
                         GROUP BY session_id
                         HAVING bool_and(
                             state IN (
-                                'SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED'
+                                'SUCCEEDED', 'FAILED', 'EXPIRED',
+                                'BLOCKED', 'CANCELLED'
                             )
                             AND updated_at < %s
                         )

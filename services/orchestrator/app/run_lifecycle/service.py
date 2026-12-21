@@ -64,6 +64,26 @@ from app.run_lifecycle.formal import (
     retained_package,
     verification_report_payload,
 )
+from app.run_lifecycle.global_health import (
+    GLOBAL_HEALTH_INTERRUPT_KIND,
+    GLOBAL_HEALTH_POLICY_UNAVAILABLE,
+    GLOBAL_HEALTH_QUESTION_KEY,
+    GLOBAL_HEALTH_QUESTION_VERSION,
+    GLOBAL_HEALTH_STATE_CONFIRMED_NONE,
+    GLOBAL_HEALTH_STATE_STOPPED,
+    GLOBAL_HEALTH_STATE_UNCONFIRMED,
+    GLOBAL_HEALTH_STOPPED_REASON,
+    GlobalHealthPolicyUnavailable,
+    GlobalHealthPolicyView,
+    GlobalHealthPrerequisiteView,
+    build_global_health_question,
+    global_health_state_lock_key,
+    load_active_global_health_policy,
+    load_global_health_prerequisite_view,
+    load_global_health_state,
+    normalize_global_health_answer,
+    store_global_health_state,
+)
 from app.run_lifecycle.macro_region import (
     MACRO_REGION_SCOPE_UNRESOLVED,
     PROVINCES,
@@ -86,6 +106,7 @@ from app.run_lifecycle.models import (
     ConversationSubmission,
     CancelRunCommand,
     DeclineFieldsAnswer,
+    GlobalHealthPrerequisiteAnswer,
     InterruptView,
     NaturalLanguageInput,
     NaturalLanguageAnswer,
@@ -1502,6 +1523,95 @@ class RunLifecycle:
                 (principal_id,),
             )
             return result.rowcount
+        finally:
+            await conn.close()
+
+    async def GetGlobalHealthPrerequisiteState(
+        self,
+        *,
+        principal_id: str,
+    ) -> GlobalHealthPrerequisiteView:
+        conn = await self._connect(autocommit=True)
+        try:
+            await self._raise_if_principal_unavailable(
+                conn,
+                principal_id,
+            )
+            return await load_global_health_prerequisite_view(
+                conn,
+                principal_id=principal_id,
+            )
+        finally:
+            await conn.close()
+
+    async def SubmitGlobalHealthPrerequisiteAnswer(
+        self,
+        *,
+        principal_id: str,
+        answer: str,
+        idempotency_key: str,
+    ) -> GlobalHealthPrerequisiteView:
+        if not str(idempotency_key or "").strip():
+            raise RunLifecycleError("IDEMPOTENCY_KEY_REQUIRED")
+        try:
+            desired_state = normalize_global_health_answer(answer)
+        except ValueError as exc:
+            raise RunLifecycleError(
+                "GLOBAL_HEALTH_ANSWER_INVALID"
+            ) from exc
+        conn = await self._connect()
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    """
+                    SELECT pg_advisory_xact_lock(
+                        hashtextextended(%s, 0)
+                    )
+                    """,
+                    (global_health_state_lock_key(principal_id),),
+                )
+                await self._raise_if_principal_unavailable(
+                    conn,
+                    principal_id,
+                )
+                existing = await load_global_health_state(
+                    conn,
+                    principal_id=principal_id,
+                )
+                if existing is not None:
+                    if existing.state != desired_state:
+                        raise RunLifecycleError(
+                            "GLOBAL_HEALTH_STATE_CONFLICT"
+                        )
+                    return (
+                        await load_global_health_prerequisite_view(
+                            conn,
+                            principal_id=principal_id,
+                        )
+                    )
+                try:
+                    policy = await load_active_global_health_policy(
+                        conn
+                    )
+                except GlobalHealthPolicyUnavailable as exc:
+                    raise RunLifecycleError(
+                        GLOBAL_HEALTH_POLICY_UNAVAILABLE
+                    ) from exc
+                await store_global_health_state(
+                    conn,
+                    principal_id=principal_id,
+                    state=desired_state,
+                    policy_identity_id=policy.policy_identity_id,
+                    policy_revision_id=policy.revision_id,
+                    revision_sha256=policy.revision_sha256,
+                )
+                return GlobalHealthPrerequisiteView(
+                    state=desired_state,
+                    question_version=GLOBAL_HEALTH_QUESTION_VERSION,
+                    policy_available=True,
+                    unavailable_reason="",
+                    question=build_global_health_question(policy),
+                )
         finally:
             await conn.close()
 
@@ -4376,7 +4486,13 @@ class RunLifecycle:
                     ).fetchone()
                     if run is None:
                         raise RunLifecycleError("RUN_NOT_FOUND")
-                    if run["state"] in {"EXPIRED", "SUCCEEDED", "FAILED", "CANCELLED"}:
+                    if run["state"] in {
+                        "EXPIRED",
+                        "BLOCKED",
+                        "SUCCEEDED",
+                        "FAILED",
+                        "CANCELLED",
+                    }:
                         raise RunLifecycleError("RUN_ALREADY_TERMINAL")
                     if run["state"] != "WAITING_HITL":
                         existing_interrupt = await (
@@ -4440,6 +4556,15 @@ class RunLifecycle:
                         raise RunLifecycleError("NATURAL_LANGUAGE_ANSWER_NOT_ALLOWED")
                     if isinstance(command.answer, ConfirmProfileAnswer) and interrupt["kind"] != "PROFILE_CONFIRM":
                         raise RunLifecycleError("RUN_STATE_CONFLICT")
+                    if (
+                        isinstance(
+                            command.answer,
+                            GlobalHealthPrerequisiteAnswer,
+                        )
+                        and interrupt["kind"]
+                        != GLOBAL_HEALTH_INTERRUPT_KIND
+                    ):
+                        raise RunLifecycleError("RUN_STATE_CONFLICT")
                     interrupt_version = interrupt["payload"].get("profile_version")
                     if interrupt["kind"] == "PROFILE_CONFIRM":
                         if not isinstance(
@@ -4453,6 +4578,26 @@ class RunLifecycle:
                             or command.profile_version != run["working_profile_version"]
                         ):
                             raise RunLifecycleError("PROFILE_VERSION_CONFLICT")
+                    elif (
+                        interrupt["kind"]
+                        == GLOBAL_HEALTH_INTERRUPT_KIND
+                    ):
+                        if not isinstance(
+                            command.answer,
+                            GlobalHealthPrerequisiteAnswer,
+                        ):
+                            raise RunLifecycleError(
+                                "RUN_STATE_CONFLICT"
+                            )
+                        if (
+                            command.profile_version is not None
+                            and interrupt_version
+                            and str(command.profile_version)
+                            != str(interrupt_version)
+                        ):
+                            raise RunLifecycleError(
+                                "PROFILE_VERSION_CONFLICT"
+                            )
                     else:
                         if (
                             command.profile_version is None
@@ -4460,31 +4605,155 @@ class RunLifecycle:
                         ):
                             raise RunLifecycleError("PROFILE_VERSION_CONFLICT")
 
+                    is_global_health_interrupt = (
+                        interrupt["kind"]
+                        == GLOBAL_HEALTH_INTERRUPT_KIND
+                    )
                     command_id = uuid4()
                     next_version = run["state_version"] + 1
                     next_seq = await self._next_event_seq(conn, run["run_id"])
+                    target_state = "QUEUED"
+                    target_stage = run["stage"]
+                    terminal_reason = None
+                    if is_global_health_interrupt:
+                        await conn.execute(
+                            """
+                            SELECT pg_advisory_xact_lock(
+                                hashtextextended(%s, 0)
+                            )
+                            """,
+                            (
+                                global_health_state_lock_key(
+                                    command.principal_id
+                                ),
+                            ),
+                        )
+                        health_state = str(
+                            answer_payload.get("state") or ""
+                        )
+                        if health_state not in {
+                            GLOBAL_HEALTH_STATE_CONFIRMED_NONE,
+                            GLOBAL_HEALTH_STATE_STOPPED,
+                        }:
+                            raise RunLifecycleError(
+                                "GLOBAL_HEALTH_ANSWER_INVALID"
+                            )
+                        existing_health = await (
+                            await conn.execute(
+                                """
+                                SELECT state
+                                FROM principal_global_health_prerequisite_state
+                                WHERE principal_id = %s
+                                FOR UPDATE
+                                """,
+                                (command.principal_id,),
+                            )
+                        ).fetchone()
+                        if (
+                            existing_health is not None
+                            and existing_health["state"] != health_state
+                        ):
+                            raise RunLifecycleError(
+                                "GLOBAL_HEALTH_STATE_CONFLICT"
+                            )
+                        global_payload = (
+                            interrupt["payload"].get(
+                                "global_health_prerequisite"
+                            )
+                            or {}
+                        )
+                        question_payload = (
+                            global_payload.get("question") or {}
+                        )
+                        policy_payload = (
+                            question_payload.get("policy") or {}
+                        )
+                        policy_identity_id = str(
+                            policy_payload.get(
+                                "policy_identity_id"
+                            )
+                            or ""
+                        )
+                        policy_revision_id = str(
+                            policy_payload.get("revision_id") or ""
+                        )
+                        revision_sha256 = str(
+                            policy_payload.get("revision_sha256")
+                            or ""
+                        )
+                        question_version = str(
+                            question_payload.get("question_version")
+                            or global_payload.get("question_version")
+                            or GLOBAL_HEALTH_QUESTION_VERSION
+                        )
+                        if not (
+                            policy_identity_id
+                            and policy_revision_id
+                            and revision_sha256
+                        ):
+                            raise RunLifecycleError(
+                                GLOBAL_HEALTH_POLICY_UNAVAILABLE
+                            )
+                        await store_global_health_state(
+                            conn,
+                            principal_id=command.principal_id,
+                            state=health_state,
+                            policy_identity_id=policy_identity_id,
+                            policy_revision_id=policy_revision_id,
+                            revision_sha256=revision_sha256,
+                            question_version=question_version,
+                        )
+                        if (
+                            health_state
+                            == GLOBAL_HEALTH_STATE_STOPPED
+                        ):
+                            target_state = "BLOCKED"
+                            target_stage = "GLOBAL_HEALTH_STOPPED"
+                            terminal_reason = (
+                                GLOBAL_HEALTH_STOPPED_REASON
+                            )
+                        else:
+                            target_stage = "GLOBAL_HEALTH_CONFIRMED"
                     await conn.execute(
                         """
                         UPDATE run_interrupt
                         SET state = 'CONSUMED',
                             consumed_by_command_id = %s,
-                            answer_payload = %s
+                            answer_payload = %s,
+                            applied_at = CASE
+                                WHEN %s THEN NOW()
+                                ELSE applied_at
+                            END
                         WHERE interrupt_id = %s
                           AND state = 'OPEN'
                         """,
-                        (command_id, Jsonb(answer_payload), command.interrupt_id),
+                        (
+                            command_id,
+                            Jsonb(answer_payload),
+                            is_global_health_interrupt,
+                            command.interrupt_id,
+                        ),
                     )
                     await conn.execute(
                         """
                         UPDATE run
-                        SET state = 'QUEUED',
+                        SET state = %s,
+                            stage = %s,
+                            terminal_reason = %s,
                             state_version = %s,
                             updated_at = NOW()
                         WHERE run_id = %s
                           AND state = 'WAITING_HITL'
                           AND state_version = %s
                         """,
-                        (next_version, run["run_id"], run["state_version"]),
+                        (
+                            target_state,
+                            target_stage,
+                            terminal_reason,
+                            next_version,
+                            run["run_id"],
+                            run["state_version"],
+                        ),
                     )
                     await conn.execute(
                         """
@@ -4497,13 +4766,22 @@ class RunLifecycle:
                         (
                             run["run_id"],
                             next_seq,
-                            run["stage"],
+                            target_stage,
                             next_version,
                             Jsonb(
                                 {
                                     "from_state": "WAITING_HITL",
-                                    "to_state": "QUEUED",
+                                    "to_state": target_state,
                                     "interrupt_id": str(command.interrupt_id),
+                                    **(
+                                        {
+                                            "terminal_reason": (
+                                                terminal_reason
+                                            )
+                                        }
+                                        if terminal_reason
+                                        else {}
+                                    ),
                                 }
                             ),
                         ),
@@ -4513,8 +4791,8 @@ class RunLifecycle:
                         reason=None,
                         run_id=run["run_id"],
                         session_id=run["session_id"],
-                        state="QUEUED",
-                        stage=run["stage"],
+                        state=target_state,
+                        stage=target_stage,
                         state_version=next_version,
                         first_event_seq=next_seq,
                     )
@@ -4543,6 +4821,11 @@ class RunLifecycle:
                                 content=(
                                     command.answer.text
                                     if isinstance(command.answer, NaturalLanguageAnswer)
+                                    else "提交健康前置确认"
+                                    if isinstance(
+                                        command.answer,
+                                        GlobalHealthPrerequisiteAnswer,
+                                    )
                                     else "确认画像" if isinstance(command.answer, ConfirmProfileAnswer)
                                     else "修改或补充画像信息"
                                 ),
@@ -4555,9 +4838,22 @@ class RunLifecycle:
                                 role="ASSISTANT",
                                 kind="TEXT",
                                 content=(
-                                    "已确认画像，正在核验招生计划与资格规则。"
-                                    if isinstance(command.answer, ConfirmProfileAnswer)
-                                    else "已受理补充信息，处理完成后仍需确认画像。"
+                                    (
+                                        "健康前置确认处于停止推荐状态，"
+                                        "本次不会生成个性化推荐。"
+                                        if target_state == "BLOCKED"
+                                        else "健康前置确认已通过，"
+                                        "将继续核验招生计划与资格规则。"
+                                    )
+                                    if isinstance(
+                                        command.answer,
+                                        GlobalHealthPrerequisiteAnswer,
+                                    )
+                                    else (
+                                        "已确认画像，正在核验招生计划与资格规则。"
+                                        if isinstance(command.answer, ConfirmProfileAnswer)
+                                        else "已受理补充信息，处理完成后仍需确认画像。"
+                                    )
                                 ),
                             ),
                         ),
@@ -4567,9 +4863,12 @@ class RunLifecycle:
                         (run["session_id"],),
                     )
             if self._auto_profile:
-                if accepted_receipt.accepted:
+                if (
+                    accepted_receipt.accepted
+                    and accepted_receipt.state == "QUEUED"
+                ):
                     await self._resume_accepted_hook(command.run_id)
-                await self._process_profile_run(command.run_id)
+                    await self._process_profile_run(command.run_id)
             return accepted_receipt
         finally:
             await conn.close()
@@ -7094,6 +7393,249 @@ class RunLifecycle:
             pending_issues=issues_from_view(pending),
         ))
 
+    async def _enforce_global_health_gate(
+        self,
+        conn,
+        row: dict[str, Any],
+        *,
+        profile_version: UUID | None,
+    ) -> bool:
+        record = await load_global_health_state(
+            conn,
+            principal_id=str(row["principal_id"]),
+        )
+        state = (
+            record.state
+            if record is not None
+            else GLOBAL_HEALTH_STATE_UNCONFIRMED
+        )
+        if state == GLOBAL_HEALTH_STATE_STOPPED:
+            await self._park_claim(
+                conn,
+                row,
+                target_state="BLOCKED",
+                stage="GLOBAL_HEALTH_STOPPED",
+                terminal_reason=GLOBAL_HEALTH_STOPPED_REASON,
+                error_message=(
+                    "健康前置确认处于停止推荐状态，"
+                    "不会继续检索候选或调用推荐算法。"
+                ),
+            )
+            return False
+        try:
+            policy = await load_active_global_health_policy(conn)
+        except GlobalHealthPolicyUnavailable:
+            await self._park_claim(
+                conn,
+                row,
+                target_state="FAILED",
+                stage=GLOBAL_HEALTH_POLICY_UNAVAILABLE,
+                terminal_reason=GLOBAL_HEALTH_POLICY_UNAVAILABLE,
+                error_message=(
+                    "当前没有可用且已审核的全国体检政策基线，"
+                    "无法完成健康前置核验。"
+                ),
+            )
+            return False
+        if state == GLOBAL_HEALTH_STATE_CONFIRMED_NONE:
+            return True
+        await self._open_global_health_interrupt(
+            conn,
+            row,
+            policy=policy,
+            profile_version=profile_version,
+        )
+        return False
+
+    async def _open_global_health_interrupt(
+        self,
+        conn,
+        row: dict[str, Any],
+        *,
+        policy: GlobalHealthPolicyView,
+        profile_version: UUID | None,
+    ) -> None:
+        question = build_global_health_question(policy)
+        view = GlobalHealthPrerequisiteView(
+            state=GLOBAL_HEALTH_STATE_UNCONFIRMED,
+            question_version=GLOBAL_HEALTH_QUESTION_VERSION,
+            policy_available=True,
+            unavailable_reason="",
+            question=question,
+        )
+        prompt = {
+            "kind": GLOBAL_HEALTH_INTERRUPT_KIND,
+            "question_key": GLOBAL_HEALTH_QUESTION_KEY,
+            "question_version": GLOBAL_HEALTH_QUESTION_VERSION,
+            "profile_version": (
+                str(profile_version) if profile_version else ""
+            ),
+            "global_health_prerequisite": view.to_dict(),
+        }
+        interrupt_id = uuid4()
+        prompt_time = self._clock()
+        expires_at = prompt_time + timedelta(minutes=30)
+        async with conn.transaction():
+            current = await (
+                await conn.execute(
+                    """
+                    SELECT state, state_version, lease_owner, lease_epoch,
+                           active_execution_remaining_ms,
+                           active_execution_started_at
+                    FROM run
+                    WHERE run_id = %s
+                    FOR UPDATE
+                    """,
+                    (row["run_id"],),
+                )
+            ).fetchone()
+            if (
+                current is None
+                or current["state"] != "RUNNING"
+                or current["lease_owner"] != self._worker_owner
+                or current["lease_epoch"] != row["lease_epoch"]
+            ):
+                return
+            await conn.execute(
+                """
+                INSERT INTO run_interrupt (
+                    interrupt_id, run_id, kind, state, question_key,
+                    payload_version, payload, answer_schema_version,
+                    checkpoint_id, expires_at
+                )
+                VALUES (
+                    %s, %s, %s, 'OPEN', %s,
+                    1, %s, 1, 'global-health-gate', %s
+                )
+                """,
+                (
+                    interrupt_id,
+                    row["run_id"],
+                    GLOBAL_HEALTH_INTERRUPT_KIND,
+                    GLOBAL_HEALTH_QUESTION_KEY,
+                    Jsonb(prompt),
+                    expires_at,
+                ),
+            )
+            next_version = current["state_version"] + 1
+            now = self._clock()
+            remaining = current["active_execution_remaining_ms"]
+            started_at = current["active_execution_started_at"]
+            if started_at is not None:
+                remaining = max(
+                    0,
+                    remaining
+                    - int((now - started_at).total_seconds() * 1000),
+                )
+            parked = await (
+                await conn.execute(
+                    """
+                    UPDATE run
+                    SET state = 'WAITING_HITL',
+                        stage = %s,
+                        state_version = %s,
+                        lease_owner = NULL,
+                        lease_expires_at = NULL,
+                        active_execution_remaining_ms = %s,
+                        active_execution_started_at = NULL,
+                        updated_at = NOW()
+                    WHERE run_id = %s
+                      AND state = 'RUNNING'
+                      AND state_version = %s
+                      AND lease_owner = %s
+                      AND lease_epoch = %s
+                    RETURNING run_id
+                    """,
+                    (
+                        GLOBAL_HEALTH_INTERRUPT_KIND,
+                        next_version,
+                        remaining,
+                        row["run_id"],
+                        current["state_version"],
+                        self._worker_owner,
+                        row["lease_epoch"],
+                    ),
+                )
+            ).fetchone()
+            if parked is None:
+                raise RunLifecycleError("RUN_STATE_CONFLICT")
+            next_seq = await self._next_event_seq(
+                conn,
+                row["run_id"],
+            )
+            await conn.execute(
+                """
+                INSERT INTO run_event (
+                    run_id, event_seq, event_type, stage, state_version,
+                    payload_version, payload
+                )
+                VALUES (%s, %s, 'STATE_CHANGED', %s, %s, 1, %s)
+                """,
+                (
+                    row["run_id"],
+                    next_seq,
+                    GLOBAL_HEALTH_INTERRUPT_KIND,
+                    next_version,
+                    Jsonb(
+                        {
+                            "from_state": "RUNNING",
+                            "to_state": "WAITING_HITL",
+                        }
+                    ),
+                ),
+            )
+            next_seq += 1
+            await conn.execute(
+                """
+                INSERT INTO run_event (
+                    run_id, event_seq, event_type, stage, state_version,
+                    payload_version, payload
+                )
+                VALUES (%s, %s, 'INTERRUPT', %s, %s, 1, %s)
+                """,
+                (
+                    row["run_id"],
+                    next_seq,
+                    GLOBAL_HEALTH_INTERRUPT_KIND,
+                    next_version,
+                    Jsonb(
+                        {
+                            "interrupt_id": str(interrupt_id),
+                            "kind": GLOBAL_HEALTH_INTERRUPT_KIND,
+                            "state": "OPEN",
+                            "question_key": GLOBAL_HEALTH_QUESTION_KEY,
+                            "payload_version": 1,
+                            "payload": prompt,
+                            "created_at": prompt_time.isoformat(),
+                            "expires_at": expires_at.isoformat(),
+                        }
+                    ),
+                ),
+            )
+            await self._store_messages(
+                conn,
+                session_id=row["session_id"],
+                run_id=row["run_id"],
+                messages=(
+                    ChatMessageInput(
+                        client_message_id=(
+                            f"server:{row['run_id']}:"
+                            f"{interrupt_id}:health"
+                        ),
+                        role="ASSISTANT",
+                        kind="PROGRESS",
+                        content=(
+                            "基础画像已确认。继续生成个性化推荐前，"
+                            "请先完成健康前置确认。"
+                        ),
+                    ),
+                ),
+            )
+            await conn.execute(
+                "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
+                (row["session_id"],),
+            )
+
     async def _process_profile_run(self, run_id: UUID) -> None:
         await self._ensure_profile_runtime()
         conn = await self._connect(autocommit=True)
@@ -7111,6 +7653,12 @@ class RunLifecycle:
                 await self._process_policy_qa(conn, row)
                 return
             if row["task_kind"] == "EXPLAIN_RESULT":
+                if not await self._enforce_global_health_gate(
+                    conn,
+                    row,
+                    profile_version=None,
+                ):
+                    return
                 try:
                     await self._process_explain_result(conn, row)
                 except RunLifecycleError as exc:
@@ -7129,6 +7677,14 @@ class RunLifecycle:
             if await self._apply_consumed_interrupt(conn, row):
                 return
             if row["confirmed_profile_version"] is not None:
+                if not await self._enforce_global_health_gate(
+                    conn,
+                    row,
+                    profile_version=row[
+                        "confirmed_profile_version"
+                    ],
+                ):
+                    return
                 try:
                     await self._process_algorithm_preview(conn, row)
                 except RunLifecycleError as exc:
@@ -7978,6 +8534,17 @@ class RunLifecycle:
                     answer.cancel_region_restriction
                 ),
             }
+        if isinstance(answer, GlobalHealthPrerequisiteAnswer):
+            try:
+                state = normalize_global_health_answer(answer.answer)
+            except ValueError as exc:
+                raise RunLifecycleError(
+                    "GLOBAL_HEALTH_ANSWER_INVALID"
+                ) from exc
+            return {
+                "type": "GLOBAL_HEALTH_PREREQUISITE",
+                "state": state,
+            }
         raise RunLifecycleError("RUN_STATE_CONFLICT")
 
     async def _apply_profile_answer_and_create_revision(
@@ -8267,7 +8834,13 @@ class RunLifecycle:
                 if row is None:
                     raise RunLifecycleError("RUN_NOT_FOUND")
 
-                if row["state"] in {"EXPIRED", "SUCCEEDED", "FAILED", "CANCELLED"}:
+                if row["state"] in {
+                    "EXPIRED",
+                    "BLOCKED",
+                    "SUCCEEDED",
+                    "FAILED",
+                    "CANCELLED",
+                }:
                     receipt = RunReceipt(
                         accepted=False,
                         reason="RUN_ALREADY_TERMINAL",

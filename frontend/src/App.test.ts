@@ -1045,6 +1045,216 @@ describe("conversation-first plan flow", () => {
   });
 });
 
+describe("全局健康前置确认", () => {
+  it("在画像确认后展示独立健康步骤并提交粗粒度答案", async () => {
+    history.replaceState({}, "", "/?run=run-1");
+    vi.useFakeTimers();
+    const run = globalHealthRunView();
+    const baseFetch = routeFetch({ run });
+    let resumed: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/account/global-health-prerequisite") {
+          return jsonResponse(globalHealthStatePayload());
+        }
+        if (url === "/v1/runs/run-1:resume") {
+          resumed = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse({
+            accepted: true,
+            runId: "run-1",
+            sessionId: "session-1",
+            state: "QUEUED",
+            stage: "GLOBAL_HEALTH_CONFIRMED",
+            stateVersion: 5,
+          });
+        }
+        return baseFetch(input, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const card = wrapper.get(".global-health-card");
+    expect(card.text()).toContain("健康前置确认");
+    expect(card.text()).toContain("系统无法代替学校或医疗机构");
+    expect(card.text()).toContain("普通高等学校招生体检工作指导意见");
+    expect(card.text()).toContain("教学〔2003〕3号");
+    expect(card.text()).toContain("没有");
+    expect(card.text()).toContain("有");
+    expect(card.text()).toContain("不确定");
+    expect(card.text()).not.toContain("所有学校都不会录取");
+    expect(card.get("details summary").text()).toContain(
+      "查看严重疾病范围与例外说明",
+    );
+    expect(
+      card
+        .findAll("a")
+        .some(
+          (link) =>
+            link.text() === "查看教育部政府门户网站原文" &&
+            link.attributes("href") ===
+              "http://www.moe.gov.cn/test-guidance",
+        ),
+    ).toBe(true);
+    expect(
+      wrapper.find('textarea[aria-label="输入消息"]').exists(),
+    ).toBe(false);
+
+    await card.get('button[data-answer="NONE"]').trigger("click");
+    await flushPromises();
+    expect(resumed).toMatchObject({
+      runId: "run-1",
+      interruptId: "health-interrupt-1",
+      expectedStateVersion: 4,
+      profileVersion: "profile-1",
+      globalHealthPrerequisiteAnswer: {
+        answer: "NONE",
+      },
+    });
+    expect(resumed).not.toHaveProperty("answer", "NONE");
+    wrapper.unmount();
+  });
+
+  it("关闭健康问题按不确定处理并进入停止推荐页面", async () => {
+    history.replaceState({}, "", "/?run=run-1");
+    vi.useFakeTimers();
+    const run = globalHealthRunView();
+    const baseFetch = routeFetch({ run });
+    let resumed: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/account/global-health-prerequisite") {
+          return jsonResponse(globalHealthStatePayload("STOPPED"));
+        }
+        if (url === "/v1/runs/run-1:resume") {
+          resumed = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse({
+            accepted: true,
+            runId: "run-1",
+            sessionId: "session-1",
+            state: "BLOCKED",
+            stage: "GLOBAL_HEALTH_STOPPED",
+            stateVersion: 5,
+          });
+        }
+        return baseFetch(input, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.get(".global-health-close").trigger("click");
+    await flushPromises();
+
+    expect(resumed).toMatchObject({
+      globalHealthPrerequisiteAnswer: {
+        answer: "UNSURE",
+      },
+    });
+    expect(wrapper.find(".global-health-blocked-card").exists()).toBe(true);
+    expect(wrapper.text()).toContain("已停止生成个性化推荐");
+    expect(wrapper.text()).toContain("没有生成学校、专业、概率、排序或推荐报告");
+    wrapper.unmount();
+  });
+
+  it("选择“有”只提交粗粒度健康答案并进入停止推荐", async () => {
+    history.replaceState({}, "", "/?run=run-1");
+    vi.useFakeTimers();
+    const run = globalHealthRunView();
+    const baseFetch = routeFetch({ run });
+    let resumed: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/account/global-health-prerequisite") {
+          return jsonResponse(globalHealthStatePayload("STOPPED"));
+        }
+        if (url === "/v1/runs/run-1:resume") {
+          resumed = JSON.parse(String(init?.body ?? "{}"));
+          return jsonResponse({
+            accepted: true,
+            runId: "run-1",
+            sessionId: "session-1",
+            state: "BLOCKED",
+            stage: "GLOBAL_HEALTH_STOPPED",
+            stateVersion: 5,
+          });
+        }
+        return baseFetch(input, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+    await wrapper
+      .get('.global-health-card button[data-answer="PRESENT"]')
+      .trigger("click");
+    await flushPromises();
+
+    expect(resumed).toMatchObject({
+      globalHealthPrerequisiteAnswer: {
+        answer: "PRESENT",
+      },
+    });
+    expect(wrapper.find(".global-health-blocked-card").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("停止推荐页面提供官方范围与非个性化入口且不显示推荐方案", async () => {
+    history.replaceState({}, "", "/?run=run-blocked");
+    const run = {
+      ...globalHealthRunView(),
+      runId: "run-blocked",
+      state: "BLOCKED",
+      stage: "GLOBAL_HEALTH_STOPPED",
+      terminalReason: "GLOBAL_HEALTH_PREREQUISITE_STOPPED",
+      currentInterrupt: undefined,
+    };
+    const baseFetch = routeFetch({ run });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/v1/account/global-health-prerequisite") {
+          return jsonResponse(globalHealthStatePayload("STOPPED"));
+        }
+        return baseFetch(input, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const card = wrapper.get(".global-health-blocked-card");
+    expect(card.text()).toContain("已停止生成个性化推荐");
+    expect(card.text()).toContain("无法完成体检与录取资格核验");
+    expect(card.text()).toContain("不是医学诊断");
+    expect(card.text()).not.toContain("所有学校都不会录取");
+    expect(card.text()).toContain("查看教育部政府门户网站原文");
+    expect(
+      card
+        .findAll(".global-health-secondary-links a")
+        .some(
+          (link) =>
+            link.text() === "查看官方体检政策原文" &&
+            link.attributes("href") ===
+              "http://www.moe.gov.cn/test-guidance",
+        ),
+    ).toBe(true);
+    expect(card.get('a[href="/"]').text()).toBe("返回首页");
+    expect(wrapper.text()).not.toContain("中南大学");
+    expect(
+      wrapper.find('textarea[aria-label="输入消息"]').exists(),
+    ).toBe(false);
+    wrapper.unmount();
+  });
+});
+
 function routeFetch({
   run,
   conversation,
@@ -1219,6 +1429,77 @@ function waitingRunView() {
           stringList: { values: ["广东"] },
         },
       },
+    },
+  };
+}
+
+function globalHealthStatePayload(
+  state: "UNCONFIRMED" | "CONFIRMED_NONE" | "STOPPED" = "UNCONFIRMED",
+) {
+  return {
+    state,
+    questionVersion: "global-health-v1",
+    policyAvailable: true,
+    unavailableReason: "",
+    question: {
+      ...globalHealthQuestion(),
+    },
+  };
+}
+
+function globalHealthQuestion() {
+  return {
+    questionVersion: "global-health-v1",
+    title: "健康前置确认",
+    prompt:
+      "请确认：你是否属于《普通高等学校招生体检工作指导意见》第一条列出的严重疾病范围（以官方原文及所列例外为准）？",
+    boundaryNotice:
+      "系统无法代替学校或医疗机构进行体检与录取资格认定。选择“有”或“不确定”只会停止生成个性化推荐，并非医学诊断或学校录取结论；你不需要填写具体病名、诊断、病历或治疗信息。",
+    options: ["没有", "有", "不确定"],
+    policy: {
+      policyIdentityId: "national_physical_exam_guidance_2003",
+      policyTitle: "普通高等学校招生体检工作指导意见",
+      documentNumber: "教学〔2003〕3号",
+      issuers: ["教育部", "卫生部", "中国残疾人联合会"],
+      revisionId: "policy_revision_physical_exam",
+      revisionLabel: "moe-2026-12-12",
+      revisionStatus: "ACTIVE",
+      clauseId: "policy_clause_article_1",
+      clausePath: "article-1",
+      clauseHeading: "一、患有下列疾病者，学校可以不予录取",
+      clauseText: "1、严重心脏病；2、重症支气管扩张等。",
+      clauses: [
+        {
+          clausePath: "article-1/item-1",
+          clauseHeading: "",
+          clauseText: "1、严重心脏病、心肌病、高血压病。",
+        },
+        {
+          clausePath: "article-1/item-2",
+          clauseHeading: "",
+          clauseText: "2、重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。",
+        },
+      ],
+      officialUrl: "http://www.moe.gov.cn/test-guidance",
+      userFacingUrl: "https://yz.chsi.com.cn/test-guidance",
+      backupUrl: "https://www.sceea.cn/test-guidance",
+      revisionSha256: "a".repeat(64),
+      clauseSha256: "b".repeat(64),
+    },
+  };
+}
+
+function globalHealthRunView() {
+  const run = waitingRunView();
+  return {
+    ...run,
+    stage: "GLOBAL_HEALTH_PREREQUISITE",
+    stateVersion: 4,
+    currentInterrupt: {
+      ...run.currentInterrupt,
+      interruptId: "health-interrupt-1",
+      kind: "GLOBAL_HEALTH_PREREQUISITE",
+      globalHealthPrerequisite: globalHealthStatePayload(),
     },
   };
 }

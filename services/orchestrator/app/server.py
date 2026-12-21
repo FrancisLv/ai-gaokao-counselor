@@ -22,6 +22,8 @@ from app.run_lifecycle import (
     ChatMessageInput,
     ConfirmProfileAnswer,
     DeclineFieldsAnswer,
+    GlobalHealthPrerequisiteAnswer,
+    GlobalHealthPrerequisiteView,
     NaturalLanguageInput,
     NaturalLanguageAnswer,
     PolicyQaInput,
@@ -41,6 +43,7 @@ from app.run_lifecycle.wire import (
     populate_error,
     populate_interrupt,
     populate_interrupt_from_event,
+    populate_global_health_prerequisite,
     populate_progress,
     populate_region_clarification,
 )
@@ -164,6 +167,10 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             elif answer_type == "DECLINE_FIELDS":
                 answer = DeclineFieldsAnswer(
                     field_keys=tuple(payload.get("field_keys") or ()),
+                )
+            elif answer_type == "GLOBAL_HEALTH_PREREQUISITE":
+                answer = GlobalHealthPrerequisiteAnswer(
+                    answer=str(payload.get("answer") or ""),
                 )
             else:
                 raise ValueError("unsupported answer type")
@@ -342,6 +349,10 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                 cancel_region_restriction=(
                     request.region_answer.cancel_region_restriction
                 ),
+            )
+        elif answer_kind == "global_health_prerequisite_answer":
+            answer = GlobalHealthPrerequisiteAnswer(
+                answer=request.global_health_prerequisite_answer.answer,
             )
         else:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "ANSWER_REQUIRED")
@@ -711,6 +722,59 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             policy_version=policy_version,
         )
 
+    async def GetGlobalHealthPrerequisiteState(
+        self,
+        _request,
+        context,
+    ) -> "orchestrator_pb2.GlobalHealthPrerequisiteView":
+        lifecycle = await self._require_lifecycle(context)
+        principal_id = await self._principal(context)
+        try:
+            view = await lifecycle.GetGlobalHealthPrerequisiteState(
+                principal_id=principal_id,
+            )
+        except RunLifecycleError as exc:
+            await self._abort_lifecycle(context, exc)
+        return self._global_health_prerequisite_message(view)
+
+    async def SubmitGlobalHealthPrerequisiteAnswer(
+        self,
+        request,
+        context,
+    ) -> "orchestrator_pb2.GlobalHealthPrerequisiteView":
+        lifecycle = await self._require_lifecycle(context)
+        principal_id = await self._principal(context)
+        if not request.idempotency_key.strip():
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "IDEMPOTENCY_KEY_REQUIRED",
+            )
+        try:
+            view = await lifecycle.SubmitGlobalHealthPrerequisiteAnswer(
+                principal_id=principal_id,
+                answer=request.answer,
+                idempotency_key=request.idempotency_key,
+            )
+        except RunLifecycleError as exc:
+            await self._abort_lifecycle(context, exc)
+        return self._global_health_prerequisite_message(view)
+
+    @staticmethod
+    def _global_health_prerequisite_message(
+        view: GlobalHealthPrerequisiteView,
+    ) -> "orchestrator_pb2.GlobalHealthPrerequisiteView":
+        reply = orchestrator_pb2.GlobalHealthPrerequisiteView()
+        payload = {
+            "state": view.state,
+            "question_version": view.question_version,
+            "policy_available": view.policy_available,
+            "unavailable_reason": view.unavailable_reason,
+        }
+        if view.question is not None:
+            payload["question"] = view.question.to_dict()
+        populate_global_health_prerequisite(reply, payload)
+        return reply
+
     async def SubmitConversationMessage(
         self,
         request,
@@ -808,6 +872,13 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             "SPECIAL_PLAN_UNSUPPORTED": grpc.StatusCode.FAILED_PRECONDITION,
             "PROFILE_UNSUPPORTED_INPUT": grpc.StatusCode.INVALID_ARGUMENT,
             "PROFILE_NOT_CONFIRMED": grpc.StatusCode.FAILED_PRECONDITION,
+            "GLOBAL_HEALTH_POLICY_UNAVAILABLE":
+                grpc.StatusCode.FAILED_PRECONDITION,
+            "GLOBAL_HEALTH_STATE_CONFLICT": grpc.StatusCode.ABORTED,
+            "GLOBAL_HEALTH_ANSWER_INVALID":
+                grpc.StatusCode.INVALID_ARGUMENT,
+            "IDEMPOTENCY_KEY_REQUIRED":
+                grpc.StatusCode.INVALID_ARGUMENT,
             "PARENT_RESULT_REQUIRED": grpc.StatusCode.INVALID_ARGUMENT,
             "PARENT_RESULT_NOT_FOUND": grpc.StatusCode.NOT_FOUND,
             "PARENT_RESULT_FORBIDDEN": grpc.StatusCode.PERMISSION_DENIED,

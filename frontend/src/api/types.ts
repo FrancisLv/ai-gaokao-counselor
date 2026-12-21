@@ -106,7 +106,11 @@ export interface InterruptView {
   intakeParse?: IntakeParseView;
   historicalDemo?: HistoricalDemoView;
   interruptId: string;
-  kind: "INTAKE_ASK" | "PROFILE_CONFIRM" | "BACKFILL_ASK";
+  kind:
+    | "INTAKE_ASK"
+    | "PROFILE_CONFIRM"
+    | "BACKFILL_ASK"
+    | "GLOBAL_HEALTH_PREREQUISITE";
   state: string;
   profileVersion?: string;
   fields?: Record<string, ProfileFieldView>;
@@ -118,6 +122,50 @@ export interface InterruptView {
     blocking: boolean;
     messageKey: string;
   }>;
+  globalHealthPrerequisite?: GlobalHealthPrerequisiteView;
+}
+
+export interface GlobalHealthPolicyClauseView {
+  clausePath: string;
+  clauseHeading: string;
+  clauseText: string;
+}
+
+export interface GlobalHealthPolicyView {
+  policyIdentityId: string;
+  policyTitle: string;
+  documentNumber: string;
+  issuers: string[];
+  revisionId: string;
+  revisionLabel: string;
+  revisionStatus: string;
+  clauseId: string;
+  clausePath: string;
+  clauseHeading: string;
+  clauseText: string;
+  clauses: GlobalHealthPolicyClauseView[];
+  officialUrl: string;
+  userFacingUrl: string;
+  backupUrl: string;
+  revisionSha256: string;
+  clauseSha256: string;
+}
+
+export interface GlobalHealthPrerequisiteQuestionView {
+  questionVersion: string;
+  title: string;
+  prompt: string;
+  boundaryNotice: string;
+  options: string[];
+  policy: GlobalHealthPolicyView;
+}
+
+export interface GlobalHealthPrerequisiteView {
+  state: "UNCONFIRMED" | "CONFIRMED_NONE" | "STOPPED";
+  questionVersion: string;
+  policyAvailable: boolean;
+  unavailableReason: string;
+  question?: GlobalHealthPrerequisiteQuestionView;
 }
 
 export interface BackfillFieldSpec {
@@ -451,6 +499,7 @@ export interface RunView {
     | "WAITING_HITL"
     | "EXPIRED"
     | "STALE"
+    | "BLOCKED"
     | "SUCCEEDED"
     | "FAILED"
     | "CANCELLED";

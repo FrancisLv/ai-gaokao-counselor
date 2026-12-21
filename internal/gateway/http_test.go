@@ -143,6 +143,96 @@ func TestCreatePlanReturnsRunIDThroughHTTP(t *testing.T) {
 	}
 }
 
+func TestGlobalHealthPrerequisiteAPIThroughHTTP(t *testing.T) {
+	client := &fakeRunClient{}
+	ts := newGatewayHTTPServer(t, client)
+
+	request, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/account/global-health-prerequisite",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateRequest(request, "principal-health-http")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK ||
+		!strings.Contains(string(body), `"state":"UNCONFIRMED"`) {
+		t.Fatalf("status=%d body=%s", response.StatusCode, body)
+	}
+
+	request, err = http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/account/global-health-prerequisite:answer",
+		strings.NewReader(
+			`{"answer":"UNSURE","idempotencyKey":"health-http-1"}`,
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateRequest(request, "principal-health-http")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK ||
+		!strings.Contains(string(body), `"state":"STOPPED"`) {
+		t.Fatalf("status=%d body=%s", response.StatusCode, body)
+	}
+	if client.submitGlobalHealthReq.GetAnswer() != "UNSURE" ||
+		client.submitGlobalHealthReq.GetIdempotencyKey() !=
+			"health-http-1" {
+		t.Fatalf(
+			"submit request = %#v",
+			client.submitGlobalHealthReq,
+		)
+	}
+}
+
+func TestGlobalHealthPrerequisiteResumeThroughHTTP(t *testing.T) {
+	client := &fakeRunClient{}
+	ts := newGatewayHTTPServer(t, client)
+
+	request, err := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/v1/runs/run-health:resume",
+		strings.NewReader(`{
+			"interrupt_id":"health-interrupt-1",
+			"expected_state_version":"4",
+			"profile_version":"profile-1",
+			"idempotency_key":"health-resume-http",
+			"global_health_prerequisite_answer":{"answer":"UNSURE"}
+		}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	authenticateRequest(request, "principal-health-resume")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d", response.StatusCode)
+	}
+	if client.resumeReq.GetGlobalHealthPrerequisiteAnswer().GetAnswer() !=
+		"UNSURE" {
+		t.Fatalf("resume request = %#v", client.resumeReq)
+	}
+}
+
 func TestCreatePolicyQueryReturnsRunIDThroughHTTP(t *testing.T) {
 	client := &fakeRunClient{}
 	ts := newGatewayHTTPServer(t, client)
