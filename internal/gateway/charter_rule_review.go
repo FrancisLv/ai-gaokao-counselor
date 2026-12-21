@@ -140,6 +140,39 @@ type CharterEligibilityPolicyReference struct {
 	ClauseSHA256      string   `json:"clause_sha256"`
 }
 
+type CharterGlobalHealthPrerequisite struct {
+	PrerequisiteID    string                      `json:"prerequisite_id"`
+	PrerequisiteKey   string                      `json:"prerequisite_key"`
+	DocID             string                      `json:"doc_id"`
+	SourceUnitID      string                      `json:"source_unit_id"`
+	SourceUnitIDs     []string                    `json:"source_unit_ids"`
+	SourceText        string                      `json:"source_text"`
+	SourceTextSHA256  string                      `json:"source_text_sha256"`
+	PolicyIdentityID  string                      `json:"policy_identity_id"`
+	PolicyTitle       string                      `json:"policy_title"`
+	DocumentNumber    string                      `json:"document_number"`
+	Issuers           []string                    `json:"issuers"`
+	PolicyRevisionID  string                      `json:"policy_revision_id"`
+	RevisionLabel     string                      `json:"revision_label"`
+	RevisionStatus    string                      `json:"revision_status"`
+	PolicyClauseID    string                      `json:"policy_clause_id"`
+	ClausePath        string                      `json:"clause_path"`
+	ClauseHeading     string                      `json:"clause_heading"`
+	ClauseText        string                      `json:"clause_text"`
+	OfficialURL       string                      `json:"official_url"`
+	UserFacingURL     string                      `json:"user_facing_url"`
+	BackupURL         string                      `json:"backup_url"`
+	RevisionSHA256    string                      `json:"revision_sha256"`
+	ClauseSHA256      string                      `json:"clause_sha256"`
+	MatchMethod       string                      `json:"match_method"`
+	MatchErrorCode    string                      `json:"match_error_code"`
+	MatchErrorMessage string                      `json:"match_error_message"`
+	ReviewStatus      string                      `json:"review_status"`
+	ReviewedBy        string                      `json:"reviewed_by"`
+	ReviewedAt        string                      `json:"reviewed_at"`
+	Evidence          []CharterRuleReviewEvidence `json:"evidence"`
+}
+
 type CharterEligibilityAdvisoryReviewInput struct {
 	BatchID        string
 	DocID          string
@@ -252,25 +285,26 @@ type CharterRuleReviewSourceUnit struct {
 }
 
 type CharterRuleReviewCoverage struct {
-	ExtractionContractVersion    string `json:"extraction_contract_version"`
-	UnitizationVersion           string `json:"unitization_version"`
-	HardCueInventoryVersion      string `json:"hard_cue_inventory_version"`
-	SourceSnapshotSHA256         string `json:"source_snapshot_sha256"`
-	UnitSnapshotSHA256           string `json:"unit_snapshot_sha256"`
-	LedgerSHA256                 string `json:"ledger_sha256"`
-	TotalUnits                   int    `json:"total_units"`
-	HardCueUnits                 int    `json:"hard_cue_units"`
-	DisposedUnits                int    `json:"disposed_units"`
-	UnresolvedUnits              int    `json:"unresolved_units"`
-	UnresolvedZeroCandidateUnits int    `json:"unresolved_zero_candidate_units"`
-	RuleUnits                    int    `json:"rule_units"`
-	AdvisoryUnits                int    `json:"advisory_units"`
-	NotRelevantUnits             int    `json:"not_relevant_units"`
-	OutOfV1ScopeUnits            int    `json:"out_of_v1_scope_units"`
-	UnsupportedUnits             int    `json:"unsupported_units"`
-	NoRuleExplainedUnits         int    `json:"no_rule_explained_units"`
-	ManualExclusionUnits         int    `json:"manual_exclusion_units"`
-	CandidateCount               int    `json:"candidate_count"`
+	ExtractionContractVersion     string `json:"extraction_contract_version"`
+	UnitizationVersion            string `json:"unitization_version"`
+	HardCueInventoryVersion       string `json:"hard_cue_inventory_version"`
+	SourceSnapshotSHA256          string `json:"source_snapshot_sha256"`
+	UnitSnapshotSHA256            string `json:"unit_snapshot_sha256"`
+	LedgerSHA256                  string `json:"ledger_sha256"`
+	TotalUnits                    int    `json:"total_units"`
+	HardCueUnits                  int    `json:"hard_cue_units"`
+	DisposedUnits                 int    `json:"disposed_units"`
+	UnresolvedUnits               int    `json:"unresolved_units"`
+	UnresolvedZeroCandidateUnits  int    `json:"unresolved_zero_candidate_units"`
+	RuleUnits                     int    `json:"rule_units"`
+	AdvisoryUnits                 int    `json:"advisory_units"`
+	NotRelevantUnits              int    `json:"not_relevant_units"`
+	OutOfV1ScopeUnits             int    `json:"out_of_v1_scope_units"`
+	UnsupportedUnits              int    `json:"unsupported_units"`
+	NoRuleExplainedUnits          int    `json:"no_rule_explained_units"`
+	ManualExclusionUnits          int    `json:"manual_exclusion_units"`
+	GlobalHealthPrerequisiteUnits int    `json:"global_health_prerequisite_units"`
+	CandidateCount                int    `json:"candidate_count"`
 }
 
 type CharterRuleReviewFeedback struct {
@@ -345,30 +379,31 @@ type RuleExtractionExperience struct {
 }
 
 type CharterRuleReview struct {
-	Batch                 CharterRuleReviewBatch          `json:"batch"`
-	Documents             []CharterRuleReviewDocument     `json:"documents"`
-	SelectedDocument      CharterRuleReviewDocument       `json:"selected_document"`
-	RevisionID            string                          `json:"revision_id"`
-	FullText              string                          `json:"full_text"`
-	ParseQuality          CharterParseQuality             `json:"parse_quality"`
-	Candidates            []CharterRuleReviewCandidate    `json:"candidates"`
-	Advisories            []CharterEligibilityAdvisory    `json:"advisories"`
-	SourceUnits           []CharterRuleReviewSourceUnit   `json:"source_units"`
-	Coverage              *CharterRuleReviewCoverage      `json:"coverage"`
-	Feedbacks             []CharterRuleReviewFeedback     `json:"feedbacks"`
-	Jobs                  []RuleReextractionJob           `json:"jobs"`
-	Experiences           []RuleExtractionExperience      `json:"experiences"`
-	PublishedSkill        *RuleExtractionSkill            `json:"published_skill"`
-	LatestDraftSkill      *RuleExtractionSkill            `json:"latest_draft_skill"`
-	DocumentReviewStatus  string                          `json:"document_review_status"`
-	ReviewCompletedBy     string                          `json:"review_completed_by"`
-	ReviewCompletedAt     string                          `json:"review_completed_at"`
-	FeedbackReasonOptions []RuleFeedbackReasonOption      `json:"feedback_reason_options"`
-	Readiness             CharterRuleExtractionReadiness  `json:"readiness"`
-	ReviewValidity        string                          `json:"review_validity"`
-	ReviewBlockers        []CharterRuleReviewBlocker      `json:"review_blockers"`
-	ResolutionCases       []CharterAdvisoryResolutionCase `json:"resolution_cases"`
-	PublicationSuspension *CharterPublicationSuspension   `json:"publication_suspension"`
+	Batch                     CharterRuleReviewBatch            `json:"batch"`
+	Documents                 []CharterRuleReviewDocument       `json:"documents"`
+	SelectedDocument          CharterRuleReviewDocument         `json:"selected_document"`
+	RevisionID                string                            `json:"revision_id"`
+	FullText                  string                            `json:"full_text"`
+	ParseQuality              CharterParseQuality               `json:"parse_quality"`
+	Candidates                []CharterRuleReviewCandidate      `json:"candidates"`
+	Advisories                []CharterEligibilityAdvisory      `json:"advisories"`
+	GlobalHealthPrerequisites []CharterGlobalHealthPrerequisite `json:"global_health_prerequisites"`
+	SourceUnits               []CharterRuleReviewSourceUnit     `json:"source_units"`
+	Coverage                  *CharterRuleReviewCoverage        `json:"coverage"`
+	Feedbacks                 []CharterRuleReviewFeedback       `json:"feedbacks"`
+	Jobs                      []RuleReextractionJob             `json:"jobs"`
+	Experiences               []RuleExtractionExperience        `json:"experiences"`
+	PublishedSkill            *RuleExtractionSkill              `json:"published_skill"`
+	LatestDraftSkill          *RuleExtractionSkill              `json:"latest_draft_skill"`
+	DocumentReviewStatus      string                            `json:"document_review_status"`
+	ReviewCompletedBy         string                            `json:"review_completed_by"`
+	ReviewCompletedAt         string                            `json:"review_completed_at"`
+	FeedbackReasonOptions     []RuleFeedbackReasonOption        `json:"feedback_reason_options"`
+	Readiness                 CharterRuleExtractionReadiness    `json:"readiness"`
+	ReviewValidity            string                            `json:"review_validity"`
+	ReviewBlockers            []CharterRuleReviewBlocker        `json:"review_blockers"`
+	ResolutionCases           []CharterAdvisoryResolutionCase   `json:"resolution_cases"`
+	PublicationSuspension     *CharterPublicationSuspension     `json:"publication_suspension"`
 }
 
 type RuleExtractionFeedbackInput struct {
@@ -1443,6 +1478,16 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
+	globalHealthPrerequisites, err :=
+		loadCharterGlobalHealthPrerequisites(
+			ctx,
+			p.pool,
+			batchID,
+			selected.DocID,
+		)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
 	resolutionCases, err := loadCharterAdvisoryResolutionCases(
 		ctx,
 		p.pool,
@@ -1582,29 +1627,30 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 			CandidateCount:            batch.CandidateCount,
 			ExtractionContractVersion: batch.ExtractionContractVersion,
 		},
-		Documents:             documents,
-		SelectedDocument:      selected,
-		RevisionID:            revisionID,
-		FullText:              fullText,
-		ParseQuality:          parseQuality,
-		Candidates:            selectedCandidates,
-		Advisories:            advisories,
-		SourceUnits:           sourceUnits,
-		Coverage:              coverage,
-		Feedbacks:             feedbacks,
-		Jobs:                  jobs,
-		Experiences:           experiences,
-		PublishedSkill:        publishedSkill,
-		LatestDraftSkill:      latestDraft,
-		DocumentReviewStatus:  reviewStatus,
-		ReviewCompletedBy:     completedBy,
-		ReviewCompletedAt:     completedAt,
-		FeedbackReasonOptions: append([]RuleFeedbackReasonOption(nil), ruleFeedbackReasonOptions...),
-		Readiness:             readiness,
-		ReviewValidity:        reviewValidity,
-		ReviewBlockers:        reviewBlockers,
-		ResolutionCases:       resolutionCases,
-		PublicationSuspension: publicationSuspension,
+		Documents:                 documents,
+		SelectedDocument:          selected,
+		RevisionID:                revisionID,
+		FullText:                  fullText,
+		ParseQuality:              parseQuality,
+		Candidates:                selectedCandidates,
+		Advisories:                advisories,
+		GlobalHealthPrerequisites: globalHealthPrerequisites,
+		SourceUnits:               sourceUnits,
+		Coverage:                  coverage,
+		Feedbacks:                 feedbacks,
+		Jobs:                      jobs,
+		Experiences:               experiences,
+		PublishedSkill:            publishedSkill,
+		LatestDraftSkill:          latestDraft,
+		DocumentReviewStatus:      reviewStatus,
+		ReviewCompletedBy:         completedBy,
+		ReviewCompletedAt:         completedAt,
+		FeedbackReasonOptions:     append([]RuleFeedbackReasonOption(nil), ruleFeedbackReasonOptions...),
+		Readiness:                 readiness,
+		ReviewValidity:            reviewValidity,
+		ReviewBlockers:            reviewBlockers,
+		ResolutionCases:           resolutionCases,
+		PublicationSuspension:     publicationSuspension,
 	}, nil
 }
 
@@ -3156,6 +3202,7 @@ func loadCharterRuleReviewSourceUnits(
 		       out_of_v1_scope_units, unsupported_units,
 		       no_rule_explained_units,
 		       manual_exclusion_units,
+		       global_health_prerequisite_units,
 		       candidate_count
 		FROM rule_extraction_coverage
 		WHERE batch_id = $1::uuid AND doc_id = $2`,
@@ -3180,6 +3227,7 @@ func loadCharterRuleReviewSourceUnits(
 		&coverage.UnsupportedUnits,
 		&coverage.NoRuleExplainedUnits,
 		&coverage.ManualExclusionUnits,
+		&coverage.GlobalHealthPrerequisiteUnits,
 		&coverage.CandidateCount,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

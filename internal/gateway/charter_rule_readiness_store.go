@@ -109,6 +109,16 @@ func loadCharterRuleReadiness(
 	if err != nil {
 		return charterRuleReadinessFacts{}, err
 	}
+	facts.GlobalHealthPrerequisites, err =
+		loadCharterGlobalHealthPrerequisites(
+			ctx,
+			querier,
+			batchID,
+			docID,
+		)
+	if err != nil {
+		return charterRuleReadinessFacts{}, err
+	}
 	if err := querier.QueryRow(ctx, `
 		SELECT count(*)::int
 		FROM eligibility_advisory_resolution_case

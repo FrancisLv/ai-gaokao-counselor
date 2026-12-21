@@ -251,6 +251,178 @@ def _persist_eligibility_advisory(
         )
 
 
+def _persist_global_health_prerequisite(
+    conn,
+    *,
+    batch_id: str,
+    doc_id: str,
+    revision_id: str,
+    unit: RuleSourceUnit,
+    prerequisite: dict[str, Any],
+) -> None:
+    prerequisite_key = str(prerequisite.get("prerequisite_key") or "")
+    prerequisite_id = uuid5(
+        NAMESPACE_URL,
+        f"{batch_id}:{unit.unit_id}:{prerequisite_key}",
+    )
+    review_status = str(prerequisite.get("review_status") or "")
+    reviewed = review_status in {"VERIFIED", "REJECTED"}
+    reviewed_by = (
+        "deterministic-policy-match"
+        if review_status == "VERIFIED"
+        else ""
+    )
+    conn.execute(
+        """
+        INSERT INTO global_health_prerequisite (
+            prerequisite_id, batch_id, doc_id, revision_id,
+            prerequisite_key, source_text, source_text_sha256,
+            policy_identity_id, policy_revision_id, policy_clause_id,
+            revision_sha256, clause_sha256,
+            match_method, match_error_code, match_error_message,
+            review_status, reviewed_by, reviewed_at
+        ) VALUES (
+            %s::uuid, %s::uuid, %s, %s::uuid,
+            %s, %s, %s,
+            %s, %s, %s,
+            %s, %s,
+            %s, %s, %s,
+            %s, %s,
+            CASE WHEN %s THEN clock_timestamp() ELSE NULL END
+        )
+        ON CONFLICT (batch_id, prerequisite_key) DO UPDATE SET
+            source_text = EXCLUDED.source_text,
+            source_text_sha256 = EXCLUDED.source_text_sha256,
+            policy_identity_id = EXCLUDED.policy_identity_id,
+            policy_revision_id = EXCLUDED.policy_revision_id,
+            policy_clause_id = EXCLUDED.policy_clause_id,
+            revision_sha256 = EXCLUDED.revision_sha256,
+            clause_sha256 = EXCLUDED.clause_sha256,
+            match_method = EXCLUDED.match_method,
+            match_error_code = EXCLUDED.match_error_code,
+            match_error_message = EXCLUDED.match_error_message,
+            review_status = EXCLUDED.review_status,
+            reviewed_by = EXCLUDED.reviewed_by,
+            reviewed_at = EXCLUDED.reviewed_at
+        """,
+        (
+            str(prerequisite_id),
+            batch_id,
+            doc_id,
+            revision_id,
+            prerequisite_key,
+            str(prerequisite.get("source_text") or unit.text),
+            str(
+                prerequisite.get("source_text_sha256")
+                or unit.text_sha256
+            ),
+            str(prerequisite.get("policy_identity_id") or "") or None,
+            str(prerequisite.get("policy_revision_id") or "") or None,
+            str(prerequisite.get("policy_clause_id") or "") or None,
+            str(prerequisite.get("revision_sha256") or "") or None,
+            str(prerequisite.get("clause_sha256") or "") or None,
+            str(prerequisite.get("match_method") or "UNRESOLVED"),
+            str(prerequisite.get("match_error_code") or ""),
+            str(prerequisite.get("match_error_message") or ""),
+            review_status,
+            reviewed_by,
+            reviewed,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO global_health_prerequisite_source_unit (
+            batch_id, prerequisite_id, unit_id
+        ) VALUES (%s::uuid, %s::uuid, %s)
+        ON CONFLICT DO NOTHING
+        """,
+        (batch_id, str(prerequisite_id), unit.unit_id),
+    )
+    for ordinal, evidence in enumerate(
+        prerequisite.get("evidence") or ()
+    ):
+        if not isinstance(evidence, Mapping):
+            continue
+        conn.execute(
+            """
+            INSERT INTO global_health_prerequisite_evidence (
+                batch_id, prerequisite_id, ordinal, source_unit_id,
+                quote, start_offset, end_offset, quote_sha256,
+                source_unit_sha256, evidence_role
+            ) VALUES (
+                %s::uuid, %s::uuid, %s, %s,
+                %s, %s, %s, %s,
+                %s, %s
+            )
+            ON CONFLICT (batch_id, prerequisite_id, ordinal) DO UPDATE SET
+                source_unit_id = EXCLUDED.source_unit_id,
+                quote = EXCLUDED.quote,
+                start_offset = EXCLUDED.start_offset,
+                end_offset = EXCLUDED.end_offset,
+                quote_sha256 = EXCLUDED.quote_sha256,
+                source_unit_sha256 = EXCLUDED.source_unit_sha256,
+                evidence_role = EXCLUDED.evidence_role
+            """,
+            (
+                batch_id,
+                str(prerequisite_id),
+                ordinal,
+                str(evidence.get("source_unit_id") or unit.unit_id),
+                str(evidence.get("quote") or unit.text),
+                int(evidence.get("start_offset") or 0),
+                int(
+                    evidence.get("end_offset")
+                    or len(unit.text)
+                ),
+                str(
+                    evidence.get("quote_sha256")
+                    or sha256_text(unit.text)
+                ),
+                str(
+                    evidence.get("source_unit_sha256")
+                    or unit.text_sha256
+                ),
+                str(evidence.get("role") or "SOURCE_UNIT"),
+            ),
+        )
+
+
+def _remove_global_health_prerequisites_for_unit(
+    conn,
+    *,
+    batch_id: str,
+    unit_id: str,
+) -> None:
+    conn.execute(
+        """
+        DELETE FROM global_health_prerequisite_evidence
+        WHERE batch_id = %s::uuid AND source_unit_id = %s
+        """,
+        (batch_id, unit_id),
+    )
+    conn.execute(
+        """
+        DELETE FROM global_health_prerequisite_source_unit
+        WHERE batch_id = %s::uuid AND unit_id = %s
+        """,
+        (batch_id, unit_id),
+    )
+    conn.execute(
+        """
+        DELETE FROM global_health_prerequisite prerequisite
+        WHERE prerequisite.batch_id = %s::uuid
+          AND NOT EXISTS (
+              SELECT 1
+              FROM global_health_prerequisite_source_unit link
+              WHERE link.batch_id = prerequisite.batch_id
+                AND link.prerequisite_id =
+                    prerequisite.prerequisite_id
+          )
+        """,
+        (batch_id,),
+    )
+
+
 def persist_rule_source_coverage(
     dsn: str,
     *,
@@ -710,6 +882,19 @@ def persist_source_unit_extraction(
                 decided_by="rule-extraction-worker",
                 extraction_version=result.extraction_version,
             )
+            for prerequisite in getattr(
+                outcome,
+                "global_health_prerequisites",
+                (),
+            ):
+                _persist_global_health_prerequisite(
+                    conn,
+                    batch_id=batch_id,
+                    doc_id=doc_id,
+                    revision_id=result.source_units.revision_id,
+                    unit=unit,
+                    prerequisite=dict(prerequisite),
+                )
             if outcome.advisories:
                 for advisory in outcome.advisories:
                     _persist_eligibility_advisory(
@@ -795,10 +980,11 @@ def persist_source_unit_extraction(
                 rule_units, advisory_units, not_relevant_units,
                 out_of_v1_scope_units, unsupported_units,
                 no_rule_explained_units,
+                global_health_prerequisite_units,
                 candidate_count
             ) VALUES (
                 %s::uuid, %s, %s::uuid, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (batch_id, doc_id) DO NOTHING
             """,
@@ -823,6 +1009,7 @@ def persist_source_unit_extraction(
                 disposition_counts["OUT_OF_V1_SCOPE"],
                 disposition_counts["UNSUPPORTED"],
                 disposition_counts["NO_RULE_EXPLAINED"],
+                disposition_counts["GLOBAL_HEALTH_PREREQUISITE"],
                 candidate_count,
             ),
         )
@@ -1021,6 +1208,24 @@ def persist_source_unit_reextraction(
                 extraction_version=result.extraction_version,
                 job_id=job["job_id"],
             )
+            _remove_global_health_prerequisites_for_unit(
+                conn,
+                batch_id=job["batch_id"],
+                unit_id=unit_id,
+            )
+            for prerequisite in getattr(
+                outcome,
+                "global_health_prerequisites",
+                (),
+            ):
+                _persist_global_health_prerequisite(
+                    conn,
+                    batch_id=job["batch_id"],
+                    doc_id=doc_id,
+                    revision_id=result.source_units.revision_id,
+                    unit=unit,
+                    prerequisite=dict(prerequisite),
+                )
             if outcome.advisories:
                 for advisory in outcome.advisories:
                     _persist_eligibility_advisory(
@@ -1151,6 +1356,7 @@ def persist_source_unit_reextraction(
                 out_of_v1_scope_units = %s,
                 unsupported_units = %s,
                 no_rule_explained_units = %s,
+                global_health_prerequisite_units = %s,
                 candidate_count = %s
             WHERE batch_id = %s::uuid AND doc_id = %s
             """,
@@ -1172,6 +1378,7 @@ def persist_source_unit_reextraction(
                 disposition_counts["OUT_OF_V1_SCOPE"],
                 disposition_counts["UNSUPPORTED"],
                 disposition_counts["NO_RULE_EXPLAINED"],
+                disposition_counts["GLOBAL_HEALTH_PREREQUISITE"],
                 candidate_count,
                 job["batch_id"],
                 doc_id,

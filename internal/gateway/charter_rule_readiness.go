@@ -27,30 +27,31 @@ type CharterRuleExtractionReadiness struct {
 }
 
 type charterRuleReadinessFacts struct {
-	ContractVersion      string
-	RevisionID           string
-	CurrentRevision      bool
-	Units                []CharterRuleReviewSourceUnit
-	Advisories           []CharterEligibilityAdvisory
-	Coverage             *CharterRuleReviewCoverage
-	Jobs                 []RuleReextractionJob
-	ParseQuality         CharterParseQuality
-	EvidenceBlockers     []CharterRuleReviewBlocker
-	ReviewStatus         string
-	ReviewAttestation    *charterReviewAttestation
-	Candidates           []CharterRuleReviewCandidate
-	SourceSnapshotSHA256 string
-	EvidenceSetSHA256    string
-	SelectedProvinces    []string
-	AvailableProvinces   []string
-	ApprovalRequested    bool
-	ExtractionVersion    string
-	PromptKey            string
-	PromptVersion        string
-	SchemaKey            string
-	SchemaVersion        string
-	OpenResolutionCases  int
-	PublicationSuspended bool
+	ContractVersion           string
+	RevisionID                string
+	CurrentRevision           bool
+	Units                     []CharterRuleReviewSourceUnit
+	Advisories                []CharterEligibilityAdvisory
+	GlobalHealthPrerequisites []CharterGlobalHealthPrerequisite
+	Coverage                  *CharterRuleReviewCoverage
+	Jobs                      []RuleReextractionJob
+	ParseQuality              CharterParseQuality
+	EvidenceBlockers          []CharterRuleReviewBlocker
+	ReviewStatus              string
+	ReviewAttestation         *charterReviewAttestation
+	Candidates                []CharterRuleReviewCandidate
+	SourceSnapshotSHA256      string
+	EvidenceSetSHA256         string
+	SelectedProvinces         []string
+	AvailableProvinces        []string
+	ApprovalRequested         bool
+	ExtractionVersion         string
+	PromptKey                 string
+	PromptVersion             string
+	SchemaKey                 string
+	SchemaVersion             string
+	OpenResolutionCases       int
+	PublicationSuspended      bool
 }
 
 type charterReviewAttestation struct {
@@ -201,6 +202,69 @@ func evaluateCharterRuleReadiness(
 					),
 				)
 			}
+		}
+	}
+	globalHealthByUnit := map[string]int{}
+	for _, prerequisite := range facts.GlobalHealthPrerequisites {
+		unitIDs := prerequisite.SourceUnitIDs
+		if len(unitIDs) == 0 && prerequisite.SourceUnitID != "" {
+			unitIDs = []string{prerequisite.SourceUnitID}
+		}
+		for _, unitID := range unitIDs {
+			globalHealthByUnit[unitID]++
+		}
+		stage := charterRuleReviewStageCompletion
+		switch prerequisite.ReviewStatus {
+		case "PENDING_REVIEW":
+			readiness.Blockers = append(
+				readiness.Blockers,
+				charterReadinessBlocker(
+					"GLOBAL_HEALTH_PREREQUISITE_REVIEW_REQUIRED",
+					"全局健康前置条款尚未唯一匹配已审核共享政策，需要人工复核。",
+					stage,
+					"",
+					prerequisite.SourceUnitID,
+				),
+			)
+		case "REJECTED":
+			readiness.Blockers = append(
+				readiness.Blockers,
+				charterReadinessBlocker(
+					"GLOBAL_HEALTH_PREREQUISITE_REJECTED",
+					"全局健康前置条款已被审核拒绝，不能据此批准规则集。",
+					stage,
+					"",
+					prerequisite.SourceUnitID,
+				),
+			)
+		case "VERIFIED":
+			if prerequisite.RevisionStatus != "ACTIVE" {
+				readiness.Blockers = append(
+					readiness.Blockers,
+					charterReadinessBlocker(
+						"GLOBAL_HEALTH_PREREQUISITE_POLICY_STALE",
+						"全局健康前置条款引用的共享政策修订版已不是当前激活版本，需要重新核验。",
+						charterRuleReviewStageApproval,
+						"",
+						prerequisite.SourceUnitID,
+					),
+				)
+			}
+		}
+	}
+	for _, unit := range facts.Units {
+		if unit.Disposition == "GLOBAL_HEALTH_PREREQUISITE" &&
+			globalHealthByUnit[unit.UnitID] == 0 {
+			readiness.Blockers = append(
+				readiness.Blockers,
+				charterReadinessBlocker(
+					"GLOBAL_HEALTH_PREREQUISITE_MISSING",
+					"来源单元被判定为全局健康前置条款，但没有形成可审计条款对象。",
+					charterRuleReviewStageCompletion,
+					"",
+					unit.UnitID,
+				),
+			)
 		}
 	}
 	advisoriesByUnit := map[string]int{}
@@ -673,7 +737,9 @@ func charterCoverageAccountingMismatch(
 		coverage.OutOfV1ScopeUnits != counts["OUT_OF_V1_SCOPE"] ||
 		coverage.UnsupportedUnits != counts["UNSUPPORTED"] ||
 		coverage.NoRuleExplainedUnits != counts["NO_RULE_EXPLAINED"] ||
-		coverage.ManualExclusionUnits != counts["MANUAL_EXCLUSION"]
+		coverage.ManualExclusionUnits != counts["MANUAL_EXCLUSION"] ||
+		coverage.GlobalHealthPrerequisiteUnits !=
+			counts["GLOBAL_HEALTH_PREREQUISITE"]
 }
 
 func charterReadinessBlocker(

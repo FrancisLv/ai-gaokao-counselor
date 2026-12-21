@@ -34,6 +34,7 @@ import type {
   CharterParseDiagnostic,
   CharterAdvisoryResolutionCase,
   CharterEligibilityAdvisory,
+  CharterGlobalHealthPrerequisite,
   CharterRuleReview,
   CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
@@ -196,10 +197,19 @@ const candidates = computed(() =>
   ),
 );
 const advisories = computed(() => review.value?.advisories ?? []);
+const globalHealthPrerequisites = computed(
+  () => review.value?.global_health_prerequisites ?? [],
+);
 const pendingAdvisoryCount = computed(
   () =>
     advisories.value.filter(
       (advisory) => advisory.review_status === "PENDING",
+    ).length,
+);
+const pendingGlobalHealthCount = computed(
+  () =>
+    globalHealthPrerequisites.value.filter(
+      (prerequisite) => prerequisite.review_status === "PENDING_REVIEW",
     ).length,
 );
 const resolutionCases = computed(
@@ -796,6 +806,27 @@ function advisoryTitle(advisory: CharterEligibilityAdvisory): string {
   title = title.replace(/[，,]?所有专业请谨慎填报[。.]?$/, "");
   title = title.replace(/谨慎填报的?专业$/, "").replace(/者$/, "");
   return title.trim() || "体检提醒";
+}
+
+function globalHealthPrerequisiteStatusLabel(
+  prerequisite: CharterGlobalHealthPrerequisite,
+): string {
+  return {
+    VERIFIED: "已精确核验",
+    PENDING_REVIEW: "待复核",
+    REJECTED: "已拒绝",
+  }[prerequisite.review_status];
+}
+
+function globalHealthPrerequisiteTitle(
+  prerequisite: CharterGlobalHealthPrerequisite,
+): string {
+  if (prerequisite.clause_heading) {
+    return prerequisite.clause_heading;
+  }
+  return prerequisite.clause_path
+    ? policyClausePathLabel(prerequisite.clause_path)
+    : "严重疾病硬性条款";
 }
 
 function resolutionCaseKindLabel(
@@ -1733,6 +1764,38 @@ function focusAdvisory(advisory: CharterEligibilityAdvisory): void {
   selectedAdvisoryClauseIDs.value = targets.map(
     (clause) => clause.clauseId,
   );
+  scrollPanelToElement(
+    charterPanel.value,
+    `clause-${targets[0].clauseId}`,
+  );
+}
+
+function focusGlobalHealthPrerequisite(
+  prerequisite: CharterGlobalHealthPrerequisite,
+): void {
+  const sourceUnitIDs = new Set(
+    [
+      prerequisite.source_unit_id,
+      ...(prerequisite.source_unit_ids ?? []),
+      ...(prerequisite.evidence ?? []).map(
+        (evidence) => evidence.source_unit_id,
+      ),
+    ].filter(Boolean),
+  );
+  const targets = clauses.value.filter((clause) =>
+    (clause.sourceUnitIDs ?? [clause.clauseId]).some((unitID) =>
+      sourceUnitIDs.has(unitID),
+    ),
+  );
+  if (!targets.length) {
+    notice.value =
+      "这条全局健康前置条款没有匹配到左侧章程条款，请检查原文证据。";
+    return;
+  }
+  selectedCandidateID.value = "";
+  selectedClauseID.value = "";
+  selectedAdvisoryClauseIDs.value = [];
+  selectedClauseID.value = targets[0].clauseId;
   scrollPanelToElement(
     charterPanel.value,
     `clause-${targets[0].clauseId}`,
@@ -3190,6 +3253,14 @@ function parseDiagnosticLocation(
             <strong>{{ candidates.length }} 条</strong>
           </span>
           <a
+            v-if="globalHealthPrerequisites.length"
+            href="#charter-global-health-prerequisites"
+            class="charter-rule-set-jump"
+          >
+            <small>全局健康前置</small>
+            <strong>{{ globalHealthPrerequisites.length }} 条</strong>
+          </a>
+          <a
             v-if="advisories.length"
             href="#charter-advisories"
             class="charter-rule-set-jump"
@@ -3384,6 +3455,7 @@ function parseDiagnosticLocation(
         <span>未完成 <strong>{{ coverage.unresolved_units }}</strong></span>
         <span>无规则且未说明 <strong>{{ coverage.unresolved_zero_candidate_units }}</strong></span>
         <span>超出 V1 范围 <strong>{{ coverage.out_of_v1_scope_units ?? 0 }}</strong></span>
+        <span>全局健康前置 <strong>{{ coverage.global_health_prerequisite_units ?? 0 }}</strong></span>
         <span>自动抽取失败 <strong>{{ coverage.unsupported_units }}</strong></span>
         <span>人工排除 <strong>{{ coverage.manual_exclusion_units ?? 0 }}</strong></span>
       </div>
@@ -3591,6 +3663,19 @@ function parseDiagnosticLocation(
                 "
               >
                 无需规则
+              </span>
+              <span
+                v-if="
+                  clause.sourceUnit?.disposition ===
+                  'GLOBAL_HEALTH_PREREQUISITE'
+                "
+                class="admin-status"
+                data-tone="info"
+                :title="
+                  clause.sourceUnit.disposition_rationale || undefined
+                "
+              >
+                全局健康前置
               </span>
               <span
                 v-if="clause.sourceUnit?.disposition === 'MANUAL_EXCLUSION'"
@@ -3938,6 +4023,170 @@ function parseDiagnosticLocation(
             </p>
           </div>
         </div>
+        <section
+          v-if="globalHealthPrerequisites.length"
+          id="charter-global-health-prerequisites"
+          class="charter-advisory-panel charter-health-prerequisite-panel"
+        >
+          <header class="charter-advisory-header">
+            <div>
+              <span class="panel-kicker">全局健康前置条款</span>
+              <h3>
+                {{ globalHealthPrerequisites.length }} 条全局健康前置条款
+              </h3>
+              <p>
+                用于用户级健康前置核验，不生成普通规则，也不绑定招生计划专业。
+              </p>
+            </div>
+            <span
+              class="admin-status"
+              :data-tone="
+                pendingGlobalHealthCount ? 'warning' : 'success'
+              "
+            >
+              {{
+                pendingGlobalHealthCount
+                  ? `${pendingGlobalHealthCount} 条待复核`
+                  : "全部已精确核验"
+              }}
+            </span>
+          </header>
+          <div class="charter-advisory-list">
+            <details
+              v-for="prerequisite in globalHealthPrerequisites"
+              :key="prerequisite.prerequisite_id"
+              class="charter-advisory-card charter-health-prerequisite-card"
+              :data-status="prerequisite.review_status.toLowerCase()"
+              :open="prerequisite.review_status !== 'VERIFIED'"
+            >
+              <summary>
+                <span class="rule-marker">健康</span>
+                <span class="charter-advisory-title">
+                  <strong>
+                    {{ globalHealthPrerequisiteTitle(prerequisite) }}
+                  </strong>
+                  <small>
+                    {{
+                      prerequisite.policy_title ||
+                      "尚未匹配到共享政策条款"
+                    }}
+                    <template v-if="prerequisite.document_number">
+                      · {{ prerequisite.document_number }}
+                    </template>
+                  </small>
+                </span>
+                <span
+                  class="admin-status"
+                  :data-tone="
+                    prerequisite.review_status === 'VERIFIED'
+                      ? 'success'
+                      : prerequisite.review_status === 'REJECTED'
+                        ? 'danger'
+                        : 'warning'
+                  "
+                >
+                  {{
+                    globalHealthPrerequisiteStatusLabel(prerequisite)
+                  }}
+                </span>
+              </summary>
+              <div class="charter-advisory-body">
+                <div class="charter-advisory-locate-row">
+                  <button
+                    type="button"
+                    class="advisory-locate-button"
+                    @click.stop="
+                      focusGlobalHealthPrerequisite(prerequisite)
+                    "
+                  >
+                    定位原文
+                  </button>
+                </div>
+                <div class="charter-rule-field" data-kind="source">
+                  <span>学校原文证据</span>
+                  <p>
+                    {{
+                      prerequisite.evidence?.[0]?.quote ||
+                      prerequisite.source_text
+                    }}
+                  </p>
+                </div>
+                <section
+                  v-if="prerequisite.policy_clause_id"
+                  class="charter-advisory-policy-basis"
+                  aria-label="共享政策依据"
+                >
+                  <span class="charter-advisory-policy-label">共享政策依据</span>
+                  <article>
+                    <header>
+                      <strong>{{ prerequisite.policy_title }}</strong>
+                      <span class="admin-chip">
+                        {{ prerequisite.document_number }} ·
+                        {{
+                          prerequisite.clause_heading ||
+                          policyClausePathLabel(
+                            prerequisite.clause_path,
+                          )
+                        }}
+                      </span>
+                    </header>
+                    <p>
+                      {{ prerequisite.issuers.join("、") }} ·
+                      {{
+                        prerequisite.revision_label ||
+                        "未标注修订版"
+                      }}
+                    </p>
+                    <details class="technical-details" open>
+                      <summary>查看政策条款</summary>
+                      <p
+                        v-if="prerequisite.clause_heading"
+                        class="charter-advisory-policy-heading"
+                      >
+                        {{ prerequisite.clause_heading }}
+                      </p>
+                      <p class="charter-advisory-policy-text">
+                        {{ prerequisite.clause_text }}
+                      </p>
+                      <div class="charter-advisory-policy-links">
+                        <a
+                          v-if="prerequisite.user_facing_url"
+                          :href="prerequisite.user_facing_url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          查看官方全文
+                        </a>
+                        <a
+                          v-if="prerequisite.official_url"
+                          :href="prerequisite.official_url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          教育部政府门户网站
+                        </a>
+                      </div>
+                    </details>
+                    <p class="charter-advisory-note">
+                      原修订版哈希：{{ prerequisite.revision_sha256 }}
+                      <br />
+                      条款哈希：{{ prerequisite.clause_sha256 }}
+                    </p>
+                  </article>
+                </section>
+                <div
+                  v-else
+                  class="admin-alert warning charter-advisory-policy-error"
+                >
+                  {{
+                    prerequisite.match_error_message ||
+                    "该严重疾病硬性条款尚未唯一匹配已审核共享政策，暂不能视为已验证。"
+                  }}
+                </div>
+              </div>
+            </details>
+          </div>
+        </section>
         <section
           v-if="advisories.length"
           id="charter-advisories"

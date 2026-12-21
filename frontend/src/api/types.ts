@@ -1767,6 +1767,39 @@ export interface CharterEligibilityPolicyReference {
   clause_sha256: string;
 }
 
+export interface CharterGlobalHealthPrerequisite {
+  prerequisite_id: string;
+  prerequisite_key: string;
+  doc_id: string;
+  source_unit_id: string;
+  source_unit_ids: string[];
+  source_text: string;
+  source_text_sha256: string;
+  policy_identity_id: string;
+  policy_title: string;
+  document_number: string;
+  issuers: string[];
+  policy_revision_id: string;
+  revision_label: string;
+  revision_status: "" | "PENDING_REVIEW" | "ACTIVE" | "SUPERSEDED" | "RETIRED";
+  policy_clause_id: string;
+  clause_path: string;
+  clause_heading: string;
+  clause_text: string;
+  official_url: string;
+  user_facing_url: string;
+  backup_url: string;
+  revision_sha256: string;
+  clause_sha256: string;
+  match_method: "DETERMINISTIC_EXACT_CLAUSE_TEXT" | "UNRESOLVED";
+  match_error_code: string;
+  match_error_message: string;
+  review_status: "PENDING_REVIEW" | "VERIFIED" | "REJECTED";
+  reviewed_by: string;
+  reviewed_at: string;
+  evidence: CharterRuleReviewEvidence[];
+}
+
 export interface CharterEligibilityAdvisoryReviewResult {
   advisory_id: string;
   review_status: "APPROVED" | "REJECTED" | "IGNORED";
@@ -1849,6 +1882,7 @@ export interface CharterRuleReviewCoverage {
   unsupported_units: number;
   no_rule_explained_units: number;
   manual_exclusion_units: number;
+  global_health_prerequisite_units?: number;
   candidate_count: number;
 }
 
@@ -1868,6 +1902,7 @@ export interface CharterRuleReview {
   readiness: CharterRuleExtractionReadiness;
   candidates: CharterRuleReviewCandidate[];
   advisories?: CharterEligibilityAdvisory[];
+  global_health_prerequisites?: CharterGlobalHealthPrerequisite[];
   source_units: CharterRuleReviewSourceUnit[];
   coverage: CharterRuleReviewCoverage | null;
   feedbacks: CharterRuleReviewFeedback[];

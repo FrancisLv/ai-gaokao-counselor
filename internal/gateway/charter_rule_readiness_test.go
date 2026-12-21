@@ -216,6 +216,210 @@ func TestCharterRuleReadinessRejectsUnsupportedHardCueUnits(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReadinessAllowsExactGlobalHealthPrerequisite(
+	t *testing.T,
+) {
+	unitID := "rsu_aaaaaaaaaaaaaaaaaaaaaaaa"
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      unitID,
+			HardCue:     true,
+			Disposition: "GLOBAL_HEALTH_PREREQUISITE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		GlobalHealthPrerequisites: []CharterGlobalHealthPrerequisite{{
+			PrerequisiteID: "00000000-0000-0000-0000-000000000099",
+			SourceUnitID:   unitID,
+			SourceUnitIDs:  []string{unitID},
+			ReviewStatus:   "VERIFIED",
+			RevisionStatus: "ACTIVE",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion:     "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                    1,
+			HardCueUnits:                  1,
+			DisposedUnits:                 1,
+			GlobalHealthPrerequisiteUnits: 1,
+		},
+	})
+
+	if !readiness.CanCompleteReview {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if hasCharterReviewBlockerAtStage(
+		readiness.Blockers,
+		charterRuleReviewStageCompletion,
+	) {
+		t.Fatalf("completion blockers = %#v", readiness.Blockers)
+	}
+	if hasCharterReviewBlocker(
+		readiness.Blockers,
+		"COVERAGE_UNSUPPORTED_UNITS",
+	) {
+		t.Fatalf("exact global health prerequisite must not be unsupported: %#v", readiness.Blockers)
+	}
+}
+
+func TestExactGlobalHealthPrerequisiteDoesNotBlockRuleSetApproval(
+	t *testing.T,
+) {
+	globalUnitID := "rsu_aaaaaaaaaaaaaaaaaaaaaaaa"
+	ruleUnitID := "rsu_bbbbbbbbbbbbbbbbbbbbbbbb"
+	revisionID := "00000000-0000-0000-0000-000000000001"
+	coverage := &CharterRuleReviewCoverage{
+		ExtractionContractVersion:     "SOURCE_UNIT_COVERAGE_V1",
+		SourceSnapshotSHA256:          strings.Repeat("a", 64),
+		UnitSnapshotSHA256:            strings.Repeat("b", 64),
+		LedgerSHA256:                  strings.Repeat("c", 64),
+		TotalUnits:                    2,
+		HardCueUnits:                  2,
+		DisposedUnits:                 2,
+		RuleUnits:                     1,
+		GlobalHealthPrerequisiteUnits: 1,
+	}
+	facts := charterRuleReadinessFacts{
+		ContractVersion:      "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:           revisionID,
+		CurrentRevision:      true,
+		SourceSnapshotSHA256: strings.Repeat("a", 64),
+		Units: []CharterRuleReviewSourceUnit{
+			{
+				UnitID:      globalUnitID,
+				HardCue:     true,
+				Disposition: "GLOBAL_HEALTH_PREREQUISITE",
+				DecidedBy:   "rule-extraction-worker",
+			},
+			{
+				UnitID:      ruleUnitID,
+				HardCue:     true,
+				Disposition: "RULE",
+				DecidedBy:   "rule-extraction-worker",
+			},
+		},
+		GlobalHealthPrerequisites: []CharterGlobalHealthPrerequisite{{
+			PrerequisiteID: "00000000-0000-0000-0000-000000000099",
+			SourceUnitID:   globalUnitID,
+			SourceUnitIDs:  []string{globalUnitID},
+			ReviewStatus:   "VERIFIED",
+			RevisionStatus: "ACTIVE",
+		}},
+		Coverage: coverage,
+		Candidates: []CharterRuleReviewCandidate{{
+			CandidateID:            "candidate-1",
+			ClauseClassification:   "HARD_REQUIREMENT",
+			CompileStatus:          "VALID",
+			RuleTemplateID:         "rule_template_aaaaaaaaaaaaaaaaaaaaaaaa",
+			ReviewStatus:           "PENDING",
+			SemanticRepresentative: true,
+		}},
+		ReviewStatus: "COMPLETED",
+	}
+	first := evaluateCharterRuleReadiness(facts)
+	facts.ReviewAttestation = &charterReviewAttestation{
+		RevisionID:           revisionID,
+		SourceSnapshotSHA256: coverage.SourceSnapshotSHA256,
+		UnitSnapshotSHA256:   coverage.UnitSnapshotSHA256,
+		CoverageLedgerSHA256: coverage.LedgerSHA256,
+		EvidenceSetSHA256:    facts.EvidenceSetSHA256,
+		ReviewSnapshotSHA256: first.ReviewSnapshot,
+	}
+
+	readiness := evaluateCharterRuleReadiness(facts)
+	if !readiness.CanApproveRuleSet {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if hasCharterReviewBlocker(
+		readiness.Blockers,
+		"COVERAGE_UNSUPPORTED_UNITS",
+	) || hasCharterReviewBlocker(
+		readiness.Blockers,
+		"GLOBAL_HEALTH_PREREQUISITE_REVIEW_REQUIRED",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessBlocksUnresolvedGlobalHealthPrerequisite(
+	t *testing.T,
+) {
+	unitID := "rsu_bbbbbbbbbbbbbbbbbbbbbbbb"
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      unitID,
+			HardCue:     true,
+			Disposition: "GLOBAL_HEALTH_PREREQUISITE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		GlobalHealthPrerequisites: []CharterGlobalHealthPrerequisite{{
+			PrerequisiteID: "00000000-0000-0000-0000-000000000098",
+			SourceUnitID:   unitID,
+			SourceUnitIDs:  []string{unitID},
+			ReviewStatus:   "PENDING_REVIEW",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion:     "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                    1,
+			HardCueUnits:                  1,
+			DisposedUnits:                 1,
+			GlobalHealthPrerequisiteUnits: 1,
+		},
+	})
+
+	if readiness.CanCompleteReview {
+		t.Fatalf("readiness = %#v", readiness)
+	}
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"GLOBAL_HEALTH_PREREQUISITE_REVIEW_REQUIRED",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
+func TestCharterRuleReadinessBlocksStaleGlobalHealthPolicy(
+	t *testing.T,
+) {
+	unitID := "rsu_cccccccccccccccccccccccc"
+	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
+		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",
+		RevisionID:      "00000000-0000-0000-0000-000000000001",
+		CurrentRevision: true,
+		Units: []CharterRuleReviewSourceUnit{{
+			UnitID:      unitID,
+			HardCue:     true,
+			Disposition: "GLOBAL_HEALTH_PREREQUISITE",
+			DecidedBy:   "rule-extraction-worker",
+		}},
+		GlobalHealthPrerequisites: []CharterGlobalHealthPrerequisite{{
+			PrerequisiteID: "00000000-0000-0000-0000-000000000097",
+			SourceUnitID:   unitID,
+			SourceUnitIDs:  []string{unitID},
+			ReviewStatus:   "VERIFIED",
+			RevisionStatus: "SUPERSEDED",
+		}},
+		Coverage: &CharterRuleReviewCoverage{
+			ExtractionContractVersion:     "SOURCE_UNIT_COVERAGE_V1",
+			TotalUnits:                    1,
+			HardCueUnits:                  1,
+			DisposedUnits:                 1,
+			GlobalHealthPrerequisiteUnits: 1,
+		},
+	})
+
+	if !hasCharterReviewBlocker(
+		readiness.Blockers,
+		"GLOBAL_HEALTH_PREREQUISITE_POLICY_STALE",
+	) {
+		t.Fatalf("blockers = %#v", readiness.Blockers)
+	}
+}
+
 func TestCharterRuleReadinessTreatsOutOfV1ScopeAsDisposed(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
 		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",

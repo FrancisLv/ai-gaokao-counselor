@@ -100,6 +100,11 @@ from import_rule_extraction_candidates import (
     normalize_integral_numbers,
     validate_candidate,
 )
+from shared_policy_catalog import (
+    SharedPolicyClauseCatalogItem,
+    load_shared_policy_catalog_from_asset,
+    match_global_health_prerequisite,
+)
 
 LEGACY_EXTRACTION_VERSION = "legacy-v1"
 SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
@@ -128,6 +133,9 @@ DETERMINISTIC_LENS_DEGREE_DISPOSITION_SOURCE = (
 )
 DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT_DISPOSITION_SOURCE = (
     "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT"
+)
+DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_DISPOSITION_SOURCE = (
+    "DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_V1"
 )
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 TERMINAL_EVIDENCE_PUNCTUATION = frozenset("。！？；.!?;")
@@ -523,6 +531,7 @@ class RuleUnitOutcome:
     attempt_count: int = 0
     split_depth: int = 0
     advisories: tuple[dict[str, Any], ...] = ()
+    global_health_prerequisites: tuple[dict[str, Any], ...] = ()
     disposition_source: str = ""
 
 
@@ -900,6 +909,9 @@ class CharterRuleExtractionRequest:
     hard_cue_inventory: HardCueInventory | None = None
     unit_ids: tuple[str, ...] = ()
     execution: CharterRuleExtractionExecutionContext | None = None
+    shared_policy_catalog: tuple[
+        SharedPolicyClauseCatalogItem, ...
+    ] = ()
 
 
 class CharterRuleExtraction(Protocol):
@@ -2779,28 +2791,39 @@ class SourceUnitCharterRuleExtraction:
                     review_note=reason,
                 )
             else:
-                not_relevant_reason = (
-                    _deterministic_not_relevant_reason(unit.text)
+                global_health_outcome = (
+                    self._deterministic_global_health_prerequisite_outcome(
+                        request,
+                        unit,
+                    )
                 )
-                if not_relevant_reason:
-                    scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
-                        unit_id=unit.unit_id,
-                        disposition="NOT_RELEVANT",
-                        rules=(),
-                        evidence=(),
-                        review_note=not_relevant_reason,
+                if global_health_outcome is not None:
+                    scoped_outcomes[unit.unit_id] = (
+                        global_health_outcome
                     )
                 else:
-                    lens_outcome = (
-                        self._deterministic_lens_degree_outcome(
-                            request,
-                            unit,
-                        )
+                    not_relevant_reason = (
+                        _deterministic_not_relevant_reason(unit.text)
                     )
-                    if lens_outcome is not None:
-                        scoped_outcomes[unit.unit_id] = lens_outcome
+                    if not_relevant_reason:
+                        scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
+                            unit_id=unit.unit_id,
+                            disposition="NOT_RELEVANT",
+                            rules=(),
+                            evidence=(),
+                            review_note=not_relevant_reason,
+                        )
                     else:
-                        model_units.append(unit)
+                        lens_outcome = (
+                            self._deterministic_lens_degree_outcome(
+                                request,
+                                unit,
+                            )
+                        )
+                        if lens_outcome is not None:
+                            scoped_outcomes[unit.unit_id] = lens_outcome
+                        else:
+                            model_units.append(unit)
         partition_units = tuple(model_units)
         original_batches = self._original_unit_batches(
             tuple(units),
@@ -4852,6 +4875,10 @@ class SourceUnitCharterRuleExtraction:
             "advisories": [
                 dict(advisory) for advisory in outcome.advisories
             ],
+            "global_health_prerequisites": [
+                dict(prerequisite)
+                for prerequisite in outcome.global_health_prerequisites
+            ],
         }
 
     def _outcome_from_checkpoint(
@@ -4883,6 +4910,13 @@ class SourceUnitCharterRuleExtraction:
                 dict(advisory)
                 for advisory in (raw.get("advisories") or [])
                 if isinstance(advisory, Mapping)
+            ),
+            global_health_prerequisites=tuple(
+                dict(prerequisite)
+                for prerequisite in (
+                    raw.get("global_health_prerequisites") or []
+                )
+                if isinstance(prerequisite, Mapping)
             ),
         )
 
@@ -7261,6 +7295,94 @@ class SourceUnitCharterRuleExtraction:
             advisories=(advisory,),
             disposition_source=(
                 DETERMINISTIC_LENS_DEGREE_DISPOSITION_SOURCE
+            ),
+        )
+
+    def _deterministic_global_health_prerequisite_outcome(
+        self,
+        request: CharterRuleExtractionRequest,
+        unit: RuleSourceUnit,
+    ) -> RuleUnitOutcome | None:
+        match = match_global_health_prerequisite(
+            unit.text,
+            request.shared_policy_catalog,
+        )
+        if not match.detected:
+            return None
+        clause = match.clause
+        policy_identity_id = (
+            clause.policy_identity_id if clause is not None else ""
+        )
+        policy_revision_id = (
+            clause.revision_id if clause is not None else ""
+        )
+        policy_clause_id = (
+            clause.clause_id if clause is not None else ""
+        )
+        policy_clause_path = (
+            clause.clause_path if clause is not None else ""
+        )
+        revision_sha256 = (
+            clause.revision_sha256 if clause is not None else ""
+        )
+        clause_sha256 = (
+            clause.clause_sha256 if clause is not None else ""
+        )
+        identity = "|".join(
+            (
+                unit.unit_id,
+                match.review_status,
+                policy_identity_id,
+                policy_clause_id,
+                match.error_code,
+            )
+        )
+        prerequisite_key = "ghp_" + sha256_text(identity)[:24]
+        quote = unit.text
+        evidence = {
+            "source_unit_id": unit.unit_id,
+            "quote": quote,
+            "start_offset": 0,
+            "end_offset": len(quote),
+            "quote_sha256": sha256_text(quote),
+            "source_unit_sha256": unit.text_sha256,
+            "role": "SOURCE_UNIT",
+        }
+        prerequisite = {
+            "prerequisite_key": prerequisite_key,
+            "source_text": unit.text,
+            "source_text_sha256": unit.text_sha256,
+            "policy_identity_id": policy_identity_id,
+            "policy_revision_id": policy_revision_id,
+            "policy_clause_id": policy_clause_id,
+            "policy_clause_path": policy_clause_path,
+            "revision_sha256": revision_sha256,
+            "clause_sha256": clause_sha256,
+            "review_status": match.review_status,
+            "match_method": match.match_method,
+            "match_error_code": match.error_code,
+            "match_error_message": match.error_message,
+            "evidence": [evidence],
+        }
+        if match.review_status == "VERIFIED":
+            review_note = (
+                "已按已审核共享政策条款精确核验学校原文和例外，"
+                "该条款进入全局健康前置，不生成普通规则。"
+            )
+        else:
+            review_note = (
+                match.error_message
+                or "该严重疾病条款尚未唯一匹配共享政策，需要人工复核。"
+            )
+        return RuleUnitOutcome(
+            unit_id=unit.unit_id,
+            disposition="GLOBAL_HEALTH_PREREQUISITE",
+            rules=(),
+            evidence=(evidence,),
+            review_note=review_note,
+            global_health_prerequisites=(prerequisite,),
+            disposition_source=(
+                DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_DISPOSITION_SOURCE
             ),
         )
 

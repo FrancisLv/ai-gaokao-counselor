@@ -125,6 +125,7 @@ from import_rule_extraction_candidates import (
     validate_candidate,
 )
 from province_adapter import load_province_adapter
+from shared_policy_catalog import load_active_shared_policy_catalog
 from major_class_resolution_store import (
     ensure_major_class_resolutions,
     load_current_major_class_resolutions,
@@ -2279,6 +2280,9 @@ def process_charter_batch(
             row_factory=dict_row,
             autocommit=False,
         ) as conn:
+            shared_policy_catalog = (
+                load_active_shared_policy_catalog(conn)
+            )
             profile_fields = load_profile_fields(
                 conn,
                 config_release_id,
@@ -2524,6 +2528,7 @@ def process_charter_batch(
                         if checkpoint_store is not None
                         else None
                     ),
+                    shared_policy_catalog=shared_policy_catalog,
                 )
             )
             if extraction_result.interrupted:
@@ -3727,6 +3732,11 @@ def build_skill_principle(
     rows: list[dict[str, Any]],
 ) -> str:
     classification = str(output.get("clause_classification") or "")
+    if classification == "GLOBAL_HEALTH_PREREQUISITE":
+        return (
+            "国家体检政策第一条的严重疾病硬性条款应形成独立的全局健康前置条款，"
+            "不得生成普通 RuleVersion、招生计划专业绑定或资格风险提醒。"
+        )
     if job.get("feedback_kind") == "MISSING_ADVISORY":
         return (
             "原文使用建议、慎重或风险提醒等非禁止性表述时，"
@@ -4118,6 +4128,7 @@ def process_source_unit_reextraction(
     province_adapter = None
     binding_deferred_reason = ""
     with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
+        shared_policy_catalog = load_active_shared_policy_catalog(conn)
         profile_fields = load_profile_fields(
             conn,
             args.config_release_id,
@@ -4209,6 +4220,7 @@ def process_source_unit_reextraction(
             source_units=unit_set,
             hard_cue_inventory=cue_inventory,
             unit_ids=requested_unit_ids,
+            shared_policy_catalog=shared_policy_catalog,
         )
     )
     validate_reextraction_outcome(job, result)

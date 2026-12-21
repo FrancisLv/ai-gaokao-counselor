@@ -4459,6 +4459,26 @@ details[open] > .charter-details-summary::after {
   background: #fffdf7;
 }
 
+.charter-health-prerequisite-panel {
+  border-top-color: #d4e2f2;
+}
+
+.charter-health-prerequisite-card {
+  border-color: #cfdcea;
+  background:
+    linear-gradient(180deg, rgb(248 251 255 / 96%), #fff);
+}
+
+.charter-health-prerequisite-card[data-status="pending_review"] {
+  border-color: #ead39e;
+  background: #fffdf7;
+}
+
+.charter-health-prerequisite-card[data-status="rejected"] {
+  border-color: #e6b9b9;
+  background: #fffafa;
+}
+
 .charter-advisory-card > summary {
   display: flex;
   align-items: center;

@@ -737,6 +737,11 @@ func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing
 				[]RuleFeedbackReasonOption(nil),
 				ruleFeedbackReasonOptions...,
 			),
+			GlobalHealthPrerequisites: []CharterGlobalHealthPrerequisite{{
+				PrerequisiteID: "prerequisite-1",
+				PolicyTitle:    "普通高等学校招生体检工作指导意见",
+				ReviewStatus:   "VERIFIED",
+			}},
 		},
 	}
 	service := attachTestEmployeeIdentity(newServiceWithIdentity(
@@ -779,6 +784,11 @@ func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing
 		"这不是报考资格规则",
 	) {
 		t.Fatalf("reason options = %#v", reasons)
+	}
+	prerequisites := reviewPayload["global_health_prerequisites"].([]any)
+	if len(prerequisites) != 1 ||
+		prerequisites[0].(map[string]any)["review_status"] != "VERIFIED" {
+		t.Fatalf("global health prerequisites = %#v", prerequisites)
 	}
 
 	body := []byte(`{

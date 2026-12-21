@@ -372,6 +372,105 @@ function eligibilityAdvisoryReviewPayload() {
   return payload;
 }
 
+function globalHealthPrerequisiteReviewPayload() {
+  const payload = reviewPayload() as any;
+  const sourceText =
+    "第一条 健康要求\n患有下列疾病者，学校可以不予录取：" +
+    "1、严重心脏病、心肌病、高血压病。";
+  payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+  payload.candidates = [];
+  payload.advisories = [];
+  payload.review_validity = "VALID";
+  payload.review_blockers = [];
+  payload.full_text = sourceText;
+  payload.source_units = [
+    {
+      unit_id: "rsu_globalhealth0000000001",
+      clause_group_id: "rsg_globalhealth0000000001",
+      source_section: "第一条 健康要求",
+      start: 0,
+      end: sourceText.length,
+      text: sourceText,
+      text_sha256: "f".repeat(64),
+      unit_type: "ARTICLE",
+      unit_role: "BODY",
+      hard_cue: true,
+      hard_cue_kinds: ["PHYSICAL_EXAM"],
+      disposition: "GLOBAL_HEALTH_PREREQUISITE",
+      candidate_ids: [],
+    },
+  ];
+  payload.coverage = {
+    extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+    unitization_version: "source-units-v5",
+    hard_cue_inventory_version: "hard-cues-v4",
+    source_snapshot_sha256: "a".repeat(64),
+    unit_snapshot_sha256: "b".repeat(64),
+    ledger_sha256: "c".repeat(64),
+    total_units: 1,
+    hard_cue_units: 1,
+    disposed_units: 1,
+    unresolved_units: 0,
+    unresolved_zero_candidate_units: 0,
+    rule_units: 0,
+    advisory_units: 0,
+    not_relevant_units: 0,
+    out_of_v1_scope_units: 0,
+    unsupported_units: 0,
+    no_rule_explained_units: 0,
+    manual_exclusion_units: 0,
+    global_health_prerequisite_units: 1,
+    candidate_count: 0,
+  };
+  payload.global_health_prerequisites = [
+    {
+      prerequisite_id: "00000000-0000-0000-0000-000000000110",
+      prerequisite_key: "ghp_aaaaaaaaaaaaaaaaaaaaaaaa",
+      doc_id: "charter:00000000-0000-0000-0000-000000000001",
+      source_unit_id: "rsu_globalhealth0000000001",
+      source_unit_ids: ["rsu_globalhealth0000000001"],
+      source_text: sourceText,
+      source_text_sha256: "f".repeat(64),
+      policy_identity_id: "national_physical_exam_guidance_2003",
+      policy_title: "普通高等学校招生体检工作指导意见",
+      document_number: "教学〔2003〕3号",
+      issuers: ["教育部", "卫生部", "中国残疾人联合会"],
+      policy_revision_id: "policy_revision_physical_exam",
+      revision_label: "moe-2026-12-12",
+      revision_status: "ACTIVE",
+      policy_clause_id: "policy_clause_article_1_item_1",
+      clause_path: "article-1/item-1",
+      clause_heading: "",
+      clause_text:
+        "1、严重心脏病（规定例外除外）、心肌病、高血压病。",
+      official_url: "http://www.moe.gov.cn/example",
+      user_facing_url: "https://yz.chsi.com.cn/example",
+      backup_url: "https://www.sceea.cn/example",
+      revision_sha256: "d".repeat(64),
+      clause_sha256: "e".repeat(64),
+      match_method: "DETERMINISTIC_EXACT_CLAUSE_TEXT",
+      match_error_code: "",
+      match_error_message: "",
+      review_status: "VERIFIED",
+      reviewed_by: "deterministic-policy-match",
+      reviewed_at: "2026-12-21T10:00:00Z",
+      evidence: [
+        {
+          evidence_id: "global-health-evidence-1",
+          source_unit_id: "rsu_globalhealth0000000001",
+          quote: sourceText,
+          start: 0,
+          end: sourceText.length,
+          quote_sha256: "f".repeat(64),
+          source_unit_sha256: "f".repeat(64),
+          role: "SOURCE_UNIT",
+        },
+      ],
+    },
+  ];
+  return payload;
+}
+
 function unsupportedSourceUnitReviewPayload() {
   const payload = reviewPayload() as any;
   const text = "第十九条 特殊条件\n婚姻状况须符合特殊要求。";
@@ -1260,6 +1359,72 @@ describe("charter rule review page", () => {
     expect(wrapper.get(".charter-advisory-card").text()).toContain("已确认");
     expect(wrapper.get(".charter-advisory-card").text()).not.toContain(
       "审核说明：",
+    );
+    wrapper.unmount();
+  });
+
+  it("shows global health prerequisites in an independent review panel", async () => {
+    const payload = globalHealthPrerequisiteReviewPayload();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname === "/v1/admin/charter-rule-reviews/batch-1"
+        ) {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const panel = wrapper.get("#charter-global-health-prerequisites");
+    expect(panel.text()).toContain("全局健康前置条款");
+    expect(panel.text()).toContain("学校原文证据");
+    expect(panel.text()).toContain("严重心脏病");
+    expect(panel.text()).toContain("普通高等学校招生体检工作指导意见");
+    expect(panel.text()).toContain("教学〔2003〕3号");
+    expect(panel.text()).toContain("第一条第1项");
+    expect(panel.text()).toContain("已精确核验");
+    expect(panel.text()).not.toContain("article-1");
+    expect(panel.text()).not.toContain("提交数据治理");
+    expect(panel.text()).not.toContain("忽略提醒");
+    expect(panel.text()).not.toContain("标记错误");
+    expect(
+      wrapper
+        .get('a[href="#charter-global-health-prerequisites"]')
+        .text(),
+    ).toContain("全局健康前置");
+    expect(wrapper.find("#charter-advisories").exists()).toBe(false);
+    expect(wrapper.find(".charter-rule-list").text()).not.toContain(
+      "严重心脏病",
     );
     wrapper.unmount();
   });

@@ -147,6 +147,320 @@ def semantic_rule_output(
 
 
 class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
+    def test_exact_serious_disease_clause_becomes_global_health_prerequisite(
+        self,
+    ) -> None:
+        text = (
+            "第一条 健康要求\n"
+            "患有下列疾病者，学校可以不予录取："
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "全局健康前置条款必须由确定性代码识别，不应调用模型。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(len(result.unit_outcomes), 1)
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(
+            outcome.disposition,
+            "GLOBAL_HEALTH_PREREQUISITE",
+        )
+        self.assertEqual(outcome.rules, ())
+        self.assertEqual(outcome.advisories, ())
+        self.assertEqual(len(outcome.global_health_prerequisites), 1)
+        prerequisite = outcome.global_health_prerequisites[0]
+        self.assertEqual(
+            prerequisite["policy_identity_id"],
+            "national_physical_exam_guidance_2003",
+        )
+        self.assertEqual(
+            prerequisite["policy_clause_path"],
+            "article-1/item-1",
+        )
+        self.assertEqual(prerequisite["review_status"], "VERIFIED")
+        self.assertEqual(
+            prerequisite["match_method"],
+            "DETERMINISTIC_EXACT_CLAUSE_TEXT",
+        )
+        self.assertEqual(
+            prerequisite["revision_sha256"],
+            "d1ad11b08bcce7b56e29618a62f55ba36e84eb2978f2198b84943308fa96b445",
+        )
+        self.assertEqual(len(prerequisite["clause_sha256"]), 64)
+        self.assertEqual(
+            prerequisite["evidence"][0]["quote"],
+            text.strip(),
+        )
+
+    def test_complete_serious_disease_copy_matches_article_level_clause(
+        self,
+    ) -> None:
+        text = (
+            "第一条 健康要求\n"
+            "患有下列疾病者，学校不予录取："
+            "1．严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。"
+            "2．重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。"
+            "3．严重的血液、内分泌及代谢系统疾病、风湿性疾病。"
+            "4．重症或难治性癫痫或其他神经系统疾病；严重精神病未治愈、"
+            "精神活性物质滥用和依赖。"
+            "5．慢性肝炎病人并且肝功能不正常者"
+            "（肝炎病原携带者但肝功能正常者除外）。"
+            "6．结核病除下列情况外我校不予录取。"
+            "（1）原发型肺结核、浸润性肺结核已硬结稳定；"
+            "结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；"
+            "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、"
+            "血行性播散型肺结核治愈后一年以上未复发，经二级以上医院"
+            "（或结核病防治所）专科检查无变化者；"
+            "（3）淋巴腺结核已临床治愈无症状者。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "完整抄录的国家体检政策第一条不应调用模型。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        prerequisite = result.unit_outcomes[
+            0
+        ].global_health_prerequisites[0]
+        self.assertEqual(
+            prerequisite["policy_clause_path"],
+            "article-1",
+        )
+        self.assertEqual(
+            prerequisite["review_status"],
+            "VERIFIED",
+        )
+
+    def test_modified_serious_disease_clause_stays_pending_review(
+        self,
+    ) -> None:
+        text = (
+            "第一条 健康要求\n"
+            "患有下列疾病者，学校可以不予录取："
+            "1、严重心脏病、严重心肌病、高血压病。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "未精确匹配的严重疾病条款也不应交给模型猜测政策条款。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(
+            outcome.disposition,
+            "GLOBAL_HEALTH_PREREQUISITE",
+        )
+        prerequisite = outcome.global_health_prerequisites[0]
+        self.assertEqual(
+            prerequisite["review_status"],
+            "PENDING_REVIEW",
+        )
+        self.assertEqual(
+            prerequisite["match_method"],
+            "UNRESOLVED",
+        )
+        self.assertEqual(
+            prerequisite["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_TEXT_MISMATCH",
+        )
+        self.assertEqual(prerequisite["policy_clause_id"], "")
+
+    def test_global_health_prerequisite_is_pending_without_active_policy(
+        self,
+    ) -> None:
+        text = (
+            "第一条 健康要求\n"
+            "患有下列疾病者，学校可以不予录取："
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "缺少共享政策时应保留阻断状态，不应交给模型补政策正文。"
+            )
+        )
+        request = source_unit_request(text, model)
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        prerequisite = result.unit_outcomes[
+            0
+        ].global_health_prerequisites[0]
+        self.assertEqual(
+            prerequisite["review_status"],
+            "PENDING_REVIEW",
+        )
+        self.assertEqual(
+            prerequisite["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_UNAVAILABLE",
+        )
+        self.assertEqual(prerequisite["policy_identity_id"], "")
+
+    def test_ambiguous_global_health_policy_match_stays_pending(
+        self,
+    ) -> None:
+        text = (
+            "第一条 健康要求\n"
+            "患有下列疾病者，学校可以不予录取："
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。\n"
+        )
+        catalog = MODULE.load_shared_policy_catalog_from_asset(
+            Path(__file__).resolve().parents[2]
+            / "data"
+            / "policies"
+            / "national-physical-exam-guidance-2003.json"
+        )
+        first = next(
+            item
+            for item in catalog
+            if item.clause_path == "article-1/item-1"
+        )
+        duplicate = replace(
+            first,
+            policy_identity_id="another_physical_exam_guidance",
+            policy_title="另一份体检指导意见",
+            document_number="教学〔2099〕1号",
+            aliases=("另一份指导意见",),
+            revision_id="policy_revision_another_guidance",
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "多份共享政策同时匹配时不应自动验证或交给模型猜测。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(*catalog, duplicate),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        prerequisite = result.unit_outcomes[
+            0
+        ].global_health_prerequisites[0]
+        self.assertEqual(
+            prerequisite["review_status"],
+            "PENDING_REVIEW",
+        )
+        self.assertEqual(
+            prerequisite["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_AMBIGUOUS",
+        )
+        self.assertEqual(prerequisite["policy_clause_id"], "")
+
+    def test_multiple_exact_serious_disease_items_stay_pending(
+        self,
+    ) -> None:
+        text = (
+            "第一条 健康要求\n"
+            "患有下列疾病者，学校可以不予录取："
+            "1、严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。"
+            "2、重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: self.fail(
+                "多个严重疾病子项无法唯一映射到单一政策条款时不得自动验证。"
+            )
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        prerequisite = result.unit_outcomes[
+            0
+        ].global_health_prerequisites[0]
+        self.assertEqual(
+            prerequisite["review_status"],
+            "PENDING_REVIEW",
+        )
+        self.assertEqual(
+            prerequisite["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_AMBIGUOUS",
+        )
+        self.assertEqual(prerequisite["policy_clause_id"], "")
+
     def test_default_policy_uses_semantic_requirement_contract(self) -> None:
         policy = MODULE.CharterRuleExtractionPolicy(
             version="source-unit-v3"
