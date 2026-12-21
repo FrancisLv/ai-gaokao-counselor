@@ -27,6 +27,10 @@ from import_rule_extraction_candidates import (
     profile_field_catalog_text,
     validate_candidate,
 )
+from charter_rule_requirements import (
+    CONTROLLED_REQUIREMENT_SCHEMA_KEYS,
+    controlled_requirement_profile_fields,
+)
 from charter_rule_extraction_concurrency import validate_batch_concurrency
 
 
@@ -362,7 +366,11 @@ def extract_source_units(
         "application_year": str(request.application_year),
         "extraction_skill": str(request.extraction_skill or ""),
         "profile_fields": profile_field_catalog_text(
-            dict(request.profile_fields)
+            controlled_requirement_profile_fields(
+                dict(request.profile_fields)
+            )
+            if request.schema_key in CONTROLLED_REQUIREMENT_SCHEMA_KEYS
+            else dict(request.profile_fields)
         ),
         "units_json": units_json,
         "feedback_context": str(

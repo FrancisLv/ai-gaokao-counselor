@@ -13,8 +13,7 @@ from import_rule_extraction_candidates import (
     RULE_EXPRESSION_FIELD_EXCLUSIONS,
 )
 from charter_rule_requirements import (
-    CONTROLLED_REQUIREMENT_FIELDS,
-    SINGLE_SUBJECT_SCORE_PREFIX,
+    controlled_requirement_profile_fields,
 )
 from charter_rule_prefilter import (
     RULE_PREFILTER_PROMPT_KEY,
@@ -701,12 +700,7 @@ def rule_extract_schema() -> dict:
 
 def admission_requirement_schema() -> dict:
     requirement_fields = sorted(
-        field
-        for field in DEFAULT_PROFILE_FIELDS
-        if (
-            field in CONTROLLED_REQUIREMENT_FIELDS
-            or field.startswith(SINGLE_SUBJECT_SCORE_PREFIX)
-        )
+        controlled_requirement_profile_fields(DEFAULT_PROFILE_FIELDS)
     )
     return {
         "oneOf": [
@@ -804,12 +798,7 @@ def rule_extract_units_schema() -> dict:
     rule_schema["properties"].pop("scope", None)
     rule_schema["properties"].pop("expression", None)
     controlled_fields = sorted(
-        field
-        for field in DEFAULT_PROFILE_FIELDS
-        if (
-            field in CONTROLLED_REQUIREMENT_FIELDS
-            or field.startswith(SINGLE_SUBJECT_SCORE_PREFIX)
-        )
+        controlled_requirement_profile_fields(DEFAULT_PROFILE_FIELDS)
     )
     rule_schema["properties"]["required_profile_fields"]["items"][
         "enum"

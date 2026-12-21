@@ -21,6 +21,74 @@ SPEC.loader.exec_module(extractor)
 
 
 class RuleExtractionRunnerTests(unittest.TestCase):
+    def test_source_unit_prompt_profile_fields_match_registered_schema(
+        self,
+    ):
+        from import_rule_extraction_candidates import DEFAULT_PROFILE_FIELDS
+
+        seed_path = Path(__file__).resolve().parents[1] / "seed_llm_release.py"
+        seed_spec = importlib.util.spec_from_file_location(
+            "seed_llm_release_profile_field_contract",
+            seed_path,
+        )
+        assert seed_spec is not None and seed_spec.loader is not None
+        seed_module = importlib.util.module_from_spec(seed_spec)
+        sys.modules[seed_spec.name] = seed_module
+        seed_spec.loader.exec_module(seed_module)
+
+        class FakeStub:
+            def Chat(self, request, metadata):
+                self.request = request
+                return extractor.llmgw_pb2.ChatResponse(
+                    structured_output={"units": []},
+                )
+
+        stub = FakeStub()
+        request = SimpleNamespace(
+            request_id="request-digest",
+            attempt_index=1,
+            school_name="测试大学",
+            application_year=2025,
+            units=(),
+            profile_fields=DEFAULT_PROFILE_FIELDS,
+            candidate_plan_text="",
+            extraction_skill="",
+            feedback_context="",
+            validation_feedback="",
+            prompt_key="m8_rule_extract_units",
+            prompt_version="v9",
+            schema_key="m8_rule_extract_units_v6",
+            schema_version="v1",
+            max_tokens=8192,
+        )
+        extractor.extract_source_units(
+            stub,
+            batch_id="batch-id",
+            config_release_id="release-id",
+            session_id="session-id",
+            run_id="run-id",
+            request=request,
+        )
+
+        prompt_fields = stub.request.prompt_variables["profile_fields"]
+        prompt_keys = {
+            entry.split(":", 1)[0]
+            for entry in prompt_fields.split("; ")
+        }
+        schema = seed_module.rule_extract_units_schema()
+        schema_keys = set(
+            schema["properties"]["units"]["items"]["properties"]["rules"][
+                "items"
+            ]["properties"]["required_profile_fields"]["items"]["enum"]
+        )
+        self.assertEqual(prompt_keys, schema_keys)
+        for excluded in (
+            "household_province",
+            "school_registration_province",
+            "subjects",
+        ):
+            self.assertNotIn(excluded, prompt_keys)
+
     def test_source_snapshot_is_stable_and_content_sensitive(self):
         rows = [
             {

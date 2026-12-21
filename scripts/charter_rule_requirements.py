@@ -29,6 +29,29 @@ CONTROLLED_REQUIREMENT_FIELDS = frozenset(
     }
 )
 SINGLE_SUBJECT_SCORE_PREFIX = "single_subject_scores."
+CONTROLLED_REQUIREMENT_SCHEMA_KEYS = frozenset(
+    {
+        "m8_rule_extract_units_v4",
+        "m8_rule_extract_units_v5",
+        "m8_rule_extract_units_v6",
+    }
+)
+
+
+def controlled_requirement_profile_fields(
+    profile_fields: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    source = DEFAULT_PROFILE_FIELDS if profile_fields is None else profile_fields
+    return {
+        field: dict(definition)
+        for field, definition in source.items()
+        if (
+            field in CONTROLLED_REQUIREMENT_FIELDS
+            or field.startswith(SINGLE_SUBJECT_SCORE_PREFIX)
+        )
+    }
+
+
 _SINGLE_SUBJECT_EVIDENCE_TERMS: dict[str, tuple[str, ...]] = {
     "外语": ("外语", "日语", "俄语", "德语", "法语", "西班牙语"),
     "英语": ("英语",),

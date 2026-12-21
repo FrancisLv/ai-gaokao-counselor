@@ -2500,6 +2500,42 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(model.requests, [])
 
+    def test_province_limited_public_funded_and_you_shi_plans_skip_model(
+        self,
+    ) -> None:
+        text = (
+            "第五章 录取说明\n"
+            "第十二条 省属公费师范生和优师计划专业只招收吉林省考生。"
+            "分配定向就业地区时，在各专业预录取的考生中，"
+            "按投档分从高到低的顺序，在定向就业地区计划数内由考生"
+            "自行选择，额满为止。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda _request: self.fail("model must not be called")
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v3",
+                prompt_version="v9",
+                schema_key="m8_rule_extract_units_v6",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.unit_outcomes), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertIn("优师计划", result.unit_outcomes[0].review_note)
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(model.requests, [])
+
     def test_high_level_sports_team_skips_model_as_out_of_scope(
         self,
     ) -> None:

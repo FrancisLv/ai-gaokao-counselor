@@ -12598,3 +12598,77 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
 - 旧规则集 readiness 恢复为 `ProjectionCount=3`、`HighRiskCount=3`、
   `HighRiskPassedCount=3`、`ReadyForActivation=true`。
 - Go `make build check test` 全部通过；Gateway 已重启，接口返回受控 401，服务正常。
+
+## 414. 修复规则集发布后章程材料仍显示待审核
+
+**日期与范围**：2026-12-20。修复招生章程规则集已发布后，材料管理页仍显示
+“待审核”的状态不一致。
+
+### 根本原因
+
+- 规则抽取完成时，脚本把 `charter_revision`、`charter_import_item` 和
+  `charter_import_batch` 更新为 `REVIEW_READY`。
+- `PublishCharterRuleSet` 发布时只更新了 `charter_rule_set`、`rule_version` 和
+  `release`，没有同步章程材料链路的三个状态。
+- 材料管理页按 `charter_import_item.status` 展示单份材料状态，因此规则集虽然已经
+  `PUBLISHED`，页面仍长期显示 `REVIEW_READY` / “待审核”。
+- 批次状态汇总也没有处理 `PUBLISHED`，即使只补单项状态，整批仍可能错误落到
+  “部分失败”或继续“待审核”。
+
+### 修复
+
+- 在规则集发布事务内同步更新来源 `charter_revision` 和
+  `charter_import_item` 为 `PUBLISHED`，并在同一事务中重新计算所属导入批次状态，
+  任一步失败会整体回滚，避免规则集已发布但材料状态未落库。
+- 导入批次聚合补充 `PUBLISHED` 语义：全部材料已发布时批次为 `PUBLISHED`；仍有
+  待审核材料时保持 `REVIEW_READY`；存在失败材料时仍按失败规则处理。
+- 迁移 142 回填已有数据，只处理已有 `PUBLISHED` 规则集且修订当前仍处于
+  `REVIEW_READY` / `REVIEWING` 的材料，不覆盖作废或已被替代的修订。
+- 材料页为 `PUBLISHED` 状态增加下一步提示：“规则集已发布，可进入规则集查看页启用
+  省份”。
+
+### 验证
+
+- 修复前只读 SQL 稳定复现 3 条不一致记录：北京工业大学、湖南农业大学、广州大学
+  的规则集已发布，但修订、导入项和批次仍为 `REVIEW_READY`。
+- 新增真实数据库回归覆盖材料列表状态和迁移回填；隔离测试库两项均通过。
+- Go `make build && make check test` 通过；前端 29 个测试文件、233 项测试及生产构建
+  通过。
+- 验收库已执行迁移 142，3 条修订、3 条导入项、3 条批次全部更新为 `PUBLISHED`；
+  Gateway 与前端已重启，Gateway 返回受控 `401`，材料管理页返回 `200`。
+
+## 415. 修复白城师范学院规则抽取的 Prompt/schema 字段不一致
+
+**日期与范围**：2026-12-21。修复白城师范学院 2025 年招生章程第十二条第 7 项
+“省属公费师范生和优师计划专业只招收吉林省考生”被反复判定为
+`RULE_MODEL_SCHEMA_REJECTED` 的问题。
+
+### 根本原因
+
+- 源单元抽取 Prompt 向模型展示了完整画像目录，其中包含
+  `household_province`、`school_registration_province` 和 `subjects`。
+- `m8_rule_extract_units_v6` 的 `required_profile_fields` 枚举只接受受控资格字段和
+  单科成绩字段，不接受上述三个字段。模型按“只招收吉林省考生”输出生源省份字段后，
+  在 `required_profile_fields[0]` 被 `enum` 校验拒绝。
+- 校验反馈只返回安全路径和 `issue=enum`，没有告知允许字段，导致首次请求和两次反馈
+  重试重复同一错误，最终降级为 `UNSUPPORTED`。
+- 确定性 V1 范围门禁已经识别“公费定向师范生、教师专项计划”，但未识别
+  “省属公费师范生、优师计划”，因此该特殊类型条款被送入主抽取模型。
+
+### 修复
+
+- 新增统一的受控画像字段选择逻辑，schema 枚举与源单元抽取 Prompt 使用同一份字段定义；
+  对 v4–v6 受控 requirement schema，Prompt 不再暴露历史字段
+  `household_province`、`school_registration_province`、`subjects`。
+- 校验反馈遇到 `required_profile_fields` 的 `enum` 错误时，附带完整的受控字段枚举列表，
+  不泄露供应商原始输出值。
+- 扩展 V1 范围外确定性门禁，覆盖“省属/地方公费师范生”和“优师计划”结合只招、定向就业、
+  签订协议或任教服务等限制的条款，在模型调用前直接处置为 `OUT_OF_V1_SCOPE`。
+- 新增三项回归：Prompt 字段集必须等于注册 schema 枚举；白城师范学院对应条款不调用模型；
+  schema 枚举重试反馈必须包含允许字段。
+
+### 验证
+
+- 修复前 Prompt 额外暴露 3 个字段的测试稳定失败；修复后 Prompt 字段集与 schema 枚举一致。
+- 白城师范学院对应条款自动得到 `OUT_OF_V1_SCOPE`，模型请求数为 0。
+- Python 完整 `make py-check py-test` 通过；定向规则抽取、检查点与处理脚本套件全部通过。

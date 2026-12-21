@@ -68,8 +68,10 @@ from charter_rule_semantics import (
     deduplicate_rule_semantics,
 )
 from charter_rule_requirements import (
+    CONTROLLED_REQUIREMENT_SCHEMA_KEYS,
     RequirementCompilationError,
     compile_admission_requirement,
+    controlled_requirement_profile_fields,
     validate_requirement_evidence,
 )
 from charter_rule_scope_contract import (
@@ -691,6 +693,7 @@ def _validation_feedback_message(
     exc: Exception,
     *,
     unit_id: str = "",
+    policy: CharterRuleExtractionPolicy | None = None,
 ) -> str:
     code = str(
         getattr(exc, "code", "") or "RULE_MODEL_OUTPUT_MALFORMED"
@@ -713,13 +716,26 @@ def _validation_feedback_message(
             f"错误代码：{code}\n"
             f"错误详情：{str(message)[:1200]}"
         )
-    return (
+    feedback = (
         "上次输出未通过系统校验。本次只修正字段结构、空白、重复项或"
         "取值格式；不得改写原文事实、证据引用、专业名称或继承关系，"
         "也不得放宽任何校验约束。\n"
         f"错误代码：{code}\n"
         f"错误详情：{str(message)[:1200]}"
     )
+    if (
+        policy is not None
+        and "required_profile_fields" in str(message)
+        and "issue=enum" in str(message)
+        and policy.schema_key in CONTROLLED_REQUIREMENT_SCHEMA_KEYS
+    ):
+        allowed_fields = sorted(controlled_requirement_profile_fields())
+        if allowed_fields:
+            feedback += (
+                "\n允许的 required_profile_fields 枚举值："
+                + ", ".join(allowed_fields)
+            )
+    return feedback
 
 
 def _truncation_feedback_message(exc: Exception) -> str:
@@ -1594,7 +1610,8 @@ def _rule_has_subject_match(rule: Any) -> bool:
 
 _SPECIAL_ADMISSION_TYPE = re.compile(
     r"国家专项计划|地方专项计划|高校专项计划|"
-    r"公费定向(?:培养|师范生)|教师专项计划|"
+    r"公费定向(?:培养|师范生)|(?:省属|地方)?公费师范生|"
+    r"优师计划|教师专项计划|"
     r"高水平运动(?:员|队)|"
     r"运动训练|足球运动|保送录取优秀运动员|港澳台考生|台湾学测|"
     r"定向就业(?:生)?|内地新疆高中班|内地西藏班|"
@@ -1648,6 +1665,18 @@ def _out_of_v1_scope_reason(
     ):
         return (
             "公费定向教师专项计划属于 V1 普通本科范围外的特殊类型招生，"
+            "不形成资格规则。"
+        )
+    if re.search(
+        r"(?:省属|地方)?公费师范生|优师计划",
+        text,
+    ) and re.search(
+        r"(?:只|仅)(?:招收|招|录取)|单独院校专业组|"
+        r"定向就业|定向服务|任教不少于|签订协议",
+        text,
+    ):
+        return (
+            "公费师范生、优师计划属于 V1 普通本科范围外的特殊类型招生，"
             "不形成资格规则。"
         )
     special_types = set(_SPECIAL_ADMISSION_TYPE.findall(text))
@@ -3949,6 +3978,7 @@ class SourceUnitCharterRuleExtraction:
                                 _validation_feedback_message(
                                     exc,
                                     unit_id=failed_unit.unit_id,
+                                    policy=request.policy,
                                 )
                             ),
                         )
@@ -4091,6 +4121,7 @@ class SourceUnitCharterRuleExtraction:
                                 _validation_feedback_message(
                                     exc,
                                     unit_id=invalid_unit.unit_id,
+                                    policy=request.policy,
                                 )
                             ),
                         )
@@ -4342,6 +4373,7 @@ class SourceUnitCharterRuleExtraction:
                                 _validation_feedback_message(
                                     exc,
                                     unit_id=task.units[0].unit_id,
+                                    policy=request.policy,
                                 )
                             ),
                         )
@@ -5837,6 +5869,7 @@ class SourceUnitCharterRuleExtraction:
                                     _validation_feedback_message(
                                         exc,
                                         unit_id=failed_unit.unit_id,
+                                        policy=request.policy,
                                     )
                                 ),
                             )
@@ -5998,6 +6031,7 @@ class SourceUnitCharterRuleExtraction:
                                 _validation_feedback_message(
                                     exc,
                                     unit_id=invalid_unit.unit_id,
+                                    policy=request.policy,
                                 )
                             ),
                         )
@@ -6266,6 +6300,7 @@ class SourceUnitCharterRuleExtraction:
                             _validation_feedback_message(
                                 exc,
                                 unit_id=units[0].unit_id,
+                                policy=request.policy,
                             )
                         )
                         continue

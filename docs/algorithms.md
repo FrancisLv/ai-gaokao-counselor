@@ -506,6 +506,16 @@ TXT/HTML 中的专业选科表仍可在解析结构里保留用于原文展示�
 原文证据和“不限/不限定”歧义，无法可靠编译时进入 `NEEDS_REVIEW`，不生成模板或执行绑定。
 已注册且不可变的 v4 提示词与 schema 仅作历史重放兼容，不再承接新批次。
 
+源单元抽取 Prompt 中的“允许画像字段”与已注册 response schema 必须从同一套受控字段定义
+生成，只包含 `CONTROLLED_REQUIREMENT_FIELDS` 与 `single_subject_scores.*`。历史字段
+`household_province`、`school_registration_province` 和 `subjects` 不再向源码单元抽取模型
+暴露，避免模型按 Prompt 输出 schema 不允许的枚举并反复触发结构校验失败。若 schema 枚举
+拒绝发生，校验反馈会附带受控字段枚举列表，使模型能够在下一次尝试中修正字段结构。
+
+省属/地方公费师范生、优师计划等特殊教师计划若带有“只招某省考生、定向就业、签订协议、
+任教服务或单独院校专业组”等限制，按当前 V1 普通本科边界在调用模型前确定性标记为
+`OUT_OF_V1_SCOPE`，不生成资格规则或人工异常。该门禁不覆盖普通师范专业本身的普通资格要求。
+
 模型经 Protobuf JSON 返回的整数值在进入 `AdmissionRequirement` 编译前先归一化为整数，
 避免 `120.0` 这类等值浮点在单科分数等 `MIN_VALUE`/`MAX_VALUE` 规则被误判为非法。
 证据 quote 仍必须在所属来源单元中逐字唯一出现；若模型引文遗漏紧邻其后的句末标点

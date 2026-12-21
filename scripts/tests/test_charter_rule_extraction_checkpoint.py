@@ -1068,6 +1068,53 @@ class CharterRuleFailureRecoveryTests(unittest.TestCase):
         self.assertTrue(model.requests[1].validation_feedback)
         self.assertTrue(model.requests[2].validation_feedback)
 
+    def test_schema_enum_feedback_lists_allowed_profile_fields(self) -> None:
+        text = "第一条 外语要求\n英语专业限招英语语种考生。\n"
+
+        def respond(_request):
+            raise RuleModelSchemaRejected(
+                "供应商输出不符合已注册 response schema "
+                "[validation_path=$.units[0].rules[0]."
+                "required_profile_fields[0]; issue=enum]"
+            )
+
+        model = ScriptedUnitModel(respond)
+        request = extraction_request(
+            text,
+            model,
+            prompt_version="v9",
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                profile_fields={
+                    "foreign_language": {
+                        "value_type": "STRING",
+                        "allowed_values": [],
+                    },
+                    "household_province": {
+                        "value_type": "STRING",
+                        "allowed_values": [],
+                    },
+                    "single_subject_scores.英语": {
+                        "value_type": "INT",
+                        "allowed_values": [],
+                    },
+                },
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        feedback = model.requests[1].validation_feedback
+        self.assertIn("foreign_language", feedback)
+        self.assertIn("single_subject_scores.英语", feedback)
+        self.assertNotIn("household_province", feedback)
+
     def test_exhausted_original_batch_does_not_block_next_batch(self) -> None:
         first_batch = "\n".join(
             f"第{index}条 第一批内容\n第一批第{index}个学校说明。"
