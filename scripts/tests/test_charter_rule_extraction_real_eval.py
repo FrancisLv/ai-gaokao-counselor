@@ -29,6 +29,12 @@ DATASET_V05 = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.5.0-draft"
 )
+DATASET_V051 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.5.1"
+)
 
 
 def load_script(name: str, path: Path):
@@ -41,6 +47,30 @@ def load_script(name: str, path: Path):
 
 
 class CharterRuleExtractionRealEvalTests(unittest.TestCase):
+    def test_historical_eval_contract_uses_dataset_versions(self) -> None:
+        real_module = load_script(
+            "charter_rule_extraction_real_eval_historical_contract",
+            REAL_MODULE_PATH,
+        )
+        eval_module = load_script(
+            "charter_rule_extraction_eval_historical_contract",
+            ROOT / "scripts" / "charter_rule_extraction_eval.py",
+        )
+        dataset = eval_module.load_dataset(DATASET_V051)
+
+        contract = real_module._observed_limit_contract(dataset)
+
+        self.assertEqual(contract["prompt_version"], "v5")
+        self.assertEqual(
+            contract["hard_cue_inventory_version"],
+            "hard-cues-v4",
+        )
+        self.assertEqual(contract["schema_version"], "v1")
+        self.assertEqual(
+            contract["unitization_version"],
+            "source-units-v5",
+        )
+
     def test_real_eval_expects_v41_flash_as_main_model(self) -> None:
         real_module = load_script(
             "charter_rule_extraction_real_eval_model_identity",

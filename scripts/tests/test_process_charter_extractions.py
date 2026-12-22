@@ -1628,7 +1628,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                     text="学校地址位于长沙市。",
                     text_sha256="b" * 64,
                     context_text="第一条 学校简介。",
-                    hard_cue_kinds=(
+                    blocking_cue_kinds=(
                         "PHYSICAL_EXAM",
                     ),
                     hard_cue_strength="BLOCKING",
@@ -1672,6 +1672,10 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         )
         self.assertNotIn(
             "hard_cue",
+            stub.request.prompt_variables["units_json"],
+        )
+        self.assertNotIn(
+            "blocking_cue",
             stub.request.prompt_variables["units_json"],
         )
         self.assertNotIn(

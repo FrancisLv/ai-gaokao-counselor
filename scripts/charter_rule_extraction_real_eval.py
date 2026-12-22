@@ -227,15 +227,41 @@ def validate_real_eval_dataset(
         )
 
 
-def _observed_limit_contract() -> dict[str, Any]:
+def _observed_limit_contract(
+    dataset: CharterRuleExtractionDataset,
+) -> dict[str, Any]:
+    manifest = dataset.manifest
+    extraction_versions = [
+        str(version)
+        for version in manifest.get("extraction_versions") or ()
+        if str(version).strip()
+    ]
+    extraction_version = (
+        extraction_versions[0]
+        if len(extraction_versions) == 1
+        else SOURCE_UNIT_EXTRACTION_VERSION_V3
+    )
     return {
-        "extraction_version": SOURCE_UNIT_EXTRACTION_VERSION_V3,
+        "extraction_version": extraction_version,
         "prompt_key": SOURCE_UNIT_PROMPT_KEY,
-        "prompt_version": SOURCE_UNIT_PROMPT_VERSION,
-        "schema_key": SOURCE_UNIT_SCHEMA_KEY,
-        "schema_version": SOURCE_UNIT_SCHEMA_VERSION,
-        "unitization_version": UNITIZATION_VERSION,
-        "hard_cue_inventory_version": HARD_CUE_INVENTORY_VERSION,
+        "prompt_version": str(
+            manifest.get("prompt_version")
+            or SOURCE_UNIT_PROMPT_VERSION
+        ),
+        "schema_key": str(
+            manifest.get("schema_key") or SOURCE_UNIT_SCHEMA_KEY
+        ),
+        "schema_version": str(
+            manifest.get("schema_version")
+            or SOURCE_UNIT_SCHEMA_VERSION
+        ),
+        "unitization_version": str(
+            manifest.get("unitization_version") or UNITIZATION_VERSION
+        ),
+        "hard_cue_inventory_version": str(
+            manifest.get("hard_cue_inventory_version")
+            or HARD_CUE_INVENTORY_VERSION
+        ),
         "prefilter_prompt_key": RULE_PREFILTER_PROMPT_KEY,
         "prefilter_prompt_version": RULE_PREFILTER_PROMPT_VERSION,
         "prefilter_schema_key": RULE_PREFILTER_SCHEMA_KEY,
@@ -679,7 +705,7 @@ class RealEvaluationRuntime:
             },
             "providers": dict(self._providers),
             "observed_models": list(state["observed_models"]),
-            "contract": _observed_limit_contract(),
+            "contract": _observed_limit_contract(self.dataset),
         }
 
     def finish(
