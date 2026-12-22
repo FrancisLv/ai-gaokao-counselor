@@ -8951,17 +8951,23 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             return {"units": units}
 
         model = ScriptedUnitModel(respond)
+        request = source_unit_request(
+            text,
+            model,
+            extraction_version="source-unit-v4",
+            prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V12,
+            schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+        )
+        request = replace(
+            request,
+            plan=MODULE.EnrollmentPlanSnapshot(
+                rows=(),
+                province_adapter=None,
+            ),
+        )
         result = MODULE.resolve_extraction_version(
             "source-unit-v4"
-        ).extractor.extract(
-            source_unit_request(
-                text,
-                model,
-                extraction_version="source-unit-v4",
-                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V12,
-                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
-            )
-        )
+        ).extractor.extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
         outcomes_by_text = {
@@ -9022,6 +9028,32 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(dance.disposition, "OUT_OF_V1_SCOPE")
         self.assertEqual(ordinary_vision.disposition, "RULE")
+        self.assertEqual(
+            sorted(
+                rule["expression"]["value"]
+                for rule in ordinary_vision.rules
+            ),
+            ["COLOR_BLIND", "COLOR_WEAK"],
+        )
+        for rule in ordinary_vision.rules:
+            self.assertEqual(
+                {
+                    (
+                        evidence["quote"],
+                        evidence["start_offset"],
+                        evidence["end_offset"],
+                    )
+                    for evidence in rule["evidence"]
+                },
+                {
+                    (
+                        "化学、材料类、生物科学、生物技术专业"
+                        "不招收色弱、色盲考生。",
+                        2,
+                        31,
+                    )
+                },
+            )
         requested_text = "\n".join(
             unit.text
             for request in model.requests
@@ -9238,103 +9270,21 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
 
         def respond(request):
-            model_texts = [unit.text for unit in request.units]
-            self.assertFalse(
-                any("大专业分流" in item for item in model_texts)
-            )
-            self.assertFalse(
-                any("公共基础外语" in item for item in model_texts)
-            )
-            self.assertEqual(len(request.units), 2)
-            introduction = next(
-                unit
-                for unit in request.units
-                if "根据专业特点" in unit.text
-            )
-            health = next(
-                unit for unit in request.units if "口吃" in unit.text
-            )
+            request_texts = [unit.text for unit in request.units]
+            self.assertEqual(len(request_texts), 1)
+            self.assertIn("根据专业特点", request_texts[0])
+            self.assertNotIn("口吃", request_texts[0])
+            self.assertNotIn("大专业分流", request_texts[0])
+            self.assertNotIn("公共基础外语", request_texts[0])
             return {
                 "units": [
                     {
-                        "unit_id": introduction.unit_id,
+                        "unit_id": unit.unit_id,
                         "disposition": "NOT_RELEVANT",
                         "rules": [],
-                        "advisories": [],
                         "review_note": "引导语不形成资格规则。",
-                    },
-                    {
-                        "unit_id": health.unit_id,
-                        "disposition": "ADVISORY",
-                        "rules": [],
-                        "advisories": [
-                            {
-                                "kind": "HEALTH",
-                                "condition_text": (
-                                    "报考师范专业的考生，还应参考相关省市"
-                                    "教师资格认定的体检标准，如身体健康"
-                                    "状况不符合相关要求的，建议谨慎报考"
-                                ),
-                                "scope_basis": "NAMED_MAJORS",
-                                "major_names": ["师范专业"],
-                                "audience_field": None,
-                                "audience_values": [],
-                                "evidence": [
-                                    {
-                                        "source_unit_id": health.unit_id,
-                                        "quote": health.text,
-                                        "role": "CONDITION",
-                                    },
-                                    {
-                                        "source_unit_id": health.unit_id,
-                                        "quote": health.text,
-                                        "role": "MAJOR_SCOPE",
-                                    },
-                                ],
-                            },
-                            {
-                                "kind": "HEALTH",
-                                "condition_text": (
-                                    "口吃的考生建议谨慎报考师范类专业"
-                                ),
-                                "scope_basis": "NAMED_MAJORS",
-                                "major_names": ["师范类专业"],
-                                "audience_field": None,
-                                "audience_values": [],
-                                "evidence": [
-                                    {
-                                        "source_unit_id": health.unit_id,
-                                        "quote": health.text,
-                                        "role": "CONDITION",
-                                    },
-                                    {
-                                        "source_unit_id": health.unit_id,
-                                        "quote": health.text,
-                                        "role": "MAJOR_SCOPE",
-                                    },
-                                ],
-                            },
-                            {
-                                "kind": "HEALTH",
-                                "condition_text": (
-                                    "考生因身体受限不宜就读的专业，"
-                                    "建议谨慎报考"
-                                ),
-                                "scope_basis": "POLICY_SCOPED",
-                                "major_names": [],
-                                "audience_field": None,
-                                "audience_values": [],
-                                "evidence": [
-                                    {
-                                        "source_unit_id": health.unit_id,
-                                        "quote": health.text,
-                                        "role": "CONDITION",
-                                    },
-                                ],
-                            },
-                        ],
-                        "review_note": "保留三项健康风险提醒。",
-                    },
+                    }
+                    for unit in request.units
                 ]
             }
 
@@ -9377,6 +9327,25 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 for kind in ("HEALTH", "LANGUAGE")
             },
             {"HEALTH": 3, "LANGUAGE": 2},
+        )
+        health_advisories = [
+            advisory
+            for advisory in advisories
+            if advisory["kind"] == "HEALTH"
+        ]
+        self.assertEqual(
+            [
+                advisory["scope_basis"]
+                for advisory in health_advisories
+            ],
+            ["NAMED_MAJORS", "NAMED_MAJORS", "POLICY_SCOPED"],
+        )
+        self.assertEqual(
+            [
+                advisory["major_names"]
+                for advisory in health_advisories
+            ],
+            [["师范专业"], ["师范类专业"], []],
         )
 
     def test_v3_preserves_previous_directed_scope_behavior(self) -> None:

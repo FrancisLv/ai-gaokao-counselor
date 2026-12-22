@@ -39,6 +39,11 @@ from charter_rule_admission_timing import (
     POST_ADMISSION_LANGUAGE_ADVISORY_DISPOSITION_SOURCE,
     detect_post_admission_language_notice,
 )
+from charter_rule_health_advisories import (
+    DETERMINISTIC_SOFT_HEALTH_ADVISORY_DISPOSITION_SOURCE,
+    HEALTH_ADVISORY_POLICY_VERSION,
+    detect_soft_health_advisories,
+)
 from charter_rule_prefilter import (
     PREFILTER_MODE_DISABLED,
     PREFILTER_MODE_ENABLED,
@@ -3034,15 +3039,27 @@ class SourceUnitCharterRuleExtraction:
                     review_note=reason,
                 )
             else:
+                soft_health_outcome = None
                 post_admission_notice = None
                 if (
                     self.v1_admission_scope_policy_version
                     == V1_ADMISSION_SCOPE_POLICY_VERSION_V2
                 ):
-                    post_admission_notice = (
-                        detect_post_admission_language_notice(unit.text)
+                    soft_health_outcome = (
+                        self._deterministic_soft_health_advisory_outcome(
+                            request,
+                            unit,
+                        )
                     )
-                if post_admission_notice is not None:
+                    if soft_health_outcome is None:
+                        post_admission_notice = (
+                            detect_post_admission_language_notice(
+                                unit.text
+                            )
+                        )
+                if soft_health_outcome is not None:
+                    scoped_outcomes[unit.unit_id] = soft_health_outcome
+                elif post_admission_notice is not None:
                     advisory = self._validated_advisory(
                         request,
                         unit,
@@ -6309,11 +6326,18 @@ class SourceUnitCharterRuleExtraction:
             line = line.strip()
             if "\n" in line:
                 line = line.rsplit("\n", 1)[-1].strip()
-            return re.sub(
+            normalized = re.sub(
                 r"^[（(][一二三四五六七八九十0-9]+[）)]\s*",
                 "",
                 line,
             )
+            if "不招收" in normalized or "不录取" in normalized:
+                normalized = re.sub(
+                    r"^\s*[0-9]{1,3}[.、]\s*",
+                    "",
+                    normalized,
+                )
+            return normalized
         return ""
 
     def _extract_batch(
@@ -7962,6 +7986,69 @@ class SourceUnitCharterRuleExtraction:
             advisories=(advisory,),
             disposition_source=(
                 DETERMINISTIC_LENS_DEGREE_DISPOSITION_SOURCE
+            ),
+        )
+
+    def _deterministic_soft_health_advisory_outcome(
+        self,
+        request: CharterRuleExtractionRequest,
+        unit: RuleSourceUnit,
+    ) -> RuleUnitOutcome | None:
+        notices = detect_soft_health_advisories(unit.text)
+        if not notices:
+            return None
+        advisories = []
+        for notice in notices:
+            evidence = [
+                {
+                    "source_unit_id": unit.unit_id,
+                    "quote": notice.quote,
+                    "role": "CONDITION",
+                },
+            ]
+            if notice.scope_basis == "NAMED_MAJORS":
+                evidence.append(
+                    {
+                        "source_unit_id": unit.unit_id,
+                        "quote": notice.quote,
+                        "role": "MAJOR_SCOPE",
+                    }
+                )
+            advisories.append(
+                self._validated_advisory(
+                    request,
+                    unit,
+                    {
+                        "kind": "HEALTH",
+                        "condition_text": notice.condition_text,
+                        "scope_basis": notice.scope_basis,
+                        "major_names": list(notice.major_names),
+                        "audience_field": None,
+                        "audience_values": [],
+                        "evidence": evidence,
+                    },
+                    {unit.unit_id: unit},
+                )
+            )
+        return RuleUnitOutcome(
+            unit_id=unit.unit_id,
+            disposition="ADVISORY",
+            rules=(),
+            evidence=(),
+            review_note=(
+                "该条款仅包含健康风险软提醒，不构成录取前资格规则，"
+                "已按独立条件保留为健康提醒。"
+            ),
+            advisories=tuple(advisories),
+            disposition_source=(
+                DETERMINISTIC_SOFT_HEALTH_ADVISORY_DISPOSITION_SOURCE
+            ),
+            normalization_events=(
+                {
+                    "kind": "SOFT_HEALTH_ADVISORY",
+                    "policy_version": HEALTH_ADVISORY_POLICY_VERSION,
+                    "advisory_count": len(advisories),
+                },
             ),
         )
 

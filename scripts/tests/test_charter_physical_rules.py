@@ -571,6 +571,45 @@ class CharterPhysicalRuleTests(unittest.TestCase):
             for name in candidate["normalized_rule"]["major_names"]:
                 self.assertFalse(name.endswith("等"))
 
+    def test_extracts_color_rules_from_enrollment_recruitment_wording(
+        self,
+    ) -> None:
+        text = (
+            "2.化学、材料类、生物科学、生物技术专业"
+            "不招收色弱、色盲考生。"
+        )
+        chunk = {
+            "doc_id": "charter:cqnu",
+            "chunk_id": "charter:cqnu:039",
+            "section_path": "第四章 报考条件 > 第十一条",
+            "text": text,
+            "text_sha256": "c" * 64,
+            "province": "湖南",
+            "application_year": 2025,
+            "batch": "本科批",
+            "university_id": 655,
+        }
+
+        candidates = MODULE.derive_physical_restriction_candidates(
+            chunk=chunk,
+            plan_rows=[],
+        )
+
+        by_value = {
+            candidate["normalized_rule"]["expression"]["value"]: candidate
+            for candidate in candidates
+        }
+        self.assertEqual(
+            set(by_value),
+            {"COLOR_WEAK", "COLOR_BLIND"},
+        )
+        for value in ("COLOR_WEAK", "COLOR_BLIND"):
+            rule = by_value[value]["normalized_rule"]
+            self.assertEqual(
+                rule["major_names"],
+                ["化学", "材料类", "生物科学", "生物技术"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

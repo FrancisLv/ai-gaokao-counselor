@@ -101,7 +101,15 @@ def _line_major_names(
             continue
         if any(keyword in line for keyword in exclude_keywords):
             continue
-        if "不能录取" not in line and "不予录取" not in line:
+        if not any(
+            marker in line
+            for marker in (
+                "不能录取",
+                "不予录取",
+                "不招收",
+                "不录取",
+            )
+        ):
             continue
         patterns = (
             r"(?:不能录取的专业|不予录取的专业)"
@@ -117,6 +125,19 @@ def _line_major_names(
         for pattern in patterns:
             for marker in re.finditer(pattern, line):
                 names.extend(_split_major_names(marker.group(1)))
+        if "不招收" in line or "不录取" in line:
+            for marker in re.finditer(
+                r"(?:^|[。；;])\s*"
+                r"(?:[0-9]{1,3}[.、]|"
+                r"[（(][0-9一二三四五六七八九十百]+[）)])?\s*"
+                r"([^。；;]+?)(?:专业)?(?:不招收|不录取)",
+                line,
+            ):
+                raw_names = re.split(
+                    r"[，,]",
+                    marker.group(1),
+                )[-1]
+                names.extend(_split_major_names(raw_names))
     return list(dict.fromkeys(names))
 
 
