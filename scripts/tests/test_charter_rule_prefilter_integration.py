@@ -132,7 +132,7 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
                 "prompt_version": "v5",
                 "schema_version": "v1",
                 "unitization_version": "source-units-v5",
-                "hard_cue_inventory_version": "hard-cues-v4",
+                "hard_cue_inventory_version": "hard-cues-v5",
             },
             "prefilter_identity": {
                 "prompt_version": RULE_PREFILTER_PROMPT_VERSION,
@@ -205,6 +205,36 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             attestation_id=attestation["attestation_id"],
         )
         self.assertEqual(validated["status"], "PASS")
+        validated_v5 = validate_prefilter_policy_activation(
+            dsn,
+            prefilter_mode="ENABLED",
+            attestation_id=attestation["attestation_id"],
+            hard_cue_inventory_version="hard-cues-v5",
+        )
+        self.assertEqual(validated_v5["status"], "PASS")
+        validated_v4 = validate_prefilter_policy_activation(
+            dsn,
+            prefilter_mode="ENABLED",
+            attestation_id=attestation["attestation_id"],
+            hard_cue_inventory_version="hard-cues-v4",
+        )
+        self.assertEqual(validated_v4["status"], "BLOCKED")
+        self.assertIn(
+            "PREFILTER_HARD_CUE_VERSION_MISMATCH",
+            validated_v4["blockers"],
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "PREFILTER_HARD_CUE_VERSION_MISMATCH",
+        ):
+            activate_prefilter_policy(
+                dsn,
+                policy_version=f"wrong-hard-cue-{uuid4().hex[:10]}",
+                prefilter_mode="ENABLED",
+                activated_by="prefilter-integration-test",
+                attestation_id=attestation["attestation_id"],
+                hard_cue_inventory_version="hard-cues-v4",
+            )
 
         policy = activate_prefilter_policy(
             dsn,
@@ -233,11 +263,53 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             route_version=RULE_PREFILTER_ROUTE_VERSION,
             prefilter_max_units_per_request=32,
             prefilter_repack_enabled=True,
+            hard_cue_inventory_version="hard-cues-v5",
         )
         self.assertEqual(enabled_policy["prefilter_mode"], "ENABLED")
         self.assertEqual(
             enabled_policy["prefilter_attestation_id"],
             attestation["attestation_id"],
+        )
+        self.assertEqual(
+            enabled_policy["hard_cue_inventory_version"],
+            "hard-cues-v5",
+        )
+        self.assertEqual(
+            enabled_policy["eval_dataset_version"],
+            "golden-prefilter-test",
+        )
+        self.assertEqual(
+            enabled_policy["eval_dataset_sha256"],
+            "d" * 64,
+        )
+        self.assertEqual(
+            enabled_policy["shadow_batch_id"],
+            shadow_batch_id,
+        )
+        self.assertEqual(
+            enabled_policy["shadow_review_sha256"],
+            shadow_attestation["report_sha256"],
+        )
+        self.assertEqual(
+            enabled_policy["eval_run_identity"],
+            {
+                "kind": "PREFILTER_POLICY_ACTIVATION",
+                "prefilter_attestation_id": attestation[
+                    "attestation_id"
+                ],
+                "eval_attestation_id": eval_attestation[
+                    "eval_attestation_id"
+                ],
+                "report_sha256": eval_attestation["report_sha256"],
+                "shadow_review_id": shadow_attestation[
+                    "shadow_review_id"
+                ],
+                "shadow_batch_id": shadow_batch_id,
+                "shadow_review_sha256": shadow_attestation[
+                    "report_sha256"
+                ],
+                "hard_cue_inventory_version": "hard-cues-v5",
+            },
         )
         self.assertEqual(enabled_policy["batch_concurrency"], 4)
         self.assertEqual(
