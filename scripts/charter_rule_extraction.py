@@ -34,6 +34,11 @@ from charter_rule_checkpoint import (
     RuleExtractionCheckpointStore,
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
+from charter_rule_admission_timing import (
+    ADMISSION_TIMING_POLICY_VERSION,
+    POST_ADMISSION_LANGUAGE_ADVISORY_DISPOSITION_SOURCE,
+    detect_post_admission_language_notice,
+)
 from charter_rule_prefilter import (
     PREFILTER_MODE_DISABLED,
     PREFILTER_MODE_ENABLED,
@@ -103,6 +108,18 @@ from charter_rule_templates import (
     derive_candidate_rule_template,
     derive_physical_rule_templates,
 )
+from charter_rule_v1_scope import (
+    ART_SPECIAL_MAJOR_ROSTER_VERSION,
+    V1_ADMISSION_SCOPE_POLICY_VERSION_V1,
+    V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
+    V1_SCOPE_EXCLUSION_NORMALIZATION_EVENT,
+    V1_SCOPE_MIXED,
+    V1_SCOPE_OUT_OF_SCOPE,
+    V1AdmissionScopeDecision,
+    classify_source_unit_v1_scope,
+    filter_advisory_v1_scope,
+    filter_rule_v1_scope,
+)
 from extract_rule_candidates import candidate_rows
 from import_rule_extraction_candidates import (
     normalize_integral_numbers,
@@ -119,10 +136,12 @@ LEGACY_EXTRACTION_VERSION = "legacy-v1"
 SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
 SOURCE_UNIT_EXTRACTION_VERSION_V2 = "source-unit-v2"
 SOURCE_UNIT_EXTRACTION_VERSION_V3 = "source-unit-v3"
+SOURCE_UNIT_EXTRACTION_VERSION_V4 = "source-unit-v4"
 SOURCE_UNIT_EXTRACTION_VERSIONS = {
     SOURCE_UNIT_EXTRACTION_VERSION,
     SOURCE_UNIT_EXTRACTION_VERSION_V2,
     SOURCE_UNIT_EXTRACTION_VERSION_V3,
+    SOURCE_UNIT_EXTRACTION_VERSION_V4,
 }
 SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
     SEMANTIC_RULES_VERSION_V2,
@@ -130,12 +149,15 @@ SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
 }
 SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
 SOURCE_UNIT_PROMPT_VERSION = "v11"
+SOURCE_UNIT_PROMPT_VERSION_V12 = "v12"
+SOURCE_UNIT_PROMPT_VERSION_V13 = "v13"
 SOURCE_UNIT_SCHEMA_KEY_V6 = "m8_rule_extract_units_v6"
 SOURCE_UNIT_SCHEMA_KEY_V7 = "m8_rule_extract_units_v7"
 SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v8"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
 SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v12"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V13 = "v13"
 SOURCE_UNIT_SCHOOL_SCOPE_SCHEMA_KEYS = {
     SOURCE_UNIT_SCHEMA_KEY_V6,
     SOURCE_UNIT_SCHEMA_KEY_V7,
@@ -145,7 +167,10 @@ SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS = {
     "v9",
     "v10",
     SOURCE_UNIT_PROMPT_VERSION,
+    SOURCE_UNIT_PROMPT_VERSION_V12,
+    SOURCE_UNIT_PROMPT_VERSION_V13,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V13,
 }
 SOURCE_UNIT_SEMANTIC_SCHEMA_KEYS = {
     "m8_rule_extract_units_v4",
@@ -161,7 +186,10 @@ SOURCE_UNIT_SEMANTIC_PROMPT_VERSIONS = {
     "v9",
     "v10",
     SOURCE_UNIT_PROMPT_VERSION,
+    SOURCE_UNIT_PROMPT_VERSION_V12,
+    SOURCE_UNIT_PROMPT_VERSION_V13,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V13,
 }
 RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS = 8192
 RULE_EXTRACT_TRUNCATION_MAX_OUTPUT_TOKENS = 16384
@@ -1083,6 +1111,16 @@ def resolve_extraction_version(
                 semantic_identity_version=SEMANTIC_RULES_VERSION_V3,
             ),
         )
+    if version == SOURCE_UNIT_EXTRACTION_VERSION_V4:
+        return SelectedCharterRuleExtraction(
+            extraction_version=version,
+            extractor=SourceUnitCharterRuleExtraction(
+                semantic_identity_version=SEMANTIC_RULES_VERSION_V3,
+                v1_admission_scope_policy_version=(
+                    V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                ),
+            ),
+        )
     raise ValueError(
         f"UNSUPPORTED_CHARTER_RULE_EXTRACTION_VERSION:{version}"
     )
@@ -1902,11 +1940,13 @@ _ADVISORY_SCOPE_INHERITANCE = re.compile(
 _ALL_MAJOR_ADVISORY_SCOPE = re.compile(
     r"所有专业|全校专业|全部专业|不限专业|"
     r"学校(?:公共)?外语(?:必修)?课?|"
+    r"学校[^，。；]{0,24}(?:公共)?(?:基础)?外语|"
+    r"全校(?:公共)?(?:基础)?外语|"
     r"新生入学后|全体(?:新生|学生)|全部(?:新生|学生)"
 )
 
 _LANGUAGE_ADVISORY = re.compile(
-    r"外语语种|公共外语|修读的外语|外语仅限|"
+    r"外语语种|公共(?:基础)?外语|修读的外语|外语仅限|"
     r"英语授课|英文教材|英语或法语|全英文|双语教学"
 )
 
@@ -2482,8 +2522,14 @@ class SourceUnitCharterRuleExtraction:
         self,
         *,
         semantic_identity_version: str = SEMANTIC_RULES_VERSION_V1,
+        v1_admission_scope_policy_version: str = (
+            V1_ADMISSION_SCOPE_POLICY_VERSION_V1
+        ),
     ) -> None:
         self.semantic_identity_version = semantic_identity_version
+        self.v1_admission_scope_policy_version = (
+            v1_admission_scope_policy_version
+        )
 
     def extract(
         self,
@@ -2927,10 +2973,58 @@ class SourceUnitCharterRuleExtraction:
         for unit in units:
             if unit.unit_id in group_global_health_outcomes:
                 continue
-            reason = _out_of_v1_scope_reason(
-                unit.text,
-                tuple(cue_kinds_by_unit.get(unit.unit_id, ())),
-            )
+            scope_decision: V1AdmissionScopeDecision | None = None
+            if (
+                self.v1_admission_scope_policy_version
+                == V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+            ):
+                scope_decision = classify_source_unit_v1_scope(
+                    unit.text,
+                    policy_version=(
+                        self.v1_admission_scope_policy_version
+                    ),
+                )
+                if scope_decision.decision == V1_SCOPE_OUT_OF_SCOPE:
+                    scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
+                        unit_id=unit.unit_id,
+                        disposition="OUT_OF_V1_SCOPE",
+                        rules=(),
+                        evidence=(),
+                        review_note=scope_decision.review_note,
+                        disposition_source=(
+                            self.v1_admission_scope_policy_version
+                        ),
+                        normalization_events=(
+                            {
+                                "kind": (
+                                    V1_SCOPE_EXCLUSION_NORMALIZATION_EVENT
+                                ),
+                                "policy_version": (
+                                    self.v1_admission_scope_policy_version
+                                ),
+                                "art_special_major_roster_version": (
+                                    ART_SPECIAL_MAJOR_ROSTER_VERSION
+                                ),
+                                "reason_code": scope_decision.reason_code,
+                                "excluded_domains": list(
+                                    scope_decision.excluded_domains
+                                ),
+                                "excluded_major_names": list(
+                                    scope_decision.excluded_major_names
+                                ),
+                            },
+                        ),
+                    )
+                    continue
+            reason = ""
+            if not (
+                scope_decision is not None
+                and scope_decision.decision == V1_SCOPE_MIXED
+            ):
+                reason = _out_of_v1_scope_reason(
+                    unit.text,
+                    tuple(cue_kinds_by_unit.get(unit.unit_id, ())),
+                )
             if reason:
                 scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
                     unit_id=unit.unit_id,
@@ -2940,39 +3034,107 @@ class SourceUnitCharterRuleExtraction:
                     review_note=reason,
                 )
             else:
-                global_health_outcome = (
-                    self._deterministic_global_health_prerequisite_outcome(
+                post_admission_notice = None
+                if (
+                    self.v1_admission_scope_policy_version
+                    == V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                ):
+                    post_admission_notice = (
+                        detect_post_admission_language_notice(unit.text)
+                    )
+                if post_admission_notice is not None:
+                    advisory = self._validated_advisory(
                         request,
                         unit,
+                        {
+                            "kind": "LANGUAGE",
+                            "condition_text": unit.text.strip(),
+                            "scope_basis": (
+                                post_admission_notice.scope_basis
+                            ),
+                            "major_names": list(
+                                post_admission_notice.major_names
+                            ),
+                            "audience_field": None,
+                            "audience_values": [],
+                            "evidence": [
+                                {
+                                    "source_unit_id": unit.unit_id,
+                                    "quote": unit.text,
+                                    "role": "CONDITION",
+                                },
+                                {
+                                    "source_unit_id": unit.unit_id,
+                                    "quote": unit.text,
+                                    "role": "MAJOR_SCOPE",
+                                },
+                            ],
+                        },
+                        {unit.unit_id: unit},
                     )
-                )
-                if global_health_outcome is not None:
-                    scoped_outcomes[unit.unit_id] = (
-                        global_health_outcome
+                    scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
+                        unit_id=unit.unit_id,
+                        disposition="ADVISORY",
+                        rules=(),
+                        evidence=(),
+                        review_note=(
+                            f"该条款属于{post_admission_notice.reason}，"
+                            "不构成录取前资格规则，保留为语种提醒。"
+                        ),
+                        advisories=(advisory,),
+                        disposition_source=(
+                            POST_ADMISSION_LANGUAGE_ADVISORY_DISPOSITION_SOURCE
+                        ),
+                        normalization_events=(
+                            {
+                                "kind": (
+                                    "POST_ADMISSION_LANGUAGE_ADVISORY"
+                                ),
+                                "policy_version": (
+                                    ADMISSION_TIMING_POLICY_VERSION
+                                ),
+                                "scope_basis": (
+                                    post_admission_notice.scope_basis
+                                ),
+                            },
+                        ),
                     )
                 else:
-                    not_relevant_reason = (
-                        _deterministic_not_relevant_reason(unit.text)
+                    global_health_outcome = (
+                        self._deterministic_global_health_prerequisite_outcome(
+                            request,
+                            unit,
+                        )
                     )
-                    if not_relevant_reason:
-                        scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
-                            unit_id=unit.unit_id,
-                            disposition="NOT_RELEVANT",
-                            rules=(),
-                            evidence=(),
-                            review_note=not_relevant_reason,
+                    if global_health_outcome is not None:
+                        scoped_outcomes[unit.unit_id] = (
+                            global_health_outcome
                         )
                     else:
-                        lens_outcome = (
-                            self._deterministic_lens_degree_outcome(
-                                request,
-                                unit,
-                            )
+                        not_relevant_reason = (
+                            _deterministic_not_relevant_reason(unit.text)
                         )
-                        if lens_outcome is not None:
-                            scoped_outcomes[unit.unit_id] = lens_outcome
+                        if not_relevant_reason:
+                            scoped_outcomes[unit.unit_id] = RuleUnitOutcome(
+                                unit_id=unit.unit_id,
+                                disposition="NOT_RELEVANT",
+                                rules=(),
+                                evidence=(),
+                                review_note=not_relevant_reason,
+                            )
                         else:
-                            model_units.append(unit)
+                            lens_outcome = (
+                                self._deterministic_lens_degree_outcome(
+                                    request,
+                                    unit,
+                                )
+                            )
+                            if lens_outcome is not None:
+                                scoped_outcomes[unit.unit_id] = (
+                                    lens_outcome
+                                )
+                            else:
+                                model_units.append(unit)
         partition_units = tuple(model_units)
         prefilter_mode = validate_prefilter_mode(
             request.policy.prefilter_mode
@@ -5053,6 +5215,12 @@ class SourceUnitCharterRuleExtraction:
                 candidates,
             )
         )
+        outcomes, candidates = self._filter_v1_excluded_rule_scopes(
+            request,
+            units,
+            outcomes,
+            candidates,
+        )
         outcomes, candidates = (
             self._drop_plan_backed_subject_requirement_candidates(
                 outcomes,
@@ -5081,6 +5249,166 @@ class SourceUnitCharterRuleExtraction:
             ]
         )
         return outcomes, candidates
+
+    def _filter_v1_excluded_rule_scopes(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        outcomes: list[RuleUnitOutcome],
+        candidates: list[dict[str, Any]],
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        policy_version = self.v1_admission_scope_policy_version
+        if policy_version != V1_ADMISSION_SCOPE_POLICY_VERSION_V2:
+            return outcomes, candidates
+        units_by_id = {unit.unit_id: unit for unit in units}
+        filtered_candidates: list[dict[str, Any]] = []
+        removed_by_unit: dict[str, list[str]] = {}
+        affected_units: set[str] = set()
+        for candidate in candidates:
+            source_unit_id = str(
+                candidate.get("source_unit_id") or ""
+            )
+            normalized_rule = candidate.get("normalized_rule")
+            unit = units_by_id.get(source_unit_id)
+            if not isinstance(normalized_rule, Mapping) or unit is None:
+                filtered_candidates.append(candidate)
+                continue
+            result = filter_rule_v1_scope(
+                normalized_rule,
+                policy_version=policy_version,
+            )
+            if result.removed_scope_names:
+                affected_units.add(source_unit_id)
+                removed = removed_by_unit.setdefault(
+                    source_unit_id,
+                    [],
+                )
+                for name in result.removed_scope_names:
+                    if name and name not in removed:
+                        removed.append(name)
+            if result.rule is None:
+                continue
+            if not result.removed_scope_names:
+                filtered_candidates.append(candidate)
+                continue
+            rebuilt_rule = dict(result.rule)
+            rebuilt_rule.pop("scope", None)
+            rebuilt = self._candidate_for_rule(
+                request,
+                unit,
+                rebuilt_rule,
+            )
+            rebuilt["source_priority"] = candidate.get(
+                "source_priority"
+            )
+            filtered_candidates.append(rebuilt)
+
+        candidates_by_unit: dict[str, list[dict[str, Any]]] = {}
+        for candidate in filtered_candidates:
+            candidates_by_unit.setdefault(
+                str(candidate.get("source_unit_id") or ""),
+                [],
+            ).append(candidate)
+
+        filtered_outcomes: list[RuleUnitOutcome] = []
+        for outcome in outcomes:
+            unit_candidates = candidates_by_unit.get(
+                outcome.unit_id,
+                [],
+            )
+            remaining_rules = tuple(
+                dict(candidate["normalized_rule"])
+                for candidate in unit_candidates
+                if isinstance(candidate.get("normalized_rule"), dict)
+            )
+            filtered_advisories = []
+            advisories_changed = False
+            for advisory in outcome.advisories:
+                filtered_advisory = filter_advisory_v1_scope(
+                    advisory,
+                    policy_version=policy_version,
+                )
+                if filtered_advisory is None:
+                    advisories_changed = True
+                    continue
+                if filtered_advisory != dict(advisory):
+                    advisories_changed = True
+                filtered_advisories.append(filtered_advisory)
+            if advisories_changed:
+                affected_units.add(outcome.unit_id)
+            if outcome.unit_id not in affected_units:
+                filtered_outcomes.append(outcome)
+                continue
+
+            remaining_advisories = tuple(filtered_advisories)
+            disposition = outcome.disposition
+            review_note = outcome.review_note
+            failure_code = outcome.failure_code
+            failure_message = outcome.failure_message
+            if (
+                disposition in {"RULE", "ADVISORY"}
+                and not remaining_rules
+                and not remaining_advisories
+            ):
+                disposition = "OUT_OF_V1_SCOPE"
+                review_note = (
+                    "该来源单元仅包含 V1 不支持的艺术类或定向类招生"
+                    "范围，已跳过。"
+                )
+                failure_code = ""
+                failure_message = ""
+            elif disposition == "RULE" and not remaining_rules:
+                disposition = (
+                    "ADVISORY" if remaining_advisories else (
+                        "OUT_OF_V1_SCOPE"
+                    )
+                )
+            elif disposition == "ADVISORY" and not remaining_advisories:
+                disposition = "RULE" if remaining_rules else (
+                    "OUT_OF_V1_SCOPE"
+                )
+            evidence = tuple(
+                dict(item)
+                for rule in remaining_rules
+                for item in rule.get("evidence") or ()
+                if isinstance(item, Mapping)
+            )
+            removed_names = removed_by_unit.get(outcome.unit_id, [])
+            normalization_events = (
+                *outcome.normalization_events,
+                {
+                    "kind": V1_SCOPE_EXCLUSION_NORMALIZATION_EVENT,
+                    "policy_version": policy_version,
+                    "art_special_major_roster_version": (
+                        ART_SPECIAL_MAJOR_ROSTER_VERSION
+                    ),
+                    "removed_scope_names": list(removed_names),
+                },
+            )
+            filtered_outcomes.append(
+                RuleUnitOutcome(
+                    unit_id=outcome.unit_id,
+                    disposition=disposition,
+                    rules=remaining_rules,
+                    evidence=evidence,
+                    review_note=review_note,
+                    failure_code=failure_code,
+                    failure_message=failure_message,
+                    attempt_count=outcome.attempt_count,
+                    split_depth=outcome.split_depth,
+                    advisories=remaining_advisories,
+                    global_health_prerequisites=(
+                        outcome.global_health_prerequisites
+                    ),
+                    disposition_source=(
+                        policy_version
+                        if disposition == "OUT_OF_V1_SCOPE"
+                        else outcome.disposition_source
+                    ),
+                    normalization_events=normalization_events,
+                )
+            )
+        return filtered_outcomes, filtered_candidates
 
     def _checkpoint_identity(
         self,

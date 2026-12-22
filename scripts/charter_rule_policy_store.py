@@ -7,6 +7,12 @@ from psycopg.types.json import Jsonb
 
 
 _ZERO_SHA256 = "0" * 64
+SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS = frozenset(
+    {
+        "source-unit-v3",
+        "source-unit-v4",
+    }
+)
 
 POLICY_COLUMNS = (
     "policy_version",

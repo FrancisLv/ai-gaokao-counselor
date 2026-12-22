@@ -51,6 +51,90 @@ class EnrollmentPlanSupportTests(unittest.TestCase):
 
         self.assertEqual(support.v1_supported_plan_rows([row]), [])
 
+    def test_directed_admission_is_a_distinct_unsupported_type(self) -> None:
+        self.assertEqual(
+            support.classify_plan_program_type(
+                "（定向就业）（师范）"
+            ),
+            support.PLAN_PROGRAM_DIRECTED_SPECIAL,
+        )
+        self.assertEqual(
+            support.classify_plan_program_type(
+                "（地方优师计划）"
+            ),
+            support.PLAN_PROGRAM_DIRECTED_SPECIAL,
+        )
+        self.assertEqual(
+            support.classify_plan_program_type(
+                "",
+                major_name="临床医学（定向）",
+            ),
+            support.PLAN_PROGRAM_DIRECTED_SPECIAL,
+        )
+        self.assertNotIn(
+            support.PLAN_PROGRAM_DIRECTED_SPECIAL,
+            support.V1_SUPPORTED_PLAN_PROGRAM_TYPES,
+        )
+
+    def test_art_and_sports_categories_are_classified_as_unsupported(
+        self,
+    ) -> None:
+        art = plan_row(
+            "（L艺术类）",
+            "11",
+            "视觉传达设计",
+            support.PLAN_PROGRAM_NORMAL,
+        )
+        art["category"] = "艺术类（历史）"
+        art["batch"] = "艺术类本科批"
+        sports = plan_row(
+            "（W体育类）",
+            "12",
+            "体育教育",
+            support.PLAN_PROGRAM_NORMAL,
+        )
+        sports["category"] = "体育类（物理）"
+        sports["batch"] = "体育类本科批"
+
+        self.assertEqual(
+            support.resolved_plan_program_type(art),
+            support.PLAN_PROGRAM_ART_SPECIAL,
+        )
+        self.assertEqual(
+            support.resolved_plan_program_type(sports),
+            support.PLAN_PROGRAM_SPORTS_SPECIAL,
+        )
+        self.assertEqual(
+            support.v1_supported_plan_rows([art, sports]),
+            [],
+        )
+
+    def test_ordinary_plan_keeps_art_or_sports_named_majors(self) -> None:
+        rows = [
+            {
+                **plan_row(
+                    "（Y05）",
+                    "27",
+                    "广播电视编导",
+                    support.PLAN_PROGRAM_NORMAL,
+                ),
+                "category": "历史类",
+                "batch": "本科批",
+            },
+            {
+                **plan_row(
+                    "（106）",
+                    "28",
+                    "体育经济与管理",
+                    support.PLAN_PROGRAM_NORMAL,
+                ),
+                "category": "物理类",
+                "batch": "本科批",
+            },
+        ]
+
+        self.assertEqual(len(support.v1_supported_plan_rows(rows)), 2)
+
 
 def plan_row(
     major_group: str,

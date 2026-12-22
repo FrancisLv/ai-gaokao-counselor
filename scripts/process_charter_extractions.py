@@ -4113,6 +4113,15 @@ def load_reextraction_source_units(
     )
 
 
+def resolve_source_unit_reextraction(extraction_version: str):
+    selected = resolve_extraction_version(
+        str(extraction_version or SOURCE_UNIT_EXTRACTION_VERSION_V3)
+    )
+    if selected.extraction_version not in SOURCE_UNIT_EXTRACTION_VERSIONS:
+        raise ValueError("REEXTRACTION_EXTRACTION_VERSION_UNSUPPORTED")
+    return selected
+
+
 def process_source_unit_reextraction(
     args: argparse.Namespace,
     stub,
@@ -4200,9 +4209,13 @@ def process_source_unit_reextraction(
         separators=(",", ":"),
         sort_keys=True,
     )
-    result = resolve_extraction_version(
-        SOURCE_UNIT_EXTRACTION_VERSION_V3
-    ).extractor.extract(
+    selected_reextraction = resolve_source_unit_reextraction(
+        str(
+            job.get("extraction_version")
+            or SOURCE_UNIT_EXTRACTION_VERSION_V3
+        )
+    )
+    result = selected_reextraction.extractor.extract(
         CharterRuleExtractionRequest(
             charter=ParsedCharter(
                 source_revision_id=str(job["revision_id"]),

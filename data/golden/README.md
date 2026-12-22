@@ -89,6 +89,52 @@ Prompt v11 / Schema v8@v1 / source-units-v5 / hard-cues-v5`，并明确记录预
 质量通过；逐条确认与签核记录见
 [`charter-rule-extraction-hunan-2025-v0.6.0-review.md`](charter-rule-extraction-hunan-2025-v0.6.0-review.md)。
 
+当前特殊计划说明性条款优化已签字数据集：
+
+```text
+charter-rule-extraction-hunan-2025-v0.7.0/
+  cases.jsonl
+  manifest.json
+```
+
+该版本保留 v0.6.0 的 33 条用例，新增 4 条，共 37 条（`DEBUG=24`、
+`HOLDOUT=13`）。其中 035、036、037 验证定向培养、地方优师计划、就业区县、
+费用补助和录取后履约说明不形成资格规则，预期 `NOT_RELEVANT`；038 验证
+“优师计划 + 只招男生”等明确限制继续由既有确定性 V1 门禁判为
+`OUT_OF_V1_SCOPE`，不生成普通资格规则。
+
+manifest 固定 `Prompt v12 / hard-cues-v5 / 预筛 Prompt v4`。该版本
+`owner_status=SIGNED_OFF`、`immutable=true`，Francis 于 2026-12-22 完成签署；
+随后已在 `rel_charter_extract_2025_v29` 上完成真实 golden 评测（37/37 通过，
+`gate_status=PASS`，评测证明 `chre_eval_69046bc0416abe4a91c26b09`）；尚未切换
+ACTIVE policy。逐条确认与签核记录见
+[`charter-rule-extraction-hunan-2025-v0.7.0-review.md`](charter-rule-extraction-hunan-2025-v0.7.0-review.md)。
+原 `charter-rule-extraction-hunan-2025-v0.7.0-draft/` 保留为不可变草稿。
+
+当前 V1 招生域与录取后提醒签核数据集：
+
+```text
+charter-rule-extraction-hunan-2025-v0.8.0/
+  cases.jsonl
+  manifest.json
+```
+
+该版本在 v0.7.0 的 37 条基础上新增 6 条，共 43 条（`DEBUG=28`、
+`HOLDOUT=15`）。全部用例使用 `source-unit-v4`，在调用模型前确定性关闭纯艺术、
+体育和定向招生单元；混合范围只删除范围外专业并保留普通范围。重庆师范大学第六、
+第七条三处定向内容从 `NOT_RELEVANT` 改为 `OUT_OF_V1_SCOPE`，第十一条第 2 项
+普通专业色觉限制保持不变；第十九条的录取后专业分流语种要求和公共基础外语教学
+安排按 `LANGUAGE` 提醒处理，不生成录取前硬规则。
+
+manifest 固定 `source-unit-v4 / Prompt v13 / Schema v8@v1 / source-units-v5 /
+hard-cues-v5 / 预筛 Prompt v4`。正式版本
+`owner_status=SIGNED_OFF`、`immutable=true`，Francis 于 2026-12-22 完成签署；
+`cases_sha256=b4754b1fae5cf5a72b1c96921edc0ed2093c8dd6583c69d411b154c79c9c666b`，
+`dataset_sha256=12eedd5f8184dc2623ed1f62a7aca0d178a79cb5858ef141ff2e42c3b6984134`。
+逐条说明与签核记录见
+[`charter-rule-extraction-hunan-2025-v0.8.0-review.md`](charter-rule-extraction-hunan-2025-v0.8.0-review.md)。
+原 `charter-rule-extraction-hunan-2025-v0.8.0-draft/` 保留为不可变未签核草稿。
+
 配套省份规则集映射草稿：
 
 ```text

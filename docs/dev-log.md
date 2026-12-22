@@ -13853,3 +13853,236 @@ release `rel_charter_extract_2025_v28`，完成六服务部署和一个真实 EN
   “不启用预筛时批次”“不启用预筛时预计费用”“预计节省”。
 - 验证：规则审核页组件测试 50 项通过；`npm --prefix frontend test` 31 个文件、
   254 项通过；`npm --prefix frontend run build` 通过。
+
+## 444. 特殊计划说明性条款的规则抽取语义修复（草稿）
+
+**日期与范围**：2026-12-22。定位重庆师范大学 2025 年普通本科招生章程第六条、
+第七条被主模型返回 `UNSUPPORTED/RULE_MODEL_UNSUPPORTED` 的问题，并准备待签核的
+Prompt v12 / 预筛 v4 优化。本轮不修改数据库、不创建配置 release 或 rollout
+policy、不部署服务，也不修改已签核 v0.6.0 与现行 v3 ACTIVE policy。
+
+### 问题与根因
+
+- 第六条、第七条及第七条第二段分别为定向培养计划、地方优师计划的培养方式/批次/
+  就业区县/费用补助，以及录取后签订协议、拒签后果和违约责任；没有可由受控画像
+  字段判断的报考资格条件。
+- 当前预筛 Prompt v3 对“优师计划”“录取资格”“协议”等词存在保守送主模型倾向；
+  主抽取 Prompt v11 又要求没有受控字段可表达条件时返回 `UNSUPPORTED`，模型错误
+  地把“特殊计划专业组/代码需后续省份招生计划映射”当成本阶段无法抽取的理由。
+- 这是 `NOT_RELEVANT` 与 `UNSUPPORTED` 的语义边界错误：规则抽取阶段只判断学校级
+  资格规则，省份、科类、批次、专业组和招生计划映射在规则集阶段完成。
+
+### 设计取舍与 V1 边界
+
+- 预筛 Prompt v4 增加计划/培养/履约说明与报考资格限制的区分：只有前者时允许
+  `SAFE_SKIP`；出现户籍、生源地、学籍、性别、选考科目、体检、外语语种、单科
+  成绩或只招/限招/限报/不得报考等条件时必须 `EXTRACT`。
+- 主抽取 Prompt v12 明确规定：不存在面向考生的资格条件时返回 `NOT_RELEVANT`，
+  不得因专业组/代码需后续映射返回 `UNSUPPORTED`；只有确有资格条件但受控画像
+  字段无法表达时才返回 `UNSUPPORTED`。
+- 既有 V1 门禁不变：省属/地方公费师范生、优师计划若明确出现只招、定向就业、
+  签订协议、任教服务或单独院校专业组限制，仍在调用模型前判为
+  `OUT_OF_V1_SCOPE`。新增黄金用例 `prefilter-038` 从原先错误的 `RULE` 预期修正为
+  `OUT_OF_V1_SCOPE`，验证边界没有被静默放宽。
+- 不把审核员人工处理设为常规路径，也不覆盖已签核 v0.6.0、Prompt v11、预筛 v3
+  或 v27/v28 配置。
+
+### 实现与黄金草稿
+
+- 新增版本化预筛 Prompt v4、主抽取 Prompt v12、重抽 Prompt v13 文案并加入新配置
+  release 的注册逻辑；保留现网默认 v3/v11，因此未切换前行为不变。重抽 v13 本轮
+  仅预留注册，不改网关现存的重抽版本绑定。
+- 真实评测脚本按数据集版本选择契约：v0.5 使用 Prompt v5、`hard-cues-v4`，
+  v0.6 使用 Prompt v11、预筛 v3，v0.7 使用 Prompt v12、预筛 v4，均使用
+  `hard-cues-v5`。
+- 新增待签核
+  `data/golden/charter-rule-extraction-hunan-2025-v0.7.0-draft/`，共 37 条
+  （`DEBUG=24`、`HOLDOUT=13`）：
+  - 035、036、037：重庆师范大学第六条、第七条两段说明性内容，预期
+    `NOT_RELEVANT`、无规则；
+  - 038：优师计划中的明确性别限制，预期由 V1 门禁判为 `OUT_OF_V1_SCOPE`、
+    无规则。
+- v0.7 草稿哈希：
+  - `cases_sha256 = eb616166dd81b1aae83b165e6dad482b1ab54ed8b78a1a4a816f1ab58f1fc655`
+  - `dataset_sha256 = 9d4420af4fff88e1a959677ea8d394542623ac8385611f87a31c3e6e52c4d33a`
+
+### 验证与当前状态
+
+- Prompt/种子/预筛定向测试 15 项通过，并精确校验旧 v3/v11/v12 文案摘要未变化；
+- 黄金加载器测试 20 项、真实评测契约测试 13 项通过；
+- v0.7 离线 fixture 37/37 无失败：
+  - 035、036、037 最终均 `NOT_RELEVANT`、0 规则；
+  - 038 最终为 `OUT_OF_V1_SCOPE`、0 规则；
+  - `gate_status=BLOCKED_PENDING_SIGNOFF`，未冒充正式质量证明；
+- 当前仍为 v0.6.0 / Prompt v11 / 预筛 v3，未执行付费真实评测、未发布 v29、
+  未切换 ACTIVE policy、未推送或部署。
+
+## 445. 特殊计划说明性条款数据集 v0.7.0 正式签核
+
+**日期与范围**：2026-12-22。按 Francis 确认，将
+`charter-rule-extraction-hunan-2025-v0.7.0-draft` 复制为独立不可变签字版本
+`charter-rule-extraction-hunan-2025-v0.7.0`，将 `owner_status` 从
+`PENDING_SIGNOFF` 更新为 `SIGNED_OFF`，记录
+`signed_off_at=2026-12-22T21:31:24+08:00`。本次只完成数据与文档签核，不创建
+配置 release、不执行真实评测、不修改 ACTIVE policy、不部署。
+
+- 正式版本保留 37 条用例（`DEBUG=24`、`HOLDOUT=13`），主抽取 Prompt v12、
+  预筛 Prompt v4、`hard-cues-v5`。
+- 正式版本哈希：
+  - `cases_sha256 = eb616166dd81b1aae83b165e6dad482b1ab54ed8b78a1a4a816f1ab58f1fc655`
+  - `dataset_sha256 = 406c3ea4aaeb323b8500341621a016d9ea1c9933bf6bd3a8e7a922e9e93e6ae6`
+- `v0.7.0-draft` 保留原样：
+  `owner_status=PENDING_SIGNOFF`、
+  `dataset_sha256=9d4420af4fff88e1a959677ea8d394542623ac8385611f87a31c3e6e52c4d33a`。
+- 已签字 `v0.6.0`、Prompt v11、预筛 v3 及 v27/v28 配置均未修改。
+- 签核记录：
+  `data/golden/charter-rule-extraction-hunan-2025-v0.7.0-review.md`。
+
+## 446. 配置 release v29、v0.7.0 真实评测与 v4 影子批次
+
+**日期与范围**：2026-12-22。为预筛 Prompt v4 / 主抽取 Prompt v12 创建并发布
+`rel_charter_extract_2025_v29`，执行已签核 v0.7.0 真实 golden 评测并写入不可变
+评测证明，再运行重庆师范大学真实 v4 SHADOW 批次。尚未写入影子证明/预筛质量证明，
+未创建 v4 ENABLED policy，未切换当前 ACTIVE policy，也未部署服务。
+
+### 数据库保护与 v29 配置
+
+- 修改前完整备份验收库：
+  `/private/tmp/ai-gaokao-prefilter-v4-predeploy-20261222.dump`（36M），
+  `pg_restore --list` 校验可读，SHA-256
+  `3d7bc16820ff46f3e732cae4f9a6cde581b0968f0da8696ee7f398c8deb4f951`。
+- 以 `STAGING` 创建 `rel_charter_extract_2025_v29`，复制 v28 的 18 个 Prompt、
+  12 个 Schema、6 个角色路由、2 个模型白名单和 1 个地区目录，再运行
+  `scripts/seed_llm_release.py` 注册：
+  - `m8_rule_extract_units@v12`
+  - `m8_rule_prefilter_units@v4`
+  - `m8_rule_reextract_units@v13`
+- 发布前核对：v29 为 21 个 Prompt、12 个 Schema、6 个角色路由、2 个模型白名单、
+  1 个地区目录和 32 个画像字段；与 v28 的差异只有上述 3 个 Prompt，路由/Schema/
+  白名单/地区目录差异均为 0。核对通过后将 v29 发布为 `PUBLISHED`。
+
+### 真实 golden 评测
+
+- 使用 `charter-rule-extraction-hunan-2025-v0.7.0`（37 条，`DEBUG=24`、
+  `HOLDOUT=13`）在 v29 上执行真实评测，报告位于
+  `/private/tmp/charter-rule-extraction-hunan-2025-v0.7.0-real-eval-v29-20261222.json`。
+- 结果：`gate_status=PASS`、`quality_mode=REAL_MODEL`、
+  `authoritative_quality=true`，37/37 通过、失败和 critical 失败均为 0；
+  `hard_recall=1.0`、`hard_precision=1.0`、`high_risk_recall=1.0`，范围/证据/
+  单元闭合准确率均为 1.0，越界、不可定位证据和未闭合单元均为 0。
+- 预筛 55 个 `SAFE_SKIP`、31 个 `EXTRACT`，假安全跳过、漏规则、漏证据均为 0；
+  78 次调用、实际费用 100,286 microUSD（约 ¥0.7722），未知费用 0；评测 run
+  `d9c81096-1bb2-4344-93d5-bf9648fb1b5c`。
+- 不可变评测证明 `chre_eval_69046bc0416abe4a91c26b09` 已写入，报告 SHA-256
+  `69046bc0416abe4a91c26b09416abaf1f8d688f06e56933210271d7e21e123ad`。
+
+### v4 真实影子批次
+
+- `scripts/run_charter_rule_prefilter_shadow_batch.py` 原先硬编码只接受 v11/v3，
+  已改为只接受明确登记的版本对 `v11+v3` 或 `v12+v4`；错配版本对失败关闭，并增加
+  对应测试。
+- 创建非 ACTIVE 策略 `rule_extract_2025_c4_prefilter_v4_shadow_20261222`，绑定 v29、
+  Prompt v12、预筛 Prompt v4、`hard-cues-v5`、v0.7.0 评测证明和 SHADOW 模式；
+  当前 ACTIVE policy 未变化。
+- 对重庆师范大学真实导入 `charter_import_e06deff262d5bdf5` 运行影子批次
+  `b52f7f6e-25c4-48dc-b7d1-e2fb455a1588`，无处理失败；来源快照
+  `afc7fa60e8ce0c25fb12b0a0976639a7d7e68ab3784a9ddb41b813f4b42726e2`。
+- 58 个来源单元中 1 个 `OUT_OF_V1_SCOPE`、57 个进入预筛：47 个建议 `SAFE_SKIP`，
+  其中 41 个符合安全跳过条件、3 个低置信拒绝、3 个被确定性门禁覆盖。41 个安全
+  跳过候选全部为主模型 `NOT_RELEVANT`，候选/证据/提醒引用均为 0；错误安全跳过、
+  漏规则、漏证据、漏提醒和 critical diff 均为 0。
+- 旧批次中第六条、第七条三条 `UNSUPPORTED` 在新影子批次中全部为
+  `NOT_RELEVANT`；候选总数由 11（4 硬规则 + 7 `UNSUPPORTED`）降至 8（4 + 4），
+  保留的硬规则 4 条、提醒 3 条不变。
+- 影子报告：
+  `/private/tmp/charter-rule-prefilter-v4-shadow-diff-20261222.json`，
+  `diff_sha256=9a76e13b644ec5e24b1ca6b6bf4d6baeab17e297a935b98c588948685e02444b`；
+  中文核对清单：
+  `docs/charter-rule-prefilter-v4-shadow-review-20261222.md`。
+- 当前尚未写入不可变影子证明或预筛质量证明；等待 Francis 确认影子核对后继续。
+
+## 447. V1 招生域门禁与录取后语言提醒
+
+**日期与范围**：2026-12-22。按 Francis 确认和 ADR-0108，实现艺术类、体育类和
+定向类招生的 V1 范围外确定性门禁，并拆分招生计划类型；按 ADR-0109，同时将重庆
+师范大学第十九条的录取后分流语种要求和校级公共基础外语安排从录取前资格规则中
+拆出。本轮只完成代码、迁移文件和 v0.8.0-draft 黄金草稿；不应用迁移、不执行真实
+付费评测、不创建 rollout policy，不修改 v0.7.0、v28/v29 配置或当前 ACTIVE policy。
+
+### 问题与设计约束
+
+- 重庆师范大学第十一条第 1、3 项、第十二条和第十三条只点名音乐、舞蹈、美术和设计
+  专业，未出现联考/统考等关键词，导致第 1、12、13 条进入 `UNSUPPORTED`，第 3 项
+  形成色盲规则；第六、七条定向内容在 v0.7 被记为 `NOT_RELEVANT`。
+- V1 必须按招生类型而不是专业名称划界：湖南 2025 计划中存在以普通计划招生的
+  `广播电视编导`、`体育经济与管理`、`工业设计`、`服装设计与工程` 等专业，不能因
+  名称含“艺术/设计/体育”直接跳过。
+- 第十一条是混合条款：第 2 项化学、材料类、生物科学、生物技术色觉限制必须保留，
+  不能因为同一章程含艺术专业而整条关闭。
+- 第十九条第（一）项是健康软提醒；第（二）项“翻译专业在大类专业分流时考生语种
+  须为英语”发生在录取后，不是录取前报考资格；第（三）项“学校以英语作为公共基础
+  外语安排教学”是全校培养安排。旧结果把第（二）项生成为 `foreign_language` 硬
+  规则，把第（三）项判成 `UNSUPPORTED`，同时错误阻断了审核与覆盖账本。
+- 资格规则的判断基准是“是否影响考生能否报考、投档或录取”，而不是条款是否出现语种
+  或强制措辞。录取后语种与培养安排应保留为提醒，不得参与录取前资格过滤。
+
+### 实现
+
+- 新增 `scripts/charter_rule_v1_scope.py`：
+  - 版本化策略 `v1-admission-scope-v2`；
+  - 预筛/模型前识别纯定向、艺术、体育来源单元并标记 `OUT_OF_V1_SCOPE`，不调用模型；
+  - 使用精确、评审过的艺术特殊招生专业集；明确保护广播电视编导、戏剧影视文学、
+    体育经济与管理、工业设计、服装设计与工程、艺术设计学等普通批专业；
+  - 混合单元不在前置门禁整条关闭，抽取后删除艺术/定向范围；剩余普通范围保留，
+    否则改为 `OUT_OF_V1_SCOPE`；
+  - 保留普通专业规则证据并重新编译候选范围。
+- 新增 `scripts/charter_rule_admission_timing.py`（`admission-timing-v1`）：
+  - 在模型调用前识别没有录取前动作的录取后语种要求与校级公共外语安排；
+  - 第（二）项生成 1 条 `NAMED_MAJORS / LANGUAGE` 提醒，作用专业为“翻译”；
+  - 第（三）项生成 1 条 `ALL_MAJORS_EXPLICIT / LANGUAGE` 提醒，原文同一句同时
+    作为条件与范围证据，不再因为未点名专业返回 `UNSUPPORTED`；
+  - 出现“报考、投档、限招、只招、不予录取”等录取前动作时不会降级，继续保护
+    “翻译专业限招英语语种考生”等真实资格硬规则；
+  - 第（一）项继续保留 3 条 `HEALTH` 软提醒，不升级为硬规则。
+- 新增 `source-unit-v4` 并启用 `v1-admission-scope-v2` 与 `admission-timing-v1`；
+  `source-unit-v3` 保持旧行为，历史重放与回退不被静默改变。
+- 新增 `migrations/148_v1_admission_scope_plan_types.sql`：
+  - 计划类型增加 `DIRECTED_SPECIAL`、`ART_SPECIAL`、`SPORTS_SPECIAL`；
+  - 艺术/体育优先依据招生类别和批次分类，定向从原 `OTHER` 中拆分；
+  - 定向、艺术、体育不进入 V1 支持集合；中外合作、预科、民族班等原 `OTHER` 边界不变；
+  - 现有候选、规则投影和运行期 SQL 使用 `NORMAL/OTHER` 白名单，会自动排除新类型。
+- `enrollment_plan_support.py` 与迁移采用同一分类口径；真实评测契约支持 v0.8 的
+  `source-unit-v4 + Prompt v13`，隔离预筛影子运行器接受
+  `source-unit-v4 + Prompt v13 + 预筛 v4`。
+- 主抽取 Prompt v13 明确禁止把录取后分流、转学、培养安排写成 `RULE`，并补充校级
+  公共基础外语的 `ALL_MAJORS_EXPLICIT` 处理方式；Prompt v12 保持不变。
+- 重抽任务按 job 绑定的 `extraction_version` 执行；Go gateway 的审核 readiness、
+  来源单元处置和反馈重抽任务改为从批次关联的 rollout policy 读取
+  `extraction_version`，仅在无策略记录时回退 `source-unit-v3`，避免 v4 批次回退旧门禁。
+- 用户端和报告范围提示同步说明艺术/体育/定向不支持；后台招生计划类型标签新增
+  `DIRECTED_SPECIAL`、`ART_SPECIAL`、`SPORTS_SPECIAL` 的中文显示，不暴露内部枚举。
+- 新建 `data/golden/charter-rule-extraction-hunan-2025-v0.8.0-draft/`：
+  - 43 条（`DEBUG=28`、`HOLDOUT=15`）；
+  - 035–037 三条定向内容从 `NOT_RELEVANT` 改为 `OUT_OF_V1_SCOPE`；
+  - 新增艺术混合条款、音乐/舞蹈限制、体育特殊招生、普通批艺术命名专业保护、混合
+    规则范围过滤 5 条，以及第十九条录取后语种提醒 1 条；
+  - `cases_sha256=b4754b1fae5cf5a72b1c96921edc0ed2093c8dd6583c69d411b154c79c9c666b`；
+  - `dataset_sha256=ae2648597d15a53550300fe001ecbcc6debbdc42a45afbf6bd0409a59819df4a`；
+  - 契约固定为 `source-unit-v4 / Prompt v13 / 预筛 v4 / hard-cues-v5`，
+    `owner_status=PENDING_SIGNOFF`。
+
+### 验证与边界
+
+- `v0.8.0-draft` 离线 fixture 43/43 通过，`failed_case_ids=[]`，分区 `28/15`；
+  门禁为 `BLOCKED_PENDING_SIGNOFF`，不构成真实质量证明。
+- `v0.7.0` 在 `source-unit-v3` 下仍保持 37/37 通过，签核文件未修改。
+- 新增完整第十九条回归断言：0 条硬规则、0 条 `UNSUPPORTED`、5 条提醒
+  （3 条 `HEALTH` + 2 条 `LANGUAGE`），并验证两个录取后语种单元未调用主模型。
+- `make py-check py-test`：570 项通过，34 项真实库测试按离线模式跳过。
+- `make build check test`：Go 全仓构建、`sqlc` 生成一致性、vet 和单测全部通过。
+- `npm --prefix frontend test`：31 个文件、254 项通过；`npm --prefix frontend run
+  build` 通过。
+- 新增专项测试覆盖：纯定向/艺术/体育预筛前关闭、第十一条混合子项保留普通规则、
+  混合规则过滤艺术专业、普通计划艺术/体育命名专业不误伤、计划类型分类、录取后
+  语种提醒及 v3 兼容。
+- 迁移 148 尚未应用到验收库；未部署、未切换策略、未推送 GitHub。

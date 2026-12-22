@@ -968,6 +968,23 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                 result,
             )
 
+    def test_source_unit_reextraction_uses_bound_extraction_version(
+        self,
+    ) -> None:
+        selected = MODULE.resolve_source_unit_reextraction(
+            "source-unit-v4"
+        )
+
+        self.assertEqual(
+            selected.extraction_version,
+            "source-unit-v4",
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "REEXTRACTION_EXTRACTION_VERSION_UNSUPPORTED",
+        ):
+            MODULE.resolve_source_unit_reextraction("legacy-v1")
+
     def test_audit_findings_force_rules_in_the_chunk_to_manual_review(self) -> None:
         candidates = [
             {

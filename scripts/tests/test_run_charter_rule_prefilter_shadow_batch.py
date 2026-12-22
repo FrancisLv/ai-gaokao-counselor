@@ -172,6 +172,58 @@ class RunCharterRulePrefilterShadowBatchTests(unittest.TestCase):
         self.assertEqual(selection.prefilter_max_units_per_request, 32)
         self.assertTrue(selection.prefilter_repack_enabled)
 
+    def test_accepts_non_active_v4_shadow_policy(self) -> None:
+        selection = MODULE.validate_isolated_shadow_policy(
+            isolated_shadow_policy(
+                policy_version=(
+                    "rule_extract_2025_c4_prefilter_v4_shadow_20261222"
+                ),
+                prompt_version="v12",
+                prefilter_prompt_version="v4",
+            )
+        )
+
+        self.assertEqual(selection.prompt_version, "v12")
+        self.assertEqual(selection.prefilter_prompt_version, "v4")
+        self.assertEqual(selection.prefilter_mode, "SHADOW")
+
+    def test_accepts_v4_extraction_scope_policy(self) -> None:
+        selection = MODULE.validate_isolated_shadow_policy(
+            isolated_shadow_policy(
+                extraction_version="source-unit-v4",
+                prompt_version="v12",
+                prefilter_prompt_version="v4",
+            )
+        )
+
+        self.assertEqual(selection.extraction_version, "source-unit-v4")
+        self.assertEqual(selection.prefilter_prompt_version, "v4")
+
+    def test_accepts_v4_extraction_with_prompt_v13(self) -> None:
+        selection = MODULE.validate_isolated_shadow_policy(
+            isolated_shadow_policy(
+                extraction_version="source-unit-v4",
+                prompt_version="v13",
+                prefilter_prompt_version="v4",
+            )
+        )
+
+        self.assertEqual(selection.extraction_version, "source-unit-v4")
+        self.assertEqual(selection.prompt_version, "v13")
+        self.assertEqual(selection.prefilter_prompt_version, "v4")
+
+    def test_rejects_mixed_prompt_and_prefilter_versions(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_VERSION_PAIR_INVALID",
+        ):
+            MODULE.validate_isolated_shadow_policy(
+                isolated_shadow_policy(
+                    prompt_version="v12",
+                    prefilter_prompt_version="v3",
+                )
+            )
+
     def test_rejects_active_policy(self) -> None:
         with self.assertRaisesRegex(
             ValueError,
@@ -258,6 +310,26 @@ class RunCharterRulePrefilterShadowBatchTests(unittest.TestCase):
         )
         self.assertTrue(arguments["prefilter_repack_enabled"])
         self.assertEqual(arguments["batch_concurrency"], 4)
+
+    def test_builds_v4_shadow_batch_arguments(self) -> None:
+        arguments = MODULE.build_isolated_shadow_batch_arguments(
+            isolated_shadow_policy(
+                policy_version=(
+                    "rule_extract_2025_c4_prefilter_v4_shadow_20261222"
+                ),
+                prompt_version="v12",
+                prefilter_prompt_version="v4",
+            ),
+            config_release_id="rel_charter_extract_2025_v29",
+            created_by="prefilter-v4-shadow",
+        )
+
+        self.assertEqual(arguments["prompt_version"], "v12")
+        self.assertEqual(arguments["prefilter_prompt_version"], "v4")
+        self.assertEqual(
+            arguments["config_release_id"],
+            "rel_charter_extract_2025_v29",
+        )
 
     def test_detects_active_policy_change(self) -> None:
         MODULE.ensure_active_policy_unchanged(

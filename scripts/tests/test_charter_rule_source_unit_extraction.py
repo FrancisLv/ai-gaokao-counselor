@@ -8799,6 +8799,624 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(outcome.attempt_count, 3)
 
+    def test_v4_skips_pure_directed_art_and_sports_units_before_model(
+        self,
+    ) -> None:
+        cases = (
+            (
+                "第六条 小学教育（全科教师）专业纳入重庆市农村小学"
+                "全科教师定向培养计划，在本科提前批次录取。",
+                "定向培养计划",
+            ),
+            (
+                "1.音乐学、音乐表演专业发声器官及呼吸器官无疾病。",
+                "音乐学",
+            ),
+            (
+                "3.美术学、绘画、视觉传达设计、环境设计、服装与服饰"
+                "设计、数字媒体艺术、影视摄影与制作不招收色盲考生。",
+                "视觉传达设计",
+            ),
+            (
+                "第十二条 音乐表演专业仅招收声乐、钢琴、二胡方向的"
+                "考生。",
+                "音乐表演",
+            ),
+            (
+                "第十三条 舞蹈学、舞蹈表演专业只招收中国舞舞种。",
+                "中国舞",
+            ),
+            (
+                "第五条 体育类招生\n报考学校体育类专业的考生，需参加"
+                "生源省体育类专业统考。",
+                "体育类",
+            ),
+        )
+
+        for text, marker in cases:
+            with self.subTest(marker=marker):
+                model = ScriptedUnitModel(
+                    lambda _request: self.fail(
+                        "V1 范围外单元不应调用模型"
+                    )
+                )
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v4"
+                ).extractor.extract(
+                    source_unit_request(
+                        text,
+                        model,
+                        extraction_version="source-unit-v4",
+                        prompt_version=(
+                            MODULE.SOURCE_UNIT_PROMPT_VERSION_V13
+                        ),
+                        schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+                    )
+                )
+
+                self.assertTrue(result.succeeded, result.failure)
+                self.assertEqual(model.requests, [])
+                self.assertEqual(len(result.unit_outcomes), 1)
+                outcome = result.unit_outcomes[0]
+                self.assertEqual(
+                    outcome.disposition,
+                    "OUT_OF_V1_SCOPE",
+                )
+                self.assertEqual(outcome.failure_code, "")
+                self.assertIn(
+                    "V1_ADMISSION_SCOPE_EXCLUSION",
+                    {
+                        event.get("kind")
+                        for event in outcome.normalization_events
+                    },
+                )
+
+    def test_v4_mixed_article_skips_art_items_but_keeps_ordinary_rule(
+        self,
+    ) -> None:
+        text = (
+            "第四章 报考条件\n"
+            "第十一条 考生身体条件须符合《普通高等学校招生体检工作"
+            "指导意见》要求，学校部分专业报考条件如下：\n"
+            "1.音乐学、音乐表演专业发声器官及呼吸器官无疾病。\n"
+            "2.化学、材料类、生物科学、生物技术专业不招收色弱、"
+            "色盲考生。\n"
+            "3.美术学、绘画、视觉传达设计、环境设计、服装与服饰"
+            "设计、数字媒体艺术、影视摄影与制作不招收色盲考生。\n"
+            "第十二条 音乐表演专业仅招收钢琴、二胡方向的考生。\n"
+            "第十三条 舞蹈学、舞蹈表演专业只招收中国舞舞种。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "化学、材料类" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "模型不抽取。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "ordinary-color-vision",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": [
+                                    "化学",
+                                    "材料类",
+                                    "生物科学",
+                                    "生物技术",
+                                ],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision"
+                                ],
+                                "requirement": {
+                                    "kind": "FORBIDDEN_VALUES",
+                                    "field": (
+                                        "physical_exam.color_vision"
+                                    ),
+                                    "values": [
+                                        "COLOR_WEAK",
+                                        "COLOR_BLIND",
+                                    ],
+                                },
+                                "reason_code": (
+                                    "COLOR_VISION_RESTRICTED_MAJOR"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "普通专业色觉限制。",
+                    }
+                )
+            return {"units": units}
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v4",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V12,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        outcomes_by_text = {
+            unit.text: outcome
+            for unit, outcome in zip(
+                result.source_units.units,
+                result.unit_outcomes,
+                strict=True,
+            )
+        }
+        music_health = outcomes_by_text[
+            next(
+                text
+                for text in outcomes_by_text
+                if "发声器官" in text
+            )
+        ]
+        ordinary_vision = outcomes_by_text[
+            next(
+                text
+                for text in outcomes_by_text
+                if "化学、材料类" in text
+            )
+        ]
+        art_vision = outcomes_by_text[
+            next(
+                text
+                for text in outcomes_by_text
+                if "美术学、绘画" in text
+            )
+        ]
+        music_direction = outcomes_by_text[
+            next(
+                text
+                for text in outcomes_by_text
+                if "音乐表演专业仅招收" in text
+            )
+        ]
+        dance = outcomes_by_text[
+            next(
+                text
+                for text in outcomes_by_text
+                if "中国舞舞种" in text
+            )
+        ]
+
+        self.assertEqual(
+            music_health.disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertEqual(
+            art_vision.disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertEqual(
+            music_direction.disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertEqual(dance.disposition, "OUT_OF_V1_SCOPE")
+        self.assertEqual(ordinary_vision.disposition, "RULE")
+        requested_text = "\n".join(
+            unit.text
+            for request in model.requests
+            for unit in request.units
+        )
+        self.assertNotIn("发声器官", requested_text)
+        self.assertNotIn("美术学、绘画", requested_text)
+        self.assertNotIn("中国舞舞种", requested_text)
+
+    def test_v4_filters_art_scope_from_mixed_extracted_rule(self) -> None:
+        text = (
+            "第一条 外语要求\n"
+            "软件工程、视觉传达设计专业外语语种限英语。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "软件工程" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "标题或引导语。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "software-and-visual-english",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": [
+                                    "软件工程",
+                                    "视觉传达设计",
+                                ],
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "软件工程",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                                "role": "MAJOR_SCOPE",
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "视觉传达设计",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                                "role": "MAJOR_SCOPE",
+                                            }
+                                        ],
+                                    },
+                                ],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "requirement": {
+                                    "kind": "ALLOWED_VALUES",
+                                    "field": "foreign_language",
+                                    "values": ["英语"],
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_REQUIREMENT"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "外语语种限制。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v4",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V12,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        rule = result.candidates[0]["normalized_rule"]
+        self.assertEqual(rule["major_names"], ["软件工程"])
+        self.assertEqual(
+            [
+                item["source_name"]
+                for item in rule["major_scope_items"]
+            ],
+            ["软件工程"],
+        )
+        rule_outcome = next(
+            outcome
+            for outcome in result.unit_outcomes
+            if outcome.disposition == "RULE"
+        )
+        self.assertTrue(
+            any(
+                event.get("kind")
+                == "V1_ADMISSION_SCOPE_EXCLUSION"
+                for event in rule_outcome.normalization_events
+            )
+        )
+        self.assertEqual(
+            rule_outcome.normalization_events[-1][
+                "removed_scope_names"
+            ],
+            ["视觉传达设计"],
+        )
+
+    def test_v4_post_admission_language_notices_skip_model(
+        self,
+    ) -> None:
+        cases = (
+            (
+                "（二）外国语言文学类中的翻译专业，在大类专业分流时"
+                "考生语种须为英语。",
+                "NAMED_MAJORS",
+                ["翻译"],
+            ),
+            (
+                "（三）学校以英语作为公共基础外语安排教学。",
+                "ALL_MAJORS_EXPLICIT",
+                [],
+            ),
+        )
+
+        for text, expected_scope, expected_majors in cases:
+            with self.subTest(scope=expected_scope):
+                model = ScriptedUnitModel(
+                    lambda _request: self.fail(
+                        "录取后语言安排不应调用主模型"
+                    )
+                )
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v4"
+                ).extractor.extract(
+                    source_unit_request(
+                        text,
+                        model,
+                        extraction_version="source-unit-v4",
+                        prompt_version=(
+                            MODULE.SOURCE_UNIT_PROMPT_VERSION_V13
+                        ),
+                        schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+                    )
+                )
+
+                self.assertTrue(result.succeeded, result.failure)
+                self.assertEqual(model.requests, [])
+                self.assertEqual(result.candidates, ())
+                self.assertEqual(len(result.unit_outcomes), 1)
+                outcome = result.unit_outcomes[0]
+                self.assertEqual(outcome.disposition, "ADVISORY")
+                self.assertEqual(len(outcome.advisories), 1)
+                advisory = outcome.advisories[0]
+                self.assertEqual(advisory["kind"], "LANGUAGE")
+                self.assertEqual(
+                    advisory["scope_basis"],
+                    expected_scope,
+                )
+                self.assertEqual(
+                    advisory["major_names"],
+                    expected_majors,
+                )
+                self.assertEqual(
+                    outcome.disposition_source,
+                    MODULE.POST_ADMISSION_LANGUAGE_ADVISORY_DISPOSITION_SOURCE,
+                )
+
+    def test_v4_article_nineteen_keeps_five_advisories_without_rules(
+        self,
+    ) -> None:
+        text = (
+            "第十九条 根据专业特点、行业需求和培养目标：\n"
+            "（一）报考师范专业的考生，还应参考相关省市教师资格认定的"
+            "体检标准，如身体健康状况不符合相关要求的，建议谨慎报考；"
+            "口吃的考生建议谨慎报考师范类专业；考生因身体受限不宜就读"
+            "的专业，建议谨慎报考。\n"
+            "（二）外国语言文学类中的翻译专业，在大类专业分流时"
+            "考生语种须为英语。\n"
+            "（三）学校以英语作为公共基础外语安排教学。"
+        )
+
+        def respond(request):
+            model_texts = [unit.text for unit in request.units]
+            self.assertFalse(
+                any("大专业分流" in item for item in model_texts)
+            )
+            self.assertFalse(
+                any("公共基础外语" in item for item in model_texts)
+            )
+            self.assertEqual(len(request.units), 2)
+            introduction = next(
+                unit
+                for unit in request.units
+                if "根据专业特点" in unit.text
+            )
+            health = next(
+                unit for unit in request.units if "口吃" in unit.text
+            )
+            return {
+                "units": [
+                    {
+                        "unit_id": introduction.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "advisories": [],
+                        "review_note": "引导语不形成资格规则。",
+                    },
+                    {
+                        "unit_id": health.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": (
+                                    "报考师范专业的考生，还应参考相关省市"
+                                    "教师资格认定的体检标准，如身体健康"
+                                    "状况不符合相关要求的，建议谨慎报考"
+                                ),
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["师范专业"],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": health.unit_id,
+                                        "quote": health.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": health.unit_id,
+                                        "quote": health.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            },
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": (
+                                    "口吃的考生建议谨慎报考师范类专业"
+                                ),
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["师范类专业"],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": health.unit_id,
+                                        "quote": health.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": health.unit_id,
+                                        "quote": health.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            },
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": (
+                                    "考生因身体受限不宜就读的专业，"
+                                    "建议谨慎报考"
+                                ),
+                                "scope_basis": "POLICY_SCOPED",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": health.unit_id,
+                                        "quote": health.text,
+                                        "role": "CONDITION",
+                                    },
+                                ],
+                            },
+                        ],
+                        "review_note": "保留三项健康风险提醒。",
+                    },
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v4",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V13,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(result.candidates, ())
+        self.assertNotIn(
+            "UNSUPPORTED",
+            {outcome.disposition for outcome in result.unit_outcomes},
+        )
+        self.assertNotIn(
+            "RULE",
+            {outcome.disposition for outcome in result.unit_outcomes},
+        )
+        advisories = [
+            advisory
+            for outcome in result.unit_outcomes
+            for advisory in outcome.advisories
+        ]
+        self.assertEqual(len(advisories), 5)
+        self.assertEqual(
+            {
+                kind: sum(
+                    advisory["kind"] == kind
+                    for advisory in advisories
+                )
+                for kind in ("HEALTH", "LANGUAGE")
+            },
+            {"HEALTH": 3, "LANGUAGE": 2},
+        )
+
+    def test_v3_preserves_previous_directed_scope_behavior(self) -> None:
+        text = (
+            "第六条 小学教育（全科教师）专业纳入重庆市农村小学"
+            "全科教师定向培养计划。\n"
+        )
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "旧版本由模型处置。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v3",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(
+            result.unit_outcomes[0].disposition,
+            "NOT_RELEVANT",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

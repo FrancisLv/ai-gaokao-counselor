@@ -5627,7 +5627,7 @@ function parseDiagnosticLocation(
               />
               <span>
                 <strong>超出 V1 范围</strong>
-                <small>属于艺术、体育等当前 V1 普通本科范围外条款</small>
+                <small>属于艺术、体育、定向等当前 V1 普通本科范围外条款</small>
               </span>
             </label>
             <label class="feedback-reason-option">

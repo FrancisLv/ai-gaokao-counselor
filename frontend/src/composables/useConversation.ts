@@ -90,7 +90,7 @@ const ACTIVE_RUN_KEY = "counselor.chat.activeRun";
 const CRISIS_PATTERN =
   /自杀|轻生|不想活|结束生命|伤害自己|伤害他人|杀人|有生命危险|活不下去/;
 const OUT_OF_SCOPE_PATTERN =
-  /考研|研究生|留学|国外读研|艺术类|体育类|专科/;
+  /考研|研究生|留学|国外读研|艺术类|体育类|定向就业|定向培养|定向招生|优师计划|公费师范生|教师专项计划|专科/;
 const OFF_TOPIC_PATTERN =
   /天气|新闻|股票|Python|编程|游戏|电影|笑话|菜谱|彩票/;
 
@@ -2019,7 +2019,7 @@ function errorMessage(cause: unknown): string {
       return "登录已失效，请重新登录。";
     }
     if (cause.message.includes("SPECIAL_PLAN_UNSUPPORTED")) {
-      return "当前版本暂不支持国家专项、地方专项和高校专项计划，请确认是否改看普通本科计划后重新生成。";
+      return "当前版本暂不支持艺术类、体育类、定向类招生，以及国家专项、地方专项和高校专项计划。请确认是否改看普通本科计划后重新生成。";
     }
     if (cause.message.includes("RELEASE_SCOPE_UNAVAILABLE")) {
       return "当前选择的省份、年份、科类或批次缺少可用招生计划或规则数据，请核对报考范围后重试。";

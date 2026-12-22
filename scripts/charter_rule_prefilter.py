@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from canonical_json import jsonable, sha256_json as canonical_sha256_json
 from charter_rule_policy_store import (
+    SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS,
     insert_policy_row,
     load_active_policy_row,
     policy_payload_from_active,
@@ -25,7 +26,8 @@ from charter_rule_source_units import supports_graded_hard_cues
 RULE_PREFILTER_ROLE = "rule_prefilter"
 RULE_PREFILTER_PROMPT_KEY = "m8_rule_prefilter_units"
 RULE_PREFILTER_PROMPT_VERSION = "v3"
-PREFILTER_GRADED_HARD_CUE_PROMPT_VERSIONS = frozenset({"v3"})
+RULE_PREFILTER_PROMPT_VERSION_V4 = "v4"
+PREFILTER_GRADED_HARD_CUE_PROMPT_VERSIONS = frozenset({"v3", "v4"})
 RULE_PREFILTER_SCHEMA_KEY = "m8_rule_prefilter_units_v2"
 RULE_PREFILTER_SCHEMA_VERSION = "v1"
 RULE_PREFILTER_ROUTE_VERSION = "rule-prefilter-deepseek-flash-v1"
@@ -311,6 +313,8 @@ class _PrefilterActivationEvidence:
     shadow_batch_id: str
     shadow_review_sha256: str
     hard_cue_inventory_version: str
+    extraction_versions: tuple[str, ...]
+    extraction_prompt_version: str
 
     def binding_complete(self) -> bool:
         return bool(
@@ -431,6 +435,12 @@ def _resolve_prefilter_activation_evidence(
             if isinstance(eval_evidence, Mapping)
             else {}
         )
+        eval_identity = eval_mapping.get("dataset_identity")
+        eval_identity_mapping = (
+            eval_identity
+            if isinstance(eval_identity, Mapping)
+            else {}
+        )
         shadow_mapping = (
             shadow_evidence
             if isinstance(shadow_evidence, Mapping)
@@ -469,6 +479,21 @@ def _resolve_prefilter_activation_evidence(
                     shadow_mapping.get("shadow_review_sha256") or ""
                 ),
                 hard_cue_inventory_version=proof_hard_cue,
+                extraction_versions=tuple(
+                    str(value)
+                    for value in (
+                        eval_identity_mapping.get(
+                            "extraction_versions"
+                        )
+                        or ()
+                    )
+                    if str(value).strip()
+                ),
+                extraction_prompt_version=str(
+                    eval_mapping.get("prompt_version")
+                    or eval_identity_mapping.get("prompt_version")
+                    or ""
+                ),
             )
 
     report = row["report"]
@@ -703,6 +728,8 @@ def activate_prefilter_policy(
     policy_version: str,
     prefilter_mode: str,
     activated_by: str,
+    extraction_version: str = "",
+    extraction_prompt_version: str = "",
     attestation_id: str = "",
     prompt_version: str = RULE_PREFILTER_PROMPT_VERSION,
     schema_version: str = RULE_PREFILTER_SCHEMA_VERSION,
@@ -715,6 +742,20 @@ def activate_prefilter_policy(
     if not policy_version.strip() or not activated_by.strip():
         raise ValueError(
             "CHARTER_RULE_PREFILTER_POLICY_IDENTITY_MISSING"
+        )
+    resolved_extraction_version = str(
+        extraction_version or ""
+    ).strip()
+    resolved_extraction_prompt_version = str(
+        extraction_prompt_version or ""
+    ).strip()
+    if (
+        resolved_extraction_version
+        and resolved_extraction_version
+        not in SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS
+    ):
+        raise ValueError(
+            "CHARTER_RULE_PREFILTER_EXTRACTION_VERSION_INVALID"
         )
     resolved_prompt_version = (
         prompt_version
@@ -758,6 +799,7 @@ def activate_prefilter_policy(
         autocommit=False,
     ) as conn:
         proof_overrides: dict[str, Any] = {}
+        activation_evidence: _PrefilterActivationEvidence | None = None
         if mode == PREFILTER_MODE_ENABLED:
             blockers, evidence = (
                 _resolve_prefilter_activation_evidence(
@@ -792,6 +834,24 @@ def activate_prefilter_policy(
                 raise ValueError(
                     "CHARTER_RULE_PREFILTER_BINDING_INCOMPLETE"
                 )
+            activation_evidence = evidence
+            if resolved_extraction_version:
+                if (
+                    resolved_extraction_version
+                    not in evidence.extraction_versions
+                ):
+                    raise ValueError(
+                        "CHARTER_RULE_PREFILTER_EXTRACTION_VERSION_MISMATCH"
+                    )
+            if resolved_extraction_prompt_version:
+                if (
+                    resolved_extraction_prompt_version
+                    != evidence.extraction_prompt_version
+                ):
+                    raise ValueError(
+                        "CHARTER_RULE_PREFILTER_"
+                        "EXTRACTION_PROMPT_VERSION_MISMATCH"
+                    )
             proof_overrides = evidence.policy_overrides()
         active = load_active_policy_row(conn, for_update=True)
         if active is None:
@@ -816,6 +876,23 @@ def activate_prefilter_policy(
             )
         supersede_active_policy(conn, str(active["policy_version"]))
         overrides: dict[str, Any] = dict(proof_overrides)
+        if resolved_extraction_version:
+            overrides["extraction_version"] = (
+                resolved_extraction_version
+            )
+        resolved_prompt_override = (
+            resolved_extraction_prompt_version
+            or (
+                activation_evidence.extraction_prompt_version
+                if (
+                    activation_evidence is not None
+                    and resolved_extraction_version
+                )
+                else ""
+            )
+        )
+        if resolved_prompt_override:
+            overrides["prompt_version"] = resolved_prompt_override
         if prefilter_max_units_per_request is not None:
             overrides["prefilter_max_units_per_request"] = int(
                 prefilter_max_units_per_request

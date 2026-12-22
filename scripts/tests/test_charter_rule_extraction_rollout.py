@@ -56,6 +56,25 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         ):
             MODULE.new_batch_versions("FUTURE")
 
+    def test_activation_accepts_only_registered_source_unit_versions(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_ROLLOUT_EXTRACTION_VERSION_INVALID",
+        ):
+            MODULE.activate_rollout_policy(
+                "postgresql://unused",
+                policy_version="rollout-invalid-version",
+                mode="SOURCE_UNIT",
+                extraction_version="source-unit-v99",
+                activated_by="Francis",
+                evidence={},
+                eval_run_identity={"kind": "TEST"},
+                eval_dataset_version="test",
+                eval_dataset_sha256="0" * 64,
+            )
+
     def test_activation_gate_requires_signed_shadow_and_rollback_evidence(
         self,
     ) -> None:

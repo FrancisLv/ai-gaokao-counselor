@@ -304,3 +304,112 @@ policy 为 `rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`，配置 r
 8. 回滚原则保持不变：v3 质量或成本异常时，创建新 policy 恢复 `hard-cues-v4` 与
    预筛 Prompt v2；只有 v2 本身失效时才创建关闭预筛的 policy。跨批次预筛缓存不在
    本期范围内。
+
+## 8. 特殊计划说明性条款优化（已签核，尚未启用）
+
+> 后续 V1 招生域决策见第 9 节：定向招生现已被明确纳入 V1 范围外，v0.8.0-draft
+> 会把第六、七条从 `NOT_RELEVANT` 改为 `OUT_OF_V1_SCOPE`。本节保留 v0.7.0 的
+> 历史记录，不修改已签字数据。
+
+本轮针对重庆师范大学 2025 年普通本科招生章程第六条、第七条：定向培养计划、
+地方优师计划、录取批次、就业区县、学费住宿费减免、补助，以及录取后签订协议、
+拒签取消该计划录取资格和违约处理，都属于计划/培养/履约说明，不是可由考生画像
+判断的报考资格条件。当前 v3/v11 会把其中部分内容交给主模型，主模型又以“特殊
+计划专业组需后续计划映射”为由返回 `UNSUPPORTED`，造成无意义的抽取失败。
+
+已准备但尚未启用的改进：
+
+- 预筛 Prompt v4：明确区分计划/培养/履约说明与考生资格限制；只有前者时允许
+  `SAFE_SKIP`，出现户籍、生源地、学籍、性别、选考科目、体检、外语语种、单科
+  成绩或只招/限招/限报/不得报考等条件时必须 `EXTRACT`。
+- 主抽取 Prompt v12：对没有面向考生资格条件的特殊计划说明返回
+  `NOT_RELEVANT`；不得仅因专业组/专业代码需在后续省份招生计划阶段绑定而返回
+  `UNSUPPORTED`。只有确有资格条件、但受控画像字段无法表达时才返回
+  `UNSUPPORTED`。
+- 重抽 Prompt v13：与主抽取 v12 保持同一语义口径，供后续重抽契约显式切换使用；
+  本轮不修改网关创建重抽任务时绑定的版本，也不启用 v13。
+- 已签核黄金集：
+  `data/golden/charter-rule-extraction-hunan-2025-v0.7.0/`，共 37 条
+  （`DEBUG=24`、`HOLDOUT=13`），固定主抽取 v12、预筛 v4、`hard-cues-v5`。
+  Francis 已于 2026-12-22 签署；`cases_sha256` 为
+  `eb616166dd81b1aae83b165e6dad482b1ab54ed8b78a1a4a816f1ab58f1fc655`，
+  `dataset_sha256` 为
+  `406c3ea4aaeb323b8500341621a016d9ea1c9933bf6bd3a8e7a922e9e93e6ae6`。
+  原 `v0.7.0-draft` 保持 `PENDING_SIGNOFF` 不变。
+
+V1 范围边界保持不变：省属/地方公费师范生、优师计划等特殊教师计划若明确带有
+“只招/只招收”、定向就业、签订协议、任教服务或单独院校专业组等限制，仍在调用
+模型前由确定性门禁标记为 `OUT_OF_V1_SCOPE`，不生成普通资格规则。
+
+当前状态与上线顺序：
+
+1. 已创建并发布配置 release `rel_charter_extract_2025_v29`：共 21 个 Prompt、
+   12 个 Schema、6 个角色路由、2 个模型白名单、1 个地区目录和 32 个画像字段；
+   相比 v28 仅新增 `m8_rule_extract_units@v12`、
+   `m8_rule_prefilter_units@v4`、`m8_rule_reextract_units@v13`。
+2. 已在 v29 上执行 v0.7.0 真实 golden 评测：
+   `gate_status=PASS`、`quality_mode=REAL_MODEL`、`authoritative_quality=true`，
+   37/37 用例通过，预筛 55 个安全跳过且零漏判；78 次调用、费用 100,286 microUSD
+   （约 ¥0.7722）；不可变评测证明为
+   `chre_eval_69046bc0416abe4a91c26b09`。
+3. 已创建非 ACTIVE 的 `rule_extract_2025_c4_prefilter_v4_shadow_20261222`，并用
+   重庆师范大学真实导入 `charter_import_e06deff262d5bdf5` 运行影子批次
+   `b52f7f6e-25c4-48dc-b7d1-e2fb455a1588`；结果见
+   [`charter-rule-prefilter-v4-shadow-review-20261222.md`](charter-rule-prefilter-v4-shadow-review-20261222.md)。
+   当前影子核对待 Francis 确认，尚未写入影子证明和预筛质量证明。
+4. 确认影子核对后，写入新的影子证明和预筛质量证明，并通过激活门禁后，才创建新的
+   ENABLED rollout policy 和部署 worker。不得复用 v0.6.0、主 Prompt v11 或预筛 v3
+   的证明代替本版证明。
+5. 当前 ACTIVE policy 仍为
+   `rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`，主 Prompt v11、
+   预筛 Prompt v3、配置 release v28 与所有历史证明均未修改。
+
+## 9. V1 招生域与录取后提醒（v0.8.0 已签核，待上线）
+
+按 ADR-0108，V1 只支持普通本科招生计划，不再把艺术类、体育类或定向类招生作为
+规则抽取和推荐域。v0.8.0 已完成签核；代码、迁移文件和离线验证已就绪，尚未应用
+迁移、未创建新的 rollout policy，也未部署服务。
+
+### 已完成实现
+
+- 新增版本化确定性策略 `scripts/charter_rule_v1_scope.py`：
+  - `source-unit-v4` 启用 `v1-admission-scope-v2`；
+  - 纯艺术、体育、定向来源单元在预筛和模型前标记 `OUT_OF_V1_SCOPE`；
+  - 混合条款不整条关闭，抽取后只删除艺术/定向范围；
+  - 不按专业名称关键词跳过，保留广播电视编导、体育经济与管理、工业设计等普通批
+    专业；
+  - `source-unit-v3` 保持旧行为，历史重放不变。
+- 新增 `scripts/charter_rule_admission_timing.py`（`admission-timing-v1`）：
+  - 录取后专业分流、校内培养和公共基础外语安排不再生成录取前 `RULE`；
+  - 翻译专业大专业分流语种要求转为 `NAMED_MAJORS / LANGUAGE` 提醒；
+  - 学校公共基础外语安排转为 `ALL_MAJORS_EXPLICIT / LANGUAGE` 提醒；
+  - 第十九条应得到 0 条硬规则、5 条提醒，并且不出现 `UNSUPPORTED`。
+- 招生计划类型拆分：
+  - 新增 `ART_SPECIAL`、`SPORTS_SPECIAL`、`DIRECTED_SPECIAL`；
+  - 艺术/体育按招生类别和批次优先判定，定向从 `OTHER` 中拆出；
+  - Python 读取逻辑与迁移 `148_v1_admission_scope_plan_types.sql` 同步；
+  - 现有候选 SQL 的 `IN ('NORMAL','OTHER')` 自动排除新类型，中外合作、预科、
+    民族班等原 `OTHER` 支持边界不变。
+- 主抽取 Prompt v13 明确区分录取前资格规则与录取后培养/语言安排；v12 保持不变。
+- 真实评测脚本支持 v0.8.0 的 `source-unit-v4 / Prompt v13` 契约；隔离影子运行器
+  支持 `source-unit-v4 + Prompt v13 + 预筛 v4` 版本组合。
+- 新建已签核 `data/golden/charter-rule-extraction-hunan-2025-v0.8.0/`：
+  43 条（`DEBUG=28`、`HOLDOUT=15`），详见
+  [`v0.8.0-review.md`](../data/golden/charter-rule-extraction-hunan-2025-v0.8.0-review.md)。
+
+### 上线顺序
+
+1. v0.8.0 已由 Francis 于 2026-12-22 审阅并签署；不得修改已签字 v0.7.0。
+2. 备份验收库后应用迁移 `148_v1_admission_scope_plan_types.sql`，核对计划类型分布
+   和 V1 候选集合；不得覆盖历史迁移。
+3. 创建并发布新的配置 release（建议 v30），在 v29 基础上新增主抽取 Prompt v13；
+   不得修改已发布 v29。随后在 v30 上使用 v0.8.0 执行真实 golden 评测，确认
+   `gate_status=PASS` 后写入新的不可变评测证明。
+4. 创建隔离 SHADOW policy（`extraction_version=source-unit-v4`、Prompt v13、预筛
+   v4、`hard-cues-v5`），对重庆师范大学真实导入运行影子批次，确认：
+   - 第六、七条定向内容和艺术条款不再形成 `UNSUPPORTED`/错误规则；
+   - 第十一条第 2 项普通理科色觉限制保留；
+   - 第十九条只产生体检/语种提醒，不产生硬规则或 `UNSUPPORTED`；
+   - `OUT_OF_V1_SCOPE`、`NOT_RELEVANT` 和普通规则的计数与预期一致。
+5. 写入新的影子证明和预筛质量证明，通过激活门禁后，才创建新的 ENABLED rollout
+   policy 并部署 worker。不得复用 v0.7.0、v28 或 v29 的旧质量证明代替本版证明。

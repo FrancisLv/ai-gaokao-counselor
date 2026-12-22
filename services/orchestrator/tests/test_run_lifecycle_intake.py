@@ -101,6 +101,15 @@ class NaturalLanguageLifecycleTests(RunLifecyclePostgresTest):
         self.assertFalse(
             _requests_unsupported_special_plan("不用考虑专项计划")
         )
+        self.assertTrue(
+            _requests_unsupported_special_plan("我想报艺术类专业")
+        )
+        self.assertTrue(
+            _requests_unsupported_special_plan("只考虑地方优师计划")
+        )
+        self.assertFalse(
+            _requests_unsupported_special_plan("不看艺术类专业")
+        )
         lifecycle = RunLifecycle(self.dsn)
 
         with self.assertRaises(RunLifecycleError) as raised:

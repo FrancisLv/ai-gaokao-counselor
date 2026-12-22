@@ -2625,6 +2625,23 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 	).Scan(&skillVersionID, &skillContentSHA256); err != nil {
 		return CharterRuleReview{}, err
 	}
+	sourceExtractionVersion := sourceUnitExtractionVersion
+	if input.TargetContractVersion == ruleFeedbackTargetSourceUnit {
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(
+				NULLIF(policy.extraction_version, ''),
+				$2
+			)
+			FROM rule_extraction_batch batch
+			LEFT JOIN charter_rule_extraction_rollout_policy policy
+			  ON policy.policy_version = batch.rollout_policy_version
+			WHERE batch.batch_id = $1::uuid`,
+			input.BatchID,
+			sourceUnitExtractionVersion,
+		).Scan(&sourceExtractionVersion); err != nil {
+			return CharterRuleReview{}, err
+		}
+	}
 	var feedbackID, jobID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO rule_extraction_feedback (
@@ -2706,7 +2723,7 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 			batchSnapshot,
 			sourceFeedback.UnitSnapshotSHA256,
 			skillContentSHA256,
-			sourceUnitExtractionVersion,
+			sourceExtractionVersion,
 			sourceUnitReextractPromptKey,
 			sourceUnitReextractPromptVer,
 			sourceUnitExtractionSchemaKey,

@@ -49,12 +49,17 @@ func loadCharterRuleReadiness(
 	facts.SelectedProvinces = normalizedRuleSetProvinces(
 		options.SelectedProvinces,
 	)
+	var batchExtractionVersion string
 	if err := querier.QueryRow(ctx, `
-		SELECT extraction_contract_version, source_snapshot_sha256,
-		       prompt_template_key, prompt_template_version,
-		       response_schema_key, response_schema_version
-		FROM rule_extraction_batch
-		WHERE batch_id = $1::uuid`,
+		SELECT batch.extraction_contract_version,
+		       batch.source_snapshot_sha256,
+		       batch.prompt_template_key, batch.prompt_template_version,
+		       batch.response_schema_key, batch.response_schema_version,
+		       COALESCE(policy.extraction_version, '')
+		FROM rule_extraction_batch batch
+		LEFT JOIN charter_rule_extraction_rollout_policy policy
+		  ON policy.policy_version = batch.rollout_policy_version
+		WHERE batch.batch_id = $1::uuid`,
 		batchID,
 	).Scan(
 		&facts.ContractVersion,
@@ -63,6 +68,7 @@ func loadCharterRuleReadiness(
 		&facts.PromptVersion,
 		&facts.SchemaKey,
 		&facts.SchemaVersion,
+		&batchExtractionVersion,
 	); errors.Is(err, pgx.ErrNoRows) {
 		return charterRuleReadinessFacts{}, ErrAdminNotFound
 	} else if err != nil {
@@ -84,7 +90,11 @@ func loadCharterRuleReadiness(
 	}
 	facts.CurrentRevision = currentRevisionID == revisionID
 	if facts.ContractVersion == "SOURCE_UNIT_COVERAGE_V1" {
-		facts.ExtractionVersion = sourceUnitExtractionVersion
+		if batchExtractionVersion != "" {
+			facts.ExtractionVersion = batchExtractionVersion
+		} else {
+			facts.ExtractionVersion = sourceUnitExtractionVersion
+		}
 	} else {
 		facts.ExtractionVersion = "legacy-v1"
 	}

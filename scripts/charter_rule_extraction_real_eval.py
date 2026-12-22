@@ -20,8 +20,11 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from charter_rule_extraction import (  # noqa: E402
     SOURCE_UNIT_EXTRACTION_VERSION_V3,
+    SOURCE_UNIT_EXTRACTION_VERSION_V4,
     SOURCE_UNIT_PROMPT_KEY,
     SOURCE_UNIT_PROMPT_VERSION,
+    SOURCE_UNIT_PROMPT_VERSION_V12,
+    SOURCE_UNIT_PROMPT_VERSION_V13,
     SOURCE_UNIT_SCHEMA_KEY,
     SOURCE_UNIT_SCHEMA_VERSION,
 )
@@ -34,6 +37,7 @@ from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_SHADOW,
     RULE_PREFILTER_PROMPT_KEY,
     RULE_PREFILTER_PROMPT_VERSION,
+    RULE_PREFILTER_PROMPT_VERSION_V4,
     RULE_PREFILTER_ROUTE_VERSION,
     RULE_PREFILTER_SCHEMA_KEY,
     RULE_PREFILTER_SCHEMA_VERSION,
@@ -55,6 +59,37 @@ DEFAULT_TOKEN_LIMIT = 5_000_000
 # x-principal-id; the isolated evaluation run must use the same identity.
 REAL_EVAL_PRINCIPAL_ID = "rule-extract-service"
 REAL_EVAL_LEASE_OWNER = "charter-rule-eval-runtime"
+
+_DATASET_PROMPT_CONTRACTS = (
+    (
+        "charter-rule-extraction-hunan-2025-v0.5",
+        SOURCE_UNIT_EXTRACTION_VERSION_V3,
+        "v5",
+        "hard-cues-v4",
+        None,
+    ),
+    (
+        "charter-rule-extraction-hunan-2025-v0.6",
+        SOURCE_UNIT_EXTRACTION_VERSION_V3,
+        "v11",
+        "hard-cues-v5",
+        "v3",
+    ),
+    (
+        "charter-rule-extraction-hunan-2025-v0.7",
+        SOURCE_UNIT_EXTRACTION_VERSION_V3,
+        SOURCE_UNIT_PROMPT_VERSION_V12,
+        "hard-cues-v5",
+        RULE_PREFILTER_PROMPT_VERSION_V4,
+    ),
+    (
+        "charter-rule-extraction-hunan-2025-v0.8",
+        SOURCE_UNIT_EXTRACTION_VERSION_V4,
+        SOURCE_UNIT_PROMPT_VERSION_V13,
+        "hard-cues-v5",
+        RULE_PREFILTER_PROMPT_VERSION_V4,
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -150,10 +185,44 @@ def evaluate_budget_guard(
     }
 
 
-def prefilter_shadow_policy() -> dict[str, str]:
+def _dataset_prompt_contract(
+    manifest: Mapping[str, Any],
+) -> tuple[str, str, str, str]:
+    dataset_version = str(manifest.get("dataset_version") or "")
+    for (
+        prefix,
+        extraction_version,
+        prompt_version,
+        hard_cue_version,
+        prefilter_prompt_version,
+    ) in _DATASET_PROMPT_CONTRACTS:
+        if dataset_version.startswith(prefix):
+            return (
+                extraction_version,
+                prompt_version,
+                hard_cue_version,
+                prefilter_prompt_version or "",
+            )
+    return (
+        SOURCE_UNIT_EXTRACTION_VERSION_V3,
+        SOURCE_UNIT_PROMPT_VERSION,
+        HARD_CUE_INVENTORY_VERSION,
+        RULE_PREFILTER_PROMPT_VERSION,
+    )
+
+
+def prefilter_shadow_policy(
+    dataset: CharterRuleExtractionDataset | None = None,
+) -> dict[str, str]:
+    prompt_version = RULE_PREFILTER_PROMPT_VERSION
+    if dataset is not None:
+        prompt_version = str(
+            dataset.manifest.get("prefilter_prompt_version")
+            or prompt_version
+        )
     return {
         "prefilter_mode": PREFILTER_MODE_SHADOW,
-        "prefilter_prompt_version": RULE_PREFILTER_PROMPT_VERSION,
+        "prefilter_prompt_version": prompt_version,
         "prefilter_schema_version": RULE_PREFILTER_SCHEMA_VERSION,
         "prefilter_route_version": RULE_PREFILTER_ROUTE_VERSION,
     }
@@ -178,26 +247,17 @@ def validate_real_eval_dataset(
         raise ValueError(
             "CHARTER_RULE_EVAL_REAL_DATASET_NOT_IMMUTABLE"
         )
-    # v0.5.x 已签字证明固定在 Prompt v5 与 hard-cues-v4；
-    # 新数据集必须使用当前版本，不能把历史豁免无限延续。
-    dataset_version = str(manifest.get("dataset_version") or "")
-    historical_v05 = dataset_version.startswith(
-        "charter-rule-extraction-hunan-2025-v0.5"
-    )
-    expected_prompt_version = (
-        "v5"
-        if historical_v05
-        else SOURCE_UNIT_PROMPT_VERSION
-    )
+    (
+        expected_extraction_version,
+        expected_prompt_version,
+        expected_hard_cue_version,
+        expected_prefilter_prompt_version,
+    ) = _dataset_prompt_contract(manifest)
     expected_versions = {
-        "extraction_versions": [SOURCE_UNIT_EXTRACTION_VERSION_V3],
+        "extraction_versions": [expected_extraction_version],
         "schema_version": SOURCE_UNIT_SCHEMA_VERSION,
         "unitization_version": UNITIZATION_VERSION,
-        "hard_cue_inventory_version": (
-            "hard-cues-v4"
-            if historical_v05
-            else HARD_CUE_INVENTORY_VERSION
-        ),
+        "hard_cue_inventory_version": expected_hard_cue_version,
     }
     for key, expected in expected_versions.items():
         if manifest.get(key) != expected:
@@ -211,6 +271,15 @@ def validate_real_eval_dataset(
     ):
         raise ValueError(
             "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:prompt_version"
+        )
+    if (
+        expected_prefilter_prompt_version
+        and str(manifest.get("prefilter_prompt_version") or "")
+        != expected_prefilter_prompt_version
+    ):
+        raise ValueError(
+            "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
+            "prefilter_prompt_version"
         )
     partition_counts = {
         str(partition): sum(
@@ -263,7 +332,10 @@ def _observed_limit_contract(
             or HARD_CUE_INVENTORY_VERSION
         ),
         "prefilter_prompt_key": RULE_PREFILTER_PROMPT_KEY,
-        "prefilter_prompt_version": RULE_PREFILTER_PROMPT_VERSION,
+        "prefilter_prompt_version": str(
+            manifest.get("prefilter_prompt_version")
+            or RULE_PREFILTER_PROMPT_VERSION
+        ),
         "prefilter_schema_key": RULE_PREFILTER_SCHEMA_KEY,
         "prefilter_schema_version": RULE_PREFILTER_SCHEMA_VERSION,
         "prefilter_route_version": RULE_PREFILTER_ROUTE_VERSION,
@@ -384,11 +456,19 @@ class RealEvaluationRuntime:
             for key, version in (
                 (
                     SOURCE_UNIT_PROMPT_KEY,
-                    SOURCE_UNIT_PROMPT_VERSION,
+                    str(
+                        self.dataset.manifest.get("prompt_version")
+                        or SOURCE_UNIT_PROMPT_VERSION
+                    ),
                 ),
                 (
                     RULE_PREFILTER_PROMPT_KEY,
-                    RULE_PREFILTER_PROMPT_VERSION,
+                    str(
+                        self.dataset.manifest.get(
+                            "prefilter_prompt_version"
+                        )
+                        or RULE_PREFILTER_PROMPT_VERSION
+                    ),
                 ),
             ):
                 if self._prompt_status.get(f"{key}@{version}") != "ACTIVE":
@@ -785,7 +865,7 @@ def run_real_evaluation(
             dataset,
             rule_model_factory=lambda _case: adapter,
             prefilter_model_factory=lambda _case: adapter,
-            prefilter_policy=prefilter_shadow_policy(),
+            prefilter_policy=prefilter_shadow_policy(dataset),
         )
         budget = runtime.budget_report()
         identity = runtime.model_identity()

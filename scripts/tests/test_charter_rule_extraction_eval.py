@@ -70,6 +70,30 @@ DATASET_V06 = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.6.0"
 )
+DATASET_V07 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.7.0"
+)
+DATASET_V07_DRAFT = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.7.0-draft"
+)
+DATASET_V08 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.8.0"
+)
+DATASET_V08_DRAFT = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.8.0-draft"
+)
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
     ROOT
@@ -788,6 +812,257 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
                 "临床医学专业只招收普通高中应届毕业生",
                 "护理学专业只招收普通高中往届毕业生",
             },
+        )
+
+    def test_v07_signed_dataset_declares_special_plan_contract_and_coverage(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V07)
+        manifest = dataset.manifest
+        cases_by_id = {
+            case["case_id"]: case for case in dataset.cases
+        }
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.7.0",
+        )
+        self.assertEqual(manifest["owner_status"], "SIGNED_OFF")
+        self.assertTrue(manifest.get("signed_off_at"))
+        self.assertTrue(manifest["immutable"])
+        self.assertEqual(
+            dataset.cases_sha256,
+            "eb616166dd81b1aae83b165e6dad482b1ab54ed8b78a1a4a816f1ab58f1fc655",
+        )
+        self.assertEqual(
+            dataset.dataset_sha256,
+            "406c3ea4aaeb323b8500341621a016d9ea1c9933bf6bd3a8e7a922e9e93e6ae6",
+        )
+        self.assertEqual(manifest["case_count"], 37)
+        self.assertEqual(manifest["document_count"], 37)
+        self.assertEqual(manifest["prompt_version"], "v12")
+        self.assertEqual(manifest["prefilter_prompt_version"], "v4")
+        self.assertEqual(
+            manifest["hard_cue_inventory_version"],
+            "hard-cues-v5",
+        )
+
+        identity = MODULE.dataset_identity(manifest)
+        for key in MODULE.DATASET_IDENTITY_OPTIONAL_KEYS:
+            self.assertEqual(identity[key], manifest[key], msg=key)
+
+        partitions = manifest["case_partitions"]
+        self.assertEqual(
+            {
+                partition: sum(
+                    value == partition
+                    for value in partitions.values()
+                )
+                for partition in ("DEBUG", "HOLDOUT")
+            },
+            {"DEBUG": 24, "HOLDOUT": 13},
+        )
+        required_new_ids = {
+            "prefilter-035-special-plan-program-description",
+            "prefilter-036-special-plan-local-teacher-program",
+            "prefilter-037-special-plan-post-admission-agreement",
+            "prefilter-038-special-plan-v1-scope-boundary",
+        }
+        self.assertTrue(required_new_ids <= set(cases_by_id))
+        for case_id in (
+            "prefilter-035-special-plan-program-description",
+            "prefilter-036-special-plan-local-teacher-program",
+            "prefilter-037-special-plan-post-admission-agreement",
+        ):
+            case = cases_by_id[case_id]
+            self.assertEqual(
+                [unit["disposition"] for unit in case["expected_units"]],
+                ["NOT_RELEVANT"],
+            )
+            self.assertEqual(case["expected_rules"], [])
+
+        boundary_case = cases_by_id[
+            "prefilter-038-special-plan-v1-scope-boundary"
+        ]
+        self.assertEqual(
+            boundary_case["expected_units"][0]["disposition"],
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertEqual(boundary_case["expected_rules"], [])
+        self.assertEqual(
+            partitions[
+                "prefilter-038-special-plan-v1-scope-boundary"
+            ],
+            "HOLDOUT",
+        )
+
+        tags = {
+            tag
+            for case in dataset.cases
+            for tag in case.get("tags", [])
+        }
+        self.assertTrue(
+            set(manifest["required_coverage_tags"]) <= tags
+        )
+        self.assertTrue(
+            {
+                "prefilter_special_plan_program_description",
+                "prefilter_special_plan_employment_notice",
+                "prefilter_special_plan_obligation_notice",
+                "prefilter_special_plan_v1_scope_boundary",
+            }
+            <= tags
+        )
+
+    def test_v07_draft_remains_unsigned_and_unchanged(self) -> None:
+        dataset = MODULE.load_dataset(DATASET_V07_DRAFT)
+        manifest = dataset.manifest
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.7.0-draft",
+        )
+        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertNotIn("signed_off_at", manifest)
+        self.assertEqual(
+            dataset.cases_sha256,
+            "eb616166dd81b1aae83b165e6dad482b1ab54ed8b78a1a4a816f1ab58f1fc655",
+        )
+        self.assertEqual(
+            dataset.dataset_sha256,
+            "9d4420af4fff88e1a959677ea8d394542623ac8385611f87a31c3e6e52c4d33a",
+        )
+
+    def test_v08_signed_declares_v4_scope_contract_and_cases(self) -> None:
+        dataset = MODULE.load_dataset(DATASET_V08)
+        manifest = dataset.manifest
+        cases_by_id = {
+            case["case_id"]: case for case in dataset.cases
+        }
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.8.0",
+        )
+        self.assertEqual(manifest["owner_status"], "SIGNED_OFF")
+        self.assertTrue(manifest["immutable"])
+        self.assertTrue(manifest.get("signed_off_at"))
+        self.assertEqual(
+            dataset.cases_sha256,
+            "b4754b1fae5cf5a72b1c96921edc0ed2093c8dd6583c69d411b154c79c9c666b",
+        )
+        self.assertEqual(
+            dataset.dataset_sha256,
+            "12eedd5f8184dc2623ed1f62a7aca0d178a79cb5858ef141ff2e42c3b6984134",
+        )
+        self.assertEqual(manifest["case_count"], 43)
+        self.assertEqual(manifest["document_count"], 43)
+        self.assertEqual(
+            manifest["extraction_versions"],
+            ["source-unit-v4"],
+        )
+        self.assertEqual(manifest["prompt_version"], "v13")
+        self.assertEqual(
+            manifest["prefilter_prompt_version"],
+            "v4",
+        )
+        self.assertEqual(
+            manifest["hard_cue_inventory_version"],
+            "hard-cues-v5",
+        )
+        self.assertEqual(
+            {
+                partition: sum(
+                    value == partition
+                    for value in manifest["case_partitions"].values()
+                )
+                for partition in ("DEBUG", "HOLDOUT")
+            },
+            {"DEBUG": 28, "HOLDOUT": 15},
+        )
+
+        for case_id in (
+            "prefilter-035-special-plan-program-description",
+            "prefilter-036-special-plan-local-teacher-program",
+            "prefilter-037-special-plan-post-admission-agreement",
+            "v1-scope-040-art-program-restrictions",
+            "v1-scope-041-sports-special-admission",
+        ):
+            self.assertEqual(
+                {
+                    item["disposition"]
+                    for item in cases_by_id[case_id]["expected_units"]
+                },
+                {"OUT_OF_V1_SCOPE"},
+            )
+
+        mixed_article = cases_by_id[
+            "v1-scope-039-mixed-art-article"
+        ]
+        self.assertEqual(
+            [
+                item["disposition"]
+                for item in mixed_article["expected_units"]
+            ],
+            [
+                "NOT_RELEVANT",
+                "OUT_OF_V1_SCOPE",
+                "RULE",
+                "OUT_OF_V1_SCOPE",
+            ],
+        )
+        self.assertEqual(
+            cases_by_id["v1-scope-042-ordinary-art-named-majors"][
+                "expected_units"
+            ][0]["disposition"],
+            "NOT_RELEVANT",
+        )
+        mixed_rule = cases_by_id[
+            "v1-scope-043-filter-art-from-mixed-rule"
+        ]
+        self.assertEqual(
+            mixed_rule["expected_rules"][0]["major_names"],
+            ["软件工程"],
+        )
+        post_admission = cases_by_id[
+            "v1-scope-044-post-admission-language-advisories"
+        ]
+        self.assertEqual(
+            [
+                item["disposition"]
+                for item in post_admission["expected_units"]
+            ],
+            ["NOT_RELEVANT", "ADVISORY", "ADVISORY"],
+        )
+        self.assertEqual(post_admission["expected_rules"], [])
+
+        tags = {
+            tag
+            for case in dataset.cases
+            for tag in case.get("tags", [])
+        }
+        self.assertTrue(
+            set(manifest["required_coverage_tags"]) <= tags
+        )
+
+    def test_v08_draft_remains_unsigned_and_unchanged(self) -> None:
+        dataset = MODULE.load_dataset(DATASET_V08_DRAFT)
+        manifest = dataset.manifest
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.8.0-draft",
+        )
+        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertTrue(manifest["immutable"])
+        self.assertNotIn("signed_off_at", manifest)
+        self.assertEqual(
+            dataset.cases_sha256,
+            "b4754b1fae5cf5a72b1c96921edc0ed2093c8dd6583c69d411b154c79c9c666b",
+        )
+        self.assertEqual(
+            dataset.dataset_sha256,
+            "ae2648597d15a53550300fe001ecbcc6debbdc42a45afbf6bd0409a59819df4a",
         )
 
     def test_v06_signed_fixture_safe_skips_explanatory_content_and_protects_strong_limits(

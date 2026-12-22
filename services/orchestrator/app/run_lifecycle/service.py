@@ -180,10 +180,15 @@ ALGO_BUSINESS_ERROR_REASONS = frozenset({
 })
 
 DRAFT_HIGH_SLIP_RATE = 0.35
+_UNSUPPORTED_ADMISSION_SCOPE_PATTERN = (
+    r"(?:国家专项|地方专项|高校专项|专项计划|"
+    r"艺术类|体育类|定向就业|定向培养|定向招生|定向类|"
+    r"优师计划|公费师范生|教师专项计划|订单定向)"
+)
 _UNSUPPORTED_SPECIAL_PLAN_PATTERN = re.compile(
     r"(?:只|仅|只要|必须|限定|考虑|想报|想读|要看)"
-    r".{0,12}(?:国家专项|地方专项|高校专项|专项计划)"
-    r"|(?:国家专项|地方专项|高校专项|专项计划)"
+    r".{0,12}" + _UNSUPPORTED_ADMISSION_SCOPE_PATTERN
+    + r"|" + _UNSUPPORTED_ADMISSION_SCOPE_PATTERN +
     r".{0,12}(?:志愿|方案|推荐|填报|可以|能报|是否|资格|怎么|吗)"
 )
 _ACCEPT_REGULAR_PLAN_PATTERN = re.compile(
@@ -192,7 +197,7 @@ _ACCEPT_REGULAR_PLAN_PATTERN = re.compile(
 )
 _NEGATED_SPECIAL_PLAN_PATTERN = re.compile(
     r"(不用|不需要|不要|排除|不考虑|不看|不报)"
-    r".{0,8}(?:国家专项|地方专项|高校专项|专项计划)"
+    r".{0,8}" + _UNSUPPORTED_ADMISSION_SCOPE_PATTERN
 )
 
 
@@ -403,7 +408,8 @@ class RunLifecycle:
         ):
             raise RunLifecycleError(
                 "SPECIAL_PLAN_UNSUPPORTED",
-                "当前版本暂不支持国家专项、地方专项和高校专项计划；"
+                "当前版本暂不支持艺术类、体育类、定向类招生，以及"
+                "国家专项、地方专项和高校专项计划；"
                 "请确认是否改看普通本科计划后再生成志愿方案。",
             )
         if command.task_kind in {"GENERATE_PLAN", "REVISE_PLAN", "EXPLAIN_RESULT"} and not isinstance(
@@ -2149,8 +2155,9 @@ class RunLifecycle:
                 idempotency_key=idempotency_key,
                 status="out_of_scope",
                 assistant_message=(
-                    "当前版本暂不支持国家专项、地方专项和高校专项计划，"
-                    "不会生成包含这些专项计划的志愿方案。"
+                    "当前版本暂不支持艺术类、体育类、定向类招生，以及"
+                    "国家专项、地方专项和高校专项计划，"
+                    "不会生成包含这些招生类型或专项计划的志愿方案。"
                     "这表示系统暂未覆盖，不代表你不具备专项报考资格。"
                     "如果你愿意改看普通本科计划，请回复“改看普通本科计划”。"
                 ),

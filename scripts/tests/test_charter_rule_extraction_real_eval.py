@@ -41,6 +41,24 @@ DATASET_V06 = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.6.0"
 )
+DATASET_V07 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.7.0"
+)
+DATASET_V08 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.8.0"
+)
+DATASET_V08_DRAFT = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.8.0-draft"
+)
 
 
 def load_script(name: str, path: Path):
@@ -317,6 +335,48 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             "v1",
         )
 
+    def test_signed_v07_uses_prompt_v12_and_prefilter_v4_contract(
+        self,
+    ) -> None:
+        module = load_script(
+            "charter_rule_extraction_real_eval_v07_contract",
+            REAL_MODULE_PATH,
+        )
+        eval_module = load_script(
+            "charter_rule_extraction_eval_for_v07_contract",
+            ROOT / "scripts" / "charter_rule_extraction_eval.py",
+        )
+        dataset = eval_module.load_dataset(DATASET_V07)
+
+        module.validate_real_eval_dataset(dataset)
+
+        unsigned_manifest = dict(dataset.manifest)
+        unsigned_manifest["owner_status"] = "PENDING_SIGNOFF"
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_EVAL_REAL_DATASET_NOT_SIGNED",
+        ):
+            module.validate_real_eval_dataset(
+                replace(dataset, manifest=unsigned_manifest)
+            )
+
+        contract = module._observed_limit_contract(dataset)
+        self.assertEqual(contract["prompt_version"], "v12")
+        self.assertEqual(
+            contract["hard_cue_inventory_version"],
+            "hard-cues-v5",
+        )
+        self.assertEqual(
+            contract["prefilter_prompt_version"],
+            "v4",
+        )
+        self.assertEqual(
+            module.prefilter_shadow_policy(dataset)[
+                "prefilter_prompt_version"
+            ],
+            "v4",
+        )
+
     def test_real_evaluation_requires_school_level_v05_stage(self) -> None:
         module = load_script(
             "charter_rule_extraction_real_eval_stage",
@@ -337,6 +397,41 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             module.validate_real_eval_dataset(
                 replace(dataset, manifest=signed_manifest)
             )
+
+    def test_v08_uses_source_unit_v4_contract(self) -> None:
+        module = load_script(
+            "charter_rule_extraction_real_eval_v08_contract",
+            REAL_MODULE_PATH,
+        )
+        eval_module = load_script(
+            "charter_rule_extraction_eval_for_v08_contract",
+            ROOT / "scripts" / "charter_rule_extraction_eval.py",
+        )
+        draft = eval_module.load_dataset(DATASET_V08_DRAFT)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_EVAL_REAL_DATASET_NOT_SIGNED",
+        ):
+            module.validate_real_eval_dataset(draft)
+
+        dataset = eval_module.load_dataset(DATASET_V08)
+        module.validate_real_eval_dataset(dataset)
+
+        contract = module._observed_limit_contract(dataset)
+        self.assertEqual(
+            contract["extraction_version"],
+            "source-unit-v4",
+        )
+        self.assertEqual(contract["prompt_version"], "v13")
+        self.assertEqual(
+            contract["hard_cue_inventory_version"],
+            "hard-cues-v5",
+        )
+        self.assertEqual(
+            contract["prefilter_prompt_version"],
+            "v4",
+        )
 
     def test_budget_guard_fails_closed_on_attempt_cost_and_unknown(self) -> None:
         module = load_script(
@@ -473,6 +568,103 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             self.assertEqual(
                 report["dataset_identity"]["hard_cue_inventory_version"],
                 "hard-cues-v5",
+            )
+
+    def test_fixture_cli_runs_signed_v07(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--fixture",
+                    "--dataset",
+                    str(DATASET_V07),
+                    "--output",
+                    str(output),
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                msg=completed.stderr,
+            )
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(
+                report["dataset_version"],
+                "charter-rule-extraction-hunan-2025-v0.7.0",
+            )
+            self.assertEqual(report["owner_status"], "SIGNED_OFF")
+            self.assertEqual(report["gate_status"], "PASS")
+            self.assertFalse(report["authoritative_quality"])
+            self.assertEqual(report["failed_case_ids"], [])
+            self.assertEqual(
+                report["partition_case_counts"],
+                {"DEBUG": 24, "HOLDOUT": 13},
+            )
+            self.assertEqual(
+                report["dataset_identity"]["prompt_version"],
+                "v12",
+            )
+            self.assertEqual(
+                report["dataset_identity"][
+                    "prefilter_prompt_version"
+                ],
+                "v4",
+            )
+
+    def test_fixture_cli_runs_v08_without_failed_cases(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--fixture",
+                    "--dataset",
+                    str(DATASET_V08),
+                    "--output",
+                    str(output),
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                msg=completed.stderr,
+            )
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(
+                report["dataset_version"],
+                "charter-rule-extraction-hunan-2025-v0.8.0",
+            )
+            self.assertEqual(report["owner_status"], "SIGNED_OFF")
+            self.assertEqual(report["gate_status"], "PASS")
+            self.assertEqual(report["failed_case_ids"], [])
+            self.assertEqual(
+                report["partition_case_counts"],
+                {"DEBUG": 28, "HOLDOUT": 15},
+            )
+            self.assertEqual(
+                report["extraction_version"],
+                "source-unit-v4",
+            )
+            self.assertEqual(
+                report["dataset_identity"]["prefilter_prompt_version"],
+                "v4",
+            )
+            self.assertEqual(
+                report["dataset_identity"]["prompt_version"],
+                "v13",
             )
 
 

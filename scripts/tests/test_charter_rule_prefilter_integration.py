@@ -129,7 +129,8 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             "critical_failed_case_ids": [],
             "rollback_drill_status": "PASS",
             "dataset_identity": {
-                "prompt_version": "v5",
+                "extraction_versions": ["source-unit-v4"],
+                "prompt_version": "v13",
                 "schema_version": "v1",
                 "unitization_version": "source-units-v5",
                 "hard_cue_inventory_version": "hard-cues-v5",
@@ -289,8 +290,15 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             prefilter_max_units_per_request=32,
             prefilter_repack_enabled=True,
             hard_cue_inventory_version="hard-cues-v5",
+            extraction_version="source-unit-v4",
+            extraction_prompt_version="v13",
         )
         self.assertEqual(enabled_policy["prefilter_mode"], "ENABLED")
+        self.assertEqual(
+            enabled_policy["extraction_version"],
+            "source-unit-v4",
+        )
+        self.assertEqual(enabled_policy["prompt_version"], "v13")
         self.assertEqual(
             enabled_policy["prefilter_attestation_id"],
             attestation["attestation_id"],

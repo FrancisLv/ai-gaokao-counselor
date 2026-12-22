@@ -41,6 +41,20 @@ def prefilter_input(
 
 
 class CharterRulePrefilterContractTests(unittest.TestCase):
+    def test_v4_uses_graded_hard_cue_routing(self) -> None:
+        self.assertTrue(
+            MODULE.prefilter_uses_graded_hard_cues(
+                prompt_version="v4",
+                hard_cue_inventory_version="hard-cues-v5",
+            )
+        )
+        self.assertFalse(
+            MODULE.prefilter_uses_graded_hard_cues(
+                prompt_version="v2",
+                hard_cue_inventory_version="hard-cues-v5",
+            )
+        )
+
     def _persisted_prefilter_evidence(
         self,
         *,
@@ -378,6 +392,19 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
                 prefilter_mode="DISABLED",
                 activated_by="prefilter-test",
                 prefilter_max_units_per_request=65,
+            )
+
+    def test_activation_rejects_unknown_extraction_version(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_PREFILTER_EXTRACTION_VERSION_INVALID",
+        ):
+            MODULE.activate_prefilter_policy(
+                "postgresql://unused",
+                policy_version="prefilter-invalid-extraction",
+                prefilter_mode="DISABLED",
+                activated_by="prefilter-test",
+                extraction_version="source-unit-v99",
             )
 
     def test_low_confidence_and_forced_units_fall_back_to_main(self) -> None:

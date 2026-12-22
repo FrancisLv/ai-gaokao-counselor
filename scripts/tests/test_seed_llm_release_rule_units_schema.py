@@ -200,6 +200,45 @@ class RuleUnitsSchemaTests(unittest.TestCase):
                 "evidence",
             },
         )
+        self.assertEqual(
+            MODULE.prompt_digest(
+                MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+                MODULE.RULE_EXTRACT_UNITS_USER,
+            ),
+            "822579d265773438526492d3e18822b9a5ab844307a60d399394cb866db13d80",
+        )
+        self.assertEqual(
+            MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION_V12,
+            "v12",
+        )
+        self.assertIn(
+            "录取后签订协议、拒签取消该计划录取资格",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V12,
+        )
+        self.assertIn(
+            "必须返回 NOT_RELEVANT",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V12,
+        )
+        self.assertIn(
+            "专业组/代码映射不属于本阶段失败原因",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V12,
+        )
+        self.assertEqual(
+            MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION_V13,
+            "v13",
+        )
+        self.assertIn(
+            "录取后专业分流、转专业、入学后修读或校内培养安排",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V13,
+        )
+        self.assertIn(
+            "ALL_MAJORS_EXPLICIT",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V13,
+        )
+        self.assertIn(
+            "不得映射成录取阶段 SUBJECT_REQUIREMENT 硬规则",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V13,
+        )
 
     def test_reextract_units_prompt_separates_advisory_from_missing_rule(
         self,
@@ -208,6 +247,17 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             MODULE.RULE_REEXTRACT_UNITS_PROMPT_VERSION,
             "v12",
         )
+        self.assertEqual(
+            MODULE.RULE_REEXTRACT_UNITS_PROMPT_VERSION_V13,
+            "v13",
+        )
+        self.assertEqual(
+            MODULE.prompt_digest(
+                MODULE.RULE_REEXTRACT_UNITS_SYSTEM,
+                MODULE.RULE_REEXTRACT_UNITS_USER,
+            ),
+            "f74dd9a27c2bed72670bf3031de9d5513764e0f570478e6dccc9164fb328bc51",
+        )
         self.assertIn(
             "MISSING_ADVISORY",
             MODULE.RULE_REEXTRACT_UNITS_SYSTEM,
@@ -215,6 +265,10 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         self.assertIn(
             "不得强行形成 RULE",
             MODULE.RULE_REEXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "必须返回 NOT_RELEVANT",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM_V13,
         )
 
 

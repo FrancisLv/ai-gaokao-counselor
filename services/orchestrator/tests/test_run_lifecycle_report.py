@@ -19,6 +19,9 @@ class SpecialPlanReportNoticeTests(unittest.TestCase):
         self.assertIn("国家专项", notice)
         self.assertIn("地方专项", notice)
         self.assertIn("高校专项", notice)
+        self.assertIn("艺术类", notice)
+        self.assertIn("体育类", notice)
+        self.assertIn("定向类", notice)
         self.assertIn("不代表考生不具备专项资格", notice)
 
     def test_report_declares_drawing_foundation_is_self_declared(self):

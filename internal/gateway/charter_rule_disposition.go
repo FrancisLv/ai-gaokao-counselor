@@ -180,16 +180,28 @@ func (p *PostgresAdmin) SetCharterRuleSourceUnitDisposition(
 	).Scan(&revision, &extractionVersion, &currentDisposition)
 	if errors.Is(err, pgx.ErrNoRows) {
 		revision = 1
-		var promptVersion, schemaVersion string
+		var promptVersion, schemaVersion, batchExtractionVersion string
 		if err := tx.QueryRow(ctx, `
-			SELECT prompt_template_version, response_schema_version
-			FROM rule_extraction_batch
-			WHERE batch_id = $1::uuid`,
+			SELECT batch.prompt_template_version,
+			       batch.response_schema_version,
+			       COALESCE(policy.extraction_version, '')
+			FROM rule_extraction_batch batch
+			LEFT JOIN charter_rule_extraction_rollout_policy policy
+			  ON policy.policy_version = batch.rollout_policy_version
+			WHERE batch.batch_id = $1::uuid`,
 			input.BatchID,
-		).Scan(&promptVersion, &schemaVersion); err != nil {
+		).Scan(
+			&promptVersion,
+			&schemaVersion,
+			&batchExtractionVersion,
+		); err != nil {
 			return CharterRuleReview{}, err
 		}
-		extractionVersion = sourceUnitExtractionVersion
+		if batchExtractionVersion != "" {
+			extractionVersion = batchExtractionVersion
+		} else {
+			extractionVersion = sourceUnitExtractionVersion
+		}
 	} else if err != nil {
 		return CharterRuleReview{}, err
 	} else {

@@ -956,6 +956,9 @@ function definitionScopeLabel(
           NATIONAL_SPECIAL: "国家专项",
           LOCAL_SPECIAL: "地方专项",
           UNIVERSITY_SPECIAL: "高校专项",
+          DIRECTED_SPECIAL: "定向类招生",
+          ART_SPECIAL: "艺术类特殊招生",
+          SPORTS_SPECIAL: "体育类特殊招生",
           UNKNOWN: "计划类型待确认",
         }[value] ?? value,
       );

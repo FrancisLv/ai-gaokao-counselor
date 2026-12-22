@@ -300,7 +300,7 @@ describe("服务端自然语言采集", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("请确认我理解的画像");
-    expect(wrapper.text()).toContain("当前版本暂不支持国家专项、地方专项和高校专项计划");
+    expect(wrapper.text()).toContain("当前版本暂不支持艺术类、体育类、定向类招生");
     expect(wrapper.text()).toContain("不代表你不具备专项报考资格");
     expect(wrapper.text()).toContain("改用结构化表单填写");
     expect(wrapper.find(".profile-grid").exists()).toBe(true);

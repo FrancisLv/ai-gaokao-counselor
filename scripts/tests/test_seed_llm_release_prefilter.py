@@ -99,6 +99,33 @@ class RulePrefilterSeedTests(unittest.TestCase):
             "不要仅因出现",
             MODULE.RULE_PREFILTER_SYSTEM,
         )
+        self.assertEqual(
+            MODULE.prompt_digest(
+                MODULE.RULE_PREFILTER_SYSTEM,
+                MODULE.RULE_PREFILTER_USER,
+            ),
+            "85c330648256d69e2e3532ecb6dda109fa486d5f036da3217de1b8834f4c99b6",
+        )
+        self.assertEqual(
+            MODULE.RULE_PREFILTER_PROMPT_VERSION_V4,
+            "v4",
+        )
+        self.assertIn(
+            "特殊计划、定向培养、地方优师计划",
+            MODULE.RULE_PREFILTER_SYSTEM_V4,
+        )
+        self.assertIn(
+            "录取后签订协议、拒签取消该计划录取资格",
+            MODULE.RULE_PREFILTER_SYSTEM_V4,
+        )
+        self.assertIn(
+            "应选择 SAFE_SKIP",
+            MODULE.RULE_PREFILTER_SYSTEM_V4,
+        )
+        self.assertIn(
+            "一旦原文出现上述任一向考生的资格条件或限制，必须选择 EXTRACT",
+            MODULE.RULE_PREFILTER_SYSTEM_V4,
+        )
 
         route = MODULE.prefilter_route_definition()
         self.assertEqual(route[0], "rule_prefilter")

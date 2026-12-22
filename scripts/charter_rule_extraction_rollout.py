@@ -16,6 +16,7 @@ from charter_rule_source_units import (
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
 from charter_rule_policy_store import (
+    SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS,
     insert_policy_row,
     load_active_policy_row,
     supersede_active_policy,
@@ -556,6 +557,7 @@ def activate_rollout_policy(
     *,
     policy_version: str,
     mode: str,
+    extraction_version: str = "",
     activated_by: str,
     evidence: Mapping[str, Any],
     eval_run_identity: Mapping[str, Any],
@@ -582,6 +584,25 @@ def activate_rollout_policy(
     normalized_prefilter_mode = validate_prefilter_mode(
         prefilter_mode
     )
+    requested_extraction_version = str(
+        extraction_version or ""
+    ).strip()
+    resolved_extraction_version = (
+        requested_extraction_version
+        or new_batch_versions(normalized_mode)["formal"]
+    )
+    if normalized_mode == "SOURCE_UNIT":
+        if (
+            resolved_extraction_version
+            not in SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS
+        ):
+            raise ValueError(
+                "CHARTER_RULE_ROLLOUT_EXTRACTION_VERSION_INVALID"
+            )
+    elif requested_extraction_version:
+        raise ValueError(
+            "CHARTER_RULE_ROLLOUT_EXTRACTION_VERSION_NOT_APPLICABLE"
+        )
     if normalized_prefilter_mode == PREFILTER_MODE_ENABLED:
         gate = validate_prefilter_policy_activation(
             dsn,
@@ -641,7 +662,7 @@ def activate_rollout_policy(
         payload = _policy_payload(
             policy_version=policy_version,
             mode=mode,
-            extraction_version=new_batch_versions(mode)["formal"],
+            extraction_version=resolved_extraction_version,
             activated_by=activated_by,
             predecessor_policy_version=predecessor,
             eval_run_identity=eval_run_identity,
