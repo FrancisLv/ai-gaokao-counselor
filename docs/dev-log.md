@@ -13727,3 +13727,78 @@ policy，运行新的真实影子批次，完成阻断门禁与安全跳过核�
 
 验证：影子运行器定向测试 16 项通过；`test_process_charter_extractions` 53 项回归
 通过；`make py-check py-test` 531 项通过，34 项真实库用例按离线模式跳过。
+
+## 440. 预筛 v3 ENABLED 切换、部署与回滚验收
+
+**日期与范围**：2026-12-22。完成 Ticket #112：修正预筛证明绑定，激活 v3
+`ENABLED` rollout policy，执行 v2 回滚演练并恢复最终 v3，切换 worker 到配置
+release `rel_charter_extract_2025_v28`，完成六服务部署和一个真实 ENABLED 批次验收。
+
+### 修改前保护与策略激活修复
+
+- 切换前完整备份验收库：
+  `/private/tmp/ai-gaokao-prefilter-v3-enabled-predeploy-20261222.dump`；备份 worker
+  原 plist 到
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v27-20261222.plist`。
+- 修复 `scripts/charter_rule_prefilter.py`：`activate_prefilter_policy` 在 ENABLED
+  模式下必须从目标 prefilter attestation 关联的评测/影子证明派生并写入
+  `hard_cue_inventory_version`、`eval_dataset_version/hash`、`shadow_batch_id`、
+  `shadow_review_sha256` 与 `eval_run_identity`；若显式 hard-cue 版本或证明链不一致，
+  fail-closed。此前从 v2 继承 `hard-cues-v4`/旧评测元数据的行为已消除。
+- 在一次性隔离测试库上验证绑定：v3 证明得到 `hard-cues-v5`、v0.6.0 评测和 v3
+  shadow/效率报告；v2 证明得到 `hard-cues-v4`、v0.5.1 评测和 v2 shadow 证明。
+
+### 策略切换、回滚演练与边界
+
+- 首个 v3 ACTIVE policy：
+  `rule_extract_2025_c4_prefilter_v3_enabled_20261222`，绑定
+  `rel_charter_extract_2025_v28`、Prompt v11/Schema v1、`hard-cues-v5`、预筛
+  Prompt v3/Schema `m8_rule_prefilter_units_v2@v1`、
+  `rule-prefilter-deepseek-flash-v1`、预筛质量证明
+  `chre_prefilter_2e194206a1f1c7c7ff83b86e`、v0.6.0 评测证明
+  `chre_eval_982bd13e78e46634116d8ece`、v3 shadow 批次
+  `1486162d-532b-4bc1-8aff-a76075fbe327` 及报告哈希
+  `1505e46842af22e65a1ebd5531ef7340ea1333553699be8863372bd2be9da0de`；
+  预筛批量 32、重打包开启、并发 4、主模型 `deepseek-flash`。
+- 回滚演练：创建并激活
+  `rule_extract_2025_c4_prefilter_v2_rollback_20261222`，绑定 `hard-cues-v4`、预筛
+  Prompt v2 与 v2 质量证明 `chre_prefilter_9b4bc629a8b26c7f56f87dd5`；验证 ACTIVE
+  切片恢复 v2 行为且不改历史批次/证明。随后创建并激活最终 v3 policy
+  `rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`。
+- 最终 ACTIVE policy 为
+  `rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`；原 v2 ACTIVE、
+  首个 v3 和回滚 v2 均为 `SUPERSEDED`。v2 历史证明、v27/v28 配置及 v0.5.1/v0.6.0
+  数据保持不变。
+
+### 部署与真实 ENABLED 批次
+
+- worker plist 的 `--config-release-id` 已从 `rel_charter_extract_2025_v27` 更新为
+  `rel_charter_extract_2025_v28`；在持久布局目录重建 Go 二进制和前端，重启六个
+  LaunchAgent。Gateway、LLM Gateway、orchestrator、algo、前端、worker 均为
+  `running`；端口 9001/9002/9100/18002/5173 正常，四个管理页面返回 `200`，未认证
+  管理 API 返回 `401`，worker 日志持续 `{"watch": true, "processed": 0, ...}`。
+- 使用最终 v3 ACTIVE policy 与 v28 运行东北大学真实章程批次
+  `2d947308-8ab7-4a2c-a176-f101b1c4a654`，无失败并完成 4 条候选；来源快照
+  `74019100b7e5f86857c65b3214bdd32b1ad8a1b1eada4d80edc9d0a0ad83ff77`，25 个
+  来源单元全部记录 `hard-cues-v5`。
+- 独立重算门禁与观察核对结果：2 个 `OUT_OF_V1_SCOPE`；23 个预筛观察中 7 个阻断/
+  结构门禁单元 `proposed_route=""`、未调用预筛模型并保持 `EXTRACT`（`HARD_CUE` 4、
+  `AMBIGUITY` 2、`V1_SCOPE_BOUNDARY` 1）；16 个未决单元调用预筛模型，11 个
+  `SAFE_SKIP` 生效、4 个 `EXTRACT`、1 个低置信 `SAFE_SKIP` 回退主模型。
+  11 个安全跳过单元最终均为 `NOT_RELEVANT/PREFILTER_SAFE_SKIP_V1` 且活跃候选、
+  规则证据、提醒证据引用均为 0；主模型处理 12 个单元，错误安全跳过、漏规则、漏证据
+  均为 0。
+- 规则审核读取链路返回 `prefilter_efficiency`：`estimate_status=AVAILABLE`，
+  `safe_skip_count=11`、`main_model_processed_count=12`、`main_model_batch_count=1`、
+  `baseline_batch_count=2`、预筛实际费用 2,896 microUSD、主模型实际费用 39,172
+  microUSD、估算无预筛主模型费用 75,073 microUSD、估算净节省 33,005 microUSD
+  （约 ¥0.2541）。组件测试 49 项通过，覆盖页面展示和不可用状态。
+
+### 验证
+
+- 策略激活集成测试（隔离测试库）：通过；v5/v4 hard-cue、评测、shadow/效率证明绑定
+  与 fail-closed 校验通过。
+- `make py-check py-test PY=...`：531 项通过，34 项真实库用例按离线模式跳过。
+- `make build`、`npm --prefix frontend run build`、`npm --prefix frontend test --
+  src/admin/CharterRuleReviewPage.test.ts`（49 项）均通过。
+- 未运行付费 golden 评测、未修改 v0.5.1/v0.6.0 数据、未推送或修改 GitHub issue。

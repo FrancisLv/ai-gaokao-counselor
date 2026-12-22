@@ -479,6 +479,7 @@ def validate_prefilter_policy_activation(
     prompt_version: str = RULE_PREFILTER_PROMPT_VERSION,
     schema_version: str = RULE_PREFILTER_SCHEMA_VERSION,
     route_version: str = RULE_PREFILTER_ROUTE_VERSION,
+    hard_cue_inventory_version: str = "",
 ) -> dict[str, Any]:
     mode = validate_prefilter_mode(prefilter_mode)
     if mode != PREFILTER_MODE_ENABLED:
@@ -560,6 +561,25 @@ def validate_prefilter_policy_activation(
                 blockers.append(
                     "PREFILTER_EVIDENCE_IDENTITY_MISMATCH"
                 )
+            eval_evidence = (
+                data.get("eval_evidence")
+                if isinstance(data, Mapping)
+                else None
+            )
+            proof_hard_cue = str(
+                (eval_evidence or {}).get(
+                    "hard_cue_inventory_version"
+                )
+                or ""
+            )
+            if (
+                hard_cue_inventory_version.strip()
+                and proof_hard_cue
+                != hard_cue_inventory_version.strip()
+            ):
+                blockers.append(
+                    "PREFILTER_HARD_CUE_VERSION_MISMATCH"
+                )
         report = row["report"]
         if isinstance(report, str):
             report = json.loads(report)
@@ -586,6 +606,7 @@ def activate_prefilter_policy(
     route_version: str = RULE_PREFILTER_ROUTE_VERSION,
     prefilter_max_units_per_request: int | None = None,
     prefilter_repack_enabled: bool | None = None,
+    hard_cue_inventory_version: str = "",
 ) -> dict[str, Any]:
     mode = validate_prefilter_mode(prefilter_mode)
     if not policy_version.strip() or not activated_by.strip():
@@ -600,6 +621,7 @@ def activate_prefilter_policy(
             prompt_version=prompt_version,
             schema_version=schema_version,
             route_version=route_version,
+            hard_cue_inventory_version=hard_cue_inventory_version,
         )
         if gate["status"] != "PASS":
             raise ValueError(
@@ -668,8 +690,104 @@ def activate_prefilter_policy(
             raise ValueError(
                 "CHARTER_RULE_PREFILTER_POLICY_ALREADY_EXISTS"
             )
+        if mode == PREFILTER_MODE_ENABLED:
+            proof = conn.execute(
+                """
+                SELECT eval_attestation_id, shadow_review_id
+                FROM charter_rule_extraction_prefilter_attestation
+                WHERE attestation_id = %s
+                """,
+                (attestation_id.strip(),),
+            ).fetchone()
+            if proof is None:
+                raise ValueError(
+                    "CHARTER_RULE_PREFILTER_ATTESTATION_NOT_FOUND"
+                )
+            verification = verify_persisted_prefilter_evidence(
+                conn,
+                eval_attestation_id=str(
+                    proof["eval_attestation_id"] or ""
+                ),
+                shadow_review_id=str(
+                    proof["shadow_review_id"] or ""
+                ),
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+                route_version=route_version,
+            )
+            if verification["status"] != "PASS":
+                raise ValueError(
+                    "CHARTER_RULE_PREFILTER_ACTIVATION_BLOCKED:"
+                    + ",".join(verification["blockers"])
+                )
+            evidence = verification["data"]
+            eval_evidence = evidence["eval_evidence"]
+            shadow_evidence = evidence["shadow_evidence"]
+            proof_hard_cue = str(
+                eval_evidence.get("hard_cue_inventory_version") or ""
+            )
+            if not proof_hard_cue:
+                raise ValueError(
+                    "CHARTER_RULE_PREFILTER_PROOF_HARD_CUE_MISSING"
+                )
+            if (
+                hard_cue_inventory_version.strip()
+                and hard_cue_inventory_version.strip() != proof_hard_cue
+            ):
+                raise ValueError(
+                    "CHARTER_RULE_PREFILTER_ACTIVATION_BLOCKED:"
+                    "PREFILTER_HARD_CUE_VERSION_MISMATCH"
+                )
+            shadow_batch_id = str(
+                shadow_evidence.get("shadow_batch_id") or ""
+            ).strip()
+            shadow_review_sha256 = str(
+                shadow_evidence.get("shadow_review_sha256") or ""
+            ).strip()
+            eval_attestation_id = str(
+                eval_evidence.get("eval_attestation_id") or ""
+            ).strip()
+            eval_report_sha256 = str(
+                eval_evidence.get("eval_report_sha256") or ""
+            ).strip()
+            if not (
+                shadow_batch_id
+                and shadow_review_sha256
+                and eval_attestation_id
+                and eval_report_sha256
+            ):
+                raise ValueError(
+                    "CHARTER_RULE_PREFILTER_BINDING_INCOMPLETE"
+                )
+            proof_overrides: dict[str, Any] = {
+                "hard_cue_inventory_version": proof_hard_cue,
+                "eval_dataset_version": str(
+                    eval_evidence.get("dataset_version") or ""
+                ),
+                "eval_dataset_sha256": str(
+                    eval_evidence.get("dataset_sha256") or ""
+                ),
+                "shadow_batch_id": shadow_batch_id,
+                "shadow_review_sha256": shadow_review_sha256,
+                "eval_run_identity": {
+                    "kind": "PREFILTER_POLICY_ACTIVATION",
+                    "prefilter_attestation_id": (
+                        attestation_id.strip()
+                    ),
+                    "eval_attestation_id": eval_attestation_id,
+                    "report_sha256": eval_report_sha256,
+                    "shadow_review_id": str(
+                        shadow_evidence.get("shadow_review_id") or ""
+                    ),
+                    "shadow_batch_id": shadow_batch_id,
+                    "shadow_review_sha256": shadow_review_sha256,
+                    "hard_cue_inventory_version": proof_hard_cue,
+                },
+            }
+        else:
+            proof_overrides = {}
         supersede_active_policy(conn, str(active["policy_version"]))
-        overrides: dict[str, Any] = {}
+        overrides: dict[str, Any] = dict(proof_overrides)
         if prefilter_max_units_per_request is not None:
             overrides["prefilter_max_units_per_request"] = int(
                 prefilter_max_units_per_request
@@ -701,7 +819,10 @@ def activate_prefilter_policy(
                    prefilter_attestation_id,
                    prefilter_max_units_per_request,
                    prefilter_repack_enabled,
-                   predecessor_policy_version, status
+                   predecessor_policy_version, status,
+                   eval_run_identity, eval_dataset_version,
+                   eval_dataset_sha256, shadow_batch_id,
+                   shadow_review_sha256
             FROM charter_rule_extraction_rollout_policy
             WHERE policy_version = %s
             """,

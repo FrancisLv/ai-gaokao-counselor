@@ -2,12 +2,20 @@
 
 日期：2026-12-16
 
-**当前状态（2026-12-22）：v2 预筛优化继续启用。** 验收环境当前 ACTIVE 策略为
-`rule_extract_2025_c4_deepseek_v41_flash_20261222`，配置 release
-`rel_charter_extract_2025_v27`；主抽取模型为 `deepseek-flash`，该策略继承 v2 预筛：
-`prefilter_mode=ENABLED`、预筛 Prompt/Schema v2、独立预筛批量 32、
-`prefilter_repack_enabled=true`，绑定预筛质量证明
-`chre_prefilter_9b4bc629a8b26c7f56f87dd5`。迁移 147 已应用，相关服务均已重启。
+**当前状态（2026-12-22）：v3 预筛已启用。** 验收环境当前 ACTIVE 策略为
+`rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`，配置 release
+`rel_charter_extract_2025_v28`；主抽取模型为 `deepseek-flash`，硬提示盘点为
+`hard-cues-v5`，预筛 `prefilter_mode=ENABLED`、Prompt v3 / Schema
+`m8_rule_prefilter_units_v2@v1`、独立预筛批量 32、`prefilter_repack_enabled=true`，
+绑定预筛质量证明 `chre_prefilter_2e194206a1f1c7c7ff83b86e`、v0.6.0 评测证明
+`chre_eval_982bd13e78e46634116d8ece` 和影子证明
+`chre_shadow_1505e46842af22e65a1ebd55`。原 v2 ACTIVE 策略已
+`SUPERSEDED`，相关六个服务已部署为 `running`。
+
+**v2 启用记录（2026-12-22）：已是历史策略。** 原 `rule_extract_2025_c4_deepseek_v41_flash_20261222`
+（配置 `rel_charter_extract_2025_v27`、预筛 Prompt/Schema v2、证明
+`chre_prefilter_9b4bc629a8b26c7f56f87dd5`）在 v3 切换后标记为 `SUPERSEDED`，
+历史批次与证明保持不变。
 
 **v1 启用记录（2026-12-16）：已正式启用。** 当时测试环境 ACTIVE 策略为
 `rule_extract_2025_c4_prefilter_enabled_20261216`，`prefilter_mode=ENABLED`，绑定预筛
@@ -197,11 +205,13 @@ v1 的质量证明只绑定 Prompt/Schema v1，不得用来激活 v2。按以下
    - 原因码重试不占主模型恢复预算；
    - 历史 v1 批次、检查点与 v1 证明保持不变。
 
-## 7. 下一版预筛 v3 启用清单（实现、签核、真实评测与影子证明已完成，待启用）
+## 7. 预筛 v3 启用记录（已完成）
 
 v3 的目标是把硬提示拆成阻断级 `BLOCKING` 与提示级 `HINT`，在保持零漏判的前提下
 减少“毕业证书、招生计划编制、退档说明、一般中外合作介绍”等无规则内容进入主模型。
-本轮仍使用 v2，不得在现有策略上原地修改。
+2026-12-22 已通过 Ticket #112 完成策略切换、部署和回滚演练。当前验收环境 ACTIVE
+policy 为 `rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`，配置 release
+为 `rel_charter_extract_2025_v28`。
 
 当前进度（2026-12-22）：`hard-cues-v5` 与预筛 Prompt v3 已实现；已签核数据集
 `data/golden/charter-rule-extraction-hunan-2025-v0.6.0/` 已准备，共 33 条
@@ -228,8 +238,8 @@ v3 的目标是把硬提示拆成阻断级 `BLOCKING` 与提示级 `HINT`，在�
 - 不可变评测证明 `chre_eval_982bd13e78e46634116d8ece` 已落库并回读
   `gate_status=PASS`，绑定 v0.6.0 的 dataset hash
   `98e454d5a3ec8166d1e4a4f494d5d6d90247d46565512b1acc74042c6302ea6d`。
-- 本次未切换 ACTIVE policy：仍为 v2 预筛；v2 评测、预筛和影子证明，以及 v27 配置与
-  v0.5.1 数据集均保持不变。v3 尚未启用。
+- 在 #112 启用前，ACTIVE policy 仍为 v2；v2 评测、预筛和影子证明，以及 v27 配置与
+  v0.5.1 数据集均保持不变。
 
 已完成真实影子核对与质量证明（Ticket #111）：
 
@@ -249,23 +259,48 @@ v3 的目标是把硬提示拆成阻断级 `BLOCKING` 与提示级 `HINT`，在�
   [`charter-rule-prefilter-v3-shadow-review-20261222.md`](charter-rule-prefilter-v3-shadow-review-20261222.md)。
 - 不可变影子证明 `chre_shadow_1505e46842af22e65a1ebd55` 与预筛质量证明
   `chre_prefilter_2e194206a1f1c7c7ff83b86e` 已落库并回读通过；以
-  `prefilter_mode=ENABLED` 预检激活门禁返回 `PASS`，但未创建 v3 `ENABLED` policy。
+  `prefilter_mode=ENABLED` 预检激活门禁返回 `PASS`（#111 阶段尚未创建 v3
+  `ENABLED` policy）。
 
-取得新的启用资格应按以下顺序执行：
+### v3 ENABLED 切换、部署与回滚（#112 已完成）
 
-1. （已完成）将硬提示盘点升级为 `hard-cues-v5`，并保留结构门禁不放宽；同步升级预筛 Prompt
-   为 `m8_rule_prefilter_units@v3`，Schema 保持
-   `m8_rule_prefilter_units_v2@v1`，置信度门槛保持 0.90。
-2. （已完成）保留 v0.5.1 不变，创建新的 `charter-rule-extraction-hunan-2025-v0.6.0`
-   修订数据集，补充弱提示、说明性内容和保留强限制的对照用例；由 Francis 签字后再
-   执行真实评测。
-3. （已完成）先以 `SHADOW` 策略运行新版本，使所有尚未被确定性逻辑直接处理的
-   单元都获得预筛观察；再运行真实影子批次，确认错误安全跳过、漏规则、漏证据均为
-   0。
-4. （已完成）核验效率：按预筛建议重打包后的主模型来源单元数、批次数或估算净成本
-   至少一项较 v2 下降，并在现有批次诊断区域展示只读预筛效率摘要。
-5. （质量证明已完成；ENABLED 策略待 Ticket #112）写入绑定新 Prompt/硬提示版本的
-   预筛质量证明，再激活 `ENABLED` 策略。新策略下 `BLOCKING` 单元直接进入主模型，
-   提示级和无提示单元先进入预筛模型。
-6. 新版本失败时先创建回退 v2 的新 policy；只有 v2 本身失效时才关闭预筛。跨批次预筛
-   缓存不在本期范围内。
+1. 修改数据库前完整备份到
+   `/private/tmp/ai-gaokao-prefilter-v3-enabled-predeploy-20261222.dump` 并校验可读。
+2. 修复 `activate_prefilter_policy` 的证明绑定：ENABLED 激活必须从目标 prefilter
+   attestation 关联的评测/影子证明派生并写入 `hard_cue_inventory_version`、评测
+   数据集版本与哈希、`shadow_batch_id`、`shadow_review_sha256` 和可审计的
+   `eval_run_identity`；证明身份不一致时失败关闭。
+3. 创建并激活
+   `rule_extract_2025_c4_prefilter_v3_enabled_20261222`，原 v2 policy
+   `rule_extract_2025_c4_deepseek_v41_flash_20261222` 标记为 `SUPERSEDED`。
+   新 policy 绑定 Prompt v11/Schema v1、`hard-cues-v5`、预筛 Prompt v3/Schema
+   `m8_rule_prefilter_units_v2@v1`、`rule-prefilter-deepseek-flash-v1`、预筛质量证明
+   `chre_prefilter_2e194206a1f1c7c7ff83b86e`、v0.6.0 评测与 v3 shadow/效率证明，
+   预筛批量 32、重打包开启、并发 4、主模型 `deepseek-flash`。
+4. 回滚演练：创建并激活
+   `rule_extract_2025_c4_prefilter_v2_rollback_20261222`，绑定 `hard-cues-v4`、
+   预筛 Prompt v2、v2 质量证明 `chre_prefilter_9b4bc629a8b26c7f56f87dd5` 和 v2
+   影子/评测证明；确认 ACTIVE 已恢复 v2 行为且不修改历史批次/证明。随后创建并激活
+   `rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`，恢复最终 v3 ENABLED。
+5. 备份 worker plist 到
+   `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v27-20261222.plist`，
+   将 `--config-release-id` 切换为 `rel_charter_extract_2025_v28`；重建 Go 与前端并
+   重启六个 LaunchAgent。最终六个服务均为 `running`，worker 日志持续
+   `{"watch": true, "processed": 0, ...}`，管理页面返回 `200`，未认证管理 API
+   返回受控 `401`。
+6. 真实 ENABLED 批次验收：批次
+   `2d947308-8ab7-4a2c-a176-f101b1c4a654`（东北大学真实章程）中 25 个来源单元
+   均记录 `hard-cues-v5`；2 个 `OUT_OF_V1_SCOPE`，23 个进入预筛观察。7 个阻断/结构
+   门禁单元未调用预筛模型并保持 `EXTRACT`（`HARD_CUE` 4、`AMBIGUITY` 2、
+   `V1_SCOPE_BOUNDARY` 1）；16 个未决单元调用预筛模型，其中 11 个 `SAFE_SKIP`
+   生效、4 个 `EXTRACT`、1 个低置信 `SAFE_SKIP` 回退主模型。主模型处理 12 个单元，
+   安全跳过的 11 个单元最终均为 `NOT_RELEVANT/PREFILTER_SAFE_SKIP_V1` 且 0 候选、
+   0 规则证据、0 提醒证据引用。
+7. 批次诊断验证：规则审核读取链路返回
+   `prefilter_efficiency.estimate_status=AVAILABLE`，实际预筛费用 2,896 microUSD、
+   主模型实际费用 39,172 microUSD、估算无预筛主模型费用 75,073 microUSD、估算净节省
+   33,005 microUSD；安全跳过 11、主模型处理 12、重打包主模型批次 1、无预筛基线批次 2。
+   既有组件测试覆盖无账本/无价格/缺观察时显示“不可用”。
+8. 回滚原则保持不变：v3 质量或成本异常时，创建新 policy 恢复 `hard-cues-v4` 与
+   预筛 Prompt v2；只有 v2 本身失效时才创建关闭预筛的 policy。跨批次预筛缓存不在
+   本期范围内。
