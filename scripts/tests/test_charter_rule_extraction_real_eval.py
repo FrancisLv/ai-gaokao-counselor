@@ -274,7 +274,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             replace(dataset, manifest=signed_manifest)
         )
 
-    def test_v06_candidate_remains_blocked_until_signed(
+    def test_signed_v06_passes_real_eval_contract_and_unsigned_is_rejected(
         self,
     ) -> None:
         module = load_script(
@@ -287,17 +287,17 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
         )
         dataset = eval_module.load_dataset(DATASET_V06)
 
+        module.validate_real_eval_dataset(dataset)
+
+        unsigned_manifest = dict(dataset.manifest)
+        unsigned_manifest["owner_status"] = "PENDING_SIGNOFF"
         with self.assertRaisesRegex(
             ValueError,
             "CHARTER_RULE_EVAL_REAL_DATASET_NOT_SIGNED",
         ):
-            module.validate_real_eval_dataset(dataset)
-
-        signed_manifest = dict(dataset.manifest)
-        signed_manifest["owner_status"] = "SIGNED_OFF"
-        module.validate_real_eval_dataset(
-            replace(dataset, manifest=signed_manifest)
-        )
+            module.validate_real_eval_dataset(
+                replace(dataset, manifest=unsigned_manifest)
+            )
         contract = module._observed_limit_contract(dataset)
         self.assertEqual(contract["prompt_version"], "v11")
         self.assertEqual(
@@ -426,7 +426,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
                 "BLOCKED_PENDING_SIGNOFF",
             )
 
-    def test_fixture_cli_runs_v06_candidate_without_signoff(
+    def test_fixture_cli_runs_signed_v06(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -456,11 +456,9 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
                 report["dataset_version"],
                 "charter-rule-extraction-hunan-2025-v0.6.0",
             )
-            self.assertEqual(report["owner_status"], "PENDING_SIGNOFF")
-            self.assertEqual(
-                report["gate_status"],
-                "BLOCKED_PENDING_SIGNOFF",
-            )
+            self.assertEqual(report["owner_status"], "SIGNED_OFF")
+            self.assertEqual(report["gate_status"], "PASS")
+            self.assertFalse(report["authoritative_quality"])
             self.assertEqual(report["failed_case_ids"], [])
             self.assertEqual(
                 report["partition_case_counts"],

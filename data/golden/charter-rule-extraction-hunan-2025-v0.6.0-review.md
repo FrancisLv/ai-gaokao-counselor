@@ -1,8 +1,8 @@
-# 规则抽取 v0.6.0 预筛 v3 候选签核清单
+# 规则抽取 v0.6.0 预筛 v3 签核清单
 
 日期：2026-12-22
 
-候选数据集：
+已签核数据集：
 
 ```text
 data/golden/charter-rule-extraction-hunan-2025-v0.6.0/
@@ -10,10 +10,11 @@ data/golden/charter-rule-extraction-hunan-2025-v0.6.0/
   manifest.json
 ```
 
-当前 `owner_status=PENDING_SIGNOFF`、`immutable=true`。在 Francis 逐项确认前，
-不得运行付费真实模型评测，不得写入正式评测证明、影子证明或预筛质量证明。
+当前 `owner_status=SIGNED_OFF`、`immutable=true`，Francis 已于 2026-12-22 完成逐项
+确认并签署。签核后可以进入真实模型评测、影子核对和预筛质量证明流程；截至本次签核，
+尚未运行真实模型评测，也未写入正式评测证明、影子证明或预筛质量证明。
 
-候选内容哈希：
+签核内容哈希：
 
 - `cases_sha256 = e3ece21e6a988e132f539b758fb216649e2f3e1d0a35549a194e2e2b6d15a4d0`
 - `dataset_sha256 = 98e454d5a3ec8166d1e4a4f494d5d6d90247d46565512b1acc74042c6302ea6d`
@@ -73,15 +74,17 @@ data/golden/charter-rule-extraction-hunan-2025-v0.6.0/
 
 离线 fixture 只证明标注、路由和评测器一致，不构成真实模型质量证明。
 
-## 4. 需要 Francis 确认
+## 4. Francis 签字确认项
 
-- [ ] 确认 12 条新增用例的来源文本和预期处置准确
-- [ ] 确认 6 条说明性内容允许进入安全跳过候选
-- [ ] 确认“原则上/一般”继续保守送主模型，不随提示级优化放宽
-- [ ] 确认色觉、性别、应届/往届、单科成绩和语言风险提醒保持召回
-- [ ] 确认 `DEBUG=22`、`HOLDOUT=11` 的分区方式
-- [ ] 确认 manifest 记录预筛 Prompt v3、Schema `m8_rule_prefilter_units_v2@v1`、
-      `hard-cues-v5`、`PENDING_SIGNOFF` 和 `immutable=true`
-- [ ] 确认已签字 v0.5.1 保持原样
+- [x] 确认 12 条新增用例的来源文本和预期处置准确
+- [x] 确认 6 条说明性内容允许进入安全跳过候选
+- [x] 确认“原则上/一般”继续保守送主模型，不随提示级优化放宽
+- [x] 确认色觉、性别、应届/往届、单科成绩和语言风险提醒保持召回
+- [x] 确认 `DEBUG=22`、`HOLDOUT=11` 的分区方式
+- [x] 确认 manifest 记录预筛 Prompt v3、Schema `m8_rule_prefilter_units_v2@v1`、
+      `hard-cues-v5`、`SIGNED_OFF`、`signed_off_at` 和 `immutable=true`
+- [x] 确认已签字 v0.5.1 保持原样
 
-全部确认后，才可进入真实 golden 评测、真实影子核对和新的预筛质量证明流程。
+以上项目已由 Francis 于 2026-12-22 确认签署。后续可进入真实 golden 评测、真实
+影子核对和新的预筛质量证明流程；真实评测尚未执行，现有离线 fixture 结果不构成
+正式质量证明。

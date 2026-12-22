@@ -619,7 +619,7 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
             "97407d4f4ede15fb85c4f60275c015683d60ee61583d09c6ac47d28a4d4f497e",
         )
 
-    def test_v06_candidate_declares_prefilter_v3_identity_and_coverage(
+    def test_v06_signed_dataset_declares_prefilter_v3_identity_and_coverage(
         self,
     ) -> None:
         dataset = MODULE.load_dataset(DATASET_V06)
@@ -632,8 +632,17 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
             manifest["dataset_version"],
             "charter-rule-extraction-hunan-2025-v0.6.0",
         )
-        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertEqual(manifest["owner_status"], "SIGNED_OFF")
+        self.assertTrue(manifest.get("signed_off_at"))
         self.assertTrue(manifest["immutable"])
+        self.assertEqual(
+            dataset.cases_sha256,
+            "e3ece21e6a988e132f539b758fb216649e2f3e1d0a35549a194e2e2b6d15a4d0",
+        )
+        self.assertEqual(
+            dataset.dataset_sha256,
+            "98e454d5a3ec8166d1e4a4f494d5d6d90247d46565512b1acc74042c6302ea6d",
+        )
         self.assertEqual(manifest["case_count"], 33)
         self.assertEqual(manifest["document_count"], 33)
         self.assertEqual(
@@ -781,7 +790,7 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
             },
         )
 
-    def test_v06_fixture_safe_skips_explanatory_content_and_protects_strong_limits(
+    def test_v06_signed_fixture_safe_skips_explanatory_content_and_protects_strong_limits(
         self,
     ) -> None:
         safe_markers = (
@@ -871,7 +880,7 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         self.assertEqual(report["failed_case_ids"], [])
         self.assertEqual(report["metrics"]["hard_recall"], 1.0)
         self.assertEqual(report["metrics"]["high_risk_recall"], 1.0)
-        self.assertEqual(report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
+        self.assertEqual(report["gate_status"], "PASS")
         self.assertTrue(report["prefilter"]["zero_miss"])
         self.assertEqual(
             report["prefilter"]["false_safe_skip_count"],

@@ -13475,3 +13475,27 @@ Prompt/Schema 的重新证明、配置发布、策略切换和六个常驻服务
 - `make build check`（复用现有 `sqlc` 二进制）：Go 全量构建、sqlc 一致性、vet 和
   wireinject 测试通过。
 - `make test`：Go 全量单测通过。
+
+## 434. 预筛 v3 数据集 v0.6.0 正式签核
+
+**日期与范围**：2026-12-22。Francis 确认签署预筛 v3 的 golden 数据集
+`charter-rule-extraction-hunan-2025-v0.6.0`，将 `owner_status` 从
+`PENDING_SIGNOFF` 更新为 `SIGNED_OFF`，并记录
+`signed_off_at=2026-12-22T17:04:17+08:00`。本次只完成数据与文档签核，不执行真实
+模型评测，不生成正式评测证明、影子证明或预筛质量证明，也不创建配置 release、
+rollout policy 或部署。
+
+- 签核范围：33 条学校级用例，`DEBUG=22`、`HOLDOUT=11`；主抽取契约保持
+  `m8_rule_extract_units@v11` / `m8_rule_extract_units_v8@v1`，预筛契约保持
+  `m8_rule_prefilter_units@v3` / `m8_rule_prefilter_units_v2@v1`，硬提示盘点保持
+  `hard-cues-v5`。
+- 签核不改用例内容或内容哈希：
+  - `cases_sha256 = e3ece21e6a988e132f539b758fb216649e2f3e1d0a35549a194e2e2b6d15a4d0`
+  - `dataset_sha256 = 98e454d5a3ec8166d1e4a4f494d5d6d90247d46565512b1acc74042c6302ea6d`
+- 已签字 v0.5.1 保持原样，两个哈希均未变化。
+- 签核清单中的 Francis 确认项已全部勾选，`data/golden/README.md` 与预筛启用
+  runbook 同步改为已签核、等待真实评测状态；当前生产策略仍为 v2 预筛，v3 尚未
+  启用。
+- 验证：定向评测与真实评测契约测试 30 项通过；`make py-check py-test` 515 项通过，
+  34 项真实数据库用例因未设置 DSN 按离线模式跳过。签核后的离线 fixture 门禁为
+  `PASS`，但 `authoritative_quality=false`，不构成正式质量结论。
