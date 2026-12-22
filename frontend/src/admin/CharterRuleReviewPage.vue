@@ -482,6 +482,9 @@ function articleLabelFromSection(sectionPath: string): string {
 }
 
 const coverage = computed(() => review.value?.coverage ?? null);
+const prefilterEfficiency = computed(
+  () => review.value?.prefilter_efficiency ?? null,
+);
 const parseQuality = computed(() => review.value?.parse_quality ?? null);
 const parseQualityNeedsAttentionValue = computed(() =>
   parseQualityNeedsAttention(parseQuality.value),
@@ -1824,6 +1827,58 @@ function formatExtractionElapsed(seconds: number): string {
   const minutes = Math.floor(normalized / 60);
   const remaining = normalized % 60;
   return minutes > 0 ? `${minutes} 分 ${remaining} 秒` : `${remaining} 秒`;
+}
+
+function formatMicroUSD(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "不可用";
+  const sign = value < 0 ? "-" : "";
+  return `${sign}$${(Math.abs(value) / 1_000_000).toFixed(4)}`;
+}
+
+function prefilterModeLabel(mode: string): string {
+  switch (mode) {
+    case "ENABLED":
+      return "预筛已启用";
+    case "SHADOW":
+      return "影子观察";
+    case "DISABLED":
+      return "预筛未启用";
+    case "UNKNOWN":
+      return "预筛状态未知";
+    default:
+      return mode || "预筛状态未知";
+  }
+}
+
+function prefilterEstimateStatusLabel(status: string): string {
+  return status === "AVAILABLE" ? "估算可用" : "估算不可用";
+}
+
+function prefilterEstimateUnavailableLabel(
+  reason: string | undefined,
+): string {
+  switch (reason) {
+    case "PREFILTER_DISABLED":
+      return "该批次未启用预筛，不计算相对节省。";
+    case "PREFILTER_OBSERVATIONS_MISSING":
+      return "历史批次缺少预筛观察记录，无法估算无预筛成本。";
+    case "EXTRACTION_INCOMPLETE":
+      return "抽取尚未完成或批次失败，当前调用数据不完整，暂不估算无预筛成本。";
+    case "NO_MAIN_MODEL_PROCESSED_UNITS":
+      return "该批次没有可供估算的主模型处理单元。";
+    case "MAIN_MODEL_CALLS_MISSING":
+      return "缺少主模型调用账本，无法估算无预筛成本。";
+    case "TOKEN_USAGE_MISSING":
+      return "调用账本缺少完整的输入或输出 token 用量，无法估算。";
+    case "CALL_COST_MISSING":
+      return "调用账本中的实际费用不完整，无法计算净节省。";
+    case "PRICE_TABLE_MISSING":
+      return "当前价格表缺少该批次主模型的计价项，无法估算。";
+    case "BASELINE_BATCHES_UNAVAILABLE":
+      return "缺少批次计划宽度，无法估算无预筛批次数。";
+    default:
+      return "当前批次的数据不足以估算无预筛成本。";
+  }
 }
 
 function candidateClause(candidateID: string): CharterClause | null {
@@ -3298,7 +3353,10 @@ function parseDiagnosticLocation(
     </section>
 
     <section
-      v-if="selectedBatch && showsExtractionProgress(selectedBatch)"
+      v-if="
+        selectedBatch &&
+        (showsExtractionProgress(selectedBatch) || prefilterEfficiency)
+      "
       class="admin-panel charter-extraction-progress"
       :data-progress-state="extractionProgressState(selectedBatch)"
       aria-live="polite"
@@ -3402,6 +3460,122 @@ function parseDiagnosticLocation(
       <p v-else class="admin-alert info">
         进度来自服务端批次检查点，刷新页面不会回退已完成的批次。
       </p>
+      <div
+        v-if="prefilterEfficiency"
+        class="charter-prefilter-efficiency"
+        data-testid="prefilter-efficiency"
+      >
+        <header class="charter-prefilter-efficiency-heading">
+          <div>
+            <strong>预筛效率</strong>
+            <small>
+              {{ prefilterModeLabel(prefilterEfficiency.prefilter_mode) }}
+            </small>
+          </div>
+          <span
+            class="admin-chip"
+            :data-tone="
+              prefilterEfficiency.estimate_status === 'AVAILABLE'
+                ? 'success'
+                : 'info'
+            "
+          >
+            {{
+              prefilterEstimateStatusLabel(
+                prefilterEfficiency.estimate_status,
+              )
+            }}
+          </span>
+        </header>
+        <dl class="charter-prefilter-efficiency-metrics">
+          <div>
+            <dt>来源单元总数</dt>
+            <dd>{{ prefilterEfficiency.source_unit_count }}</dd>
+          </div>
+          <div>
+            <dt>进入预筛阶段</dt>
+            <dd>{{ prefilterEfficiency.prefilter_stage_count }}</dd>
+          </div>
+          <div>
+            <dt>阻断门禁</dt>
+            <dd>{{ prefilterEfficiency.blocking_gate_count }}</dd>
+          </div>
+          <div>
+            <dt>安全跳过</dt>
+            <dd>{{ prefilterEfficiency.safe_skip_count }}</dd>
+          </div>
+          <div>
+            <dt>主模型处理</dt>
+            <dd>{{ prefilterEfficiency.main_model_processed_count }}</dd>
+          </div>
+          <div>
+            <dt>重打包后主模型批次</dt>
+            <dd>{{ prefilterEfficiency.main_model_batch_count }}</dd>
+          </div>
+          <div>
+            <dt>无预筛基线批次</dt>
+            <dd>{{ prefilterEfficiency.baseline_batch_count }}</dd>
+          </div>
+        </dl>
+        <dl class="charter-prefilter-efficiency-costs">
+          <div>
+            <dt>预筛实际费用</dt>
+            <dd>
+              {{
+                formatMicroUSD(
+                  prefilterEfficiency.prefilter_actual_cost_micro_usd,
+                )
+              }}
+            </dd>
+          </div>
+          <div>
+            <dt>主模型实际费用</dt>
+            <dd>
+              {{
+                formatMicroUSD(
+                  prefilterEfficiency.main_model_actual_cost_micro_usd,
+                )
+              }}
+            </dd>
+          </div>
+          <div>
+            <dt>估算无预筛主模型费用</dt>
+            <dd>
+              {{
+                formatMicroUSD(
+                  prefilterEfficiency.estimated_no_prefilter_main_cost_micro_usd,
+                )
+              }}
+            </dd>
+          </div>
+          <div>
+            <dt>估算净节省</dt>
+            <dd>
+              {{
+                formatMicroUSD(
+                  prefilterEfficiency.estimated_net_saving_micro_usd,
+                )
+              }}
+            </dd>
+          </div>
+        </dl>
+        <p
+          v-if="prefilterEfficiency.prefilter_mode === 'SHADOW'"
+          class="admin-alert info"
+        >
+          影子模式只记录预筛判断，不实际跳过主模型调用。
+        </p>
+        <p
+          v-if="prefilterEfficiency.estimate_status !== 'AVAILABLE'"
+          class="admin-alert info"
+        >
+          {{
+            prefilterEstimateUnavailableLabel(
+              prefilterEfficiency.estimate_unavailable_reason,
+            )
+          }}
+        </p>
+      </div>
     </section>
 
     <details

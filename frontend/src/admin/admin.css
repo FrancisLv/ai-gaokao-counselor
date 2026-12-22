@@ -3129,6 +3129,66 @@ button:disabled {
   font-weight: 700;
 }
 
+.charter-prefilter-efficiency {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #e1e8f1;
+}
+
+.charter-prefilter-efficiency-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.charter-prefilter-efficiency-heading div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.charter-prefilter-efficiency-heading small {
+  color: #6a7689;
+}
+
+.charter-prefilter-efficiency-metrics,
+.charter-prefilter-efficiency-costs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin: 0 0 14px;
+}
+
+.charter-prefilter-efficiency-costs {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+.charter-prefilter-efficiency-metrics div,
+.charter-prefilter-efficiency-costs div {
+  padding: 12px 14px;
+  border: 1px solid #e1e8f1;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.charter-prefilter-efficiency-metrics dt,
+.charter-prefilter-efficiency-costs dt {
+  margin-bottom: 4px;
+  color: #6a7689;
+  font-size: 12px;
+}
+
+.charter-prefilter-efficiency-metrics dd,
+.charter-prefilter-efficiency-costs dd {
+  margin: 0;
+  color: #263045;
+  font-weight: 700;
+}
+
 .material-revision-footer {
   display: flex;
   flex-wrap: wrap;
