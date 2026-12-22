@@ -102,6 +102,78 @@ class CharterRuleScopeContractTests(unittest.TestCase):
             contract.province_supported_by_quote("湖南", ["在北京招生"])
         )
 
+    def test_inherited_scope_reference_normalizes_only_unique_source_cue(
+        self,
+    ) -> None:
+        self.assertTrue(
+            contract.inherited_scope_reference_is_explicit(
+                "同轻度色觉异常"
+            )
+        )
+        self.assertFalse(
+            contract.inherited_scope_reference_is_explicit(
+                "轻度色觉异常"
+            )
+        )
+        self.assertEqual(
+            contract.normalize_inherited_scope_reference(
+                "轻度色觉异常",
+                [
+                    "2、色觉异常Ⅱ度（俗称色盲）不能录取的专业，"
+                    "除同轻度色觉异常外，还包括：美术学、地理科学；"
+                ],
+            ),
+            ("同轻度色觉异常", True),
+        )
+        self.assertEqual(
+            contract.normalize_inherited_scope_reference(
+                "色觉异常Ⅱ度",
+                [
+                    "3、不能准确识别各种颜色者不能录取的专业；"
+                    "除同轻度色觉异常、色觉异常Ⅱ度两类列出专业外，"
+                    "还包括：计算机科学与技术专业。"
+                ],
+            ),
+            (
+                "同轻度色觉异常、色觉异常Ⅱ度两类列出专业",
+                True,
+            ),
+        )
+
+    def test_inherited_scope_reference_rejects_ambiguous_or_implicit_cue(
+        self,
+    ) -> None:
+        self.assertEqual(
+            contract.normalize_inherited_scope_reference(
+                "色弱",
+                ["色盲通常包含色弱。"],
+            ),
+            ("色弱", False),
+        )
+        self.assertEqual(
+            contract.normalize_inherited_scope_reference(
+                "色弱",
+                ["同时，色弱考生应谨慎报考相关专业。"],
+            ),
+            ("色弱", False),
+        )
+        self.assertFalse(
+            contract.inherited_scope_reference_matches_source(
+                "上述第1条",
+                ["除同轻度色觉异常外，还包括：地理科学。"],
+            )
+        )
+        self.assertEqual(
+            contract.normalize_inherited_scope_reference(
+                "色弱",
+                [
+                    "除同轻度色弱外，还包括：化学。",
+                    "除同重度色弱外，还包括：生物科学。",
+                ],
+            ),
+            ("色弱", False),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

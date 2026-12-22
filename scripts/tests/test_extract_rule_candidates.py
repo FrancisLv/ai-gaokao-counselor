@@ -55,9 +55,11 @@ class RuleExtractionRunnerTests(unittest.TestCase):
             extraction_skill="",
             feedback_context="",
             validation_feedback="",
-            prompt_key="m8_rule_extract_units",
-            prompt_version="v9",
-            schema_key="m8_rule_extract_units_v6",
+            prompt_key=seed_module.RULE_EXTRACT_UNITS_PROMPT_KEY,
+            prompt_version=(
+                seed_module.RULE_EXTRACT_UNITS_PROMPT_VERSION
+            ),
+            schema_key=seed_module.RULE_EXTRACT_UNITS_SCHEMA_KEY,
             schema_version="v1",
             max_tokens=8192,
         )

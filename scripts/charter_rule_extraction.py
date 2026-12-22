@@ -75,10 +75,15 @@ from charter_rule_requirements import (
     validate_requirement_evidence,
 )
 from charter_rule_scope_contract import (
+    INHERITED_SCOPE_REFERENCE_CUE_EXPANSION,
     academic_unit_name_supported_by_quote,
     canonical_province_name,
+    explicit_inherited_scope_reference_spans,
+    inherited_scope_reference_is_explicit,
+    inherited_scope_reference_matches_source,
     normalize_academic_unit_names,
     normalize_applicable_provinces_strict,
+    normalize_inherited_scope_reference,
     normalize_special_plan_names,
     province_supported_by_quote,
 )
@@ -121,11 +126,37 @@ SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
     SEMANTIC_RULES_VERSION_V3,
 }
 SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
-SOURCE_UNIT_PROMPT_VERSION = "v9"
-SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v6"
+SOURCE_UNIT_PROMPT_VERSION = "v10"
+SOURCE_UNIT_SCHEMA_KEY_V6 = "m8_rule_extract_units_v6"
+SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v7"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
-SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v10"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v11"
+SOURCE_UNIT_SCHOOL_SCOPE_SCHEMA_KEYS = {
+    SOURCE_UNIT_SCHEMA_KEY_V6,
+    SOURCE_UNIT_SCHEMA_KEY,
+}
+SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS = {
+    "v9",
+    "v10",
+    SOURCE_UNIT_PROMPT_VERSION,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+}
+SOURCE_UNIT_SEMANTIC_SCHEMA_KEYS = {
+    "m8_rule_extract_units_v4",
+    SOURCE_UNIT_SCHEMA_KEY_V6,
+    SOURCE_UNIT_SCHEMA_KEY,
+}
+SOURCE_UNIT_SEMANTIC_PROMPT_VERSIONS = {
+    "v5",
+    "v6",
+    "v7",
+    "v8",
+    "v9",
+    "v10",
+    SOURCE_UNIT_PROMPT_VERSION,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
+}
 RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS = 8192
 RULE_EXTRACT_TRUNCATION_MAX_OUTPUT_TOKENS = 16384
 RULE_EXTRACT_MAX_VALIDATION_FEEDBACK_RETRIES = 2
@@ -545,6 +576,7 @@ class RuleUnitOutcome:
     advisories: tuple[dict[str, Any], ...] = ()
     global_health_prerequisites: tuple[dict[str, Any], ...] = ()
     disposition_source: str = ""
+    normalization_events: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -715,6 +747,7 @@ def _validation_feedback_message(
     *,
     unit_id: str = "",
     policy: CharterRuleExtractionPolicy | None = None,
+    source_text: str = "",
 ) -> str:
     code = str(
         getattr(exc, "code", "") or "RULE_MODEL_OUTPUT_MALFORMED"
@@ -737,6 +770,46 @@ def _validation_feedback_message(
             f"错误代码：{code}\n"
             f"错误详情：{str(message)[:1200]}"
         )
+    if "inherited scope" in str(message):
+        path_match = re.search(
+            r"\(([^()]*inherits_from)\)",
+            str(message),
+        )
+        field_path = (
+            path_match.group(1)
+            if path_match is not None
+            else "rules[].major_scope_items[].inherits_from"
+        )
+        source_excerpt = source_text.strip()[:800]
+        spans = explicit_inherited_scope_reference_spans(source_text)
+        feedback = (
+            "上次输出未通过系统校验。本次只修正下列字段，不得改写原文"
+            "事实、规则条件或专业范围：\n"
+            f"字段路径：{field_path}\n"
+            "当 relation=INHERITED 时，inherits_from 必须逐字复制当前"
+            "来源单元中带显式承接词的原文片段，例如“同……”“上述”"
+            "“前述”“前条”或“第1条”；不能只写被承接对象名称。\n"
+            f"错误代码：{code}\n"
+            f"错误详情：{str(message)[:1200]}"
+        )
+        if source_excerpt:
+            feedback += f"\n当前来源单元原文：\n{source_excerpt}"
+        if spans:
+            feedback += (
+                "\n可逐字填写："
+                + json.dumps(
+                    {"inherits_from": spans[0]},
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            feedback += (
+                "\n当前来源单元未发现“同/上述/前述/前条/第1条”等"
+                "显式承接片段；不得根据常识推断继承。请按原文改为"
+                " DIRECT/EXCLUDED，或无法可靠表达时返回 UNSUPPORTED。"
+            )
+        feedback += "\n请重新返回该来源单元的完整结果，不要只返回局部补丁。"
+        return feedback
     feedback = (
         "上次输出未通过系统校验。本次只修正字段结构、空白、重复项或"
         "取值格式；不得改写原文事实、证据引用、专业名称或继承关系，"
@@ -1347,20 +1420,9 @@ def _uses_semantic_requirement_contract(
     policy: CharterRuleExtractionPolicy,
 ) -> bool:
     return (
-        policy.schema_key in {
-            "m8_rule_extract_units_v4",
-            SOURCE_UNIT_SCHEMA_KEY,
-        }
+        policy.schema_key in SOURCE_UNIT_SEMANTIC_SCHEMA_KEYS
         and policy.prompt_version
-        in {
-            "v5",
-            "v6",
-            "v7",
-            "v8",
-            "v9",
-            SOURCE_UNIT_PROMPT_VERSION,
-            SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
-        }
+        in SOURCE_UNIT_SEMANTIC_PROMPT_VERSIONS
     )
 
 
@@ -1985,6 +2047,7 @@ def _inherit_advisory_major_scope(
             split_depth=outcome.split_depth,
             advisories=tuple(revised_advisories),
             disposition_source=outcome.disposition_source,
+            normalization_events=outcome.normalization_events,
         )
     return [
         outcome_by_unit[outcome.unit_id]
@@ -2213,6 +2276,25 @@ def canonicalize_v2_rule_scope(
         category_suffix = "_" + sha256_text(category)[:8]
         if rule_key.endswith(category_suffix):
             normalized_rule["rule_key"] = rule_key[:-len(category_suffix)]
+        raw_scope_items = normalized_rule.get("major_scope_items")
+        if isinstance(raw_scope_items, list):
+            for item in raw_scope_items:
+                if not isinstance(item, dict):
+                    continue
+                raw_rule_keys = item.get("resolved_rule_keys")
+                if not isinstance(raw_rule_keys, list):
+                    continue
+                item["resolved_rule_keys"] = list(
+                    dict.fromkeys(
+                        (
+                            value[:-len(category_suffix)]
+                            if isinstance(value, str)
+                            and value.endswith(category_suffix)
+                            else value
+                        )
+                        for value in raw_rule_keys
+                    )
+                )
     candidate.pop("rule_template_semantic", None)
     normalized_rule["scope"] = {
         key: scope[key]
@@ -4023,6 +4105,7 @@ class SourceUnitCharterRuleExtraction:
                                     exc,
                                     unit_id=failed_unit.unit_id,
                                     policy=request.policy,
+                                    source_text=failed_unit.text,
                                 )
                             ),
                         )
@@ -4166,6 +4249,7 @@ class SourceUnitCharterRuleExtraction:
                                     exc,
                                     unit_id=invalid_unit.unit_id,
                                     policy=request.policy,
+                                    source_text=invalid_unit.text,
                                 )
                             ),
                         )
@@ -4418,6 +4502,7 @@ class SourceUnitCharterRuleExtraction:
                                     exc,
                                     unit_id=task.units[0].unit_id,
                                     policy=request.policy,
+                                    source_text=task.units[0].text,
                                 )
                             ),
                         )
@@ -4900,6 +4985,10 @@ class SourceUnitCharterRuleExtraction:
                 dict(prerequisite)
                 for prerequisite in outcome.global_health_prerequisites
             ],
+            "normalization_events": [
+                dict(event)
+                for event in outcome.normalization_events
+            ],
         }
 
     def _outcome_from_checkpoint(
@@ -4938,6 +5027,11 @@ class SourceUnitCharterRuleExtraction:
                     raw.get("global_health_prerequisites") or []
                 )
                 if isinstance(prerequisite, Mapping)
+            ),
+            normalization_events=tuple(
+                dict(event)
+                for event in (raw.get("normalization_events") or [])
+                if isinstance(event, Mapping)
             ),
         )
 
@@ -5075,6 +5169,7 @@ class SourceUnitCharterRuleExtraction:
                 split_depth=outcome.split_depth,
                 advisories=outcome.advisories,
                 disposition_source=outcome.disposition_source,
+                normalization_events=outcome.normalization_events,
             )
         order = {unit.unit_id: index for index, unit in enumerate(units)}
         merged.sort(
@@ -5136,6 +5231,7 @@ class SourceUnitCharterRuleExtraction:
                 split_depth=outcome.split_depth,
                 advisories=outcome.advisories,
                 disposition_source=outcome.disposition_source,
+                normalization_events=outcome.normalization_events,
             )
         return (
             [outcome_by_unit[outcome.unit_id] for outcome in outcomes],
@@ -5294,6 +5390,7 @@ class SourceUnitCharterRuleExtraction:
                 split_depth=outcome.split_depth,
                 advisories=outcome.advisories,
                 disposition_source=outcome.disposition_source,
+                normalization_events=outcome.normalization_events,
             )
         order = {unit.unit_id: index for index, unit in enumerate(units)}
         merged.sort(
@@ -5925,6 +6022,7 @@ class SourceUnitCharterRuleExtraction:
                                         exc,
                                         unit_id=failed_unit.unit_id,
                                         policy=request.policy,
+                                        source_text=failed_unit.text,
                                     )
                                 ),
                             )
@@ -6087,6 +6185,7 @@ class SourceUnitCharterRuleExtraction:
                                     exc,
                                     unit_id=invalid_unit.unit_id,
                                     policy=request.policy,
+                                    source_text=invalid_unit.text,
                                 )
                             ),
                         )
@@ -6356,6 +6455,7 @@ class SourceUnitCharterRuleExtraction:
                                 exc,
                                 unit_id=units[0].unit_id,
                                 policy=request.policy,
+                                source_text=units[0].text,
                             )
                         )
                         continue
@@ -6847,7 +6947,8 @@ class SourceUnitCharterRuleExtraction:
         rules: list[dict[str, Any]] = []
         evidence_items: list[dict[str, Any]] = []
         candidates: list[dict[str, Any]] = []
-        for raw_rule in raw_rules:
+        normalization_events: list[dict[str, Any]] = []
+        for rule_index, raw_rule in enumerate(raw_rules):
             if not isinstance(raw_rule, Mapping):
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: rule must be an object"
@@ -6964,6 +7065,12 @@ class SourceUnitCharterRuleExtraction:
                 major_names=major_names,
                 evidence=evidence,
                 units_by_id=requested_by_id,
+                rule_index=rule_index,
+                strict_inherited_reference=(
+                    request.policy.schema_key
+                    == SOURCE_UNIT_SCHEMA_KEY
+                ),
+                normalization_events=normalization_events,
             )
             scope_evidence = tuple(
                 item
@@ -7031,12 +7138,9 @@ class SourceUnitCharterRuleExtraction:
             if scope_basis == "SPECIAL_PLAN":
                 if (
                     request.policy.schema_key
-                    == SOURCE_UNIT_SCHEMA_KEY
+                    in SOURCE_UNIT_SCHOOL_SCOPE_SCHEMA_KEYS
                     and request.policy.prompt_version
-                    in {
-                        SOURCE_UNIT_PROMPT_VERSION,
-                        SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
-                    }
+                    in SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS
                 ):
                     if not special_plan_names:
                         special_plan_names = (
@@ -7085,12 +7189,9 @@ class SourceUnitCharterRuleExtraction:
             elif scope_basis == "NAMED_ACADEMIC_UNITS":
                 if (
                     request.policy.schema_key
-                    == SOURCE_UNIT_SCHEMA_KEY
+                    in SOURCE_UNIT_SCHOOL_SCOPE_SCHEMA_KEYS
                     and request.policy.prompt_version
-                    in {
-                        SOURCE_UNIT_PROMPT_VERSION,
-                        SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
-                    }
+                    in SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS
                 ):
                     if not academic_unit_names:
                         academic_unit_names = (
@@ -7286,6 +7387,7 @@ class SourceUnitCharterRuleExtraction:
                     if forced_unscoped_health_exception
                     else ""
                 ),
+                normalization_events=tuple(normalization_events),
             ),
             candidates,
         )
@@ -7896,6 +7998,9 @@ class SourceUnitCharterRuleExtraction:
         major_names: list[str],
         evidence: tuple[dict[str, Any], ...],
         units_by_id: Mapping[str, RuleSourceUnit],
+        rule_index: int = 0,
+        strict_inherited_reference: bool = False,
+        normalization_events: list[dict[str, Any]] | None = None,
     ) -> tuple[dict[str, Any], ...]:
         if raw_items is None:
             return self._legacy_major_scope_items(
@@ -7909,7 +8014,7 @@ class SourceUnitCharterRuleExtraction:
             )
         scope_items: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
-        for raw_item in raw_items:
+        for item_index, raw_item in enumerate(raw_items):
             if not isinstance(raw_item, Mapping):
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: "
@@ -7942,24 +8047,6 @@ class SourceUnitCharterRuleExtraction:
             inherits_from = str(
                 raw_item.get("inherits_from") or ""
             ).strip()
-            if relation == "INHERITED":
-                if (
-                    not inherits_from
-                    or not re.search(
-                        r"(?:第[一二三四五六七八九十百千零〇两0-9]+条|"
-                        r"上述|前述|前条|同)",
-                        inherits_from,
-                    )
-                ):
-                    raise RuleModelOutputMalformed(
-                        "RULE_MODEL_OUTPUT_MALFORMED: inherited scope "
-                        "requires an explicit clause reference"
-                    )
-            elif inherits_from:
-                raise RuleModelOutputMalformed(
-                    "RULE_MODEL_OUTPUT_MALFORMED: inherits_from is only "
-                    "valid for INHERITED scope"
-                )
             raw_scope_evidence = raw_item.get("evidence")
             if not isinstance(raw_scope_evidence, list) or not raw_scope_evidence:
                 raise RuleModelOutputMalformed(
@@ -7992,6 +8079,75 @@ class SourceUnitCharterRuleExtraction:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: "
                     "major scope evidence must be an object"
+                )
+            field_path = (
+                f"rules[{rule_index}].major_scope_items"
+                f"[{item_index}].inherits_from"
+            )
+            source_unit_ids = list(
+                dict.fromkeys(
+                    str(item.get("source_unit_id") or "")
+                    for item in scope_evidence
+                )
+            )
+            source_texts = tuple(
+                units_by_id[source_unit_id].text
+                for source_unit_id in source_unit_ids
+                if source_unit_id in units_by_id
+            )
+            if relation == "INHERITED":
+                original_inherits_from = inherits_from
+                normalized_scope_reference = False
+                if strict_inherited_reference:
+                    inherits_from, normalized_scope_reference = (
+                        normalize_inherited_scope_reference(
+                            inherits_from,
+                            source_texts,
+                        )
+                    )
+                if (
+                    not inherits_from
+                    or not inherited_scope_reference_is_explicit(
+                        inherits_from
+                    )
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: inherited scope "
+                        "requires an explicit clause reference "
+                        f"({field_path})"
+                    )
+                if (
+                    strict_inherited_reference
+                    and not inherited_scope_reference_matches_source(
+                        inherits_from,
+                        source_texts,
+                    )
+                ):
+                    raise RuleModelOutputMalformed(
+                        "RULE_MODEL_OUTPUT_MALFORMED: inherited scope "
+                        "reference is not present in source unit "
+                        f"({field_path})"
+                    )
+                if (
+                    normalized_scope_reference
+                    and normalization_events is not None
+                ):
+                    normalization_events.append(
+                        {
+                            "kind": (
+                                INHERITED_SCOPE_REFERENCE_CUE_EXPANSION
+                            ),
+                            "field": field_path,
+                            "source_unit_ids": source_unit_ids,
+                            "source_name": source_name,
+                            "original": original_inherits_from,
+                            "normalized": inherits_from,
+                        }
+                    )
+            elif inherits_from:
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: inherits_from is only "
+                    f"valid for INHERITED scope ({field_path})"
                 )
             if relation != "ALL_MAJORS" and relation != "INHERITED":
                 normalized_name = physical._normalized_name(source_name)

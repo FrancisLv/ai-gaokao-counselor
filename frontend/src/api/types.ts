@@ -1614,6 +1614,7 @@ export interface CharterRuleReviewCandidate {
   reviewed_at: string;
   created_at: string;
   evidence?: CharterRuleReviewEvidence[];
+  primary_evidence?: CharterRuleReviewEvidence[];
   evidence_set_sha256?: string;
   semantic_rule_id?: string;
   semantic_identity_sha256?: string;

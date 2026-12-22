@@ -49,12 +49,20 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             "{{validation_feedback}}",
             MODULE.RULE_EXTRACT_UNITS_USER,
         )
+        self.assertIn(
+            "inherits_from 必须逐字复制",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
+        self.assertIn(
+            "只写被承接对象名称",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
 
     def test_rule_units_schema_requires_one_structured_unit_result(self) -> None:
-        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v9")
+        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v10")
         self.assertEqual(
             MODULE.RULE_EXTRACT_UNITS_SCHEMA_KEY,
-            "m8_rule_extract_units_v6",
+            "m8_rule_extract_units_v7",
         )
         schema = MODULE.rule_extract_units_schema()
 
@@ -79,6 +87,13 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             {"RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED"},
         )
         rule_schema = unit_schema["properties"]["rules"]["items"]
+        inherited_scope_schema = rule_schema["properties"][
+            "major_scope_items"
+        ]["items"]["properties"]["inherits_from"]
+        self.assertIn(
+            "显式承接片段",
+            inherited_scope_schema["description"],
+        )
         self.assertIn("evidence", rule_schema["required"])
         self.assertIn("major_scope_items", rule_schema["required"])
         self.assertIn("academic_unit_names", rule_schema["required"])
@@ -183,7 +198,7 @@ class RuleUnitsSchemaTests(unittest.TestCase):
     ) -> None:
         self.assertEqual(
             MODULE.RULE_REEXTRACT_UNITS_PROMPT_VERSION,
-            "v10",
+            "v11",
         )
         self.assertIn(
             "MISSING_ADVISORY",

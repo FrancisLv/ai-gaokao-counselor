@@ -35,6 +35,10 @@ func TestPostgresCharterImportReportsPerFileExtractionProgress(
 	releaseID := "rel_charter_progress_" + uuid.NewString()[:8]
 	ruleBatchID := uuid.NewString()
 	retiredBatchID := uuid.NewString()
+	contentFailureUnitID := "rsu_" +
+		strings.Repeat("0", 20) + "0003"
+	contentFailureClauseGroupID := "rsg_" +
+		strings.Repeat("0", 20) + "0003"
 	universityIDs := make([]int64, 4)
 	charterIDs := make([]string, 4)
 	revisionIDs := make([]string, 4)
@@ -279,6 +283,9 @@ func TestPostgresCharterImportReportsPerFileExtractionProgress(
 					unitIndex+1,
 				)
 			}
+			if plan.contentError != "" && checkpointIndex == 0 {
+				unitIDs[0] = contentFailureUnitID
+			}
 			outcomes := `[]`
 			if plan.contentError != "" && checkpointIndex == 0 {
 				outcomes = `[{"unit_id":"` +
@@ -328,6 +335,49 @@ func TestPostgresCharterImportReportsPerFileExtractionProgress(
 				),
 			); err != nil {
 				t.Fatal(err)
+			}
+			if plan.contentError != "" && checkpointIndex == 0 {
+				if _, err := pool.Exec(ctx, `
+					INSERT INTO rule_source_unit (
+						batch_id, doc_id, revision_id, unit_id,
+						clause_group_id, ordinal, source_section,
+						start_offset, end_offset, text_content,
+						text_sha256, unit_type, unit_role, hard_cue,
+						hard_cue_kinds, unitization_version,
+						hard_cue_inventory_version
+					) VALUES (
+						$1::uuid, 'doc-progress-content-failure',
+						$2::uuid, $3, $4, 0, '测试条款', 0, 4,
+						'test', $5, 'ARTICLE', 'BODY',
+						FALSE, ARRAY[]::text[], 'source-units-v5',
+						'hard-cues-v4'
+					)`,
+					ruleBatchID,
+					revisionID,
+					contentFailureUnitID,
+					contentFailureClauseGroupID,
+					strings.Repeat("9", 64),
+				); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `
+					INSERT INTO rule_source_unit_disposition (
+						batch_id, unit_id, disposition,
+						disposition_source, rationale, decided_by,
+						failure_code, failure_message,
+						attempt_count, split_depth
+					) VALUES (
+						$1::uuid, $2, 'UNSUPPORTED',
+						'MODEL_SOURCE_UNIT_V1', '模型结构校验失败',
+						'rule-extraction-worker', $3,
+						'schema rejected', 1, 1
+					)`,
+					ruleBatchID,
+					contentFailureUnitID,
+					plan.contentError,
+				); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}
@@ -455,5 +505,27 @@ func TestPostgresCharterImportReportsPerFileExtractionProgress(
 			"waiting file changed during another file interruption: %#v",
 			progressFor(batch.Items, 3),
 		)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		UPDATE rule_source_unit_disposition
+		SET disposition = 'RULE',
+		    rationale = '确定性体检规则已恢复',
+		    failure_code = '',
+		    failure_message = ''
+		WHERE batch_id = $1::uuid AND unit_id = $2`,
+		ruleBatchID,
+		contentFailureUnitID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	batch, err = store.GetCharterImport(ctx, importID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered := progressFor(batch.Items, 2)
+	if recovered.ProgressState != "COMPLETED" ||
+		recovered.FailureCode != "" {
+		t.Fatalf("recovered content failure progress = %#v", recovered)
 	}
 }

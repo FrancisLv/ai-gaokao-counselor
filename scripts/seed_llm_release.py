@@ -46,11 +46,11 @@ RULE_EXTRACT_PROMPT_VERSION = "v9"
 RULE_EXTRACT_SCHEMA_KEY = "m8_rule_extract_v1"
 RULE_EXTRACT_SCHEMA_VERSION = "v7"
 RULE_EXTRACT_UNITS_PROMPT_KEY = "m8_rule_extract_units"
-RULE_EXTRACT_UNITS_PROMPT_VERSION = "v9"
-RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v6"
+RULE_EXTRACT_UNITS_PROMPT_VERSION = "v10"
+RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v7"
 RULE_EXTRACT_UNITS_SCHEMA_VERSION = "v1"
 RULE_REEXTRACT_UNITS_PROMPT_KEY = "m8_rule_reextract_units"
-RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v10"
+RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v11"
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
@@ -212,7 +212,10 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "INHERITED 是当前条件通过“除上述第 N 条、除同…”等显式引用承接的范围，"
     "EXCLUDED 是明确从范围中排除的专业，ALL_MAJORS 是原文明确全部专业。"
     "每个范围条目都必须带自己的原文 evidence；INHERITED 还必须填写 inherits_from，"
-    "不得仅凭“色盲通常包含色弱”等常识推断继承。"
+    "且 inherits_from 必须逐字复制当前来源单元中能证明承接关系的显式原文片段，"
+    "必须包含“同、上述、前述、前条或第1条”等承接词。只写被承接对象名称"
+    "（例如原文是“除同轻度色觉异常外”却只写“轻度色觉异常”）或省略承接词均无效。"
+    "不得仅凭“色盲通常包含色弱”等常识推断继承，也不得改写原文承接片段。"
     "LLM 只提出原文专业名称或校内教学单位名称，不得展开专业类，不得改写成招生计划专业名称。"
     "规则不得输出 scope、major_group、major_code 或 major_codes；"
     "甚至原文给出代码时，也只能记录原文专业名称和范围依据。"
@@ -969,6 +972,11 @@ def rule_extract_units_schema() -> dict:
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128,
+                    "description": (
+                        "relation=INHERITED 时必须逐字复制来源单元中的显式"
+                        "承接片段，并包含同、上述、前述、前条或第1条等承接词；"
+                        "不得只写被承接对象名称。"
+                    ),
                 },
                 "evidence": scope_item_evidence_schema,
             },

@@ -26,8 +26,8 @@ const (
 	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
 	sourceUnitExtractionVersion     = "source-unit-v3"
 	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer    = "v10"
-	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v6"
+	sourceUnitReextractPromptVer    = "v11"
+	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v7"
 	sourceUnitExtractionSchemaVer   = "v1"
 	sourceUnitFeedbackEvidenceLimit = 64
 
@@ -222,6 +222,7 @@ type CharterRuleReviewCandidate struct {
 	ReviewedAt              string                      `json:"reviewed_at"`
 	CreatedAt               string                      `json:"created_at"`
 	Evidence                []CharterRuleReviewEvidence `json:"evidence"`
+	PrimaryEvidence         []CharterRuleReviewEvidence `json:"primary_evidence"`
 	EvidenceSetSHA256       string                      `json:"evidence_set_sha256"`
 	SemanticRuleID          string                      `json:"semantic_rule_id"`
 	SemanticIdentitySHA256  string                      `json:"semantic_identity_sha256"`
@@ -1544,36 +1545,11 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	for _, unit := range sourceUnits {
 		unitStarts[unit.UnitID] = unit.Start
 	}
-	for index := range selectedCandidates {
-		memberIDs := selectedCandidates[index].MergedCandidateIDs
-		if len(memberIDs) == 0 {
-			memberIDs = []string{selectedCandidates[index].CandidateID}
-		}
-		items := aggregateSemanticCandidateEvidence(
-			memberIDs,
-			assessment.EvidenceByCandidate,
-			unitStarts,
-		)
-		selectedCandidates[index].Evidence = items
-		canonical := make([]canonicalCharterEvidence, 0, len(items))
-		for _, item := range items {
-			canonical = append(canonical, canonicalCharterEvidence{
-				CandidateID:      selectedCandidates[index].CandidateID,
-				SourceUnitID:     item.SourceUnitID,
-				Start:            item.Start,
-				End:              item.End,
-				QuoteSHA256:      item.QuoteSHA256,
-				EvidenceRole:     item.Role,
-				SourceUnitSHA256: item.SourceUnitSHA256,
-			})
-		}
-		selectedCandidates[index].EvidenceSetSHA256 = charterEvidenceHash(
-			canonical,
-		)
-		if len(items) > 0 {
-			selectedCandidates[index].MergedEvidenceCount = len(items)
-		}
-	}
+	populateCharterRuleReviewCandidateEvidence(
+		selectedCandidates,
+		assessment.EvidenceByCandidate,
+		unitStarts,
+	)
 	reviewValidity, reviewBlockers, err := p.loadCharterReviewValidity(
 		ctx,
 		batch,
@@ -1956,6 +1932,52 @@ func aggregateSemanticCandidateEvidence(
 		return result[i].Role < result[j].Role
 	})
 	return result
+}
+
+func populateCharterRuleReviewCandidateEvidence(
+	candidates []CharterRuleReviewCandidate,
+	evidenceByCandidate map[string][]CharterRuleReviewEvidence,
+	unitStarts map[string]int,
+) {
+	for index := range candidates {
+		candidate := &candidates[index]
+		primary := aggregateSemanticCandidateEvidence(
+			[]string{candidate.CandidateID},
+			evidenceByCandidate,
+			unitStarts,
+		)
+		candidate.PrimaryEvidence = append(
+			[]CharterRuleReviewEvidence(nil),
+			primary...,
+		)
+		memberIDs := candidate.MergedCandidateIDs
+		if len(memberIDs) == 0 {
+			memberIDs = []string{candidate.CandidateID}
+		}
+		items := aggregateSemanticCandidateEvidence(
+			memberIDs,
+			evidenceByCandidate,
+			unitStarts,
+		)
+		candidate.Evidence = items
+
+		canonical := make([]canonicalCharterEvidence, 0, len(items))
+		for _, item := range items {
+			canonical = append(canonical, canonicalCharterEvidence{
+				CandidateID:      candidate.CandidateID,
+				SourceUnitID:     item.SourceUnitID,
+				Start:            item.Start,
+				End:              item.End,
+				QuoteSHA256:      item.QuoteSHA256,
+				EvidenceRole:     item.Role,
+				SourceUnitSHA256: item.SourceUnitSHA256,
+			})
+		}
+		candidate.EvidenceSetSHA256 = charterEvidenceHash(canonical)
+		if len(items) > 0 {
+			candidate.MergedEvidenceCount = len(items)
+		}
+	}
 }
 
 func rawJSON(value string) json.RawMessage {

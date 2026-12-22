@@ -406,37 +406,24 @@ func (p *PostgresAdmin) ListBatches(
 		            COALESCE(
 		                SUM(GREATEST(checkpoint.attempt_count - 1, 0)),
 		                0
-		            )::int AS recovery_count,
-		            COALESCE(
-		                SUM((
-		                    SELECT COUNT(*)::int
-		                    FROM jsonb_array_elements(
-		                        checkpoint.outcomes
-		                    ) outcome
-		                    WHERE COALESCE(
-		                        outcome->>'failure_code',
-		                        ''
-		                    ) <> ''
-		                )),
-		                0
-		            )::int AS content_failure_count,
-		            COALESCE(
-		                MAX((
-		                    SELECT outcome->>'failure_code'
-		                    FROM jsonb_array_elements(
-		                        checkpoint.outcomes
-		                    ) outcome
-		                    WHERE COALESCE(
-		                        outcome->>'failure_code',
-		                        ''
-		                    ) <> ''
-		                    ORDER BY outcome->>'unit_id'
-		                    LIMIT 1
-		                )),
-		                ''
-		            ) AS content_failure_code
+		            )::int AS recovery_count
 		     FROM rule_extraction_batch_checkpoint checkpoint
 		     GROUP BY checkpoint.batch_id
+		 ),
+		 batch_progress_content_failure AS (
+		     SELECT disposition.batch_id,
+		            COUNT(*)::int AS content_failure_count,
+		            COALESCE(
+		                (array_agg(
+		                    disposition.failure_code
+		                    ORDER BY disposition.unit_id
+		                ))[1],
+		                ''
+		            ) AS content_failure_code
+		     FROM rule_source_unit_disposition disposition
+		     WHERE disposition.disposition = 'UNSUPPORTED'
+		       AND COALESCE(disposition.failure_code, '') <> ''
+		     GROUP BY disposition.batch_id
 		 ),
 		 batch_progress_runtime AS (
 		     SELECT batch_id, state, recovery_count,
@@ -482,7 +469,7 @@ func (p *PostgresAdmin) ListBatches(
 		        CASE
 		            WHEN batch.status NOT IN ('EXTRACTING', 'FAILED')
 		             AND COALESCE(
-		                 checkpoint.content_failure_count,
+		                 content_failure.content_failure_count,
 		                 0
 		             ) > 0 THEN 'CONTENT_FAILURE'
 		            WHEN batch.status NOT IN ('EXTRACTING', 'FAILED')
@@ -505,10 +492,10 @@ func (p *PostgresAdmin) ListBatches(
 		          AND batch.status = 'EXTRACTING',
 		        COALESCE(
 		            NULLIF(runtime.last_failure_code, ''),
-		            checkpoint.content_failure_code,
+		            content_failure.content_failure_code,
 		            ''
 		        ),
-		        COALESCE(checkpoint.content_failure_count, 0),
+		        COALESCE(content_failure.content_failure_count, 0),
 		        CASE
 		            WHEN batch.status = 'EXTRACTING' THEN
 		                COALESCE(runtime.active_call_count, 0)
@@ -525,6 +512,8 @@ func (p *PostgresAdmin) ListBatches(
 		   ON progress_plan.batch_id = batch.batch_id
 		 LEFT JOIN batch_progress_checkpoint checkpoint
 		   ON checkpoint.batch_id = batch.batch_id
+		 LEFT JOIN batch_progress_content_failure content_failure
+		   ON content_failure.batch_id = batch.batch_id
 		 LEFT JOIN batch_progress_runtime runtime
 		   ON runtime.batch_id = batch.batch_id
 		 WHERE ($1 = '' OR batch.status = $1)
@@ -647,37 +636,24 @@ func (p *PostgresAdmin) GetBatch(
 		            COALESCE(
 		                SUM(GREATEST(checkpoint.attempt_count - 1, 0)),
 		                0
-		            )::int AS recovery_count,
-		            COALESCE(
-		                SUM((
-		                    SELECT COUNT(*)::int
-		                    FROM jsonb_array_elements(
-		                        checkpoint.outcomes
-		                    ) outcome
-		                    WHERE COALESCE(
-		                        outcome->>'failure_code',
-		                        ''
-		                    ) <> ''
-		                )),
-		                0
-		            )::int AS content_failure_count,
-		            COALESCE(
-		                MAX((
-		                    SELECT outcome->>'failure_code'
-		                    FROM jsonb_array_elements(
-		                        checkpoint.outcomes
-		                    ) outcome
-		                    WHERE COALESCE(
-		                        outcome->>'failure_code',
-		                        ''
-		                    ) <> ''
-		                    ORDER BY outcome->>'unit_id'
-		                    LIMIT 1
-		                )),
-		                ''
-		            ) AS content_failure_code
+		            )::int AS recovery_count
 		     FROM rule_extraction_batch_checkpoint checkpoint
 		     GROUP BY checkpoint.batch_id
+		 ),
+		 batch_progress_content_failure AS (
+		     SELECT disposition.batch_id,
+		            COUNT(*)::int AS content_failure_count,
+		            COALESCE(
+		                (array_agg(
+		                    disposition.failure_code
+		                    ORDER BY disposition.unit_id
+		                ))[1],
+		                ''
+		            ) AS content_failure_code
+		     FROM rule_source_unit_disposition disposition
+		     WHERE disposition.disposition = 'UNSUPPORTED'
+		       AND COALESCE(disposition.failure_code, '') <> ''
+		     GROUP BY disposition.batch_id
 		 ),
 		 batch_progress_runtime AS (
 		     SELECT batch_id, state, recovery_count,
@@ -723,7 +699,7 @@ func (p *PostgresAdmin) GetBatch(
 		        CASE
 		            WHEN batch.status NOT IN ('EXTRACTING', 'FAILED')
 		             AND COALESCE(
-		                 checkpoint.content_failure_count,
+		                 content_failure.content_failure_count,
 		                 0
 		             ) > 0 THEN 'CONTENT_FAILURE'
 		            WHEN batch.status NOT IN ('EXTRACTING', 'FAILED')
@@ -746,10 +722,10 @@ func (p *PostgresAdmin) GetBatch(
 		          AND batch.status = 'EXTRACTING',
 		        COALESCE(
 		            NULLIF(runtime.last_failure_code, ''),
-		            checkpoint.content_failure_code,
+		            content_failure.content_failure_code,
 		            ''
 		        ),
-		        COALESCE(checkpoint.content_failure_count, 0),
+		        COALESCE(content_failure.content_failure_count, 0),
 		        CASE
 		            WHEN batch.status = 'EXTRACTING' THEN
 		                COALESCE(runtime.active_call_count, 0)
@@ -766,6 +742,8 @@ func (p *PostgresAdmin) GetBatch(
 		   ON progress_plan.batch_id = batch.batch_id
 		 LEFT JOIN batch_progress_checkpoint checkpoint
 		   ON checkpoint.batch_id = batch.batch_id
+		 LEFT JOIN batch_progress_content_failure content_failure
+		   ON content_failure.batch_id = batch.batch_id
 		 LEFT JOIN batch_progress_runtime runtime
 		   ON runtime.batch_id = batch.batch_id
 		 WHERE batch.batch_id = $1::uuid

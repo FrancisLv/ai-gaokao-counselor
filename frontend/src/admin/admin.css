@@ -5313,6 +5313,59 @@ details[open] > .charter-details-summary::after {
   font-size: 11px;
 }
 
+.charter-rule-scope-groups {
+  display: grid;
+  gap: 8px;
+}
+
+.charter-rule-scope-group {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid #dde6f0;
+  border-radius: 7px;
+  background: #fff;
+}
+
+.charter-rule-scope-group > span {
+  color: #61738a;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.charter-rule-scope-group > p {
+  margin: 0;
+  color: #26384f;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.charter-rule-scope-reference {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #315f95;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.charter-rule-scope-reference:hover,
+.charter-rule-scope-reference:focus-visible {
+  color: #1f4b7a;
+}
+
+.charter-rule-scope-source {
+  color: #718096;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
 .charter-rule-statement {
   display: grid;
   margin-top: 10px;

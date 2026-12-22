@@ -56,6 +56,29 @@ _PROVINCE_SUFFIXES = {
     "新疆": ("新疆维吾尔自治区",),
 }
 
+INHERITED_SCOPE_REFERENCE_PATTERN = (
+    r"(?:第[一二三四五六七八九十百千零〇两0-9]+条|上述|前述|前条|同)"
+)
+INHERITED_SCOPE_REFERENCE_RE = re.compile(
+    INHERITED_SCOPE_REFERENCE_PATTERN
+)
+INHERITED_SCOPE_REFERENCE_CUE_EXPANSION = (
+    "INHERITED_SCOPE_REFERENCE_CUE_EXPANSION"
+)
+_INHERITED_SCOPE_SOURCE_REFERENCE_RE = re.compile(
+    r"(?:"
+    r"第[一二三四五六七八九十百千零〇两0-9]+条"
+    r"(?:所列(?:专业)?)?"
+    r"|上述(?:第[一二三四五六七八九十百千零〇两0-9]+条)?"
+    r"(?:所列(?:专业)?)?"
+    r"|前述(?:第[一二三四五六七八九十百千零〇两0-9]+条)?"
+    r"(?:所列(?:专业)?)?"
+    r"|前条(?:所列(?:专业)?)?"
+    r"|同(?!时|样|等|意|学|步|事|志|级|为|属)"
+    r"[^，。；;\n]{1,80}?(?=外|[，。；;\n]|$)"
+    r")"
+)
+
 
 def province_source_aliases(province: str) -> tuple[str, ...]:
     normalized = str(province or "").strip()
@@ -130,6 +153,66 @@ def academic_unit_name_supported_by_quote(
         normalized_name in normalize_scope_text(quote)
         for quote in quotes
     )
+
+
+def inherited_scope_reference_is_explicit(value: Any) -> bool:
+    return bool(
+        INHERITED_SCOPE_REFERENCE_RE.search(
+            str(value or "").strip()
+        )
+    )
+
+
+def explicit_inherited_scope_reference_spans(
+    source_text: Any,
+) -> tuple[str, ...]:
+    text = str(source_text or "")
+    result: list[str] = []
+    seen: set[str] = set()
+    for match in _INHERITED_SCOPE_SOURCE_REFERENCE_RE.finditer(text):
+        span = match.group(0).strip(" \t\r\n，。；;、")
+        identity = normalize_scope_text(span)
+        if not span or not identity or identity in seen:
+            continue
+        seen.add(identity)
+        result.append(span)
+    return tuple(result)
+
+
+def inherited_scope_reference_matches_source(
+    value: Any,
+    source_texts: Sequence[Any],
+) -> bool:
+    identity = normalize_scope_text(value)
+    if not identity:
+        return False
+    return any(
+        identity in normalize_scope_text(source_text)
+        for source_text in source_texts
+    )
+
+
+def normalize_inherited_scope_reference(
+    value: Any,
+    source_texts: Sequence[Any],
+) -> tuple[str, bool]:
+    raw = str(value or "").strip()
+    if not raw:
+        return "", False
+    normalized_value = normalize_scope_text(raw)
+    if inherited_scope_reference_is_explicit(raw):
+        return raw, False
+
+    candidates: dict[str, str] = {}
+    for source_text in source_texts:
+        for span in explicit_inherited_scope_reference_spans(source_text):
+            normalized_span = normalize_scope_text(span)
+            if normalized_value and normalized_value in normalized_span:
+                candidates.setdefault(normalized_span, span)
+    if len(candidates) != 1:
+        return raw, False
+    normalized = next(iter(candidates.values()))
+    return normalized, normalized != raw
 
 
 def normalize_applicable_provinces(

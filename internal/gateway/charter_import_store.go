@@ -1052,8 +1052,8 @@ func (p *PostgresCharterImports) populateCharterExtractionProgress(
 		       COALESCE(plan.total_units, 0),
 		       COALESCE(checkpoint.completed_batches, 0),
 		       COALESCE(checkpoint.processed_units, 0),
-		       COALESCE(checkpoint.content_failure_count, 0),
-		       COALESCE(checkpoint.content_failure_code, '')
+		       COALESCE(content_failure.content_failure_count, 0),
+		       COALESCE(content_failure.content_failure_code, '')
 		FROM resolved
 		LEFT JOIN rule_extraction_batch batch
 		  ON batch.batch_id::text = resolved.batch_id
@@ -1067,40 +1067,30 @@ func (p *PostgresCharterImports) populateCharterExtractionProgress(
 			       COALESCE(
 			           SUM(cardinality(checkpoint.unit_ids)),
 			           0
-			       )::int AS processed_units,
-			       COALESCE(
-			           SUM((
-			               SELECT COUNT(*)::int
-			               FROM jsonb_array_elements(
-			                   checkpoint.outcomes
-			               ) outcome
-			               WHERE COALESCE(
-			                   outcome->>'failure_code',
-			                   ''
-			               ) <> ''
-			           )),
-			           0
-			       )::int AS content_failure_count,
-			       COALESCE(
-			           MAX((
-			               SELECT outcome->>'failure_code'
-			               FROM jsonb_array_elements(
-			                   checkpoint.outcomes
-			               ) outcome
-			               WHERE COALESCE(
-			                   outcome->>'failure_code',
-			                   ''
-			               ) <> ''
-			               ORDER BY outcome->>'unit_id'
-			               LIMIT 1
-			           )),
-			           ''
-			       ) AS content_failure_code
+			       )::int AS processed_units
 			FROM rule_extraction_batch_checkpoint checkpoint
 			WHERE checkpoint.batch_id = batch.batch_id
 			  AND checkpoint.source_revision_id =
 			      resolved.revision_id
 		) checkpoint ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT COUNT(*)::int AS content_failure_count,
+			       COALESCE(
+			           (array_agg(
+			               disposition.failure_code
+			               ORDER BY disposition.unit_id
+			           ))[1],
+			           ''
+			       ) AS content_failure_code
+			FROM rule_source_unit_disposition disposition
+			JOIN rule_source_unit source_unit
+			  ON source_unit.batch_id = disposition.batch_id
+			 AND source_unit.unit_id = disposition.unit_id
+			WHERE disposition.batch_id = batch.batch_id
+			  AND source_unit.revision_id = resolved.revision_id::uuid
+			  AND disposition.disposition = 'UNSUPPORTED'
+			  AND COALESCE(disposition.failure_code, '') <> ''
+		) content_failure ON batch.batch_id IS NOT NULL
 		ORDER BY resolved.item_index`,
 		importID,
 	)

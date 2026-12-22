@@ -151,6 +151,57 @@ func TestSemanticRepresentativeAggregatesMemberEvidence(t *testing.T) {
 	}
 }
 
+func TestSemanticCandidateEvidenceKeepsPrimaryAndAggregate(t *testing.T) {
+	representative := CharterRuleReviewCandidate{
+		CandidateID:            "candidate-representative",
+		SemanticRuleID:         "rsr_aaaaaaaaaaaaaaaaaaaaaaaa",
+		SemanticRepresentative: true,
+		MergedCandidateIDs: []string{
+			"candidate-representative",
+			"candidate-member",
+		},
+	}
+	evidenceByCandidate := map[string][]CharterRuleReviewEvidence{
+		representative.CandidateID: {
+			{
+				SourceUnitID: "rsu_primary",
+				Start:        0,
+				End:          3,
+				Role:         "CONDITION",
+			},
+		},
+		"candidate-member": {
+			{
+				SourceUnitID: "rsu_member",
+				Start:        0,
+				End:          5,
+				Role:         "MAJOR_SCOPE",
+			},
+		},
+	}
+	unitStarts := map[string]int{
+		"rsu_primary": 0,
+		"rsu_member":  10,
+	}
+	selected := []CharterRuleReviewCandidate{representative}
+	populateCharterRuleReviewCandidateEvidence(
+		selected,
+		evidenceByCandidate,
+		unitStarts,
+	)
+
+	if len(selected[0].PrimaryEvidence) != 1 ||
+		selected[0].PrimaryEvidence[0].SourceUnitID != "rsu_primary" {
+		t.Fatalf("primary evidence = %#v", selected[0].PrimaryEvidence)
+	}
+	if len(selected[0].Evidence) != 2 {
+		t.Fatalf("aggregated evidence = %#v", selected[0].Evidence)
+	}
+	if selected[0].EvidenceSetSHA256 == "" {
+		t.Fatal("aggregated evidence hash must remain populated")
+	}
+}
+
 func TestSemanticRepresentativeAggregatesMemberExecutionScopes(t *testing.T) {
 	representative := CharterRuleReviewCandidate{
 		CandidateID:            "candidate-representative",
@@ -297,8 +348,8 @@ func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 	promptKey, promptVersion, schemaKey, schemaVersion :=
 		reextractionRetryVersions(ruleReextractionSourceUnit)
 	if promptKey != "m8_rule_reextract_units" ||
-		promptVersion != "v10" ||
-		schemaKey != "m8_rule_extract_units_v6" ||
+		promptVersion != "v11" ||
+		schemaKey != "m8_rule_extract_units_v7" ||
 		schemaVersion != "v1" {
 		t.Fatalf(
 			"versions = %s@%s %s@%s",

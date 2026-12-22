@@ -514,6 +514,35 @@ const candidateByID = computed(
       ]),
     ),
 );
+const ruleReferenceByKey = computed(() => {
+  const exact = new Map<string, CandidateRuleScopeReference>();
+  const normalized = new Map<
+    string,
+    CandidateRuleScopeReference | null
+  >();
+  candidates.value.forEach((candidate, index) => {
+    const rule = parsedNormalizedReviewRule(candidate);
+    const key = String(rule.rule_key ?? "").trim();
+    if (!key) return;
+    const reference: CandidateRuleScopeReference = {
+      candidateID: candidate.candidate_id,
+      label: `R${index + 1}`,
+      title: candidateRuleShortTitle(rule),
+    };
+    exact.set(key, reference);
+    const aliasKey = normalizedRuleReferenceKey(key);
+    if (!aliasKey) return;
+    if (!normalized.has(aliasKey)) {
+      normalized.set(aliasKey, reference);
+      return;
+    }
+    const existing = normalized.get(aliasKey);
+    if (existing && existing.candidateID !== reference.candidateID) {
+      normalized.set(aliasKey, null);
+    }
+  });
+  return { exact, normalized };
+});
 const selectedCandidate = computed(
   () => candidateByID.value.get(selectedCandidateID.value) ?? null,
 );
@@ -2585,6 +2614,9 @@ function candidateApplicableProvinces(
 function candidateEvidence(
   candidate: CharterRuleReviewCandidate,
 ): CharterRuleReviewEvidence[] {
+  if (candidate.primary_evidence !== undefined) {
+    return candidate.primary_evidence ?? [];
+  }
   return candidate.evidence ?? [];
 }
 
@@ -2667,49 +2699,54 @@ function evidenceSpan(
   return { start, end: start + Array.from(evidence.quote).length };
 }
 
-function candidateEvidenceExcerpts(
-  candidate: CharterRuleReviewCandidate,
+function evidenceExcerptsFromItems(
+  evidenceItems: CharterRuleReviewEvidence[],
 ): CandidateEvidenceExcerpt[] {
   const evidenceByUnit = new Map<
     string,
     CharterRuleReviewEvidence[]
   >();
-  for (const evidence of candidateEvidence(candidate)) {
+  for (const evidence of evidenceItems) {
     evidenceByUnit.set(evidence.source_unit_id, [
       ...(evidenceByUnit.get(evidence.source_unit_id) ?? []),
       evidence,
     ]);
   }
-  if (evidenceByUnit.size) {
-    return [...evidenceByUnit.entries()]
-      .map(([sourceUnitID, evidence]) => {
-        const unit = review.value?.source_units.find(
-          (item) => item.unit_id === sourceUnitID,
+  if (!evidenceByUnit.size) return [];
+  return [...evidenceByUnit.entries()]
+    .map(([sourceUnitID, evidence]) => {
+      const unit = review.value?.source_units.find(
+        (item) => item.unit_id === sourceUnitID,
+      );
+      const text =
+        unit?.text.trim() ||
+        evidence.map((item) => item.quote).join("\n");
+      const spans = evidence
+        .map((item) => evidenceSpan(item, text))
+        .filter(
+          (span): span is { start: number; end: number } =>
+            span !== null,
         );
-        const text =
-          unit?.text.trim() ||
-          evidence.map((item) => item.quote).join("\n");
-        const spans = evidence
-          .map((item) => evidenceSpan(item, text))
-          .filter(
-            (span): span is { start: number; end: number } =>
-              span !== null,
-          );
-        const section = unit?.source_section ?? "";
-        return {
-          key: sourceUnitID,
-          sourceLabel:
-            articleLabelFromSection(section) ||
-            section ||
-            "招生章程原文",
-          order: unit?.start ?? Number.MAX_SAFE_INTEGER,
-          segments: evidenceTextSegments(text, spans),
-        };
-      })
-      .sort((left, right) => left.order - right.order)
-      .map(({ order: _order, ...excerpt }) => excerpt);
-  }
+      const section = unit?.source_section ?? "";
+      return {
+        key: sourceUnitID,
+        sourceLabel:
+          articleLabelFromSection(section) ||
+          section ||
+          "招生章程原文",
+        order: unit?.start ?? Number.MAX_SAFE_INTEGER,
+        segments: evidenceTextSegments(text, spans),
+      };
+    })
+    .sort((left, right) => left.order - right.order)
+    .map(({ order: _order, ...excerpt }) => excerpt);
+}
 
+function candidateEvidenceExcerpts(
+  candidate: CharterRuleReviewCandidate,
+): CandidateEvidenceExcerpt[] {
+  const excerpts = evidenceExcerptsFromItems(candidateEvidence(candidate));
+  if (excerpts.length) return excerpts;
   const sourceText =
     clauses.value.find((clause) =>
       clause.candidateIDs.includes(candidate.candidate_id),
@@ -2730,6 +2767,157 @@ function candidateEvidenceExcerpts(
       ),
     },
   ];
+}
+
+interface ParsedNormalizedReviewRule {
+  rule_key?: unknown;
+  reason_code?: unknown;
+  major_scope_items?: unknown;
+}
+
+interface CandidateRuleScopeReference {
+  candidateID: string;
+  label: string;
+  title: string;
+}
+
+interface CandidateInheritedScopeGroup {
+  key: string;
+  reference: CandidateRuleScopeReference | null;
+  majorNames: string[];
+}
+
+interface CandidateStructuredScope {
+  direct: string[];
+  inherited: CandidateInheritedScopeGroup[];
+  excluded: string[];
+  inheritsFrom: string[];
+}
+
+function normalizedRuleReferenceKey(value: string): string {
+  return value.trim().replace(/_[0-9a-f]{8}$/i, "");
+}
+
+function parsedNormalizedReviewRule(
+  candidate: CharterRuleReviewCandidate,
+): ParsedNormalizedReviewRule {
+  try {
+    const value = JSON.parse(candidate.normalized_rule_json);
+    return typeof value === "object" && value !== null
+      ? (value as ParsedNormalizedReviewRule)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function candidateRuleShortTitle(rule: ParsedNormalizedReviewRule): string {
+  const reasonCode = String(rule.reason_code ?? "").toUpperCase();
+  if (reasonCode.includes("COLOR_WEAK")) return "色弱规则";
+  if (reasonCode.includes("COLOR_BLIND")) return "色盲规则";
+  if (reasonCode.includes("COLOR_DISCRIMINATION")) {
+    return "颜色识别障碍规则";
+  }
+  if (reasonCode.includes("FOREIGN_LANGUAGE")) return "外语语种规则";
+  return "";
+}
+
+function appendUniqueName(target: string[], name: string): void {
+  const normalized = name.trim();
+  if (normalized && !target.includes(normalized)) {
+    target.push(normalized);
+  }
+}
+
+function candidateStructuredScope(
+  candidate: CharterRuleReviewCandidate,
+): CandidateStructuredScope {
+  const rule = parsedNormalizedReviewRule(candidate);
+  const rawItems = Array.isArray(rule.major_scope_items)
+    ? rule.major_scope_items
+    : [];
+  const direct: string[] = [];
+  const excluded: string[] = [];
+  const inheritsFrom: string[] = [];
+  const inheritedByKey = new Map<
+    string,
+    CandidateInheritedScopeGroup
+  >();
+  for (const rawItem of rawItems) {
+    if (typeof rawItem !== "object" || rawItem === null) continue;
+    const item = rawItem as Record<string, unknown>;
+    const relation = String(item.relation ?? "");
+    const sourceName = String(item.source_name ?? "").trim();
+    if (relation === "DIRECT") {
+      appendUniqueName(direct, sourceName);
+      continue;
+    }
+    if (relation === "ALL_MAJORS") {
+      appendUniqueName(direct, sourceName || "全部专业");
+      continue;
+    }
+    if (relation === "EXCLUDED") {
+      appendUniqueName(excluded, sourceName);
+      continue;
+    }
+    if (relation !== "INHERITED") continue;
+    const inheritsFromText = String(item.inherits_from ?? "").trim();
+    appendUniqueName(inheritsFrom, inheritsFromText);
+    const resolvedKeys = Array.isArray(item.resolved_rule_keys)
+      ? item.resolved_rule_keys.map((key) => String(key))
+      : [];
+    let reference: CandidateRuleScopeReference | null = null;
+    let groupKey = "";
+    for (const key of resolvedKeys) {
+      const resolved =
+        ruleReferenceByKey.value.exact.get(key) ??
+        ruleReferenceByKey.value.normalized.get(
+          normalizedRuleReferenceKey(key),
+        ) ??
+        null;
+      if (!resolved) continue;
+      reference = resolved;
+      groupKey = `rule:${key}`;
+      break;
+    }
+    if (!reference) {
+      groupKey = `unresolved:${inheritsFromText || "INHERITED"}`;
+    }
+    let group = inheritedByKey.get(groupKey);
+    if (!group) {
+      group = { key: groupKey, reference, majorNames: [] };
+      inheritedByKey.set(groupKey, group);
+    }
+    appendUniqueName(group.majorNames, sourceName);
+  }
+  return {
+    direct,
+    inherited: [...inheritedByKey.values()],
+    excluded,
+    inheritsFrom,
+  };
+}
+
+function candidateHasInheritedScope(
+  candidate: CharterRuleReviewCandidate,
+): boolean {
+  return candidateStructuredScope(candidate).inherited.length > 0;
+}
+
+function focusInheritedRule(group: CandidateInheritedScopeGroup): void {
+  if (group.reference) {
+    focusRuleCard(group.reference.candidateID);
+  }
+}
+
+function inheritedRuleReferenceLabel(
+  group: CandidateInheritedScopeGroup,
+): string {
+  if (!group.reference) return "继承自未解析规则";
+  const title = group.reference.title
+    ? `（${group.reference.title}）`
+    : "";
+  return `继承自 ${group.reference.label}${title}`;
 }
 
 function clauseEvidenceSegments(clause: CharterClause) {
@@ -4015,6 +4203,7 @@ function parseDiagnosticLocation(
               class="charter-rule-evidence-disclosure"
               :segments="excerpt.segments"
               :source-label="excerpt.sourceLabel"
+              title="规则条件原文"
             />
             <p
               v-if="!candidateEvidenceExcerpts(candidate).length"
@@ -4029,7 +4218,72 @@ function parseDiagnosticLocation(
             >
               <div class="charter-rule-field" data-kind="scope">
                 <span>适用范围</span>
-                <p>{{ candidateRulePresentation(candidate).scope }}</p>
+                <div
+                  v-if="candidateHasInheritedScope(candidate)"
+                  class="charter-rule-scope-groups"
+                >
+                  <div
+                    v-if="candidateStructuredScope(candidate).direct.length"
+                    class="charter-rule-scope-group"
+                  >
+                    <span>直接列出</span>
+                    <p>
+                      {{
+                        candidateStructuredScope(candidate).direct.join(
+                          "、",
+                        )
+                      }}
+                    </p>
+                  </div>
+                  <div
+                    v-for="group in candidateStructuredScope(candidate)
+                      .inherited"
+                    :key="group.key"
+                    class="charter-rule-scope-group inherited"
+                  >
+                    <button
+                      v-if="group.reference"
+                      type="button"
+                      class="charter-rule-scope-reference"
+                      @click.stop="focusInheritedRule(group)"
+                    >
+                      {{ inheritedRuleReferenceLabel(group) }}
+                    </button>
+                    <span v-else>
+                      {{ inheritedRuleReferenceLabel(group) }}
+                    </span>
+                    <p>{{ group.majorNames.join("、") }}</p>
+                  </div>
+                  <div
+                    v-if="candidateStructuredScope(candidate).excluded.length"
+                    class="charter-rule-scope-group"
+                  >
+                    <span>排除专业</span>
+                    <p>
+                      {{
+                        candidateStructuredScope(candidate).excluded.join(
+                          "、",
+                        )
+                      }}
+                    </p>
+                  </div>
+                  <small
+                    v-if="
+                      candidateStructuredScope(candidate).inheritsFrom
+                        .length
+                    "
+                    class="charter-rule-scope-source"
+                  >
+                    原文引用：{{
+                      candidateStructuredScope(
+                        candidate,
+                      ).inheritsFrom.join("；")
+                    }}
+                  </small>
+                </div>
+                <p v-else>
+                  {{ candidateRulePresentation(candidate).scope }}
+                </p>
                 <small
                   v-if="
                     candidateMajorScopeStatus(candidate) ===

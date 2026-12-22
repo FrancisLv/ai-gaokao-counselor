@@ -644,7 +644,7 @@ describe("charter rule review page", () => {
     expect(wrapper.find(".charter-rule-conditions").exists()).toBe(false);
     expect(wrapper.find(".charter-rule-major-scope").exists()).toBe(false);
     const evidence = wrapper.get(".charter-rule-evidence-disclosure");
-    expect(evidence.text()).toContain("查看原文证据");
+    expect(evidence.text()).toContain("规则条件原文");
     expect(evidence.text()).toContain("报考英语专业的考生，");
     expect(evidence.text()).toContain("外语语种要求为英语。");
     expect(evidence.text()).not.toContain("定向就业生");
@@ -715,6 +715,230 @@ describe("charter rule review page", () => {
       "原文明确存在不得录取、限报或退档条件",
     );
     expect(wrapper.text()).not.toContain("MISSING_HARD_REQUIREMENT");
+    wrapper.unmount();
+  });
+
+  it("shows final rule inheritance by referenced rule and majors", async () => {
+    const payload = reviewPayload() as any;
+    const weakQuote =
+      "1、轻度色觉异常（俗称色弱）不能录取的专业：化学。";
+    const blindQuote =
+      "2、色觉异常Ⅱ度（俗称色盲）不能录取的专业，除同轻度色觉异常外，还包括：美术学、地理科学。";
+    const discriminationQuote =
+      "3、不能准确识别各种颜色者不能录取的专业；除同轻度色觉异常、色觉异常Ⅱ度两类列出专业外，还包括：计算机科学与技术专业。";
+    const weakRuleKey = "charter_color_weak_2423_2025";
+    const weakResolvedRuleKey =
+      "charter_color_weak_2423_2025_165d80a3";
+    const blindRuleKey = "charter_color_blind_2423_2025";
+    const blindResolvedRuleKey =
+      "charter_color_blind_2423_2025_165d80a3";
+    const discriminationRuleKey =
+      "charter_color_discrimination_2423_2025";
+    const evidence = (evidenceID: string, quote: string) => ({
+      evidence_id: evidenceID,
+      source_unit_id: `rsu_${evidenceID}`,
+      quote,
+      start: 0,
+      end: 0,
+      quote_sha256: "a".repeat(64),
+      source_unit_sha256: "b".repeat(64),
+      role: "CONDITION" as const,
+    });
+    const candidate = (
+      candidateID: string,
+      createdAt: string,
+      ruleKey: string,
+      reasonCode: string,
+      majorNames: string[],
+      majorScopeItems: unknown[],
+      primaryQuote: string,
+      mergedEvidence: unknown[] = [],
+    ) => ({
+      ...payload.candidates[0],
+      candidate_id: candidateID,
+      source_section: "第五章 录取说明 > 第十一条",
+      source_text: primaryQuote,
+      normalized_rule_json: JSON.stringify({
+        rule_key: ruleKey,
+        rule_type: "PHYSICAL_RESTRICTION",
+        major_names: majorNames,
+        reason_code: reasonCode,
+        major_scope_items: majorScopeItems,
+      }),
+      rule_template_semantic: null,
+      scope_compilation: null,
+      evidence: [
+        evidence(`${candidateID}-primary`, primaryQuote),
+        ...mergedEvidence,
+      ],
+      primary_evidence: [
+        evidence(`${candidateID}-primary`, primaryQuote),
+      ],
+      created_at: createdAt,
+    });
+    const inherited = (
+      sourceName: string,
+      ruleKey: string,
+      inheritsFrom: string,
+    ) => ({
+      relation: "INHERITED",
+      source_name: sourceName,
+      inherits_from: inheritsFrom,
+      resolved_rule_keys: [ruleKey],
+    });
+    const direct = (sourceName: string) => ({
+      relation: "DIRECT",
+      source_name: sourceName,
+    });
+    const weakCandidate = candidate(
+      "candidate-1",
+      "2026-12-03T10:00:00Z",
+      weakRuleKey,
+      "COLOR_WEAK_RESTRICTED_MAJOR",
+      ["化学", "应用化学"],
+      [direct("化学"), direct("应用化学")],
+      weakQuote,
+      [evidence("merged-blind", blindQuote)],
+    );
+    const blindCandidate = candidate(
+      "candidate-2",
+      "2026-12-03T10:01:00Z",
+      blindRuleKey,
+      "COLOR_BLIND_RESTRICTED_MAJOR",
+      ["化学", "应用化学", "美术学", "地理科学"],
+      [
+        inherited("化学", weakResolvedRuleKey, "同轻度色觉异常"),
+        inherited(
+          "应用化学",
+          weakResolvedRuleKey,
+          "同轻度色觉异常",
+        ),
+        direct("美术学"),
+        direct("地理科学"),
+      ],
+      blindQuote,
+    );
+    const englishCandidate = {
+      ...payload.candidates[0],
+      candidate_id: "candidate-3",
+      created_at: "2026-12-03T10:02:00Z",
+    };
+    const discriminationCandidate = candidate(
+      "candidate-4",
+      "2026-12-03T10:03:00Z",
+      discriminationRuleKey,
+      "COLOR_DISCRIMINATION_RESTRICTED_MAJOR",
+      [
+        "化学",
+        "应用化学",
+        "美术学",
+        "地理科学",
+        "计算机科学与技术",
+      ],
+      [
+        inherited(
+          "化学",
+          weakResolvedRuleKey,
+          "同轻度色觉异常、色觉异常Ⅱ度两类列出专业",
+        ),
+        inherited(
+          "应用化学",
+          weakResolvedRuleKey,
+          "同轻度色觉异常、色觉异常Ⅱ度两类列出专业",
+        ),
+        inherited(
+          "美术学",
+          blindResolvedRuleKey,
+          "同轻度色觉异常、色觉异常Ⅱ度两类列出专业",
+        ),
+        inherited(
+          "地理科学",
+          blindResolvedRuleKey,
+          "同轻度色觉异常、色觉异常Ⅱ度两类列出专业",
+        ),
+        direct("计算机科学与技术"),
+      ],
+      discriminationQuote,
+    );
+    payload.candidates = [
+      weakCandidate,
+      blindCandidate,
+      englishCandidate,
+      discriminationCandidate,
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/available-provinces?")) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/latest?")) {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const cards = wrapper.findAll(".charter-rule-card");
+    expect(cards).toHaveLength(4);
+    expect(wrapper.text()).not.toContain("合并 / 继承依据");
+
+    const weakCard = cards[0];
+    const primary = weakCard.get(".charter-rule-evidence-disclosure");
+    expect(primary.text()).toContain("规则条件原文");
+    expect(primary.text()).toContain("轻度色觉异常（俗称色弱）");
+    expect(primary.text()).not.toContain("色盲");
+    expect(weakCard.find(".charter-rule-scope-groups").exists()).toBe(false);
+    expect(weakCard.text()).not.toContain("继承自");
+
+    const blindGroups = cards[1].get(".charter-rule-scope-groups");
+    expect(blindGroups.text()).toContain("直接列出");
+    expect(blindGroups.text()).toContain("美术学、地理科学");
+    expect(blindGroups.text()).toContain("继承自 R1（色弱规则）");
+    expect(blindGroups.text()).toContain("化学、应用化学");
+    expect(blindGroups.text()).toContain("原文引用：同轻度色觉异常");
+    expect(blindGroups.text()).not.toContain("未解析规则");
+
+    const discriminationGroups = cards[3].get(
+      ".charter-rule-scope-groups",
+    );
+    expect(discriminationGroups.text()).toContain("直接列出");
+    expect(discriminationGroups.text()).toContain("计算机科学与技术");
+    expect(discriminationGroups.text()).toContain("继承自 R1（色弱规则）");
+    expect(discriminationGroups.text()).toContain("化学、应用化学");
+    expect(discriminationGroups.text()).toContain("继承自 R2（色盲规则）");
+    expect(discriminationGroups.text()).toContain("美术学、地理科学");
+    expect(discriminationGroups.text()).toContain(
+      "原文引用：同轻度色觉异常、色觉异常Ⅱ度两类列出专业",
+    );
+    expect(discriminationGroups.text()).not.toContain("未解析规则");
+
+    const weakReference = cards[3]
+      .findAll(".charter-rule-scope-reference")
+      .find((button) => button.text().includes("R1"));
+    expect(weakReference).toBeTruthy();
+    await weakReference!.trigger("click");
+    expect(cards[0].classes()).toContain("active");
     wrapper.unmount();
   });
 

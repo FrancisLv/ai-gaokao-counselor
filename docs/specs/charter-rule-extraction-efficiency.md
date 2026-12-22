@@ -100,6 +100,16 @@ Schema 拒绝与本地契约错误允许最多 2 次反馈重试，且每次请�
   结构，不得当作新增原文事实。
 - 仅允许空白去除、稳定顺序去重等安全归一化。证据必须仍逐字来自来源单元，专业名称、
   范围关系、继承依据、提醒受众和规则编译结果不得放宽。
+- v7 中 `relation=INHERITED` 的 `inherits_from` 必须逐字复制来源单元中的显式承接
+  片段并包含“同、上述、前述、前条或第1条”等承接词。服务端校验该片段确实存在于
+  范围证据对应来源单元；只写被承接对象名称、编造原文不存在的引用或依据常识推断
+  继承都不得通过。
+- 仅当模型已声明 `INHERITED`、原始值不含承接词，且该值能唯一落入原文一个显式承接
+  片段时，才允许做确定性归一化，例如“轻度色觉异常”→“同轻度色觉异常”。没有承接
+  词、存在多个候选片段或原文不存在的值保持拒绝。每次归一化写入检查点
+  `outcomes[].normalization_events`，供内部指标和审计使用，不进入规则语义或用户界面。
+- 校验失败反馈 MUST 包含字段路径、当前来源单元原文、可直接填写的承接片段示例，并
+  要求模型返回完整来源单元结果；仍沿用单来源单元隔离与最多两次反馈重试。
 - 新契约中 `SPECIAL_PLAN` 的特殊计划名称（例如“外培计划”）保留在
   `major_scope_items.source_name` 与 `special_plan_names`，`major_names` 必须为空；
   `NAMED_MAJORS` 与 `MAJOR_GROUP` 继续要求 `major_names` 与 DIRECT/INHERITED
@@ -123,10 +133,11 @@ Schema 拒绝与本地契约错误允许最多 2 次反馈重试，且每次请�
   携带具体 quote 反馈模型扩展为更长、唯一的原文片段，最多按 policy 反馈重试 2 次；
   不再因单个单元的歧义把整个原始批次连续二分。仍失败时才将对应子项记为
   `UNSUPPORTED`。
-- 新主抽取 Prompt 为 `m8_rule_extract_units@v9`，重抽 Prompt 为
-  `m8_rule_reextract_units@v10`，Schema 为
-  `m8_rule_extract_units_v6@v1`。v6 仅在抽取阶段确认学校级特殊计划、省份范围和校内
-  教学单位范围，不在抽取阶段因某省招生计划缺少对应行而阻断；计划匹配统一留给省份投影。
+- 新主抽取 Prompt 为 `m8_rule_extract_units@v10`，重抽 Prompt 为
+  `m8_rule_reextract_units@v11`，Schema 为
+  `m8_rule_extract_units_v7@v1`。v7 在 v6 的学校级特殊计划、省份范围和校内教学
+  单位范围之上，只新增显式继承引用的字段约定、原文存在性校验、唯一承接片段归一化
+  和字段级反馈；不在抽取阶段因某省招生计划缺少对应行而阻断，计划匹配统一留给省份投影。
 
 单单元重抽 MUST 从不可变原文和解析结构工件重建并逐项校验单元身份，再恢复原始
 `excluded_plan_backed_subject_units` 计数；该计数是 `unit_snapshot_sha256` 的组成部分，

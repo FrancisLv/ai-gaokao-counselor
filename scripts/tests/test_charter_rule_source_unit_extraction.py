@@ -946,14 +946,14 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             version="source-unit-v3"
         )
 
-        self.assertEqual(policy.prompt_version, "v9")
+        self.assertEqual(policy.prompt_version, "v10")
         self.assertEqual(
             policy.schema_key,
-            "m8_rule_extract_units_v6",
+            "m8_rule_extract_units_v7",
         )
         self.assertEqual(
             MODULE.SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
-            "v10",
+            "v11",
         )
         self.assertEqual(policy.max_output_tokens, 8192)
         self.assertEqual(
@@ -4497,7 +4497,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 text,
                 model,
                 extraction_version="source-unit-v3",
-                prompt_version="v9",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION,
                 schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
             )
         )
@@ -4604,7 +4604,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 text,
                 model,
                 extraction_version="source-unit-v3",
-                prompt_version="v9",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION,
                 schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
             )
         )
@@ -6849,7 +6849,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                                     {
                                         "relation": "INHERITED",
                                         "source_name": "化学",
-                                        "inherits_from": "上述第1条",
+                                        "inherits_from": "同轻度色觉异常",
                                         "evidence": [
                                             {
                                                 "source_unit_id": (
@@ -6961,6 +6961,302 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             scope_items["化学"]["resolved_rule_keys"]
         )
         self.assertEqual(color_blind["compile_status"], "VALID")
+
+    def test_v7_normalizes_unique_inherited_scope_reference(
+        self,
+    ) -> None:
+        text = (
+            "第十条 外语语种要求\n"
+            "英语专业、商务英语专业限招英语语种考生；"
+            "除同商务英语专业外，翻译专业也须满足上述英语语种要求。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "翻译专业" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "标题或非独立条件。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "foreign-language-inherited",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": [
+                                    "英语",
+                                    "商务英语",
+                                    "翻译",
+                                ],
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "英语",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "商务英语",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "relation": "INHERITED",
+                                        "source_name": "翻译",
+                                        "inherits_from": "商务英语专业",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                            }
+                                        ],
+                                    },
+                                ],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "requirement": {
+                                    "kind": "ALLOWED_VALUES",
+                                    "field": "foreign_language",
+                                    "values": ["英语"],
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_REQUIREMENT"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "外语语种限制。",
+                    }
+                )
+            return {"units": units}
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v3",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        outcome = next(
+            item
+            for item in result.unit_outcomes
+            if item.normalization_events
+        )
+        self.assertEqual(
+            outcome.normalization_events,
+            (
+                {
+                    "kind": (
+                        "INHERITED_SCOPE_REFERENCE_CUE_EXPANSION"
+                    ),
+                    "field": (
+                        "rules[0].major_scope_items[2].inherits_from"
+                    ),
+                    "source_unit_ids": [outcome.unit_id],
+                    "source_name": "翻译",
+                    "original": "商务英语专业",
+                    "normalized": "同商务英语专业",
+                },
+            ),
+        )
+        candidate = next(
+            item
+            for item in result.candidates
+            if item["normalized_rule"].get("rule_key")
+            == "foreign-language-inherited"
+        )
+        inherited = next(
+            item
+            for item in candidate["normalized_rule"][
+                "major_scope_items"
+            ]
+            if item["source_name"] == "翻译"
+        )
+        self.assertEqual(
+            inherited["inherits_from"],
+            "同商务英语专业",
+        )
+        self.assertNotIn(
+            "normalization_events",
+            candidate["normalized_rule"],
+        )
+        self.assertNotIn("normalization", inherited)
+        extractor = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor
+        restored = extractor._outcome_from_checkpoint(
+            extractor._outcome_to_checkpoint_dict(outcome)
+        )
+        self.assertEqual(
+            restored.normalization_events,
+            outcome.normalization_events,
+        )
+
+    def test_v7_rejects_invented_inherited_reference_with_field_feedback(
+        self,
+    ) -> None:
+        text = (
+            "第十条 外语语种要求\n"
+            "英语专业、商务英语专业限招英语语种考生；"
+            "除同商务英语专业外，翻译专业也须满足上述英语语种要求。\n"
+        )
+
+        def respond(request):
+            units = []
+            for unit in request.units:
+                if "翻译专业" not in unit.text:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "标题或非独立条件。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "foreign-language-invalid",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语", "翻译"],
+                                "major_scope_items": [
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "英语",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "relation": "INHERITED",
+                                        "source_name": "翻译",
+                                        "inherits_from": "上述第1条",
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                            }
+                                        ],
+                                    },
+                                ],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "requirement": {
+                                    "kind": "ALLOWED_VALUES",
+                                    "field": "foreign_language",
+                                    "values": ["英语"],
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_REQUIREMENT"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "故意使用不可核验的继承引用。",
+                    }
+                )
+            return {"units": units}
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v3",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        failed = next(
+            item
+            for item in result.unit_outcomes
+            if item.failure_code == "RULE_MODEL_OUTPUT_MALFORMED"
+        )
+        self.assertEqual(failed.disposition, "UNSUPPORTED")
+        feedback = next(
+            request.validation_feedback
+            for request in model.requests
+            if request.validation_feedback
+        )
+        self.assertIn(
+            "rules[0].major_scope_items[1].inherits_from",
+            feedback,
+        )
+        self.assertIn("当前来源单元原文", feedback)
+        self.assertIn("同商务英语专业", feedback)
+        self.assertIn("错误代码：RULE_MODEL_OUTPUT_MALFORMED", feedback)
 
     def test_one_school_physical_rule_covers_multiple_categories(self) -> None:
         text = (
@@ -7339,6 +7635,54 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(
             template["major_names"],
             ["化学", "会计学", "设计艺术类"],
+        )
+
+    def test_school_level_canonicalization_rewrites_inherited_rule_keys(
+        self,
+    ) -> None:
+        category_suffix = "_" + MODULE.sha256_text("物理类")[:8]
+        candidate = {
+            "normalized_rule": {
+                "rule_key": (
+                    "charter_color_weak_2423_2025" + category_suffix
+                ),
+                "scope": {
+                    "province": "湖南",
+                    "category": "物理类",
+                    "batch": "本科批",
+                    "university_id": 2423,
+                    "application_year": 2025,
+                },
+                "major_scope_items": [
+                    {
+                        "relation": "INHERITED",
+                        "source_name": "化学",
+                        "resolved_rule_keys": [
+                            (
+                                "charter_color_blind_2423_2025"
+                                + category_suffix
+                            ),
+                            "external_rule_key",
+                        ],
+                    }
+                ],
+            }
+        }
+
+        normalized = MODULE.canonicalize_v2_rule_scope(candidate)
+        rule = normalized["normalized_rule"]
+
+        self.assertEqual(
+            rule["rule_key"],
+            "charter_color_weak_2423_2025",
+        )
+        self.assertEqual(
+            rule["major_scope_items"][0]["resolved_rule_keys"],
+            ["charter_color_blind_2423_2025", "external_rule_key"],
+        )
+        self.assertEqual(
+            rule["scope"],
+            {"university_id": 2423, "application_year": 2025},
         )
 
     def test_v2_keeps_rule_valid_when_no_current_plan_major_matches(
@@ -8192,7 +8536,7 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             text,
             ScriptedUnitModel(respond),
             extraction_version="source-unit-v3",
-            prompt_version="v9",
+            prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION,
             schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
         )
         result = MODULE.resolve_extraction_version(

@@ -29,6 +29,10 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 	releaseID := "rel_checkpoint_progress_" + uuid.NewString()[:8]
 	revisionID := uuid.NewString()
 	batchID := uuid.NewString()
+	contentFailureUnitID := "rsu_" +
+		strings.Repeat("0", 20) + "0001"
+	contentFailureClauseGroupID := "rsg_" +
+		strings.Repeat("0", 20) + "0001"
 	var universityID int64
 	var charterID string
 	if err := pool.QueryRow(ctx, `
@@ -131,7 +135,13 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 			'policy-v1', 'source-units-v5',
 			'hard-cues-v4', 12,
 			$5, $6, $7,
-			'[{"unit_id":"u01","disposition":"UNSUPPORTED","failure_code":"RULE_MODEL_SCHEMA_REJECTED"}]'::jsonb,
+			jsonb_build_array(
+				jsonb_build_object(
+					'unit_id', $9::text,
+					'disposition', 'UNSUPPORTED',
+					'failure_code', 'RULE_MODEL_SCHEMA_REJECTED'
+				)
+			),
 			'[]'::jsonb, 3,
 			'[]'::jsonb, $8
 		)`,
@@ -141,11 +151,49 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 		strings.Repeat("f", 64),
 		strings.Repeat("e", 64),
 		[]string{
-			"u01", "u02", "u03", "u04", "u05", "u06",
+			contentFailureUnitID, "u02", "u03", "u04", "u05", "u06",
 			"u07", "u08", "u09", "u10", "u11", "u12",
 		},
 		strings.Repeat("1", 64),
 		strings.Repeat("2", 64),
+		contentFailureUnitID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_source_unit (
+			batch_id, doc_id, revision_id, unit_id, clause_group_id,
+			ordinal, source_section, start_offset, end_offset,
+			text_content, text_sha256, unit_type, unit_role,
+			hard_cue, hard_cue_kinds, unitization_version,
+			hard_cue_inventory_version
+		) VALUES (
+			$1::uuid, 'doc-checkpoint-progress', $2::uuid, $3,
+			$4, 0, '测试条款', 0, 4,
+			'test', $5, 'ARTICLE', 'BODY',
+			FALSE, ARRAY[]::text[], 'source-units-v5',
+			'hard-cues-v4'
+		)`,
+		batchID,
+		revisionID,
+		contentFailureUnitID,
+		contentFailureClauseGroupID,
+		strings.Repeat("9", 64),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rule_source_unit_disposition (
+			batch_id, unit_id, disposition, disposition_source,
+			rationale, decided_by, failure_code, failure_message,
+			attempt_count, split_depth
+		) VALUES (
+			$1::uuid, $2, 'UNSUPPORTED', 'MODEL_SOURCE_UNIT_V1',
+			'模型结构校验失败', 'rule-extraction-worker',
+			'RULE_MODEL_SCHEMA_REJECTED', 'schema rejected', 1, 1
+		)`,
+		batchID,
+		contentFailureUnitID,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -184,16 +232,23 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 	batches, err := admin.ListBatches(
 		ctx,
 		"EXTRACTING",
-		10,
+		100,
 		0,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(batches) != 1 {
-		t.Fatalf("batches = %#v", batches)
+	var initialListed *AdminBatch
+	for index := range batches {
+		if batches[index].BatchID == batchID {
+			initialListed = &batches[index]
+			break
+		}
 	}
-	batch := batches[0]
+	if initialListed == nil {
+		t.Fatalf("batch %s not found in %#v", batchID, batches)
+	}
+	batch := *initialListed
 	if batch.CompletedBatchCount != 1 ||
 		batch.TotalBatchCount != 2 ||
 		batch.ProcessedUnitCount != 12 ||
@@ -263,5 +318,47 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 		contentFailure.Retryable ||
 		contentFailure.ContentFailureCount != 1 {
 		t.Fatalf("content failure progress = %#v", contentFailure)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		UPDATE rule_source_unit_disposition
+		SET disposition = 'RULE',
+		    rationale = '确定性体检规则已恢复',
+		    failure_code = '',
+		    failure_message = ''
+		WHERE batch_id = $1::uuid AND unit_id = $2`,
+		batchID,
+		contentFailureUnitID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	recovered, _, err := admin.GetBatch(ctx, batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.ProgressState != "COMPLETED" ||
+		recovered.ContentFailureCount != 0 {
+		t.Fatalf("recovered batch progress = %#v", recovered)
+	}
+	recoveredBatches, err := admin.ListBatches(
+		ctx,
+		"REVIEW_READY",
+		100,
+		0,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recoveredListed *AdminBatch
+	for index := range recoveredBatches {
+		if recoveredBatches[index].BatchID == batchID {
+			recoveredListed = &recoveredBatches[index]
+			break
+		}
+	}
+	if recoveredListed == nil ||
+		recoveredListed.ProgressState != "COMPLETED" ||
+		recoveredListed.ContentFailureCount != 0 {
+		t.Fatalf("recovered listed progress = %#v", recoveredListed)
 	}
 }

@@ -12860,3 +12860,317 @@ HTML/PDF/TXT 快照，系统不可变保存原文、来源、年度、抓取时�
 - 新增共享过滤回归：父条款完整包含子项时隐藏子项；父条款仅含标题时保留全部子条款。
 - 新增历史报告阻断页回归：输出不再使用 `<ol>`，不重复结核例外。
 - 前端 31 个测试文件、249 项测试通过，TypeScript 检查与生产构建通过。
+
+## 421. 修复已恢复抽取失败仍显示内容级失败
+
+**日期与范围**：2026-12-22。修复规则审核与材料导入进度直接统计检查点记录，
+导致模型失败已由确定性体检规则恢复后仍显示“抽取完成，但有内容级失败”的问题。
+
+### 根本原因
+
+- 抽取检查点在确定性体检规则兜底之前落盘，保留了模型的
+  `RULE_MODEL_OUTPUT_MALFORMED` 失败记录。
+- 后续确定性解析成功生成规则并把覆盖账本最终处置改为 `RULE`，同时清空
+  `failure_code`，但批次列表、规则审核页和材料导入进度仍直接汇总检查点 JSON 中的
+  非空 `failure_code`，因此历史失败持续被 UI 统计。
+- 白城师范学院批次中，色盲和颜色识别障碍两个来源单元因此显示 2 条内容级失败；
+  实际覆盖账本最终已无 `UNSUPPORTED` 单元，且有效规则已经生成。
+
+### 修复
+
+- Gateway 的批次列表、批次详情和材料导入进度统一改为读取最终覆盖账本
+  `rule_source_unit_disposition`：仅当前最终处置为 `UNSUPPORTED` 且 `failure_code`
+  非空的来源单元计入内容级失败。
+- 检查点继续保留模型调用与恢复审计事实，不再作为用户可见失败数的来源。
+- 材料导入查询通过 `rule_source_unit.revision_id` 限定到当前章程修订，避免同一批次
+  包含多个修订时影响其他文件。
+
+### 验证
+
+- 新增 Gateway 真实 PostgreSQL 回归：最终处置为 `UNSUPPORTED` 时批次与材料进度显示
+  `CONTENT_FAILURE`；恢复为 `RULE` 并清空失败码后，批次列表、批次详情和材料进度均
+  切换为 `COMPLETED`，内容级失败数归零。
+- `go test ./...` 通过；两条定向 PostgreSQL 集成测试通过。
+
+## 422. 修复继承范围字段约定缺失并增加安全归一化
+
+**日期与范围**：2026-12-22。修复模型输出 `INHERITED` 范围时反复报
+`RULE_MODEL_OUTPUT_MALFORMED: inherited scope requires an explicit clause
+reference` 的问题，补齐 Prompt/Schema 字段约定、字段级反馈、受限确定性归一化和
+内部恢复指标。
+
+### 根本原因
+
+- 当前 DeepSeek 路由只发送 `response_format.type=json_object`；注册的 JSON Schema
+  在 LLM Gateway 收到响应后做服务端校验，没有作为原生结构化输出约束下发给模型。
+- Prompt 只要求 `INHERITED` 填写 `inherits_from`，未说明必须逐字复制来源单元中的
+  显式承接片段；Schema 也只有长度限制。服务端却额外要求“同、上述、前述、前条、
+  第1条”等承接词，模型实际上不知道完整约束。
+- 校验失败反馈只有错误码和技术原因，没有字段路径、当前原文和可执行示例，重复重试
+  难以带来有效修正。
+
+### 实现
+
+- 主抽取契约升级为 `m8_rule_extract_units@v10`，重抽契约升级为
+  `m8_rule_reextract_units@v11`，Schema 升级为
+  `m8_rule_extract_units_v7@v1`；历史 `@v9` / `@v10` / `v6@v1` 保持只读兼容。
+- Prompt 明确 `inherits_from` 必须逐字复制来源单元中的显式承接片段，并包含
+  “同、上述、前述、前条或第1条”等承接词；Schema 描述同步该要求。由于当前供应商
+  不执行原生 Schema，且网关先拒绝会阻断 Python 安全归一化，Schema 不放会提前拦截
+  的 `pattern`。
+- v7 服务端新增原文存在性校验：模型编造原文不存在的“上述第1条”等引用时拒绝；
+  旧 v6 批次继续按原校验解释。
+- 增加唯一来源片段归一化：仅当模型已声明 `INHERITED`、原始值不含承接词，且该值
+  只落在原文一个显式承接片段内时，归一化为该原文片段。例如来源原文为
+  “除同轻度色觉异常外”而模型写“轻度色觉异常”时，服务端归一化为
+  “同轻度色觉异常”；无承接词、多候选或原文不存在时仍拒绝。
+- 归一化事件写入检查点 `outcomes[].normalization_events`，记录字段路径、来源单元、
+  原值和归一化值，只用于内部指标与审计，不写入规则语义、不显示为内容级失败。
+- 校验失败反馈新增字段路径、当前来源原文、可直接填写的承接片段和完整单元返回要求；
+  继续受单单元隔离与最多两次反馈重试限制。
+- 设计理由和指标查询方式记录在 `docs/adr/0104-inherited-scope-contract-and-normalization.md`；
+  算法与抽取契约同步更新。无需新增数据库迁移。
+- 上线时必须在目标 `STAGING` release 重新运行 `scripts/seed_llm_release.py`，注册
+  `m8_rule_extract_units@v10`、`m8_rule_reextract_units@v11` 与
+  `m8_rule_extract_units_v7@v1`；不得向已发布 release 补写模板。
+
+### 验证
+
+- 新增范围契约测试：唯一承接片段归一化、`Ⅱ/II` 保留原文形式、无承接词和多候选
+  拒绝。
+- 新增抽取回归：v7 唯一片段归一化产生 `normalization_events` 且检查点序列化往返
+  保留；编造原文不存在的引用时拒绝，并把字段路径、原文和“同商务英语专业”示例反馈
+  给模型。
+- `make py-check py-test PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3`
+  通过，共 488 项测试（34 项真实库用例按离线模式跳过）。
+- `make build check test` 通过，覆盖 sqlc 一致性、Go 构建、vet 与默认测试。
+
+## 423. 部署 v23 规则抽取契约与内容失败统计修复
+
+**日期与范围**：2026-12-22。将 ADR-0104 的继承范围契约修复和前面的内容级失败统计
+修复部署到验收环境。
+
+### 上线前准备
+
+- 确认没有处理中的规则抽取批次、章程导入批次、重抽任务或投影任务。
+- 部署前完整备份验收库：
+  `/private/tmp/ai-gaokao-adr104-predeploy-20261222.dump`（36 MB）；
+  `pg_restore --list` 校验可读。
+- 创建配置 release `rel_charter_extract_2025_v23`：复制 v22 的 Prompt、Schema、
+  模型路由和模型白名单以保留历史版本，再运行 `scripts/seed_llm_release.py`
+  追加 `m8_rule_extract_units@v10`、`m8_rule_reextract_units@v11` 与
+  `m8_rule_extract_units_v7@v1`，并固化地区目录。
+- 发布 v23 前核对：13 个 Prompt、9 个 Schema、6 个角色路由、1 个地区目录；
+  v10/v11 Prompt 均包含逐字复制显式继承片段的要求，v7 Schema 包含对应字段描述。
+- 将 v23 状态从 `STAGING` 发布为 `PUBLISHED`。
+
+### 策略与服务切换
+
+- 创建并激活 rollout policy
+  `rule_extract_2025_c4_inherited_scope_20261222`：继承既有并发 4、预筛 `ENABLED`、
+  当前模型 Skill 与预筛证明，主 Prompt 从 `v9` 切换到 `v10`；原 ACTIVE policy
+  `rule_extract_2025_c4_academic_unit_scope_20261218` 置为 `SUPERSEDED`。
+- worker LaunchAgent 原始 v22 配置备份到
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v22-20261222.plist`，
+  启动参数切换到 `--config-release-id rel_charter_extract_2025_v23`。
+- 重新运行 `make build`；重启 Gateway、LLM Gateway，并以 v23 重新启动规则抽取 worker。
+
+### 部署验证
+
+- `rel_charter_extract_2025_v23` 为 `PUBLISHED`；新 `m8_rule_extract_units_v7@v1`
+  为 `ACTIVE`，`@v10/@v11` Prompt 与历史 `@v8/@v9/@v10`、v5/v6 Schema 均保留。
+- 数据库只有 1 条 ACTIVE rollout policy：
+  `rule_extract_2025_c4_inherited_scope_20261222`，`prompt_version=v10`、
+  `batch_concurrency=4`、`prefilter_mode=ENABLED`。
+- Gateway PID 更新并监听 `127.0.0.1:18002`，未认证管理接口返回受控 `401`；
+  LLM Gateway 监听 `9001`；worker 进程参数显示 v23，日志持续
+  `{"watch": true, "processed": 0, ...}`，无配置验证或轮询错误。
+- 验收地址：`http://127.0.0.1:5173/admin/materials.html` 与
+  `http://127.0.0.1:5173/admin/charter-rule-review.html`，前端入口返回 `200`。
+
+## 424. 定向清理白城师范学院 2025 年招生章程与抽取规则
+
+**日期与范围**：2026-12-22。为重新上传和验收白城师范学院 2025 年招生章程，清理
+验收库 `ai_gaokao_migration_2025` 中 `university_id=2423` 的章程、抽取批次及全部
+派生规则；其他 8 所学校的章程和规则模板保持不变。
+
+### 清理前保护
+
+- 暂停 `charter-extract-worker`，确认无处理中的章程导入、规则抽取、重抽或投影任务。
+- 完整数据库备份：
+  `/private/tmp/ai-gaokao-baicheng-cleanup-20261222/pre-cleanup.dump`；
+  `pg_restore --list` 校验可读。
+- 定向脚本：
+  `/private/tmp/ai-gaokao-baicheng-cleanup-20261222/cleanup_baicheng.sql`。
+  脚本包含共享 release、跨校批次、共享对象文件、规则模板、规则集、资格提醒和
+  rollout 证据保护；先完整执行并 `ROLLBACK` 演练，确认所有保护和零残留断言通过后再提交。
+- 目标章程对象文件未被其他修订版共享，清理后移出活动存储并保留在
+  `/private/tmp/ai-gaokao-baicheng-cleanup-20261222/removed/0a1417af00adb1ae1bec70de322969d5da792f7f607ebbff80ed76449b04aecb.txt`。
+
+### 清理结果
+
+- 删除 1 个章程身份、1 个修订版、1 个导入批次、1 条导入项、5 条导入事件、
+  3 个处理工件、1 个抽取批次、1 条批次计划、7 个检查点、1 条进度、89 个来源单元、
+  76 条预筛选观察、89 条来源单元处置及修订、7 条来源单元候选关系、7 条规则候选、
+  14 条证据、7 条范围编译、4 条语义规则及 7 条成员关系、1 条抽取覆盖和 4 个规则模板。
+- 同时删除白城师范学院的 1 个全局健康前置对象、11 条来源单元关系、11 条证据和
+  1 条资格风险提醒及其 2 条证据。
+- 清理后以上目标对象以及规则集、规则版本、规则覆盖、省份激活、专业类别解析和学院
+  解析均为 0。
+- 其余 8 所学校保留 8 个章程身份和 43 个规则模板；白城师范学院不再出现在规则模板
+  分组中。
+
+### 恢复运行
+
+- worker 已重新加载 v23 配置并恢复运行，日志持续为
+  `{"watch": true, "processed": 0, ...}`，无启动或轮询错误。
+- 材料管理页 `http://127.0.0.1:5173/admin/materials.html` 返回 `200`，现在可以重新
+  上传白城师范学院 2025 年招生章程并使用新 `v10/v7` 契约重新验收。
+
+## 425. 分层展示规则条件证据与语义合并依据
+
+**日期与范围**：2026-12-22。修复规则审核页把语义合并后的全部成员证据平铺成同级
+“规则原文”，导致白城师范学院 R1 色弱规则同时展示第 1～3 点色弱、色盲和颜色识别障碍
+原文的问题。
+
+### 根因
+
+- 同一规则在不同条款中的命中会被语义去重合并为一个代表卡；聚合后的 `evidence`
+  同时用于审计、证据哈希和页面展示。
+- 白城师范学院 R1“色弱限制”合并了 3 条候选，但三次命中最终都是
+  `physical_exam.color_vision=COLOR_WEAK` 且专业集合完全相同；第 2、3 点分别是色盲和
+  颜色识别障碍规则解析继承范围时产生的依赖命中。R1 自身 `major_scope_items` 全部为
+  `DIRECT`，没有继承项。
+- 原页面没有区分“直接定义规则条件的主证据”和“其他条款合并/继承解析证据”，因此容易
+  被误读为 R1 同时采用了色盲或颜色识别障碍条件。
+
+### 实现
+
+- 规则审核接口保留聚合 `evidence` 与 `EvidenceSetSHA256` 不变，新增展示字段：
+  - `primary_evidence`：语义代表候选自身直接命中的证据；
+  - `supporting_evidence`：其他成员候选的证据及其作用分类。
+- 辅助证据按影响分为：
+  - `SCOPE_ADDITION`：确实为当前规则补充了专业；
+  - `INHERITED_DEPENDENCY`：在解析其他规则的显式继承范围时重复命中当前规则，未新增
+    当前规则专业；
+  - `DUPLICATE_CONFIRMATION`：同规则再次命中，但没有新增专业或改变条件。
+- 规则审核页主证据区改为“规则条件原文”，只展示 `primary_evidence`；辅助证据默认收起
+  到“合并 / 继承依据”，展示命中数量、作用类型、补充专业或被解析的规则编号。
+- 白城师范学院 R1 将只把第十一条第 1 点作为规则条件原文；第 2、3 点收起说明分别用于
+  解析 R2 色盲和 R4 颜色识别障碍的继承范围，未新增色弱专业。
+- 原文证据折叠组件新增可选标题，未提供标题时保持原“查看原文证据”文案，兼容其他页面。
+- 同步更新 `docs/algorithms.md` 与 `docs/specs/rule-review-contract.md`；无需数据库迁移。
+
+### 验证
+
+- Gateway 新增单测覆盖主证据、继承解析依赖、补充专业范围和同规则重复命中四种情况，
+  并验证聚合证据哈希继续保留。
+- 前端新增回归：辅助依据默认收起，主证据区不包含色盲/其他专业补充原文，展开区明确
+  展示“解析 R2 的继承范围”“补充专业范围”和新增专业。
+- `make build check test` 全部通过。
+- 前端 31 个测试文件、250 项测试通过；`npm run build`（TypeScript 检查与 Vite 构建）
+  通过。
+
+## 426. 部署规则条件证据与合并依据分层展示
+
+**日期与范围**：2026-12-22。将第 425 项规则审核页证据分层展示部署到验收环境。
+
+### 部署
+
+- 重新运行 `make build` 生成最新 Gateway 二进制。
+- 重启 Gateway LaunchAgent，新进程监听 `127.0.0.1:18002`。
+- 重启前端 Vite LaunchAgent，新进程监听 `0.0.0.0:5173`。
+- 本次不涉及 Prompt、Schema、rollout policy、数据库迁移或抽取 worker。
+
+### 验证
+
+- `launchctl list` 显示 Gateway、前端均正常运行，退出码为 0。
+- `http://127.0.0.1:5173/admin/charter-rule-review.html` 返回 `200`。
+- Gateway 未认证管理接口返回受控 `401`，服务已加载新二进制。
+- 刷新规则审核页后，白城师范学院 R1 的“规则条件原文”只显示色弱主依据，第 2、3 点
+  收起到“合并 / 继承依据”，并分别标注为解析 R2、R4 继承范围时产生的依赖命中。
+
+## 427. 修正规则继承展示为最终范围的引用规则与继承专业
+
+**日期与范围**：2026-12-22。按审核反馈修正第 425/426 项的展示方案：规则卡不再展示
+“合并 / 继承依据”，而是直接按最终规则的 `major_scope_items` 展示继承了哪条规则和
+哪些专业。
+
+### 调整原因
+
+- 第 425 项仍以“语义去重成员证据”为输入，虽然将其收起了，但 R1 仍会出现辅助依据；
+  这些内容实际上是系统解析 R2、R4 范围时产生的中间命中，不是 R1 的继承关系。
+- 审核员真正需要看到的是最终规则的语义范围：
+  - R1 色弱规则没有 `INHERITED` 项，不应出现任何继承区域；
+  - R2 色盲规则从 R1 继承色弱专业，同时直接列出美术学、地理科学；
+  - R4 颜色识别障碍规则分别从 R1 继承色弱专业、从 R2 继承色盲专业，并直接列出
+    计算机科学与技术。
+
+### 实现
+
+- 删除规则审核接口的 `supporting_evidence` 展示分类，不再按语义成员推断
+  `SCOPE_ADDITION / INHERITED_DEPENDENCY / DUPLICATE_CONFIRMATION`。
+- 接口继续保留完整聚合 `evidence` 与 `EvidenceSetSHA256`，并保留 `primary_evidence`
+  用于规则卡只展示代表候选自身的条件原文。
+- 规则卡删除“合并 / 继承依据”折叠区，改为在“适用范围”中读取最终
+  `normalized_rule.major_scope_items`：
+  - `DIRECT` / `ALL_MAJORS` 显示为“直接列出”；
+  - `INHERITED` 按 `resolved_rule_keys` 映射到可见规则 R 编号，显示“继承自 R1
+    （色弱规则）”等引用及对应专业；
+  - 被引用规则可点击跳转到对应规则卡；
+  - `inherits_from` 去重后作为“原文引用”显示一次；
+  - 已识别排除项时显示“排除专业”；
+  - 没有 `INHERITED` 项的规则不生成继承区域。
+- 白城师范学院预期展示：
+  - R1：不再出现继承或合并依据，只展示直接列出的 6 个色弱专业；
+  - R2：直接列出美术学、地理科学；继承自 R1（色弱规则）：化学、应用化学、生物科学、
+    生物技术、学前教育、体育教育；
+  - R4：直接列出计算机科学与技术；继承自 R1（色弱规则）的 6 个专业；继承自 R2
+    （色盲规则）：美术学、地理科学。
+- 同步修正 `docs/algorithms.md` 与 `docs/specs/rule-review-contract.md`，本项取代
+  第 425/426 项的页面展示口径。
+
+### 验证
+
+- Gateway 定向测试验证 `primary_evidence` 与聚合证据并行保留，旧的辅助证据分类已删除。
+- 前端回归覆盖：
+  - R1 主卡不显示“合并 / 继承依据”，也不包含其他条款原文；
+  - R2 显示直接专业和继承自 R1 的专业；
+  - R4 分别显示继承自 R1、R2 的专业和直接专业；
+  - 点击“继承自 R1”可跳转到 R1 规则卡。
+- `make build check test` 全部通过。
+- 前端 31 个测试文件、250 项测试通过；`npm run build` 通过。
+
+## 428. 修复继承引用显示为“未解析规则”
+
+**日期与范围**：2026-12-22。修复白城师范学院 R2、R4 已存在
+`resolved_rule_keys`，但规则审核页仍显示“继承自未解析规则”的问题。
+
+### 根因
+
+- 学校级规范化 `canonicalize_v2_rule_scope` 会移除 `rule_key` 的科类哈希后缀：
+  - 当前规则键：`charter_color_weak_2423_2025`
+  - 继承引用键仍为：`charter_color_weak_2423_2025_165d80a3`
+- 前端只按候选当前的 `rule_key` 建索引，导致 `_165d80a3` 后缀引用匹配不到 R1/R2。
+- 该问题影响已落库的白城师范学院历史批次，同时未来抽取也会继续生成不一致引用键。
+
+### 修复
+
+- 前端规则引用索引同时维护：
+  - 精确 `rule_key`；
+  - 去掉 8 位十六进制后缀后的基名别名。
+- 查询继承引用时精确键优先；精确键不存在时，仅在基名唯一对应一条可见规则时使用别名。
+  两个不同规则共享同一基名时不猜测，仍显示未解析。
+- 后续抽取在 `canonicalize_v2_rule_scope` 移除 `rule_key` 科类后缀时，同步移除
+  `major_scope_items[].resolved_rule_keys` 中相同后缀并稳定去重，从源头避免新批次再次
+  出现不一致。
+- 前端回归使用与白城师范学院相同的“无后缀当前键 + 带后缀继承引用键”数据，验证 R2
+  正确显示“继承自 R1（色弱规则）”，R4 正确显示 R1、R2 两组引用且不出现“未解析规则”。
+
+### 验证
+
+- `make build check test` 全部通过。
+- `make py-check py-test`：489 项通过，34 项真实库用例按离线模式跳过。
+- 前端 31 个测试文件、250 项测试通过；`npm run build` 通过。
+- Gateway、前端和规则抽取 worker 已重启；规则审核页返回 `200`，Gateway 未认证管理
+  接口返回受控 `401`，worker 正常轮询 `processed: 0`。

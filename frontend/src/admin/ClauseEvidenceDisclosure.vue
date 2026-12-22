@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+} from "vue";
 
 export interface ClauseEvidenceSegment {
   text: string;
@@ -9,11 +16,15 @@ export interface ClauseEvidenceSegment {
 const props = defineProps<{
   segments: ClauseEvidenceSegment[];
   sourceLabel?: string;
+  title?: string;
 }>();
 
 const content = ref<HTMLElement | null>(null);
 const expanded = ref(false);
 const isLong = ref(false);
+const heading = computed(
+  () => props.title?.trim() || "查看原文证据",
+);
 
 function measure(): void {
   const element = content.value;
@@ -51,7 +62,7 @@ onUnmounted(() => {
   <section class="clause-evidence-disclosure" @click.stop>
     <header>
       <div>
-        <strong>查看原文证据</strong>
+        <strong>{{ heading }}</strong>
         <small v-if="sourceLabel">{{ sourceLabel }}</small>
       </div>
       <button
