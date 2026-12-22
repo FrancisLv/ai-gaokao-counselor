@@ -173,6 +173,473 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
             "source-unit-v3"
         ).extractor.extract(request)
 
+    def test_shadow_v3_observes_all_unresolved_units(self) -> None:
+        strong = make_unit(
+            "rsu_000000000000000000000001",
+            "色盲考生不予录取。",
+        )
+        hint = make_unit(
+            "rsu_000000000000000000000002",
+            "颁发毕业证书。",
+        )
+        plain = make_unit(
+            "rsu_000000000000000000000003",
+            "学校地址位于长沙市。",
+        )
+        units = [strong, hint, plain]
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_SHADOW,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_prompt_version="v3",
+                hard_cue_inventory_version="hard-cues-v5",
+            ),
+            hard_cue_inventory=inventory_hard_cues(
+                tuple(units),
+                version="hard-cues-v5",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            {
+                unit.unit_id
+                for call in prefilter.requests
+                for unit in call.units
+            },
+            {unit.unit_id for unit in units},
+        )
+        observations = {
+            item["unit_id"]: item
+            for item in result.prefilter_observations
+        }
+        self.assertEqual(
+            observations[strong.unit_id]["proposed_route"],
+            "SAFE_SKIP",
+        )
+        self.assertEqual(
+            observations[strong.unit_id]["effective_route"],
+            "EXTRACT",
+        )
+        self.assertEqual(
+            observations[strong.unit_id]["effective_reason"],
+            "HARD_CUE",
+        )
+        self.assertEqual(
+            observations[hint.unit_id]["effective_reason"],
+            "SHADOW_MODE",
+        )
+        self.assertEqual(
+            observations[plain.unit_id]["effective_reason"],
+            "SHADOW_MODE",
+        )
+
+    def test_enabled_v3_bypasses_only_blocking_and_structural_units(
+        self,
+    ) -> None:
+        strong = make_unit(
+            "rsu_000000000000000000000011",
+            "色盲考生不予录取。",
+        )
+        hint = make_unit(
+            "rsu_000000000000000000000012",
+            "颁发毕业证书。",
+        )
+        plain = make_unit(
+            "rsu_000000000000000000000013",
+            "学校地址位于长沙市。",
+        )
+        units = [strong, hint, plain]
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_attestation_id="chre_prefilter_v3",
+                prefilter_prompt_version="v3",
+                hard_cue_inventory_version="hard-cues-v5",
+            ),
+            hard_cue_inventory=inventory_hard_cues(
+                tuple(units),
+                version="hard-cues-v5",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            {
+                unit.unit_id
+                for call in prefilter.requests
+                for unit in call.units
+            },
+            {hint.unit_id, plain.unit_id},
+        )
+        self.assertEqual(
+            {
+                unit.unit_id
+                for batch in main.requests
+                for unit in batch.units
+            },
+            {strong.unit_id},
+        )
+        outcomes = {
+            outcome.unit_id: outcome
+            for outcome in result.unit_outcomes
+        }
+        self.assertEqual(
+            outcomes[strong.unit_id].disposition,
+            "NOT_RELEVANT",
+        )
+        self.assertNotEqual(
+            outcomes[strong.unit_id].disposition_source,
+            PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
+        )
+        for unit in (hint, plain):
+            self.assertEqual(
+                outcomes[unit.unit_id].disposition_source,
+                PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
+            )
+        observations = {
+            item["unit_id"]: item
+            for item in result.prefilter_observations
+        }
+        self.assertEqual(
+            observations[strong.unit_id]["proposed_route"],
+            "",
+        )
+        self.assertEqual(
+            observations[strong.unit_id]["effective_route"],
+            "EXTRACT",
+        )
+        self.assertEqual(
+            observations[strong.unit_id]["effective_reason"],
+            "HARD_CUE",
+        )
+        for unit in (hint, plain):
+            self.assertEqual(
+                observations[unit.unit_id]["effective_route"],
+                "SAFE_SKIP",
+            )
+
+    def test_enabled_v3_keeps_structural_guards_out_of_prefilter(
+        self,
+    ) -> None:
+        context = make_unit(
+            "rsu_000000000000000000000021",
+            "上述专业仅限英语语种考生。",
+        )
+        non_body = make_unit(
+            "rsu_000000000000000000000022",
+            "招生专业目录",
+            role="HEADING",
+        )
+        v1_boundary = make_unit(
+            "rsu_000000000000000000000023",
+            "艺术类专业按综合成绩录取。",
+        )
+        ambiguity = make_unit(
+            "rsu_000000000000000000000024",
+            "原则上建议考生另行确认。",
+        )
+        plain = make_unit(
+            "rsu_000000000000000000000025",
+            "学校地址位于长沙市。",
+        )
+        units = [
+            context,
+            non_body,
+            v1_boundary,
+            ambiguity,
+            plain,
+        ]
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_attestation_id="chre_prefilter_v3",
+                prefilter_prompt_version="v3",
+                hard_cue_inventory_version="hard-cues-v5",
+            ),
+            hard_cue_inventory=inventory_hard_cues(
+                tuple(units),
+                version="hard-cues-v5",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            {
+                unit.unit_id
+                for call in prefilter.requests
+                for unit in call.units
+            },
+            {plain.unit_id},
+        )
+        self.assertEqual(
+            {
+                unit.unit_id
+                for batch in main.requests
+                for unit in batch.units
+            },
+            {
+                context.unit_id,
+                non_body.unit_id,
+                v1_boundary.unit_id,
+                ambiguity.unit_id,
+            },
+        )
+        observations = {
+            item["unit_id"]: item
+            for item in result.prefilter_observations
+        }
+        expected_reasons = {
+            context.unit_id: "CONTEXT_DEPENDENCY",
+            non_body.unit_id: "CONTEXT_DEPENDENCY",
+            v1_boundary.unit_id: "V1_SCOPE_BOUNDARY",
+            ambiguity.unit_id: "AMBIGUITY",
+        }
+        for unit_id, expected_reason in expected_reasons.items():
+            self.assertEqual(
+                observations[unit_id]["effective_route"],
+                "EXTRACT",
+            )
+            self.assertEqual(
+                observations[unit_id]["effective_reason"],
+                expected_reason,
+            )
+        self.assertEqual(
+            observations[plain.unit_id]["effective_route"],
+            "SAFE_SKIP",
+        )
+
+    def test_enabled_v3_upgrades_hint_only_with_explicit_restriction(
+        self,
+    ) -> None:
+        graduate_restriction = make_unit(
+            "rsu_000000000000000000000031",
+            "仅限应届毕业生报考。",
+        )
+        gender_restriction = make_unit(
+            "rsu_000000000000000000000032",
+            "只招男生。",
+        )
+        graduate_hint = make_unit(
+            "rsu_000000000000000000000033",
+            "颁发毕业证书。",
+        )
+        gender_hint = make_unit(
+            "rsu_000000000000000000000034",
+            "无男女生比例限制。",
+        )
+        special_plan_hint = make_unit(
+            "rsu_000000000000000000000035",
+            "中外合作办学项目培养安排。",
+        )
+        units = [
+            graduate_restriction,
+            gender_restriction,
+            graduate_hint,
+            gender_hint,
+            special_plan_hint,
+        ]
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_attestation_id="chre_prefilter_v3",
+                prefilter_prompt_version="v3",
+                hard_cue_inventory_version="hard-cues-v5",
+            ),
+            hard_cue_inventory=inventory_hard_cues(
+                tuple(units),
+                version="hard-cues-v5",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            {
+                unit.unit_id
+                for call in prefilter.requests
+                for unit in call.units
+            },
+            {
+                graduate_hint.unit_id,
+                gender_hint.unit_id,
+                special_plan_hint.unit_id,
+            },
+        )
+        self.assertEqual(
+            {
+                unit.unit_id
+                for batch in main.requests
+                for unit in batch.units
+            },
+            {
+                graduate_restriction.unit_id,
+                gender_restriction.unit_id,
+            },
+        )
+        observations = {
+            item["unit_id"]: item
+            for item in result.prefilter_observations
+        }
+        for unit in (graduate_restriction, gender_restriction):
+            self.assertEqual(
+                observations[unit.unit_id]["effective_reason"],
+                "HARD_CUE",
+            )
+        for unit in (graduate_hint, gender_hint, special_plan_hint):
+            self.assertEqual(
+                observations[unit.unit_id]["effective_route"],
+                "SAFE_SKIP",
+            )
+
+    def test_enabled_v4_keeps_legacy_hard_cue_behavior(self) -> None:
+        hint = make_unit(
+            "rsu_000000000000000000000041",
+            "颁发毕业证书。",
+        )
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            [hint],
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_attestation_id="chre_prefilter_v2",
+                prefilter_prompt_version="v2",
+                hard_cue_inventory_version="hard-cues-v4",
+            ),
+            hard_cue_inventory=inventory_hard_cues(
+                (hint,),
+                version="hard-cues-v4",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(prefilter.requests, [])
+        self.assertEqual(
+            {
+                unit.unit_id
+                for batch in main.requests
+                for unit in batch.units
+            },
+            {hint.unit_id},
+        )
+        self.assertEqual(
+            result.prefilter_observations[0]["effective_reason"],
+            "HARD_CUE",
+        )
+
+    def test_shadow_v4_keeps_hard_cue_units_out_of_prefilter(self) -> None:
+        hard = make_unit(
+            "rsu_000000000000000000000042",
+            "英语专业限招英语语种考生。",
+        )
+        ordinary = make_unit(
+            "rsu_000000000000000000000043",
+            "学校地址位于长沙市。",
+        )
+        main = ScriptedMainModel()
+        prefilter = ScriptedPrefilterModel(
+            route_response("SAFE_SKIP")
+        )
+        request = build_request(
+            [hard, ordinary],
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_SHADOW,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_prompt_version="v2",
+                hard_cue_inventory_version="hard-cues-v4",
+            ),
+            hard_cue_inventory=inventory_hard_cues(
+                (hard, ordinary),
+                version="hard-cues-v4",
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            {
+                unit.unit_id
+                for call in prefilter.requests
+                for unit in call.units
+            },
+            {ordinary.unit_id},
+        )
+        self.assertEqual(
+            {
+                unit.unit_id
+                for batch in main.requests
+                for unit in batch.units
+            },
+            {hard.unit_id, ordinary.unit_id},
+        )
+
     def test_disabled_prefilter_never_calls_prefilter(self) -> None:
         units = [
             make_unit(
@@ -589,7 +1056,7 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         self.assertEqual(len(prefilter.requests), 1)
         self.assertEqual(
             {unit.unit_id for unit in prefilter.requests[0].units},
-            {ordinary.unit_id},
+            {ordinary.unit_id, hard.unit_id},
         )
         observations = {
             item["unit_id"]: item
@@ -609,6 +1076,14 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         self.assertEqual(
             observations[hard.unit_id]["effective_reason"],
             "HARD_CUE",
+        )
+        self.assertEqual(
+            observations[hard.unit_id]["proposed_route"],
+            "SAFE_SKIP",
+        )
+        self.assertEqual(
+            observations[hard.unit_id]["effective_route"],
+            "EXTRACT",
         )
         main_unit_ids = {
             unit.unit_id
@@ -695,7 +1170,11 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         self.assertEqual(len(prefilter.requests), 1)
         self.assertEqual(
             {unit.unit_id for unit in prefilter.requests[0].units},
-            {low_confidence.unit_id},
+            {
+                context.unit_id,
+                ambiguous.unit_id,
+                low_confidence.unit_id,
+            },
         )
         observations = {
             item["unit_id"]: item

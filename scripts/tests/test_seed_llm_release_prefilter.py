@@ -44,7 +44,7 @@ class RulePrefilterSeedTests(unittest.TestCase):
         )
         self.assertEqual(
             MODULE.RULE_PREFILTER_PROMPT_VERSION,
-            "v2",
+            "v3",
         )
         self.assertEqual(
             MODULE.RULE_PREFILTER_SCHEMA_KEY,
@@ -85,6 +85,18 @@ class RulePrefilterSeedTests(unittest.TestCase):
         )
         self.assertIn(
             "SAFE_SKIP 仅用于",
+            MODULE.RULE_PREFILTER_SYSTEM,
+        )
+        self.assertIn(
+            "面向考生的报考资格条件、限制、禁止或风险提醒",
+            MODULE.RULE_PREFILTER_SYSTEM,
+        )
+        self.assertIn(
+            "纯程序、机构职责、招生计划编制",
+            MODULE.RULE_PREFILTER_SYSTEM,
+        )
+        self.assertIn(
+            "不要仅因出现",
             MODULE.RULE_PREFILTER_SYSTEM,
         )
 

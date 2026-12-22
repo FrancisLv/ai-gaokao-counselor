@@ -13446,3 +13446,32 @@ Prompt/Schema 的重新证明、配置发布、策略切换和六个常驻服务
   `rule_extract` Flash 路由、worker 默认模型和真实评测契约。
 - 回退时创建新 policy 恢复 `deepseek-v4-pro`、Prompt v10、Schema v7 即可，不改写
   历史批次或证明。
+
+## 433. 规则预筛 v3：硬提示分级与模式路由
+
+**日期与范围**：2026-12-22。实现 Ticket #107，为预筛 v3 建立版本化硬提示强度与
+`SHADOW` / `ENABLED` 路由契约；本次不创建新配置 release、rollout policy 或正式质量
+证明，也不改写历史批次。
+
+- 硬提示盘点升级为 `hard-cues-v5`，每个命中记录 `BLOCKING` 或 `HINT`：
+  - 明确禁止、限报/限招/只招/仅招、单科成绩门槛、明确身体条件限制保持阻断；
+  - 单独“退档”“体检”“毕业/毕业证书”、一般性别描述和一般特殊计划介绍降为提示；
+  - 性别、毕业状态和特殊计划仅在同一来源单元存在明确限制动作时升级为阻断。
+- 预筛 Prompt 升级为 `m8_rule_prefilter_units@v3`，Schema 继续使用
+  `m8_rule_prefilter_units_v2@v1`，置信度门槛保持 0.90。Prompt 明确允许纯程序、
+  机构职责、招生计划编制、录取体制、学费奖助、证书说明、入学后管理和解释权等
+  说明性内容按语义 `SAFE_SKIP`。
+- `SHADOW` 在 v3/v5 组合下让所有未决来源单元进入预筛观察，保留模型原始建议路由，
+  再由阻断门禁覆盖最终 `EXTRACT` 结果；`ENABLED` 下阻断级和结构门禁直接进入主
+  模型，提示级和无提示单元先进入预筛模型。
+- 预筛模型出站 `units_json` 仍只包含原文、来源定位和上下文，不传递硬提示类别或
+  `BLOCKING/HINT` 标签。
+- 兼容边界：历史 golden 数据集按清单绑定自身 `hard-cues-v4`，v4/v2 组合继续保留
+  历史 `SHADOW` 绕过和真实评测版本校验；v0.6.0 及后续数据集使用当前 v5/v3。
+
+### 验证
+
+- `make py-check py-test PY=...`：509 项通过，34 项真实库用例按离线模式跳过。
+- `make build check`（复用现有 `sqlc` 二进制）：Go 全量构建、sqlc 一致性、vet 和
+  wireinject 测试通过。
+- `make test`：Go 全量单测通过。

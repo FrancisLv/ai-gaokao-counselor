@@ -11,7 +11,9 @@ from canonical_json import sha256_json
 
 
 UNITIZATION_VERSION = "source-units-v5"
-HARD_CUE_INVENTORY_VERSION = "hard-cues-v4"
+HARD_CUE_INVENTORY_VERSION = "hard-cues-v5"
+HARD_CUE_STRENGTH_BLOCKING = "BLOCKING"
+HARD_CUE_STRENGTH_HINT = "HINT"
 
 _ARTICLE_RE = re.compile(
     r"(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+条"
@@ -48,6 +50,14 @@ _HARD_CUE_PATTERNS = (
         "SPECIAL_PLAN",
         re.compile(r"定向就业|专项计划|中外合作|特殊类型"),
     ),
+)
+_EXPLICIT_ELIGIBILITY_RESTRICTION = re.compile(
+    r"不得(?:报考|录取|招收|申请|接收)|不予(?:录取|招收)|"
+    r"不能(?:录取|报考)|不招(?:收)?|不录取|不接受|"
+    r"限报|限招|只招(?:收)?|仅招(?:收)?|"
+    r"只录取|仅录取|仅限|只限|"
+    r"限(?:应届|往届|男生|女生|男性|女性)|"
+    r"(?:须|必须)(?:为|是|符合|达到|具备)"
 )
 _PLAN_BACKED_SUBJECT_RE = re.compile(
     r"选考科目要求|选科要求|均须选考|必须选考|"
@@ -99,6 +109,7 @@ class HardCueHit:
     unit_id: str
     cue_kind: str
     matched_text: str
+    strength: str = HARD_CUE_STRENGTH_BLOCKING
 
 
 @dataclass(frozen=True)
@@ -121,12 +132,56 @@ def inventory_hard_cues(
                         unit_id=unit.unit_id,
                         cue_kind=cue_kind,
                         matched_text=match.group(0),
+                        strength=_hard_cue_strength(
+                            cue_kind,
+                            unit.text,
+                            match.group(0),
+                            version=version,
+                        ),
                     )
                 )
     return HardCueInventory(
         version=version,
         hits=tuple(hits),
     )
+
+
+def _hard_cue_strength(
+    cue_kind: str,
+    unit_text: str,
+    matched_text: str,
+    *,
+    version: str,
+) -> str:
+    if version != HARD_CUE_INVENTORY_VERSION:
+        return HARD_CUE_STRENGTH_BLOCKING
+    if cue_kind in {"PROHIBITION", "SCORE_THRESHOLD"}:
+        return HARD_CUE_STRENGTH_BLOCKING
+    if cue_kind == "LIMITED_ENROLLMENT":
+        return (
+            HARD_CUE_STRENGTH_HINT
+            if matched_text == "退档"
+            else HARD_CUE_STRENGTH_BLOCKING
+        )
+    if cue_kind == "PHYSICAL_EXAM":
+        return (
+            HARD_CUE_STRENGTH_HINT
+            if matched_text == "体检"
+            else HARD_CUE_STRENGTH_BLOCKING
+        )
+    if cue_kind == "GRADUATE_STATUS":
+        return (
+            HARD_CUE_STRENGTH_BLOCKING
+            if _EXPLICIT_ELIGIBILITY_RESTRICTION.search(unit_text)
+            else HARD_CUE_STRENGTH_HINT
+        )
+    if cue_kind in {"GENDER", "SPECIAL_PLAN"}:
+        return (
+            HARD_CUE_STRENGTH_BLOCKING
+            if _EXPLICIT_ELIGIBILITY_RESTRICTION.search(unit_text)
+            else HARD_CUE_STRENGTH_HINT
+        )
+    return HARD_CUE_STRENGTH_BLOCKING
 
 
 def _text_has_hard_cue(value: str) -> bool:
