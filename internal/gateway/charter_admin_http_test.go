@@ -790,6 +790,12 @@ func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing
 		prerequisites[0].(map[string]any)["review_status"] != "VERIFIED" {
 		t.Fatalf("global health prerequisites = %#v", prerequisites)
 	}
+	if _, exists := reviewPayload["prefilter_efficiency"]; exists {
+		t.Fatalf(
+			"missing prefilter efficiency should be omitted: %#v",
+			reviewPayload["prefilter_efficiency"],
+		)
+	}
 
 	body := []byte(`{
 		"doc_id":"charter:00000000-0000-0000-0000-000000000001",
@@ -826,6 +832,147 @@ func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing
 		admin.feedbackInput.CandidateID != "candidate-1" ||
 		admin.feedbackInput.DocID == "" {
 		t.Fatalf("feedback input = %#v", admin.feedbackInput)
+	}
+}
+
+func charterRuleReviewHTTPPayload(
+	t *testing.T,
+	admin *fakeAdminStore,
+) map[string]any {
+	t.Helper()
+	service := attachTestEmployeeIdentity(newServiceWithIdentity(
+		&fakeRunClient{},
+		testIdentity{},
+		AuthOptions{},
+		admin,
+	))
+	service.SetCharterImports(&fakeCharterImportStore{})
+	server := newGatewayKratosServer()
+	registerGatewayRoutes(server, service)
+	RegisterCharterAdminRoutes(server, service)
+	ts := httptest.NewServer(server)
+	t.Cleanup(ts.Close)
+
+	request, err := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/v1/admin/charter-rule-reviews/batch-1",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticateAdminRequest(request, "account-1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("get status = %d", response.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+func TestCharterRuleReviewHTTPReturnsOptionalPrefilterEfficiency(t *testing.T) {
+	prefilterCost := int64(12345)
+	mainCost := int64(45678)
+	estimatedNoPrefilterCost := int64(67890)
+	estimatedNetSaving := int64(9867)
+	admin := &fakeAdminStore{
+		roles: []string{"RULE_REVIEWER"},
+		charterRuleReview: CharterRuleReview{
+			Documents: []CharterRuleReviewDocument{{
+				DocID:          "charter:00000000-0000-0000-0000-000000000001",
+				Title:          "测试大学招生章程",
+				UniversityName: "测试大学",
+			}},
+			SelectedDocument: CharterRuleReviewDocument{
+				DocID:          "charter:00000000-0000-0000-0000-000000000001",
+				Title:          "测试大学招生章程",
+				UniversityName: "测试大学",
+			},
+			PrefilterEfficiency: &CharterRulePrefilterEfficiency{
+				PrefilterMode:                        "ENABLED",
+				SourceUnitCount:                      29,
+				PrefilterStageCount:                  28,
+				BlockingGateCount:                    12,
+				SafeSkipCount:                        11,
+				MainModelProcessedCount:              17,
+				MainModelBatchCount:                  2,
+				BaselineBatchCount:                   3,
+				PrefilterActualCostMicroUSD:          &prefilterCost,
+				MainModelActualCostMicroUSD:          &mainCost,
+				EstimatedNoPrefilterMainCostMicroUSD: &estimatedNoPrefilterCost,
+				EstimatedNetSavingMicroUSD:           &estimatedNetSaving,
+				EstimateStatus:                       "AVAILABLE",
+			},
+		},
+	}
+	payload := charterRuleReviewHTTPPayload(t, admin)
+	efficiency, ok := payload["prefilter_efficiency"].(map[string]any)
+	if !ok {
+		t.Fatalf("prefilter_efficiency = %#v", payload["prefilter_efficiency"])
+	}
+	if efficiency["prefilter_mode"] != "ENABLED" ||
+		efficiency["source_unit_count"] != float64(29) ||
+		efficiency["prefilter_stage_count"] != float64(28) ||
+		efficiency["blocking_gate_count"] != float64(12) ||
+		efficiency["safe_skip_count"] != float64(11) ||
+		efficiency["main_model_processed_count"] != float64(17) ||
+		efficiency["main_model_batch_count"] != float64(2) ||
+		efficiency["baseline_batch_count"] != float64(3) ||
+		efficiency["prefilter_actual_cost_micro_usd"] != float64(12345) ||
+		efficiency["main_model_actual_cost_micro_usd"] != float64(45678) ||
+		efficiency["estimated_no_prefilter_main_cost_micro_usd"] != float64(67890) ||
+		efficiency["estimated_net_saving_micro_usd"] != float64(9867) ||
+		efficiency["estimate_status"] != "AVAILABLE" {
+		t.Fatalf("prefilter_efficiency = %#v", efficiency)
+	}
+}
+
+func TestCharterRuleReviewHTTPReturnsUnavailablePrefilterEfficiency(
+	t *testing.T,
+) {
+	prefilterCost := int64(0)
+	mainCost := int64(250000)
+	admin := &fakeAdminStore{
+		roles: []string{"RULE_REVIEWER"},
+		charterRuleReview: CharterRuleReview{
+			Documents: []CharterRuleReviewDocument{{
+				DocID:          "charter:00000000-0000-0000-0000-000000000001",
+				Title:          "测试大学招生章程",
+				UniversityName: "测试大学",
+			}},
+			SelectedDocument: CharterRuleReviewDocument{
+				DocID:          "charter:00000000-0000-0000-0000-000000000001",
+				Title:          "测试大学招生章程",
+				UniversityName: "测试大学",
+			},
+			PrefilterEfficiency: &CharterRulePrefilterEfficiency{
+				PrefilterMode:               "DISABLED",
+				SourceUnitCount:             12,
+				MainModelProcessedCount:     9,
+				MainModelBatchCount:         1,
+				BaselineBatchCount:          1,
+				PrefilterActualCostMicroUSD: &prefilterCost,
+				MainModelActualCostMicroUSD: &mainCost,
+				EstimateStatus:              "UNAVAILABLE",
+				EstimateUnavailableReason:   "PREFILTER_DISABLED",
+			},
+		},
+	}
+	payload := charterRuleReviewHTTPPayload(t, admin)
+	efficiency := payload["prefilter_efficiency"].(map[string]any)
+	if efficiency["estimate_status"] != "UNAVAILABLE" ||
+		efficiency["estimate_unavailable_reason"] !=
+			"PREFILTER_DISABLED" ||
+		efficiency["estimated_no_prefilter_main_cost_micro_usd"] != nil ||
+		efficiency["estimated_net_saving_micro_usd"] != nil {
+		t.Fatalf("prefilter_efficiency = %#v", efficiency)
 	}
 }
 

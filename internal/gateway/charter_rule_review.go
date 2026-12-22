@@ -412,6 +412,7 @@ type CharterRuleReview struct {
 	GlobalHealthPrerequisites []CharterGlobalHealthPrerequisite `json:"global_health_prerequisites"`
 	SourceUnits               []CharterRuleReviewSourceUnit     `json:"source_units"`
 	Coverage                  *CharterRuleReviewCoverage        `json:"coverage"`
+	PrefilterEfficiency       *CharterRulePrefilterEfficiency   `json:"prefilter_efficiency,omitempty"`
 	Feedbacks                 []CharterRuleReviewFeedback       `json:"feedbacks"`
 	Jobs                      []RuleReextractionJob             `json:"jobs"`
 	Experiences               []RuleExtractionExperience        `json:"experiences"`
@@ -1541,6 +1542,13 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		documentCandidates,
 		persistedEvidence,
 	)
+	prefilterEfficiency, err := p.loadCharterRulePrefilterEfficiency(
+		ctx,
+		batch.BatchID,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
 	unitStarts := make(map[string]int, len(sourceUnits))
 	for _, unit := range sourceUnits {
 		unitStarts[unit.UnitID] = unit.Start
@@ -1634,6 +1642,7 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		GlobalHealthPrerequisites: globalHealthPrerequisites,
 		SourceUnits:               sourceUnits,
 		Coverage:                  coverage,
+		PrefilterEfficiency:       prefilterEfficiency,
 		Feedbacks:                 feedbacks,
 		Jobs:                      jobs,
 		Experiences:               experiences,

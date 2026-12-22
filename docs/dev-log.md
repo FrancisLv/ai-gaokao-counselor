@@ -13499,3 +13499,41 @@ rollout policy 或部署。
 - 验证：定向评测与真实评测契约测试 30 项通过；`make py-check py-test` 515 项通过，
   34 项真实数据库用例因未设置 DSN 按离线模式跳过。签核后的离线 fixture 门禁为
   `PASS`，但 `authoritative_quality=false`，不构成正式质量结论。
+
+## 435. 批次诊断增加只读预筛效率摘要
+
+**日期与范围**：2026-12-22。实现 Ticket #109，在现有规则审核批次读取接口
+`GET /v1/admin/charter-rule-reviews/{batch_id}` 与页面批次诊断区域增加可选的只读
+`prefilter_efficiency` 摘要。本次不新增数据库表、摘要服务、页面、领域账本、rollout
+policy 或部署。
+
+### 派生口径
+
+- 摘要仅在批次存在规则来源单元时返回；没有来源单元账本的历史批次省略该字段，旧接口
+  消费者保持兼容。
+- 来源单元总数取 `rule_source_unit`；进入预筛阶段、阻断门禁与安全跳过数取
+  `rule_extraction_prefilter_observation`。进入预筛阶段中未被安全跳过的单元即主模型
+  处理数；预筛关闭批次从来源单元处置的模型尝试次数回溯。
+- 重打包后主模型批次数优先统计检查点中 `attempt_count > 0` 的实际主模型批次数，缺少
+  检查点时回退 `rule_extraction_batch_plan.total_batches`；无预筛基线批次数按每个来源
+  修订的预筛阶段单元数与检查点记录的主模型批宽向上取整求和。预筛未启用时二者相同。
+- 实际预筛/主模型费用从与抽取 `run` 关联的 `llm_logical_call` 汇总，
+  分别读取 `rule_prefilter` 与 `rule_extract` 的 `actual_cost_micro_usd`。
+- 无预筛主模型费用使用同一批次真实输入/输出 token，按
+  `prefilter_stage_count / main_model_processed_count` 缩放，再套用每个主模型当前已发布
+  且已生效的价格项，金额向上取整到 micro USD。估算净节省 = 估算无预筛主模型费用 -
+  主模型实际费用 - 预筛实际费用。
+- 缺少调用账本、token、实际费用或当前价格项，或批次仍在抽取中/失败时，返回
+  `estimate_status=UNAVAILABLE` 与明确原因，估算金额与净节省为 `null`，不编造 0 或
+  节省比例。
+
+### 页面与验证
+
+- 规则审核页复用原“规则抽取进度/批次诊断”面板展示紧凑摘要；展示预筛模式、7 项工作量
+  计数、实际费用、估算无预筛费用、估算净节省与不可用说明。历史、预筛关闭、影子模式、
+  抽取中及部分调用账本均有明确中文状态。
+- 新增 Gateway HTTP 契约测试、真实 PostgreSQL 集成测试和规则审核页组件测试。集成
+  测试在 `/private/tmp` 的一次性 PostgreSQL 16 实例中验证可用估算、缺账本、缺价格、
+  缺 token、预筛关闭和抽取中六类场景。
+- 验证通过：`make build check test`；`npm --prefix frontend test`（252 项）；
+  `npm --prefix frontend run build`；#109 Gateway 真实库集成测试全部通过。
