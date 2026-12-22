@@ -13802,3 +13802,23 @@ release `rel_charter_extract_2025_v28`，完成六服务部署和一个真实 EN
 - `make build`、`npm --prefix frontend run build`、`npm --prefix frontend test --
   src/admin/CharterRuleReviewPage.test.ts`（49 项）均通过。
 - 未运行付费 golden 评测、未修改 v0.5.1/v0.6.0 数据、未推送或修改 GitHub issue。
+
+## 441. 预筛 v3 启用审查修复
+
+**日期与范围**：2026-12-22。修复 Ticket #112 双轴代码审查提出的实现质量问题；
+本次不修改数据库、已落库策略、历史批次、不可变证明或运行中服务。
+
+- 抽取 `_resolve_prefilter_activation_evidence` 与不可变
+  `_PrefilterActivationEvidence`，由 `validate_prefilter_policy_activation`
+  和 `activate_prefilter_policy` 共用同一份证明解析与校验结果，删除激活路径中的
+  重复查询和重复 `verify_persisted_prefilter_evidence` 调用。
+- `activate_prefilter_policy` 在同一数据库连接和事务内完成证明校验、证据字段派生、
+  supersede 与插入；hard-cue、评测数据集、shadow batch/report hash 及审计
+  `eval_run_identity` 统一由证据对象生成，避免字段成组传递遗漏。
+- 保留稳定错误码与 fail-closed 行为：缺少证明、身份不一致、hard-cue 不一致或绑定
+  不完整时，激活不会改变当前 ACTIVE policy，也不会写入新 policy。
+- 隔离数据库集成测试补充失败路径断言：证据 hard-cue 不一致时 ACTIVE policy 保持
+  不变且不产生半成品策略。
+
+验证：定向契约测试 27 项通过（1 项真实库集成按环境跳过）；
+`make py-check py-test` 531 项通过，34 项真实库用例按离线模式跳过。
