@@ -13822,3 +13822,20 @@ release `rel_charter_extract_2025_v28`，完成六服务部署和一个真实 EN
 
 验证：定向契约测试 27 项通过（1 项真实库集成按环境跳过）；
 `make py-check py-test` 531 项通过，34 项真实库用例按离线模式跳过。
+
+## 442. 预筛 v3 最终集成分支服务重载
+
+**日期与范围**：2026-12-22。修复 Ticket #112 的 Spec 审查缺口：首次部署时六个
+服务启动早于最终审查修复合并提交。本次在最终集成分支 HEAD `0db7829` 上重新构建并
+统一重启六个 LaunchAgent；不修改 rollout policy、历史批次、不可变证明或业务数据。
+
+- 最终分支验证：`make py-check py-test` 531 项通过、34 项真实数据库用例按离线模式
+  跳过；`make build check test` 与 `npm --prefix frontend run build` 通过。
+- 按依赖顺序重启 algo、llm-gateway、orchestrator、gateway、frontend 和
+  charter-extract-worker；六个 LaunchAgent 当前均为 `running`。
+- worker 仍使用配置 release `rel_charter_extract_2025_v28`，日志持续输出
+  `{"watch": true, "processed": 0, ...}`，无在途抽取批次。
+- 管理页面 `/admin/materials.html`、`/admin/charter-rule-review.html`、
+  `/admin/rule-set-view.html`、`/admin/major-class-resolutions.html` 均返回 `200`；
+  未认证管理 API 返回受控 `401`。最终 ACTIVE policy 保持
+  `rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`。
