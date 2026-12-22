@@ -1861,7 +1861,7 @@ function prefilterEstimateUnavailableLabel(
     case "PREFILTER_DISABLED":
       return "该批次未启用预筛，不计算相对节省。";
     case "PREFILTER_OBSERVATIONS_MISSING":
-      return "历史批次缺少预筛观察记录，无法估算无预筛成本。";
+      return "历史批次缺少预筛观察记录，无法计算无预筛基线批次与成本估算。";
     case "EXTRACTION_INCOMPLETE":
       return "抽取尚未完成或批次失败，当前调用数据不完整，暂不估算无预筛成本。";
     case "NO_MAIN_MODEL_PROCESSED_UNITS":
@@ -3514,7 +3514,9 @@ function parseDiagnosticLocation(
           </div>
           <div>
             <dt>无预筛基线批次</dt>
-            <dd>{{ prefilterEfficiency.baseline_batch_count }}</dd>
+            <dd>
+              {{ prefilterEfficiency.baseline_batch_count ?? "不可用" }}
+            </dd>
           </div>
         </dl>
         <dl class="charter-prefilter-efficiency-costs">

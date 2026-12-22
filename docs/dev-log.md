@@ -13537,3 +13537,31 @@ policy 或部署。
   缺 token、预筛关闭和抽取中六类场景。
 - 验证通过：`make build check test`；`npm --prefix frontend test`（252 项）；
   `npm --prefix frontend run build`；#109 Gateway 真实库集成测试全部通过。
+
+## 436. 预筛效率摘要双轴审查修复
+
+**日期与范围**：2026-12-22。修复 Ticket #109 双轴代码审查发现的 3 项行为问题和
+4 项代码质量问题；不新增迁移、表、页面或服务，也不改写历史批次。
+
+- **人工审核后主模型处理数失真**：预筛关闭或缺少观察记录时，不再读取会被人工审核
+  清零的 `rule_source_unit_disposition.attempt_count`，改从 append-only 的
+  `rule_source_unit_disposition_revision` 统计存在模型尝试的不同单元数；人工审核新增
+  `attempt_count=0` 的修订不会改变历史主模型处理数。
+- **缺观察时伪造无预筛基线批次数**：`baseline_batch_count` 改为可空契约。预筛启用或
+  影子模式但缺少观察记录时返回 `null` 与 `PREFILTER_OBSERVATIONS_MISSING`；只有
+  预筛关闭且已知实际主模型批次数时才回填该批次数。页面明确展示“不可用”，并说明
+  既无法计算基线批次也无法估算无预筛成本。
+- **价格表跨版本拼接**：先按生效时间、发布时间、创建时间和版本号全序选定唯一当前
+  价格表，再从该表读取批次所需的全部主模型价格。新当前价格表缺少任一主模型时返回
+  `PRICE_TABLE_MISSING`，不再回退旧价格表生成虚假可用估算。
+- **代码质量收尾**：抽取规则审核页测试的公共 fetch stub、挂载与指标读取 helper；
+  集成测试处置夹具改为命名类型；重命名成本缩放参数为
+  `mainModelProcessedUnitCount` / `prefilterStageUnitCount`；Go 侧集中维护估算不可用
+  原因常量。
+- 文档同步：[`charter-rule-extraction-efficiency.md` §4.3.4](specs/charter-rule-extraction-efficiency.md#434-预筛效率摘要口径)
+  已更新为不可变历史计数、可空基线与单价格表口径。
+- 验证：`make build check test` 通过；`npm --prefix frontend test` 31 个文件 253 项
+  通过；`npm --prefix frontend run build` 通过；`make py-check py-test` 515 项通过、
+  34 项真实库用例按离线模式跳过；#109 真实 PostgreSQL 测试 `-shuffle=on -count=2`
+  全部通过，覆盖人工审核稳定性、缺观察、唯一当前价格表、缺账本、缺价格、缺 token、
+  预筛关闭和抽取中场景。
