@@ -55,34 +55,40 @@ def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+DATASET_IDENTITY_REQUIRED_KEYS = (
+    "dataset_version",
+    "cases_sha256",
+    "case_count",
+    "document_count",
+    "release_id",
+    "required_coverage_tags",
+    "extraction_versions",
+    "prompt_version",
+    "schema_version",
+    "unitization_version",
+    "hard_cue_inventory_version",
+)
+DATASET_IDENTITY_OPTIONAL_KEYS = (
+    "partition_policy_version",
+    "case_partitions",
+    "evaluation_stage",
+    "prompt_key",
+    "schema_key",
+    "prefilter_prompt_key",
+    "prefilter_prompt_version",
+    "prefilter_schema_key",
+    "prefilter_schema_version",
+    "prefilter_route_version",
+    "prefilter_min_confidence",
+)
+
+
 def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
-    keys = (
-        "dataset_version",
-        "cases_sha256",
-        "case_count",
-        "document_count",
-        "release_id",
-        "required_coverage_tags",
-        "extraction_versions",
-        "prompt_version",
-        "schema_version",
-        "unitization_version",
-        "hard_cue_inventory_version",
-    )
-    identity = {key: manifest.get(key) for key in keys}
-    for key in (
-        "partition_policy_version",
-        "case_partitions",
-        "evaluation_stage",
-        "prompt_key",
-        "schema_key",
-        "prefilter_prompt_key",
-        "prefilter_prompt_version",
-        "prefilter_schema_key",
-        "prefilter_schema_version",
-        "prefilter_route_version",
-        "prefilter_min_confidence",
-    ):
+    identity = {
+        key: manifest.get(key)
+        for key in DATASET_IDENTITY_REQUIRED_KEYS
+    }
+    for key in DATASET_IDENTITY_OPTIONAL_KEYS:
         if key in manifest:
             identity[key] = manifest.get(key)
     identity["thresholds"] = manifest.get("thresholds", {})
