@@ -13,6 +13,16 @@ import (
 const (
 	prefilterEfficiencyEstimateAvailable   = "AVAILABLE"
 	prefilterEfficiencyEstimateUnavailable = "UNAVAILABLE"
+
+	prefilterEfficiencyReasonDisabled             = "PREFILTER_DISABLED"
+	prefilterEfficiencyReasonObservationsMissing  = "PREFILTER_OBSERVATIONS_MISSING"
+	prefilterEfficiencyReasonExtractionIncomplete = "EXTRACTION_INCOMPLETE"
+	prefilterEfficiencyReasonNoMainUnits          = "NO_MAIN_MODEL_PROCESSED_UNITS"
+	prefilterEfficiencyReasonMainCallsMissing     = "MAIN_MODEL_CALLS_MISSING"
+	prefilterEfficiencyReasonTokenUsageMissing    = "TOKEN_USAGE_MISSING"
+	prefilterEfficiencyReasonCallCostMissing      = "CALL_COST_MISSING"
+	prefilterEfficiencyReasonPriceTableMissing    = "PRICE_TABLE_MISSING"
+	prefilterEfficiencyReasonBaselineBatches      = "BASELINE_BATCHES_UNAVAILABLE"
 )
 
 type CharterRulePrefilterEfficiency struct {
@@ -23,7 +33,7 @@ type CharterRulePrefilterEfficiency struct {
 	SafeSkipCount                        int    `json:"safe_skip_count"`
 	MainModelProcessedCount              int    `json:"main_model_processed_count"`
 	MainModelBatchCount                  int    `json:"main_model_batch_count"`
-	BaselineBatchCount                   int    `json:"baseline_batch_count"`
+	BaselineBatchCount                   *int   `json:"baseline_batch_count"`
 	PrefilterActualCostMicroUSD          *int64 `json:"prefilter_actual_cost_micro_usd"`
 	MainModelActualCostMicroUSD          *int64 `json:"main_model_actual_cost_micro_usd"`
 	EstimatedNoPrefilterMainCostMicroUSD *int64 `json:"estimated_no_prefilter_main_cost_micro_usd"`
@@ -70,7 +80,7 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		PrefilterMode:             "UNKNOWN",
 		SourceUnitCount:           sourceUnitCount,
 		EstimateStatus:            prefilterEfficiencyEstimateUnavailable,
-		EstimateUnavailableReason: "PREFILTER_OBSERVATIONS_MISSING",
+		EstimateUnavailableReason: prefilterEfficiencyReasonObservationsMissing,
 	}
 	var observationCount, safeSkipCount, blockingGateCount, proposedRouteCount int
 	if err := p.pool.QueryRow(ctx, `
@@ -136,8 +146,8 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		}
 	} else {
 		if err := p.pool.QueryRow(ctx, `
-			SELECT COUNT(*)::int
-			FROM rule_source_unit_disposition
+			SELECT COUNT(DISTINCT unit_id)::int
+			FROM rule_source_unit_disposition_revision
 			WHERE batch_id = $1::uuid
 			  AND attempt_count > 0`,
 			batchID,
@@ -178,7 +188,12 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 
 	baselineIncomplete := 0
 	if observationCount == 0 {
-		efficiency.BaselineBatchCount = efficiency.MainModelBatchCount
+		if efficiency.PrefilterMode == "DISABLED" &&
+			efficiency.MainModelBatchCount > 0 {
+			efficiency.BaselineBatchCount = intPointer(
+				efficiency.MainModelBatchCount,
+			)
+		}
 	} else {
 		var baselineBatches int64
 		if err := p.pool.QueryRow(ctx, `
@@ -221,8 +236,10 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		).Scan(&baselineBatches, &baselineIncomplete); err != nil {
 			return nil, err
 		}
-		if baselineIncomplete == 0 {
-			efficiency.BaselineBatchCount = int(baselineBatches)
+		if baselineIncomplete == 0 && baselineBatches > 0 {
+			efficiency.BaselineBatchCount = intPointer(
+				int(baselineBatches),
+			)
 		}
 	}
 
@@ -269,23 +286,23 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 	reason := ""
 	switch {
 	case efficiency.PrefilterMode == "DISABLED":
-		reason = "PREFILTER_DISABLED"
+		reason = prefilterEfficiencyReasonDisabled
 	case efficiency.PrefilterMode == "UNKNOWN" || observationCount == 0:
-		reason = "PREFILTER_OBSERVATIONS_MISSING"
+		reason = prefilterEfficiencyReasonObservationsMissing
 	case batchStatus == "EXTRACTING" || batchStatus == "FAILED":
-		reason = "EXTRACTION_INCOMPLETE"
+		reason = prefilterEfficiencyReasonExtractionIncomplete
 	case efficiency.MainModelProcessedCount == 0:
-		reason = "NO_MAIN_MODEL_PROCESSED_UNITS"
+		reason = prefilterEfficiencyReasonNoMainUnits
 	case mainCalls == 0:
-		reason = "MAIN_MODEL_CALLS_MISSING"
+		reason = prefilterEfficiencyReasonMainCallsMissing
 	case mainTokenMissing > 0 || mainInputTokens+mainOutputTokens == 0:
-		reason = "TOKEN_USAGE_MISSING"
+		reason = prefilterEfficiencyReasonTokenUsageMissing
 	case mainMissingCost > 0 || prefilterMissingCost > 0 ||
 		efficiency.MainModelActualCostMicroUSD == nil ||
 		efficiency.PrefilterActualCostMicroUSD == nil:
-		reason = "CALL_COST_MISSING"
-	case baselineIncomplete > 0 || efficiency.BaselineBatchCount <= 0:
-		reason = "BASELINE_BATCHES_UNAVAILABLE"
+		reason = prefilterEfficiencyReasonCallCostMissing
+	case baselineIncomplete > 0 || efficiency.BaselineBatchCount == nil:
+		reason = prefilterEfficiencyReasonBaselineBatches
 	default:
 		modelIDs := make([]string, 0)
 		seenModels := map[string]bool{}
@@ -303,7 +320,7 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		}
 		for _, modelID := range modelIDs {
 			if _, ok := prices[modelID]; !ok {
-				reason = "PRICE_TABLE_MISSING"
+				reason = prefilterEfficiencyReasonPriceTableMissing
 				break
 			}
 		}
@@ -327,7 +344,7 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 				efficiency.EstimateUnavailableReason = ""
 				return efficiency, nil
 			}
-			reason = "TOKEN_USAGE_MISSING"
+			reason = prefilterEfficiencyReasonTokenUsageMissing
 		}
 	}
 	efficiency.EstimateStatus = prefilterEfficiencyEstimateUnavailable
@@ -393,22 +410,34 @@ func (p *PostgresAdmin) loadCurrentPrefilterModelPrices(
 	if len(modelIDs) == 0 {
 		return result, nil
 	}
+	var currentPriceTableVersion string
+	err := p.pool.QueryRow(ctx, `
+		SELECT price.price_table_version
+		FROM llm_price_table price
+		WHERE price.published_at IS NOT NULL
+		  AND price.published_at <= NOW()
+		  AND price.effective_at <= NOW()
+		ORDER BY price.effective_at DESC,
+		         price.published_at DESC,
+		         price.created_at DESC,
+		         price.price_table_version DESC
+		LIMIT 1`,
+	).Scan(&currentPriceTableVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT DISTINCT ON (entry.model_id)
-		       entry.model_id,
+		SELECT entry.model_id,
 		       entry.input_micro_usd_per_million_tokens,
 		       entry.output_micro_usd_per_million_tokens
 		FROM llm_price_entry entry
-		JOIN llm_price_table price
-		  ON price.price_table_version = entry.price_table_version
-		WHERE entry.model_id = ANY($1::text[])
-		  AND price.published_at IS NOT NULL
-		  AND price.published_at <= NOW()
-		  AND price.effective_at <= NOW()
-		ORDER BY entry.model_id,
-		         price.effective_at DESC,
-		         price.published_at DESC,
-		         price.created_at DESC`,
+		WHERE entry.price_table_version = $1
+		  AND entry.model_id = ANY($2::text[])
+		ORDER BY entry.model_id`,
+		currentPriceTableVersion,
 		modelIDs,
 	)
 	if err != nil {
@@ -433,10 +462,10 @@ func (p *PostgresAdmin) loadCurrentPrefilterModelPrices(
 func estimatePrefilterMainCostMicroUSD(
 	ledgerRows []charterPrefilterLedgerGroup,
 	prices map[string]charterPrefilterModelPrice,
-	actualMainUnits int64,
-	baselineUnits int64,
+	mainModelProcessedUnitCount int64,
+	prefilterStageUnitCount int64,
 ) (int64, bool) {
-	if actualMainUnits <= 0 || baselineUnits <= 0 {
+	if mainModelProcessedUnitCount <= 0 || prefilterStageUnitCount <= 0 {
 		return 0, false
 	}
 	numerator := new(big.Int)
@@ -466,9 +495,9 @@ func estimatePrefilterMainCostMicroUSD(
 	if !hasMainUsage {
 		return 0, false
 	}
-	numerator.Mul(numerator, big.NewInt(baselineUnits))
+	numerator.Mul(numerator, big.NewInt(prefilterStageUnitCount))
 	denominator := new(big.Int).Mul(
-		big.NewInt(actualMainUnits),
+		big.NewInt(mainModelProcessedUnitCount),
 		big.NewInt(1_000_000),
 	)
 	numerator.Add(numerator, new(big.Int).Sub(
@@ -483,5 +512,9 @@ func estimatePrefilterMainCostMicroUSD(
 }
 
 func int64Pointer(value int64) *int64 {
+	return &value
+}
+
+func intPointer(value int) *int {
 	return &value
 }

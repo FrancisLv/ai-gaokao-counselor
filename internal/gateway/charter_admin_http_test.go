@@ -882,6 +882,7 @@ func TestCharterRuleReviewHTTPReturnsOptionalPrefilterEfficiency(t *testing.T) {
 	mainCost := int64(45678)
 	estimatedNoPrefilterCost := int64(67890)
 	estimatedNetSaving := int64(9867)
+	baselineBatchCount := 3
 	admin := &fakeAdminStore{
 		roles: []string{"RULE_REVIEWER"},
 		charterRuleReview: CharterRuleReview{
@@ -903,7 +904,7 @@ func TestCharterRuleReviewHTTPReturnsOptionalPrefilterEfficiency(t *testing.T) {
 				SafeSkipCount:                        11,
 				MainModelProcessedCount:              17,
 				MainModelBatchCount:                  2,
-				BaselineBatchCount:                   3,
+				BaselineBatchCount:                   &baselineBatchCount,
 				PrefilterActualCostMicroUSD:          &prefilterCost,
 				MainModelActualCostMicroUSD:          &mainCost,
 				EstimatedNoPrefilterMainCostMicroUSD: &estimatedNoPrefilterCost,
@@ -939,6 +940,7 @@ func TestCharterRuleReviewHTTPReturnsUnavailablePrefilterEfficiency(
 ) {
 	prefilterCost := int64(0)
 	mainCost := int64(250000)
+	baselineBatchCount := 1
 	admin := &fakeAdminStore{
 		roles: []string{"RULE_REVIEWER"},
 		charterRuleReview: CharterRuleReview{
@@ -957,7 +959,7 @@ func TestCharterRuleReviewHTTPReturnsUnavailablePrefilterEfficiency(
 				SourceUnitCount:             12,
 				MainModelProcessedCount:     9,
 				MainModelBatchCount:         1,
-				BaselineBatchCount:          1,
+				BaselineBatchCount:          &baselineBatchCount,
 				PrefilterActualCostMicroUSD: &prefilterCost,
 				MainModelActualCostMicroUSD: &mainCost,
 				EstimateStatus:              "UNAVAILABLE",

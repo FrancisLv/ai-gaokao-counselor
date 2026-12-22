@@ -363,21 +363,27 @@ Gateway Schema 校验失败时 MUST 在调用审计的 `error_detail` 中保留�
   - `blocking_gate_count`：被硬提示、上下文依赖、V1 范围边界或歧义门禁强制送主模型的
     单元数；
   - `safe_skip_count`：最终生效路由为 `SAFE_SKIP` 的单元数；
-  - `main_model_processed_count`：预筛阶段中最终进入主模型的单元数；预筛关闭批次按
-    来源单元处置的模型尝试次数回溯；
+  - `main_model_processed_count`：有预筛观察时取预筛阶段中最终进入主模型的单元数；
+    没有预筛观察时（包括预筛关闭批次）按不可变
+    `rule_source_unit_disposition_revision` 中存在 `attempt_count > 0` 的来源单元数
+    回溯，不读取会被人工审核清零的当前 disposition 行；
   - `main_model_batch_count`：检查点中实际发生主模型尝试的重打包后批次数；缺少检查点时
     回退批次计划记录的批次数；
   - `baseline_batch_count`：同一来源修订将全部预筛阶段单元按检查点记录的主模型批宽
-    分批所得的无预筛基线批次数；预筛关闭时等于主模型批次数。
+    分批所得的无预筛基线批次数；预筛关闭且已知主模型批次数时等于主模型批次数；预筛
+    启用或影子模式但缺少观察记录，或缺少检查点宽度时返回 `null`，不得冒充主模型
+    批次数；
 - 实际费用来自与批次抽取 `run` 关联的 `llm_logical_call`，分别汇总
   `rule_prefilter` 与 `rule_extract` 的 `actual_cost_micro_usd`。
 - 估算无预筛主模型费用时，取同一批次主模型调用账本的真实输入/输出 token，按
-  `prefilter_stage_count / main_model_processed_count` 缩放，再套用每个主模型当前已发布
-  且已生效的价格项，金额向上取整到 micro USD。估算净节省等于估算无预筛主模型费用
-  减去主模型实际费用与预筛实际费用。
+  `prefilter_stage_count / main_model_processed_count` 缩放，再套用唯一当前价格表
+  （已发布、已生效，按生效时间、发布时间、创建时间和版本号全序确定）中每个主模型的
+  价格项，金额向上取整到 micro USD。不得从多个价格表分别拼接模型价格；当前价格表
+  缺少任一所需主模型价格时返回 `PRICE_TABLE_MISSING`。估算净节省等于估算无预筛
+  主模型费用减去主模型实际费用与预筛实际费用。
 - 缺少调用账本、token、实际费用或当前价格项，或批次仍处于抽取中/失败时，
-  `estimate_status=UNAVAILABLE`，估算金额与净节省为空，并返回明确的不可用原因；不得
-  以 0 或节省比例代替缺失数据。
+  `estimate_status=UNAVAILABLE`，估算金额、净节省与无法计算的基线批次数为空，并返回
+  明确的不可用原因；不得以 0、旧价格表或其他估算值代替缺失数据。
 - 摘要只在规则审核页现有批次诊断区域展示，不新增独立路由、页面或人工审批步骤。
 
 ## 5. 验证与发布门禁

@@ -1974,7 +1974,7 @@ export interface CharterRulePrefilterEfficiency {
   safe_skip_count: number;
   main_model_processed_count: number;
   main_model_batch_count: number;
-  baseline_batch_count: number;
+  baseline_batch_count: number | null;
   prefilter_actual_cost_micro_usd: number | null;
   main_model_actual_cost_micro_usd: number | null;
   estimated_no_prefilter_main_cost_micro_usd: number | null;

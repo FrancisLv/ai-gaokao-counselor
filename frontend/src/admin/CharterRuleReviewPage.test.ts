@@ -591,6 +591,51 @@ function stubExceptionReviewFetch(
   );
 }
 
+function stubCharterRuleReviewFetch(payload: unknown): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/v1/admin/auth/session") {
+        return jsonResponse({ roles: ["RULE_REVIEWER"] });
+      }
+      if (url.pathname === "/v1/admin/rule-extraction-batches") {
+        return jsonResponse({
+          batches: [
+            batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+          ],
+        });
+      }
+      if (
+        url.pathname ===
+        "/v1/admin/charter-rule-sets/available-provinces"
+      ) {
+        return jsonResponse({ provinces: ["湖南"] });
+      }
+      if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+        return jsonResponse({ rule_set: null });
+      }
+      if (
+        url.pathname ===
+        "/v1/admin/charter-rule-reviews/batch-1"
+      ) {
+        return jsonResponse(payload);
+      }
+      throw new Error(`unexpected request: ${url}`);
+    }),
+  );
+}
+
+function prefilterEfficiencyMetric(
+  summary: Element,
+  label: string,
+): string | undefined {
+  const term = Array.from(summary.querySelectorAll("dt")).find(
+    (item) => item.textContent?.trim() === label,
+  );
+  return term?.nextElementSibling?.textContent?.trim();
+}
+
 describe("charter rule review page", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -4263,38 +4308,7 @@ describe("charter rule review page", () => {
       estimate_status: "AVAILABLE",
       estimate_unavailable_reason: "",
     };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://localhost");
-        if (url.pathname === "/v1/admin/auth/session") {
-          return jsonResponse({ roles: ["RULE_REVIEWER"] });
-        }
-        if (url.pathname === "/v1/admin/rule-extraction-batches") {
-          return jsonResponse({
-            batches: [
-              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
-            ],
-          });
-        }
-        if (
-          url.pathname ===
-          "/v1/admin/charter-rule-sets/available-provinces"
-        ) {
-          return jsonResponse({ provinces: ["湖南"] });
-        }
-        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
-          return jsonResponse({ rule_set: null });
-        }
-        if (
-          url.pathname ===
-          "/v1/admin/charter-rule-reviews/batch-1"
-        ) {
-          return jsonResponse(payload);
-        }
-        throw new Error(`unexpected request: ${url}`);
-      }),
-    );
+    stubCharterRuleReviewFetch(payload);
 
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
@@ -4304,23 +4318,33 @@ describe("charter rule review page", () => {
     expect(summary.text()).toContain("预筛效率");
     expect(summary.text()).toContain("预筛已启用");
     expect(summary.text()).toContain("估算可用");
-    const metric = (label: string) => {
-      const term = summary
-        .findAll("dt")
-        .find((item) => item.text().trim() === label);
-      return term?.element.nextElementSibling?.textContent?.trim();
-    };
-    expect(metric("来源单元总数")).toBe("29");
-    expect(metric("进入预筛阶段")).toBe("28");
-    expect(metric("阻断门禁")).toBe("12");
-    expect(metric("安全跳过")).toBe("11");
-    expect(metric("主模型处理")).toBe("17");
-    expect(metric("重打包后主模型批次")).toBe("2");
-    expect(metric("无预筛基线批次")).toBe("3");
-    expect(metric("预筛实际费用")).toBe("$0.0120");
-    expect(metric("主模型实际费用")).toBe("$0.0450");
-    expect(metric("估算无预筛主模型费用")).toBe("$0.0680");
-    expect(metric("估算净节省")).toBe("$0.0110");
+    const summaryElement = summary.element;
+    expect(prefilterEfficiencyMetric(summaryElement, "来源单元总数")).toBe("29");
+    expect(prefilterEfficiencyMetric(summaryElement, "进入预筛阶段")).toBe("28");
+    expect(prefilterEfficiencyMetric(summaryElement, "阻断门禁")).toBe("12");
+    expect(prefilterEfficiencyMetric(summaryElement, "安全跳过")).toBe("11");
+    expect(prefilterEfficiencyMetric(summaryElement, "主模型处理")).toBe("17");
+    expect(
+      prefilterEfficiencyMetric(summaryElement, "重打包后主模型批次"),
+    ).toBe("2");
+    expect(
+      prefilterEfficiencyMetric(summaryElement, "无预筛基线批次"),
+    ).toBe("3");
+    expect(
+      prefilterEfficiencyMetric(summaryElement, "预筛实际费用"),
+    ).toBe("$0.0120");
+    expect(
+      prefilterEfficiencyMetric(summaryElement, "主模型实际费用"),
+    ).toBe("$0.0450");
+    expect(
+      prefilterEfficiencyMetric(
+        summaryElement,
+        "估算无预筛主模型费用",
+      ),
+    ).toBe("$0.0680");
+    expect(
+      prefilterEfficiencyMetric(summaryElement, "估算净节省"),
+    ).toBe("$0.0110");
     wrapper.unmount();
   });
 
@@ -4342,38 +4366,7 @@ describe("charter rule review page", () => {
       estimate_status: "UNAVAILABLE",
       estimate_unavailable_reason: "PREFILTER_DISABLED",
     };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://localhost");
-        if (url.pathname === "/v1/admin/auth/session") {
-          return jsonResponse({ roles: ["RULE_REVIEWER"] });
-        }
-        if (url.pathname === "/v1/admin/rule-extraction-batches") {
-          return jsonResponse({
-            batches: [
-              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
-            ],
-          });
-        }
-        if (
-          url.pathname ===
-          "/v1/admin/charter-rule-sets/available-provinces"
-        ) {
-          return jsonResponse({ provinces: ["湖南"] });
-        }
-        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
-          return jsonResponse({ rule_set: null });
-        }
-        if (
-          url.pathname ===
-          "/v1/admin/charter-rule-reviews/batch-1"
-        ) {
-          return jsonResponse(payload);
-        }
-        throw new Error(`unexpected request: ${url}`);
-      }),
-    );
+    stubCharterRuleReviewFetch(payload);
 
     const wrapper = mount(CharterRuleReviewPage);
     await flushPromises();
@@ -4385,16 +4378,56 @@ describe("charter rule review page", () => {
     expect(summary.text()).toContain(
       "该批次未启用预筛，不计算相对节省。",
     );
-    const metric = (label: string) => {
-      const term = summary
-        .findAll("dt")
-        .find((item) => item.text().trim() === label);
-      return term?.element.nextElementSibling?.textContent?.trim();
+    const summaryElement = summary.element;
+    expect(
+      prefilterEfficiencyMetric(summaryElement, "预筛实际费用"),
+    ).toBe("$0.0000");
+    expect(
+      prefilterEfficiencyMetric(summaryElement, "主模型实际费用"),
+    ).toBe("$0.2500");
+    expect(
+      prefilterEfficiencyMetric(
+        summaryElement,
+        "估算无预筛主模型费用",
+      ),
+    ).toBe("不可用");
+    expect(
+      prefilterEfficiencyMetric(summaryElement, "估算净节省"),
+    ).toBe("不可用");
+    wrapper.unmount();
+  });
+
+  it("shows an unavailable baseline when prefilter observations are missing", async () => {
+    const payload = reviewPayload() as any;
+    payload.prefilter_efficiency = {
+      prefilter_mode: "ENABLED",
+      source_unit_count: 12,
+      prefilter_stage_count: 0,
+      blocking_gate_count: 0,
+      safe_skip_count: 0,
+      main_model_processed_count: 2,
+      main_model_batch_count: 1,
+      baseline_batch_count: null,
+      prefilter_actual_cost_micro_usd: null,
+      main_model_actual_cost_micro_usd: null,
+      estimated_no_prefilter_main_cost_micro_usd: null,
+      estimated_net_saving_micro_usd: null,
+      estimate_status: "UNAVAILABLE",
+      estimate_unavailable_reason: "PREFILTER_OBSERVATIONS_MISSING",
     };
-    expect(metric("预筛实际费用")).toBe("$0.0000");
-    expect(metric("主模型实际费用")).toBe("$0.2500");
-    expect(metric("估算无预筛主模型费用")).toBe("不可用");
-    expect(metric("估算净节省")).toBe("不可用");
+    stubCharterRuleReviewFetch(payload);
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const summary = wrapper.find('[data-testid="prefilter-efficiency"]');
+    expect(summary.exists()).toBe(true);
+    expect(summary.text()).toContain(
+      "历史批次缺少预筛观察记录，无法计算无预筛基线批次与成本估算。",
+    );
+    expect(
+      prefilterEfficiencyMetric(summary.element, "无预筛基线批次"),
+    ).toBe("不可用");
     wrapper.unmount();
   });
 

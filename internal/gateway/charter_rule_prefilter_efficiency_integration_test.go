@@ -14,18 +14,53 @@ import (
 )
 
 type prefilterEfficiencySeedOptions struct {
-	PrefilterMode  string
-	BatchStatus    string
-	WithCalls      bool
-	WithPrice      bool
-	OmitMainTokens bool
+	PrefilterMode                   string
+	BatchStatus                     string
+	WithCalls                       bool
+	WithPrice                       bool
+	OmitMainTokens                  bool
+	ReviewableMainModelUnit         bool
+	OmitPrefilterObservations       bool
+	NewerPriceTableMissingMainModel bool
 }
 
 type prefilterEfficiencySeed struct {
-	ReviewerID string
-	BatchID    string
-	DocID      string
-	MainModel  string
+	ReviewerID       string
+	BatchID          string
+	DocID            string
+	MainModel        string
+	ReviewableUnitID string
+}
+
+type prefilterEfficiencyDispositionSeed struct {
+	UnitID      string
+	Disposition string
+	Source      string
+	Attempts    int
+}
+
+func prefilterEfficiencyDispositions(
+	unitIDs []string,
+	disabled bool,
+	reviewableMainModelUnit bool,
+) []prefilterEfficiencyDispositionSeed {
+	dispositions := []prefilterEfficiencyDispositionSeed{
+		{unitIDs[0], "RULE", "MODEL_SOURCE_UNIT_V1", 1},
+		{unitIDs[1], "NOT_RELEVANT", "PREFILTER_SAFE_SKIP_V1", 0},
+		{unitIDs[2], "RULE", "MODEL_SOURCE_UNIT_V1", 1},
+		{unitIDs[3], "OUT_OF_V1_SCOPE", "DETERMINISTIC_OUT_OF_SCOPE", 0},
+	}
+	if disabled {
+		dispositions[1] = prefilterEfficiencyDispositionSeed{
+			unitIDs[1], "RULE", "MODEL_SOURCE_UNIT_V1", 1,
+		}
+	}
+	if reviewableMainModelUnit {
+		dispositions[2] = prefilterEfficiencyDispositionSeed{
+			unitIDs[2], "UNSUPPORTED", "MODEL_SOURCE_UNIT_V1", 1,
+		}
+	}
+	return dispositions
 }
 
 func seedPrefilterEfficiencyReview(
@@ -118,20 +153,22 @@ func seedPrefilterEfficiencyReview(
 	if batchStatus == "" {
 		batchStatus = "REVIEW_READY"
 	}
+	policyVersion := "policy-prefilter-test-" + unique[:8]
 	var batchID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO rule_extraction_batch (
 			source_snapshot_sha256, status,
 			prompt_template_key, prompt_template_version,
 			response_schema_key, response_schema_version,
-			model_id, created_by, extraction_contract_version
+			model_id, created_by, extraction_contract_version,
+			rollout_policy_version
 		) VALUES (
 			$1, $2, 'm8_rule_extract_units', 'v11',
 			'm8_rule_extract_units_v8', 'v1', $3, 'test',
-			'SOURCE_UNIT_COVERAGE_V1'
+			'SOURCE_UNIT_COVERAGE_V1', $4
 		)
 		RETURNING batch_id::text`,
-		sourceSnapshot, batchStatus, mainModel,
+		sourceSnapshot, batchStatus, mainModel, policyVersion,
 	).Scan(&batchID); err != nil {
 		t.Fatal(err)
 	}
@@ -184,25 +221,11 @@ func seedPrefilterEfficiencyReview(
 	}
 
 	disabled := options.PrefilterMode == "DISABLED"
-	dispositions := []struct {
-		unitID      string
-		disposition string
-		source      string
-		attempts    int
-	}{
-		{unitIDs[0], "RULE", "MODEL_SOURCE_UNIT_V1", 1},
-		{unitIDs[1], "NOT_RELEVANT", "PREFILTER_SAFE_SKIP_V1", 0},
-		{unitIDs[2], "RULE", "MODEL_SOURCE_UNIT_V1", 1},
-		{unitIDs[3], "OUT_OF_V1_SCOPE", "DETERMINISTIC_OUT_OF_SCOPE", 0},
-	}
-	if disabled {
-		dispositions[1] = struct {
-			unitID      string
-			disposition string
-			source      string
-			attempts    int
-		}{unitIDs[1], "RULE", "MODEL_SOURCE_UNIT_V1", 1}
-	}
+	dispositions := prefilterEfficiencyDispositions(
+		unitIDs,
+		disabled,
+		options.ReviewableMainModelUnit,
+	)
 	for _, disposition := range dispositions {
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO rule_source_unit_disposition (
@@ -213,19 +236,46 @@ func seedPrefilterEfficiencyReview(
 				'source-unit-v3', $5
 			)`,
 			batchID,
-			disposition.unitID,
-			disposition.disposition,
-			disposition.source,
-			disposition.attempts,
+			disposition.UnitID,
+			disposition.Disposition,
+			disposition.Source,
+			disposition.Attempts,
+		); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO rule_source_unit_disposition_revision (
+				batch_id, unit_id, revision, disposition,
+				disposition_source, rationale, decided_by, decided_at,
+				extraction_version, attempt_count
+			) VALUES (
+				$1::uuid, $2, 1, $3, $4, '预筛效率测试', 'test',
+				clock_timestamp(), 'source-unit-v3', $5
+			)`,
+			batchID,
+			disposition.UnitID,
+			disposition.Disposition,
+			disposition.Source,
+			disposition.Attempts,
 		); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ruleUnits := 2
-	notRelevantUnits := 1
-	if disabled {
-		ruleUnits = 3
-		notRelevantUnits = 0
+	ruleUnits := 0
+	notRelevantUnits := 0
+	outOfV1ScopeUnits := 0
+	unsupportedUnits := 0
+	for _, disposition := range dispositions {
+		switch disposition.Disposition {
+		case "RULE":
+			ruleUnits++
+		case "NOT_RELEVANT":
+			notRelevantUnits++
+		case "OUT_OF_V1_SCOPE":
+			outOfV1ScopeUnits++
+		case "UNSUPPORTED":
+			unsupportedUnits++
+		}
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO rule_extraction_coverage (
@@ -240,7 +290,7 @@ func seedPrefilterEfficiencyReview(
 		) VALUES (
 			$1::uuid, $2, $3::uuid, 'SOURCE_UNIT_COVERAGE_V1',
 			'source-units-v5', 'hard-cues-v5', $4, $5, $6,
-			4, 1, 4, 0, 0, $7, 0, $8, 1, 0, 0, 0, 0, 0
+			4, 1, 4, 0, 0, $7, 0, $8, $9, $10, 0, 0, 0, 0
 		)`,
 		batchID,
 		docID,
@@ -250,6 +300,8 @@ func seedPrefilterEfficiencyReview(
 		strings.Repeat("8", 64),
 		ruleUnits,
 		notRelevantUnits,
+		outOfV1ScopeUnits,
+		unsupportedUnits,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -269,12 +321,15 @@ func seedPrefilterEfficiencyReview(
 	if disabled {
 		maxUnits = 4
 	}
-	outcomes, err := json.Marshal([]map[string]any{
-		{"unit_id": unitIDs[0], "disposition": "RULE", "attempt_count": 1},
-		{"unit_id": unitIDs[1], "disposition": dispositions[1].disposition, "attempt_count": dispositions[1].attempts},
-		{"unit_id": unitIDs[2], "disposition": "RULE", "attempt_count": 1},
-		{"unit_id": unitIDs[3], "disposition": "OUT_OF_V1_SCOPE", "attempt_count": 0},
-	})
+	outcomeRows := make([]map[string]any, 0, len(dispositions))
+	for _, disposition := range dispositions {
+		outcomeRows = append(outcomeRows, map[string]any{
+			"unit_id":       disposition.UnitID,
+			"disposition":   disposition.Disposition,
+			"attempt_count": disposition.Attempts,
+		})
+	}
+	outcomes, err := json.Marshal(outcomeRows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +346,7 @@ func seedPrefilterEfficiencyReview(
 		) VALUES (
 			$1::uuid, 0, $2::uuid, 'source-unit-v3', $3,
 			'm8_rule_extract_units', 'v11', 'm8_rule_extract_units_v8',
-			'v1', $4, $5, 'policy-prefilter-test',
+			'v1', $4, $5, $12,
 			'source-units-v5', 'hard-cues-v5', $6, $7, $8,
 			$9, $10::jsonb, '[]'::jsonb, 1, $11
 		)`,
@@ -306,6 +361,7 @@ func seedPrefilterEfficiencyReview(
 		strings.Repeat("c", 64),
 		string(outcomes),
 		strings.Repeat("d", 64),
+		policyVersion,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -318,44 +374,57 @@ func seedPrefilterEfficiencyReview(
 			batchID,
 			sourceSnapshot,
 		)
-		observations := []struct {
-			unitID           string
-			proposedRoute    string
-			effectiveRoute   string
-			confidence       float64
-			reasonCode       string
-			safeSkipEligible bool
-			effectiveReason  string
-		}{
-			{unitIDs[0], "", "EXTRACT", 0, "", false, "HARD_CUE"},
-			{unitIDs[1], "SAFE_SKIP", "SAFE_SKIP", 0.99, "NO_ELIGIBILITY_CONTENT", true, ""},
-			{unitIDs[2], "EXTRACT", "EXTRACT", 0.97, "ELIGIBILITY_CONTENT", false, "MODEL_ROUTE_EXTRACT"},
-		}
-		for _, observation := range observations {
-			if _, err := pool.Exec(ctx, `
-				INSERT INTO rule_extraction_prefilter_observation (
-					batch_id, unit_id, prefilter_policy_version,
-					prefilter_mode, prefilter_version,
-					prefilter_attestation_id, proposed_route,
-					effective_route, confidence, reason_code,
-					safe_skip_eligible, effective_reason
-				) VALUES (
-					$1::uuid, $2, 'policy-prefilter-test', 'ENABLED',
-					'm8_rule_prefilter_units@v3/m8_rule_prefilter_units_v2@v1/rule-prefilter-deepseek-flash-v1',
-					$3, $4, $5, $6, $7, $8, $9
-				)`,
-				batchID,
-				observation.unitID,
-				prefilterAttestationID,
-				observation.proposedRoute,
-				observation.effectiveRoute,
-				observation.confidence,
-				observation.reasonCode,
-				observation.safeSkipEligible,
-				observation.effectiveReason,
-			); err != nil {
-				t.Fatal(err)
+		if !options.OmitPrefilterObservations {
+			observations := []struct {
+				unitID           string
+				proposedRoute    string
+				effectiveRoute   string
+				confidence       float64
+				reasonCode       string
+				safeSkipEligible bool
+				effectiveReason  string
+			}{
+				{unitIDs[0], "", "EXTRACT", 0, "", false, "HARD_CUE"},
+				{unitIDs[1], "SAFE_SKIP", "SAFE_SKIP", 0.99, "NO_ELIGIBILITY_CONTENT", true, ""},
+				{unitIDs[2], "EXTRACT", "EXTRACT", 0.97, "ELIGIBILITY_CONTENT", false, "MODEL_ROUTE_EXTRACT"},
 			}
+			for _, observation := range observations {
+				if _, err := pool.Exec(ctx, `
+					INSERT INTO rule_extraction_prefilter_observation (
+						batch_id, unit_id, prefilter_policy_version,
+						prefilter_mode, prefilter_version,
+						prefilter_attestation_id, proposed_route,
+						effective_route, confidence, reason_code,
+						safe_skip_eligible, effective_reason
+					) VALUES (
+						$1::uuid, $2, $3, 'ENABLED',
+						'm8_rule_prefilter_units@v3/m8_rule_prefilter_units_v2@v1/rule-prefilter-deepseek-flash-v1',
+						$4, $5, $6, $7, $8, $9, $10
+					)`,
+					batchID,
+					observation.unitID,
+					policyVersion,
+					prefilterAttestationID,
+					observation.proposedRoute,
+					observation.effectiveRoute,
+					observation.confidence,
+					observation.reasonCode,
+					observation.safeSkipEligible,
+					observation.effectiveReason,
+				); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := seedPrefilterEfficiencyPolicy(
+			ctx,
+			pool,
+			policyVersion,
+			mainModel,
+			options.PrefilterMode,
+			prefilterAttestationID,
+		); err != nil {
+			t.Fatal(err)
 		}
 	}
 
@@ -368,14 +437,59 @@ func seedPrefilterEfficiencyReview(
 			mainModel,
 			options.WithPrice,
 			options.OmitMainTokens,
+			options.NewerPriceTableMissingMainModel,
 		)
 	}
-	return prefilterEfficiencySeed{
-		ReviewerID: reviewerID,
-		BatchID:    batchID,
-		DocID:      docID,
-		MainModel:  mainModel,
+	reviewableUnitID := ""
+	if options.ReviewableMainModelUnit {
+		reviewableUnitID = unitIDs[2]
 	}
+	return prefilterEfficiencySeed{
+		ReviewerID:       reviewerID,
+		BatchID:          batchID,
+		DocID:            docID,
+		MainModel:        mainModel,
+		ReviewableUnitID: reviewableUnitID,
+	}
+}
+
+func seedPrefilterEfficiencyPolicy(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	policyVersion string,
+	mainModel string,
+	prefilterMode string,
+	prefilterAttestationID string,
+) error {
+	unique := uuid.NewString()
+	_, err := pool.Exec(ctx, `
+		INSERT INTO charter_rule_extraction_rollout_policy (
+			policy_version, mode, extraction_version, prompt_version,
+			schema_version, unitization_version,
+			hard_cue_inventory_version, activated_by,
+			eval_run_identity, eval_dataset_version,
+			eval_dataset_sha256, shadow_review_sha256, status,
+			prefilter_mode, prefilter_prompt_version,
+			prefilter_schema_version, prefilter_route_version,
+			prefilter_attestation_id, model_id,
+			extraction_skill_sha256
+		) VALUES (
+			$1, 'SOURCE_UNIT', 'source-unit-v3', 'v11', 'v1',
+			'source-units-v5', 'hard-cues-v5', 'test',
+			'{}'::jsonb, 'prefilter-efficiency-test-v1',
+			$2, $3, 'SUPERSEDED', $4, 'v3', 'v1',
+			'rule-prefilter-deepseek-flash-v1', NULLIF($5, ''),
+			$6, $7
+		)`,
+		policyVersion,
+		testSHA256("policy-dataset-"+unique),
+		strings.Repeat("f", 64),
+		prefilterMode,
+		prefilterAttestationID,
+		mainModel,
+		testSHA256("policy-skill-"+unique),
+	)
+	return err
 }
 
 func seedPrefilterEfficiencyAttestations(
@@ -459,6 +573,7 @@ func seedPrefilterEfficiencyLedger(
 	mainModel string,
 	withPrice bool,
 	omitMainTokens bool,
+	newerPriceTableMissingMainModel bool,
 ) {
 	t.Helper()
 	unique := uuid.NewString()
@@ -548,6 +663,39 @@ func seedPrefilterEfficiencyLedger(
 		priceTableVersion,
 	); err != nil {
 		t.Fatal(err)
+	}
+	if newerPriceTableMissingMainModel {
+		currentPriceTableVersion := priceTableVersion + "-current"
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO llm_price_table (
+				price_table_version, currency_unit, effective_at,
+				published_at
+			) VALUES (
+				$1, 'USD_MICRO', NOW() - interval '2 hours', NULL
+			)`,
+			currentPriceTableVersion,
+		); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO llm_price_entry (
+				price_table_version, model_id,
+				input_micro_usd_per_million_tokens,
+				output_micro_usd_per_million_tokens
+			) VALUES ($1, $2, 1000000, 1000000)`,
+			currentPriceTableVersion,
+			"other-model-"+unique[:8],
+		); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			UPDATE llm_price_table
+			SET published_at = NOW() - interval '59 minutes'
+			WHERE price_table_version = $1`,
+			currentPriceTableVersion,
+		); err != nil {
+			t.Fatal(err)
+		}
 	}
 	insertCall := func(
 		role string,
@@ -641,7 +789,8 @@ func TestPostgresCharterRuleReviewDerivesPrefilterEfficiency(
 		efficiency.SafeSkipCount != 1 ||
 		efficiency.MainModelProcessedCount != 2 ||
 		efficiency.MainModelBatchCount != 1 ||
-		efficiency.BaselineBatchCount != 2 {
+		efficiency.BaselineBatchCount == nil ||
+		*efficiency.BaselineBatchCount != 2 {
 		t.Fatalf("counts = %#v", efficiency)
 	}
 	if efficiency.PrefilterActualCostMicroUSD == nil ||
@@ -654,6 +803,120 @@ func TestPostgresCharterRuleReviewDerivesPrefilterEfficiency(
 		*efficiency.EstimatedNetSavingMicroUSD != 9500 ||
 		efficiency.EstimateStatus != "AVAILABLE" {
 		t.Fatalf("cost estimate = %#v", efficiency)
+	}
+}
+
+func TestPostgresCharterRuleReviewMarksMissingObservationBaselineUnavailable(
+	t *testing.T,
+) {
+	dsn := strings.TrimSpace(os.Getenv("GATEWAY_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("GATEWAY_TEST_DSN 未设置")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	fixture := seedPrefilterEfficiencyReview(
+		t,
+		ctx,
+		pool,
+		prefilterEfficiencySeedOptions{
+			PrefilterMode:             "ENABLED",
+			OmitPrefilterObservations: true,
+		},
+	)
+	admin, err := NewPostgresAdmin(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := admin.GetCharterRuleReview(
+		ctx,
+		fixture.ReviewerID,
+		fixture.BatchID,
+		fixture.DocID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	efficiency := review.PrefilterEfficiency
+	if efficiency == nil ||
+		efficiency.PrefilterMode != "ENABLED" ||
+		efficiency.BaselineBatchCount != nil ||
+		efficiency.EstimateStatus != "UNAVAILABLE" ||
+		efficiency.EstimateUnavailableReason !=
+			"PREFILTER_OBSERVATIONS_MISSING" {
+		t.Fatalf("efficiency = %#v", efficiency)
+	}
+}
+
+func TestPostgresCharterRuleReviewKeepsMainModelCountAfterManualReview(
+	t *testing.T,
+) {
+	dsn := strings.TrimSpace(os.Getenv("GATEWAY_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("GATEWAY_TEST_DSN 未设置")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	fixture := seedPrefilterEfficiencyReview(
+		t,
+		ctx,
+		pool,
+		prefilterEfficiencySeedOptions{
+			PrefilterMode:           "DISABLED",
+			ReviewableMainModelUnit: true,
+		},
+	)
+	admin, err := NewPostgresAdmin(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := admin.GetCharterRuleReview(
+		ctx,
+		fixture.ReviewerID,
+		fixture.BatchID,
+		fixture.DocID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.PrefilterEfficiency == nil ||
+		before.PrefilterEfficiency.MainModelProcessedCount != 3 {
+		t.Fatalf("before manual review = %#v", before.PrefilterEfficiency)
+	}
+	if _, err := admin.SetCharterRuleSourceUnitDisposition(
+		ctx,
+		fixture.ReviewerID,
+		CharterRuleSourceUnitDispositionInput{
+			BatchID:        fixture.BatchID,
+			DocID:          fixture.DocID,
+			UnitID:         fixture.ReviewableUnitID,
+			Disposition:    "OUT_OF_V1_SCOPE",
+			Rationale:      "人工确认该单元不需要模型处理",
+			IdempotencyKey: "manual-review-" + fixture.BatchID,
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+	after, err := admin.GetCharterRuleReview(
+		ctx,
+		fixture.ReviewerID,
+		fixture.BatchID,
+		fixture.DocID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.PrefilterEfficiency == nil ||
+		after.PrefilterEfficiency.MainModelProcessedCount != 3 {
+		t.Fatalf("after manual review = %#v", after.PrefilterEfficiency)
 	}
 }
 
@@ -753,5 +1016,52 @@ func TestPostgresCharterRuleReviewMarksPrefilterEfficiencyUnavailable(
 				t.Fatalf("efficiency = %#v", efficiency)
 			}
 		})
+	}
+}
+
+func TestPostgresCharterRuleReviewDoesNotStitchPricesAcrossCurrentTables(
+	t *testing.T,
+) {
+	dsn := strings.TrimSpace(os.Getenv("GATEWAY_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("GATEWAY_TEST_DSN 未设置")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	admin, err := NewPostgresAdmin(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := seedPrefilterEfficiencyReview(
+		t,
+		ctx,
+		pool,
+		prefilterEfficiencySeedOptions{
+			PrefilterMode:                   "ENABLED",
+			WithCalls:                       true,
+			WithPrice:                       true,
+			NewerPriceTableMissingMainModel: true,
+		},
+	)
+	review, err := admin.GetCharterRuleReview(
+		ctx,
+		fixture.ReviewerID,
+		fixture.BatchID,
+		fixture.DocID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	efficiency := review.PrefilterEfficiency
+	if efficiency == nil ||
+		efficiency.EstimateStatus != "UNAVAILABLE" ||
+		efficiency.EstimateUnavailableReason != "PRICE_TABLE_MISSING" ||
+		efficiency.EstimatedNoPrefilterMainCostMicroUSD != nil ||
+		efficiency.EstimatedNetSavingMicroUSD != nil {
+		t.Fatalf("efficiency = %#v", efficiency)
 	}
 }
