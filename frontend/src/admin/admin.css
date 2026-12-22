@@ -3141,18 +3141,57 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 12px;
 }
 
-.charter-prefilter-efficiency-heading div {
+.charter-prefilter-efficiency-title {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
 }
 
-.charter-prefilter-efficiency-heading small {
+.charter-prefilter-efficiency-title small {
   color: #6a7689;
+}
+
+.charter-prefilter-efficiency-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.charter-prefilter-efficiency-toggle {
+  padding: 3px 2px;
+  border: 0;
+  background: transparent;
+  color: #52637a;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.charter-prefilter-efficiency-toggle:hover {
+  color: #263045;
+  text-decoration: underline;
+}
+
+.charter-prefilter-efficiency-toggle:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid rgb(70 113 174 / 30%);
+  outline-offset: 2px;
+}
+
+.charter-prefilter-efficiency-body {
+  padding-top: 12px;
+}
+
+.charter-prefilter-efficiency-note {
+  margin: 0 0 12px;
+  color: #6a7689;
+  font-size: 12px;
 }
 
 .charter-prefilter-efficiency-metrics,

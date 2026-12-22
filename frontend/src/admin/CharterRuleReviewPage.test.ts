@@ -4290,7 +4290,7 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
-  it("shows prefilter efficiency metrics and cost estimates in batch diagnostics", async () => {
+  it("collapses extraction run statistics by default and expands them on demand", async () => {
     const payload = reviewPayload() as any;
     payload.prefilter_efficiency = {
       prefilter_mode: "ENABLED",
@@ -4315,36 +4315,166 @@ describe("charter rule review page", () => {
 
     const summary = wrapper.find('[data-testid="prefilter-efficiency"]');
     expect(summary.exists()).toBe(true);
-    expect(summary.text()).toContain("预筛效率");
+    expect(summary.text()).toContain("抽取运行统计");
     expect(summary.text()).toContain("预筛已启用");
     expect(summary.text()).toContain("估算可用");
-    const summaryElement = summary.element;
-    expect(prefilterEfficiencyMetric(summaryElement, "来源单元总数")).toBe("29");
-    expect(prefilterEfficiencyMetric(summaryElement, "进入预筛阶段")).toBe("28");
-    expect(prefilterEfficiencyMetric(summaryElement, "阻断门禁")).toBe("12");
-    expect(prefilterEfficiencyMetric(summaryElement, "安全跳过")).toBe("11");
-    expect(prefilterEfficiencyMetric(summaryElement, "主模型处理")).toBe("17");
+    const toggle = summary.get(
+      '[data-testid="prefilter-efficiency-toggle"]',
+    );
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    expect(toggle.text()).toBe("展开");
     expect(
-      prefilterEfficiencyMetric(summaryElement, "重打包后主模型批次"),
+      summary
+        .find('[data-testid="prefilter-efficiency-details"]')
+        .exists(),
+    ).toBe(false);
+
+    await toggle.trigger("click");
+
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+    expect(toggle.text()).toBe("收起");
+    const details = summary.get(
+      '[data-testid="prefilter-efficiency-details"]',
+    );
+    expect(details.text()).toContain(
+      "用于排查抽取调用与费用，不影响规则审核判断。",
+    );
+    const detailsElement = details.element;
+    expect(
+      prefilterEfficiencyMetric(detailsElement, "来源单元总数"),
+    ).toBe("29");
+    expect(
+      prefilterEfficiencyMetric(detailsElement, "进入预筛阶段"),
+    ).toBe("28");
+    expect(
+      prefilterEfficiencyMetric(detailsElement, "必须进主模型"),
+    ).toBe("12");
+    expect(
+      prefilterEfficiencyMetric(detailsElement, "可安全跳过"),
+    ).toBe("11");
+    expect(
+      prefilterEfficiencyMetric(detailsElement, "主模型处理"),
+    ).toBe("17");
+    expect(
+      prefilterEfficiencyMetric(detailsElement, "主模型调用批次"),
     ).toBe("2");
     expect(
-      prefilterEfficiencyMetric(summaryElement, "无预筛基线批次"),
+      prefilterEfficiencyMetric(detailsElement, "不启用预筛时批次"),
     ).toBe("3");
     expect(
-      prefilterEfficiencyMetric(summaryElement, "预筛实际费用"),
+      prefilterEfficiencyMetric(detailsElement, "预筛实际费用"),
     ).toBe("$0.0120");
     expect(
-      prefilterEfficiencyMetric(summaryElement, "主模型实际费用"),
+      prefilterEfficiencyMetric(detailsElement, "主模型实际费用"),
     ).toBe("$0.0450");
     expect(
       prefilterEfficiencyMetric(
-        summaryElement,
-        "估算无预筛主模型费用",
+        detailsElement,
+        "不启用预筛时预计费用",
       ),
     ).toBe("$0.0680");
     expect(
-      prefilterEfficiencyMetric(summaryElement, "估算净节省"),
+      prefilterEfficiencyMetric(detailsElement, "预计节省"),
     ).toBe("$0.0110");
+    wrapper.unmount();
+  });
+
+  it("collapses extraction run statistics again when switching batches", async () => {
+    const first = reviewPayload() as any;
+    first.prefilter_efficiency = {
+      prefilter_mode: "ENABLED",
+      source_unit_count: 29,
+      prefilter_stage_count: 28,
+      blocking_gate_count: 12,
+      safe_skip_count: 11,
+      main_model_processed_count: 17,
+      main_model_batch_count: 2,
+      baseline_batch_count: 3,
+      prefilter_actual_cost_micro_usd: 12000,
+      main_model_actual_cost_micro_usd: 45000,
+      estimated_no_prefilter_main_cost_micro_usd: 68000,
+      estimated_net_saving_micro_usd: 11000,
+      estimate_status: "AVAILABLE",
+      estimate_unavailable_reason: "",
+    };
+    const second = structuredClone(first);
+    second.batch.batch_id = "batch-2";
+    second.batch.release_id = "release-2";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+                releaseId: "release-1",
+                sourceSnapshotSha256: "a".repeat(64),
+              }),
+              batchPayload({
+                batchId: "batch-2",
+                status: "REVIEW_READY",
+                createdAt: "2026-12-02T10:00:00Z",
+                releaseId: "release-2",
+                sourceSnapshotSha256: "b".repeat(64),
+              }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(first);
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-2") {
+          return jsonResponse(second);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const firstPanel = wrapper.get('[data-testid="prefilter-efficiency"]');
+    await firstPanel
+      .get('[data-testid="prefilter-efficiency-toggle"]')
+      .trigger("click");
+    expect(
+      firstPanel
+        .get('[data-testid="prefilter-efficiency-toggle"]')
+        .attributes("aria-expanded"),
+    ).toBe("true");
+
+    await wrapper
+      .get(".charter-review-picker select")
+      .setValue("batch-2");
+    await flushPromises();
+
+    const secondPanel = wrapper.get('[data-testid="prefilter-efficiency"]');
+    expect(
+      secondPanel
+        .get('[data-testid="prefilter-efficiency-toggle"]')
+        .attributes("aria-expanded"),
+    ).toBe("false");
+    expect(
+      secondPanel
+        .find('[data-testid="prefilter-efficiency-details"]')
+        .exists(),
+    ).toBe(false);
     wrapper.unmount();
   });
 
@@ -4375,24 +4505,30 @@ describe("charter rule review page", () => {
     expect(summary.exists()).toBe(true);
     expect(summary.text()).toContain("预筛未启用");
     expect(summary.text()).toContain("估算不可用");
-    expect(summary.text()).toContain(
+    await summary
+      .get('[data-testid="prefilter-efficiency-toggle"]')
+      .trigger("click");
+    const details = summary.get(
+      '[data-testid="prefilter-efficiency-details"]',
+    );
+    expect(details.text()).toContain(
       "该批次未启用预筛，不计算相对节省。",
     );
-    const summaryElement = summary.element;
+    const detailsElement = details.element;
     expect(
-      prefilterEfficiencyMetric(summaryElement, "预筛实际费用"),
+      prefilterEfficiencyMetric(detailsElement, "预筛实际费用"),
     ).toBe("$0.0000");
     expect(
-      prefilterEfficiencyMetric(summaryElement, "主模型实际费用"),
+      prefilterEfficiencyMetric(detailsElement, "主模型实际费用"),
     ).toBe("$0.2500");
     expect(
       prefilterEfficiencyMetric(
-        summaryElement,
-        "估算无预筛主模型费用",
+        detailsElement,
+        "不启用预筛时预计费用",
       ),
     ).toBe("不可用");
     expect(
-      prefilterEfficiencyMetric(summaryElement, "估算净节省"),
+      prefilterEfficiencyMetric(detailsElement, "预计节省"),
     ).toBe("不可用");
     wrapper.unmount();
   });
@@ -4422,11 +4558,17 @@ describe("charter rule review page", () => {
 
     const summary = wrapper.find('[data-testid="prefilter-efficiency"]');
     expect(summary.exists()).toBe(true);
-    expect(summary.text()).toContain(
+    await summary
+      .get('[data-testid="prefilter-efficiency-toggle"]')
+      .trigger("click");
+    const details = summary.get(
+      '[data-testid="prefilter-efficiency-details"]',
+    );
+    expect(details.text()).toContain(
       "历史批次缺少预筛观察记录，无法计算无预筛基线批次与成本估算。",
     );
     expect(
-      prefilterEfficiencyMetric(summary.element, "无预筛基线批次"),
+      prefilterEfficiencyMetric(details.element, "不启用预筛时批次"),
     ).toBe("不可用");
     wrapper.unmount();
   });

@@ -106,6 +106,7 @@ const parseDiagnosticFilter = ref<"ALL" | "BLOCKER" | "WARNING" | "INFO">(
 );
 const skillOpen = ref(false);
 const samplingOpen = ref(false);
+const prefilterEfficiencyExpanded = ref(false);
 const busy = ref(false);
 const backgroundError = ref("");
 const provinceValidationError = ref("");
@@ -1338,6 +1339,7 @@ async function selectBatch(
   batch: AdminExtractionBatch,
   preferredDocumentID = "",
 ): Promise<void> {
+  prefilterEfficiencyExpanded.value = false;
   selectedBatch.value = batch;
   selectedDocumentID.value = preferredDocumentID;
   selectedCandidateID.value = "";
@@ -3466,117 +3468,149 @@ function parseDiagnosticLocation(
         data-testid="prefilter-efficiency"
       >
         <header class="charter-prefilter-efficiency-heading">
-          <div>
-            <strong>预筛效率</strong>
+          <div class="charter-prefilter-efficiency-title">
+            <strong>抽取运行统计</strong>
             <small>
               {{ prefilterModeLabel(prefilterEfficiency.prefilter_mode) }}
             </small>
           </div>
-          <span
-            class="admin-chip"
-            :data-tone="
-              prefilterEfficiency.estimate_status === 'AVAILABLE'
-                ? 'success'
-                : 'info'
-            "
+          <div class="charter-prefilter-efficiency-actions">
+            <span
+              class="admin-chip"
+              :data-tone="
+                prefilterEfficiency.estimate_status === 'AVAILABLE'
+                  ? 'success'
+                  : 'info'
+              "
+            >
+              {{
+                prefilterEstimateStatusLabel(
+                  prefilterEfficiency.estimate_status,
+                )
+              }}
+            </span>
+            <button
+              type="button"
+              class="charter-prefilter-efficiency-toggle"
+              data-testid="prefilter-efficiency-toggle"
+              :aria-expanded="prefilterEfficiencyExpanded"
+              aria-controls="prefilter-efficiency-details"
+              :aria-label="
+                prefilterEfficiencyExpanded
+                  ? '收起抽取运行统计'
+                  : '展开抽取运行统计'
+              "
+              @click="
+                prefilterEfficiencyExpanded =
+                  !prefilterEfficiencyExpanded
+              "
+            >
+              {{ prefilterEfficiencyExpanded ? "收起" : "展开" }}
+            </button>
+          </div>
+        </header>
+        <div
+          v-if="prefilterEfficiencyExpanded"
+          id="prefilter-efficiency-details"
+          class="charter-prefilter-efficiency-body"
+          data-testid="prefilter-efficiency-details"
+        >
+          <p class="charter-prefilter-efficiency-note">
+            用于排查抽取调用与费用，不影响规则审核判断。
+          </p>
+          <dl class="charter-prefilter-efficiency-metrics">
+            <div>
+              <dt>来源单元总数</dt>
+              <dd>{{ prefilterEfficiency.source_unit_count }}</dd>
+            </div>
+            <div>
+              <dt>进入预筛阶段</dt>
+              <dd>{{ prefilterEfficiency.prefilter_stage_count }}</dd>
+            </div>
+            <div>
+              <dt>必须进主模型</dt>
+              <dd>{{ prefilterEfficiency.blocking_gate_count }}</dd>
+            </div>
+            <div>
+              <dt>可安全跳过</dt>
+              <dd>{{ prefilterEfficiency.safe_skip_count }}</dd>
+            </div>
+            <div>
+              <dt>主模型处理</dt>
+              <dd>
+                {{ prefilterEfficiency.main_model_processed_count }}
+              </dd>
+            </div>
+            <div>
+              <dt>主模型调用批次</dt>
+              <dd>{{ prefilterEfficiency.main_model_batch_count }}</dd>
+            </div>
+            <div>
+              <dt>不启用预筛时批次</dt>
+              <dd>
+                {{ prefilterEfficiency.baseline_batch_count ?? "不可用" }}
+              </dd>
+            </div>
+          </dl>
+          <dl class="charter-prefilter-efficiency-costs">
+            <div>
+              <dt>预筛实际费用</dt>
+              <dd>
+                {{
+                  formatMicroUSD(
+                    prefilterEfficiency.prefilter_actual_cost_micro_usd,
+                  )
+                }}
+              </dd>
+            </div>
+            <div>
+              <dt>主模型实际费用</dt>
+              <dd>
+                {{
+                  formatMicroUSD(
+                    prefilterEfficiency.main_model_actual_cost_micro_usd,
+                  )
+                }}
+              </dd>
+            </div>
+            <div>
+              <dt>不启用预筛时预计费用</dt>
+              <dd>
+                {{
+                  formatMicroUSD(
+                    prefilterEfficiency.estimated_no_prefilter_main_cost_micro_usd,
+                  )
+                }}
+              </dd>
+            </div>
+            <div>
+              <dt>预计节省</dt>
+              <dd>
+                {{
+                  formatMicroUSD(
+                    prefilterEfficiency.estimated_net_saving_micro_usd,
+                  )
+                }}
+              </dd>
+            </div>
+          </dl>
+          <p
+            v-if="prefilterEfficiency.prefilter_mode === 'SHADOW'"
+            class="admin-alert info"
+          >
+            影子模式只记录预筛判断，不实际跳过主模型调用。
+          </p>
+          <p
+            v-if="prefilterEfficiency.estimate_status !== 'AVAILABLE'"
+            class="admin-alert info"
           >
             {{
-              prefilterEstimateStatusLabel(
-                prefilterEfficiency.estimate_status,
+              prefilterEstimateUnavailableLabel(
+                prefilterEfficiency.estimate_unavailable_reason,
               )
             }}
-          </span>
-        </header>
-        <dl class="charter-prefilter-efficiency-metrics">
-          <div>
-            <dt>来源单元总数</dt>
-            <dd>{{ prefilterEfficiency.source_unit_count }}</dd>
-          </div>
-          <div>
-            <dt>进入预筛阶段</dt>
-            <dd>{{ prefilterEfficiency.prefilter_stage_count }}</dd>
-          </div>
-          <div>
-            <dt>阻断门禁</dt>
-            <dd>{{ prefilterEfficiency.blocking_gate_count }}</dd>
-          </div>
-          <div>
-            <dt>安全跳过</dt>
-            <dd>{{ prefilterEfficiency.safe_skip_count }}</dd>
-          </div>
-          <div>
-            <dt>主模型处理</dt>
-            <dd>{{ prefilterEfficiency.main_model_processed_count }}</dd>
-          </div>
-          <div>
-            <dt>重打包后主模型批次</dt>
-            <dd>{{ prefilterEfficiency.main_model_batch_count }}</dd>
-          </div>
-          <div>
-            <dt>无预筛基线批次</dt>
-            <dd>
-              {{ prefilterEfficiency.baseline_batch_count ?? "不可用" }}
-            </dd>
-          </div>
-        </dl>
-        <dl class="charter-prefilter-efficiency-costs">
-          <div>
-            <dt>预筛实际费用</dt>
-            <dd>
-              {{
-                formatMicroUSD(
-                  prefilterEfficiency.prefilter_actual_cost_micro_usd,
-                )
-              }}
-            </dd>
-          </div>
-          <div>
-            <dt>主模型实际费用</dt>
-            <dd>
-              {{
-                formatMicroUSD(
-                  prefilterEfficiency.main_model_actual_cost_micro_usd,
-                )
-              }}
-            </dd>
-          </div>
-          <div>
-            <dt>估算无预筛主模型费用</dt>
-            <dd>
-              {{
-                formatMicroUSD(
-                  prefilterEfficiency.estimated_no_prefilter_main_cost_micro_usd,
-                )
-              }}
-            </dd>
-          </div>
-          <div>
-            <dt>估算净节省</dt>
-            <dd>
-              {{
-                formatMicroUSD(
-                  prefilterEfficiency.estimated_net_saving_micro_usd,
-                )
-              }}
-            </dd>
-          </div>
-        </dl>
-        <p
-          v-if="prefilterEfficiency.prefilter_mode === 'SHADOW'"
-          class="admin-alert info"
-        >
-          影子模式只记录预筛判断，不实际跳过主模型调用。
-        </p>
-        <p
-          v-if="prefilterEfficiency.estimate_status !== 'AVAILABLE'"
-          class="admin-alert info"
-        >
-          {{
-            prefilterEstimateUnavailableLabel(
-              prefilterEfficiency.estimate_unavailable_reason,
-            )
-          }}
-        </p>
+          </p>
+        </div>
       </div>
     </section>
 
