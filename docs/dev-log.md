@@ -14192,3 +14192,47 @@ policy、不部署服务，也不修改已签核 v0.6.0 与现行 v3 ACTIVE poli
   `make build check test` 通过；`npm --prefix frontend run build` 通过。
 - 验收入口：`http://127.0.0.1:5173/admin/materials.html` 与
   `http://127.0.0.1:5173/admin/charter-rule-review.html`。
+
+## 449. 定向清理重庆师范大学 2025 年招生章程与抽取规则
+
+**日期与范围**：2026-12-22。按 Francis 要求清理验收库
+`ai_gaokao_migration_2025` 中 `university_id=655` 重庆师范大学 2025 年普通本科
+招生章程及其全部抽取结果，便于重新上传验收。保留该校 22 条湖南招生计划、其他学校
+章程/规则以及当前 ACTIVE 抽取策略和不可变质量证明链。
+
+### 清理前保护
+
+- 暂停 `charter-extract-worker`，确认无处理中的抽取批次。
+- 完整备份验收库：
+  `/private/tmp/ai-gaokao-cqnu-cleanup-20261222/pre-cleanup.dump`（37 MB、1679 个
+  归档对象，SHA-256
+  `000fed35825c40860f8194f4c7a6c5df020550aeca992d5176244482f1ebd3f7`）。
+- 清理脚本：
+  `/private/tmp/ai-gaokao-cqnu-cleanup-20261222/cleanup_cqnu.sql`。先完整执行并
+  `ROLLBACK` 演练，确认目标范围、无跨校引用及清理后零残留检查通过，再正式提交。
+- 原始章程文件保持在活动存储中的唯一引用，清理后移至：
+  `/private/tmp/ai-gaokao-cqnu-cleanup-20261222/removed/2dd9e279ec9e2da9bac37b98fa0788d60c43eecceea9f09e608e553f44df1b33.txt`。
+
+### 清理结果
+
+- 删除 1 个章程身份、1 个 VOIDED 章程修订版、1 个导入批次、1 条导入项、9 条导入
+  事件和 6 个处理工件。
+- 删除 3 个非证明抽取批次，以及 4 个目标批次的批次计划/检查点/进度、
+  232 个来源单元、232 条来源单元处置及修订、205 条预筛选观察、26 条来源单元
+  候选关系、26 条规则候选、28 条证据、14 条范围编译、14 条语义规则及成员关系、
+  4 条抽取覆盖、13 条资格提醒和 6 个规则模板。
+- 清理后重庆师范大学的章程身份、修订版、导入、抽取批次规则产物、来源单元、候选、
+  提醒和规则模板均为 0；原 22 条湖南招生计划保持不变。
+- 当前 ACTIVE policy 的预筛质量证明链引用影子批次
+  `fd6a136c-d848-4d96-a653-14204ad04c1c`。为避免破坏已上线策略与不可变证明，
+  保留该批次空壳及影子/预筛证明，但已删除其中全部来源单元、候选、提醒和预筛观察；
+  复核 `validate_prefilter_policy_activation` 仍返回 `PASS`。
+
+### 恢复运行
+
+- `charter-extract-worker` 已恢复运行，LaunchAgent PID 正常，日志持续
+  `{"watch": true, "processed": 0, "failures": []}`。
+- 当前 ACTIVE policy 仍为
+  `rule_extract_2025_c4_v1_scope_v4_enabled_20261222`；
+  `http://127.0.0.1:5173/admin/materials.html` 可重新上传重庆师范大学 2025 年招生
+  章程进行验收。
