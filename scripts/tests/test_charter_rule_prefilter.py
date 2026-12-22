@@ -25,7 +25,7 @@ def prefilter_input(
     unit_id: str = "rsu_000000000000000000000001",
     text: str = "学校地址位于长沙市。",
     unit_role: str = "BODY",
-    hard_cue_kinds: tuple[str, ...] = (),
+    blocking_cue_kinds: tuple[str, ...] = (),
 ):
     return MODULE.RulePrefilterUnitInput(
         unit_id=unit_id,
@@ -36,7 +36,7 @@ def prefilter_input(
         text=text,
         text_sha256="a" * 64,
         context_text="",
-        hard_cue_kinds=hard_cue_kinds,
+        blocking_cue_kinds=blocking_cue_kinds,
     )
 
 
@@ -244,7 +244,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
     def test_deterministic_guards_force_main_extraction(self) -> None:
         cases = (
             (
-                prefilter_input(hard_cue_kinds=("PHYSICAL",)),
+                prefilter_input(blocking_cue_kinds=("PHYSICAL",)),
                 "HARD_CUE",
             ),
             (
@@ -323,7 +323,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
             prefilter_mode="ENABLED",
         )
         hard = MODULE.shadow_prefilter_observation(
-            prefilter_input(hard_cue_kinds=("PHYSICAL",)),
+            prefilter_input(blocking_cue_kinds=("PHYSICAL",)),
             decision,
             prefilter_mode="ENABLED",
             prefilter_attestation_id="chre_prefilter_abc",
@@ -398,7 +398,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
         self.assertEqual(low["effective_reason"], "LOW_CONFIDENCE")
 
         hard_unit = prefilter_input(
-            hard_cue_kinds=("PHYSICAL",)
+            blocking_cue_kinds=("PHYSICAL",)
         )
         hard = MODULE.shadow_prefilter_observation(
             hard_unit,

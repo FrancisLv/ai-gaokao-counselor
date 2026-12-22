@@ -167,6 +167,37 @@ def build_request(
     )
 
 
+def versioned_request(
+    units,
+    *,
+    main_model,
+    prefilter_model,
+    prefilter_mode,
+    prompt_version,
+    hard_cue_version,
+    attestation_id="",
+):
+    request = build_request(
+        units,
+        main_model=main_model,
+        prefilter_model=prefilter_model,
+        prefilter_mode=prefilter_mode,
+    )
+    return replace(
+        request,
+        policy=replace(
+            request.policy,
+            prefilter_attestation_id=attestation_id,
+            prefilter_prompt_version=prompt_version,
+            hard_cue_inventory_version=hard_cue_version,
+        ),
+        hard_cue_inventory=inventory_hard_cues(
+            tuple(units),
+            version=hard_cue_version,
+        ),
+    )
+
+
 class CharterRulePrefilterExtractionTests(unittest.TestCase):
     def _extract(self, request):
         return MODULE.resolve_extraction_version(
@@ -191,28 +222,20 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         prefilter = ScriptedPrefilterModel(
             route_response("SAFE_SKIP")
         )
-        request = build_request(
+        request = versioned_request(
             units,
             main_model=main,
             prefilter_model=prefilter,
             prefilter_mode=PREFILTER_MODE_SHADOW,
-        )
-        request = replace(
-            request,
-            policy=replace(
-                request.policy,
-                prefilter_prompt_version="v3",
-                hard_cue_inventory_version="hard-cues-v5",
-            ),
-            hard_cue_inventory=inventory_hard_cues(
-                tuple(units),
-                version="hard-cues-v5",
-            ),
+            prompt_version="v3",
+            hard_cue_version="hard-cues-v5",
         )
 
         result = self._extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 1)
+        self.assertEqual(len(main.requests), 1)
         self.assertEqual(
             {
                 unit.unit_id
@@ -266,29 +289,21 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         prefilter = ScriptedPrefilterModel(
             route_response("SAFE_SKIP")
         )
-        request = build_request(
+        request = versioned_request(
             units,
             main_model=main,
             prefilter_model=prefilter,
             prefilter_mode=PREFILTER_MODE_ENABLED,
-        )
-        request = replace(
-            request,
-            policy=replace(
-                request.policy,
-                prefilter_attestation_id="chre_prefilter_v3",
-                prefilter_prompt_version="v3",
-                hard_cue_inventory_version="hard-cues-v5",
-            ),
-            hard_cue_inventory=inventory_hard_cues(
-                tuple(units),
-                version="hard-cues-v5",
-            ),
+            prompt_version="v3",
+            hard_cue_version="hard-cues-v5",
+            attestation_id="chre_prefilter_v3",
         )
 
         result = self._extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 1)
+        self.assertEqual(len(main.requests), 1)
         self.assertEqual(
             {
                 unit.unit_id
@@ -379,29 +394,21 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         prefilter = ScriptedPrefilterModel(
             route_response("SAFE_SKIP")
         )
-        request = build_request(
+        request = versioned_request(
             units,
             main_model=main,
             prefilter_model=prefilter,
             prefilter_mode=PREFILTER_MODE_ENABLED,
-        )
-        request = replace(
-            request,
-            policy=replace(
-                request.policy,
-                prefilter_attestation_id="chre_prefilter_v3",
-                prefilter_prompt_version="v3",
-                hard_cue_inventory_version="hard-cues-v5",
-            ),
-            hard_cue_inventory=inventory_hard_cues(
-                tuple(units),
-                version="hard-cues-v5",
-            ),
+            prompt_version="v3",
+            hard_cue_version="hard-cues-v5",
+            attestation_id="chre_prefilter_v3",
         )
 
         result = self._extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 1)
+        self.assertEqual(len(main.requests), 1)
         self.assertEqual(
             {
                 unit.unit_id
@@ -481,29 +488,21 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         prefilter = ScriptedPrefilterModel(
             route_response("SAFE_SKIP")
         )
-        request = build_request(
+        request = versioned_request(
             units,
             main_model=main,
             prefilter_model=prefilter,
             prefilter_mode=PREFILTER_MODE_ENABLED,
-        )
-        request = replace(
-            request,
-            policy=replace(
-                request.policy,
-                prefilter_attestation_id="chre_prefilter_v3",
-                prefilter_prompt_version="v3",
-                hard_cue_inventory_version="hard-cues-v5",
-            ),
-            hard_cue_inventory=inventory_hard_cues(
-                tuple(units),
-                version="hard-cues-v5",
-            ),
+            prompt_version="v3",
+            hard_cue_version="hard-cues-v5",
+            attestation_id="chre_prefilter_v3",
         )
 
         result = self._extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 1)
+        self.assertEqual(len(main.requests), 1)
         self.assertEqual(
             {
                 unit.unit_id
@@ -551,30 +550,21 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         prefilter = ScriptedPrefilterModel(
             route_response("SAFE_SKIP")
         )
-        request = build_request(
+        request = versioned_request(
             [hint],
             main_model=main,
             prefilter_model=prefilter,
             prefilter_mode=PREFILTER_MODE_ENABLED,
-        )
-        request = replace(
-            request,
-            policy=replace(
-                request.policy,
-                prefilter_attestation_id="chre_prefilter_v2",
-                prefilter_prompt_version="v2",
-                hard_cue_inventory_version="hard-cues-v4",
-            ),
-            hard_cue_inventory=inventory_hard_cues(
-                (hint,),
-                version="hard-cues-v4",
-            ),
+            prompt_version="v2",
+            hard_cue_version="hard-cues-v4",
+            attestation_id="chre_prefilter_v2",
         )
 
         result = self._extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
         self.assertEqual(prefilter.requests, [])
+        self.assertEqual(len(main.requests), 1)
         self.assertEqual(
             {
                 unit.unit_id
@@ -601,28 +591,20 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         prefilter = ScriptedPrefilterModel(
             route_response("SAFE_SKIP")
         )
-        request = build_request(
+        request = versioned_request(
             [hard, ordinary],
             main_model=main,
             prefilter_model=prefilter,
             prefilter_mode=PREFILTER_MODE_SHADOW,
-        )
-        request = replace(
-            request,
-            policy=replace(
-                request.policy,
-                prefilter_prompt_version="v2",
-                hard_cue_inventory_version="hard-cues-v4",
-            ),
-            hard_cue_inventory=inventory_hard_cues(
-                (hard, ordinary),
-                version="hard-cues-v4",
-            ),
+            prompt_version="v2",
+            hard_cue_version="hard-cues-v4",
         )
 
         result = self._extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 1)
+        self.assertEqual(len(main.requests), 1)
         self.assertEqual(
             {
                 unit.unit_id

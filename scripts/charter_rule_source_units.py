@@ -14,6 +14,7 @@ UNITIZATION_VERSION = "source-units-v5"
 HARD_CUE_INVENTORY_VERSION = "hard-cues-v5"
 HARD_CUE_STRENGTH_BLOCKING = "BLOCKING"
 HARD_CUE_STRENGTH_HINT = "HINT"
+GRADED_HARD_CUE_INVENTORY_VERSIONS = frozenset({"hard-cues-v5"})
 
 _ARTICLE_RE = re.compile(
     r"(?m)^[ \t]*(第[一二三四五六七八九十百千零〇两0-9]+条"
@@ -153,35 +154,31 @@ def _hard_cue_strength(
     *,
     version: str,
 ) -> str:
-    if version != HARD_CUE_INVENTORY_VERSION:
+    if not supports_graded_hard_cues(version):
         return HARD_CUE_STRENGTH_BLOCKING
     if cue_kind in {"PROHIBITION", "SCORE_THRESHOLD"}:
         return HARD_CUE_STRENGTH_BLOCKING
-    if cue_kind == "LIMITED_ENROLLMENT":
+    if cue_kind in {"LIMITED_ENROLLMENT", "PHYSICAL_EXAM"}:
         return (
             HARD_CUE_STRENGTH_HINT
-            if matched_text == "退档"
+            if matched_text in {"退档", "体检"}
             else HARD_CUE_STRENGTH_BLOCKING
         )
-    if cue_kind == "PHYSICAL_EXAM":
-        return (
-            HARD_CUE_STRENGTH_HINT
-            if matched_text == "体检"
-            else HARD_CUE_STRENGTH_BLOCKING
-        )
-    if cue_kind == "GRADUATE_STATUS":
-        return (
-            HARD_CUE_STRENGTH_BLOCKING
-            if _EXPLICIT_ELIGIBILITY_RESTRICTION.search(unit_text)
-            else HARD_CUE_STRENGTH_HINT
-        )
-    if cue_kind in {"GENDER", "SPECIAL_PLAN"}:
+    if cue_kind in {
+        "GRADUATE_STATUS",
+        "GENDER",
+        "SPECIAL_PLAN",
+    }:
         return (
             HARD_CUE_STRENGTH_BLOCKING
             if _EXPLICIT_ELIGIBILITY_RESTRICTION.search(unit_text)
             else HARD_CUE_STRENGTH_HINT
         )
     return HARD_CUE_STRENGTH_BLOCKING
+
+
+def supports_graded_hard_cues(version: str) -> bool:
+    return version in GRADED_HARD_CUE_INVENTORY_VERSIONS
 
 
 def _text_has_hard_cue(value: str) -> bool:

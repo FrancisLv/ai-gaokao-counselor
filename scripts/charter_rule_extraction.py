@@ -49,6 +49,7 @@ from charter_rule_prefilter import (
     RulePrefilterModelAdapter,
     RulePrefilterUnitInput,
     deterministic_force_main_reason,
+    prefilter_uses_graded_hard_cues,
     shadow_prefilter_observation,
     validate_prefilter_mode,
     validate_prefilter_response,
@@ -3329,7 +3330,7 @@ class SourceUnitCharterRuleExtraction:
         self,
         request: CharterRuleExtractionRequest,
         units: tuple[RuleSourceUnit, ...],
-        cue_kinds_by_unit: Mapping[str, list[str]],
+        blocking_cue_kinds_by_unit: Mapping[str, list[str]],
         snapshot: str,
         *,
         job_budget: _SharedJobAttemptBudget,
@@ -3387,8 +3388,11 @@ class SourceUnitCharterRuleExtraction:
                     text=unit.text,
                     text_sha256=unit.text_sha256,
                     context_text=previous_context,
-                    hard_cue_kinds=tuple(
-                        cue_kinds_by_unit.get(unit.unit_id, ())
+                    blocking_cue_kinds=tuple(
+                        blocking_cue_kinds_by_unit.get(
+                            unit.unit_id,
+                            (),
+                        )
                     ),
                 )
             )
@@ -3401,9 +3405,12 @@ class SourceUnitCharterRuleExtraction:
         }
         observe_forced_units_in_shadow = (
             mode == PREFILTER_MODE_SHADOW
-            and prompt_version == RULE_PREFILTER_PROMPT_VERSION
-            and request.policy.hard_cue_inventory_version
-            == HARD_CUE_INVENTORY_VERSION
+            and prefilter_uses_graded_hard_cues(
+                prompt_version=prompt_version,
+                hard_cue_inventory_version=(
+                    request.policy.hard_cue_inventory_version
+                ),
+            )
         )
         existing_by_id = {
             str(unit_id): dict(observation)

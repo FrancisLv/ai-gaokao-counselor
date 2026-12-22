@@ -20,10 +20,12 @@ from charter_rule_policy_store import (
 from charter_rule_rollout_evidence import (
     verify_persisted_prefilter_evidence,
 )
+from charter_rule_source_units import supports_graded_hard_cues
 
 RULE_PREFILTER_ROLE = "rule_prefilter"
 RULE_PREFILTER_PROMPT_KEY = "m8_rule_prefilter_units"
 RULE_PREFILTER_PROMPT_VERSION = "v3"
+PREFILTER_GRADED_HARD_CUE_PROMPT_VERSIONS = frozenset({"v3"})
 RULE_PREFILTER_SCHEMA_KEY = "m8_rule_prefilter_units_v2"
 RULE_PREFILTER_SCHEMA_VERSION = "v1"
 RULE_PREFILTER_ROUTE_VERSION = "rule-prefilter-deepseek-flash-v1"
@@ -69,6 +71,17 @@ def validate_prefilter_mode(value: Any) -> str:
     return mode
 
 
+def prefilter_uses_graded_hard_cues(
+    *,
+    prompt_version: str,
+    hard_cue_inventory_version: str,
+) -> bool:
+    return (
+        prompt_version in PREFILTER_GRADED_HARD_CUE_PROMPT_VERSIONS
+        and supports_graded_hard_cues(hard_cue_inventory_version)
+    )
+
+
 @dataclass(frozen=True)
 class RulePrefilterUnitInput:
     unit_id: str
@@ -79,7 +92,7 @@ class RulePrefilterUnitInput:
     text: str
     text_sha256: str
     context_text: str
-    hard_cue_kinds: tuple[str, ...] = ()
+    blocking_cue_kinds: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,7 +129,7 @@ class RulePrefilterModelAdapter:
 def deterministic_force_main_reason(
     unit: RulePrefilterUnitInput,
 ) -> str:
-    if unit.hard_cue_kinds:
+    if unit.blocking_cue_kinds:
         return "HARD_CUE"
     if unit.unit_role != "BODY":
         return "CONTEXT_DEPENDENCY"
