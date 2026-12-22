@@ -70,6 +70,24 @@ v0.2、v0.3、v0.4 草稿继续保留作为历史版本，不得覆盖。v0.4 �
 真实模型评测结果说明见
 [`charter-rule-extraction-hunan-2025-v0.5.1-real-eval-summary.md`](charter-rule-extraction-hunan-2025-v0.5.1-real-eval-summary.md)。
 
+当前预筛 v3 签字候选（尚未签字）：
+
+```text
+charter-rule-extraction-hunan-2025-v0.6.0/
+  cases.jsonl
+  manifest.json
+```
+
+该候选保留 v0.5.1 的 21 条学校级用例并新增 12 条预筛 v3 对照用例，共 33 条
+（`DEBUG=22`、`HOLDOUT=11`）。manifest 固定 `source-unit-v3 /
+Prompt v11 / Schema v8@v1 / source-units-v5 / hard-cues-v5`，并明确记录预筛
+`m8_rule_prefilter_units@v3`、`m8_rule_prefilter_units_v2@v1`、
+`rule-prefilter-deepseek-flash-v1` 和 `0.90` 置信度门槛。
+
+候选的 `owner_status=PENDING_SIGNOFF`、`immutable=true`，只能用于离线 fixture
+验证。Francis 签字前不得运行真实模型评测，也不得持久化正式质量证明；逐条确认见
+[`charter-rule-extraction-hunan-2025-v0.6.0-review.md`](charter-rule-extraction-hunan-2025-v0.6.0-review.md)。
+
 配套省份规则集映射草稿：
 
 ```text
