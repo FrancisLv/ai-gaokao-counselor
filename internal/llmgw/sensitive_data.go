@@ -50,6 +50,7 @@ var publicDocumentPromptVariableKeys = map[string]struct{}{
 	"section_path":            {},
 	"source_text":             {},
 	"units_json":              {},
+	"validation_feedback":     {},
 }
 var publicDocumentBlockedPatterns = append(
 	[]*regexp.Regexp{residentIdentityPattern},

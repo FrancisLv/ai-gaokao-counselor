@@ -38,6 +38,7 @@ from charter_rule_prefilter import (
     PREFILTER_MODE_DISABLED,
     PREFILTER_MODE_ENABLED,
     PREFILTER_MODE_SHADOW,
+    PREFILTER_SAFE_SKIP_REASON_CODE,
     PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
     RULE_PREFILTER_PROMPT_KEY,
     RULE_PREFILTER_PROMPT_VERSION,
@@ -126,14 +127,16 @@ SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
     SEMANTIC_RULES_VERSION_V3,
 }
 SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
-SOURCE_UNIT_PROMPT_VERSION = "v10"
+SOURCE_UNIT_PROMPT_VERSION = "v11"
 SOURCE_UNIT_SCHEMA_KEY_V6 = "m8_rule_extract_units_v6"
-SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v7"
+SOURCE_UNIT_SCHEMA_KEY_V7 = "m8_rule_extract_units_v7"
+SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v8"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
-SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v11"
+SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v12"
 SOURCE_UNIT_SCHOOL_SCOPE_SCHEMA_KEYS = {
     SOURCE_UNIT_SCHEMA_KEY_V6,
+    SOURCE_UNIT_SCHEMA_KEY_V7,
     SOURCE_UNIT_SCHEMA_KEY,
 }
 SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS = {
@@ -145,6 +148,7 @@ SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS = {
 SOURCE_UNIT_SEMANTIC_SCHEMA_KEYS = {
     "m8_rule_extract_units_v4",
     SOURCE_UNIT_SCHEMA_KEY_V6,
+    SOURCE_UNIT_SCHEMA_KEY_V7,
     SOURCE_UNIT_SCHEMA_KEY,
 }
 SOURCE_UNIT_SEMANTIC_PROMPT_VERSIONS = {
@@ -160,6 +164,14 @@ SOURCE_UNIT_SEMANTIC_PROMPT_VERSIONS = {
 RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS = 8192
 RULE_EXTRACT_TRUNCATION_MAX_OUTPUT_TOKENS = 16384
 RULE_EXTRACT_MAX_VALIDATION_FEEDBACK_RETRIES = 2
+PREFILTER_RETRY_BACKOFF_SECONDS = 0.25
+PREFILTER_RETRYABLE_ERROR_CODES = frozenset(
+    {
+        "RULE_MODEL_TIMEOUT",
+        "RULE_MODEL_UNAVAILABLE",
+        "RULE_MODEL_RATE_LIMITED",
+    }
+)
 DETERMINISTIC_LENS_DEGREE_DISPOSITION_SOURCE = (
     "DETERMINISTIC_LENS_DEGREE_ADVISORY_V1"
 )
@@ -300,6 +312,19 @@ def _complete_evidence_quote(source_text: str, quote: str) -> str:
     return quote
 
 
+def _strip_evidence_clause_item_prefix(
+    source_text: str,
+    quote: str,
+) -> tuple[str, int]:
+    match = _CLAUSE_ITEM_PREFIX_RE.match(quote)
+    if match is None:
+        return quote, 0
+    stripped = quote[match.end() :]
+    if not stripped or stripped not in source_text:
+        return quote, 0
+    return stripped, match.end()
+
+
 def _structural_exception_quote(
     text: str,
 ) -> tuple[str, int, int] | None:
@@ -386,6 +411,19 @@ class CharterRuleExtractionPolicy:
     prefilter_schema_version: str = RULE_PREFILTER_SCHEMA_VERSION
     prefilter_route_version: str = RULE_PREFILTER_ROUTE_VERSION
     prefilter_attestation_id: str = ""
+    prefilter_max_units_per_request: int = 12
+    prefilter_repack_enabled: bool = False
+
+
+def _resolved_prefilter_batch_size(
+    policy: CharterRuleExtractionPolicy,
+) -> int:
+    value = policy.prefilter_max_units_per_request
+    if value < 1 or value > 64:
+        raise ValueError(
+            "RULE_PREFILTER_MAX_UNITS_PER_REQUEST_INVALID"
+        )
+    return value
 
 
 @dataclass(frozen=True)
@@ -2928,10 +2966,8 @@ class SourceUnitCharterRuleExtraction:
                         else:
                             model_units.append(unit)
         partition_units = tuple(model_units)
-        original_batches = self._original_unit_batches(
-            tuple(units),
-            partition_units,
-            max_units=max_units,
+        prefilter_mode = validate_prefilter_mode(
+            request.policy.prefilter_mode
         )
         execution = request.execution
         checkpoint_store = (
@@ -2967,30 +3003,58 @@ class SourceUnitCharterRuleExtraction:
                 snapshot,
             )
             context_sha256 = self._checkpoint_context_sha256(request)
-            checkpoint_store.record_plan(
-                RuleExtractionCheckpointPlan(
-                    batch_id=execution.batch_id,
-                    source_revision_id=(
-                        request.charter.source_revision_id
-                    ),
-                    identity_sha256=identity.identity_sha256,
-                    context_sha256=context_sha256,
-                    total_batches=len(original_batches),
-                    total_units=len(units),
-                )
+        repack_enabled = bool(
+            request.policy.prefilter_repack_enabled
+        ) and prefilter_mode != PREFILTER_MODE_DISABLED
+        original_batches: tuple[_OriginalRuleUnitBatch, ...] = ()
+        if not repack_enabled:
+            original_batches = self._original_unit_batches(
+                tuple(units),
+                partition_units,
+                max_units=max_units,
             )
-            checkpoints = self._load_checkpoint_map(
-                checkpoint_store,
-                batch_id=execution.batch_id,
-                identity=identity,
-                context_sha256=context_sha256,
-                original_batches=original_batches,
-                offset=offset,
+            if checkpoint_store is not None:
+                checkpoint_store.record_plan(
+                    RuleExtractionCheckpointPlan(
+                        batch_id=execution.batch_id,
+                        source_revision_id=(
+                            request.charter.source_revision_id
+                        ),
+                        identity_sha256=identity.identity_sha256,
+                        context_sha256=context_sha256,
+                        total_batches=len(original_batches),
+                        total_units=len(units),
+                    )
+                )
+                checkpoints = self._load_checkpoint_map(
+                    checkpoint_store,
+                    batch_id=execution.batch_id,
+                    identity=identity,
+                    context_sha256=context_sha256,
+                    original_batches=original_batches,
+                    offset=offset,
+                )
+        resume_checkpoints: tuple[
+            RuleExtractionCheckpoint, ...
+        ] = tuple(checkpoints.values())
+        if repack_enabled and checkpoint_store is not None:
+            resume_checkpoints = tuple(
+                checkpoint
+                for checkpoint in checkpoint_store.load_batch(
+                    execution.batch_id
+                )
+                if (
+                    checkpoint.source_revision_id
+                    == request.charter.source_revision_id
+                    and checkpoint.identity.identity_sha256
+                    == identity.identity_sha256
+                    and checkpoint.context_sha256 == context_sha256
+                )
             )
         existing_prefilter_observations: dict[
             str, dict[str, Any]
         ] = {}
-        for checkpoint in checkpoints.values():
+        for checkpoint in resume_checkpoints:
             for observation in checkpoint.prefilter_observations:
                 unit_id = str(
                     observation.get("unit_id") or ""
@@ -3002,11 +3066,24 @@ class SourceUnitCharterRuleExtraction:
         batch_concurrency = validate_batch_concurrency(
             request.policy.batch_concurrency
         )
-        prefilter_mode = validate_prefilter_mode(
-            request.policy.prefilter_mode
+        prefilter_batch_size = _resolved_prefilter_batch_size(
+            request.policy
         )
         prefilter_call_allowance = (
-            (len(partition_units) + max_units - 1) // max_units
+            (
+                len(partition_units)
+                + prefilter_batch_size
+                - 1
+            )
+            // prefilter_batch_size
+            if (
+                prefilter_mode != PREFILTER_MODE_DISABLED
+                and request.prefilter_model is not None
+            )
+            else 0
+        )
+        prefilter_retry_allowance = (
+            len(partition_units)
             if (
                 prefilter_mode != PREFILTER_MODE_DISABLED
                 and request.prefilter_model is not None
@@ -3016,7 +3093,7 @@ class SourceUnitCharterRuleExtraction:
         job_budget = _SharedJobAttemptBudget(
             attempts=sum(
                 checkpoint.attempt_count
-                for checkpoint in checkpoints.values()
+                for checkpoint in resume_checkpoints
             ),
             limit=(
                 source_unit_model_attempt_limit(
@@ -3026,12 +3103,17 @@ class SourceUnitCharterRuleExtraction:
                 + prefilter_call_allowance
             ),
         )
+        prefilter_retry_job_budget = _SharedJobAttemptBudget(
+            attempts=0,
+            limit=prefilter_retry_allowance,
+        )
         prefilter_observations = self._run_prefilter_observations(
             request,
             partition_units,
             cue_kinds_by_unit,
             snapshot,
             job_budget=job_budget,
+            retry_job_budget=prefilter_retry_job_budget,
             existing_observations=(
                 existing_prefilter_observations
             ),
@@ -3048,18 +3130,49 @@ class SourceUnitCharterRuleExtraction:
             for unit in partition_units
             if unit.unit_id not in safe_skip_ids
         ]
-        original_batches = tuple(
-            _OriginalRuleUnitBatch(
-                model_units=tuple(
-                    unit
-                    for unit in original_batch.model_units
-                    if unit.unit_id not in safe_skip_ids
-                ),
-                units=original_batch.units,
-                previous_context=original_batch.previous_context,
+        if repack_enabled:
+            original_batches = self._original_unit_batches(
+                tuple(units),
+                tuple(model_units),
+                max_units=max_units,
+                previous_context_from_original_units=True,
             )
-            for original_batch in original_batches
-        )
+            if checkpoint_store is not None:
+                checkpoint_store.record_plan(
+                    RuleExtractionCheckpointPlan(
+                        batch_id=execution.batch_id,
+                        source_revision_id=(
+                            request.charter.source_revision_id
+                        ),
+                        identity_sha256=identity.identity_sha256,
+                        context_sha256=context_sha256,
+                        total_batches=len(original_batches),
+                        total_units=len(units),
+                    )
+                )
+                checkpoints = self._load_checkpoint_map(
+                    checkpoint_store,
+                    batch_id=execution.batch_id,
+                    identity=identity,
+                    context_sha256=context_sha256,
+                    original_batches=original_batches,
+                    offset=offset,
+                )
+        else:
+            original_batches = tuple(
+                _OriginalRuleUnitBatch(
+                    model_units=tuple(
+                        unit
+                        for unit in original_batch.model_units
+                        if unit.unit_id not in safe_skip_ids
+                    ),
+                    units=original_batch.units,
+                    previous_context=(
+                        original_batch.previous_context
+                    ),
+                )
+                for original_batch in original_batches
+            )
 
         if request.policy.max_singleton_attempts < 1:
             raise ValueError("RULE_MODEL_SINGLETON_ATTEMPTS_INVALID")
@@ -3213,6 +3326,7 @@ class SourceUnitCharterRuleExtraction:
         snapshot: str,
         *,
         job_budget: _SharedJobAttemptBudget,
+        retry_job_budget: _SharedJobAttemptBudget,
         existing_observations: Mapping[
             str, Mapping[str, Any]
         ] | None = None,
@@ -3233,9 +3347,9 @@ class SourceUnitCharterRuleExtraction:
             else ""
         )
         prefilter_model = request.prefilter_model
-        max_units = request.policy.max_units_per_request
-        if max_units < 1:
-            raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
+        max_units = _resolved_prefilter_batch_size(
+            request.policy
+        )
         prompt_version = (
             request.policy.prefilter_prompt_version
             or RULE_PREFILTER_PROMPT_VERSION
@@ -3302,16 +3416,19 @@ class SourceUnitCharterRuleExtraction:
                 request.policy.batch_concurrency
             )
 
-            def evaluate_chunk(
+            def evaluate_units(
                 chunk: tuple[RulePrefilterUnitInput, ...],
-            ):
+                *,
+                attempt_index: int,
+                budget: _SharedJobAttemptBudget,
+            ) -> tuple[Any, ...] | None:
                 execution = request.execution
                 if (
                     execution is not None
                     and execution.stop_event is not None
                     and execution.stop_event.is_set()
                 ):
-                    return ()
+                    return None
                 batch_request = RulePrefilterBatchRequest(
                     request_id=_json_digest(
                         {
@@ -3323,12 +3440,10 @@ class SourceUnitCharterRuleExtraction:
                             ],
                         }
                     ),
-                    attempt_index=1,
+                    attempt_index=attempt_index,
                     source_snapshot_sha256=snapshot,
                     school_name=request.charter.school_name,
-                    application_year=(
-                        request.charter.application_year
-                    ),
+                    application_year=request.charter.application_year,
                     units=chunk,
                     prompt_key=RULE_PREFILTER_PROMPT_KEY,
                     prompt_version=prompt_version,
@@ -3336,8 +3451,8 @@ class SourceUnitCharterRuleExtraction:
                     schema_version=schema_version,
                     route_version=route_version,
                 )
-                if job_budget.reserve() is None:
-                    return ()
+                if budget.reserve() is None:
+                    return None
                 self._record_call_started(request)
                 try:
                     response = prefilter_model.prefilter_units(
@@ -3348,10 +3463,40 @@ class SourceUnitCharterRuleExtraction:
                         response,
                     )
                 except Exception:
-                    job_budget.refund()
-                    return ()
+                    budget.refund()
+                    raise
                 finally:
                     self._record_call_finished(request)
+
+            def evaluate_chunk(
+                chunk: tuple[RulePrefilterUnitInput, ...],
+            ):
+                for attempt_index in (1, 2):
+                    try:
+                        decisions = evaluate_units(
+                            chunk,
+                            attempt_index=attempt_index,
+                            budget=job_budget,
+                        )
+                    except Exception as exc:
+                        error_code = str(
+                            getattr(exc, "code", "") or ""
+                        )
+                        if (
+                            attempt_index == 1
+                            and error_code
+                            in PREFILTER_RETRYABLE_ERROR_CODES
+                        ):
+                            if PREFILTER_RETRY_BACKOFF_SECONDS > 0:
+                                time.sleep(
+                                    PREFILTER_RETRY_BACKOFF_SECONDS
+                                )
+                            continue
+                        return ()
+                    if decisions is None:
+                        return ()
+                    return decisions
+                return ()
 
             if batch_concurrency == 1:
                 decision_chunks = [
@@ -3367,6 +3512,42 @@ class SourceUnitCharterRuleExtraction:
             for decisions in decision_chunks:
                 for decision in decisions:
                     decisions_by_id[decision.unit_id] = decision
+
+            retry_candidates = [
+                decision
+                for decision in decisions_by_id.values()
+                if (
+                    decision.route == "SAFE_SKIP"
+                    and decision.reason_code
+                    != PREFILTER_SAFE_SKIP_REASON_CODE
+                )
+            ]
+            units_by_id = {
+                unit.unit_id: unit for unit in eligible
+            }
+            for original_decision in retry_candidates:
+                unit = units_by_id.get(original_decision.unit_id)
+                if unit is None:
+                    continue
+                try:
+                    retried = evaluate_units(
+                        (unit,),
+                        attempt_index=2,
+                        budget=retry_job_budget,
+                    )
+                except Exception:
+                    continue
+                if not retried:
+                    continue
+                retried_decision = retried[0]
+                if (
+                    retried_decision.route == "SAFE_SKIP"
+                    and retried_decision.reason_code
+                    == PREFILTER_SAFE_SKIP_REASON_CODE
+                ):
+                    decisions_by_id[
+                        retried_decision.unit_id
+                    ] = retried_decision
 
         observations: list[dict[str, Any]] = []
         for unit_input in unit_inputs:
@@ -4756,6 +4937,7 @@ class SourceUnitCharterRuleExtraction:
         model_units: tuple[RuleSourceUnit, ...],
         *,
         max_units: int,
+        previous_context_from_original_units: bool = False,
     ) -> tuple[_OriginalRuleUnitBatch, ...]:
         if not units:
             return ()
@@ -4799,7 +4981,19 @@ class SourceUnitCharterRuleExtraction:
                 )
             )
             previous_context = ""
-            if previous_model_group:
+            if (
+                previous_context_from_original_units
+                and model_group
+                and order[model_group[0].unit_id] > 0
+            ):
+                previous_unit = units[
+                    order[model_group[0].unit_id] - 1
+                ]
+                previous_context = (
+                    f"{previous_unit.source_section}\n"
+                    f"{previous_unit.text}"
+                ).strip()[:600]
+            elif previous_model_group:
                 previous_unit = previous_model_group[-1]
                 previous_context = (
                     f"{previous_unit.source_section}\n"
@@ -7068,7 +7262,10 @@ class SourceUnitCharterRuleExtraction:
                 rule_index=rule_index,
                 strict_inherited_reference=(
                     request.policy.schema_key
-                    == SOURCE_UNIT_SCHEMA_KEY
+                    in {
+                        SOURCE_UNIT_SCHEMA_KEY_V7,
+                        SOURCE_UNIT_SCHEMA_KEY,
+                    }
                 ),
                 normalization_events=normalization_events,
             )
@@ -7675,8 +7872,8 @@ class SourceUnitCharterRuleExtraction:
                 "RULE_MODEL_OUTPUT_MALFORMED: "
                 "advisory condition_text is invalid"
             )
-        # Published v5 transport schema only emits HEALTH; classify foreign
-        # language cautions deterministically without changing model inputs.
+        # Schema v8 exposes LANGUAGE explicitly; normalize equivalent legacy
+        # and model-reported language cautions deterministically as a guard.
         if _LANGUAGE_ADVISORY.search(condition_text):
             kind = "LANGUAGE"
         scope_basis = str(raw.get("scope_basis") or "")
@@ -7964,6 +8161,13 @@ class SourceUnitCharterRuleExtraction:
                 )
             if occurrences == 1:
                 start_offset = source_unit.text.index(quote)
+            quote, removed_prefix_length = (
+                _strip_evidence_clause_item_prefix(
+                    source_unit.text,
+                    quote,
+                )
+            )
+            start_offset += removed_prefix_length
             quote = _complete_evidence_quote(
                 source_unit.text,
                 quote,

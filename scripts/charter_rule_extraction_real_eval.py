@@ -44,8 +44,8 @@ from charter_rule_source_units import (  # noqa: E402
 )
 
 
-DEFAULT_CONFIG_RELEASE_ID = "rel_charter_extract_2025_v22"
-DEFAULT_PRIMARY_MODEL = "deepseek-v4-pro"
+DEFAULT_CONFIG_RELEASE_ID = "rel_charter_extract_2025_v27"
+DEFAULT_PRIMARY_MODEL = "deepseek-flash"
 DEFAULT_PREFILTER_MODEL = "deepseek-flash"
 DEFAULT_PROVIDER_ATTEMPT_LIMIT = 100
 DEFAULT_COST_LIMIT_CNY = 10.0

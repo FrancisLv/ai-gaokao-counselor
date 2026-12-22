@@ -37,7 +37,7 @@ def parse_args() -> argparse.Namespace:
         "--extraction-version",
         default="source-unit-v3",
     )
-    run.add_argument("--model-id", default="deepseek-v4-pro")
+    run.add_argument("--model-id", default="deepseek-flash")
     run.add_argument(
         "--created-by",
         default="concurrency-acceptance",

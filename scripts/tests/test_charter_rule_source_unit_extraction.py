@@ -946,14 +946,14 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             version="source-unit-v3"
         )
 
-        self.assertEqual(policy.prompt_version, "v10")
+        self.assertEqual(policy.prompt_version, "v11")
         self.assertEqual(
             policy.schema_key,
-            "m8_rule_extract_units_v7",
+            "m8_rule_extract_units_v8",
         )
         self.assertEqual(
             MODULE.SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
-            "v11",
+            "v12",
         )
         self.assertEqual(policy.max_output_tokens, 8192)
         self.assertEqual(
@@ -4690,6 +4690,92 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(
             result.source_units.units[0].text[
+                evidence["start_offset"] : evidence["end_offset"]
+            ],
+            evidence["quote"],
+        )
+
+    def test_evidence_quote_strips_clause_item_prefix(self) -> None:
+        text = (
+            "第一条 外语要求\n"
+            "（一）英语专业限招英语语种考生。\n"
+        )
+
+        def respond(request):
+            target = next(
+                unit
+                for unit in request.units
+                if "英语专业限招英语语种考生" in unit.text
+            )
+            units = []
+            for unit in request.units:
+                if unit.unit_id != target.unit_id:
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "非独立规则。",
+                        }
+                    )
+                    continue
+                units.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "english-language",
+                                "rule_type": "OTHER_HARD",
+                                "scope_basis": "UNKNOWN",
+                                "major_names": [],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "expression": {
+                                    "op": "NEQ",
+                                    "field": "foreign_language",
+                                    "value": "英语",
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_MISMATCH"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": (
+                                            "（一）英语专业限招英语语种考生。"
+                                        ),
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "明确语种限制。",
+                    }
+                )
+            return {"units": units}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v1"
+        ).extractor.extract(
+            source_unit_request(text, ScriptedUnitModel(respond))
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        evidence = result.candidates[0]["normalized_rule"]["evidence"][0]
+        self.assertEqual(
+            evidence["quote"],
+            "英语专业限招英语语种考生。",
+        )
+        self.assertEqual(evidence["start_offset"], 3)
+        evidence_unit = next(
+            unit
+            for unit in result.source_units.units
+            if "英语专业限招英语语种考生" in unit.text
+        )
+        self.assertEqual(
+            evidence_unit.text[
                 evidence["start_offset"] : evidence["end_offset"]
             ],
             evidence["quote"],

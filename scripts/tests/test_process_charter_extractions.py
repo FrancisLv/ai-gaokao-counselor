@@ -18,6 +18,23 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterExtractionWorkerTests(unittest.TestCase):
+    def test_worker_defaults_main_model_to_v41_flash(self) -> None:
+        with patch(
+            "sys.argv",
+            [
+                "process_charter_extractions.py",
+                "--dsn",
+                "postgresql://unused",
+                "--config-release-id",
+                "rel-test",
+                "--created-by",
+                "test",
+            ],
+        ):
+            args = MODULE.parse_args()
+
+        self.assertEqual(args.model_id, "deepseek-flash")
+
     def test_template_major_class_names_keeps_category_plan_rows(self) -> None:
         result = MODULE.template_major_class_names(
             {
@@ -1913,6 +1930,15 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             schema_version="v1",
             unitization_version="source-units-v5",
             hard_cue_inventory_version="hard-cues-v1",
+            prefilter_mode="ENABLED",
+            prefilter_prompt_version="v2",
+            prefilter_schema_version="v1",
+            prefilter_route_version=(
+                "rule-prefilter-deepseek-flash-v1"
+            ),
+            prefilter_attestation_id="prefilter-proof",
+            prefilter_max_units_per_request=32,
+            prefilter_repack_enabled=True,
         )
         pending = [{"revision_id": "revision-1"}]
         process_batch = Mock(
@@ -1950,6 +1976,17 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         self.assertEqual(
             process_batch.call_args.kwargs["batch_concurrency"],
             4,
+        )
+        self.assertEqual(
+            process_batch.call_args.kwargs[
+                "prefilter_max_units_per_request"
+            ],
+            32,
+        )
+        self.assertTrue(
+            process_batch.call_args.kwargs[
+                "prefilter_repack_enabled"
+            ]
         )
 
     def test_worker_uses_active_policy_without_cli_policy_version(

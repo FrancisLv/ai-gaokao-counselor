@@ -316,7 +316,7 @@ L 是硬上限而不是填充目标。可靠候选或资格合格的候选不足
 ### 10.1 规则模板的专业范围编译
 
 历史 `source-unit-v1` 的 `m8_rule_extract_units_v3` 规则模型提出“专业范围提案”；
-新契约 `m8_rule_extract_units@v10` / `m8_rule_extract_units_v7` 保留同一专业范围结构，
+新契约 `m8_rule_extract_units@v11` / `m8_rule_extract_units_v8` 保留同一专业范围结构，
 并将受控条件改为下文所述 `AdmissionRequirement`：
 `scope_basis`、原文 `major_names`、`major_scope_items` 和逐项逐字证据，不得提出专业组
 或专业代码。`major_scope_items` 逐项区分 `DIRECT`、`INHERITED`、`EXCLUDED` 和
@@ -325,7 +325,11 @@ L 是硬上限而不是填充目标。可靠候选或资格合格的候选不足
 当前供应商只启用 `json_object`，注册 JSON Schema 仅用于服务端校验，因此显式承接要求
 必须同时写入 Prompt 与 Schema 描述，不能假设供应商已经执行 Schema。
 
-服务端先校验每个范围项都来自当前原文、专业名与证据一致，再解析显式继承。v7 对
+服务端先校验每个范围项都来自当前原文、专业名与证据一致，再解析显式继承。v8 承接
+v7 的显式继承校验；`advisories[].kind` 正式区分 `HEALTH` 与 `LANGUAGE`，
+避免英语授课等语言提醒被模型误判为无关内容。
+
+服务端对
 `inherits_from` 额外执行原文存在性校验：模型编造原文中没有的“上述第1条”时拒绝。
 仅当模型已声明 `INHERITED`、原始值不含承接词、且该值能唯一落入一个原文显式承接片段
 时，服务端才允许把它归一化为该原文片段，例如“轻度色觉异常” →

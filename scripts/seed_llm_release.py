@@ -29,6 +29,8 @@ from charter_rule_scope_contract import MAINLAND_PROVINCES
 PRICE_TABLE = "deepseek-2026-11-21-peak-v1"
 PRIMARY_MODEL = "deepseek-v4-pro"
 FALLBACK_MODEL = "deepseek-flash"
+RULE_EXTRACT_PRIMARY_MODEL = "deepseek-flash"
+RULE_EXTRACT_FALLBACK_MODELS = (PRIMARY_MODEL,)
 PROVIDER = "deepseek"
 
 REPORT_PROMPT_KEY = "m5b_report_narrative"
@@ -46,11 +48,11 @@ RULE_EXTRACT_PROMPT_VERSION = "v9"
 RULE_EXTRACT_SCHEMA_KEY = "m8_rule_extract_v1"
 RULE_EXTRACT_SCHEMA_VERSION = "v7"
 RULE_EXTRACT_UNITS_PROMPT_KEY = "m8_rule_extract_units"
-RULE_EXTRACT_UNITS_PROMPT_VERSION = "v10"
-RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v7"
+RULE_EXTRACT_UNITS_PROMPT_VERSION = "v11"
+RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v8"
 RULE_EXTRACT_UNITS_SCHEMA_VERSION = "v1"
 RULE_REEXTRACT_UNITS_PROMPT_KEY = "m8_rule_reextract_units"
-RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v11"
+RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v12"
 
 RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
@@ -165,8 +167,11 @@ RULE_EXTRACT_UNITS_SYSTEM = (
     "RULE 仅用于明确禁止、限报、不得录取或不符合者退档的硬性资格要求；"
     "ADVISORY 用于建议、慎重、不适宜等不产生 FAIL 的提醒；"
     "ADVISORY 必须为每个独立条件生成 advisories 项，其他处置的 advisories 必须为空。"
-    "advisories 只记录 HEALTH 提醒的 condition_text、scope_basis、major_names、"
+    "advisories 必须记录 kind、condition_text、scope_basis、major_names、"
     "audience_field、audience_values 和逐字 evidence；不能输出专业计划代码。"
+    "kind 只能使用 HEALTH 或 LANGUAGE：HEALTH 用于体检健康提醒，"
+    "LANGUAGE 用于外语语种、英文教材、英语授课、双语教学等语言提醒；"
+    "语言提醒的 audience_field 设为 null、audience_values 设为空数组。"
     "NOT_RELEVANT 用于与报考录取资格无关的内容；"
     "仅规定填报某专业志愿、服从调剂、志愿顺序等申请或录取操作，"
     "不形成考生资格规则，必须返回 NOT_RELEVANT；"
@@ -268,7 +273,9 @@ RULE_PREFILTER_SYSTEM = (
     "专业名称清单、选考科目要求或纯数字内容。"
     "遇到硬性限制词、上下文指代、例外、专业大类歧义、特殊招生类型或任何不确定时，"
     "必须选择 EXTRACT。confidence 是 0 到 1 的置信度；不高置信时选择 EXTRACT。"
-    "reason_code 只使用固定枚举。只输出符合已注册 JSON Schema 的对象。"
+    "reason_code 只使用固定枚举。route=SAFE_SKIP 时 reason_code 只能是 "
+    "NO_ELIGIBILITY_CONTENT；其他原因码必须选择 EXTRACT。"
+    "只输出符合已注册 JSON Schema 的对象。"
 )
 RULE_PREFILTER_USER = (
     "院校：{{school_name}}；报考年：{{application_year}}。"
@@ -1010,7 +1017,14 @@ def rule_extract_units_schema() -> dict:
             "evidence",
         ],
         "properties": {
-            "kind": {"type": "string", "enum": ["HEALTH"]},
+            "kind": {
+                "type": "string",
+                "description": (
+                    "HEALTH=体检健康提醒；LANGUAGE=外语语种、英文教材、"
+                    "英语授课或双语教学等语言提醒。"
+                ),
+                "enum": ["HEALTH", "LANGUAGE"],
+            },
             "condition_text": {
                 "type": "string",
                 "minLength": 1,
@@ -1143,6 +1157,11 @@ def rule_prefilter_units_schema() -> dict:
                         },
                         "reason_code": {
                             "type": "string",
+                            "description": (
+                                "route=SAFE_SKIP 时必须为 "
+                                "NO_ELIGIBILITY_CONTENT；其他原因码必须"
+                                "选择 EXTRACT。"
+                            ),
                             "enum": [
                                 "ELIGIBILITY_CONTENT",
                                 "NO_ELIGIBILITY_CONTENT",
@@ -1169,6 +1188,19 @@ def prefilter_route_definition():
         [],
         2048,
         30_000,
+        2,
+        ("PUBLIC_DATA",),
+    )
+
+
+def rule_extract_route_definition():
+    return (
+        "rule_extract",
+        "rule-extract-deepseek-v1",
+        RULE_EXTRACT_PRIMARY_MODEL,
+        list(RULE_EXTRACT_FALLBACK_MODELS),
+        16384,
+        120_000,
         2,
         ("PUBLIC_DATA",),
     )
@@ -1540,16 +1572,7 @@ def main() -> None:
                 2,
                 ("PUBLIC_DATA", "PRINCIPAL_DATA"),
             ),
-            (
-                "rule_extract",
-                "rule-extract-deepseek-v1",
-                PRIMARY_MODEL,
-                [FALLBACK_MODEL],
-                16384,
-                120_000,
-                2,
-                ("PUBLIC_DATA",),
-            ),
+            rule_extract_route_definition(),
             prefilter_route_definition(),
             (
                 "rule_audit",
@@ -1627,6 +1650,12 @@ def main() -> None:
                     "provider": PROVIDER,
                     "primary_model": PRIMARY_MODEL,
                     "fallback_model": FALLBACK_MODEL,
+                    "rule_extract_primary_model": (
+                        RULE_EXTRACT_PRIMARY_MODEL
+                    ),
+                    "rule_extract_fallback_models": list(
+                        RULE_EXTRACT_FALLBACK_MODELS
+                    ),
                     "roles": [
                         "report",
                         "profile",

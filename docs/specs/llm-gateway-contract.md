@@ -564,20 +564,24 @@ message 不得拼接供应商原始正文。
 
 本次离线 adapter 测试核对绑定身份、Schema、最小上下文和错误脱敏；合成 PostgreSQL + bufconn 测试验证画像输入和待澄清上下文中的敏感内容在模型逻辑调用持久化前拒绝、provider 零调用。它们不证明真实语义质量或真实供应商费用，真实验收仍需授权和已审核 release。
 
-## 规则抽取单位契约 v7
+## 规则抽取单位契约 v8
 
-- Prompt：`m8_rule_extract_units@v10`；重抽 Prompt：
-  `m8_rule_reextract_units@v11`；Schema：`m8_rule_extract_units_v7@v1`。
+- Prompt：`m8_rule_extract_units@v11`；重抽 Prompt：
+  `m8_rule_reextract_units@v12`；Schema：`m8_rule_extract_units_v8@v1`。
 - `relation=INHERITED` 时，`inherits_from` 必须逐字复制来源单元中的显式承接片段
   并包含“同、上述、前述、前条或第1条”等承接词。只写被承接对象名称无效；v7
   服务端还校验该片段确实出现在范围证据对应来源单元中。
+- `advisories[].kind` 正式支持 `HEALTH` 与 `LANGUAGE` 两种取值。体检健康提醒使用
+  `HEALTH`；外语语种、英文教材、英语授课和双语教学等提醒使用 `LANGUAGE`。语言提醒
+  的 `audience_field` 为 null、`audience_values` 为空数组。
 - 服务端只允许在模型已声明 `INHERITED` 且该值能唯一落入原文一个显式承接片段时
   做确定性归一化；歧义、无承接词或编造引用保持拒绝。归一化事件写入检查点
   `outcomes[].normalization_events`，不进入规则语义，也不作为内容级失败展示。
 - 校验失败反馈必须包含字段路径、当前来源原文、可逐字填写的承接片段，并要求模型
   返回完整来源单元结果；重试仍受单来源单元隔离与最多两次反馈重试约束。
 - 主/重抽 Prompt 与 Schema 均由同一不可变发布版本注册；历史
-  `@v9` / `@v10` / `m8_rule_extract_units_v6@v1` 批次继续按原版本读取，不原地改写。
+  `@v9` / `@v10` / `@v11` / `m8_rule_extract_units_v6@v1` /
+  `m8_rule_extract_units_v7@v1` 批次继续按原版本读取，不原地改写。
 - 每条规则必填 `special_plan_names`、`academic_unit_names` 与
   `applicable_provinces`；证据角色新增 `APPLICABILITY`。`SPECIAL_PLAN` 要求
   `major_names=[]` 且计划名称与 DIRECT/INHERITED 范围条目一致；非特殊计划要求

@@ -13174,3 +13174,275 @@ reference` 的问题，补齐 Prompt/Schema 字段约定、字段级反馈、受
 - 前端 31 个测试文件、250 项测试通过；`npm run build` 通过。
 - Gateway、前端和规则抽取 worker 已重启；规则审核页返回 `200`，Gateway 未认证管理
   接口返回受控 `401`，worker 正常轮询 `processed: 0`。
+
+## 429. 预筛后同批次重打包、独立批量与有界重试
+
+**日期与范围**：2026-12-22。实现 ADR-0105 和规格 v1.4，优化规则抽取预筛的批处理
+效率与异常恢复。本项先完成代码、迁移与文档实现；验收环境部署与启用见第 430 项。
+
+### 实测问题
+
+- 验收库启用预筛后的 8 个真实批次共 389 个来源单元：29 个由确定性逻辑直接处置，
+  360 个进入预筛阶段；其中 86 个被硬提示或确定性门禁直接送主模型，274 个实际调用
+  预筛模型。
+- 预筛安全跳过 173 个，占预筛阶段 48.1%、占实际预筛模型输入 63.1%；最终 187 个
+  进入主模型。
+- 原有固定批次边界把 33 个初始主模型批组只压到 29 个，减少 12.1%；若预筛后在同
+  抽取批次内按 12 个重新打包，187 个单元可压到 19 组，较基线减少 42.4%。
+- 白城师范学院最新批次 76 个预筛阶段单元中 53 个安全跳过，23 个进入主模型；当前
+  仍需 5 次主模型调用，重打包后只需 2 次；预筛按 12 个一批需 5 次，按 32 个一批
+  只需 2 次。
+- 启用批次中曾有 2 次预筛供应商临时失败，导致 24 个单元退回主模型；原因码校验
+  目前只能把 `SAFE_SKIP + 错误原因码` 直接降级为主模型，没有单单元纠正机会。
+
+### 实现
+
+- 新增迁移 `147_rule_extraction_prefilter_repack.sql`，为 rollout policy 增加：
+  - `prefilter_max_units_per_request`，默认 12，约束 1–64；
+  - `prefilter_repack_enabled`，默认 `false`。旧策略行为保持不变。
+- 预筛批量与主模型批量解耦：预筛始终读取 `prefilter_max_units_per_request`，不再因
+  重打包关闭而回落到主模型批大小；新策略计划使用 32，不直接升到 64。
+- 预筛在开启重打包后，在同一抽取批次内按原文顺序重新打包仍需主模型处理的单元，批
+  大小继续使用主模型 `max_units_per_request`。重打包批次首单元的 `previous_context`
+  取原来源序列中紧邻的前一个单元，即使它已安全跳过。
+- 不新增独立预筛检查点表。已完成主模型检查点的批次复用其中的预筛观察；若在任何主
+  模型检查点形成前中断，恢复时重新预筛缺失部分。
+- 预筛 Prompt 升级为 `m8_rule_prefilter_units@v2`，Schema 升级为
+  `m8_rule_prefilter_units_v2@v1`。`route=SAFE_SKIP` 只允许
+  `reason_code=NO_ELIGIBILITY_CONTENT`；其他原因码必须返回 `EXTRACT`。
+- 单个单元返回 `SAFE_SKIP` 但原因码不合法时，仅对该单元发起一次
+  `attempt_index=2` 的单单元重试；合法则采用，仍不合法则记录
+  `PREFILTER_REASON_CODE_MISMATCH` 并回退主模型。单单元重试使用独立预筛重试预算，
+  不占主模型恢复额度。
+- 预筛超时、不可用和限流最多额外重试一次；失败调用退还预筛预算，第二次仍失败时回退
+  主模型。
+- worker 与 rollout policy 选择链路传递两个新字段；`activate_prefilter_policy` 支持
+  在创建新策略时设置独立预筛批量和重打包开关。
+
+### 文档
+
+- 新增 ADR-0105，记录设计理由、被否决方案和版本化边界。
+- 更新 `docs/specs/charter-rule-extraction-efficiency.md` 至 v1.4，补充配置、重打包、
+  上下文、检查点恢复、原因码重试和实测依据。
+- 更新 `docs/charter-rule-prefilter-enablement-runbook.md`，记录 v2 必须重新跑 golden、
+  真实影子和预筛证明，不能复用 v1 证明；实际部署状态在第 430 项完成后更新。
+- `GLOSSARY.md` 增加“预筛独立批量”“预筛后重打包”“预筛原因码重试”。
+
+### 验证
+
+- `make py-check py-test PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3`：
+  脚本测试 497 项通过，34 项真实库用例按离线模式跳过。
+- `make check`：sqlc 一致性、Go 构建、vet、wireinject 测试通过。
+- 定向回归覆盖独立预筛批量、同批次重打包、原文紧邻上下文、检查点恢复、临时故障
+  重试、原因码单单元重试成功/失败，以及原因码重试不消耗主模型恢复预算。
+- 本项实现完成时迁移尚未应用、v2 尚未启用；后续已按第 430 项完成迁移、真实评测、
+  真实影子核对、配置发布、策略激活和服务部署。
+
+## 430. 部署预筛 v2、32 单元独立批量与同批次重打包
+
+**日期与范围**：2026-12-22。将 ADR-0105 的预筛优化部署到验收环境，并完成 v2
+Prompt/Schema 的重新证明、配置发布、策略切换和六个常驻服务重启。
+
+### 上线准备与配置
+
+- 部署前完整备份验收库：
+  `/private/tmp/ai-gaokao-prefilter-v2-predeploy-20261222.dump`（36 MB，
+  `pg_restore --list` 校验可读）。
+- 将迁移 `147_rule_extraction_prefilter_repack.sql` 事务性应用到
+  `ai_gaokao_migration_2025`。新列
+  `prefilter_max_units_per_request` 默认 12（约束 1–64）、
+  `prefilter_repack_enabled` 默认 `false`；旧策略保持原行为。
+- 为兼容已签字 v0.5.1 golden，正式配置 release
+  `rel_charter_extract_2025_v25` 保留主 Prompt v5 / Schema v4，同时注册当前主契约
+  Prompt v10 / Schema v7 与预筛 Prompt v2 / Schema v2。v25 核对包含 15 个 Prompt、
+  11 个 Schema、6 个角色路由、2 个模型白名单和 1 个地区目录，随后发布为
+  `PUBLISHED`。
+- 试建且未用于最终部署的 `rel_charter_extract_2025_v24` 缺少 v0.5.1 golden 所需的
+  历史 Prompt v5，首次真实评测因此只执行了预筛调用、主模型请求被网关拒绝。最终以
+  v25 补齐历史兼容配置。
+
+### 验证中发现并修复的问题
+
+- 公开章程的证据校验反馈变量 `validation_feedback` 未列入
+  `publicDocumentPromptVariableKeys`，导致反馈中包含“色觉异常”等政策词时，校验反馈
+  重试被误判为个人敏感事实。已将该变量加入公开章程白名单；居民身份证、密钥等直接
+  标识仍继续拦截，并补充回归测试。
+- 模型偶尔将条款序号（如“（一）”）一并写入证据 quote，导致与标准证据区间不一致。
+  抽取器现会在 quote 确实位于来源单元内时，确定性去掉开头的条款序号，并同步修正
+  `start_offset/end_offset`；去掉后仍是原文的逐字连续片段，不改变证据内容。
+- 以上修复已由 `make build check test` 和完整 Python 离线测试覆盖。
+
+### 真实评测与影子证明
+
+- 使用已签字 golden `charter-rule-extraction-hunan-2025-v0.5.1`，在
+  `rel_charter_extract_2025_v25` 上完成真实模型评测：
+  - `gate_status=PASS`、`quality_mode=REAL_MODEL`、`authoritative_quality=true`；
+  - 21/21 用例通过，`hard_recall=1.0`、`high_risk_recall=1.0`、
+    证据与范围准确率 1.0，越界/不可定位/未闭合均为 0；
+  - 预筛 38 个 `SAFE_SKIP`，假跳过、漏规则、漏证据均为 0，
+    `zero_miss=true`、`shadow_consistent=true`；
+  - 40 次 provider attempt、195,756 microUSD（约 1.51 元），未知费用 0；
+  - run `f969a736-1eeb-4e10-997c-192f059d8ffc`；不可变评测证明
+    `chre_eval_6af88bf69842060dfec0a25b`。
+- 创建临时 `SHADOW` 策略
+  `rule_extract_2025_c4_prefilter_v2_shadow_20261222`，对东北大学真实章程执行新的
+  影子抽取批次 `507d39ba-3590-4179-bc0d-d5d6d86a54cf`：
+  - 25 个来源单元，v2 预筛产生 7 个 `SAFE_SKIP`；
+  - 7 个单元最终全部为 `NOT_RELEVANT`，活跃规则候选、规则证据和提醒证据引用均为 0；
+  - 假跳过和 critical diff 均为 0，影子差异哈希
+    `1e3374ccfffdf81ec50572c7395dbfb1b6fe5a8cb23fefdfcab25f913f6307d0`；
+  - 不可变影子证明 `chre_shadow_2f67b1e36cfa9f06ee96a9b7`。
+- 写入新的预筛质量证明 `chre_prefilter_9b4bc629a8b26c7f56f87dd5`，身份为
+  Prompt v2 / Schema v2@v1 / `rule-prefilter-deepseek-flash-v1`；激活前门禁返回
+  `PASS`，无阻断项。
+
+### 策略切换与服务部署
+
+- 创建并激活
+  `rule_extract_2025_c4_prefilter_v2_repack_20261222`：
+  - `prefilter_mode=ENABLED`、Prompt/Schema v2；
+  - `prefilter_max_units_per_request=32`；
+  - `prefilter_repack_enabled=true`；
+  - `batch_concurrency=4`，绑定预筛证明
+    `chre_prefilter_9b4bc629a8b26c7f56f87dd5`；
+  - 原 v1/v2 SHADOW 策略均为 `SUPERSEDED`。
+- 备份 worker 原 v23 LaunchAgent：
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v23-20261222.plist`，
+  启动参数切换为 `--config-release-id rel_charter_extract_2025_v25`。
+- `make build check test` 通过；`make py-check py-test` 的脚本测试 498 项通过，34 项
+  真实库用例按离线模式跳过。
+- 重新构建并重启 Gateway、LLM Gateway、orchestrator、algo、前端和规则抽取 worker。
+  worker 进程参数确认使用 v25；六个 LaunchAgent 均有运行 PID。
+
+### 部署验收
+
+- 数据库只有 1 条 ACTIVE rollout policy：
+  `rule_extract_2025_c4_prefilter_v2_repack_20261222`，配置为 `ENABLED`、预筛 32 个/批、
+  重打包开启、绑定新证明。
+- `rel_charter_extract_2025_v25` 为 `PUBLISHED`；
+  `chre_prefilter_9b4bc629a8b26c7f56f87dd5`、`chre_eval_6af88bf69842060dfec0a25b`、
+  `chre_shadow_2f67b1e36cfa9f06ee96a9b7` 回读均为 `PASS`，队列无在途抽取批次。
+- 前端材料管理页与规则审核页返回 `200`；Gateway 未认证管理接口返回受控 `401`；
+  worker 日志持续 `{"watch": true, "processed": 0, ...}`，无配置或轮询错误。
+- 验收地址：`http://127.0.0.1:5173/admin/materials.html` 与
+  `http://127.0.0.1:5173/admin/charter-rule-review.html`。
+
+## 431. 硬提示分级与预筛效率优化方案确认
+
+**日期与范围**：2026-12-22。完成四轮设计确认，明确下一版预筛如何减少“最终无规则却
+进入主模型”的浪费。本项只记录设计、ADR 和文档，不修改实现、策略或历史证明。
+
+### 北京理工大学批次依据
+
+- 批次 `7c876a0b-8d17-4aa7-bef2-8b38dbc21164` 共 29 个来源单元；1 个直接判定为
+  V1 范围外，28 个进入预筛阶段。
+- 12 个被 `HARD_CUE`、`AMBIGUITY` 或 `V1_SCOPE_BOUNDARY` 直接送主模型；16 个实际
+  调用预筛模型，其中 11 个 `SAFE_SKIP`、5 个 `EXTRACT`。
+- 主模型实际处理 17 个单元，最终为 15 个 `NOT_RELEVANT`、1 条规则、1 条提醒；
+  15 个空跑中，10 个来自确定性门禁、5 个来自预筛模型的 `EXTRACT`。
+- 12 个门禁绕过单元中确实包含 1 条真实体检规则和 1 条语言风险提醒，不能直接删除
+  安全门禁或让预筛成为最终裁决者。
+
+### 已确认方案
+
+- 硬提示盘点升级为 `hard-cues-v5`，区分阻断级 `BLOCKING` 与提示级 `HINT`：
+  - `BLOCKING`：明确禁止/不予录取/不能录取、限报/限招/只招/仅招、单科成绩门槛和
+    明确色觉/视力/听力/身高限制；性别或毕业状态只有与明确限制动作组合时才阻断。
+  - `HINT`：“退档”、单独“体检”、单独“毕业/毕业证书”、一般性别描述和一般特殊计划/
+    中外合作介绍；由预筛模型结合原文语义判断。
+  - 非正文、上下文依赖、V1 范围边界和歧义词继续阻断，本轮不放宽。
+- 模式差异：
+  - `SHADOW` 下所有尚未被确定性逻辑直接处置的单元都调用预筛模型，包括阻断级单元，
+    用于完整观察；
+  - `ENABLED` 下阻断级和结构门禁单元直接进入主模型，提示级和无提示单元先调用预筛
+    模型，避免无收益的 Flash 调用。
+- 内部 `BLOCKING/HINT` 标签不写入预筛模型的 `units_json`；模型仍只读取原文、章节
+  路径和上下文。
+- 预筛 Prompt 升级为 `m8_rule_prefilter_units@v3`，响应 Schema 保持
+  `m8_rule_prefilter_units_v2@v1`，置信度门槛保持 `0.90`。
+- Prompt v3 只把可能出现面向考生的报考资格条件、限制、禁止或风险提醒的内容判为
+  `EXTRACT`；纯程序、机构职责、招生计划编制、录取体制、学费奖助、证书说明、入学后
+  管理和章程解释权等说明性内容可按语义 `SAFE_SKIP`。
+- 保留 v0.5.1 不变，新增 `charter-rule-extraction-hunan-2025-v0.6.0` 用例并由 Francis
+  签字后重新执行真实评测与真实影子核对；旧 v2 证明不能复用。
+- 启用门禁同时要求零错误安全跳过、零漏规则、零漏证据，以及重打包后的主模型来源单元数、
+  主模型批次数或估算净成本至少一项下降；不设置跨学校固定节省比例。
+- 在规则审核页现有批次诊断区域展示只读预筛效率摘要，不新增独立页面或领域账本。
+- 质量和成本不达标时先按 policy 回退到 v2 预筛；只有 v2 本身失效时才关闭预筛。
+- 跨批次预筛缓存继续暂缓。
+
+### 文档
+
+- 新增 [ADR-0106](adr/0106-graded-hard-cues-and-prefilter-routing.md)。
+- 更新 [抽取效率规格 v1.5](specs/charter-rule-extraction-efficiency.md) 与
+  [预筛启用清单](charter-rule-prefilter-enablement-runbook.md) 的 v3 待实现步骤。
+- `GLOSSARY.md` 新增“阻断级硬提示”和“提示级硬提示”。
+
+### 当前状态
+
+- 当前生产策略仍是已部署的 v2：
+  `rule_extract_2025_c4_prefilter_v2_repack_20261222`。
+- 本方案尚未实现，未创建 v3 配置或策略，也未生成 v0.6.0 数据集。
+
+## 432. 规则抽取主模型切换为 DeepSeek V4.1 Flash
+
+**日期与范围**：2026-12-22。将规则抽取主路由从 `deepseek-v4-pro` 切换为
+`deepseek-flash`（供应商显示名 `DeepSeek-V4.1-Flash`），并升级主抽取契约以正式支持
+语言类资格风险提醒。预筛模型、预筛 Prompt v2、独立批量 32 和同批次重打包保持不变。
+
+### 供应商确认与切换前保护
+
+- 供应商 `/models` 确认 `deepseek-flash` 为 DeepSeek V4.1 Flash，上下文窗口
+  1,048,576、最大输出 393,216，足以覆盖规则抽取的 `max_output_tokens=16384`。
+- 切换前完整数据库备份：
+  `/private/tmp/ai-gaokao-rule-extract-flash-predeploy-20261222.dump`。
+- 切换前无在途规则抽取批次；暂停原 worker 后再完成原子策略切换。
+
+### 首次试跑发现的质量问题
+
+- 先用旧契约 Prompt v10 / Schema v7 在 `rel_charter_extract_2025_v26` 上试跑
+  `deepseek-flash` 主模型，真实 v0.5.1 评测 20/21 通过，但关键 Holdout 用例
+  `prefilter-022-language-advisory-protected` 失败：Flash 将英语授课风险提醒判为
+  `NOT_RELEVANT`。
+- 根因是旧契约要求 advisory 只输出 `HEALTH`，语言提醒依靠 Python 后处理重分类；
+  Pro 会先输出 advisory，Flash 按字面 Prompt 直接省略提醒。因此 v26 未用于生产。
+
+### 契约修复
+
+- 主抽取 Prompt 升级为 `m8_rule_extract_units@v11`，重抽 Prompt 升级为
+  `m8_rule_reextract_units@v12`，Schema 升级为 `m8_rule_extract_units_v8@v1`。
+- `advisories[].kind` 正式允许 `HEALTH` 与 `LANGUAGE`；英语授课、英文教材、外语语种、
+  双语教学等必须作为 `LANGUAGE` 保留，语言提醒不绑定体检画像字段。
+- 服务端保留按条件文本归一化语言提醒的确定性兜底；历史 Prompt/Schema 版本继续只读兼容。
+
+### 配置、验证与部署
+
+- 创建并发布配置 release `rel_charter_extract_2025_v27`：保留历史 Prompts/Schemas，
+  注册 v11/v12 与 v8，`rule_extract` 路由改为：
+  - 主模型：`deepseek-flash`
+  - fallback：`deepseek-v4-pro`
+  - 最大输出：`16384`、最大尝试：2
+- 已签字 v0.5.1 真实评测在 v27 配置上 `PASS`，21/21 通过，全部核心质量指标为 1.0；
+  该历史数据集固定 Prompt v5，因此另用同一 21 条用例对生产实际 Prompt v11 /
+  Schema v8 做真实诊断，21/21 通过、关键失败为 0，诊断费用约 ¥0.4702。
+- 创建并激活 rollout policy
+  `rule_extract_2025_c4_deepseek_v41_flash_20261222`：
+  - `model_id=deepseek-flash`、`prompt_version=v11`、`schema_version=v1`；
+  - 沿用预筛 `ENABLED`、Prompt v2、独立批量 32、重打包开启和预筛证明
+    `chre_prefilter_9b4bc629a8b26c7f56f87dd5`；
+  - 原策略 `rule_extract_2025_c4_prefilter_v2_repack_20261222` 置为 `SUPERSEDED`。
+- worker LaunchAgent 备份为
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v25-20261222.plist`，
+  启动参数切换为 `--config-release-id rel_charter_extract_2025_v27` 和
+  `--model-id deepseek-flash`，随后重新启动。
+- Gateway、LLM Gateway、orchestrator、algo、前端和 worker 均保持正常运行；worker
+  日志持续 `{"watch": true, "processed": 0, ...}`，无模型或配置报错。
+
+### 验证
+
+- `make py-check py-test`：脚本测试 501 项通过，34 项真实库用例按离线模式跳过。
+- `make build check test`：sqlc 一致性、Go 构建、vet 和测试全部通过。
+- 回归覆盖：Prompt v11 / Schema v8 的 `LANGUAGE` 枚举、Prompt 文本、重抽版本、
+  `rule_extract` Flash 路由、worker 默认模型和真实评测契约。
+- 回退时创建新 policy 恢复 `deepseek-v4-pro`、Prompt v10、Schema v7 即可，不改写
+  历史批次或证明。

@@ -345,6 +345,197 @@ class CharterRuleExtractionCheckpointTests(unittest.TestCase):
             },
         )
 
+    def test_prefilter_repack_uses_independent_batch_and_original_context(
+        self,
+    ) -> None:
+        text = (
+            "第一条 学校地址\n学校地址位于长沙市。\n"
+            "第二条 学校地址\n学校地址位于广州市。\n"
+            "第三条 体检要求\n色盲不予录取。\n"
+            "第四条 奖助政策\n学校设有奖学金。\n"
+            "第五条 体检要求\n色弱不予录取。\n"
+            "第六条 学校地址\n学校地址位于北京市。\n"
+            "第七条 体检要求\n颜色识别异常不予录取。\n"
+            "第八条 联系方式\n联系电话为12345678。\n"
+        )
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-prefilter-repack",
+            model_id="deepseek-v4-pro",
+            rollout_policy_version="policy-prefilter-repack",
+            checkpoint_store=store,
+        )
+        prefilter = ScriptedPrefilterModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "route": "SAFE_SKIP",
+                        "confidence": 0.99,
+                        "reason_code": "NO_ELIGIBILITY_CONTENT",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+        main = ScriptedUnitModel(irrelevant_response)
+        request = extraction_request(
+            text,
+            main,
+            execution=execution,
+        )
+        request = replace(
+            request,
+            prefilter_model=prefilter,
+            policy=replace(
+                request.policy,
+                max_units_per_request=2,
+                prefilter_mode=PREFILTER_MODE_ENABLED,
+                prefilter_attestation_id="chre_prefilter_repack",
+                prefilter_max_units_per_request=32,
+                prefilter_repack_enabled=True,
+            ),
+        )
+        extractor = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor
+
+        result = extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 1)
+        safe_skipped = {
+            outcome.unit_id
+            for outcome in result.unit_outcomes
+            if outcome.disposition_source
+            == PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE
+        }
+        self.assertGreaterEqual(len(safe_skipped), 4)
+        self.assertEqual(
+            len(prefilter.requests[0].units),
+            len(safe_skipped),
+        )
+        main_unit_count = sum(
+            len(model_request.units)
+            for model_request in main.requests
+        )
+        self.assertGreaterEqual(main_unit_count, 3)
+        self.assertEqual(
+            len(main.requests),
+            (main_unit_count + 1) // 2,
+        )
+        self.assertGreaterEqual(len(main.requests), 2)
+
+        second_batch_first = main.requests[1].units[0]
+        source_units = result.source_units.units
+        source_index = next(
+            index
+            for index, unit in enumerate(source_units)
+            if unit.unit_id == second_batch_first.unit_id
+        )
+        self.assertGreater(source_index, 0)
+        preceding_unit = source_units[source_index - 1]
+        self.assertIn(
+            preceding_unit.text[:20],
+            second_batch_first.context_text,
+        )
+        self.assertIn(preceding_unit.unit_id, safe_skipped)
+
+        class FailingPrefilter:
+            def __init__(self):
+                self.requests = []
+
+            def prefilter_units(self, request):
+                self.requests.append(request)
+                raise RuntimeError("must not be called on resume")
+
+        resumed_prefilter = FailingPrefilter()
+        resumed_main = ScriptedUnitModel(irrelevant_response)
+        resumed = extractor.extract(
+            replace(
+                request,
+                rule_model=resumed_main,
+                prefilter_model=resumed_prefilter,
+            )
+        )
+        self.assertTrue(resumed.succeeded, resumed.failure)
+        self.assertEqual(resumed_prefilter.requests, [])
+        self.assertEqual(resumed_main.requests, [])
+        self.assertEqual(
+            resumed.original_batch_count,
+            result.original_batch_count,
+        )
+
+    def test_prefilter_retries_transient_failure_once(
+        self,
+    ) -> None:
+        text = (
+            "第一条 学校地址\n学校地址位于长沙市。\n"
+            "第二条 体检要求\n色盲不予录取。\n"
+        )
+
+        class FlakyPrefilter:
+            def __init__(self):
+                self.requests = []
+
+            def prefilter_units(self, request):
+                self.requests.append(request)
+                if len(self.requests) == 1:
+                    raise RuleModelUnavailable(
+                        "provider unavailable"
+                    )
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "route": "SAFE_SKIP",
+                            "confidence": 0.99,
+                            "reason_code": (
+                                "NO_ELIGIBILITY_CONTENT"
+                            ),
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        prefilter = FlakyPrefilter()
+        request = extraction_request(
+            text,
+            ScriptedUnitModel(irrelevant_response),
+        )
+        request = replace(
+            request,
+            prefilter_model=prefilter,
+            policy=replace(
+                request.policy,
+                prefilter_mode=PREFILTER_MODE_ENABLED,
+                prefilter_attestation_id="chre_prefilter_retry",
+                prefilter_max_units_per_request=32,
+                prefilter_repack_enabled=True,
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v3"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 2)
+        self.assertEqual(
+            [
+                request.attempt_index
+                for request in prefilter.requests
+            ],
+            [1, 2],
+        )
+        self.assertTrue(
+            any(
+                outcome.disposition_source
+                == PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE
+                for outcome in result.unit_outcomes
+            )
+        )
+
     def test_bounded_concurrency_preserves_order_context_and_results(
         self,
     ) -> None:

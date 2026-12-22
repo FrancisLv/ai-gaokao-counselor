@@ -339,6 +339,47 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
         self.assertEqual(hard["effective_route"], "EXTRACT")
         self.assertEqual(hard["effective_reason"], "HARD_CUE")
 
+    def test_safe_skip_reason_mismatch_downgrades_to_main(self) -> None:
+        unit = prefilter_input()
+        observation = MODULE.shadow_prefilter_observation(
+            unit,
+            MODULE.RulePrefilterDecision(
+                unit_id=unit.unit_id,
+                route="SAFE_SKIP",
+                confidence=0.99,
+                reason_code="HARD_CUE",
+            ),
+            prefilter_mode="ENABLED",
+            prefilter_attestation_id="chre_prefilter_abc",
+        )
+
+        self.assertEqual(
+            observation["proposed_route"],
+            "SAFE_SKIP",
+        )
+        self.assertEqual(
+            observation["effective_route"],
+            "EXTRACT",
+        )
+        self.assertFalse(observation["safe_skip_eligible"])
+        self.assertEqual(
+            observation["effective_reason"],
+            "PREFILTER_REASON_CODE_MISMATCH",
+        )
+
+    def test_activation_validates_prefilter_batch_size(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID",
+        ):
+            MODULE.activate_prefilter_policy(
+                "postgresql://unused",
+                policy_version="prefilter-invalid-batch",
+                prefilter_mode="DISABLED",
+                activated_by="prefilter-test",
+                prefilter_max_units_per_request=65,
+            )
+
     def test_low_confidence_and_forced_units_fall_back_to_main(self) -> None:
         low_unit = prefilter_input()
         low = MODULE.shadow_prefilter_observation(

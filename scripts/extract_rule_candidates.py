@@ -57,7 +57,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--target-release-id", required=True)
     parser.add_argument("--created-by", required=True)
-    parser.add_argument("--model-id", default="deepseek-v4-pro")
+    parser.add_argument("--model-id", default="deepseek-flash")
     parser.add_argument(
         "--limit",
         type=int,

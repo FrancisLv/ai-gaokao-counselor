@@ -89,9 +89,9 @@ PYTHONPATH=scripts:services/orchestrator:services/orchestrator/pb \
 
 真实评测必须显式传入 `--execute-real`，并同时提供 `--dsn`、`--llm-gateway` 和
 `--config-release-id`；缺任一参数立即失败关闭。默认配置 release 为
-`rel_charter_extract_2025_v22`，主模型路由使用 `deepseek-v4-pro`，预筛路由使用
-`deepseek-flash`，预筛以 `SHADOW` 模式运行，因此所有来源单元仍交给主模型，预筛只产生
-可核对的 `SAFE_SKIP` 建议。
+`rel_charter_extract_2025_v27`，主模型与预筛路由均使用 `deepseek-flash`
+（DeepSeek V4.1 Flash）；主模型 fallback 为 `deepseek-v4-pro`，预筛以 `SHADOW`
+模式运行，因此所有来源单元仍交给主模型，预筛只产生可核对的 `SAFE_SKIP` 建议。
 
 真实模式在调用任何模型前依次校验：
 

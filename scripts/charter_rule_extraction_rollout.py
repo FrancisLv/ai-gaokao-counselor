@@ -262,6 +262,8 @@ class NewBatchSelection:
     prefilter_schema_version: str = ""
     prefilter_route_version: str = ""
     prefilter_attestation_id: str = ""
+    prefilter_max_units_per_request: int = 12
+    prefilter_repack_enabled: bool = False
 
 
 def select_new_batch_version(
@@ -304,6 +306,22 @@ def select_new_batch_version(
     prefilter_attestation_id = str(
         policy.get("prefilter_attestation_id") or ""
     )
+    raw_prefilter_max_units = policy.get(
+        "prefilter_max_units_per_request",
+        12,
+    )
+    prefilter_max_units_per_request = int(
+        12
+        if raw_prefilter_max_units in (None, "")
+        else raw_prefilter_max_units
+    )
+    if not 1 <= prefilter_max_units_per_request <= 64:
+        raise ValueError(
+            "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID"
+        )
+    prefilter_repack_enabled = bool(
+        policy.get("prefilter_repack_enabled", False)
+    )
     if prefilter_mode != PREFILTER_MODE_DISABLED and not (
         prefilter_prompt_version
         and prefilter_schema_version
@@ -341,6 +359,10 @@ def select_new_batch_version(
             if prefilter_mode == PREFILTER_MODE_ENABLED
             else ""
         ),
+        prefilter_max_units_per_request=(
+            prefilter_max_units_per_request
+        ),
+        prefilter_repack_enabled=prefilter_repack_enabled,
     )
 
 
@@ -456,6 +478,8 @@ def _policy_payload(
     prefilter_schema_version: str = "",
     prefilter_route_version: str = "",
     prefilter_attestation_id: str = "",
+    prefilter_max_units_per_request: int = 12,
+    prefilter_repack_enabled: bool = False,
 ) -> dict[str, Any]:
     if mode not in ROLLOUT_MODES:
         raise ValueError(
@@ -469,6 +493,10 @@ def _policy_payload(
     normalized_prefilter_mode = validate_prefilter_mode(
         prefilter_mode
     )
+    if not 1 <= prefilter_max_units_per_request <= 64:
+        raise ValueError(
+            "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID"
+        )
     if normalized_prefilter_mode != PREFILTER_MODE_DISABLED and not (
         prefilter_prompt_version
         and prefilter_schema_version
@@ -503,6 +531,12 @@ def _policy_payload(
             prefilter_attestation_id.strip()
             if normalized_prefilter_mode == PREFILTER_MODE_ENABLED
             else None
+        ),
+        "prefilter_max_units_per_request": int(
+            prefilter_max_units_per_request
+        ),
+        "prefilter_repack_enabled": bool(
+            prefilter_repack_enabled
         ),
         "activated_by": activated_by,
         "eval_run_identity": dict(eval_run_identity),
@@ -541,6 +575,8 @@ def activate_rollout_policy(
     prefilter_schema_version: str = "",
     prefilter_route_version: str = "",
     prefilter_attestation_id: str = "",
+    prefilter_max_units_per_request: int = 12,
+    prefilter_repack_enabled: bool = False,
 ) -> dict[str, Any]:
     normalized_mode = str(mode or "").strip().upper()
     normalized_prefilter_mode = validate_prefilter_mode(
@@ -625,6 +661,10 @@ def activate_rollout_policy(
             prefilter_schema_version=prefilter_schema_version,
             prefilter_route_version=prefilter_route_version,
             prefilter_attestation_id=prefilter_attestation_id,
+            prefilter_max_units_per_request=(
+                prefilter_max_units_per_request
+            ),
+            prefilter_repack_enabled=prefilter_repack_enabled,
         )
         insert_policy_row(conn, payload)
         conn.commit()

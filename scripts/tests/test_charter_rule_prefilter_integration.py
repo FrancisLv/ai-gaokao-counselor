@@ -231,6 +231,8 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             prompt_version=RULE_PREFILTER_PROMPT_VERSION,
             schema_version=RULE_PREFILTER_SCHEMA_VERSION,
             route_version=RULE_PREFILTER_ROUTE_VERSION,
+            prefilter_max_units_per_request=32,
+            prefilter_repack_enabled=True,
         )
         self.assertEqual(enabled_policy["prefilter_mode"], "ENABLED")
         self.assertEqual(
@@ -238,6 +240,13 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             attestation["attestation_id"],
         )
         self.assertEqual(enabled_policy["batch_concurrency"], 4)
+        self.assertEqual(
+            enabled_policy["prefilter_max_units_per_request"],
+            32,
+        )
+        self.assertTrue(
+            enabled_policy["prefilter_repack_enabled"]
+        )
         self.assertEqual(
             enabled_policy["model_id"],
             "deepseek-v4-pro",

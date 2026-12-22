@@ -41,6 +41,21 @@ def load_script(name: str, path: Path):
 
 
 class CharterRuleExtractionRealEvalTests(unittest.TestCase):
+    def test_real_eval_expects_v41_flash_as_main_model(self) -> None:
+        real_module = load_script(
+            "charter_rule_extraction_real_eval_model_identity",
+            REAL_MODULE_PATH,
+        )
+
+        self.assertEqual(
+            real_module.DEFAULT_PRIMARY_MODEL,
+            "deepseek-flash",
+        )
+        self.assertEqual(
+            real_module.DEFAULT_CONFIG_RELEASE_ID,
+            "rel_charter_extract_2025_v27",
+        )
+
     def test_real_eval_principal_matches_gateway_adapter_identity(
         self,
     ) -> None:

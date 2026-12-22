@@ -2,11 +2,20 @@
 
 日期：2026-12-16
 
-**当前状态：已正式启用。** 测试环境 ACTIVE 策略为
+**当前状态（2026-12-22）：v2 预筛优化继续启用。** 验收环境当前 ACTIVE 策略为
+`rule_extract_2025_c4_deepseek_v41_flash_20261222`，配置 release
+`rel_charter_extract_2025_v27`；主抽取模型为 `deepseek-flash`，该策略继承 v2 预筛：
+`prefilter_mode=ENABLED`、预筛 Prompt/Schema v2、独立预筛批量 32、
+`prefilter_repack_enabled=true`，绑定预筛质量证明
+`chre_prefilter_9b4bc629a8b26c7f56f87dd5`。迁移 147 已应用，相关服务均已重启。
+
+**v1 启用记录（2026-12-16）：已正式启用。** 当时测试环境 ACTIVE 策略为
 `rule_extract_2025_c4_prefilter_enabled_20261216`，`prefilter_mode=ENABLED`，绑定预筛
 质量证明 `chre_prefilter_9e2247ad1e6e01a778d98a9d`。原 `SHADOW` 策略
 `rule_extract_2025_c4_prefilter_shadow_20261215` 已变为 `SUPERSEDED`。
 后续新创建的抽取批次才会使用 `SAFE_SKIP`，历史批次不受影响。
+
+> 本文第 1–5 节保留为 v1 启用历史；v2 的重新证明、配置和部署结果见第 6 节。
 
 ## 1. 审阅并签核 golden 草稿
 
@@ -141,3 +150,72 @@ Route rule-prefilter-deepseek-flash-v1
   `effective_route=SAFE_SKIP`、`disposition_source=PREFILTER_SAFE_SKIP_V1`，且不调用主模型；
 - 硬提示、上下文依赖、歧义、低置信和预筛失败仍必须回退主模型；
 - 历史批次的 `SHADOW` 观察和结果保持不变。
+
+## 6. v2 预筛优化的重新证明与启用（已完成）
+
+2026-12-22 已完成全部步骤，实际结果：
+
+- 正式配置 release：`rel_charter_extract_2025_v25`（`PUBLISHED`），保留历史
+  Prompt v5 / Schema v4 兼容，同时包含主抽取 v10 / Schema v7 与预筛 v2；
+- 真实 golden 评测：21 条全部通过，`hard_recall=1.0`、`high_risk_recall=1.0`、
+  证据/范围准确率 1.0，预筛 38 个 `SAFE_SKIP`、零漏判；评测证明
+  `chre_eval_6af88bf69842060dfec0a25b`；
+- 真实影子批次：东北大学
+  `507d39ba-3590-4179-bc0d-d5d6d86a54cf`，7 个 `SAFE_SKIP` 全部与主模型
+  `NOT_RELEVANT` 一致，规则/证据/提醒引用均为 0；影子证明
+  `chre_shadow_2f67b1e36cfa9f06ee96a9b7`；
+- 新预筛质量证明：`chre_prefilter_9b4bc629a8b26c7f56f87dd5`，激活门禁 `PASS`；
+- 正式 ACTIVE 策略：`rule_extract_2025_c4_prefilter_v2_repack_20261222`。
+
+Prompt/Schema v2 引入以下变化：
+
+- 预筛 Prompt `m8_rule_prefilter_units@v2`；
+- 预筛 Schema `m8_rule_prefilter_units_v2@v1`；
+- `SAFE_SKIP` 只允许 `reason_code=NO_ELIGIBILITY_CONTENT`；原因码不一致时只对问题单元
+  做一次单单元重试，仍失败则回退主模型；
+- rollout policy 独立设置 `prefilter_max_units_per_request`（优化策略计划使用 32）和
+  `prefilter_repack_enabled=true`。
+
+v1 的质量证明只绑定 Prompt/Schema v1，不得用来激活 v2。按以下顺序重新取得证明：
+
+1. 在目标环境应用迁移
+   `migrations/147_rule_extraction_prefilter_repack.sql`。旧策略默认保持
+   `prefilter_max_units_per_request=12`、`prefilter_repack_enabled=false`。
+2. 创建新的 `STAGING` 配置 release，复制当前历史配置并在其中注册 v2 Prompt 与
+   Schema。不得覆盖 v1，也不得直接修改已发布 release。
+3. 使用已签字 golden 重新执行真实模型评测，确认至少产生 `SAFE_SKIP` 候选，假跳过、
+   漏规则、漏证据均为 0，且没有截断或结构错误上升。
+4. 在新策略身份下执行真实影子批次并人工核对，确认重打包、上下文衔接和 v2 原因码
+   约束结果一致；不能复用 v1 的影子证明。
+5. 写入绑定 v2 Prompt/Schema/Route 的新预筛质量证明，再创建并激活新 rollout policy：
+   `prefilter_mode=ENABLED`、`prefilter_max_units_per_request=32`、
+   `prefilter_repack_enabled=true`，并绑定该新证明 ID。
+6. 新批次验收重点：
+   - 安全跳过后的主模型批组确实按原文顺序重打包；
+   - 重打包首单元仍使用原序列紧邻前一个单元的上下文；
+   - 原因码不一致时，日志只出现一个受影响单元的单单元重试；
+   - 原因码重试不占主模型恢复预算；
+   - 历史 v1 批次、检查点与 v1 证明保持不变。
+
+## 7. 下一版预筛 v3 启用清单（设计已确认，待实现）
+
+v3 的目标是把硬提示拆成阻断级 `BLOCKING` 与提示级 `HINT`，在保持零漏判的前提下
+减少“毕业证书、招生计划编制、退档说明、一般中外合作介绍”等无规则内容进入主模型。
+本轮仍使用 v2，不得在现有策略上原地修改。
+
+实现后应按以下顺序取得新的启用资格：
+
+1. 将硬提示盘点升级为 `hard-cues-v5`，并保留结构门禁不放宽；同步升级预筛 Prompt
+   为 `m8_rule_prefilter_units@v3`，Schema 保持
+   `m8_rule_prefilter_units_v2@v1`，置信度门槛保持 0.90。
+2. 保留 v0.5.1 不变，创建新的 `charter-rule-extraction-hunan-2025-v0.6.0`
+   修订数据集，补充弱提示、说明性内容和保留强限制的对照用例；由 Francis 签字后再
+   执行真实评测。
+3. 先以 `SHADOW` 策略运行新版本，使所有尚未被确定性逻辑直接处理的单元都获得预筛
+   观察；再运行真实影子批次，确认错误安全跳过、漏规则、漏证据均为 0。
+4. 核验效率：按预筛建议重打包后的主模型来源单元数、批次数或估算净成本至少一项较
+   v2 下降，并在现有批次诊断区域展示只读预筛效率摘要。
+5. 写入绑定新 Prompt/硬提示版本的预筛质量证明，再激活 `ENABLED` 策略。新策略下
+   `BLOCKING` 单元直接进入主模型，提示级和无提示单元先进入预筛模型。
+6. 新版本失败时先创建回退 v2 的新 policy；只有 v2 本身失效时才关闭预筛。跨批次预筛
+   缓存不在本期范围内。

@@ -85,6 +85,7 @@ func TestRuleRolesAllowPolicyFactsInPublicDocumentPromptVariables(t *testing.T) 
 			"candidate_plan":   "物理类|本科批|01|080901|计算机科学与技术|色盲色弱限报",
 			"units_json":       `[{"unit_id":"rsu_1","text":"色盲考生不得报考计算机科学与技术。"}]`,
 			"feedback_context": "审核员反馈：漏掉了色弱限制。",
+			"validation_feedback": "字段提示：色觉异常必须在 inherits_from 中包含“同”等原文承接词。",
 		},
 		TraceID: "trace-rule-extract-context",
 	}

@@ -59,10 +59,10 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         )
 
     def test_rule_units_schema_requires_one_structured_unit_result(self) -> None:
-        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v10")
+        self.assertEqual(MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION, "v11")
         self.assertEqual(
             MODULE.RULE_EXTRACT_UNITS_SCHEMA_KEY,
-            "m8_rule_extract_units_v7",
+            "m8_rule_extract_units_v8",
         )
         schema = MODULE.rule_extract_units_schema()
 
@@ -163,6 +163,10 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         )
         advisory_schema = unit_schema["properties"]["advisories"]["items"]
         self.assertEqual(
+            set(advisory_schema["properties"]["kind"]["enum"]),
+            {"HEALTH", "LANGUAGE"},
+        )
+        self.assertEqual(
             set(advisory_schema["properties"]["scope_basis"]["enum"]),
             {
                 "NAMED_MAJORS",
@@ -171,6 +175,10 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             },
         )
         self.assertIn("POLICY_SCOPED", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
+        self.assertIn(
+            "LANGUAGE 用于外语语种、英文教材、英语授课、双语教学等语言提醒",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM,
+        )
         self.assertIn("requirement", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
         self.assertIn("ALLOWED_VALUES", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
         self.assertIn("FORBIDDEN_VALUES", MODULE.RULE_EXTRACT_UNITS_SYSTEM)
@@ -198,7 +206,7 @@ class RuleUnitsSchemaTests(unittest.TestCase):
     ) -> None:
         self.assertEqual(
             MODULE.RULE_REEXTRACT_UNITS_PROMPT_VERSION,
-            "v11",
+            "v12",
         )
         self.assertIn(
             "MISSING_ADVISORY",

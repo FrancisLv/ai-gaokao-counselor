@@ -2,9 +2,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1.3 |
-| 状态 | 已实现（2026-12-18） |
-| 上游 | [PRD v1.3 FR-10](../prd.md)、[ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0064](../adr/0064-charter-rule-extraction-versioned-rollout.md)、[ADR-0082](../adr/0082-extraction-does-not-gate-on-plan-major-existence.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0099](../adr/0099-rule-extraction-truncation-and-feedback-retry.md)、[ADR-0100](../adr/0100-special-plan-scope-and-projection.md)、[ADR-0101](../adr/0101-academic-unit-rule-scope.md) |
+| 版本 | v1.5 |
+| 状态 | v1.4 已实现；v1.5 硬提示分级方案已确认，待实现（2026-12-22） |
+| 上游 | [PRD v1.3 FR-10](../prd.md)、[ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0064](../adr/0064-charter-rule-extraction-versioned-rollout.md)、[ADR-0082](../adr/0082-extraction-does-not-gate-on-plan-major-existence.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0099](../adr/0099-rule-extraction-truncation-and-feedback-retry.md)、[ADR-0100](../adr/0100-special-plan-scope-and-projection.md)、[ADR-0101](../adr/0101-academic-unit-rule-scope.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md) |
 | 关联 | [章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[资格规则契约](./eligibility-rules-contract.md)、[LLM Gateway 契约](./llm-gateway-contract.md) |
 
 ## 1. 目标与边界
@@ -133,11 +133,11 @@ Schema 拒绝与本地契约错误允许最多 2 次反馈重试，且每次请�
   携带具体 quote 反馈模型扩展为更长、唯一的原文片段，最多按 policy 反馈重试 2 次；
   不再因单个单元的歧义把整个原始批次连续二分。仍失败时才将对应子项记为
   `UNSUPPORTED`。
-- 新主抽取 Prompt 为 `m8_rule_extract_units@v10`，重抽 Prompt 为
-  `m8_rule_reextract_units@v11`，Schema 为
-  `m8_rule_extract_units_v7@v1`。v7 在 v6 的学校级特殊计划、省份范围和校内教学
-  单位范围之上，只新增显式继承引用的字段约定、原文存在性校验、唯一承接片段归一化
-  和字段级反馈；不在抽取阶段因某省招生计划缺少对应行而阻断，计划匹配统一留给省份投影。
+- 新主抽取 Prompt 为 `m8_rule_extract_units@v11`，重抽 Prompt 为
+  `m8_rule_reextract_units@v12`，Schema 为
+  `m8_rule_extract_units_v8@v1`。v8 在 v7 的显式继承引用、原文存在性校验、唯一承接
+  片段归一化和字段级反馈之上，将 advisory kind 正式扩展为 `HEALTH` / `LANGUAGE`；
+  不在抽取阶段因某省招生计划缺少对应行而阻断，计划匹配统一留给省份投影。
 
 单单元重抽 MUST 从不可变原文和解析结构工件重建并逐项校验单元身份，再恢复原始
 `excluded_plan_backed_subject_units` 计数；该计数是 `unit_snapshot_sha256` 的组成部分，
@@ -185,7 +185,7 @@ Prompt、Schema、模型、Skill 或规则候选契约。
 
 以下情况 MUST 产生 `EXTRACT`：
 
-- 命中版本化硬提示盘点；
+- 命中版本化硬提示盘点（v2 及以前为任意硬提示；v3 起仅阻断级硬提示，见 §4.3）；
 - 依赖上文、例外或跨单元专业范围；
 - 位于 V1 范围边界或存在分类歧义；
 - 预筛返回低置信、非法结构或调用失败。
@@ -214,6 +214,44 @@ Prompt、Schema、模型、Skill 或规则候选契约。
   `NOT_RELEVANT` 不被误标为预筛处置。
 - 关闭或升级预筛只创建新 policy，对之后创建的批次生效；旧批次及其检查点保持不变。
 
+### 4.1 独立批量、重打包与有界重试
+
+预筛批量与主模型批量 MUST 独立配置：
+
+- rollout policy 字段 `prefilter_max_units_per_request` 控制预筛每次最多提交的来源单元数，
+  默认 12，允许 1–64；旧策略迁移后保持 12，不受主模型 `max_units_per_request` 影响。
+- `max_units_per_request` 继续控制主模型每批最多处理的来源单元数。预筛上下文、主模型
+  上下文和最终归并顺序仍按原文顺序计算。
+- 新优化策略先在预筛阶段使用 32 个单元一批，不直接升到 64。预筛 Prompt
+  `m8_rule_prefilter_units@v2` 与 Schema `m8_rule_prefilter_units_v2@v1` 必须作为新
+  不可变身份注册，不能覆盖 v1。
+
+预筛后的主模型同批次重打包由 rollout policy 字段 `prefilter_repack_enabled` 控制，旧策略
+默认关闭：
+
+- 开启后，在当前抽取批次内先完成预筛；安全跳过单元不进入主模型，剩余需要主模型处理的
+  来源单元重新按原文顺序、以主模型 `max_units_per_request` 打包。
+- 重打包不得跨越抽取批次边界，不得改变预筛决定、规则语义、证据或最终归并顺序。
+- 重打包后每批首个必需单元的 `previous_context` MUST 取自原来源单元序列中紧邻的前一个
+  单元，即使该单元已安全跳过；不得以“前一个仍进入主模型的单元”替代。
+- 安全跳过决定随主模型批次检查点保存；已形成检查点的批次恢复时复用原决定。当前不新增
+  独立预筛检查点表；若批次在任何主模型检查点形成前中断，恢复时重新预筛缺失部分。
+
+预筛结果校验与恢复 MUST 满足：
+
+- `route=SAFE_SKIP` 时只允许 `reason_code=NO_ELIGIBILITY_CONTENT`；其他原因码必须使用
+  `EXTRACT`。该约束写入 Prompt 与 Schema description；当前供应商只使用
+  `json_object`，不在 Gateway 增加会导致整批提前失败的原生 `if/then`。
+- 一个单元返回 `SAFE_SKIP` 但原因码不一致时，不拒绝整个预筛块，也不立即丢失同块其他
+  安全跳过结果。抽取器对该单元以 `attempt_index=2` 发起一次独立单单元重试。
+- 重试返回合法 `SAFE_SKIP + NO_ELIGIBILITY_CONTENT` 时采用重试结果；否则保留原状态并
+  记录 `PREFILTER_REASON_CODE_MISMATCH`，该单元回退主模型。
+- 原因码单单元重试使用独立预筛重试预算，不得挤占主模型恢复额度。
+- 预筛超时、不可用或限流时，抽取器最多短暂退避后重试一次；失败调用退回预筛本次占用
+  的预算。非临时错误或第二次仍失败时，该块安全回退主模型。
+- 现有 v1 质量证明只绑定 Prompt/Schema v1。启用 Prompt/Schema v2、独立批量或重打包
+  前，必须重新运行已签字 golden 与真实影子核对并生成新的不可变预筛证明。
+
 影子切片只记录预筛路由，不把 `SAFE_SKIP` 应用于生产单元集合。预筛使用独立
 `rule_prefilter` 路由、Prompt 和只含 `unit_id / route / confidence / reason_code`
 的响应 Schema；影子观察保存模式、预筛版本、模型建议路由和实际执行路由。确定性门禁先
@@ -237,6 +275,82 @@ Gateway Schema 校验失败时 MUST 在调用审计的 `error_detail` 中保留�
 主模型恢复预算 MUST 至少保留 12 次最小余量，用于在结构化输出被输出 token 上限截断时
 继续二分或单条重试。已被确定性体检规则覆盖的单元在模型失败时 MUST NOT 再触发单条重试，
 由确定性规则补齐并把预算留给其他单元；成功完成的小批次不得消耗额外调用。
+
+### 4.2 预筛优化实测依据
+
+验收库启用预筛后的 8 个真实批次合计 389 个来源单元：29 个由确定性逻辑直接处置，
+360 个进入预筛阶段；其中 86 个被硬提示或确定性门禁直接送主模型，274 个实际调用预筛
+模型。预筛模型给出 173 个安全跳过，占预筛阶段 48.1%、占实际预筛模型输入 63.1%；
+最终 187 个来源单元进入主模型。
+
+优化前的初始主模型批组为 33 个，当前非空批组为 29 个，仅减少 12.1%。若在同一抽取
+批次内把 187 个剩余单元按 12 个重新打包，只需 19 个批组，较基线减少 42.4%。因此
+“提高安全跳过比例”必须同时解决固定批次边界造成的调用量浪费。
+
+同批样本中，白城师范学院最新批次有 76 个来源单元进入预筛阶段，53 个安全跳过
+（69.7%），23 个进入主模型；优化前仍需 5 次主模型调用，重打包后只需 2 次；预筛按
+12 个单元一批需 5 次，按 32 个单元一批只需 2 次。预筛调用成本约为主模型的 5.4%，
+但安全跳过单元只占相关批次原文总量的 33.4%，因此不能把 48.1% 的单元跳过率直接等同为
+相同比例的 token 节省。
+
+现有 v0.5.1 影子评测包含 38 次安全跳过，假跳过、漏规则和漏证据均为 0；启用批次中曾
+有 2 次预筛供应商临时失败，使 24 个单元退回主模型。模型给出 `EXTRACT` 的 58 个单元
+中最终有 50 个为 `NOT_RELEVANT`，19 个低置信单元最终也均为 `NOT_RELEVANT`。这些数据
+只用于识别改进方向，本轮不据此降低置信度阈值，也不修改硬提示词典或 Prompt 主体。
+
+### 4.3 硬提示分级与预筛效率优化
+
+北京理工大学 2025 年章程真实批次提供了下一阶段的直接依据：29 个来源单元中有 28 个
+进入预筛阶段，12 个被现有确定性门禁直接送主模型，16 个实际调用预筛模型。最终主模型
+处理 17 个单元，其中 15 个没有形成规则或提醒；这 15 个由 10 个门禁绕过单元和 5 个
+预筛模型 `EXTRACT` 单元组成。12 个门禁绕过单元也包含 1 条真实体检规则和 1 条语言
+风险提醒，因此不能把所有跳过权直接交给预筛模型。
+
+#### 4.3.1 硬提示强度
+
+硬提示盘点升级为 `hard-cues-v5`，每个线索区分阻断级 `BLOCKING` 与提示级 `HINT`：
+
+- `BLOCKING`：明确的不得报考/不予录取/不能录取、限报/限招/只招/仅招、单科成绩门槛，
+  以及明确的色觉/视力/听力/身高限制；性别或应届/往届状态只有与明确限制动作组合时
+  才升级为阻断级。
+- `HINT`：“退档”、单独“体检”、单独“毕业/毕业证书”、没有限制动作的性别描述和一般
+  特殊计划/中外合作介绍。它们不再单独强制主模型，由预筛模型结合原文语义判断。
+- 非正文角色、上下文依赖、V1 范围边界和歧义措辞本轮继续作为阻断门禁，不随词汇型
+  硬提示一起放宽。
+
+提示等级仅由确定性层保存和用于路由/审计，MUST NOT 写入预筛模型的 `units_json`；预筛
+模型继续只读取原文、章节路径和上下文，避免内部标签锚定判断。
+
+#### 4.3.2 模式与路由
+
+- `SHADOW` 模式下，所有尚未被确定性逻辑直接处置的来源单元都调用预筛模型，包括
+  阻断级单元；观察同时保存模型建议路由、最终生效路由和阻断覆盖原因。
+- `ENABLED` 模式下，阻断级硬提示和结构门禁单元直接进入主模型，不再调用预筛模型；
+  提示级和无提示单元先调用预筛模型。若模型对同时命中阻断级硬提示的单元建议
+  `SAFE_SKIP`，最终仍必须回退主模型，不得伪装成模型 `EXTRACT`。
+- 预筛 Prompt 升级为 `m8_rule_prefilter_units@v3`，响应 Schema 保持
+  `m8_rule_prefilter_units_v2@v1`；统一置信度门槛保持 `0.90`，不为提示级单独增加
+  阈值，也不通过降低门槛扩大安全跳过。
+- Prompt v3 只把“可能形成面向考生的报考资格条件、限制、禁止或风险提醒”的内容判为
+  `EXTRACT`。纯程序、机构职责、招生计划编制、录取体制、学费奖助、证书说明、入学后
+  管理和解释权等说明性内容，即使出现宽泛关键词，也可以判为 `SAFE_SKIP`。
+
+#### 4.3.3 证明、效率与回滚
+
+- 保留已签字 v0.5.1 不变，新建 `charter-rule-extraction-hunan-2025-v0.6.0`，补充
+  提示级硬提示、说明性内容和保守 `EXTRACT` 用例，以及真实体检、限制动作和语言提醒
+  对照用例；Francis 签字后才允许执行真实评测。
+- 新版本必须重新取得真实 golden 评测证明和真实影子证明，不能复用 v2 证明。
+- 启用门禁同时要求：错误安全跳过、漏规则、漏证据均为 0；在真实影子样本上，按预筛
+  建议重打包后的主模型来源单元数、主模型批次数或估算净成本至少一项下降。不得设一个
+  跨学校通用的固定节省比例。
+- 规则审核页现有批次诊断区域展示只读“预筛效率”摘要：来源单元总数、进入预筛阶段数、
+  阻断门禁数、安全跳过数、主模型处理数、打包后的主模型批次数、预筛/主模型费用和相对
+  无预筛的估算净节省。摘要从现有观察、检查点、批次计划和调用账本派生，不新增独立
+  领域账本或页面。
+- 新版本质量或效率不达标时，先创建新 rollout policy 回退到 v2 的 `hard-cues-v4` 与
+  Prompt v2；只有 v2 本身失效时才创建关闭预筛的策略。
+- 跨批次预筛缓存仍不在本期范围。
 
 ## 5. 验证与发布门禁
 

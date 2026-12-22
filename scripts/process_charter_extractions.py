@@ -323,7 +323,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--gateway", default="127.0.0.1:9001")
     parser.add_argument("--config-release-id", required=True)
     parser.add_argument("--created-by", required=True)
-    parser.add_argument("--model-id", default="deepseek-v4-pro")
+    parser.add_argument("--model-id", default="deepseek-flash")
     parser.add_argument(
         "--extraction-version",
         default=LEGACY_EXTRACTION_VERSION,
@@ -2194,6 +2194,8 @@ def process_charter_batch(
     prefilter_schema_version: str = "",
     prefilter_route_version: str = "",
     prefilter_attestation_id: str = "",
+    prefilter_max_units_per_request: int = 12,
+    prefilter_repack_enabled: bool = False,
     expected_extraction_skill_sha256: str = "",
     prompt_version: str = "",
     schema_version: str = "",
@@ -2481,6 +2483,12 @@ def process_charter_batch(
                         ),
                         prefilter_attestation_id=(
                             prefilter_attestation_id
+                        ),
+                        prefilter_max_units_per_request=(
+                            prefilter_max_units_per_request
+                        ),
+                        prefilter_repack_enabled=(
+                            prefilter_repack_enabled
                         ),
                         prompt_version=(
                             prompt_version
@@ -4582,6 +4590,24 @@ def process_pending_once(
                         )
                         if selection is not None
                         else ""
+                    ),
+                    prefilter_max_units_per_request=(
+                        getattr(
+                            selection,
+                            "prefilter_max_units_per_request",
+                            12,
+                        )
+                        if selection is not None
+                        else 12
+                    ),
+                    prefilter_repack_enabled=(
+                        getattr(
+                            selection,
+                            "prefilter_repack_enabled",
+                            False,
+                        )
+                        if selection is not None
+                        else False
                     ),
                     expected_extraction_skill_sha256=(
                         str(

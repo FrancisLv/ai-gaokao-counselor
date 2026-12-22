@@ -21,6 +21,20 @@ SPEC.loader.exec_module(MODULE)
 
 
 class RulePrefilterSeedTests(unittest.TestCase):
+    def test_rule_extract_uses_deepseek_v41_flash_with_pro_fallback(
+        self,
+    ) -> None:
+        route = MODULE.rule_extract_route_definition()
+
+        self.assertEqual(route[0], "rule_extract")
+        self.assertEqual(route[1], "rule-extract-deepseek-v1")
+        self.assertEqual(route[2], "deepseek-flash")
+        self.assertEqual(route[3], ["deepseek-v4-pro"])
+        self.assertEqual(route[4], 16384)
+        self.assertEqual(route[5], 120_000)
+        self.assertEqual(route[6], 2)
+        self.assertEqual(route[7], ("PUBLIC_DATA",))
+
     def test_prefilter_has_independent_prompt_schema_and_route(self) -> None:
         schema = MODULE.rule_prefilter_units_schema()
 
@@ -30,11 +44,11 @@ class RulePrefilterSeedTests(unittest.TestCase):
         )
         self.assertEqual(
             MODULE.RULE_PREFILTER_PROMPT_VERSION,
-            "v1",
+            "v2",
         )
         self.assertEqual(
             MODULE.RULE_PREFILTER_SCHEMA_KEY,
-            "m8_rule_prefilter_units_v1",
+            "m8_rule_prefilter_units_v2",
         )
         self.assertFalse(schema["additionalProperties"])
         unit_schema = schema["properties"]["units"]["items"]
@@ -50,6 +64,16 @@ class RulePrefilterSeedTests(unittest.TestCase):
         self.assertEqual(
             set(unit_schema["properties"]["route"]["enum"]),
             {"EXTRACT", "SAFE_SKIP"},
+        )
+        self.assertIn(
+            "route=SAFE_SKIP 时 reason_code 只能是",
+            MODULE.RULE_PREFILTER_SYSTEM,
+        )
+        self.assertIn(
+            "NO_ELIGIBILITY_CONTENT",
+            unit_schema["properties"]["reason_code"][
+                "description"
+            ],
         )
         self.assertFalse(unit_schema["additionalProperties"])
         self.assertNotIn("rules", unit_schema["properties"])

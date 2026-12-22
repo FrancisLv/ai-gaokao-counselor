@@ -206,6 +206,61 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                         }
                     )
 
+    def test_policy_prefilter_batch_and_repack_defaults_and_validation(
+        self,
+    ) -> None:
+        default_selection = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-prefilter-default",
+                "mode": "SOURCE_UNIT",
+            }
+        )
+        optimized_selection = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-prefilter-optimized",
+                "mode": "SOURCE_UNIT",
+                "prefilter_mode": "ENABLED",
+                "prefilter_prompt_version": "v2",
+                "prefilter_schema_version": "v1",
+                "prefilter_route_version": (
+                    "rule-prefilter-deepseek-flash-v1"
+                ),
+                "prefilter_attestation_id": "proof",
+                "prefilter_max_units_per_request": 32,
+                "prefilter_repack_enabled": True,
+            }
+        )
+
+        self.assertEqual(
+            default_selection.prefilter_max_units_per_request,
+            12,
+        )
+        self.assertFalse(
+            default_selection.prefilter_repack_enabled
+        )
+        self.assertEqual(
+            optimized_selection.prefilter_max_units_per_request,
+            32,
+        )
+        self.assertTrue(
+            optimized_selection.prefilter_repack_enabled
+        )
+        for invalid in (0, 65):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID",
+                ):
+                    MODULE.select_new_batch_version(
+                        {
+                            "policy_version": "rollout-invalid",
+                            "mode": "SOURCE_UNIT",
+                            "prefilter_max_units_per_request": (
+                                invalid
+                            ),
+                        }
+                    )
+
     def test_multiple_active_policies_fail_closed(self) -> None:
         with self.assertRaisesRegex(
             ValueError,

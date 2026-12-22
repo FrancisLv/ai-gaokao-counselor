@@ -23,8 +23,8 @@ from charter_rule_rollout_evidence import (
 
 RULE_PREFILTER_ROLE = "rule_prefilter"
 RULE_PREFILTER_PROMPT_KEY = "m8_rule_prefilter_units"
-RULE_PREFILTER_PROMPT_VERSION = "v1"
-RULE_PREFILTER_SCHEMA_KEY = "m8_rule_prefilter_units_v1"
+RULE_PREFILTER_PROMPT_VERSION = "v2"
+RULE_PREFILTER_SCHEMA_KEY = "m8_rule_prefilter_units_v2"
 RULE_PREFILTER_SCHEMA_VERSION = "v1"
 RULE_PREFILTER_ROUTE_VERSION = "rule-prefilter-deepseek-flash-v1"
 RULE_PREFILTER_VERSION = (
@@ -45,6 +45,8 @@ PREFILTER_MODES = {
 
 PREFILTER_MIN_CONFIDENCE = 0.90
 PREFILTER_ROUTES = {"EXTRACT", "SAFE_SKIP"}
+PREFILTER_SAFE_SKIP_REASON_CODE = "NO_ELIGIBILITY_CONTENT"
+PREFILTER_REASON_CODE_MISMATCH = "PREFILTER_REASON_CODE_MISMATCH"
 
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 _CONTEXT_DEPENDENCY = re.compile(
@@ -198,7 +200,9 @@ def shadow_prefilter_observation(
     if decision is None:
         effective_reason = forced_reason or "PREFILTER_UNAVAILABLE"
     elif not forced_reason and proposed_route == "SAFE_SKIP":
-        if confidence is not None and confidence < PREFILTER_MIN_CONFIDENCE:
+        if reason_code != PREFILTER_SAFE_SKIP_REASON_CODE:
+            effective_reason = PREFILTER_REASON_CODE_MISMATCH
+        elif confidence is not None and confidence < PREFILTER_MIN_CONFIDENCE:
             effective_reason = "LOW_CONFIDENCE"
         else:
             safe_skip_eligible = True
@@ -567,6 +571,8 @@ def activate_prefilter_policy(
     prompt_version: str = RULE_PREFILTER_PROMPT_VERSION,
     schema_version: str = RULE_PREFILTER_SCHEMA_VERSION,
     route_version: str = RULE_PREFILTER_ROUTE_VERSION,
+    prefilter_max_units_per_request: int | None = None,
+    prefilter_repack_enabled: bool | None = None,
 ) -> dict[str, Any]:
     mode = validate_prefilter_mode(prefilter_mode)
     if not policy_version.strip() or not activated_by.strip():
@@ -616,6 +622,13 @@ def activate_prefilter_policy(
         if mode == PREFILTER_MODE_ENABLED
         else None
     )
+    if (
+        prefilter_max_units_per_request is not None
+        and not 1 <= prefilter_max_units_per_request <= 64
+    ):
+        raise ValueError(
+            "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID"
+        )
     with psycopg.connect(
         dsn,
         row_factory=dict_row,
@@ -643,6 +656,15 @@ def activate_prefilter_policy(
                 "CHARTER_RULE_PREFILTER_POLICY_ALREADY_EXISTS"
             )
         supersede_active_policy(conn, str(active["policy_version"]))
+        overrides: dict[str, Any] = {}
+        if prefilter_max_units_per_request is not None:
+            overrides["prefilter_max_units_per_request"] = int(
+                prefilter_max_units_per_request
+            )
+        if prefilter_repack_enabled is not None:
+            overrides["prefilter_repack_enabled"] = bool(
+                prefilter_repack_enabled
+            )
         payload = policy_payload_from_active(
             active,
             policy_version=policy_version,
@@ -652,6 +674,7 @@ def activate_prefilter_policy(
             prefilter_schema_version=resolved_schema_version,
             prefilter_route_version=resolved_route_version,
             prefilter_attestation_id=resolved_attestation_id,
+            **overrides,
         )
         insert_policy_row(conn, payload)
         row = conn.execute(
@@ -663,6 +686,8 @@ def activate_prefilter_policy(
                    prefilter_mode, prefilter_prompt_version,
                    prefilter_schema_version, prefilter_route_version,
                    prefilter_attestation_id,
+                   prefilter_max_units_per_request,
+                   prefilter_repack_enabled,
                    predecessor_policy_version, status
             FROM charter_rule_extraction_rollout_policy
             WHERE policy_version = %s

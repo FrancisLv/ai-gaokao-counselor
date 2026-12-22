@@ -245,7 +245,7 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         result = self._extract(request)
 
         self.assertTrue(result.succeeded)
-        self.assertEqual(len(prefilter.requests), 2)
+        self.assertEqual(len(prefilter.requests), 1)
         self.assertEqual(len(main.requests), 2)
         self.assertEqual(
             reporter.started_calls,
@@ -323,6 +323,244 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
             result.prefilter_observations[0]["effective_reason"],
             "PREFILTER_UNAVAILABLE",
         )
+
+    def test_prefilter_reason_mismatch_retries_only_affected_unit(
+        self,
+    ) -> None:
+        units = [
+            make_unit(
+                "rsu_000000000000000000000001",
+                "学校地址位于长沙市。",
+            ),
+            make_unit(
+                "rsu_000000000000000000000002",
+                "学校联系电话为12345678。",
+            ),
+            make_unit(
+                "rsu_000000000000000000000003",
+                "学校设有奖学金。",
+            ),
+        ]
+        main = ScriptedMainModel()
+
+        def respond(request):
+            wrong_unit_id = None
+            if request.attempt_index == 1:
+                wrong_unit_id = request.units[0].unit_id
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "route": "SAFE_SKIP",
+                        "confidence": 0.99,
+                        "reason_code": (
+                            "HARD_CUE"
+                            if unit.unit_id == wrong_unit_id
+                            else "NO_ELIGIBILITY_CONTENT"
+                        ),
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        prefilter = ScriptedPrefilterModel(respond)
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=2,
+                prefilter_attestation_id=(
+                    "chre_prefilter_reason_retry"
+                ),
+                prefilter_max_units_per_request=32,
+                prefilter_repack_enabled=False,
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 2)
+        self.assertEqual(
+            [request.attempt_index for request in prefilter.requests],
+            [1, 2],
+        )
+        self.assertEqual(
+            [len(request.units) for request in prefilter.requests],
+            [3, 1],
+        )
+        self.assertEqual(
+            prefilter.requests[1].units[0].unit_id,
+            prefilter.requests[0].units[0].unit_id,
+        )
+        self.assertEqual(main.requests, [])
+        self.assertTrue(
+            all(
+                observation["effective_route"] == "SAFE_SKIP"
+                for observation in result.prefilter_observations
+            )
+        )
+
+    def test_prefilter_reason_mismatch_falls_back_when_retry_is_invalid(
+        self,
+    ) -> None:
+        units = [
+            make_unit(
+                "rsu_000000000000000000000011",
+                "学校地址位于长沙市。",
+            ),
+            make_unit(
+                "rsu_000000000000000000000012",
+                "学校联系电话为12345678。",
+            ),
+        ]
+        main = ScriptedMainModel()
+
+        def respond(request):
+            wrong_unit_id = request.units[0].unit_id
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "route": "SAFE_SKIP",
+                        "confidence": 0.99,
+                        "reason_code": (
+                            "HARD_CUE"
+                            if unit.unit_id == wrong_unit_id
+                            else "NO_ELIGIBILITY_CONTENT"
+                        ),
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        prefilter = ScriptedPrefilterModel(respond)
+        request = build_request(
+            units,
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                prefilter_attestation_id=(
+                    "chre_prefilter_reason_retry"
+                ),
+                prefilter_max_units_per_request=32,
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 2)
+        self.assertEqual(prefilter.requests[1].attempt_index, 2)
+        self.assertEqual(len(prefilter.requests[1].units), 1)
+        main_unit_ids = {
+            unit.unit_id
+            for request in main.requests
+            for unit in request.units
+        }
+        self.assertEqual(
+            main_unit_ids,
+            {prefilter.requests[1].units[0].unit_id},
+        )
+        observations = {
+            item["unit_id"]: item
+            for item in result.prefilter_observations
+        }
+        fallback_id = prefilter.requests[1].units[0].unit_id
+        self.assertEqual(
+            observations[fallback_id]["effective_route"],
+            "EXTRACT",
+        )
+        self.assertEqual(
+            observations[fallback_id]["effective_reason"],
+            "PREFILTER_REASON_CODE_MISMATCH",
+        )
+
+    def test_reason_retry_does_not_consume_main_recovery_budget(
+        self,
+    ) -> None:
+        unit = make_unit(
+            "rsu_000000000000000000000021",
+            "学校地址位于长沙市。",
+        )
+
+        class FlakyMainModel:
+            def __init__(self):
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                if len(self.requests) == 1:
+                    raise MODULE.RuleModelSchemaRejected(
+                        "first response rejected"
+                    )
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "与资格规则无关。",
+                        }
+                    ]
+                }
+
+        def respond(request):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "route": "SAFE_SKIP",
+                        "confidence": 0.99,
+                        "reason_code": "HARD_CUE",
+                    }
+                ]
+            }
+
+        main = FlakyMainModel()
+        prefilter = ScriptedPrefilterModel(respond)
+        request = build_request(
+            [unit],
+            main_model=main,
+            prefilter_model=prefilter,
+            prefilter_mode=PREFILTER_MODE_ENABLED,
+        )
+        request = replace(
+            request,
+            policy=replace(
+                request.policy,
+                max_units_per_request=1,
+                model_attempt_min_headroom=1,
+                model_attempt_headroom_ratio=0.0,
+                max_singleton_attempts=2,
+                prefilter_attestation_id=(
+                    "chre_prefilter_reason_retry"
+                ),
+                prefilter_max_units_per_request=32,
+            ),
+        )
+
+        result = self._extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter.requests), 2)
+        self.assertEqual(
+            [request.attempt_index for request in prefilter.requests],
+            [1, 2],
+        )
+        self.assertEqual(len(main.requests), 2)
+        self.assertEqual(result.unit_outcomes[0].disposition, "NOT_RELEVANT")
 
     def test_shadow_records_safe_skip_but_still_sends_all_to_main(
         self,
@@ -422,7 +660,7 @@ class CharterRulePrefilterExtractionTests(unittest.TestCase):
         self.assertEqual(
             result.prefilter_observations[0]["prefilter_version"],
             "m8_rule_prefilter_units@custom-prompt-v2/"
-            "m8_rule_prefilter_units_v1@custom-schema-v3/"
+            "m8_rule_prefilter_units_v2@custom-schema-v3/"
             "custom-route-v4",
         )
 
