@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from charter_rule_extraction_rollout import (  # noqa: E402
     NewBatchSelection,
     select_new_batch_version,
 )
+from charter_rule_policy_store import load_policy_row  # noqa: E402
 from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_SHADOW,
     RULE_PREFILTER_PROMPT_VERSION,
@@ -41,23 +43,9 @@ from charter_rule_source_units import (  # noqa: E402
 from process_charter_extractions import (  # noqa: E402
     load_import_items,
     process_charter_batch,
+    release_extraction_pending_lock,
+    try_acquire_extraction_pending_lock,
 )
-
-
-ADVISORY_LOCK_NAME = "charter-extraction-pending-v1"
-POLICY_SELECT = """
-SELECT policy_version, status, mode, extraction_version,
-       prompt_version, schema_version, unitization_version,
-       hard_cue_inventory_version, model_id,
-       extraction_skill_sha256, batch_concurrency,
-       prefilter_mode, prefilter_prompt_version,
-       prefilter_schema_version, prefilter_route_version,
-       prefilter_attestation_id,
-       prefilter_max_units_per_request,
-       prefilter_repack_enabled, eval_run_identity
-FROM charter_rule_extraction_rollout_policy
-WHERE policy_version = %s
-"""
 
 
 def validate_isolated_shadow_policy(
@@ -229,13 +217,10 @@ def load_policy_by_version(
     conn,
     policy_version: str,
 ) -> dict[str, Any]:
-    row = conn.execute(
-        POLICY_SELECT,
-        (policy_version,),
-    ).fetchone()
+    row = load_policy_row(conn, policy_version)
     if row is None:
         raise ValueError("CHARTER_RULE_SHADOW_POLICY_NOT_FOUND")
-    return dict(row)
+    return row
 
 
 def _batch_ids_from_result(
@@ -252,6 +237,91 @@ def _batch_ids_from_result(
             if batch_id:
                 batch_ids.add(batch_id)
     return sorted(batch_ids)
+
+
+@contextmanager
+def _pending_extraction_lock(conn):
+    if not try_acquire_extraction_pending_lock(conn):
+        raise RuntimeError("EXTRACTION_ALREADY_RUNNING")
+    try:
+        yield
+    finally:
+        release_extraction_pending_lock(conn)
+
+
+def _require_published_config_release(
+    conn,
+    config_release_id: str,
+) -> None:
+    release_row = conn.execute(
+        """
+        SELECT status
+        FROM release
+        WHERE release_id = %s
+        """,
+        (config_release_id,),
+    ).fetchone()
+    if (
+        release_row is None
+        or release_row["status"] != "PUBLISHED"
+    ):
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_CONFIG_RELEASE_NOT_PUBLISHED"
+        )
+
+
+def _require_active_policy_snapshot(conn) -> dict[str, Any]:
+    snapshot = load_active_policy_snapshot(conn)
+    if snapshot is None:
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_ACTIVE_POLICY_MISSING"
+        )
+    return snapshot
+
+
+def _process_isolated_shadow_batch(
+    dsn: str,
+    *,
+    llm_gateway: str,
+    pending: list[dict[str, Any]],
+    arguments: Mapping[str, Any],
+    process_fn: Callable[..., Mapping[str, Any]],
+    open_channel: Callable[..., Any],
+) -> dict[str, Any]:
+    with open_channel(llm_gateway) as channel:
+        stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
+        return dict(
+            process_fn(
+                dsn,
+                pending,
+                stub=stub,
+                **arguments,
+            )
+        )
+
+
+def _shadow_run_summary(
+    *,
+    policy_version: str,
+    config_release_id: str,
+    import_id: str,
+    active_before: Mapping[str, Any],
+    active_after: Mapping[str, Any] | None,
+    result: Mapping[str, Any],
+) -> dict[str, Any]:
+    batch_ids = _batch_ids_from_result(result)
+    return {
+        "policy_version": policy_version,
+        "config_release_id": config_release_id,
+        "import_id": import_id,
+        "active_policy_before": dict(active_before),
+        "active_policy_after": (
+            dict(active_after) if active_after is not None else None
+        ),
+        "batch_id": batch_ids[0] if len(batch_ids) == 1 else "",
+        "batch_ids": batch_ids,
+        "result": dict(result),
+    }
 
 
 def run_isolated_shadow_batch(
@@ -278,33 +348,12 @@ def run_isolated_shadow_batch(
         row_factory=dict_row,
         autocommit=True,
     ) as conn:
-        locked_row = conn.execute(
-            """
-            SELECT pg_try_advisory_lock(
-                hashtextextended(%s, 0)
-            ) AS locked
-            """,
-            (ADVISORY_LOCK_NAME,),
-        ).fetchone()
-        if not locked_row or not locked_row["locked"]:
-            raise RuntimeError("EXTRACTION_ALREADY_RUNNING")
-        try:
-            release_row = conn.execute(
-                """
-                SELECT status
-                FROM release
-                WHERE release_id = %s
-                """,
-                (config_release_id,),
-            ).fetchone()
-            if (
-                release_row is None
-                or release_row["status"] != "PUBLISHED"
-            ):
-                raise ValueError(
-                    "CHARTER_RULE_SHADOW_CONFIG_RELEASE_NOT_PUBLISHED"
-                )
-            active_before = load_active_policy_snapshot(conn)
+        with _pending_extraction_lock(conn):
+            _require_published_config_release(
+                conn,
+                config_release_id,
+            )
+            active_before = _require_active_policy_snapshot(conn)
             policy = load_policy_by_version(conn, policy_version)
             arguments = build_isolated_shadow_batch_arguments(
                 policy,
@@ -316,42 +365,26 @@ def run_isolated_shadow_batch(
                 raise ValueError(
                     "CHARTER_RULE_SHADOW_IMPORT_EMPTY"
                 )
-            with open_channel(llm_gateway) as channel:
-                stub = llmgw_pb2_grpc.LLMGatewayStub(channel)
-                result = dict(
-                    process_fn(
-                        dsn,
-                        pending,
-                        stub=stub,
-                        **arguments,
-                    )
-                )
+            result = _process_isolated_shadow_batch(
+                dsn,
+                llm_gateway=llm_gateway,
+                pending=pending,
+                arguments=arguments,
+                process_fn=process_fn,
+                open_channel=open_channel,
+            )
             active_after = load_active_policy_snapshot(conn)
             ensure_active_policy_unchanged(
                 active_before,
                 active_after,
             )
-            batch_ids = _batch_ids_from_result(result)
-            return {
-                "policy_version": policy_version,
-                "config_release_id": config_release_id,
-                "import_id": import_id,
-                "active_policy_before": active_before,
-                "active_policy_after": active_after,
-                "batch_id": (
-                    batch_ids[0] if len(batch_ids) == 1 else ""
-                ),
-                "batch_ids": batch_ids,
-                "result": result,
-            }
-        finally:
-            conn.execute(
-                """
-                SELECT pg_advisory_unlock(
-                    hashtextextended(%s, 0)
-                )
-                """,
-                (ADVISORY_LOCK_NAME,),
+            return _shadow_run_summary(
+                policy_version=policy_version,
+                config_release_id=config_release_id,
+                import_id=import_id,
+                active_before=active_before,
+                active_after=active_after,
+                result=result,
             )
 
 

@@ -77,6 +77,24 @@ def load_active_policy_row(conn, *, for_update: bool = False) -> dict[str, Any] 
     return dict(rows[0])
 
 
+def load_policy_row(
+    conn,
+    policy_version: str,
+) -> dict[str, Any] | None:
+    normalized = str(policy_version or "").strip()
+    if not normalized:
+        return None
+    row = conn.execute(
+        f"""
+        SELECT {", ".join(POLICY_COLUMNS)}
+        FROM charter_rule_extraction_rollout_policy
+        WHERE policy_version = %s
+        """,
+        (normalized,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
 def supersede_active_policy(conn, policy_version: str) -> None:
     conn.execute(
         """

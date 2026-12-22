@@ -13709,3 +13709,21 @@ policy，运行新的真实影子批次，完成阻断门禁与安全跳过核�
 - 验证：新增运行的 9 项定向测试通过；`make py-check py-test` 通过（orchestrator
   528 项、脚本测试 524 项，真实库用例按离线跳过）；`make build check test` 通过；
   真实影子批次退出码 0。
+
+## 439. 预筛 v3 影子验收审查修复
+
+**日期与范围**：2026-12-22。修复 Ticket #111 双轴代码审查提出的实现质量问题；
+本次不修改数据库、不可变证明或真实影子批次记录，也不改变 ACTIVE policy。
+
+- 将后台 worker 的 `charter-extraction-pending-v1` advisory lock 提取为
+  `EXTRACTION_PENDING_LOCK_NAME` 与获取/释放 helper，由常规 worker 和隔离影子运行器
+  共同复用，避免两处锁名称漂移导致并发互斥失效。
+- 在 policy store 新增按版本加载的 `load_policy_row`，统一使用 `POLICY_COLUMNS`；
+  影子运行器删除重复的 policy 字段列表。
+- 将隔离运行拆分为锁控制、配置 release 校验、ACTIVE policy 快照校验、批次执行和
+  结果汇总 helper；在调用模型前先确认存在 ACTIVE policy，并保持运行前后完整快照比对。
+- 补充隔离运行器失败与成功路径测试：锁争用、缺少 ACTIVE policy、配置 release 未发布、
+  执行异常仍解锁、执行期间 ACTIVE policy 变更、成功返回 batch_id、按版本 policy 加载。
+
+验证：影子运行器定向测试 16 项通过；`test_process_charter_extractions` 53 项回归
+通过；`make py-check py-test` 531 项通过，34 项真实库用例按离线模式跳过。
