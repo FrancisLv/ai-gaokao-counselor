@@ -74,6 +74,14 @@ def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
         "partition_policy_version",
         "case_partitions",
         "evaluation_stage",
+        "prompt_key",
+        "schema_key",
+        "prefilter_prompt_key",
+        "prefilter_prompt_version",
+        "prefilter_schema_key",
+        "prefilter_schema_version",
+        "prefilter_route_version",
+        "prefilter_min_confidence",
     ):
         if key in manifest:
             identity[key] = manifest.get(key)

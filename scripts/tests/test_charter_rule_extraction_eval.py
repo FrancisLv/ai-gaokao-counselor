@@ -58,6 +58,18 @@ DATASET_V051 = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.5.1-draft"
 )
+DATASET_V051_SIGNED = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.5.1"
+)
+DATASET_V06 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.6.0"
+)
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
     ROOT
@@ -570,6 +582,372 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         self.assertEqual(
             report["gate_status"],
             "BLOCKED_PENDING_SIGNOFF",
+        )
+
+    def test_v051_signed_dataset_remains_unchanged(self) -> None:
+        dataset = MODULE.load_dataset(DATASET_V051_SIGNED)
+
+        self.assertEqual(
+            dataset.manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.5.1",
+        )
+        self.assertEqual(
+            dataset.manifest["owner_status"],
+            "SIGNED_OFF",
+        )
+        self.assertEqual(
+            dataset.cases_sha256,
+            "956ce2a8a9a38c56db3503668a1d165fff9c2ad5b9f1d3f871a619d8f810d395",
+        )
+        self.assertEqual(
+            dataset.dataset_sha256,
+            "97407d4f4ede15fb85c4f60275c015683d60ee61583d09c6ac47d28a4d4f497e",
+        )
+
+    def test_v06_candidate_declares_prefilter_v3_identity_and_coverage(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V06)
+        manifest = dataset.manifest
+        cases_by_id = {
+            case["case_id"]: case for case in dataset.cases
+        }
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.6.0",
+        )
+        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertTrue(manifest["immutable"])
+        self.assertEqual(manifest["case_count"], 33)
+        self.assertEqual(manifest["document_count"], 33)
+        self.assertEqual(
+            manifest["evaluation_stage"],
+            "SCHOOL_LEVEL_RULE_EXTRACTION",
+        )
+        self.assertEqual(
+            manifest["prompt_key"],
+            "m8_rule_extract_units",
+        )
+        self.assertEqual(manifest["prompt_version"], "v11")
+        self.assertEqual(
+            manifest["schema_key"],
+            "m8_rule_extract_units_v8",
+        )
+        self.assertEqual(manifest["schema_version"], "v1")
+        self.assertEqual(
+            manifest["hard_cue_inventory_version"],
+            "hard-cues-v5",
+        )
+        self.assertEqual(
+            manifest["prefilter_prompt_key"],
+            "m8_rule_prefilter_units",
+        )
+        self.assertEqual(
+            manifest["prefilter_prompt_version"],
+            "v3",
+        )
+        self.assertEqual(
+            manifest["prefilter_schema_key"],
+            "m8_rule_prefilter_units_v2",
+        )
+        self.assertEqual(
+            manifest["prefilter_schema_version"],
+            "v1",
+        )
+        self.assertEqual(
+            manifest["prefilter_route_version"],
+            "rule-prefilter-deepseek-flash-v1",
+        )
+        self.assertEqual(manifest["prefilter_min_confidence"], 0.9)
+
+        identity = MODULE.dataset_identity(manifest)
+        for key in (
+            "prompt_key",
+            "schema_key",
+            "prefilter_prompt_key",
+            "prefilter_prompt_version",
+            "prefilter_schema_key",
+            "prefilter_schema_version",
+            "prefilter_route_version",
+            "prefilter_min_confidence",
+        ):
+            self.assertEqual(identity[key], manifest[key], msg=key)
+
+        partitions = manifest["case_partitions"]
+        self.assertEqual(
+            {
+                partition: sum(
+                    value == partition
+                    for value in partitions.values()
+                )
+                for partition in ("DEBUG", "HOLDOUT")
+            },
+            {"DEBUG": 22, "HOLDOUT": 11},
+        )
+        required_new_ids = {
+            "prefilter-023-graduation-certificate-notice",
+            "prefilter-024-admission-plan-drafting",
+            "prefilter-025-admission-system",
+            "prefilter-026-transfer-process",
+            "prefilter-027-cooperation-program-intro",
+            "prefilter-028-post-enrollment-health-recheck",
+            "prefilter-029-ambiguous-principle-conservative",
+            "prefilter-030-color-vision-restriction",
+            "prefilter-031-gender-restriction",
+            "prefilter-032-graduate-status-restriction",
+            "prefilter-033-single-subject-score-threshold",
+            "prefilter-034-language-advisory-protected",
+        }
+        self.assertTrue(required_new_ids <= set(cases_by_id))
+
+        tags = {
+            tag
+            for case in dataset.cases
+            for tag in case.get("tags", [])
+        }
+        self.assertTrue(
+            set(manifest["required_coverage_tags"]) <= tags
+        )
+        self.assertTrue(
+            {
+                "prefilter_explanatory_safe_skip",
+                "prefilter_ambiguous_conservative_extract",
+                "prefilter_color_vision_protection",
+                "prefilter_gender_restriction_protection",
+                "prefilter_graduate_status_protection",
+                "prefilter_single_subject_score_protection",
+                "prefilter_language_advisory_protection",
+            }
+            <= tags
+        )
+
+        for case_id in required_new_ids:
+            case = cases_by_id[case_id]
+            self.assertTrue(case.get("source_text"))
+            self.assertTrue(case.get("expected_units"))
+            self.assertEqual(
+                {"categories", "provinces", "batches", "plan_rows"}
+                & set(case),
+                set(),
+            )
+            self.assertIn(partitions[case_id], {"DEBUG", "HOLDOUT"})
+            self.assertIn(
+                case.get("criticality"),
+                {"NORMAL", "CRITICAL"},
+            )
+
+        language_case = cases_by_id[
+            "prefilter-034-language-advisory-protected"
+        ]
+        self.assertEqual(
+            language_case["expected_units"],
+            [
+                {
+                    "text_contains": "英语授课",
+                    "disposition": "ADVISORY",
+                }
+            ],
+        )
+        self.assertEqual(language_case["expected_rules"], [])
+        advisory_response = language_case[
+            "scripted_model_responses"
+        ]["units"]["英语授课"]
+        self.assertEqual(
+            advisory_response["disposition"],
+            "ADVISORY",
+        )
+        self.assertEqual(
+            advisory_response["advisories"][0]["kind"],
+            "LANGUAGE",
+        )
+        graduate_case = cases_by_id[
+            "prefilter-032-graduate-status-restriction"
+        ]
+        self.assertEqual(
+            {
+                item["text_contains"]
+                for item in graduate_case["expected_units"]
+            },
+            {
+                "临床医学专业只招收普通高中应届毕业生",
+                "护理学专业只招收普通高中往届毕业生",
+            },
+        )
+
+    def test_v06_fixture_safe_skips_explanatory_content_and_protects_strong_limits(
+        self,
+    ) -> None:
+        safe_markers = (
+            "颁发毕业证书",
+            "编制分省分专业招生计划",
+            "招生工作领导小组",
+            "服从专业调剂",
+            "合作举办中外合作办学项目",
+            "统一组织体检复查",
+        )
+        protected_markers = (
+            "原则上",
+            "色弱考生不能录取",
+            "航海技术专业只招男生",
+            "临床医学专业只招收普通高中应届毕业生",
+            "护理学专业只招收普通高中往届毕业生",
+            "软件工程专业英语单科成绩不低于120分",
+            "英语授课",
+        )
+        seen_prefilter_texts: list[str] = []
+        seen_rule_texts: list[str] = []
+
+        class V3PrefilterFixture:
+            def prefilter_units(self, request):
+                seen_prefilter_texts.extend(
+                    unit.text for unit in request.units
+                )
+                units = []
+                for unit in request.units:
+                    safe = any(
+                        marker in unit.text
+                        for marker in safe_markers
+                    )
+                    units.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "route": (
+                                "SAFE_SKIP"
+                                if safe
+                                else "EXTRACT"
+                            ),
+                            "confidence": 0.99,
+                            "reason_code": (
+                                "NO_ELIGIBILITY_CONTENT"
+                                if safe
+                                else "ELIGIBILITY_CONTENT"
+                            ),
+                        }
+                    )
+                return {"units": units}
+
+        class CapturingRuleModel:
+            def __init__(self, script):
+                self.inner = MODULE.ScriptedSourceUnitModel(script)
+
+            def extract_units(self, request):
+                seen_rule_texts.extend(
+                    unit.text for unit in request.units
+                )
+                return self.inner.extract_units(request)
+
+        dataset = MODULE.load_dataset(DATASET_V06)
+        enabled_policy = {
+            "prefilter_mode": "ENABLED",
+            "prefilter_prompt_version": (
+                RULE_PREFILTER_PROMPT_VERSION
+            ),
+            "prefilter_schema_version": (
+                RULE_PREFILTER_SCHEMA_VERSION
+            ),
+            "prefilter_route_version": (
+                RULE_PREFILTER_ROUTE_VERSION
+            ),
+            "prefilter_attestation_id": (
+                "fixture:v0.6.0-prefilter-attestation"
+            ),
+        }
+        report = MODULE.evaluate_dataset(
+            dataset,
+            rule_model_factory=lambda case: CapturingRuleModel(
+                case.get("scripted_model_responses") or {}
+            ),
+            prefilter_model_factory=lambda _case: V3PrefilterFixture(),
+            prefilter_policy=enabled_policy,
+        )
+
+        self.assertEqual(report["failed_case_ids"], [])
+        self.assertEqual(report["metrics"]["hard_recall"], 1.0)
+        self.assertEqual(report["metrics"]["high_risk_recall"], 1.0)
+        self.assertEqual(report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
+        self.assertTrue(report["prefilter"]["zero_miss"])
+        self.assertEqual(
+            report["prefilter"]["false_safe_skip_count"],
+            0,
+        )
+        self.assertEqual(
+            report["prefilter"]["missed_rule_count"],
+            0,
+        )
+        self.assertEqual(
+            report["prefilter"]["missed_evidence_count"],
+            0,
+        )
+        self.assertEqual(
+            report["prefilter"]["proposed_safe_skip_count"],
+            len(safe_markers),
+        )
+
+        for marker in safe_markers:
+            self.assertTrue(
+                any(marker in text for text in seen_prefilter_texts),
+                msg=marker,
+            )
+            self.assertFalse(
+                any(marker in text for text in seen_rule_texts),
+                msg=marker,
+            )
+        for marker in protected_markers:
+            self.assertTrue(
+                any(marker in text for text in seen_rule_texts),
+                msg=marker,
+            )
+        for marker in protected_markers[:-1]:
+            self.assertFalse(
+                any(marker in text for text in seen_prefilter_texts),
+                msg=marker,
+            )
+        self.assertTrue(
+            any("英语授课" in text for text in seen_prefilter_texts)
+        )
+
+        class AlwaysSafeSkip:
+            def prefilter_units(self, request):
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "route": "SAFE_SKIP",
+                            "confidence": 0.99,
+                            "reason_code": (
+                                "NO_ELIGIBILITY_CONTENT"
+                            ),
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        shadow_report = MODULE.evaluate_dataset(
+            dataset,
+            prefilter_model_factory=lambda _case: AlwaysSafeSkip(),
+            prefilter_policy=self._prefilter_policy(),
+        )
+        self.assertFalse(shadow_report["prefilter"]["zero_miss"])
+        self.assertGreaterEqual(
+            shadow_report["prefilter"]["false_safe_skip_count"],
+            5,
+        )
+        false_skip_cases = {
+            result["case_id"]
+            for result in shadow_report["case_results"]
+            if result.get("prefilter")
+            and result["prefilter"]["false_safe_skip_count"] > 0
+        }
+        self.assertTrue(
+            {
+                "prefilter-030-color-vision-restriction",
+                "prefilter-031-gender-restriction",
+                "prefilter-032-graduate-status-restriction",
+                "prefilter-033-single-subject-score-threshold",
+                "prefilter-034-language-advisory-protected",
+            }
+            <= false_skip_cases
         )
 
     def test_evaluate_dataset_accepts_injected_rule_model_factory(

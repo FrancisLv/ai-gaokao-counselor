@@ -197,13 +197,19 @@ v1 的质量证明只绑定 Prompt/Schema v1，不得用来激活 v2。按以下
    - 原因码重试不占主模型恢复预算；
    - 历史 v1 批次、检查点与 v1 证明保持不变。
 
-## 7. 下一版预筛 v3 启用清单（设计已确认，待实现）
+## 7. 下一版预筛 v3 启用清单（实现已完成，数据集待签核）
 
 v3 的目标是把硬提示拆成阻断级 `BLOCKING` 与提示级 `HINT`，在保持零漏判的前提下
 减少“毕业证书、招生计划编制、退档说明、一般中外合作介绍”等无规则内容进入主模型。
 本轮仍使用 v2，不得在现有策略上原地修改。
 
-实现后应按以下顺序取得新的启用资格：
+当前进度（2026-12-22）：`hard-cues-v5` 与预筛 Prompt v3 已实现；签字候选
+`data/golden/charter-rule-extraction-hunan-2025-v0.6.0/` 已准备，共 33 条
+（`DEBUG=22`、`HOLDOUT=11`），`owner_status=PENDING_SIGNOFF`，离线 fixture
+验证通过但尚未执行真实评测。候选用例逐条说明见
+[`charter-rule-extraction-hunan-2025-v0.6.0-review.md`](../data/golden/charter-rule-extraction-hunan-2025-v0.6.0-review.md)。
+
+取得新的启用资格应按以下顺序执行：
 
 1. 将硬提示盘点升级为 `hard-cues-v5`，并保留结构门禁不放宽；同步升级预筛 Prompt
    为 `m8_rule_prefilter_units@v3`，Schema 保持

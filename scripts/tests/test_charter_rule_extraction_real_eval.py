@@ -35,6 +35,12 @@ DATASET_V051 = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.5.1"
 )
+DATASET_V06 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.6.0"
+)
 
 
 def load_script(name: str, path: Path):
@@ -268,6 +274,49 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             replace(dataset, manifest=signed_manifest)
         )
 
+    def test_v06_candidate_remains_blocked_until_signed(
+        self,
+    ) -> None:
+        module = load_script(
+            "charter_rule_extraction_real_eval_v06_contract",
+            REAL_MODULE_PATH,
+        )
+        eval_module = load_script(
+            "charter_rule_extraction_eval_for_v06_contract",
+            ROOT / "scripts" / "charter_rule_extraction_eval.py",
+        )
+        dataset = eval_module.load_dataset(DATASET_V06)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_EVAL_REAL_DATASET_NOT_SIGNED",
+        ):
+            module.validate_real_eval_dataset(dataset)
+
+        signed_manifest = dict(dataset.manifest)
+        signed_manifest["owner_status"] = "SIGNED_OFF"
+        module.validate_real_eval_dataset(
+            replace(dataset, manifest=signed_manifest)
+        )
+        contract = module._observed_limit_contract(dataset)
+        self.assertEqual(contract["prompt_version"], "v11")
+        self.assertEqual(
+            contract["hard_cue_inventory_version"],
+            "hard-cues-v5",
+        )
+        self.assertEqual(
+            contract["prefilter_prompt_version"],
+            "v3",
+        )
+        self.assertEqual(
+            contract["prefilter_schema_key"],
+            "m8_rule_prefilter_units_v2",
+        )
+        self.assertEqual(
+            contract["prefilter_schema_version"],
+            "v1",
+        )
+
     def test_real_evaluation_requires_school_level_v05_stage(self) -> None:
         module = load_script(
             "charter_rule_extraction_real_eval_stage",
@@ -375,6 +424,57 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             self.assertEqual(
                 report["gate_status"],
                 "BLOCKED_PENDING_SIGNOFF",
+            )
+
+    def test_fixture_cli_runs_v06_candidate_without_signoff(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--fixture",
+                    "--dataset",
+                    str(DATASET_V06),
+                    "--output",
+                    str(output),
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                msg=completed.stderr,
+            )
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(report["mode"], "FIXTURE")
+            self.assertEqual(
+                report["dataset_version"],
+                "charter-rule-extraction-hunan-2025-v0.6.0",
+            )
+            self.assertEqual(report["owner_status"], "PENDING_SIGNOFF")
+            self.assertEqual(
+                report["gate_status"],
+                "BLOCKED_PENDING_SIGNOFF",
+            )
+            self.assertEqual(report["failed_case_ids"], [])
+            self.assertEqual(
+                report["partition_case_counts"],
+                {"DEBUG": 22, "HOLDOUT": 11},
+            )
+            self.assertEqual(
+                report["dataset_identity"][
+                    "prefilter_prompt_version"
+                ],
+                "v3",
+            )
+            self.assertEqual(
+                report["dataset_identity"]["hard_cue_inventory_version"],
+                "hard-cues-v5",
             )
 
 
