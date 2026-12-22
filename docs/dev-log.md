@@ -14086,3 +14086,109 @@ policy、不部署服务，也不修改已签核 v0.6.0 与现行 v3 ACTIVE poli
   混合规则过滤艺术专业、普通计划艺术/体育命名专业不误伤、计划类型分类、录取后
   语种提醒及 v3 兼容。
 - 迁移 148 尚未应用到验收库；未部署、未切换策略、未推送 GitHub。
+
+## 448. 上线 v0.8.0：V1 招生域、录取后提醒与预筛 v4
+
+**日期与范围**：2026-12-22。按 Francis 部署指令完成 v0.8.0 签署、验收库备份与
+迁移 148、配置 release v30、真实 golden 评测、重庆师范大学真实影子核对、预筛质量
+证明、ACTIVE policy 切换和六个 LaunchAgent 部署。未推送到 GitHub。
+
+### 签核与上线前准备
+
+- 新建正式签核版本 `charter-rule-extraction-hunan-2025-v0.8.0`，保持原草稿不变：
+  - `owner_status=SIGNED_OFF`
+  - `signed_off_at=2026-12-22T23:30:12+08:00`
+  - `cases_sha256=b4754b1fae5cf5a72b1c96921edc0ed2093c8dd6583c69d411b154c79c9c666b`
+  - `dataset_sha256=12eedd5f8184dc2623ed1f62a7aca0d178a79cb5858ef141ff2e42c3b6984134`
+- 修复策略激活链路：`activate_rollout_policy` 与 `activate_prefilter_policy`
+  支持显式切换到 `source-unit-v4 / Prompt v13`，并校验该目标与绑定评测证明中的
+  `extraction_versions`、`prompt_version` 一致；不匹配时失败关闭。
+- 修改验收库前完整备份：
+  `/private/tmp/ai-gaokao-v1-scope-v30-predeploy-20261222.dump`（37 MB、1678 个归档
+  对象，SHA-256
+  `14574ddef417426c2f771c577f2a12212178aa3886e9c0cc35a106572f735ac1`）。
+- 修改 worker plist 前备份：
+  `/private/tmp/com.francis.ai-gaokao-counselor.charter-extract-worker.v28-20261222.plist`。
+
+### 迁移与配置 release
+
+- 停 worker/gateway 后，以单事务应用 `148_v1_admission_scope_plan_types.sql`，更新
+  147,450 条计划行。迁移后类型分布：
+  `NORMAL=124592`、`OTHER=3544`、`NATIONAL_SPECIAL=4755`、`LOCAL_SPECIAL=2050`、
+  `UNIVERSITY_SPECIAL=415`、`DIRECTED_SPECIAL=11936`、`ART_SPECIAL=118`、
+  `SPORTS_SPECIAL=40`。
+- 创建并发布 `rel_charter_extract_2025_v30`。相较 v29，仅新增
+  `m8_rule_extract_units@v13`；Prompt 21→22，Schema 12、角色路由 6、模型白名单 2、
+  地区目录 1、画像字段 32 均保持不变。
+
+### 真实评测中发现并修复的问题
+
+1. 首轮真实评测仅 `v1-scope-039-mixed-art-article` 失败：Flash 把“不招收色弱、
+   色盲”合并为一条 `IN ["COLOR_BLIND","COLOR_WEAK"]` 规则，而 v0.8.0 要求拆成
+   两条独立规则。根因是确定性体检解析器只识别“不能录取/不予录取”，未识别
+   “不招收”。已补充“不招收/不录取”语序解析，并在模型后处理中覆盖合并候选。
+2. 第二轮中第 39 条已恢复两条规则，但确定性证据误把条目编号 `2.` 纳入 quote，
+   与签核证据边界 `2..31` 不符。已将“不招收”类证据 quote 规范为从实质条款开始，
+   同时保留既有“3.不能准确识别…”条款的历史证据口径。
+3. 两次诊断评测后，第三轮真实评测通过：43/43、无失败项；
+   `hard_recall=1.0`、`hard_precision=1.0`、`high_risk_recall=1.0`，范围、证据、
+   单元闭合准确率均为 1.0；越界、不可定位证据、未闭合单元均为 0；预筛 55 个
+   `SAFE_SKIP`、33 个 `EXTRACT`，假安全跳过、漏规则、漏证据均为 0，
+   `zero_miss=true`、`shadow_consistent=true`。
+4. 最终评测共 78 次调用、101,960 microUSD（约 ¥0.7851），未知费用 0；run
+   `f1e795bf-fd25-466a-a6c2-c882d1619d82`。三次诊断评测累计约 ¥2.3560。
+5. 写入不可变评测证明 `chre_eval_bfcfc01803bc92c5078ccf9a`（`PASS`）。
+
+### 真实影子批次与预筛证明
+
+- 修复 `scripts/charter_rule_health_advisories.py` 之前，首个重庆师范大学影子批次中
+  第十九条第（一）项因模型填写不允许的 `audience_field` 枚举而 `SCHEMA_REJECTED`。
+  该批次 `a4c5dbc3-c3c3-4e70-a1a0-30d36c3634f7` 保留为诊断记录，不用于证明。
+- 新增 `soft-health-advisory-v1` 确定性门禁：纯健康软提醒按分号拆分为独立
+  `HEALTH` 提醒，`audience_field=null`，不调用主模型；只要同一来源单元含硬限制
+  就不接管。
+- 使用隔离策略 `rule_extract_2025_c4_v1_scope_v4_shadow_20261222`
+  （`source-unit-v4 / Prompt v13 / 预筛 v4 / hard-cues-v5 / deepseek-flash /
+  SHADOW / 并发 4 / 预筛批量 32 / 重打包开启`）重跑，批次
+  `fd6a136c-d848-4d96-a653-14204ad04c1c` 无失败：
+  - 58 个来源单元：`OUT_OF_V1_SCOPE=10`、`NOT_RELEVANT=43`、`RULE=2` 个单元共
+    3 条硬规则、`ADVISORY=3` 个单元共 5 条提醒、`UNSUPPORTED=0`；
+  - 3 条硬规则为英语专业语种限制、化学/材料类/生物科学/生物技术色盲限制、同一
+    专业范围色弱限制；
+  - 第十九条为 3 条 `HEALTH` + 2 条 `LANGUAGE` 提醒，无硬规则、无
+    `UNSUPPORTED`；
+  - 45 个单元进入预筛，42 个建议 `SAFE_SKIP`，38 个符合安全跳过条件；这 38 个最终
+    全部为 `NOT_RELEVANT`，活跃规则候选、规则证据和提醒引用均为 0；
+  - `false_safe_skip_count=0`、`missed_rule_count=0`、
+    `missed_evidence_count=0`、`missed_advisory_count=0`、
+    `critical_diff_count=0`；
+  - 差异哈希
+    `e691688fbf15778e52e12b1a15c6513efd9992c7a3bdc0437c36f90f97602110`。
+- 写入不可变影子证明 `chre_shadow_586a551c6279a3373c0d9874`（`PASS`），并生成
+  预筛质量证明 `chre_prefilter_107258ba8f08baa3045756fc`（`PASS`）。
+  中文核对记录见
+  [`v0.8.0 影子核对`](charter-rule-v1-scope-v0.8-shadow-review-20261222.md)。
+
+### 策略切换、部署与验收状态
+
+- 创建并激活
+  `rule_extract_2025_c4_v1_scope_v4_enabled_20261222`，当前唯一 ACTIVE policy：
+  `SOURCE_UNIT / source-unit-v4 / Prompt v13 / hard-cues-v5 / 预筛 v4 ENABLED /
+  deepseek-flash / 并发 4 / 预筛批量 32 / 重打包开启`。
+- 前一个 v3 ACTIVE policy 自动变为 `SUPERSEDED`；旧 v29 配置、历史批次和 v0.5.1～
+  v0.7.0 证明均未修改。
+- 持久验收目录 `/Users/francis/Code/ai-gaokao-counselor-acceptance` 快进到
+  `7a77146`；worker plist 更新为 `rel_charter_extract_2025_v30` 与
+  `source-unit-v4`。
+- 重新构建 Go 二进制和前端生产包，按依赖顺序重启六个 LaunchAgent。最终：
+  - 六个服务均为 `running`；
+  - `/admin/materials.html`、`/admin/charter-rule-review.html`、
+    `/admin/rule-set-view.html`、`/admin/major-class-resolutions.html` 均返回 200；
+  - Gateway 直连与前端代理的未认证管理 API 均返回 401；
+  - worker 日志持续输出 `{"watch": true, "processed": 0, "failures": []}`；
+  - 数据库唯一 ACTIVE policy、v30 `PUBLISHED`、三项证明均回读 `PASS`，在途抽取
+    批次为 0。
+- 验证：Python `make py-check py-test` 577 项通过、34 项按离线模式跳过；
+  `make build check test` 通过；`npm --prefix frontend run build` 通过。
+- 验收入口：`http://127.0.0.1:5173/admin/materials.html` 与
+  `http://127.0.0.1:5173/admin/charter-rule-review.html`。

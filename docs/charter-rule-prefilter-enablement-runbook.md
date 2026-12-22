@@ -364,11 +364,11 @@ V1 范围边界保持不变：省属/地方公费师范生、优师计划等特�
    `rule_extract_2025_c4_prefilter_v3_enabled_final_20261222`，主 Prompt v11、
    预筛 Prompt v3、配置 release v28 与所有历史证明均未修改。
 
-## 9. V1 招生域与录取后提醒（v0.8.0 已签核，待上线）
+## 9. V1 招生域与录取后提醒（v0.8.0 已上线）
 
 按 ADR-0108，V1 只支持普通本科招生计划，不再把艺术类、体育类或定向类招生作为
-规则抽取和推荐域。v0.8.0 已完成签核；代码、迁移文件和离线验证已就绪，尚未应用
-迁移、未创建新的 rollout policy，也未部署服务。
+规则抽取和推荐域。v0.8.0 已完成签核、真实评测、真实影子核对、预筛质量证明、策略
+切换和六服务部署。
 
 ### 已完成实现
 
@@ -383,7 +383,13 @@ V1 范围边界保持不变：省属/地方公费师范生、优师计划等特�
   - 录取后专业分流、校内培养和公共基础外语安排不再生成录取前 `RULE`；
   - 翻译专业大专业分流语种要求转为 `NAMED_MAJORS / LANGUAGE` 提醒；
   - 学校公共基础外语安排转为 `ALL_MAJORS_EXPLICIT / LANGUAGE` 提醒；
-  - 第十九条应得到 0 条硬规则、5 条提醒，并且不出现 `UNSUPPORTED`。
+  - 第十九条得到 0 条硬规则、5 条提醒，并且不出现 `UNSUPPORTED`。
+- 新增 `scripts/charter_rule_health_advisories.py`（`soft-health-advisory-v1`）：
+  - 纯健康软提醒在模型前按语义子句确定性生成独立 `HEALTH` 提醒；
+  - 第十九条第（一）项稳定生成 3 条健康提醒，`audience_field` 固定为 `null`；
+  - 含“不招收/不得报考/不予录取”等硬限制的混合单元不由软提醒门禁接管。
+- 确定性体检规则解析支持“专业不招收色弱、色盲考生”语序，并将色弱、色盲拆成两条
+  独立规则；证据 quote/offset 与已签核版本一致。
 - 招生计划类型拆分：
   - 新增 `ART_SPECIAL`、`SPORTS_SPECIAL`、`DIRECTED_SPECIAL`；
   - 艺术/体育按招生类别和批次优先判定，定向从 `OTHER` 中拆出；
@@ -397,19 +403,40 @@ V1 范围边界保持不变：省属/地方公费师范生、优师计划等特�
   43 条（`DEBUG=28`、`HOLDOUT=15`），详见
   [`v0.8.0-review.md`](../data/golden/charter-rule-extraction-hunan-2025-v0.8.0-review.md)。
 
-### 上线顺序
+### 上线执行结果
 
-1. v0.8.0 已由 Francis 于 2026-12-22 审阅并签署；不得修改已签字 v0.7.0。
-2. 备份验收库后应用迁移 `148_v1_admission_scope_plan_types.sql`，核对计划类型分布
-   和 V1 候选集合；不得覆盖历史迁移。
-3. 创建并发布新的配置 release（建议 v30），在 v29 基础上新增主抽取 Prompt v13；
-   不得修改已发布 v29。随后在 v30 上使用 v0.8.0 执行真实 golden 评测，确认
-   `gate_status=PASS` 后写入新的不可变评测证明。
-4. 创建隔离 SHADOW policy（`extraction_version=source-unit-v4`、Prompt v13、预筛
-   v4、`hard-cues-v5`），对重庆师范大学真实导入运行影子批次，确认：
-   - 第六、七条定向内容和艺术条款不再形成 `UNSUPPORTED`/错误规则；
-   - 第十一条第 2 项普通理科色觉限制保留；
-   - 第十九条只产生体检/语种提醒，不产生硬规则或 `UNSUPPORTED`；
-   - `OUT_OF_V1_SCOPE`、`NOT_RELEVANT` 和普通规则的计数与预期一致。
-5. 写入新的影子证明和预筛质量证明，通过激活门禁后，才创建新的 ENABLED rollout
-   policy 并部署 worker。不得复用 v0.7.0、v28 或 v29 的旧质量证明代替本版证明。
+1. v0.8.0 已由 Francis 于 2026-12-22 签署；原 v0.7.0 与 v0.8.0-draft 均未修改。
+2. 修改验收库前完成完整备份：
+   `/private/tmp/ai-gaokao-v1-scope-v30-predeploy-20261222.dump`（37 MB，1678 个归档
+   对象，SHA-256 `14574ddef417426c2f771c577f2a12212178aa3886e9c0cc35a106572f735ac1`）。
+3. 迁移 `148_v1_admission_scope_plan_types.sql` 已事务性应用。计划类型分布为：
+   `NORMAL=124592`、`OTHER=3544`、`NATIONAL_SPECIAL=4755`、`LOCAL_SPECIAL=2050`、
+   `UNIVERSITY_SPECIAL=415`、`DIRECTED_SPECIAL=11936`、`ART_SPECIAL=118`、
+   `SPORTS_SPECIAL=40`。
+4. 配置 release `rel_charter_extract_2025_v30` 已发布：22 个 Prompt、12 个 Schema、
+   6 个角色路由、2 个模型白名单、1 个地区目录、32 个画像字段；相较 v29 仅新增主抽取
+   Prompt v13。
+5. v0.8.0 在 v30 上完成真实 golden 评测：43/43 通过，硬召回、硬精确率、高风险召回、
+   范围/证据/单元闭合均 1.0，预筛零漏判；费用 101,960 microUSD（约 ¥0.7851）。
+   评测 run 为 `f1e795bf-fd25-466a-a6c2-c882d1619d82`，不可变证明为
+   `chre_eval_bfcfc01803bc92c5078ccf9a`。
+6. 重庆师范大学真实隔离影子批次
+   `fd6a136c-d848-4d96-a653-14204ad04c1c` 完成：58 个来源单元中
+   `OUT_OF_V1_SCOPE=10`、`NOT_RELEVANT=43`、`RULE=2`（共 3 条硬规则）、
+   `ADVISORY=3`（共 5 条提醒）、`UNSUPPORTED=0`；38 个符合条件的安全跳过候选全部
+   最终为 `NOT_RELEVANT`，误跳、漏规则、漏证据均为 0。不可变影子证明为
+   `chre_shadow_586a551c6279a3373c0d9874`，详见
+   [`v0.8.0 影子核对`](charter-rule-v1-scope-v0.8-shadow-review-20261222.md)。
+7. 预筛质量证明 `chre_prefilter_107258ba8f08baa3045756fc` 已生成且
+   `gate_status=PASS`。当前唯一 ACTIVE policy 为
+   `rule_extract_2025_c4_v1_scope_v4_enabled_20261222`：
+   `source-unit-v4 / Prompt v13 / 预筛 v4 / hard-cues-v5 / deepseek-flash /
+   ENABLED / 并发 4 / 预筛批量 32 / 重打包开启`。
+8. 持久部署目录已快进到 `7a77146`，worker plist 绑定
+   `rel_charter_extract_2025_v30` 与 `source-unit-v4`；六个 LaunchAgent 均为
+   `running`，四个管理页面返回 200，未认证管理 API 返回 401，worker 日志持续
+   `{"watch": true, "processed": 0, ...}`。
+
+原 ACTIVE policy
+`rule_extract_2025_c4_prefilter_v3_enabled_final_20261222` 已保留为 `SUPERSEDED`，
+未改写历史批次、v29 配置或旧证明。

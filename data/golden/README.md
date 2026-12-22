@@ -131,6 +131,9 @@ hard-cues-v5 / 预筛 Prompt v4`。正式版本
 `owner_status=SIGNED_OFF`、`immutable=true`，Francis 于 2026-12-22 完成签署；
 `cases_sha256=b4754b1fae5cf5a72b1c96921edc0ed2093c8dd6583c69d411b154c79c9c666b`，
 `dataset_sha256=12eedd5f8184dc2623ed1f62a7aca0d178a79cb5858ef141ff2e42c3b6984134`。
+已在 `rel_charter_extract_2025_v30` 上完成真实 golden 评测：43/43 通过、
+`gate_status=PASS`、`authoritative_quality=true`，不可变评测证明为
+`chre_eval_bfcfc01803bc92c5078ccf9a`。
 逐条说明与签核记录见
 [`charter-rule-extraction-hunan-2025-v0.8.0-review.md`](charter-rule-extraction-hunan-2025-v0.8.0-review.md)。
 原 `charter-rule-extraction-hunan-2025-v0.8.0-draft/` 保留为不可变未签核草稿。
