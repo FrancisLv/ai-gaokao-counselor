@@ -223,18 +223,43 @@ class CharterRulePrefilterIntegrationTests(unittest.TestCase):
             "PREFILTER_HARD_CUE_VERSION_MISMATCH",
             validated_v4["blockers"],
         )
+        rejected_policy = f"wrong-hard-cue-{uuid4().hex[:10]}"
         with self.assertRaisesRegex(
             ValueError,
             "PREFILTER_HARD_CUE_VERSION_MISMATCH",
         ):
             activate_prefilter_policy(
                 dsn,
-                policy_version=f"wrong-hard-cue-{uuid4().hex[:10]}",
+                policy_version=rejected_policy,
                 prefilter_mode="ENABLED",
                 activated_by="prefilter-integration-test",
                 attestation_id=attestation["attestation_id"],
                 hard_cue_inventory_version="hard-cues-v4",
             )
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+        ) as conn:
+            active_after_rejection = conn.execute(
+                """
+                SELECT policy_version
+                FROM charter_rule_extraction_rollout_policy
+                WHERE status = 'ACTIVE'
+                """
+            ).fetchone()
+            rejected_row = conn.execute(
+                """
+                SELECT 1
+                FROM charter_rule_extraction_rollout_policy
+                WHERE policy_version = %s
+                """,
+                (rejected_policy,),
+            ).fetchone()
+        self.assertEqual(
+            active_after_rejection["policy_version"],
+            base_policy,
+        )
+        self.assertIsNone(rejected_row)
 
         policy = activate_prefilter_policy(
             dsn,
