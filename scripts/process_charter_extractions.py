@@ -153,6 +153,7 @@ RULE_AUDIT_PROMPT_KEY = "m8_rule_audit"
 RULE_AUDIT_PROMPT_VERSION = "v4"
 RULE_AUDIT_SCHEMA_KEY = "m8_rule_audit_v1"
 RULE_AUDIT_SCHEMA_VERSION = "v2"
+EXTRACTION_PENDING_LOCK_NAME = "charter-extraction-pending-v1"
 LEASE_TTL_SECONDS = 60
 LEASE_MAX_ATTEMPTS = 3
 LEASE_MAX_RUNTIME_SECONDS = 30 * 60
@@ -160,6 +161,25 @@ LEASE_TABLES = {
     "charter_rule_projection_job",
     "rule_reextraction_job",
 }
+
+
+def try_acquire_extraction_pending_lock(conn) -> bool:
+    row = conn.execute(
+        """
+        SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS locked
+        """,
+        (EXTRACTION_PENDING_LOCK_NAME,),
+    ).fetchone()
+    return bool(row and row.get("locked"))
+
+
+def release_extraction_pending_lock(conn) -> None:
+    conn.execute(
+        """
+        SELECT pg_advisory_unlock(hashtextextended(%s, 0))
+        """,
+        (EXTRACTION_PENDING_LOCK_NAME,),
+    )
 
 
 class LeaseLostError(ValueError):
@@ -4473,17 +4493,12 @@ def process_pending_once(
     requested_policy_version = str(
         getattr(args, "rollout_policy_version", "") or ""
     )
-    lock_name = "charter-extraction-pending-v1"
     with psycopg.connect(
         args.dsn,
         row_factory=dict_row,
         autocommit=True,
     ) as conn:
-        locked = conn.execute(
-            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS locked",
-            (lock_name,),
-        ).fetchone()["locked"]
-        if not locked:
+        if not try_acquire_extraction_pending_lock(conn):
             return {
                 "processed": 0,
                 "results": [],
@@ -4644,10 +4659,7 @@ def process_pending_once(
                     stop_event=stop_event,
                 )
         finally:
-            conn.execute(
-                "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
-                (lock_name,),
-            )
+            release_extraction_pending_lock(conn)
 
 
 def process_worker_once(
