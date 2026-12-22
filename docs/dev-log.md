@@ -13565,3 +13565,70 @@ policy 或部署。
   34 项真实库用例按离线模式跳过；#109 真实 PostgreSQL 测试 `-shuffle=on -count=2`
   全部通过，覆盖人工审核稳定性、缺观察、唯一当前价格表、缺账本、缺价格、缺 token、
   预筛关闭和抽取中场景。
+
+## 437. 预筛 v3 配置 release 与 v0.6.0 真实 golden 评测证明
+
+**日期与范围**：2026-12-22。完成 Ticket #110：发布独立配置 release
+`rel_charter_extract_2025_v28`，在已签字 v0.6.0 golden 上执行真实模型评测，并写入
+不可变评测证明。本次不切换 ACTIVE rollout policy、不创建 v3 策略、不启用生产安全
+跳过，也不修改 v0.5.1、v27 或任何历史证明。
+
+### 修改前保护与配置 release
+
+- 修改验收库前完整备份：
+  `/private/tmp/ai-gaokao-prefilter-v3-predeploy-20261222.dump`，`pg_restore --list`
+  校验可读。
+- 新 release 先以 `STAGING` 创建，完整复制 `rel_charter_extract_2025_v27` 的 17 个
+  Prompt、12 个 Schema、6 个角色路由、2 个模型白名单和 1 个地区目录；随后通过
+  `scripts/seed_llm_release.py` 校验当前契约并新增
+  `m8_rule_prefilter_units@v3`。
+- 发布前核对结果：v28 为 18 个 Prompt、12 个 Schema、6 个角色路由、2 个模型白名单
+  和 1 个地区目录；与 v27 的差异仅为新增预筛 Prompt v3。主抽取仍为 Prompt v11 /
+  Schema v8@v1，历史主 Prompt v5 与预筛 Prompt v1/v2 均保留；`rule_extract` 主模型
+  为 `deepseek-flash`、fallback `deepseek-v4-pro`，`rule_prefilter` 为
+  `deepseek-flash`，价格表为 `deepseek-2026-11-21-peak-v1`，地区目录包含 31 个
+  省级行政区与 7 个地区 preset。
+- 核对通过后将 `rel_charter_extract_2025_v28` 发布为 `PUBLISHED`；v27 仍为
+  `PUBLISHED` 且配置数量不变，ACTIVE policy 仍为
+  `rule_extract_2025_c4_deepseek_v41_flash_20261222`。
+
+### 真实模型评测
+
+- 使用已签字 `charter-rule-extraction-hunan-2025-v0.6.0`（33 条，
+  `DEBUG=22`、`HOLDOUT=11`）在 v28 上执行真实评测，报告保留在
+  `/private/tmp/charter-rule-extraction-hunan-2025-v0.6.0-real-eval-20261222.json`。
+- 结果：`gate_status=PASS`、`quality_mode=REAL_MODEL`、
+  `authoritative_quality=true`，33/33 用例通过、失败与 critical 失败均为 0；
+  `hard_recall=1.0`、`hard_precision=1.0`、`high_risk_recall=1.0`，范围/证据/
+  单元闭合准确率均为 1.0，越界扩围、不可定位证据、未闭合单元均为 0。
+- 预筛观察到 51 个 `SAFE_SKIP` 建议、32 个 `EXTRACT` 建议，假安全跳过、漏规则、
+  漏证据均为 0，`zero_miss=true`、`shadow_consistent=true`。新增说明性用例
+  `prefilter-023` 至 `prefilter-028` 均产生安全跳过建议；色觉、性别、毕业状态、
+  单科成绩和语言提醒用例保持 `EXTRACT` 并全部通过；“原则上/一般”案件保留歧义
+  门禁的保守处置。
+- 预算与模型：74 次 provider attempt / 74 次逻辑调用，实际费用 92,892 microUSD
+  （按验收汇率约 ¥0.7153），未知费用 0；观察到的模型为
+  `deepseek-flash`。评测 run 为 `345ddd90-f486-439e-a4a0-147f03f81a64`，session 为
+  `ecd42f2c-eaa8-46de-970f-c920479a33f6`。
+
+### 不可变证明与边界核对
+
+- 调用 `persist_eval_attestation` 写入评测证明
+  `chre_eval_982bd13e78e46634116d8ece`，`persisted_by=Francis`，
+  `gate_status=PASS`；回读 `report_sha256` 为
+  `982bd13e78e46634116d8ecee4a36589a8a08702ccd1e014a0e07ea6e2a35a63`，与报告一致，
+  dataset version/hash 与 v0.6.0 一致。
+- v2 历史评测证明 `chre_eval_6af88bf69842060dfec0a25b`、预筛证明
+  `chre_prefilter_9b4bc629a8b26c7f56f87dd5`、影子证明
+  `chre_shadow_2f67b1e36cfa9f06ee96a9b7` 均保持原样；ACTIVE policy 未变化，
+  未创建 v3 rollout policy。
+- v0.5.1 与 v0.6.0 数据文件未修改；本次只新增 v28 配置 release、v0.6.0 评测证明及
+  文档记录。
+
+### 验证
+
+- 配置 preflight 与种子脚本核对通过；目标 Prompt/Schema/路由/白名单/价格表/地区目录
+  完整，旧配置无差异。
+- 定向配置与真实评测契约测试 13 项通过；`make build check test` 通过。
+- `make py-check py-test PY=...`：515 项通过，34 项真实库用例按离线模式跳过。
+- 真实评测报告退出码为 0，回读证明 `PASS`；未执行部署或生产策略切换。

@@ -197,7 +197,7 @@ v1 的质量证明只绑定 Prompt/Schema v1，不得用来激活 v2。按以下
    - 原因码重试不占主模型恢复预算；
    - 历史 v1 批次、检查点与 v1 证明保持不变。
 
-## 7. 下一版预筛 v3 启用清单（实现与数据集签核已完成，待真实评测）
+## 7. 下一版预筛 v3 启用清单（实现、签核与真实 golden 评测已完成，待影子核对）
 
 v3 的目标是把硬提示拆成阻断级 `BLOCKING` 与提示级 `HINT`，在保持零漏判的前提下
 减少“毕业证书、招生计划编制、退档说明、一般中外合作介绍”等无规则内容进入主模型。
@@ -206,16 +206,37 @@ v3 的目标是把硬提示拆成阻断级 `BLOCKING` 与提示级 `HINT`，在�
 当前进度（2026-12-22）：`hard-cues-v5` 与预筛 Prompt v3 已实现；已签核数据集
 `data/golden/charter-rule-extraction-hunan-2025-v0.6.0/` 已准备，共 33 条
 （`DEBUG=22`、`HOLDOUT=11`），`owner_status=SIGNED_OFF`，Francis 已于
-2026-12-22 确认签署。离线 fixture 验证通过但真实评测尚未执行，v3 尚未启用。
-签核用例逐条说明见
+2026-12-22 确认签署。签核用例逐条说明见
 [`charter-rule-extraction-hunan-2025-v0.6.0-review.md`](../data/golden/charter-rule-extraction-hunan-2025-v0.6.0-review.md)。
+
+已完成配置与真实 golden 评测：
+
+- 配置 release `rel_charter_extract_2025_v28` 已发布。它完整复制 v27 的 Prompt、
+  Schema、6 个角色路由、模型白名单和地区目录，并新增
+  `m8_rule_prefilter_units@v3`；主抽取仍为 Prompt v11 / Schema v8，历史主 Prompt v5
+  和预筛 v1/v2 保持兼容。
+- 使用已签字 v0.6.0 在 v28 上执行真实模型评测：
+  - `gate_status=PASS`、`quality_mode=REAL_MODEL`、`authoritative_quality=true`；
+  - 33/33 用例通过，`DEBUG=22`、`HOLDOUT=11` 全覆盖，无失败 case；
+  - `hard_recall=1.0`、`high_risk_recall=1.0`、证据/范围/单元闭合准确率均为 1.0，
+    越界、不可定位证据和未闭合单元均为 0；
+  - 预筛产生 51 个 `SAFE_SKIP` 建议，`false_safe_skip_count=0`、
+    `missed_rule_count=0`、`missed_evidence_count=0`、`zero_miss=true`；
+  - 74 次 provider attempt / 74 次逻辑调用，费用 92,892 microUSD（按验收汇率约
+    ¥0.7153），未知费用 0；
+  - 评测 run `345ddd90-f486-439e-a4a0-147f03f81a64`。
+- 不可变评测证明 `chre_eval_982bd13e78e46634116d8ece` 已落库并回读
+  `gate_status=PASS`，绑定 v0.6.0 的 dataset hash
+  `98e454d5a3ec8166d1e4a4f494d5d6d90247d46565512b1acc74042c6302ea6d`。
+- 本次未切换 ACTIVE policy：仍为 v2 预筛；v2 评测、预筛和影子证明，以及 v27 配置与
+  v0.5.1 数据集均保持不变。v3 尚未启用，仍需完成下一步真实影子批次和预筛质量证明。
 
 取得新的启用资格应按以下顺序执行：
 
-1. 将硬提示盘点升级为 `hard-cues-v5`，并保留结构门禁不放宽；同步升级预筛 Prompt
+1. （已完成）将硬提示盘点升级为 `hard-cues-v5`，并保留结构门禁不放宽；同步升级预筛 Prompt
    为 `m8_rule_prefilter_units@v3`，Schema 保持
    `m8_rule_prefilter_units_v2@v1`，置信度门槛保持 0.90。
-2. 保留 v0.5.1 不变，创建新的 `charter-rule-extraction-hunan-2025-v0.6.0`
+2. （已完成）保留 v0.5.1 不变，创建新的 `charter-rule-extraction-hunan-2025-v0.6.0`
    修订数据集，补充弱提示、说明性内容和保留强限制的对照用例；由 Francis 签字后再
    执行真实评测。
 3. 先以 `SHADOW` 策略运行新版本，使所有尚未被确定性逻辑直接处理的单元都获得预筛
