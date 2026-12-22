@@ -13632,3 +13632,80 @@ policy 或部署。
 - 定向配置与真实评测契约测试 13 项通过；`make build check test` 通过。
 - `make py-check py-test PY=...`：515 项通过，34 项真实库用例按离线模式跳过。
 - 真实评测报告退出码为 0，回读证明 `PASS`；未执行部署或生产策略切换。
+
+## 438. 预筛 v3 真实影子批次与不可变质量证明
+
+**日期与范围**：2026-12-22。完成 Ticket #111：创建非 ACTIVE 的隔离 v3 `SHADOW`
+policy，运行新的真实影子批次，完成阻断门禁与安全跳过核对，并写入不可变影子证明和
+预筛质量证明。本次不创建或激活 v3 `ENABLED` policy，不产生生产安全跳过，也不修改
+当前 v2 ACTIVE policy 或任何 v2 历史证明。
+
+### 隔离运行与边界
+
+- 修改验收库前完整备份：
+  `/private/tmp/ai-gaokao-prefilter-v3-shadow-predeploy-20261222.dump`，
+  `pg_restore --list` 校验可读。
+- 新增 `scripts/run_charter_rule_prefilter_shadow_batch.py`：只读取显式指定的
+  非 ACTIVE `SOURCE_UNIT + SHADOW` policy，校验配置 release 和 v3 Prompt /
+  `hard-cues-v5` / 主抽取契约，复用后台 worker 的 advisory lock 运行单次影子批次；
+  运行前后比较完整 ACTIVE policy 快照，发现变化立即失败。普通 watch-loop 的 policy
+  选择逻辑不变。
+- 临时 policy
+  `rule_extract_2025_c4_prefilter_v3_shadow_20261222` 以非 ACTIVE 的归档态
+  `SUPERSEDED` 记录（当前 ACTIVE 仍唯一为 v2），绑定
+  `rel_charter_extract_2025_v28`、预筛 Prompt v3 / Schema
+  `m8_rule_prefilter_units_v2@v1`、`hard-cues-v5`、预筛批量 32、
+  `prefilter_repack_enabled=true`、批次并发 4 和主模型 `deepseek-flash`。
+- 使用东北大学 `charter_import_4614179d17345d0f` 运行真实影子批次
+  `1486162d-532b-4bc1-8aff-a76075fbe327`（run
+  `4d5ab291-6479-41c4-a293-16886bc8b76a`），来源快照与 v2 影子批次 507 一致，为
+  `74019100b7e5f86857c65b3214bdd32b1ad8a1b1eada4d80edc9d0a0ad83ff77`。
+
+### 真实影子核对
+
+- 25 个来源单元中 2 个为确定性 `OUT_OF_V1_SCOPE`，其余 23 个全部产生预筛观察；
+  模型建议 12 个 `SAFE_SKIP`、11 个 `EXTRACT`。SHADOW 模式下 23 个观察的
+  `effective_route` 均为 `EXTRACT`，生产安全跳过数为 0。
+- 用 `inventory_hard_cues(..., version="hard-cues-v5")` 和
+  `deterministic_force_main_reason` 独立重算阻断门禁：7 个阻断级单元全部保持
+  `effective_route=EXTRACT`，并与门禁原因一致（`HARD_CUE`、`AMBIGUITY`、
+  `V1_SCOPE_BOUNDARY`）。本次真实模型对 7 个阻断级单元均建议 `EXTRACT`，阻断覆盖
+  次数为 0；模型错误建议 `SAFE_SKIP` 时仍回退 `EXTRACT` 的分支由现有
+  `test_shadow_v3_observes_all_unresolved_units` 等回归测试覆盖。
+- 12 个 `SAFE_SKIP` 候选全部满足 `NO_ELIGIBILITY_CONTENT`、置信度 >=0.90；主模型
+  最终处置全部为 `NOT_RELEVANT`，活跃候选、规则证据、提醒证据引用均为 0。
+- 核对结果：`false_safe_skip_count=0`、`missed_rule_count=0`、
+  `missed_evidence_count=0`、`missed_advisory_count=0`、`critical_diff_count=0`，
+  `critical_diff_dispositions=[]`。
+
+### 效率对照
+
+- v2 影子批次 507 的主模型为 `deepseek-v4-pro`，23 个主模型来源单元、2 个主模型
+  批次、7 个 `SAFE_SKIP` 候选；v3 影子批次主模型为 `deepseek-flash`，23 个实际
+  主模型来源单元、2 个实际主模型批次、12 个 `SAFE_SKIP` 候选。v2 实际费用
+  215,935 microUSD 因主模型不同仅作历史参考，不用于同模型净成本比较。
+- v3 影子实际调用：预筛 4,309 microUSD（1 次调用），主模型 14,008 microUSD
+  （2 次调用），合计 18,317 microUSD；SHADOW 模式仍会额外调用预筛。
+- 按同批次真实 token 密度和当前价格表 `deepseek-2026-11-21-peak-v1` 估算：
+  无预筛主模型成本 14,007 microUSD；投影到 ENABLED 后主模型来源单元 11、主模型
+  批次 1、预估主模型成本 6,699 microUSD，加保守预筛成本 4,309 microUSD 后总成本
+  11,008 microUSD，估算净节省 2,999 microUSD（约 ¥0.0231）。
+- 相对 v2/无预筛，主模型来源单元数和主模型批次数分别为 23→11 和 2→1（相对 v2
+  投影为 16→11、2→1）；`improved_fields` 至少包含上述五项改善。
+
+### 不可变证明与验证
+
+- 影子报告：`/private/tmp/charter-rule-prefilter-v3-shadow-diff-20261222.json`，
+  `diff_sha256=c184f37473563e925ce6f01ec7e0e2dc6329844d469239d04acb8fd180a21bbc`。
+- 不可变影子证明 `chre_shadow_1505e46842af22e65a1ebd55`（report hash
+  `1505e46842af22e65a1ebd5531ef7340ea1333553699be8863372bd2be9da0de`）；
+  不可变预筛质量证明 `chre_prefilter_2e194206a1f1c7c7ff83b86e`（`gate_status=PASS`，
+  绑定 v0.6.0 评测证明 `chre_eval_982bd13e78e46634116d8ece`）。调用
+  `validate_prefilter_policy_activation(..., prefilter_mode="ENABLED", ...)` 返回
+  `PASS`，但未创建 v3 `ENABLED` policy。
+- 当前 ACTIVE policy 仍为
+  `rule_extract_2025_c4_deepseek_v41_flash_20261222`；v2 历史证明、v27/v28 配置、
+  v0.5.1/v0.6.0 数据均保持不变；未部署、未推送。
+- 验证：新增运行的 9 项定向测试通过；`make py-check py-test` 通过（orchestrator
+  528 项、脚本测试 524 项，真实库用例按离线跳过）；`make build check test` 通过；
+  真实影子批次退出码 0。
