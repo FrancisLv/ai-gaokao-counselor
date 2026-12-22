@@ -80,6 +80,21 @@ SHADOW_SNAPSHOT = (
 )
 
 
+class AlwaysSafeSkip:
+    def prefilter_units(self, request):
+        return {
+            "units": [
+                {
+                    "unit_id": unit.unit_id,
+                    "route": "SAFE_SKIP",
+                    "confidence": 0.99,
+                    "reason_code": "NO_ELIGIBILITY_CONTENT",
+                }
+                for unit in request.units
+            ]
+        }
+
+
 class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
     @staticmethod
     def _prefilter_policy():
@@ -662,16 +677,7 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         self.assertEqual(manifest["prefilter_min_confidence"], 0.9)
 
         identity = MODULE.dataset_identity(manifest)
-        for key in (
-            "prompt_key",
-            "schema_key",
-            "prefilter_prompt_key",
-            "prefilter_prompt_version",
-            "prefilter_schema_key",
-            "prefilter_schema_version",
-            "prefilter_route_version",
-            "prefilter_min_confidence",
-        ):
+        for key in MODULE.DATASET_IDENTITY_OPTIONAL_KEYS:
             self.assertEqual(identity[key], manifest[key], msg=key)
 
         partitions = manifest["case_partitions"]
@@ -907,22 +913,6 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
             any("英语授课" in text for text in seen_prefilter_texts)
         )
 
-        class AlwaysSafeSkip:
-            def prefilter_units(self, request):
-                return {
-                    "units": [
-                        {
-                            "unit_id": unit.unit_id,
-                            "route": "SAFE_SKIP",
-                            "confidence": 0.99,
-                            "reason_code": (
-                                "NO_ELIGIBILITY_CONTENT"
-                            ),
-                        }
-                        for unit in request.units
-                    ]
-                }
-
         shadow_report = MODULE.evaluate_dataset(
             dataset,
             prefilter_model_factory=lambda _case: AlwaysSafeSkip(),
@@ -1085,22 +1075,6 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
     def test_prefilter_evaluation_uses_existing_golden_gate_and_zero_miss(
         self,
     ) -> None:
-        class AlwaysSafeSkip:
-            def prefilter_units(self, request):
-                return {
-                    "units": [
-                        {
-                            "unit_id": unit.unit_id,
-                            "route": "SAFE_SKIP",
-                            "confidence": 0.99,
-                            "reason_code": (
-                                "NO_ELIGIBILITY_CONTENT"
-                            ),
-                        }
-                        for unit in request.units
-                    ]
-                }
-
         class ConservativePrefilter:
             def prefilter_units(self, request):
                 units = []
