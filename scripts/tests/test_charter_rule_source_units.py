@@ -510,13 +510,123 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
         for hit in inventory.hits:
             hits_by_unit.setdefault(hit.unit_id, set()).add(hit.cue_kind)
 
-        self.assertEqual(inventory.version, "hard-cues-v4")
+        self.assertEqual(inventory.version, "hard-cues-v5")
         self.assertIn("LIMITED_ENROLLMENT", hits_by_unit[units.units[0].unit_id])
         self.assertIn("PHYSICAL_EXAM", hits_by_unit[units.units[2].unit_id])
         self.assertNotIn(units.units[1].unit_id, hits_by_unit)
         self.assertEqual(
             {unit.unit_type for unit in units.units},
             {"ARTICLE"},
+        )
+
+    def test_hard_cues_v5_records_blocking_and_hint_strength(self) -> None:
+        cases = (
+            (
+                "色盲考生不予录取。",
+                "PHYSICAL_EXAM",
+                MODULE.HARD_CUE_STRENGTH_BLOCKING,
+            ),
+            (
+                "颁发毕业证书。",
+                "GRADUATE_STATUS",
+                MODULE.HARD_CUE_STRENGTH_HINT,
+            ),
+            (
+                "无男女生比例限制。",
+                "GENDER",
+                MODULE.HARD_CUE_STRENGTH_HINT,
+            ),
+            (
+                "只招男生。",
+                "GENDER",
+                MODULE.HARD_CUE_STRENGTH_BLOCKING,
+            ),
+            (
+                "仅限应届毕业生报考。",
+                "GRADUATE_STATUS",
+                MODULE.HARD_CUE_STRENGTH_BLOCKING,
+            ),
+            (
+                "只招收本科毕业生。",
+                "GRADUATE_STATUS",
+                MODULE.HARD_CUE_STRENGTH_BLOCKING,
+            ),
+            (
+                "应届毕业生须完成毕业论文。",
+                "GRADUATE_STATUS",
+                MODULE.HARD_CUE_STRENGTH_HINT,
+            ),
+            (
+                "不服从专业调剂作退档处理。",
+                "LIMITED_ENROLLMENT",
+                MODULE.HARD_CUE_STRENGTH_HINT,
+            ),
+            (
+                "入学后统一组织体检复查。",
+                "PHYSICAL_EXAM",
+                MODULE.HARD_CUE_STRENGTH_HINT,
+            ),
+            (
+                "中外合作办学项目培养安排。",
+                "SPECIAL_PLAN",
+                MODULE.HARD_CUE_STRENGTH_HINT,
+            ),
+            (
+                "专项计划须规范招生管理。",
+                "SPECIAL_PLAN",
+                MODULE.HARD_CUE_STRENGTH_HINT,
+            ),
+            (
+                "中外合作办学专业只招英语语种考生。",
+                "SPECIAL_PLAN",
+                MODULE.HARD_CUE_STRENGTH_BLOCKING,
+            ),
+        )
+        for text, cue_kind, expected in cases:
+            with self.subTest(text=text):
+                unit = MODULE.RuleSourceUnit(
+                    unit_id="rsu_000000000000000000000001",
+                    clause_group_id="rsg_000000000000000000000001",
+                    source_section="第一章 总则",
+                    start=0,
+                    end=len(text),
+                    text=text,
+                    text_sha256=MODULE.sha256_text(text),
+                    unit_type="ARTICLE",
+                )
+                inventory = MODULE.inventory_hard_cues(
+                    [unit],
+                    version="hard-cues-v5",
+                )
+                matching = [
+                    hit.strength
+                    for hit in inventory.hits
+                    if hit.cue_kind == cue_kind
+                ]
+                self.assertIn(expected, matching)
+
+    def test_hard_cues_v4_keeps_all_hits_blocking(self) -> None:
+        text = "颁发毕业证书。"
+        unit = MODULE.RuleSourceUnit(
+            unit_id="rsu_000000000000000000000001",
+            clause_group_id="rsg_000000000000000000000001",
+            source_section="第一章 总则",
+            start=0,
+            end=len(text),
+            text=text,
+            text_sha256=MODULE.sha256_text(text),
+            unit_type="ARTICLE",
+        )
+
+        inventory = MODULE.inventory_hard_cues(
+            [unit],
+            version="hard-cues-v4",
+        )
+
+        self.assertTrue(inventory.hits)
+        self.assertEqual(
+            {hit.strength for hit in inventory.hits},
+            {MODULE.HARD_CUE_STRENGTH_BLOCKING},
         )
 
     def test_coverage_plan_keeps_zero_candidate_units_unresolved(self) -> None:

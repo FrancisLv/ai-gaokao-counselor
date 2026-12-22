@@ -23,7 +23,7 @@ from charter_rule_rollout_evidence import (
 
 RULE_PREFILTER_ROLE = "rule_prefilter"
 RULE_PREFILTER_PROMPT_KEY = "m8_rule_prefilter_units"
-RULE_PREFILTER_PROMPT_VERSION = "v2"
+RULE_PREFILTER_PROMPT_VERSION = "v3"
 RULE_PREFILTER_SCHEMA_KEY = "m8_rule_prefilter_units_v2"
 RULE_PREFILTER_SCHEMA_VERSION = "v1"
 RULE_PREFILTER_ROUTE_VERSION = "rule-prefilter-deepseek-flash-v1"

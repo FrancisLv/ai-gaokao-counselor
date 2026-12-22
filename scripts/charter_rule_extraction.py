@@ -89,6 +89,7 @@ from charter_rule_scope_contract import (
     province_supported_by_quote,
 )
 from charter_rule_source_units import (
+    HARD_CUE_STRENGTH_BLOCKING,
     HARD_CUE_INVENTORY_VERSION,
     UNITIZATION_VERSION,
     HardCueInventory,
@@ -2912,10 +2913,16 @@ class SourceUnitCharterRuleExtraction:
         )
         scoped_outcomes.update(group_global_health_outcomes)
         cue_kinds_by_unit: dict[str, list[str]] = {}
+        blocking_cue_kinds_by_unit: dict[str, list[str]] = {}
         for hit in cue_inventory.hits:
             cue_kinds_by_unit.setdefault(hit.unit_id, []).append(
                 hit.cue_kind
             )
+            if hit.strength == HARD_CUE_STRENGTH_BLOCKING:
+                blocking_cue_kinds_by_unit.setdefault(
+                    hit.unit_id,
+                    [],
+                ).append(hit.cue_kind)
         for unit in units:
             if unit.unit_id in group_global_health_outcomes:
                 continue
@@ -3110,7 +3117,7 @@ class SourceUnitCharterRuleExtraction:
         prefilter_observations = self._run_prefilter_observations(
             request,
             partition_units,
-            cue_kinds_by_unit,
+            blocking_cue_kinds_by_unit,
             snapshot,
             job_budget=job_budget,
             retry_job_budget=prefilter_retry_job_budget,
@@ -3392,6 +3399,12 @@ class SourceUnitCharterRuleExtraction:
             for unit in unit_inputs
             if deterministic_force_main_reason(unit)
         }
+        observe_forced_units_in_shadow = (
+            mode == PREFILTER_MODE_SHADOW
+            and prompt_version == RULE_PREFILTER_PROMPT_VERSION
+            and request.policy.hard_cue_inventory_version
+            == HARD_CUE_INVENTORY_VERSION
+        )
         existing_by_id = {
             str(unit_id): dict(observation)
             for unit_id, observation in (
@@ -3402,8 +3415,11 @@ class SourceUnitCharterRuleExtraction:
             unit
             for unit in unit_inputs
             if (
-                unit.unit_id not in forced_ids
-                and unit.unit_id not in existing_by_id
+                unit.unit_id not in existing_by_id
+                and (
+                    observe_forced_units_in_shadow
+                    or unit.unit_id not in forced_ids
+                )
             )
         ]
         decisions_by_id: dict[str, Any] = {}
@@ -3555,11 +3571,7 @@ class SourceUnitCharterRuleExtraction:
             if existing is not None:
                 observations.append(existing)
                 continue
-            decision = (
-                None
-                if unit_input.unit_id in forced_ids
-                else decisions_by_id.get(unit_input.unit_id)
-            )
+            decision = decisions_by_id.get(unit_input.unit_id)
             observation = shadow_prefilter_observation(
                 unit_input,
                 decision,

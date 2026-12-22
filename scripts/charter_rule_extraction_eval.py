@@ -41,6 +41,9 @@ from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_DISABLED,
     PREFILTER_MODE_SHADOW,
 )
+from charter_rule_source_units import (  # noqa: E402
+    HARD_CUE_INVENTORY_VERSION,
+)
 from canonical_json import sha256_json  # noqa: E402
 from import_rule_extraction_candidates import (  # noqa: E402
     DEFAULT_PROFILE_FIELDS,
@@ -404,6 +407,11 @@ def _build_request(
             prompt_version=prompt_version,
             schema_key=schema_key,
             schema_version=schema_version,
+            hard_cue_inventory_version=str(
+                case.get("hard_cue_inventory_version")
+                or manifest.get("hard_cue_inventory_version")
+                or HARD_CUE_INVENTORY_VERSION
+            ),
             prefilter_mode=str(
                 prefilter.get("prefilter_mode")
                 or PREFILTER_MODE_DISABLED

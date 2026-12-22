@@ -178,11 +178,26 @@ def validate_real_eval_dataset(
         raise ValueError(
             "CHARTER_RULE_EVAL_REAL_DATASET_NOT_IMMUTABLE"
         )
+    # v0.5.x 已签字证明固定在 Prompt v5 与 hard-cues-v4；
+    # 新数据集必须使用当前版本，不能把历史豁免无限延续。
+    dataset_version = str(manifest.get("dataset_version") or "")
+    historical_v05 = dataset_version.startswith(
+        "charter-rule-extraction-hunan-2025-v0.5"
+    )
+    expected_prompt_version = (
+        "v5"
+        if historical_v05
+        else SOURCE_UNIT_PROMPT_VERSION
+    )
     expected_versions = {
         "extraction_versions": [SOURCE_UNIT_EXTRACTION_VERSION_V3],
         "schema_version": SOURCE_UNIT_SCHEMA_VERSION,
         "unitization_version": UNITIZATION_VERSION,
-        "hard_cue_inventory_version": HARD_CUE_INVENTORY_VERSION,
+        "hard_cue_inventory_version": (
+            "hard-cues-v4"
+            if historical_v05
+            else HARD_CUE_INVENTORY_VERSION
+        ),
     }
     for key, expected in expected_versions.items():
         if manifest.get(key) != expected:
@@ -190,16 +205,6 @@ def validate_real_eval_dataset(
                 "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
                 f"{key}"
             )
-    # v0.5.x 已签字证明固定在 Prompt v5；新数据集必须使用当前
-    # Prompt v6，不能把历史证明的版本豁免无限延续到新数据集。
-    dataset_version = str(manifest.get("dataset_version") or "")
-    expected_prompt_version = (
-        "v5"
-        if dataset_version.startswith(
-            "charter-rule-extraction-hunan-2025-v0.5"
-        )
-        else SOURCE_UNIT_PROMPT_VERSION
-    )
     if (
         str(manifest.get("prompt_version") or "")
         != expected_prompt_version
