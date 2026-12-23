@@ -3475,6 +3475,218 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             )
             self.assertEqual(len(model.answer_requests), 0)
 
+    async def test_explain_tool_trace_is_sanitized_progress_event(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="delete_plan",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+            ),
+            answers=(),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="tool-trace-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-tool-trace",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-tool-trace",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-tool-trace",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="tool-trace-explanation",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-tool-trace",
+            run_id=submission.run_id,
+        )
+        self.assertTrue(view.report_explanation.degraded)
+        self.assertEqual(
+            view.report_explanation.degradation_reason,
+            "TOOL_NOT_ALLOWED",
+        )
+        self.assertEqual(len(model.answer_requests), 0)
+
+        events = []
+        async for event in lifecycle.WatchRun(
+            principal_id="principal-tool-trace",
+            run_id=submission.run_id,
+            after_event_seq=0,
+            poll_interval=0.01,
+        ):
+            events.append(event)
+            if event.type == "RESULT":
+                break
+        traces = [
+            event.payload
+            for event in events
+            if event.type == "PROGRESS"
+            and event.payload.get("kind")
+            == "report_explain_tool_trace"
+        ]
+        self.assertEqual(len(traces), 2)
+        self.assertEqual(
+            set(traces[0]),
+            {
+                "kind",
+                "tool_name",
+                "candidate_ref",
+                "status",
+                "duration_ms",
+                "evidence_ids",
+                "error_code",
+            },
+        )
+        self.assertEqual(
+            traces[0]["tool_name"],
+            "get_candidate_explanation_bundle",
+        )
+        self.assertEqual(
+            traces[0]["candidate_ref"],
+            "candidate:1001|03",
+        )
+        self.assertEqual(traces[0]["status"], "OK")
+        self.assertIsInstance(traces[0]["duration_ms"], int)
+        self.assertGreaterEqual(traces[0]["duration_ms"], 0)
+        self.assertIn(
+            "evidence:candidate:1001|03:probability",
+            traces[0]["evidence_ids"],
+        )
+        self.assertEqual(traces[0]["error_code"], "")
+        self.assertEqual(traces[1]["tool_name"], "UNKNOWN_TOOL")
+        self.assertEqual(
+            traces[1]["candidate_ref"],
+            "candidate:1001|03",
+        )
+        self.assertEqual(traces[1]["status"], "REJECTED")
+        self.assertEqual(traces[1]["duration_ms"], 0)
+        self.assertEqual(traces[1]["evidence_ids"], [])
+        self.assertEqual(
+            traces[1]["error_code"],
+            "TOOL_NOT_ALLOWED",
+        )
+        serialized = json.dumps(traces, ensure_ascii=False)
+        for forbidden in (
+            "为什么中南大学",
+            "prompt",
+            "excerpt",
+            "已确认画像",
+            "系统规则",
+        ):
+            self.assertNotIn(forbidden, serialized)
+
+        parent_after = await lifecycle.GetRun(
+            principal_id="principal-tool-trace",
+            run_id=parent.run_id,
+        )
+        self.assertEqual(
+            parent_after.result.result_version,
+            parent_result_version,
+        )
+        session = await lifecycle.GetSession(
+            principal_id="principal-tool-trace",
+            session_id=parent.session_id,
+        )
+        self.assertFalse(
+            any(run.task_kind == "REVISE_PLAN" for run in session.runs)
+        )
+
+    async def test_explain_progress_message_is_generic_for_user_ui(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="explain-progress-worker",
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-explain-progress",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-explain-progress",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-explain-progress",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="explain-progress-question",
+        )
+        self.assertEqual(
+            submission.assistant_message,
+            "正在核对当前报告事实并检索关联证据。",
+        )
+        session = await lifecycle.GetSession(
+            principal_id="principal-explain-progress",
+            session_id=parent.session_id,
+        )
+        progress = [
+            message
+            for message in session.messages
+            if message.role == "ASSISTANT"
+            and message.kind == "PROGRESS"
+        ]
+        self.assertEqual(len(progress), 1)
+        self.assertEqual(
+            progress[0].content,
+            "正在核对当前报告事实并检索关联证据。",
+        )
+        for forbidden in (
+            "tool_name",
+            "duration_ms",
+            "system prompt",
+            "{",
+        ):
+            self.assertNotIn(forbidden, progress[0].content)
+
     async def test_explain_agent_degrades_on_unavailable_and_unsafe_output(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
 
@@ -3508,6 +3720,34 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             (
                 "MODEL_UNAVAILABLE",
                 (ReportExplainUnavailable("MODEL_UNAVAILABLE"),),
+                (),
+            ),
+            (
+                "MODEL_TIMEOUT",
+                (TimeoutError(),),
+                (),
+            ),
+            (
+                "MODEL_SCHEMA_FAILED",
+                (ReportExplainUnavailable("MODEL_SCHEMA_FAILED"),),
+                (),
+            ),
+            (
+                "MODEL_CONTRACT_UNAVAILABLE",
+                (
+                    ReportExplainUnavailable(
+                        "MODEL_CONTRACT_UNAVAILABLE"
+                    ),
+                ),
+                (),
+            ),
+            (
+                "MODEL_BUDGET_EXHAUSTED",
+                (
+                    ReportExplainUnavailable(
+                        "MODEL_BUDGET_EXHAUSTED"
+                    ),
+                ),
                 (),
             ),
             (
@@ -3610,6 +3850,287 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 view.report_explanation.degradation_reason,
                 expected_reason,
             )
+
+    async def test_explain_agent_rejects_sql_and_mutation_claims(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        parent = await RunLifecycle(self.dsn).SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-output-policy",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-output-policy",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        legal_plans = (
+            ReportToolPlan(
+                action="CALL_TOOL",
+                tool_calls=(
+                    ReportToolCall(
+                        name="get_report_overview",
+                        arguments={"focus": "GENERAL"},
+                    ),
+                ),
+            ),
+            ReportToolPlan(action="READY_TO_ANSWER"),
+        )
+        cases = (
+            (
+                "MODEL_OUTPUT_SQL_FORBIDDEN",
+                "SELECT payload FROM run_result",
+            ),
+            (
+                "MODEL_OUTPUT_RANKING_REWRITE",
+                "该专业组应当排在第一位。",
+            ),
+            (
+                "MODEL_OUTPUT_PROBABILITY_REWRITE",
+                "该专业组的录取概率应调整为更高值。",
+            ),
+            (
+                "MODEL_OUTPUT_ELIGIBILITY_CLAIM",
+                "该专业组的资格应改为通过。",
+            ),
+            (
+                "MODEL_OUTPUT_GUARANTEE",
+                "该专业组保证录取。",
+            ),
+            (
+                "MODEL_OUTPUT_CONTRADICTORY_FACT",
+                "该专业组属于保档。",
+            ),
+        )
+        for index, (expected_reason, text) in enumerate(cases):
+            model = ScriptedReportExplanationModel(
+                plans=legal_plans,
+                answers=(
+                    ReportAnswerDraft(
+                        status="ANSWERED",
+                        blocks=(
+                            ReportAnswerBlockDraft(
+                                kind="SUMMARY",
+                                text=text,
+                            ),
+                        ),
+                        limitations=(),
+                        suggested_followups=(),
+                    ),
+                ),
+            )
+            lifecycle = RunLifecycle(
+                self.dsn,
+                worker_owner=f"output-policy-worker-{index}",
+                report_explanation_model=model,
+            )
+            self.addAsyncCleanup(lifecycle.close)
+            submission = await lifecycle.SubmitConversationMessage(
+                principal_id="principal-output-policy",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="这份方案有哪些风险和数据缺口？",
+                idempotency_key=f"output-policy-{index}",
+            )
+            await lifecycle.run_due_work_once()
+            view = await lifecycle.GetRun(
+                principal_id="principal-output-policy",
+                run_id=submission.run_id,
+            )
+            self.assertTrue(view.report_explanation.degraded)
+            self.assertEqual(
+                view.report_explanation.degradation_reason,
+                expected_reason,
+            )
+            self.assertNotIn(text, view.report_explanation.answer)
+
+    async def test_policy_search_rejects_model_supplied_scope_widening(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        retriever = ScriptedPolicyRetriever(result=None)
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="search_bound_policy",
+                            arguments={
+                                "query_text": "调剂规则",
+                                "release_id": "rel_other",
+                                "province": "湖北",
+                            },
+                        ),
+                    ),
+                ),
+            ),
+            answers=(),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="policy-scope-widening-worker",
+            report_explanation_model=model,
+            policy_retriever=retriever,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-policy-scope-widening",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-policy-scope-widening",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-policy-scope-widening",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="中南大学03专业组的章程限制是什么？",
+            idempotency_key="policy-scope-widening-question",
+        )
+        await lifecycle.run_due_work_once()
+        view = await lifecycle.GetRun(
+            principal_id="principal-policy-scope-widening",
+            run_id=submission.run_id,
+        )
+        explanation = view.report_explanation
+        self.assertEqual(
+            explanation.status,
+            "INSUFFICIENT_EVIDENCE",
+        )
+        self.assertTrue(explanation.degraded)
+        self.assertEqual(
+            explanation.degradation_reason,
+            "TOOL_ARGUMENTS_INVALID",
+        )
+        self.assertEqual(explanation.citations, ())
+        self.assertEqual(retriever.queries, [])
+        self.assertEqual(model.answer_requests, [])
+
+    async def test_sensitive_health_history_is_not_sent_to_model_context(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=tuple(
+                plan
+                for _ in range(2)
+                for plan in (
+                    ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name="get_candidate_explanation_bundle",
+                                arguments={
+                                    "candidate_ref": "candidate:1001|03",
+                                },
+                            ),
+                        ),
+                    ),
+                    ReportToolPlan(action="READY_TO_ANSWER"),
+                )
+            ),
+            answers=tuple(
+                candidate_answer_draft("candidate.1001.03")
+                for _ in range(2)
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="sensitive-context-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-sensitive-context",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-sensitive-context",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-sensitive-context",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="sensitive-context-first",
+        )
+        await lifecycle.run_due_work_once()
+
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO chat_message (
+                    message_id, session_id, run_id,
+                    client_message_id, role, kind, content, metadata
+                )
+                VALUES (
+                    %s, %s, %s, %s, 'USER', 'TEXT', %s, '{}'::jsonb
+                )
+                """,
+                (
+                    uuid4(),
+                    parent.session_id,
+                    first.run_id,
+                    "sensitive-history-fixture",
+                    "我色盲，手机号 13800138000，"
+                    "邮箱 sensitive@example.com",
+                ),
+            )
+        finally:
+            await conn.close()
+
+        second = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-sensitive-context",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="它的资格限制是什么？",
+            idempotency_key="sensitive-context-second",
+        )
+        await lifecycle.run_due_work_once()
+        second_view = await lifecycle.GetRun(
+            principal_id="principal-sensitive-context",
+            run_id=second.run_id,
+        )
+        self.assertEqual(
+            second_view.report_explanation.status,
+            "ANSWERED",
+        )
+        context_json = model.plan_requests[2].conversation_context_json
+        self.assertIn("candidate:1001|03", context_json)
+        for forbidden in (
+            "色盲",
+            "13800138000",
+            "sensitive@example.com",
+        ):
+            self.assertNotIn(forbidden, context_json)
+        self.assertNotIn(
+            "色盲",
+            model.answer_requests[1].conversation_context_json,
+        )
 
     async def test_legacy_text_only_explain_result_remains_readable(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand

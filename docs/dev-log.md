@@ -14934,3 +14934,43 @@ LangGraph 子图。只解释当前正式报告的范围、冲稳保结构、候�
   Prompt、v2 回答 Prompt 与 `conversation_context_json` 变量。
 - 前端 266 项测试与 Vite 生产构建通过，覆盖多轮解释卡恢复、追问入口复用和父结果
   失效拒绝提示；Go `make build`、`make check test` 通过；`git diff --check` 通过。
+
+## 464. Ticket #119：故障降级、越界拒绝与脱敏工具轨迹
+
+**日期与范围**：2026-12-23。实现 Ticket #119，补齐报告解释 Agent 的模型/工具失败
+关闭、输出哨兵校验、脱敏工具轨迹和用户可见降级/阶段提示。本票不扩展解释能力或
+修改方案，也不新增持久化表。
+
+### 实现
+
+- 报告解释 adapter 现在从 gRPC `ErrorInfo` 读取稳定 reason，并映射为
+  `MODEL_CONTRACT_UNAVAILABLE`、`MODEL_BUDGET_EXHAUSTED`、`MODEL_SCHEMA_FAILED`、
+  `SENSITIVE_DATA_NOT_ALLOWED`、`MODEL_TIMEOUT`、`MODEL_RATE_LIMITED` 和
+  `MODEL_UNAVAILABLE`。角色/路由/模型/Prompt/Schema 未注册、预算不足和敏感输入
+  在 LLM Gateway 调用 provider 前失败关闭。
+- 最终回答校验继续采用服务端事实槽位渲染，并新增高置信拒绝模式：实际 SQL 语句、
+  保证录取、直接资格结论/改写、候选身份与关键数字、直接档位/排序事实、排序或
+  概率改写均不得以模型自由文本发布；失败时返回确定性降级解释或证据不足结果。
+- 保留并复用既有两轮规划、六次不重复工具调用、白名单工具、参数/候选范围校验和
+  重复调用拒绝；非法计划不进入回答模型。政策检索额外参数（如 `release_id`、
+  `province`）一律拒绝，不能由模型放宽父报告范围。
+- `ReportExplanationAgent` 收集脱敏工具轨迹；`RunLifecycle` 将每条轨迹写入现有
+  `run_event` 的 `PROGRESS` 事件。轨迹只包含 `tool_name`、`candidate_ref`、状态、
+  耗时、命中 `evidence_ids` 和稳定错误码；未知工具名归一为 `UNKNOWN_TOOL`，不写入
+  Prompt、原文摘录、问题、健康信息或模型思维链。
+- 报告解释提交消息的证据阶段提示改为 `PROGRESS` 类型，内容为
+  “正在核对当前报告事实并检索关联证据。”；前端只展示该通用阶段文案和最终结构化
+  回答卡/降级说明，不展示工具 JSON。现有解释卡继续显示降级标识、原因和限制说明。
+- 不新增审计表、数据库迁移或 Proto 字段；全部工具仍为只读，失败路径不修改父报告、
+  候选、资格、顺序、概率或志愿表。
+
+### 验证
+
+- `make py-check py-test`：677 项通过，35 项真实库用例按离线模式跳过。
+- 独立测试库 `ai_gaokao_ticket119_test`：报告后对话、gRPC 传输、结构化解释契约和
+  LLM adapter 共 71 项通过，新增覆盖模型超时/Schema/合同/预算降级、SQL 与越界改写、
+  范围注入、敏感历史不出境、脱敏工具轨迹、通用阶段进度、非法计划与只读边界。
+- LLM Gateway 全量治理集成测试通过；新增 `report_explain` 缺路由/缺 Prompt/缺
+  Schema/模型不在白名单/预算不足/敏感上下文的 provider 零调用测试。
+- 前端 267 项测试与 Vite 生产构建通过，覆盖降级卡、限制说明、阶段进度及内部轨迹
+  不出现在界面；Go `make build`、`make check test` 通过；`git diff --check` 通过。

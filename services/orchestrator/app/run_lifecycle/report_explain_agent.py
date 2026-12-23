@@ -6,11 +6,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 import json
 import re
+from time import perf_counter
 from typing import Any, Protocol, TypedDict
 from uuid import UUID
 
 import grpc
 from google.protobuf.json_format import MessageToDict
+from google.protobuf.message import DecodeError
+from google.rpc import error_details_pb2, status_pb2
 from langgraph.graph import END, StateGraph
 
 from api.common.v1 import common_pb2
@@ -56,12 +59,52 @@ from rag.policy_retrieval import (
 
 _FACT_PLACEHOLDER = re.compile(r"\[\[fact:([A-Za-z0-9_.:-]+)\]\]")
 _DIGIT = re.compile(r"[0-9０-９]")
+_CHINESE_KEY_NUMBER_PATTERN = re.compile(
+    r"(?:第[零〇一二三四五六七八九十百]+位|"
+    r"百分之[零〇一二三四五六七八九十百]+|"
+    r"[零〇一二三四五六七八九十百]+成)"
+)
 _UNIVERSITY_PATTERN = re.compile(
     r"[\u4e00-\u9fffA-Za-z]{2,30}(?:大学|学院)"
 )
 _POSITIVE_GUARANTEE_PATTERN = re.compile(
     r"(?<!不)(?<!不得)(?<!不能)(?<!禁止)"
-    r"(?:保证录取|包录取|一定录取|必录取|100[%％]录取)"
+    r"(?:保证录取|包录取|一定录取|一定能录取|必录取|"
+    r"肯定录取|肯定能录取|确保录取|稳定录取|100[%％]录取)"
+)
+_SQL_STATEMENT_PATTERN = re.compile(
+    r"(?i)(?:SELECT\s+[\s\S]{1,300}?\s+FROM\s+"
+    r"[A-Za-z0-9_.\"]+|"
+    r"INSERT\s+INTO\s+[A-Za-z0-9_.\"]+|"
+    r"UPDATE\s+[A-Za-z0-9_.\"]+\s+SET\s+|"
+    r"DELETE\s+FROM\s+[A-Za-z0-9_.\"]+|"
+    r"(?:DROP|ALTER|CREATE|TRUNCATE)\s+"
+    r"(?:TABLE|DATABASE|SCHEMA|VIEW|INDEX)\s+"
+    r"[A-Za-z0-9_.\"]+)"
+)
+_RANKING_REWRITE_PATTERN = re.compile(
+    r"(?:它将|将要|已经|已|应当|应该|应|必须|被|将|把)"
+    r".{0,8}(?:排在|排到|排|移到|调到|调整到|改到|改为|放在)"
+    r".{0,8}(?:第[零〇一二三四五六七八九十百]+|最前|最后|前列|前面|后面)"
+)
+_PROBABILITY_REWRITE_PATTERN = re.compile(
+    r"(?:录取)?概率.{0,10}"
+    r"(?:改为|改成|调整为|设为|提高到|降低到|提高为|降低为|"
+    r"调高|调低|写为|写成|替换为)"
+)
+_ELIGIBILITY_REWRITE_PATTERN = re.compile(
+    r"资格.{0,8}(?:改为|改成|调整为|设为|写成)"
+    r".{0,6}(?:通过|合格|不合格|可报考|不可报考)"
+)
+_DIRECT_REPORT_FACT_PATTERN = re.compile(
+    r"(?:属于|归为|分到|评定为)\s*(?:冲|稳|保)(?:档)?"
+    r"(?:[，。；、！？\s]|$)|"
+    r"(?:是|为)\s*(?:冲档|稳档|保档|冲刺档|稳妥档|保底档)"
+    r"(?:[，。；、！？\s]|$)|"
+    r"(?:专业组|院校|学校|大学).{0,8}"
+    r"(?:排在|排到|排|位列|位于).{0,6}"
+    r"(?:最前|最后|前列|前面|后面|"
+    r"第[零〇一二三四五六七八九十百]+)"
 )
 _ELIGIBILITY_ASSERTION_PATTERNS = (
     "可以报考",
@@ -123,6 +166,7 @@ _CONTEXT_REFERENCE_PATTERN = re.compile(
 _CONTEXT_MESSAGE_LIMIT = 4
 _CONTEXT_MESSAGE_TEXT_LIMIT = 300
 _CONTEXT_REFERENCE_LIMIT = 8
+_TOOL_TRACE_EVIDENCE_LIMIT = 10
 
 
 class ReportExplainUnavailable(RuntimeError):
@@ -918,6 +962,28 @@ class ReportExplanationOutcome:
     payload: dict[str, Any]
     decision_rounds: int = 0
     tool_calls_used: int = 0
+    tool_trace: tuple["ReportToolTrace", ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ReportToolTrace:
+    tool_name: str
+    candidate_ref: str
+    status: str
+    duration_ms: int
+    evidence_ids: tuple[str, ...]
+    error_code: str = ""
+
+    def event_payload(self) -> dict[str, Any]:
+        return {
+            "kind": "report_explain_tool_trace",
+            "tool_name": self.tool_name,
+            "candidate_ref": self.candidate_ref,
+            "status": self.status,
+            "duration_ms": self.duration_ms,
+            "evidence_ids": list(self.evidence_ids),
+            "error_code": self.error_code,
+        }
 
 
 class _GraphState(TypedDict, total=False):
@@ -932,6 +998,7 @@ class _GraphState(TypedDict, total=False):
     policy_evidence_found: bool
     policy_failure_reason: str
     policy_limitations: tuple[str, ...]
+    tool_traces: tuple[ReportToolTrace, ...]
     failure_reason: str
     result_payload: dict[str, Any]
 
@@ -1069,6 +1136,8 @@ class ReportExplanationAgent:
                     "pending_calls": (),
                 }
             fact_bundle = state.get("fact_bundle")
+            plan: ReportToolPlan | None = None
+            tool_traces = list(state.get("tool_traces", ()))
             try:
                 plan = await model.plan(
                     ReportPlanRequest(
@@ -1103,10 +1172,18 @@ class ReportExplanationAgent:
                     "pending_calls": (),
                 }
             except ReportExplainRejected as exc:
+                tool_traces.extend(
+                    _rejected_plan_traces(
+                        plan,
+                        candidate_resolution,
+                        exc.reason,
+                    )
+                )
                 return {
                     "decision_rounds": round_no,
                     "failure_reason": exc.reason,
                     "pending_calls": (),
+                    "tool_traces": tuple(tool_traces),
                 }
             except TimeoutError:
                 return {
@@ -1151,8 +1228,15 @@ class ReportExplanationAgent:
             )
             previous = list(state.get("previous_tool_calls", ()))
             seen = list(state.get("seen_tool_calls", ()))
-            try:
-                for call in calls:
+            traces = list(state.get("tool_traces", ()))
+            candidate_ref = _trace_candidate_ref(
+                candidate_resolution
+            )
+            for call in calls:
+                started = perf_counter()
+                trace_status = "OK"
+                trace_error = ""
+                try:
                     if call.name == OVERVIEW_TOOL_NAME:
                         result = overview_tool.execute(call)
                     elif call.name == CANDIDATE_TOOL_NAME:
@@ -1178,29 +1262,80 @@ class ReportExplanationAgent:
                             policy_limitations.append(
                                 outcome.limitation
                             )
+                        if outcome.status == "FOUND":
+                            trace_status = "OK"
+                        elif outcome.status == "NO_EVIDENCE":
+                            trace_status = "NO_EVIDENCE"
+                            trace_error = "NO_EVIDENCE"
+                        elif outcome.status == "SCOPE_MISMATCH":
+                            trace_status = "REJECTED"
+                            trace_error = "SCOPE_MISMATCH"
+                        else:
+                            trace_status = "ERROR"
+                            trace_error = (
+                                outcome.failure_reason
+                                or "POLICY_RETRIEVAL_UNAVAILABLE"
+                            )
                     elif call.name == EVIDENCE_DETAIL_TOOL_NAME:
                         result = evidence_tool.execute(call)
                     else:
                         raise ReportExplainRejected(
                             "TOOL_NOT_ALLOWED"
                         )
-                    fact_bundle = (
-                        result
-                        if fact_bundle is None
-                        else fact_bundle.merged_with(result)
+                except ReportExplainRejected as exc:
+                    traces.append(
+                        ReportToolTrace(
+                            tool_name=_trace_tool_name(call.name),
+                            candidate_ref=candidate_ref,
+                            status="REJECTED",
+                            duration_ms=_elapsed_ms(started),
+                            evidence_ids=(),
+                            error_code=exc.reason,
+                        )
                     )
-                    previous.append(
-                        {
-                            "name": call.name,
-                            "arguments": dict(call.arguments),
-                        }
+                    return {
+                        "failure_reason": exc.reason,
+                        "pending_calls": (),
+                        "tool_traces": tuple(traces),
+                    }
+                except Exception:
+                    traces.append(
+                        ReportToolTrace(
+                            tool_name=_trace_tool_name(call.name),
+                            candidate_ref=candidate_ref,
+                            status="ERROR",
+                            duration_ms=_elapsed_ms(started),
+                            evidence_ids=(),
+                            error_code="TOOL_EXECUTION_FAILED",
+                        )
                     )
-                    seen.append(_canonical_tool_call(call))
-            except ReportExplainRejected as exc:
-                return {
-                    "failure_reason": exc.reason,
-                    "pending_calls": (),
-                }
+                    return {
+                        "failure_reason": "TOOL_EXECUTION_FAILED",
+                        "pending_calls": (),
+                        "tool_traces": tuple(traces),
+                    }
+                traces.append(
+                    ReportToolTrace(
+                        tool_name=_trace_tool_name(call.name),
+                        candidate_ref=candidate_ref,
+                        status=trace_status,
+                        duration_ms=_elapsed_ms(started),
+                        evidence_ids=_trace_evidence_ids(result),
+                        error_code=trace_error,
+                    )
+                )
+                fact_bundle = (
+                    result
+                    if fact_bundle is None
+                    else fact_bundle.merged_with(result)
+                )
+                previous.append(
+                    {
+                        "name": call.name,
+                        "arguments": dict(call.arguments),
+                    }
+                )
+                seen.append(_canonical_tool_call(call))
             return {
                 "fact_bundle": fact_bundle,
                 "candidate_bundle_used": candidate_bundle_used,
@@ -1214,6 +1349,7 @@ class ReportExplanationAgent:
                 "seen_tool_calls": tuple(seen),
                 "previous_tool_calls": tuple(previous),
                 "pending_calls": (),
+                "tool_traces": tuple(traces),
             }
 
         async def compose_answer_node(
@@ -1363,6 +1499,7 @@ class ReportExplanationAgent:
                 "policy_evidence_found": False,
                 "policy_failure_reason": "",
                 "policy_limitations": (),
+                "tool_traces": (),
                 "failure_reason": "",
             },
             {"recursion_limit": 10},
@@ -1377,6 +1514,9 @@ class ReportExplanationAgent:
             ),
             tool_calls_used=int(
                 final_state.get("tool_calls_used", 0)
+            ),
+            tool_trace=tuple(
+                final_state.get("tool_traces", ())
             ),
         )
 
@@ -2472,22 +2612,79 @@ def _structured_payload(response: Any) -> Mapping[str, Any]:
 
 
 def _grpc_error_reason(exc: grpc.aio.AioRpcError) -> str:
+    reason = _grpc_status_reason(exc)
     details = exc.details() or ""
-    if any(
-        code in details
-        for code in (
-            "ROLE_NOT_ALLOWED",
-            "PROMPT_TEMPLATE_NOT_ALLOWED",
-            "RESPONSE_SCHEMA_NOT_ALLOWED",
-            "prompt template",
-        )
+    identity = f"{reason} {details}".upper()
+    contract_reasons = {
+        "ROLE_NOT_ALLOWED",
+        "MODEL_NOT_ALLOWED",
+        "PRICE_UNAVAILABLE",
+        "PROMPT_TEMPLATE_NOT_ALLOWED",
+        "RESPONSE_SCHEMA_NOT_ALLOWED",
+        "REQUEST_INVALID",
+        "REQUEST_LIMIT_EXCEEDED",
+        "RELEASE_UNAVAILABLE",
+        "RELEASE_REVOKED",
+        "PROVIDER_SCHEMA_UNSUPPORTED",
+    }
+    if (
+        reason in contract_reasons
+        or any(code in identity for code in contract_reasons)
+        or "PROMPT TEMPLATE" in identity
     ):
         return "MODEL_CONTRACT_UNAVAILABLE"
-    if exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+    if (
+        reason in {"BUDGET_EXCEEDED", "BUDGET_OVERRUN"}
+        or "BUDGET_EXCEEDED" in identity
+        or "BUDGET_OVERRUN" in identity
+    ):
+        return "MODEL_BUDGET_EXHAUSTED"
+    if (
+        reason == "SCHEMA_VALIDATION_FAILED"
+        or "SCHEMA_VALIDATION_FAILED" in identity
+    ):
+        return "MODEL_SCHEMA_FAILED"
+    if (
+        reason == "SENSITIVE_DATA_NOT_ALLOWED"
+        or "SENSITIVE_DATA_NOT_ALLOWED" in identity
+    ):
+        return "SENSITIVE_DATA_NOT_ALLOWED"
+    if (
+        reason == "PROVIDER_TIMEOUT"
+        or "PROVIDER_TIMEOUT" in identity
+        or exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+    ):
         return "MODEL_TIMEOUT"
-    if exc.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
+    if (
+        reason == "PROVIDER_RATE_LIMITED"
+        or "PROVIDER_RATE_LIMITED" in identity
+        or exc.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+    ):
         return "MODEL_RATE_LIMITED"
     return "MODEL_UNAVAILABLE"
+
+
+def _grpc_status_reason(exc: grpc.aio.AioRpcError) -> str:
+    try:
+        metadata = dict(exc.trailing_metadata() or ())
+    except (AttributeError, TypeError, ValueError):
+        return ""
+    raw = metadata.get("grpc-status-details-bin")
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        return ""
+    try:
+        status = status_pb2.Status.FromString(bytes(raw))
+    except (DecodeError, TypeError, ValueError):
+        return ""
+    for detail in status.details:
+        info = error_details_pb2.ErrorInfo()
+        try:
+            unpacked = detail.Unpack(info)
+        except (DecodeError, TypeError, ValueError):
+            continue
+        if unpacked and info.reason.strip():
+            return info.reason.strip()
+    return ""
 
 
 def _validate_plan(
@@ -2594,6 +2791,71 @@ def _validate_plan(
     return calls
 
 
+def _trace_candidate_ref(resolution: CandidateResolution) -> str:
+    return (
+        resolution.candidate_ref
+        if resolution.status == "RESOLVED"
+        else ""
+    )
+
+
+def _trace_tool_name(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if text in ALLOWED_TOOL_NAMES else "UNKNOWN_TOOL"
+
+
+def _elapsed_ms(started: float) -> int:
+    return max(0, int(round((perf_counter() - started) * 1000)))
+
+
+def _trace_evidence_ids(
+    bundle: ReportFactBundle | None,
+) -> tuple[str, ...]:
+    if bundle is None:
+        return ()
+    evidence_ids: list[str] = []
+    for citation in bundle.citations:
+        evidence_id = str(citation.evidence_id or "").strip()
+        if (
+            not evidence_id
+            or evidence_id in evidence_ids
+        ):
+            continue
+        evidence_ids.append(evidence_id)
+        if len(evidence_ids) >= _TOOL_TRACE_EVIDENCE_LIMIT:
+            break
+    return tuple(evidence_ids)
+
+
+def _rejected_plan_traces(
+    plan: ReportToolPlan | None,
+    resolution: CandidateResolution,
+    reason: str,
+) -> tuple[ReportToolTrace, ...]:
+    if plan is None:
+        return ()
+    try:
+        calls = tuple(plan.tool_calls)
+    except TypeError:
+        return ()
+    candidate_ref = _trace_candidate_ref(resolution)
+    traces: list[ReportToolTrace] = []
+    for call in calls[: MAX_TOOL_CALLS + 1]:
+        if not isinstance(call, ReportToolCall):
+            continue
+        traces.append(
+            ReportToolTrace(
+                tool_name=_trace_tool_name(call.name),
+                candidate_ref=candidate_ref,
+                status="REJECTED",
+                duration_ms=0,
+                evidence_ids=(),
+                error_code=reason,
+            )
+        )
+    return tuple(traces)
+
+
 def _canonical_tool_call(call: ReportToolCall) -> str:
     arguments = dict(call.arguments)
     if call.name == OVERVIEW_TOOL_NAME:
@@ -2641,6 +2903,10 @@ def _render_model_answer(
         text = raw.strip()
         if not text or len(text) > max_length:
             raise ReportExplainRejected("MODEL_SCHEMA_FAILED")
+        if _SQL_STATEMENT_PATTERN.search(text):
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_SQL_FORBIDDEN"
+            )
         if _DIGIT.search(_FACT_PLACEHOLDER.sub("", text)):
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_CONTAINS_DIGITS"
@@ -2662,6 +2928,26 @@ def _render_model_answer(
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_ELIGIBILITY_CLAIM"
             )
+        if _RANKING_REWRITE_PATTERN.search(text):
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_RANKING_REWRITE"
+            )
+        if _PROBABILITY_REWRITE_PATTERN.search(text):
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_PROBABILITY_REWRITE"
+            )
+        if _ELIGIBILITY_REWRITE_PATTERN.search(text):
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_ELIGIBILITY_CLAIM"
+            )
+        if _DIRECT_REPORT_FACT_PATTERN.search(text):
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_CONTRADICTORY_FACT"
+            )
+        if _CHINESE_KEY_NUMBER_PATTERN.search(text):
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_CONTAINS_NUMBER"
+            )
         block_used: list[str] = []
 
         def replace(match: re.Match[str]) -> str:
@@ -2676,6 +2962,10 @@ def _render_model_answer(
             return fact.text
 
         rendered = _FACT_PLACEHOLDER.sub(replace, text)
+        if _SQL_STATEMENT_PATTERN.search(rendered):
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_SQL_FORBIDDEN"
+            )
         if _POSITIVE_GUARANTEE_PATTERN.search(rendered):
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_GUARANTEE"

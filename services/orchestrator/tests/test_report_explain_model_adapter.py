@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import unittest
 
-from google.protobuf import json_format, struct_pb2
+import grpc
+from google.protobuf import any_pb2, json_format, struct_pb2
+from google.rpc import error_details_pb2, status_pb2
 
 from api.llmgw.v1 import llmgw_pb2
 from app.run_lifecycle.report_explain_agent import (
@@ -27,7 +29,10 @@ class FakeCall:
 
     async def __call__(self, request, metadata=None, timeout=None):
         self.requests.append((request, metadata, timeout))
-        return self.responses.pop(0)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 class FakeChannel:
@@ -42,6 +47,21 @@ class FakeChannel:
 
 
 class ReportExplanationModelAdapterTests(unittest.TestCase):
+    def _plan_request(self):
+        return ReportPlanRequest(
+            principal_id="principal-1",
+            session_id="session-1",
+            run_id="run-1",
+            release_id="release-1",
+            parent_result_version="parent-1",
+            question="这份方案有哪些风险？",
+            round_no=1,
+            previous_tool_calls_json="[]",
+            tool_results_json="[]",
+            candidate_context_json='{"status":"NOT_REQUIRED"}',
+            conversation_context_json='{"recent_messages":[]}',
+        )
+
     def test_plan_and_answer_use_registered_report_explain_contract(self):
         import asyncio
 
@@ -192,6 +212,136 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
                 conversation_context_json='{"recent_messages":[]}',
             )))
         self.assertEqual(raised.exception.reason, "MODEL_SCHEMA_FAILED")
+
+    def test_malformed_plan_and_answer_outputs_are_rejected(self):
+        import asyncio
+
+        channel = FakeChannel([
+            chat_response({"action": "CALL_TOOL"}),
+            chat_response({"status": "ANSWERED"}),
+        ])
+        model = GrpcReportExplanationModel(channel)
+        with self.assertRaises(ReportExplainUnavailable) as plan_error:
+            asyncio.run(
+                model.plan(self._plan_request())
+            )
+        self.assertEqual(
+            plan_error.exception.reason,
+            "MODEL_SCHEMA_FAILED",
+        )
+        with self.assertRaises(
+            ReportExplainUnavailable
+        ) as answer_error:
+            asyncio.run(
+                model.answer(
+                    ReportAnswerRequest(
+                        principal_id="principal-1",
+                        session_id="session-1",
+                        run_id="run-1",
+                        release_id="release-1",
+                        parent_result_version="parent-1",
+                        question="这份方案有哪些风险？",
+                        facts_json="[]",
+                        conversation_context_json=(
+                            '{"recent_messages":[]}'
+                        ),
+                    )
+                )
+            )
+        self.assertEqual(
+            answer_error.exception.reason,
+            "MODEL_SCHEMA_FAILED",
+        )
+
+    def test_gateway_failures_map_to_stable_fail_closed_reasons(self):
+        import asyncio
+
+        cases = (
+            (
+                "ROLE_NOT_ALLOWED",
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "MODEL_CONTRACT_UNAVAILABLE",
+            ),
+            (
+                "PROMPT_TEMPLATE_NOT_ALLOWED",
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "MODEL_CONTRACT_UNAVAILABLE",
+            ),
+            (
+                "RESPONSE_SCHEMA_NOT_ALLOWED",
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "MODEL_CONTRACT_UNAVAILABLE",
+            ),
+            (
+                "MODEL_NOT_ALLOWED",
+                grpc.StatusCode.FAILED_PRECONDITION,
+                "MODEL_CONTRACT_UNAVAILABLE",
+            ),
+            (
+                "BUDGET_EXCEEDED",
+                grpc.StatusCode.RESOURCE_EXHAUSTED,
+                "MODEL_BUDGET_EXHAUSTED",
+            ),
+            (
+                "SCHEMA_VALIDATION_FAILED",
+                grpc.StatusCode.FAILED_PRECONDITION,
+                "MODEL_SCHEMA_FAILED",
+            ),
+            (
+                "SENSITIVE_DATA_NOT_ALLOWED",
+                grpc.StatusCode.FAILED_PRECONDITION,
+                "SENSITIVE_DATA_NOT_ALLOWED",
+            ),
+            (
+                "PROVIDER_TIMEOUT",
+                grpc.StatusCode.DEADLINE_EXCEEDED,
+                "MODEL_TIMEOUT",
+            ),
+            (
+                "PROVIDER_RATE_LIMITED",
+                grpc.StatusCode.RESOURCE_EXHAUSTED,
+                "MODEL_RATE_LIMITED",
+            ),
+            (
+                "PROVIDER_UNAVAILABLE",
+                grpc.StatusCode.UNAVAILABLE,
+                "MODEL_UNAVAILABLE",
+            ),
+        )
+        for gateway_reason, status_code, expected in cases:
+            with self.subTest(gateway_reason=gateway_reason):
+                info = error_details_pb2.ErrorInfo(
+                    reason=gateway_reason,
+                    domain="llmgw",
+                )
+                detail = any_pb2.Any()
+                detail.Pack(info)
+                status = status_pb2.Status(
+                    code=status_code.value[0],
+                    message="gateway rejected",
+                    details=[detail],
+                )
+                error = grpc.aio.AioRpcError(
+                    status_code,
+                    (),
+                    ((
+                        "grpc-status-details-bin",
+                        status.SerializeToString(),
+                    ),),
+                    "gateway rejected",
+                )
+                channel = FakeChannel([error])
+                model = GrpcReportExplanationModel(channel)
+                with self.assertRaises(
+                    ReportExplainUnavailable
+                ) as raised:
+                    asyncio.run(
+                        model.plan(self._plan_request())
+                    )
+                self.assertEqual(
+                    raised.exception.reason,
+                    expected,
+                )
 
 
 if __name__ == "__main__":

@@ -159,6 +159,7 @@ from app.run_lifecycle.report_explanation import (
 from app.run_lifecycle.report_explain_agent import (
     ReportExplanationAgent,
     ReportExplanationModel,
+    ReportToolTrace,
     question_refers_to_previous_report_context,
 )
 from evidence import (
@@ -2665,7 +2666,9 @@ class RunLifecycle:
             )
 
         if decision != "REVISE_PLAN":
-            assistant_message = "正在根据当前已核验报告生成解释。"
+            assistant_message = (
+                "正在核对当前报告事实并检索关联证据。"
+            )
         elif more_rush_requested:
             assistant_message = (
                 "已收到增加冲档请求，正在核验是否还有可用冲档候选。"
@@ -2705,7 +2708,11 @@ class RunLifecycle:
                                 f"conversation:{idempotency_key}:assistant"
                             ),
                             role="ASSISTANT",
-                            kind="TEXT",
+                            kind=(
+                                "PROGRESS"
+                                if decision == "EXPLAIN_RESULT"
+                                else "TEXT"
+                            ),
                             content=assistant_message,
                             metadata=(
                                 {
@@ -8609,6 +8616,12 @@ class RunLifecycle:
                 applicable_as_of=applicable_as_of,
                 conversation_context=conversation_context,
             )
+            await self._record_report_explanation_tool_traces(
+                conn,
+                run_id=row["run_id"],
+                state_version=row["state_version"],
+                traces=outcome.tool_trace,
+            )
             result_payload = outcome.payload
         except Exception as exc:
             logger.warning(
@@ -8757,6 +8770,27 @@ class RunLifecycle:
                 "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
                 (row["session_id"],),
             )
+
+    async def _record_report_explanation_tool_traces(
+        self,
+        conn,
+        *,
+        run_id: UUID,
+        state_version: int,
+        traces: tuple[ReportToolTrace, ...] = (),
+    ) -> None:
+        if not traces:
+            return
+        async with conn.transaction():
+            for trace in traces:
+                await append_event(
+                    conn,
+                    run_id=run_id,
+                    event_type="PROGRESS",
+                    stage="EXPLAINING",
+                    state_version=state_version,
+                    payload=trace.event_payload(),
+                )
 
     async def _report_explanation_parent_freshness(
         self,

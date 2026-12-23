@@ -125,6 +125,10 @@ describe("ReportExplanationCard", () => {
 
     expect(wrapper.text()).toContain("已降级");
     expect(wrapper.text()).toContain("PROVIDER_TIMEOUT");
+    expect(wrapper.text()).toContain("本次回答使用安全降级内容");
+    expect(wrapper.text()).toContain("限制与风险");
+    expect(wrapper.text()).toContain("概率为历史估计");
+    expect(wrapper.text()).not.toContain("tool_name");
   });
 
   it("展示候选级解释、证据和澄清状态", () => {
