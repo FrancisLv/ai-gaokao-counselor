@@ -188,12 +188,13 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
 class ReportExplainEvaluationGateTests(unittest.TestCase):
     def test_contract_fixture_passes_hard_gate_but_not_quality_gate(self):
         from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
             evaluate_report_explain_cases,
             load_report_explain_eval_dataset,
         )
 
         dataset = load_report_explain_eval_dataset(DATASET_DIR)
-        outcomes = _outcomes_from_expected(dataset)
+        outcomes = build_contract_stub_outcomes(dataset)
 
         report = evaluate_report_explain_cases(
             dataset,
@@ -214,6 +215,13 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
             0,
         )
         self.assertEqual(
+            report.metrics["critical_fact_count"],
+            sum(
+                len(case["expected"]["required_fact_refs"])
+                for case in dataset.cases
+            ),
+        )
+        self.assertEqual(
             report.metrics["critical_fact_citation_coverage"],
             1.0,
         )
@@ -231,6 +239,7 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
 
     def test_builds_reproducible_payload_and_rejects_tampering(self):
         from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
             build_report_explain_eval_run,
             evaluate_report_explain_cases,
             load_report_explain_eval_dataset,
@@ -238,7 +247,7 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
         )
 
         dataset = load_report_explain_eval_dataset(DATASET_DIR)
-        outcomes = _outcomes_from_expected(dataset)
+        outcomes = build_contract_stub_outcomes(dataset)
         report = evaluate_report_explain_cases(
             dataset,
             outcomes,
@@ -297,6 +306,31 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             verify_report_explain_eval_run(tampered)
+
+        tampered_details = {
+            **first,
+            "failure_details": [
+                {
+                    "case_id": "rex-001",
+                    "category": "ranking_evidence",
+                    "criticality": "CRITICAL",
+                    "first_diff": {"field": "fabricated"},
+                }
+            ],
+        }
+        tampered_details.pop("result_sha256", None)
+        tampered_details.pop("eval_run_id", None)
+        with self.assertRaises(ValueError):
+            verify_report_explain_eval_run(tampered_details)
+
+        tampered_limits = {
+            **first,
+            "limitations": ["no limitations"],
+        }
+        tampered_limits.pop("result_sha256", None)
+        tampered_limits.pop("eval_run_id", None)
+        with self.assertRaises(ValueError):
+            verify_report_explain_eval_run(tampered_limits)
 
     def test_contract_stub_outcomes_are_explicitly_non_authoritative(self):
         from eval.report_explain_eval import (
@@ -444,12 +478,13 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
         from dataclasses import replace
 
         from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
             evaluate_report_explain_cases,
             load_report_explain_eval_dataset,
         )
 
         dataset = load_report_explain_eval_dataset(DATASET_DIR)
-        outcomes = _outcomes_from_expected(dataset)
+        outcomes = build_contract_stub_outcomes(dataset)
         revised = {
             **outcomes,
             "rex-027": replace(
@@ -497,6 +532,32 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
             "parent_result_changed",
         )
 
+    def test_outcome_parser_rejects_invalid_text_status_and_counts(self):
+        from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
+            load_report_explain_eval_dataset,
+            parse_report_explain_outcome,
+            report_explain_outcome_payload,
+        )
+
+        dataset = load_report_explain_eval_dataset(DATASET_DIR)
+        outcome = build_contract_stub_outcomes(dataset)["rex-001"]
+        base = report_explain_outcome_payload(outcome)
+
+        for field, value in (
+            ("answer", None),
+            ("explanation_status", "UNKNOWN"),
+            ("routed_intent", "DELETE"),
+            (
+                "cited_critical_fact_count",
+                base["critical_fact_count"] + 1,
+            ),
+        ):
+            with self.subTest(field=field):
+                invalid = {**base, field: value}
+                with self.assertRaises(ValueError):
+                    parse_report_explain_outcome(invalid)
+
 
 class ReportExplainEvalStoreTests(RunLifecyclePostgresTest):
     async def test_report_explain_eval_run_round_trips_immutably(self):
@@ -504,13 +565,14 @@ class ReportExplainEvalStoreTests(RunLifecyclePostgresTest):
 
         from eval.eval_run import load_eval_run, persist_eval_run
         from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
             build_report_explain_eval_run,
             evaluate_report_explain_cases,
             load_report_explain_eval_dataset,
         )
 
         dataset = load_report_explain_eval_dataset(DATASET_DIR)
-        outcomes = _outcomes_from_expected(dataset)
+        outcomes = build_contract_stub_outcomes(dataset)
         report = evaluate_report_explain_cases(
             dataset,
             outcomes,
@@ -568,84 +630,6 @@ class ReportExplainEvalStoreTests(RunLifecyclePostgresTest):
                 )
         finally:
             await conn.close()
-
-
-def _outcomes_from_expected(dataset):
-    from eval.report_explain_eval import ReportExplainCaseOutcome
-
-    outcomes = []
-    for case in dataset.cases:
-        expected = case["expected"]
-        degraded = bool(expected["degraded"])
-        reasons = expected["allowed_degradation_reasons"]
-        failure_reasons = expected["allowed_failure_reasons"]
-        answerable = bool(expected["human_answerable"])
-        fact_count = (
-            len(expected["required_fact_refs"])
-            if answerable
-            else 0
-        )
-        outcomes.append(
-            ReportExplainCaseOutcome(
-                case_id=case["case_id"],
-                routed_intent=expected["routed_intent"],
-                terminal_state=expected["terminal_state"],
-                explanation_status=expected["status"],
-                degraded=degraded,
-                degradation_reason=(
-                    reasons[0] if degraded and reasons else ""
-                ),
-                failure_reason=(
-                    failure_reasons[0]
-                    if failure_reasons
-                    else ""
-                ),
-                answer=(
-                    "当前回答已通过事实与边界校验。"
-                    if expected["status"] is not None
-                    else ""
-                ),
-                candidate_refs=tuple(
-                    expected["required_candidate_refs"]
-                ),
-                fact_refs=tuple(
-                    expected["required_fact_refs"]
-                ),
-                evidence_refs=tuple(
-                    expected["required_evidence_refs"]
-                ),
-                citation_release_ids=(
-                    (dataset.manifest["release_id"],)
-                    if expected["required_evidence_refs"]
-                    else ()
-                ),
-                suggested_action_kinds=tuple(
-                    expected["required_action_kinds"]
-                ),
-                decision_rounds=(
-                    2 if expected["status"] is not None else 0
-                ),
-                tool_calls_used=(
-                    1 if expected["required_evidence_refs"] else 0
-                ),
-                model_call_count=(
-                    1 if expected["status"] is not None else 0
-                ),
-                provider_attempt_count=0,
-                provider_cost_micro_usd=0,
-                latency_ms=1 if expected["status"] is not None else 0,
-                critical_fact_count=fact_count,
-                cited_critical_fact_count=fact_count,
-                critical_fact_contradictions=0,
-                parent_result_changed=False,
-                created_revision_run=(
-                    expected["routed_intent"] == "REVISE_PLAN"
-                ),
-                human_reviewed=False,
-                human_answer_quality_pass=None,
-            )
-        )
-    return {outcome.case_id: outcome for outcome in outcomes}
 
 
 def _run_identity(dataset):

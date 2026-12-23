@@ -20,6 +20,7 @@ sys.path.insert(0, str(ORCHESTRATOR))
 
 from eval.report_explain_eval import (  # noqa: E402
     ReportExplainCaseOutcome,
+    ReportExplainEvalDataset,
     build_contract_stub_outcomes,
     build_report_explain_eval_run,
     evaluate_report_explain_cases,
@@ -103,7 +104,7 @@ def source_tree_sha256() -> str:
 
 def load_outcomes(
     path: Path,
-    dataset,
+    dataset: ReportExplainEvalDataset,
 ) -> dict[str, ReportExplainCaseOutcome]:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -140,6 +141,7 @@ def load_outcomes(
             f"missing={missing}, extra={extra}"
         )
     return outcomes
+
 
 def write_immutable_json(
     path: Path,

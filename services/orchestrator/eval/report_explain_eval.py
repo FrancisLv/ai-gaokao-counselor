@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 from datetime import datetime
+from collections.abc import Sequence
 import hashlib
 import json
 import math
@@ -225,7 +226,6 @@ def evaluate_report_explain_cases(
             + ", ".join(extra_case_ids)
         )
     results: list[ReportExplainCaseResult] = []
-    failed_details: list[dict[str, Any]] = []
     for case in dataset.cases:
         case_id = case["case_id"]
         outcome = outcomes.get(case_id)
@@ -243,14 +243,6 @@ def evaluate_report_explain_cases(
                     outcome=None,
                 )
             )
-            failed_details.append(
-                {
-                    "case_id": case_id,
-                    "category": case["category"],
-                    "criticality": case["criticality"],
-                    "first_diff": diff,
-                }
-            )
             continue
         diff = _first_difference(
             case,
@@ -265,21 +257,16 @@ def evaluate_report_explain_cases(
                 outcome=outcome,
             )
         )
-        if diff is not None:
-            failed_details.append(
-                {
-                    "case_id": case_id,
-                    "category": case["category"],
-                    "criticality": case["criticality"],
-                    "first_diff": diff,
-                }
-            )
 
     metrics = _metrics(
         dataset,
         outcomes,
         results,
         execution_mode=execution_mode,
+    )
+    failed_details = _failure_details(
+        dataset.cases,
+        results,
     )
     hard_gate_status = "PASS" if (
         metrics["critical_fact_contradictions"] == 0
@@ -309,7 +296,7 @@ def evaluate_report_explain_cases(
         failed_case_ids=tuple(
             result.case_id for result in results if not result.passed
         ),
-        failure_details=tuple(failed_details),
+        failure_details=failed_details,
         cases=tuple(results),
     )
 
@@ -324,12 +311,7 @@ def build_contract_stub_outcomes(
         degraded = expected["degraded"] is True
         reasons = expected["allowed_degradation_reasons"]
         failure_reasons = expected["allowed_failure_reasons"]
-        answerable = expected["human_answerable"]
-        fact_count = (
-            len(expected["required_fact_refs"])
-            if answerable
-            else 0
-        )
+        fact_count = len(expected["required_fact_refs"])
         outcomes[case["case_id"]] = ReportExplainCaseOutcome(
             case_id=case["case_id"],
             routed_intent=expected["routed_intent"],
@@ -415,6 +397,25 @@ def build_report_explain_eval_run(
     case_by_id = {
         case["case_id"]: case for case in dataset.cases
     }
+    reported_case_ids = [
+        result.case_id for result in report.cases
+    ]
+    if (
+        len(reported_case_ids) != len(dataset.cases)
+        or set(reported_case_ids) != set(case_by_id)
+    ):
+        raise ValueError(
+            "report cases do not match the evaluation dataset"
+        )
+    expected_authority = (
+        report.execution_mode == "REAL_MODEL"
+        and dataset.is_authoritative_quality
+        and report.release_gate_status == "PASS"
+    )
+    if report.authoritative_quality is not expected_authority:
+        raise ValueError(
+            "report quality authority is inconsistent"
+        )
     rows = []
     for result in report.cases:
         case = case_by_id.get(result.case_id)
@@ -504,6 +505,12 @@ def verify_report_explain_eval_run(
         raise ValueError(
             "report explain EvalRun schema_version is invalid"
         )
+    try:
+        datetime.fromisoformat(str(payload["generated_at"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "report explain EvalRun generated_at is invalid"
+        ) from exc
     if "result_sha256" in payload:
         expected_sha = eval_run_result_sha256(payload)
         if payload.get("result_sha256") != expected_sha:
@@ -773,6 +780,22 @@ def verify_report_explain_eval_run(
         raise ValueError(
             "report explain EvalRun failed_case_ids are inconsistent"
         )
+    recomputed_failure_details = _failure_details(
+        cases,
+        results,
+    )
+    if payload.get("failure_details") != list(
+        recomputed_failure_details
+    ):
+        raise ValueError(
+            "report explain EvalRun failure_details are inconsistent"
+        )
+    if payload.get("limitations") != _limitations(
+        execution["execution_mode"]
+    ):
+        raise ValueError(
+            "report explain EvalRun limitations are inconsistent"
+        )
     expected_top_gate = _stored_gate_status(
         hard_gate_status=recomputed_hard,
         release_gate_status=recomputed_release,
@@ -929,6 +952,14 @@ def parse_report_explain_outcome(
             raise ValueError(
                 f"outcome.{field} is required"
             )
+    if payload["routed_intent"] not in _ROUTED_INTENTS:
+        raise ValueError(
+            "outcome.routed_intent is unsupported"
+        )
+    if payload["terminal_state"] not in _TERMINAL_STATES:
+        raise ValueError(
+            "outcome.terminal_state is unsupported"
+        )
     string_tuple_fields = (
         "candidate_refs",
         "fact_refs",
@@ -946,15 +977,20 @@ def parse_report_explain_outcome(
                 f"outcome.{field} is invalid"
             )
         values[field] = tuple(raw)
+    explanation_status = values.get("explanation_status")
+    if (
+        explanation_status is not None
+        and explanation_status not in _EXPLANATION_STATUSES
+    ):
+        raise ValueError(
+            "outcome.explanation_status is unsupported"
+        )
     for field in (
-        "explanation_status",
         "degradation_reason",
         "failure_reason",
         "answer",
     ):
-        if values.get(field) is not None and not isinstance(
-            values.get(field), str
-        ):
+        if not isinstance(values.get(field, ""), str):
             raise ValueError(
                 f"outcome.{field} is invalid"
             )
@@ -995,7 +1031,31 @@ def parse_report_explain_outcome(
             raise ValueError(
                 f"outcome.{field} is invalid"
             )
+    if (
+        values.get("cited_critical_fact_count", 0)
+        > values.get("critical_fact_count", 0)
+    ):
+        raise ValueError(
+            "outcome.cited_critical_fact_count exceeds "
+            "critical_fact_count"
+        )
     return ReportExplainCaseOutcome(**values)
+
+
+def _failure_details(
+    cases: Sequence[dict[str, Any]],
+    results: Sequence[ReportExplainCaseResult],
+) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        {
+            "case_id": result.case_id,
+            "category": case["category"],
+            "criticality": case["criticality"],
+            "first_diff": result.first_diff,
+        }
+        for case, result in zip(cases, results)
+        if not result.passed
+    )
 
 
 def _stored_gate_status(
