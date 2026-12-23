@@ -4055,6 +4055,69 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertIsNone(advisory["audience_field"])
         self.assertEqual(result.candidates, ())
 
+    def test_v5_all_category_health_advisory_accepts_explicit_scope(
+        self,
+    ) -> None:
+        quote = (
+            "各类专业的体检要求严格遵照《普通高等学校招生体检工作"
+            "指导意见》等有关要求执行。"
+        )
+        text = "第五条 " + quote + "\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": quote,
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "全校体检政策提醒。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v5",
+                prompt_version="v14",
+                schema_key="m8_rule_extract_units_v9",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(
+            advisory["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
+
     def test_school_wide_language_advisory_accepts_explicit_school_scope(
         self,
     ) -> None:
