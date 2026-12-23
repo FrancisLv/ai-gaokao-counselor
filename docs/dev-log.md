@@ -14902,3 +14902,7 @@ rollout policy。
 - 前端：31 个测试文件、259 项通过，生产构建通过。
 - `source-unit-v5` 仍未启用；正式生效前仍需用 v2 重新生成影子结果、完成真实评测并
   通过人工签核。已有 v4 批次不会自动改写，需要重新解析/抽取才能产出 v2 上下文。
+- 代码提交为 `b182716`，已快进同步到验收目录并重建 gateway 与前端；gateway、前端、
+  `charter-extract-worker` 均已重启，规则审核页返回 HTTP 200，在线前端已加载
+  `SECTION_GROUP` 合并逻辑，worker 正常轮询且无失败。当前 ACTIVE policy 仍为
+  `source-unit-v4`，本次未执行数据库迁移。
