@@ -656,4 +656,3 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         self.assertTrue(audit["valid"])
         self.assertEqual(audit["context_count"], 1)
         self.assertEqual(audit["covered_unit_count"], 3)
-
