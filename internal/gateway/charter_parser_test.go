@@ -299,7 +299,7 @@ func TestDefaultCharterTextParserAnnotatesConventionalNumberingHierarchy(
 			text:     "一、学校名称：保定学院",
 			role:     "BODY",
 			article:  "",
-			sectionP: []string{"一、学校名称：保定学院"},
+			sectionP: []string{"一、学校名称"},
 		},
 		{
 			text:     "九、录取原则、规则及要求",
@@ -394,6 +394,78 @@ func TestDefaultCharterTextParserAnnotatesConventionalNumberingHierarchy(
 		if block.Text != want.text ||
 			block.Role != want.role ||
 			block.ArticleLabel != want.article ||
+			fmt.Sprint(block.SectionPath) != fmt.Sprint(want.sectionP) {
+			t.Fatalf("block %d = %#v, want %#v", index, block, want)
+		}
+	}
+}
+
+func TestDefaultCharterTextParserUsesConciseConventionalSectionLabels(
+	t *testing.T,
+) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"七、学历证书：学生在学校规定期限内达到所在专业毕业要求的，"+
+				"由保定学院具印颁发本科毕业证书。\n"+
+				"八、学校基本情况\n"+
+				"保定学院是经教育部批准设立的公办全日制普通高等学校。\n"+
+				"九、录取原则、规则及要求\n"+
+				"1.学校严格执行教育部和河北省招生规定。\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	blocks := result.Structure.Blocks
+	if len(blocks) != 5 {
+		t.Fatalf("blocks = %#v", blocks)
+	}
+	expected := []struct {
+		text     string
+		role     string
+		sectionP []string
+	}{
+		{
+			text: "七、学历证书：学生在学校规定期限内达到所在专业" +
+				"毕业要求的，由保定学院具印颁发本科毕业证书。",
+			role:     "BODY",
+			sectionP: []string{"七、学历证书"},
+		},
+		{
+			text:     "八、学校基本情况",
+			role:     "CONTEXT",
+			sectionP: []string{"八、学校基本情况"},
+		},
+		{
+			text:     "保定学院是经教育部批准设立的公办全日制普通高等学校。",
+			role:     "BODY",
+			sectionP: []string{"八、学校基本情况"},
+		},
+		{
+			text:     "九、录取原则、规则及要求",
+			role:     "CONTEXT",
+			sectionP: []string{"九、录取原则、规则及要求"},
+		},
+		{
+			text: "1.学校严格执行教育部和河北省招生规定。",
+			role: "BODY",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"1.",
+			},
+		},
+	}
+	for index, want := range expected {
+		block := blocks[index]
+		if block.Text != want.text ||
+			block.Role != want.role ||
 			fmt.Sprint(block.SectionPath) != fmt.Sprint(want.sectionP) {
 			t.Fatalf("block %d = %#v, want %#v", index, block, want)
 		}

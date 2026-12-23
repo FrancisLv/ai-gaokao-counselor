@@ -747,19 +747,42 @@ function sourceUnitClause(
       ...units.map((item) => item.split_depth ?? 0),
     ),
   };
-  const section = unit.source_section.split(" > ").at(-1)?.trim() ?? "";
+  const sectionPath = unit.source_section.trim() || "招生章程";
+  const section = sectionPath.split(" > ").at(-1)?.trim() ?? "";
   const article = section.match(
     /第[一二三四五六七八九十百千零〇两0-9]+条/,
   )?.[0];
-  const semanticSection = section && section !== "招生章程" ? section : "";
+  const sourceText = sourceUnit.text.trim();
+  const sectionRepeatsBody =
+    Boolean(section) &&
+    (section === sourceText || sectionPath === sourceText);
+  const semanticSection =
+    !sectionRepeatsBody && section && section !== "招生章程"
+      ? section
+      : "";
   const firstLine = sourceUnit.text.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const compactHeading =
+    firstLine.match(
+      /^([一二三四五六七八九十百千零〇两0-9]+[、.．]\s*[^：:，。；\n]{1,24})[：:]/,
+    )?.[1]
+      ?.trim() ?? "";
+  const flatOrdinal =
+    firstLine.match(
+      /^([一二三四五六七八九十百千零〇两0-9]+[、.．])/,
+    )?.[1]
+      ?.trim() ?? "";
   const textLabel =
-    firstLine.length > 32 ? `${firstLine.slice(0, 32)}…` : firstLine;
+    compactHeading ||
+    (sectionRepeatsBody && flatOrdinal
+      ? flatOrdinal
+      : firstLine.length > 32
+        ? `${firstLine.slice(0, 32)}…`
+        : firstLine);
   return {
     clauseId: units.length > 1 ? unit.clause_group_id : unit.unit_id,
     index,
     label: article || semanticSection || textLabel || `条款 ${index + 1}`,
-    sectionPath: unit.source_section || "招生章程",
+    sectionPath,
     start: Math.min(...units.map((item) => item.start)),
     end: Math.max(...units.map((item) => item.end)),
     text: sourceUnit.text,
@@ -768,6 +791,15 @@ function sourceUnitClause(
     sourceUnit,
     sourceUnits: units,
   };
+}
+
+function clauseSectionPathVisible(clause: CharterClause): boolean {
+  const sectionPath = clause.sectionPath.trim();
+  return Boolean(
+    sectionPath &&
+      sectionPath !== clause.label.trim() &&
+      sectionPath !== clause.text.trim(),
+  );
 }
 
 async function run(
@@ -4206,7 +4238,9 @@ function parseDiagnosticLocation(
             <header>
               <div>
                 <span class="clause-label">{{ clause.label }}</span>
-                <small>{{ clause.sectionPath }}</small>
+                <small v-if="clauseSectionPathVisible(clause)">
+                  {{ clause.sectionPath }}
+                </small>
               </div>
               <div class="clause-markers">
                 <button

@@ -457,7 +457,9 @@ func annotateConventionalNumberedBlocks(
 		}
 		marker, hasMarker := parseCharterNumberedMarker(text)
 		if hasMarker && marker.style == charterNumberStyleChinese {
-			sectionPath = []string{text}
+			sectionPath = []string{
+				charterConventionalSectionLabel(text, marker),
+			}
 			articleLabel = ""
 			block.SectionPath = append([]string(nil), sectionPath...)
 			block.ArticleLabel = ""
@@ -493,6 +495,21 @@ func annotateConventionalNumberedBlocks(
 	}
 }
 
+func charterConventionalSectionLabel(
+	text string,
+	marker charterNumberedMarker,
+) string {
+	trimmed := strings.TrimSpace(text)
+	remainder := strings.TrimSpace(marker.remainder)
+	if colon := strings.IndexAny(remainder, "：:"); colon >= 0 {
+		heading := strings.TrimSpace(remainder[:colon])
+		if heading != "" {
+			return strings.TrimSpace(marker.marker + heading)
+		}
+	}
+	return trimmed
+}
+
 func charterConventionalSectionRole(
 	blocks []CharterStructureBlock,
 	index int,
@@ -510,12 +527,16 @@ func charterConventionalSectionRole(
 		strings.ContainsAny(trimmed, "。；;！？!?") {
 		return "BODY"
 	}
-	if index+1 < len(blocks) {
-		next := strings.TrimSpace(blocks[index+1].Text)
-		marker, ok := parseCharterNumberedMarker(next)
-		if ok && marker.style == charterNumberStyleArabic {
-			return "CONTEXT"
+	for nextIndex := index + 1; nextIndex < len(blocks); nextIndex++ {
+		next := strings.TrimSpace(blocks[nextIndex].Text)
+		if next == "" {
+			continue
 		}
+		marker, ok := parseCharterNumberedMarker(next)
+		if ok && marker.style == charterNumberStyleChinese {
+			return "BODY"
+		}
+		return "CONTEXT"
 	}
 	return "BODY"
 }

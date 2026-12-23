@@ -4879,6 +4879,112 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("renders flat Chinese-numbered charter items once in the source panel", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    const seventh =
+      "七、学历证书：学生在学校规定期限内达到所在专业毕业要求的，由保定学院具印颁发本科毕业证书。";
+    const eighth =
+      "八、学校基本情况保定学院是经教育部批准设立的公办全日制普通高等学校。";
+    payload.full_text = [seventh, eighth].join("\n\n");
+    payload.source_units = [
+      {
+        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        source_section: seventh,
+        start: 0,
+        end: seventh.length,
+        text: seventh,
+        text_sha256: "a".repeat(64),
+        unit_type: "PARAGRAPH",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      },
+      {
+        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        clause_group_id: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+        source_section: eighth,
+        start: seventh.length + 2,
+        end: seventh.length + 2 + eighth.length,
+        text: eighth,
+        text_sha256: "b".repeat(64),
+        unit_type: "PARAGRAPH",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      },
+    ];
+    payload.coverage = {
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v5",
+      hard_cue_inventory_version: "hard-cues-v5",
+      source_snapshot_sha256: "c".repeat(64),
+      unit_snapshot_sha256: "d".repeat(64),
+      ledger_sha256: "e".repeat(64),
+      total_units: 2,
+      hard_cue_units: 0,
+      disposed_units: 2,
+      unresolved_units: 0,
+      unresolved_zero_candidate_units: 0,
+      rule_units: 0,
+      advisory_units: 0,
+      not_relevant_units: 2,
+      unsupported_units: 0,
+      no_rule_explained_units: 0,
+      candidate_count: 0,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const sourceClauses = wrapper.findAll(".charter-clause.source-unit");
+    expect(sourceClauses).toHaveLength(2);
+    expect(
+      sourceClauses[0].text().split(seventh).length - 1,
+    ).toBe(1);
+    expect(
+      sourceClauses[1].text().split(eighth).length - 1,
+    ).toBe(1);
+    wrapper.unmount();
+  });
+
   it("labels a standalone major table and shows its aggregated subject rule", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
