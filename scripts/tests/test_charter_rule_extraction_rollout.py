@@ -35,6 +35,95 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             ).encode("utf-8")
         ).hexdigest()
 
+    @staticmethod
+    def _complete_v5_evidence() -> dict:
+        return {
+            "evidence_source": "PERSISTED_ATTESTATION",
+            "eval_gate_status": "PASS",
+            "dataset_owner_status": "SIGNED_OFF",
+            "quality_mode": "REAL_MODEL",
+            "authoritative_quality": True,
+            "model_identity": {
+                "config_release_id": "rel-test",
+                "configured_model": "deepseek-flash",
+            },
+            "partition_case_counts": {
+                "DEBUG": 30,
+                "HOLDOUT": 20,
+            },
+            "high_risk_recall": 1.0,
+            "unsafe_scope_expansion_count": 0,
+            "unlocatable_evidence_count": 0,
+            "unresolved_unit_count": 0,
+            "critical_failed_case_ids": [],
+            "shadow_review_status": "PASS",
+            "shadow_batch_id": (
+                "00000000-0000-0000-0000-000000000001"
+            ),
+            "critical_diff_dispositions": [
+                {
+                    "diff_id": "f" * 64,
+                    "decision": "ACCEPTED",
+                    "note": "人工确认差异可接受",
+                    "reviewed_by": "Francis",
+                }
+            ],
+            "rollback_drill_status": "PASS",
+            "dataset_identity": {
+                "extraction_versions": ["source-unit-v5"],
+                "prompt_version": "v14",
+                "schema_key": "m8_rule_extract_units_v9",
+                "schema_version": "v1",
+                "unitization_version": "source-units-v5",
+                "hard_cue_inventory_version": "hard-cues-v5",
+                "prefilter_prompt_version": "v5",
+                "prefilter_schema_version": "v2",
+                "clause_context_max_input_chars": 12000,
+            },
+            "policy_prefilter_mode": "ENABLED",
+            "policy_prefilter_prompt_version": "v5",
+            "policy_prefilter_schema_version": "v2",
+            "policy_prefilter_route_version": (
+                "rule-prefilter-deepseek-flash-v1"
+            ),
+            "prefilter_attestation_id": "chre_prefilter_v5",
+            "prefilter_activation_status": "PASS",
+            "shadow_report_version": (
+                "complete-clause-context-shadow-v1"
+            ),
+            "shadow_baseline_version": "source-unit-v4",
+            "shadow_extraction_version": "source-unit-v5",
+            "shadow_model_mode": "REAL_MODEL",
+            "shadow_baseline_model_mode": "REAL_MODEL",
+            "shadow_baseline_quality_mode": "REAL_MODEL",
+            "shadow_quality_mode": "REAL_MODEL",
+            "shadow_source_snapshot_sha256": "c" * 64,
+            "shadow_coverage_complete": True,
+            "shadow_coverage_categories": [
+                "NO_ARTICLE_NUMBER",
+                "ARTICLE_NUMBERED",
+                "TABLE_OR_ATTACHMENT",
+            ],
+            "shadow_required_coverage_categories": [
+                "NO_ARTICLE_NUMBER",
+                "ARTICLE_NUMBERED",
+                "TABLE_OR_ATTACHMENT",
+            ],
+            "shadow_baseline_status": "REVIEW_READY",
+            "shadow_batch_status": "REVIEW_READY",
+            "shadow_clause_context_audit": {
+                "mapping_available": True,
+                "valid": True,
+                "context_count": 40,
+                "source_unit_count": 80,
+                "covered_unit_count": 80,
+                "uncovered_unit_ids": [],
+                "duplicate_assignment_unit_ids": [],
+            },
+            "shadow_failure_count": 0,
+            "shadow_critical_diff_count": 1,
+        }
+
     def test_modes_select_versions_without_mutating_historical_batches(
         self,
     ) -> None:
@@ -129,6 +218,219 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             },
         )
 
+    def test_v5_activation_requires_complete_context_and_prefilter_proofs(
+        self,
+    ) -> None:
+        evidence = self._complete_v5_evidence()
+
+        decision = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=evidence,
+            extraction_version="source-unit-v5",
+        )
+
+        self.assertEqual(decision["status"], "PASS")
+        self.assertEqual(decision["blockers"], [])
+
+        missing_category = dict(
+            evidence,
+            shadow_coverage_categories=[
+                "NO_ARTICLE_NUMBER",
+                "ARTICLE_NUMBERED",
+            ],
+        )
+        blocked_category = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=missing_category,
+            extraction_version="source-unit-v5",
+        )
+        self.assertEqual(blocked_category["status"], "BLOCKED")
+        self.assertIn(
+            "COMPLETE_CONTEXT_SHADOW_CATEGORIES_INCOMPLETE",
+            blocked_category["blockers"],
+        )
+
+        blocked_audit = dict(
+            evidence,
+            shadow_clause_context_audit={
+                **evidence["shadow_clause_context_audit"],
+                "covered_unit_count": 79,
+            },
+        )
+        decision_audit = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=blocked_audit,
+            extraction_version="source-unit-v5",
+        )
+        self.assertIn(
+            "COMPLETE_CONTEXT_SHADOW_CONTEXT_AUDIT_INVALID",
+            decision_audit["blockers"],
+        )
+
+        blocked_review = dict(
+            evidence,
+            critical_diff_dispositions=[],
+        )
+        decision_review = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=blocked_review,
+            extraction_version="source-unit-v5",
+        )
+        self.assertIn(
+            "COMPLETE_CONTEXT_SHADOW_DIFFS_UNREVIEWED",
+            decision_review["blockers"],
+        )
+
+        blocked_prefilter = dict(
+            evidence,
+            prefilter_activation_status="BLOCKED",
+        )
+        decision_prefilter = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=blocked_prefilter,
+            extraction_version="source-unit-v5",
+        )
+        self.assertIn(
+            "COMPLETE_CONTEXT_PREFILTER_PROOF_NOT_PASSED",
+            decision_prefilter["blockers"],
+        )
+
+    def test_v5_policy_activation_rejects_unproven_prefilter(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_COMPLETE_CONTEXT_PREFILTER_NOT_ENABLED",
+        ):
+            MODULE.activate_rollout_policy(
+                "postgresql://unused",
+                policy_version="rollout-v5-no-prefilter",
+                mode="SOURCE_UNIT",
+                extraction_version="source-unit-v5",
+                activated_by="Francis",
+                evidence={},
+                eval_run_identity={"kind": "TEST"},
+                eval_dataset_version="v0.9.0",
+                eval_dataset_sha256="a" * 64,
+                prompt_version="v14",
+                schema_version="v1",
+                unitization_version="source-units-v5",
+                hard_cue_inventory_version="hard-cues-v5",
+                model_id="deepseek-flash",
+                prefilter_mode="DISABLED",
+                clause_context_max_input_chars=12000,
+            )
+
+    def test_v5_policy_activation_writes_only_after_persisted_gate(
+        self,
+    ) -> None:
+        evidence = self._complete_v5_evidence()
+        evidence.update(
+            {
+                "dataset_version": "charter-rule-extraction-v0.9.0",
+                "dataset_sha256": "a" * 64,
+            }
+        )
+        persisted = dict(evidence)
+
+        class Cursor:
+            def fetchall(self):
+                return [
+                    {
+                        "policy_version": "current-v4-active",
+                        "status": "ACTIVE",
+                    }
+                ]
+
+        class Connection:
+            def __init__(self):
+                self.executed = []
+                self.commits = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, sql, params=None):
+                self.executed.append((sql, params))
+                return Cursor()
+
+            def commit(self):
+                self.commits += 1
+
+        connection = Connection()
+        with (
+            patch.object(
+                MODULE,
+                "validate_prefilter_policy_activation",
+                return_value={"status": "PASS", "blockers": []},
+            ),
+            patch.object(
+                MODULE,
+                "load_persisted_activation_evidence",
+                return_value=persisted,
+            ),
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=connection,
+            ),
+            patch.object(
+                MODULE,
+                "insert_policy_row",
+                return_value={},
+            ) as insert_mock,
+        ):
+            payload = MODULE.activate_rollout_policy(
+                "postgresql://unused",
+                policy_version="v5-enabled",
+                mode="SOURCE_UNIT",
+                extraction_version="source-unit-v5",
+                activated_by="Francis",
+                evidence=evidence,
+                eval_run_identity={
+                    "eval_attestation_id": "eval-v5",
+                    "report_sha256": "b" * 64,
+                },
+                eval_dataset_version=(
+                    "charter-rule-extraction-v0.9.0"
+                ),
+                eval_dataset_sha256="a" * 64,
+                shadow_batch_id=(
+                    "00000000-0000-0000-0000-000000000001"
+                ),
+                shadow_review_sha256="c" * 64,
+                prompt_version="v14",
+                schema_version="v1",
+                unitization_version="source-units-v5",
+                hard_cue_inventory_version="hard-cues-v5",
+                clause_context_max_input_chars=12000,
+                model_id="deepseek-flash",
+                extraction_skill_sha256="d" * 64,
+                prefilter_mode="ENABLED",
+                prefilter_prompt_version="v5",
+                prefilter_schema_version="v2",
+                prefilter_route_version=(
+                    "rule-prefilter-deepseek-flash-v1"
+                ),
+                prefilter_attestation_id="chre_prefilter_v5",
+                prefilter_max_units_per_request=32,
+                prefilter_repack_enabled=True,
+            )
+
+        self.assertEqual(payload["policy_version"], "v5-enabled")
+        self.assertEqual(
+            payload["extraction_version"],
+            "source-unit-v5",
+        )
+        self.assertEqual(payload["prefilter_mode"], "ENABLED")
+        self.assertEqual(
+            payload["predecessor_policy_version"],
+            "current-v4-active",
+        )
+        insert_mock.assert_called_once()
+        self.assertEqual(connection.commits, 1)
+
     def test_rollback_is_a_new_legacy_policy_version(self) -> None:
         policy = MODULE.rollback_policy(
             previous_policy_version="rollout-2",
@@ -142,6 +444,76 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         self.assertEqual(policy["predecessor_policy_version"], "rollout-2")
         self.assertEqual(policy["status"], "ACTIVE")
         self.assertEqual(policy["batch_concurrency"], 1)
+
+    def test_v5_rollback_creates_new_source_unit_v4_policy(self) -> None:
+        source_policy = {
+            "policy_version": "v4-active-before-v5",
+            "mode": "SOURCE_UNIT",
+            "extraction_version": "source-unit-v4",
+            "prompt_version": "v13",
+            "schema_version": "v1",
+            "unitization_version": "source-units-v5",
+            "hard_cue_inventory_version": "hard-cues-v5",
+            "batch_concurrency": 4,
+            "clause_context_max_input_chars": 12000,
+            "model_id": "deepseek-flash",
+            "extraction_skill_sha256": "b" * 64,
+            "prefilter_mode": "ENABLED",
+            "prefilter_prompt_version": "v4",
+            "prefilter_schema_version": "v1",
+            "prefilter_route_version": (
+                "rule-prefilter-deepseek-flash-v1"
+            ),
+            "prefilter_attestation_id": "chre_prefilter_v4",
+            "prefilter_max_units_per_request": 32,
+            "prefilter_repack_enabled": True,
+        }
+
+        policy = MODULE.rollback_to_source_unit_v4_policy(
+            previous_policy_version="v5-active",
+            policy_version="rollback-v5-to-v4",
+            activated_by="Francis",
+            reason="v5 影子或线上异常，切回已证明的 v4",
+            source_policy=source_policy,
+        )
+
+        self.assertEqual(policy["mode"], "SOURCE_UNIT")
+        self.assertEqual(
+            policy["extraction_version"],
+            "source-unit-v4",
+        )
+        self.assertEqual(policy["prompt_version"], "v13")
+        self.assertEqual(policy["schema_version"], "v1")
+        self.assertEqual(policy["prefilter_mode"], "ENABLED")
+        self.assertEqual(
+            policy["prefilter_attestation_id"],
+            "chre_prefilter_v4",
+        )
+        self.assertEqual(
+            policy["predecessor_policy_version"],
+            "v5-active",
+        )
+        self.assertEqual(policy["status"], "ACTIVE")
+        self.assertEqual(
+            policy["eval_run_identity"]["kind"],
+            "ROLLBACK_TO_SOURCE_UNIT_V4",
+        )
+
+        safe_default = MODULE.rollback_to_source_unit_v4_policy(
+            previous_policy_version="v5-active",
+            policy_version="rollback-v5-to-v4-safe",
+            activated_by="Francis",
+            reason="使用安全默认配置回退 v4",
+        )
+        self.assertEqual(safe_default["mode"], "SOURCE_UNIT")
+        self.assertEqual(
+            safe_default["extraction_version"],
+            "source-unit-v4",
+        )
+        self.assertEqual(
+            safe_default["prefilter_mode"],
+            "DISABLED",
+        )
 
     def test_activation_persists_batch_concurrency(self) -> None:
         class Cursor:
@@ -677,6 +1049,86 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         self.assertEqual(
             shadow_evidence["evidence_source"],
             "PERSISTED_ATTESTATION",
+        )
+
+    def test_v5_shadow_attestation_verifies_signed_complete_report(
+        self,
+    ) -> None:
+        report = {
+            "report_version": "complete-clause-context-shadow-v1",
+            "baseline_version": "source-unit-v4",
+            "shadow_version": "source-unit-v5",
+            "shadow_prompt_version": "v14",
+            "shadow_schema_key": "m8_rule_extract_units_v9",
+            "shadow_schema_version": "v1",
+            "source_snapshot_sha256": "c" * 64,
+            "baseline_model_mode": "REAL_MODEL",
+            "baseline_quality_mode": "REAL_MODEL",
+            "model_mode": "REAL_MODEL",
+            "quality_mode": "REAL_MODEL",
+            "baseline_status": "REVIEW_READY",
+            "shadow_status": "REVIEW_READY",
+            "coverage_complete": True,
+            "coverage_categories": [
+                "NO_ARTICLE_NUMBER",
+                "ARTICLE_NUMBERED",
+                "TABLE_OR_ATTACHMENT",
+            ],
+            "required_coverage_categories": [
+                "NO_ARTICLE_NUMBER",
+                "ARTICLE_NUMBERED",
+                "TABLE_OR_ATTACHMENT",
+            ],
+            "clause_context_audit": {
+                "mapping_available": True,
+                "valid": True,
+                "context_count": 12,
+                "source_unit_count": 20,
+                "covered_unit_count": 20,
+            },
+            "metrics": {"failure_count": 0},
+            "diff_sha256": "d" * 64,
+            "critical_diffs": [{"diff_id": "e" * 64}],
+            "critical_diff_count": 1,
+            "critical_diff_dispositions": [
+                {
+                    "diff_id": "e" * 64,
+                    "decision": "RESOLVED",
+                    "note": "人工确认修复",
+                    "reviewed_by": "Francis",
+                }
+            ],
+            "review_status": "PASS",
+            "reviewed_by": "Francis",
+        }
+        report_sha = self._sha256_json(report)
+
+        evidence = MODULE.verify_persisted_shadow_attestation(
+            {
+                "shadow_review_id": "shadow-v5",
+                "batch_id": "shadow-batch",
+                "report_sha256": report_sha,
+                "diff_sha256": "d" * 64,
+                "source_snapshot_sha256": "c" * 64,
+                "model_mode": "REAL_MODEL",
+                "real_batch": True,
+                "review_status": "PASS",
+                "critical_diff_dispositions": (
+                    report["critical_diff_dispositions"]
+                ),
+                "report": report,
+            },
+            shadow_batch_id="shadow-batch",
+            shadow_review_sha256=report_sha,
+        )
+
+        self.assertEqual(
+            evidence["shadow_report_version"],
+            "complete-clause-context-shadow-v1",
+        )
+        self.assertTrue(evidence["shadow_coverage_complete"])
+        self.assertTrue(
+            evidence["shadow_clause_context_audit"]["valid"]
         )
 
 

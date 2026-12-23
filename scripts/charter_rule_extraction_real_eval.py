@@ -28,6 +28,13 @@ from charter_rule_extraction import (  # noqa: E402
     SOURCE_UNIT_SCHEMA_KEY,
     SOURCE_UNIT_SCHEMA_VERSION,
 )
+from charter_clause_context_contract import (  # noqa: E402
+    CLAUSE_CONTEXT_PROMPT_VERSION,
+    CLAUSE_CONTEXT_SCHEMA_KEY,
+    CLAUSE_CONTEXT_SCHEMA_VERSION,
+    SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    normalize_clause_context_max_input_chars,
+)
 from charter_rule_extraction_eval import (  # noqa: E402
     SCHOOL_LEVEL_RULE_EXTRACTION,
     CharterRuleExtractionDataset,
@@ -38,9 +45,11 @@ from charter_rule_prefilter import (  # noqa: E402
     RULE_PREFILTER_PROMPT_KEY,
     RULE_PREFILTER_PROMPT_VERSION,
     RULE_PREFILTER_PROMPT_VERSION_V4,
+    RULE_PREFILTER_PROMPT_VERSION_V5,
     RULE_PREFILTER_ROUTE_VERSION,
     RULE_PREFILTER_SCHEMA_KEY,
     RULE_PREFILTER_SCHEMA_VERSION,
+    RULE_PREFILTER_SCHEMA_VERSION_V2,
 )
 from charter_rule_source_units import (  # noqa: E402
     HARD_CUE_INVENTORY_VERSION,
@@ -65,29 +74,51 @@ _DATASET_PROMPT_CONTRACTS = (
         "charter-rule-extraction-hunan-2025-v0.5",
         SOURCE_UNIT_EXTRACTION_VERSION_V3,
         "v5",
+        SOURCE_UNIT_SCHEMA_KEY,
         "hard-cues-v4",
         None,
+        RULE_PREFILTER_SCHEMA_VERSION,
+        False,
     ),
     (
         "charter-rule-extraction-hunan-2025-v0.6",
         SOURCE_UNIT_EXTRACTION_VERSION_V3,
         "v11",
+        SOURCE_UNIT_SCHEMA_KEY,
         "hard-cues-v5",
         "v3",
+        RULE_PREFILTER_SCHEMA_VERSION,
+        False,
     ),
     (
         "charter-rule-extraction-hunan-2025-v0.7",
         SOURCE_UNIT_EXTRACTION_VERSION_V3,
         SOURCE_UNIT_PROMPT_VERSION_V12,
+        SOURCE_UNIT_SCHEMA_KEY,
         "hard-cues-v5",
         RULE_PREFILTER_PROMPT_VERSION_V4,
+        RULE_PREFILTER_SCHEMA_VERSION,
+        False,
     ),
     (
         "charter-rule-extraction-hunan-2025-v0.8",
         SOURCE_UNIT_EXTRACTION_VERSION_V4,
         SOURCE_UNIT_PROMPT_VERSION_V13,
+        SOURCE_UNIT_SCHEMA_KEY,
         "hard-cues-v5",
         RULE_PREFILTER_PROMPT_VERSION_V4,
+        RULE_PREFILTER_SCHEMA_VERSION,
+        False,
+    ),
+    (
+        "charter-rule-extraction-hunan-2025-v0.9",
+        SOURCE_UNIT_EXTRACTION_VERSION_V5,
+        CLAUSE_CONTEXT_PROMPT_VERSION,
+        CLAUSE_CONTEXT_SCHEMA_KEY,
+        "hard-cues-v5",
+        RULE_PREFILTER_PROMPT_VERSION_V5,
+        RULE_PREFILTER_SCHEMA_VERSION_V2,
+        True,
     ),
 )
 
@@ -187,27 +218,36 @@ def evaluate_budget_guard(
 
 def _dataset_prompt_contract(
     manifest: Mapping[str, Any],
-) -> tuple[str, str, str, str]:
+) -> tuple[str, str, str, str, str, str, bool]:
     dataset_version = str(manifest.get("dataset_version") or "")
     for (
         prefix,
         extraction_version,
         prompt_version,
+        schema_key,
         hard_cue_version,
         prefilter_prompt_version,
+        prefilter_schema_version,
+        requires_clause_context_limit,
     ) in _DATASET_PROMPT_CONTRACTS:
         if dataset_version.startswith(prefix):
             return (
                 extraction_version,
                 prompt_version,
+                schema_key,
                 hard_cue_version,
                 prefilter_prompt_version or "",
+                prefilter_schema_version,
+                requires_clause_context_limit,
             )
     return (
         SOURCE_UNIT_EXTRACTION_VERSION_V3,
         SOURCE_UNIT_PROMPT_VERSION,
+        SOURCE_UNIT_SCHEMA_KEY,
         HARD_CUE_INVENTORY_VERSION,
         RULE_PREFILTER_PROMPT_VERSION,
+        RULE_PREFILTER_SCHEMA_VERSION,
+        False,
     )
 
 
@@ -215,15 +255,20 @@ def prefilter_shadow_policy(
     dataset: CharterRuleExtractionDataset | None = None,
 ) -> dict[str, str]:
     prompt_version = RULE_PREFILTER_PROMPT_VERSION
+    schema_version = RULE_PREFILTER_SCHEMA_VERSION
     if dataset is not None:
         prompt_version = str(
             dataset.manifest.get("prefilter_prompt_version")
             or prompt_version
         )
+        schema_version = str(
+            dataset.manifest.get("prefilter_schema_version")
+            or schema_version
+        )
     return {
         "prefilter_mode": PREFILTER_MODE_SHADOW,
         "prefilter_prompt_version": prompt_version,
-        "prefilter_schema_version": RULE_PREFILTER_SCHEMA_VERSION,
+        "prefilter_schema_version": schema_version,
         "prefilter_route_version": RULE_PREFILTER_ROUTE_VERSION,
     }
 
@@ -250,17 +295,24 @@ def validate_real_eval_dataset(
     (
         expected_extraction_version,
         expected_prompt_version,
+        expected_schema_key,
         expected_hard_cue_version,
         expected_prefilter_prompt_version,
+        expected_prefilter_schema_version,
+        requires_clause_context_limit,
     ) = _dataset_prompt_contract(manifest)
     expected_versions = {
         "extraction_versions": [expected_extraction_version],
+        "schema_key": expected_schema_key,
         "schema_version": SOURCE_UNIT_SCHEMA_VERSION,
         "unitization_version": UNITIZATION_VERSION,
         "hard_cue_inventory_version": expected_hard_cue_version,
     }
     for key, expected in expected_versions.items():
-        if manifest.get(key) != expected:
+        actual = manifest.get(key)
+        if key == "schema_key" and actual in (None, ""):
+            actual = SOURCE_UNIT_SCHEMA_KEY
+        if actual != expected:
             raise ValueError(
                 "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
                 f"{key}"
@@ -280,6 +332,33 @@ def validate_real_eval_dataset(
         raise ValueError(
             "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
             "prefilter_prompt_version"
+        )
+    if (
+        str(
+            manifest.get("prefilter_schema_version")
+            or RULE_PREFILTER_SCHEMA_VERSION
+        )
+        != expected_prefilter_schema_version
+    ):
+        raise ValueError(
+            "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
+            "prefilter_schema_version"
+        )
+    if requires_clause_context_limit:
+        if manifest.get("clause_context_max_input_chars") in (
+            None,
+            "",
+        ):
+            raise ValueError(
+                "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
+                "clause_context_max_input_chars"
+            )
+        normalize_clause_context_max_input_chars(
+            manifest.get("clause_context_max_input_chars"),
+            error_code=(
+                "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
+                "clause_context_max_input_chars"
+            ),
         )
     partition_counts = {
         str(partition): sum(
@@ -337,8 +416,16 @@ def _observed_limit_contract(
             or RULE_PREFILTER_PROMPT_VERSION
         ),
         "prefilter_schema_key": RULE_PREFILTER_SCHEMA_KEY,
-        "prefilter_schema_version": RULE_PREFILTER_SCHEMA_VERSION,
+        "prefilter_schema_version": str(
+            manifest.get("prefilter_schema_version")
+            or RULE_PREFILTER_SCHEMA_VERSION
+        ),
         "prefilter_route_version": RULE_PREFILTER_ROUTE_VERSION,
+        "clause_context_max_input_chars": (
+            normalize_clause_context_max_input_chars(
+                manifest.get("clause_context_max_input_chars")
+            )
+        ),
     }
 
 
@@ -495,12 +582,23 @@ class RealEvaluationRuntime:
             }
             for key, version in (
                 (
-                    SOURCE_UNIT_SCHEMA_KEY,
-                    SOURCE_UNIT_SCHEMA_VERSION,
+                    str(
+                        self.dataset.manifest.get("schema_key")
+                        or SOURCE_UNIT_SCHEMA_KEY
+                    ),
+                    str(
+                        self.dataset.manifest.get("schema_version")
+                        or SOURCE_UNIT_SCHEMA_VERSION
+                    ),
                 ),
                 (
                     RULE_PREFILTER_SCHEMA_KEY,
-                    RULE_PREFILTER_SCHEMA_VERSION,
+                    str(
+                        self.dataset.manifest.get(
+                            "prefilter_schema_version"
+                        )
+                        or RULE_PREFILTER_SCHEMA_VERSION
+                    ),
                 ),
             ):
                 if self._schema_status.get(f"{key}@{version}") != "ACTIVE":

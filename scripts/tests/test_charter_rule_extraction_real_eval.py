@@ -433,6 +433,97 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             "v4",
         )
 
+    def test_v09_uses_complete_clause_context_contract(self) -> None:
+        module = load_script(
+            "charter_rule_extraction_real_eval_v09_contract",
+            REAL_MODULE_PATH,
+        )
+        eval_module = load_script(
+            "charter_rule_extraction_eval_for_v09_contract",
+            ROOT / "scripts" / "charter_rule_extraction_eval.py",
+        )
+        manifest = {
+            "dataset_version": (
+                "charter-rule-extraction-hunan-2025-v0.9.0"
+            ),
+            "owner_status": "SIGNED_OFF",
+            "immutable": True,
+            "evaluation_stage": "SCHOOL_LEVEL_RULE_EXTRACTION",
+            "extraction_versions": ["source-unit-v5"],
+            "prompt_version": "v14",
+            "schema_key": "m8_rule_extract_units_v9",
+            "schema_version": "v1",
+            "unitization_version": "source-units-v5",
+            "hard_cue_inventory_version": "hard-cues-v5",
+            "prefilter_prompt_version": "v5",
+            "prefilter_schema_version": "v2",
+            "prefilter_route_version": (
+                "rule-prefilter-deepseek-flash-v1"
+            ),
+            "clause_context_max_input_chars": 12000,
+            "case_partitions": {
+                "case-debug": "DEBUG",
+                "case-holdout": "HOLDOUT",
+            },
+        }
+        dataset = SimpleNamespace(
+            manifest=manifest,
+            cases=(
+                {"case_id": "case-debug"},
+                {"case_id": "case-holdout"},
+            ),
+            dataset_sha256="a" * 64,
+        )
+
+        module.validate_real_eval_dataset(dataset)
+        policy = module.prefilter_shadow_policy(dataset)
+        self.assertEqual(policy["prefilter_prompt_version"], "v5")
+        self.assertEqual(policy["prefilter_schema_version"], "v2")
+
+        contract = module._observed_limit_contract(dataset)
+        self.assertEqual(contract["extraction_version"], "source-unit-v5")
+        self.assertEqual(contract["prompt_version"], "v14")
+        self.assertEqual(
+            contract["schema_key"],
+            "m8_rule_extract_units_v9",
+        )
+        self.assertEqual(contract["schema_version"], "v1")
+        self.assertEqual(contract["prefilter_prompt_version"], "v5")
+        self.assertEqual(contract["prefilter_schema_version"], "v2")
+        self.assertEqual(
+            contract["clause_context_max_input_chars"],
+            12000,
+        )
+
+        case = {
+            "case_id": "case-debug",
+            "document_id": "document-debug",
+            "source_text": "第一章 总则\n第一条 外语要求\n英语专业限招英语语种考生。",
+            "extraction_version": "source-unit-v5",
+            "prompt_version": "v14",
+            "source_snapshot_sha256": "a" * 64,
+        }
+        request = eval_module._build_request(
+            case,
+            manifest,
+            model=object(),
+            prefilter_policy=policy,
+        )
+        self.assertEqual(
+            request.policy.schema_key,
+            "m8_rule_extract_units_v9",
+        )
+        self.assertEqual(
+            request.policy.clause_context_max_input_chars,
+            12000,
+        )
+        self.assertEqual(
+            eval_module.dataset_identity(manifest)[
+                "clause_context_max_input_chars"
+            ],
+            12000,
+        )
+
     def test_budget_guard_fails_closed_on_attempt_cost_and_unknown(self) -> None:
         module = load_script(
             "charter_rule_extraction_real_eval_budget",

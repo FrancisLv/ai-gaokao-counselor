@@ -5,6 +5,14 @@ import re
 from typing import Any, Mapping
 
 from canonical_json import jsonable, sha256_json
+from charter_clause_context_shadow import (
+    BASELINE_EXTRACTION_VERSION,
+    SHADOW_COVERAGE_CATEGORIES,
+    SHADOW_REPORT_VERSION,
+)
+from charter_clause_context_contract import (
+    SOURCE_UNIT_EXTRACTION_VERSION_V5,
+)
 
 
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
@@ -134,7 +142,7 @@ def verify_persisted_shadow_attestation(
         raise ValueError("CHARTER_RULE_SHADOW_ATTESTATION_NOT_REAL_BATCH")
     if str(row.get("model_mode") or "") in {"", "SCRIPTED_FIXTURE"}:
         raise ValueError("CHARTER_RULE_SHADOW_ATTESTATION_MODEL_NOT_REAL")
-    return {
+    result = {
         "evidence_source": "PERSISTED_ATTESTATION",
         "shadow_review_id": str(row.get("shadow_review_id") or ""),
         "shadow_batch_id": str(row.get("batch_id") or ""),
@@ -144,6 +152,159 @@ def verify_persisted_shadow_attestation(
             row.get("critical_diff_dispositions") or ()
         ),
     }
+    if report.get("report_version") != SHADOW_REPORT_VERSION:
+        return result
+
+    snapshot = str(row.get("source_snapshot_sha256") or "")
+    if (
+        not _HEX_64.fullmatch(snapshot)
+        or snapshot
+        != str(report.get("source_snapshot_sha256") or "")
+    ):
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_ATTESTATION_SOURCE_MISMATCH"
+        )
+    if (
+        str(row.get("model_mode") or "")
+        != str(report.get("model_mode") or "")
+    ):
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_ATTESTATION_MODEL_MISMATCH"
+        )
+    if not _HEX_64.fullmatch(
+        str(report.get("diff_sha256") or "")
+    ):
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_HASH_INVALID"
+        )
+    if (
+        str(report.get("baseline_version") or "")
+        != BASELINE_EXTRACTION_VERSION
+        or str(report.get("shadow_version") or "")
+        != SOURCE_UNIT_EXTRACTION_VERSION_V5
+    ):
+        raise ValueError("CHARTER_RULE_SHADOW_ATTESTATION_VERSION_INVALID")
+    report_dispositions = list(
+        report.get("critical_diff_dispositions") or ()
+    )
+    if report_dispositions != list(
+        row.get("critical_diff_dispositions") or ()
+    ):
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_ATTESTATION_DISPOSITIONS_MISMATCH"
+        )
+    critical_diffs = list(report.get("critical_diffs") or ())
+    critical_ids = {
+        str(item.get("diff_id") or "")
+        for item in critical_diffs
+        if isinstance(item, Mapping)
+    }
+    if (
+        len(critical_ids) != len(critical_diffs)
+        or "" in critical_ids
+        or int(report.get("critical_diff_count") or -1)
+        != len(critical_diffs)
+    ):
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_SET_INVALID"
+        )
+    if str(row.get("review_status") or "") == "PASS":
+        if str(report.get("review_status") or "") != "PASS":
+            raise ValueError(
+                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEW_NOT_SIGNED"
+            )
+        if not str(report.get("reviewed_by") or "").strip():
+            raise ValueError(
+                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEWER_MISSING"
+            )
+        if any(
+            not isinstance(item, Mapping)
+            or not str(item.get("note") or "").strip()
+            or not str(item.get("reviewed_by") or "").strip()
+            for item in report_dispositions
+        ):
+            raise ValueError(
+                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEW_METADATA_MISSING"
+            )
+        disposition_ids = {
+            str(item.get("diff_id") or "")
+            for item in report_dispositions
+            if isinstance(item, Mapping)
+            and str(item.get("decision") or "").upper()
+            in {"ACCEPTED", "RESOLVED"}
+        }
+        if (
+            len(report_dispositions) != len(critical_ids)
+            or disposition_ids != critical_ids
+        ):
+            raise ValueError(
+                "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_UNREVIEWED"
+            )
+    result.update(
+        {
+            "shadow_report_version": str(
+                report.get("report_version") or ""
+            ),
+            "shadow_baseline_version": str(
+                report.get("baseline_version") or ""
+            ),
+            "shadow_extraction_version": str(
+                report.get("shadow_version") or ""
+            ),
+            "shadow_prompt_version": str(
+                report.get("shadow_prompt_version") or ""
+            ),
+            "shadow_schema_key": str(
+                report.get("shadow_schema_key") or ""
+            ),
+            "shadow_schema_version": str(
+                report.get("shadow_schema_version") or ""
+            ),
+            "shadow_model_mode": str(
+                report.get("model_mode") or ""
+            ),
+            "shadow_baseline_model_mode": str(
+                report.get("baseline_model_mode") or ""
+            ),
+            "shadow_baseline_quality_mode": str(
+                report.get("baseline_quality_mode") or ""
+            ),
+            "shadow_quality_mode": str(
+                report.get("quality_mode") or ""
+            ),
+            "shadow_baseline_status": str(
+                report.get("baseline_status") or ""
+            ),
+            "shadow_batch_status": str(
+                report.get("shadow_status") or ""
+            ),
+            "shadow_source_snapshot_sha256": snapshot,
+            "shadow_coverage_complete": bool(
+                report.get("coverage_complete") is True
+            ),
+            "shadow_coverage_categories": list(
+                report.get("coverage_categories") or ()
+            ),
+            "shadow_required_coverage_categories": list(
+                SHADOW_COVERAGE_CATEGORIES
+            ),
+            "shadow_clause_context_audit": dict(
+                report.get("clause_context_audit")
+                if isinstance(
+                    report.get("clause_context_audit"), Mapping
+                )
+                else {}
+            ),
+            "shadow_failure_count": int(
+                (report.get("metrics") or {}).get("failure_count")
+                or 0
+            )
+            if isinstance(report.get("metrics"), Mapping)
+            else -1,
+            "shadow_critical_diff_count": len(critical_diffs),
+        }
+    )
+    return result
 
 
 def verify_persisted_prefilter_evidence(
@@ -294,6 +455,81 @@ def verify_persisted_prefilter_evidence(
         ]
         if unresolved_dispositions:
             blockers.append("PREFILTER_CRITICAL_SHADOW_DIFF_UNRESOLVED")
+        if (
+            str(prompt_version or "") == "v5"
+            and str(schema_version or "") == "v2"
+        ):
+            if (
+                shadow_evidence.get("shadow_report_version")
+                != SHADOW_REPORT_VERSION
+                or shadow_evidence.get("shadow_extraction_version")
+                != SOURCE_UNIT_EXTRACTION_VERSION_V5
+            ):
+                blockers.append("PREFILTER_SHADOW_VERSION_MISMATCH")
+            if (
+                shadow_evidence.get(
+                    "shadow_baseline_model_mode"
+                )
+                != "REAL_MODEL"
+                or shadow_evidence.get(
+                    "shadow_baseline_quality_mode"
+                )
+                != "REAL_MODEL"
+                or shadow_evidence.get("shadow_model_mode")
+                != "REAL_MODEL"
+                or shadow_evidence.get("shadow_quality_mode")
+                != "REAL_MODEL"
+            ):
+                blockers.append("PREFILTER_SHADOW_NOT_REAL_MODEL")
+            if shadow_evidence.get(
+                "shadow_coverage_complete"
+            ) is not True:
+                blockers.append(
+                    "PREFILTER_SHADOW_COVERAGE_INCOMPLETE"
+                )
+            audit = shadow_evidence.get(
+                "shadow_clause_context_audit"
+            )
+            if (
+                not isinstance(audit, Mapping)
+                or audit.get("mapping_available") is not True
+                or audit.get("valid") is not True
+            ):
+                blockers.append(
+                    "PREFILTER_SHADOW_CONTEXT_AUDIT_INVALID"
+                )
+            if (
+                shadow_evidence.get("shadow_baseline_status")
+                != "REVIEW_READY"
+                or shadow_evidence.get("shadow_batch_status")
+                != "REVIEW_READY"
+            ):
+                blockers.append(
+                    "PREFILTER_SHADOW_BATCH_NOT_READY"
+                )
+            if int(
+                shadow_evidence.get("shadow_failure_count") or 0
+            ) != 0:
+                blockers.append(
+                    "PREFILTER_SHADOW_EXTRACTION_FAILED"
+                )
+            if eval_evidence:
+                identity = eval_evidence.get("dataset_identity")
+                if not isinstance(identity, Mapping):
+                    identity = {}
+                extraction_versions = [
+                    str(value)
+                    for value in identity.get(
+                        "extraction_versions"
+                    )
+                    or ()
+                ]
+                if SOURCE_UNIT_EXTRACTION_VERSION_V5 not in (
+                    extraction_versions
+                ):
+                    blockers.append(
+                        "PREFILTER_EVAL_EXTRACTION_VERSION_MISMATCH"
+                    )
 
     snapshot = str(shadow_value.get("source_snapshot_sha256") or "")
     if not _HEX_64.fullmatch(snapshot):

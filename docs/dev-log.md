@@ -14660,3 +14660,58 @@ rollout policy。
 - 独立测试库验证共享语义组兄弟保护、结构化提醒重抽和来源单元原子持久化通过。
 - `make py-check py-test` 通过；Go `make build check`、完整 `make test` 通过；前端
   257 项测试与 Vite 生产构建通过；`git diff --check` 通过。
+
+## 458. Ticket #126：完整条款上下文影子门禁与 v5 启用/回退路径
+
+**日期与范围**：2026-12-23。实现 `source-unit-v5` 的真实影子对比、人工签核、启用门禁
+与 v4 回退路径。本次只完成代码、测试和运行手册；不运行付费模型、不连接验收库、不执行
+数据库迁移、不修改当前 ACTIVE policy，也不代签任何真实证据。
+
+### 实现
+
+- 真实评测契约增加 v0.9 数据集识别：固定
+  `source-unit-v5 / Prompt v14 / Schema m8_rule_extract_units_v9@v1 /
+  source-units-v5 / hard-cues-v5 / 预筛 v5-v2` 和正整数
+  `clause_context_max_input_chars`；真实评测在调用模型前校验完整契约，并把 Schema v9
+  与字符上限传入请求。历史 v0.5–v0.8 契约和数据集哈希保持不变。
+- 隔离影子批次入口支持 v5 上下文策略；新增 `complete-clause-context-shadow-v1`
+  报告，对比 v4 基线与 v5 候选中的硬规则、资格提醒、专业范围、原文证据和逐来源单元
+  覆盖，同时记录完整条款上下文数、来源单元数、预筛/主模型调用数、失败率、耗时、超长
+  降级和 LLM 调用账本成本。
+- 影子报告从来源单元和原文确定性重建完整上下文，因此全锁定、无需模型调用的上下文也
+  会进入覆盖审计；检查点中的已执行上下文仍逐项核对同一 `context_id` 和成员映射。
+  报告要求同一批次覆盖无 `第X条`、有 `第X条`、表格/附件三类章程，任何映射缺口或
+  上下文不一致都生成关键差异并阻断签核。
+- 提醒比较忽略批次内 `advisory_id`，避免同一条提醒在 v4/v5 批次使用不同 UUID 时产生
+  伪差异；提醒内容、范围、受众和证据仍逐项比较。
+- 新增 `scripts/run_charter_clause_context_shadow.py`：可复用同来源快照的既有 v4 批次，
+  或成对运行隔离 v4/v5 批次；运行前后比较完整 ACTIVE policy 快照，发现变化立即失败。
+  新增 `scripts/sign_charter_clause_context_shadow.py`，把人工 `ACCEPTED`/`RESOLVED`
+  决定和说明写入新的签名报告，原始待审报告不变。
+- v5 启用门禁在原有真实评测、分区覆盖、高风险召回、证据/范围/单元闭合和模型真实性
+  要求之外，额外校验：v0.9 契约、三类影子覆盖、完整上下文映射、真实 v4/v5 批次、
+  每个关键差异的签核处置、上下文预筛质量证明、不可变证明哈希和回退演练。最终 policy
+  必须显式启用预筛 v5/v2，任何一项缺失均失败关闭。
+- 预筛质量证明链同步升级：v5-v2 证明只能绑定
+  `complete-clause-context-shadow-v1` 的已签核真实报告，不能复用旧版 v3/v4 影子报告
+  或 fixture。
+- 新增 `source-unit-v4` 回退：`rollback_to_source_unit_v4_policy` 创建新的
+  `SOURCE_UNIT / source-unit-v4` policy，`activate_rollback_to_source_unit_v4_policy`
+  在同一事务中替换当前 ACTIVE；可复制指定旧 v4 policy 的已证明配置，或使用预筛关闭的
+  安全默认配置。历史 policy、批次和证明均不改写。
+- 新增运行手册
+  [`charter-clause-context-rollout-runbook.md`](charter-clause-context-rollout-runbook.md)，
+  写明部署前迁移、配置 release、三类影子批次、人工签核、v0.9 真实评测、预筛证明、
+  v5 启用、v4 回退和启用后验收步骤。
+
+### 验证
+
+- 新增真实评测 v0.9 契约、影子策略接受/拒绝、v4/v5 报告差异、三类覆盖、全锁定上下文
+  重建、上下文映射缺口、提醒 ID 归一化、人工签核、成对运行、v5 启用阻断/通过、
+  预筛证明链和 v4 回退测试。
+- `make py-check py-test PY=...`：orchestrator 528 项通过（252 项真实库用例跳过），
+  scripts 673 项通过（35 项真实库用例跳过）。
+- Go `make build`、`make check`、完整 `make test` 通过（httptest 用例在允许本机临时端口
+  的沙箱外重跑）；前端 257 项测试与 Vite 生产构建通过；`git diff --check` 通过。
+- 本轮未执行迁移、真实评测、真实影子批次、证明落库或 policy 激活；这些步骤保持为部署
+  后由审核员按运行手册人工执行的验收门禁。

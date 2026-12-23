@@ -20,6 +20,10 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from api.llmgw.v1 import llmgw_pb2_grpc  # noqa: E402
+from charter_clause_context_contract import (  # noqa: E402
+    CLAUSE_CONTEXT_PROMPT_VERSION,
+    SOURCE_UNIT_EXTRACTION_VERSION_V5,
+)
 from charter_rule_extraction import (  # noqa: E402
     SOURCE_UNIT_EXTRACTION_VERSION_V3,
     SOURCE_UNIT_EXTRACTION_VERSION_V4,
@@ -37,8 +41,10 @@ from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_SHADOW,
     RULE_PREFILTER_PROMPT_VERSION,
     RULE_PREFILTER_PROMPT_VERSION_V4,
+    RULE_PREFILTER_PROMPT_VERSION_V5,
     RULE_PREFILTER_ROUTE_VERSION,
     RULE_PREFILTER_SCHEMA_VERSION,
+    RULE_PREFILTER_SCHEMA_VERSION_V2,
 )
 from charter_rule_source_units import (  # noqa: E402
     HARD_CUE_INVENTORY_VERSION,
@@ -57,21 +63,31 @@ ISOLATED_SHADOW_VERSION_CONTRACTS = frozenset(
             SOURCE_UNIT_EXTRACTION_VERSION_V3,
             SOURCE_UNIT_PROMPT_VERSION,
             RULE_PREFILTER_PROMPT_VERSION,
+            RULE_PREFILTER_SCHEMA_VERSION,
         ),
         (
             SOURCE_UNIT_EXTRACTION_VERSION_V3,
             SOURCE_UNIT_PROMPT_VERSION_V12,
             RULE_PREFILTER_PROMPT_VERSION_V4,
+            RULE_PREFILTER_SCHEMA_VERSION,
         ),
         (
             SOURCE_UNIT_EXTRACTION_VERSION_V4,
             SOURCE_UNIT_PROMPT_VERSION_V12,
             RULE_PREFILTER_PROMPT_VERSION_V4,
+            RULE_PREFILTER_SCHEMA_VERSION,
         ),
         (
             SOURCE_UNIT_EXTRACTION_VERSION_V4,
             SOURCE_UNIT_PROMPT_VERSION_V13,
             RULE_PREFILTER_PROMPT_VERSION_V4,
+            RULE_PREFILTER_SCHEMA_VERSION,
+        ),
+        (
+            SOURCE_UNIT_EXTRACTION_VERSION_V5,
+            CLAUSE_CONTEXT_PROMPT_VERSION,
+            RULE_PREFILTER_PROMPT_VERSION_V5,
+            RULE_PREFILTER_SCHEMA_VERSION_V2,
         ),
     }
 )
@@ -100,6 +116,7 @@ def validate_isolated_shadow_policy(
     if selection.extraction_version not in {
         SOURCE_UNIT_EXTRACTION_VERSION_V3,
         SOURCE_UNIT_EXTRACTION_VERSION_V4,
+        SOURCE_UNIT_EXTRACTION_VERSION_V5,
     }:
         raise ValueError(
             "CHARTER_RULE_SHADOW_EXTRACTION_VERSION_INVALID"
@@ -108,6 +125,7 @@ def validate_isolated_shadow_policy(
         SOURCE_UNIT_PROMPT_VERSION,
         SOURCE_UNIT_PROMPT_VERSION_V12,
         SOURCE_UNIT_PROMPT_VERSION_V13,
+        CLAUSE_CONTEXT_PROMPT_VERSION,
     }:
         raise ValueError(
             "CHARTER_RULE_SHADOW_PROMPT_VERSION_INVALID"
@@ -134,14 +152,15 @@ def validate_isolated_shadow_policy(
     if selection.prefilter_prompt_version not in {
         RULE_PREFILTER_PROMPT_VERSION,
         RULE_PREFILTER_PROMPT_VERSION_V4,
+        RULE_PREFILTER_PROMPT_VERSION_V5,
     }:
         raise ValueError(
             "CHARTER_RULE_SHADOW_PREFILTER_PROMPT_VERSION_INVALID"
         )
-    if (
-        selection.prefilter_schema_version
-        != RULE_PREFILTER_SCHEMA_VERSION
-    ):
+    if selection.prefilter_schema_version not in {
+        RULE_PREFILTER_SCHEMA_VERSION,
+        RULE_PREFILTER_SCHEMA_VERSION_V2,
+    }:
         raise ValueError(
             "CHARTER_RULE_SHADOW_PREFILTER_SCHEMA_VERSION_INVALID"
         )
@@ -158,6 +177,7 @@ def validate_isolated_shadow_policy(
         selection.extraction_version,
         selection.prompt_version,
         selection.prefilter_prompt_version,
+        selection.prefilter_schema_version,
     ) not in ISOLATED_SHADOW_VERSION_CONTRACTS:
         raise ValueError(
             "CHARTER_RULE_SHADOW_VERSION_PAIR_INVALID"

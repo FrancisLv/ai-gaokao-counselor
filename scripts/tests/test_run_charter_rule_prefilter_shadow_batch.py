@@ -217,6 +217,43 @@ class RunCharterRulePrefilterShadowBatchTests(unittest.TestCase):
         self.assertEqual(selection.prompt_version, "v13")
         self.assertEqual(selection.prefilter_prompt_version, "v4")
 
+    def test_accepts_non_active_v5_context_shadow_policy(self) -> None:
+        selection = MODULE.validate_isolated_shadow_policy(
+            isolated_shadow_policy(
+                policy_version=(
+                    "rule_extract_2025_c4_v5_context_shadow_20261223"
+                ),
+                extraction_version="source-unit-v5",
+                prompt_version="v14",
+                prefilter_prompt_version="v5",
+                prefilter_schema_version="v2",
+                clause_context_max_input_chars=12000,
+            )
+        )
+
+        self.assertEqual(selection.extraction_version, "source-unit-v5")
+        self.assertEqual(selection.prompt_version, "v14")
+        self.assertEqual(selection.prefilter_prompt_version, "v5")
+        self.assertEqual(selection.prefilter_schema_version, "v2")
+        self.assertEqual(
+            selection.clause_context_max_input_chars,
+            12000,
+        )
+
+    def test_rejects_v5_shadow_with_legacy_prefilter_schema(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_VERSION_PAIR_INVALID",
+        ):
+            MODULE.validate_isolated_shadow_policy(
+                isolated_shadow_policy(
+                    extraction_version="source-unit-v5",
+                    prompt_version="v14",
+                    prefilter_prompt_version="v5",
+                    prefilter_schema_version="v1",
+                )
+            )
+
     def test_rejects_mixed_prompt_and_prefilter_versions(self) -> None:
         with self.assertRaisesRegex(
             ValueError,
@@ -318,6 +355,32 @@ class RunCharterRulePrefilterShadowBatchTests(unittest.TestCase):
         self.assertEqual(
             arguments["clause_context_max_input_chars"],
             12000,
+        )
+
+    def test_builds_v5_context_shadow_batch_arguments(self) -> None:
+        arguments = MODULE.build_isolated_shadow_batch_arguments(
+            isolated_shadow_policy(
+                policy_version=(
+                    "rule_extract_2025_c4_v5_context_shadow_20261223"
+                ),
+                extraction_version="source-unit-v5",
+                prompt_version="v14",
+                prefilter_prompt_version="v5",
+                prefilter_schema_version="v2",
+                clause_context_max_input_chars=9600,
+            ),
+            config_release_id="rel_charter_extract_2025_v31",
+            created_by="context-v5-shadow",
+        )
+
+        self.assertEqual(arguments["extraction_version"], "source-unit-v5")
+        self.assertEqual(arguments["prompt_version"], "v14")
+        self.assertEqual(arguments["schema_version"], "v1")
+        self.assertEqual(arguments["prefilter_prompt_version"], "v5")
+        self.assertEqual(arguments["prefilter_schema_version"], "v2")
+        self.assertEqual(
+            arguments["clause_context_max_input_chars"],
+            9600,
         )
 
     def test_builds_v4_shadow_batch_arguments(self) -> None:

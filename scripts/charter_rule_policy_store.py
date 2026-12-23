@@ -15,6 +15,7 @@ SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS = frozenset(
     {
         "source-unit-v3",
         "source-unit-v4",
+        "source-unit-v5",
     }
 )
 

@@ -36,6 +36,9 @@ from charter_rule_extraction import (  # noqa: E402
     RuleModelTimeout,
     resolve_extraction_version,
 )
+from charter_clause_context_contract import (  # noqa: E402
+    normalize_clause_context_max_input_chars,
+)
 from charter_rule_semantics import canonical_expression  # noqa: E402
 from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_DISABLED,
@@ -91,6 +94,10 @@ def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
     for key in DATASET_IDENTITY_OPTIONAL_KEYS:
         if key in manifest:
             identity[key] = manifest.get(key)
+    if "clause_context_max_input_chars" in manifest:
+        identity["clause_context_max_input_chars"] = manifest.get(
+            "clause_context_max_input_chars"
+        )
     identity["thresholds"] = manifest.get("thresholds", {})
     return identity
 
@@ -364,7 +371,9 @@ def _build_request(
         case.get("prompt_version") or manifest["prompt_version"]
     )
     schema_key = str(
-        case.get("schema_key") or SOURCE_UNIT_SCHEMA_KEY
+        case.get("schema_key")
+        or manifest.get("schema_key")
+        or SOURCE_UNIT_SCHEMA_KEY
     )
     schema_version = str(
         case.get("schema_version") or manifest["schema_version"]
@@ -417,6 +426,14 @@ def _build_request(
             profile_fields=dict(DEFAULT_PROFILE_FIELDS),
             max_units_per_request=int(
                 case.get("max_units_per_request") or 12
+            ),
+            clause_context_max_input_chars=(
+                normalize_clause_context_max_input_chars(
+                    case.get("clause_context_max_input_chars")
+                    or manifest.get(
+                        "clause_context_max_input_chars"
+                    )
+                )
             ),
             prompt_version=prompt_version,
             schema_key=schema_key,

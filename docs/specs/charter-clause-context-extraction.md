@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1 |
-| 状态 | 部分实现：#121、#122、#123、#124、#125 已完成，#126 待完成（2026-12-23） |
+| 状态 | 代码实现：#121–#126 已完成；真实影子、签核与正式启用待部署后人工执行（2026-12-23） |
 | 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md) |
 | 术语来源 | [GLOSSARY.md](../../GLOSSARY.md) |
 | 关联 | [章程规则抽取效率与恢复契约](./charter-rule-extraction-efficiency.md)、[章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[章程导入契约](./charter-import-contract.md) |
@@ -286,6 +286,31 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 4. 完成真实评测、影子核对、预筛质量证明和签字流程后，才能创建 `ENABLED` policy。
 5. 回退通过创建指向 `source-unit-v4` 的新 policy 完成，不重写历史批次和证明；不提供按学校
    单独启用的特例开关。
+
+实现约束：
+
+- 真实评测数据集版本使用 `charter-rule-extraction-hunan-2025-v0.9`，固定
+  `source-unit-v5 / Prompt v14 / Schema v9 / source-units-v5 / hard-cues-v5`、
+  预筛 Prompt v5 / Schema v2，以及正整数
+  `clause_context_max_input_chars`。真实评测脚本在调用模型前校验完整契约。
+- `scripts/run_charter_clause_context_shadow.py` 允许复用同来源快照的既有
+  `source-unit-v4` 批次，或成对运行隔离 v4/v5 批次；两种模式都核对运行前后当前
+  ACTIVE policy 快照不变。隔离 policy 必须是非 ACTIVE 的 `SOURCE_UNIT` 策略。
+- 影子报告版本为 `complete-clause-context-shadow-v1`，记录来源单元到完整条款上下文的
+  成员映射、三类章程覆盖、硬规则、资格提醒、专业范围、原文证据、逐来源单元覆盖、调用数、
+  失败率、耗时、超长降级和调用账本成本。报告只生成 `PENDING_HUMAN_REVIEW`；人工必须为
+  每个关键差异填写 `ACCEPTED` 或 `RESOLVED` 及说明，才可生成 `PASS` 签核报告。
+- `source-unit-v5` 只有同时存在以下不可变证据时才可激活：
+  - `SIGNED_OFF` v0.9 真实评测 `PASS`，且模型身份、DEBUG/HOLDOUT、高风险召回、证据、
+    范围与单元闭合门禁均通过；
+  - 已签核的完整条款影子报告覆盖三类章程，所有来源单元恰好映射到一个完整条款上下文，
+    无失败单元，所有关键差异均已处置；
+  - 与 v5 绑定的上下文预筛质量证明为 `PASS`，证明链内的影子报告版本、模型真实性和
+    上下文审计一致；
+  - 回退演练为 `PASS`，且最终 policy 显式配置 `prefilter_mode=ENABLED`、Prompt v5 /
+    Schema v2 和正整数上下文上限。
+- 回退函数只创建新的 `SOURCE_UNIT / source-unit-v4` policy，不更新历史 policy、批次或
+  attestation；可复制指定旧 v4 policy 的已证明配置，或使用预筛关闭的安全默认配置。
 
 ## 9. 验收用例
 
