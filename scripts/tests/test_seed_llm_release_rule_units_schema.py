@@ -18,6 +18,38 @@ SPEC.loader.exec_module(MODULE)
 
 
 class RuleUnitsSchemaTests(unittest.TestCase):
+    def test_reextract_v14_prompt_preserves_context_and_target_scope(
+        self,
+    ) -> None:
+        self.assertEqual(
+            MODULE.RULE_REEXTRACT_UNITS_PROMPT_VERSION_V14,
+            "v14",
+        )
+        self.assertIn(
+            "{{clause_contexts_json}}",
+            MODULE.RULE_REEXTRACT_UNITS_USER_V14,
+        )
+        self.assertIn(
+            "{{feedback_context}}",
+            MODULE.RULE_REEXTRACT_UNITS_USER_V14,
+        )
+        self.assertIn(
+            "requested=true",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "requested=false",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "不得返回或修改",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "CONTEXT_SIZE_FALLBACK",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM_V14,
+        )
+
     def test_v9_schema_allows_complete_clause_contexts_over_batch_size(
         self,
     ) -> None:

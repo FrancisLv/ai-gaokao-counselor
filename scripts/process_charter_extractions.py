@@ -48,6 +48,8 @@ from charter_rule_extraction import (
     EnrollmentPlanSnapshot,
     ParsedCharter,
     RuleModelBatchRequest,
+    RuleModelClauseContextInput,
+    RuleModelClauseContextMemberInput,
     RuleModelInfrastructureError,
     RuleModelOutputMalformed,
     RuleModelOutputLimitUnavailable,
@@ -68,6 +70,7 @@ from charter_rule_extraction import (
 from charter_rule_checkpoint import (
     PostgresRuleExtractionCheckpointStore,
 )
+from charter_clause_context import CLAUSE_CONTEXT_GROUPING_VERSION
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
     clause_context_contract_matches,
@@ -3613,6 +3616,7 @@ def claim_reextraction_job(
                        AS parse_structure_payload,
                    coverage.unitization_version,
                    coverage.hard_cue_inventory_version,
+                   policy.clause_context_max_input_chars,
                    skill.skill_version_id, skill.content AS skill_content,
                    COALESCE(candidate.normalized_rule::text, '') AS original_rule,
                    COALESCE(candidate.source_text, '') AS original_source_text
@@ -3621,6 +3625,8 @@ def claim_reextraction_job(
               ON feedback.feedback_id = job.feedback_id
             JOIN rule_extraction_batch batch
               ON batch.batch_id = feedback.batch_id
+            LEFT JOIN charter_rule_extraction_rollout_policy policy
+              ON policy.policy_version = batch.rollout_policy_version
             LEFT JOIN rule_extraction_candidate candidate
               ON candidate.candidate_id = feedback.candidate_id
             JOIN charter_revision revision
@@ -4199,6 +4205,325 @@ def load_reextraction_source_units(
     )
 
 
+def _checkpoint_context_owned_member_ids(
+    row: Mapping[str, Any],
+) -> tuple[str, ...]:
+    owned = row.get("owned_member_ids")
+    if isinstance(owned, (list, tuple)) and owned:
+        return tuple(str(unit_id) for unit_id in owned)
+    raw_members = row.get("members")
+    if not isinstance(raw_members, list):
+        return ()
+    return tuple(
+        str(member.get("unit_id") or "")
+        for member in raw_members
+        if isinstance(member, Mapping)
+        and str(member.get("unit_id") or "")
+    )
+
+
+def _clause_context_input_from_checkpoint_row(
+    row: Mapping[str, Any],
+    *,
+    full_text: str,
+    units_by_id: Mapping[str, RuleSourceUnit],
+) -> RuleModelClauseContextInput:
+    grouping_version = str(row.get("grouping_version") or "")
+    if grouping_version != CLAUSE_CONTEXT_GROUPING_VERSION:
+        raise ValueError(
+            "REEXTRACTION_CONTEXT_GROUPING_VERSION_MISMATCH"
+        )
+    context_id = str(row.get("context_id") or "").strip()
+    if not context_id:
+        raise ValueError(
+            "REEXTRACTION_CONTEXT_ID_MISSING"
+        )
+    raw_members = row.get("members")
+    if not isinstance(raw_members, list) or not raw_members:
+        raise ValueError(
+            "REEXTRACTION_CONTEXT_MEMBERS_MISSING:"
+            + context_id
+        )
+    members: list[RuleModelClauseContextMemberInput] = []
+    for raw_member in raw_members:
+        if not isinstance(raw_member, Mapping):
+            raise ValueError(
+                "REEXTRACTION_CONTEXT_MEMBER_INVALID:"
+                + context_id
+            )
+        unit_id = str(raw_member.get("unit_id") or "")
+        unit = units_by_id.get(unit_id)
+        if unit is None:
+            raise ValueError(
+                "REEXTRACTION_CONTEXT_UNIT_UNKNOWN:"
+                + unit_id
+            )
+        state = str(raw_member.get("state") or "")
+        if state not in {"OPEN", "LOCKED"}:
+            raise ValueError(
+                "REEXTRACTION_CONTEXT_STATE_INVALID:"
+                + unit_id
+            )
+        if (
+            int(raw_member.get("start") or 0) != unit.start
+            or int(raw_member.get("end") or 0) != unit.end
+            or str(raw_member.get("text_sha256") or "")
+            != unit.text_sha256
+        ):
+            raise ValueError(
+                "REEXTRACTION_CONTEXT_MEMBER_MISMATCH:"
+                + unit_id
+            )
+        members.append(
+            RuleModelClauseContextMemberInput(
+                unit_id=unit_id,
+                state=state,
+                start=unit.start,
+                end=unit.end,
+                relative_start=int(
+                    raw_member.get("relative_start") or 0
+                ),
+                relative_end=int(
+                    raw_member.get("relative_end") or 0
+                ),
+                unit_type=unit.unit_type,
+                unit_role=unit.unit_role,
+                text=unit.text,
+                text_sha256=unit.text_sha256,
+            )
+        )
+    fallback_reason = str(row.get("fallback_reason") or "")
+    if fallback_reason:
+        context_text = "\n".join(member.text for member in members)
+    else:
+        start = int(row.get("start") or 0)
+        end = int(row.get("end") or 0)
+        if start < 0 or end < start or end > len(full_text):
+            raise ValueError(
+                "REEXTRACTION_CONTEXT_RANGE_INVALID:"
+                + context_id
+            )
+        context_text = full_text[start:end]
+    text_sha256 = str(row.get("text_sha256") or "")
+    if sha256_text(context_text) != text_sha256:
+        raise ValueError(
+            "REEXTRACTION_CONTEXT_TEXT_HASH_MISMATCH:"
+            + context_id
+        )
+    for member in members:
+        if (
+            member.relative_start < 0
+            or member.relative_end > len(context_text)
+            or context_text[
+                member.relative_start : member.relative_end
+            ]
+            != member.text
+        ):
+            raise ValueError(
+                "REEXTRACTION_CONTEXT_MEMBER_OFFSET_MISMATCH:"
+                + member.unit_id
+            )
+    owned_member_ids = tuple(
+        str(unit_id)
+        for unit_id in row.get("owned_member_ids") or ()
+        if str(unit_id)
+    )
+    parent_member_ids = tuple(
+        str(unit_id)
+        for unit_id in row.get("parent_member_ids") or ()
+        if str(unit_id)
+    )
+    return RuleModelClauseContextInput(
+        context_id=context_id,
+        grouping_version=grouping_version,
+        grouping_basis=str(row.get("grouping_basis") or ""),
+        section_path=str(row.get("section_path") or ""),
+        start=int(row.get("start") or 0),
+        end=int(row.get("end") or 0),
+        text=context_text,
+        text_sha256=text_sha256,
+        lead_unit_id=str(row.get("lead_unit_id") or ""),
+        members=tuple(members),
+        split_index=(
+            int(row["split_index"])
+            if row.get("split_index") is not None
+            else None
+        ),
+        split_count=int(row.get("split_count") or 1),
+        fallback_reason=fallback_reason,
+        original_context_length=int(
+            row.get("original_context_length")
+            or (len(context_text) if fallback_reason else 0)
+        ),
+        original_context_text_sha256=str(
+            row.get("original_context_text_sha256")
+            or (text_sha256 if fallback_reason else "")
+        ),
+        parent_member_ids=parent_member_ids,
+        owned_member_ids=owned_member_ids,
+    )
+
+
+def reextraction_clause_context_inputs(
+    checkpoints: list[Any] | tuple[Any, ...],
+    *,
+    revision_id: str,
+    full_text: str,
+    units: tuple[RuleSourceUnit, ...],
+    requested_unit_ids: tuple[str, ...],
+) -> tuple[RuleModelClauseContextInput, ...]:
+    units_by_id = {unit.unit_id: unit for unit in units}
+    ordered_rows: list[
+        tuple[int, int, Mapping[str, Any], tuple[str, ...]]
+    ] = []
+    fallback_failures: list[tuple[str, tuple[str, ...]]] = []
+    for checkpoint in checkpoints:
+        source_revision_id = str(
+            getattr(checkpoint, "source_revision_id", "")
+            or (
+                checkpoint.get("source_revision_id", "")
+                if isinstance(checkpoint, Mapping)
+                else ""
+            )
+        )
+        if source_revision_id != str(revision_id):
+            continue
+        batch_index = int(
+            getattr(
+                checkpoint,
+                "initial_batch_index",
+                (
+                    checkpoint.get("initial_batch_index", 0)
+                    if isinstance(checkpoint, Mapping)
+                    else 0
+                ),
+            )
+            or 0
+        )
+        raw_contexts = getattr(
+            checkpoint,
+            "clause_contexts",
+            (
+                checkpoint.get("clause_contexts", ())
+                if isinstance(checkpoint, Mapping)
+                else ()
+            ),
+        )
+        for row_index, raw_row in enumerate(raw_contexts or ()):
+            if not isinstance(raw_row, Mapping):
+                continue
+            row = dict(raw_row)
+            owned_ids = _checkpoint_context_owned_member_ids(row)
+            if not owned_ids:
+                continue
+            ordered_rows.append(
+                (batch_index, row_index, row, owned_ids)
+            )
+        raw_fallbacks = getattr(
+            checkpoint,
+            "clause_context_fallbacks",
+            (
+                checkpoint.get("clause_context_fallbacks", ())
+                if isinstance(checkpoint, Mapping)
+                else ()
+            ),
+        )
+        for fallback in raw_fallbacks or ():
+            if not isinstance(fallback, Mapping):
+                continue
+            for failure in fallback.get("failures") or ():
+                if not isinstance(failure, Mapping):
+                    continue
+                failure_code = str(
+                    failure.get("failure_code")
+                    or "CONTEXT_SIZE_FALLBACK"
+                )
+                fallback_failures.append(
+                    (
+                        failure_code,
+                        tuple(
+                            str(unit_id)
+                            for unit_id in failure.get(
+                                "owned_member_ids"
+                            )
+                            or ()
+                        ),
+                    )
+                )
+    selected_rows: dict[
+        tuple[Any, ...], tuple[int, int, Mapping[str, Any]]
+    ] = {}
+    for unit_id in requested_unit_ids:
+        matches = [
+            (batch_index, row_index, row)
+            for batch_index, row_index, row, owned_ids in ordered_rows
+            if unit_id in owned_ids
+        ]
+        if not matches:
+            for failure_code, owned_ids in fallback_failures:
+                if unit_id in owned_ids:
+                    raise ValueError(
+                        "REEXTRACTION_CONTEXT_SIZE_FAILURE:"
+                        + failure_code
+                    )
+            raise ValueError(
+                "REEXTRACTION_CONTEXT_SNAPSHOT_MISSING:"
+                + unit_id
+            )
+        if len(matches) > 1:
+            raise ValueError(
+                "REEXTRACTION_CONTEXT_TARGET_AMBIGUOUS:"
+                + unit_id
+            )
+        batch_index, row_index, row = matches[0]
+        row_key = (
+            str(row.get("context_id") or ""),
+            row.get("split_index"),
+            tuple(
+                str(unit_id)
+                for unit_id in row.get("owned_member_ids") or ()
+            ),
+            str(row.get("text_sha256") or ""),
+        )
+        selected_rows.setdefault(
+            row_key,
+            (batch_index, row_index, row),
+        )
+    ordered_selected = sorted(
+        selected_rows.values(),
+        key=lambda item: (item[0], item[1]),
+    )
+    return tuple(
+        _clause_context_input_from_checkpoint_row(
+            row,
+            full_text=full_text,
+            units_by_id=units_by_id,
+        )
+        for _batch_index, _row_index, row in ordered_selected
+    )
+
+
+def load_reextraction_clause_contexts(
+    dsn: str,
+    job: Mapping[str, Any],
+    *,
+    unit_set: RuleSourceUnitSet,
+    requested_unit_ids: tuple[str, ...],
+) -> tuple[RuleModelClauseContextInput, ...]:
+    checkpoints = (
+        PostgresRuleExtractionCheckpointStore(dsn).load_batch(
+            str(job["batch_id"])
+        )
+    )
+    return reextraction_clause_context_inputs(
+        checkpoints,
+        revision_id=str(job["revision_id"]),
+        full_text=str(job["full_text"]),
+        units=unit_set.units,
+        requested_unit_ids=requested_unit_ids,
+    )
+
+
 def resolve_source_unit_reextraction(extraction_version: str):
     selected = resolve_extraction_version(
         str(extraction_version or SOURCE_UNIT_EXTRACTION_VERSION_V3)
@@ -4231,6 +4556,19 @@ def process_source_unit_reextraction(
     known_set = {unit.unit_id for unit in unit_set.units}
     if requested_set - known_set:
         raise ValueError("REEXTRACTION_JOB_UNIT_SET_MISMATCH")
+    uses_complete_clause_contexts = requires_complete_clause_contexts(
+        str(job.get("extraction_version") or "")
+    )
+    frozen_clause_contexts: tuple[
+        RuleModelClauseContextInput, ...
+    ] = ()
+    if uses_complete_clause_contexts:
+        frozen_clause_contexts = load_reextraction_clause_contexts(
+            args.dsn,
+            job,
+            unit_set=unit_set,
+            requested_unit_ids=requested_unit_ids,
+        )
     hard_cue_inventory_version = str(
         job.get("hard_cue_inventory_version")
         or HARD_CUE_INVENTORY_VERSION
@@ -4277,20 +4615,36 @@ def process_source_unit_reextraction(
                     application_year=int(job["application_year"]),
                 )
             )
+    feedback_payload = {
+        "feedback_kind": str(job["feedback_kind"]),
+        "reason_code": str(job["reason_code"]),
+        "reason_label": str(job["reason_label"]),
+        "review_note": str(job["review_note"]),
+        "semantic_rule_id": str(
+            job.get("semantic_rule_id") or ""
+        ),
+        "requested_unit_ids": list(requested_unit_ids),
+        "original_candidate_rule": str(
+            job.get("original_rule") or ""
+        ),
+    }
+    if frozen_clause_contexts:
+        feedback_payload.update(
+            {
+                "clause_context_ids": [
+                    context.context_id
+                    for context in frozen_clause_contexts
+                ],
+                "clause_context_grouping_versions": sorted(
+                    {
+                        context.grouping_version
+                        for context in frozen_clause_contexts
+                    }
+                ),
+            }
+        )
     feedback_context = json.dumps(
-        {
-            "feedback_kind": str(job["feedback_kind"]),
-            "reason_code": str(job["reason_code"]),
-            "reason_label": str(job["reason_label"]),
-            "review_note": str(job["review_note"]),
-            "semantic_rule_id": str(
-                job.get("semantic_rule_id") or ""
-            ),
-            "requested_unit_ids": list(requested_unit_ids),
-            "original_candidate_rule": str(
-                job.get("original_rule") or ""
-            ),
-        },
+        feedback_payload,
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
@@ -4335,6 +4689,11 @@ def process_source_unit_reextraction(
                 source_snapshot_sha256=str(
                     job["source_snapshot_sha256"]
                 ),
+                clause_context_max_input_chars=(
+                    normalize_clause_context_max_input_chars(
+                        job.get("clause_context_max_input_chars")
+                    )
+                ),
                 feedback_context=feedback_context,
             ),
             rule_model=GatewayRuleModelAdapter(
@@ -4347,6 +4706,7 @@ def process_source_unit_reextraction(
             source_units=unit_set,
             hard_cue_inventory=cue_inventory,
             unit_ids=requested_unit_ids,
+            frozen_clause_contexts=frozen_clause_contexts,
             shared_policy_catalog=shared_policy_catalog,
         )
     )
@@ -4399,6 +4759,21 @@ def process_source_unit_reextraction(
         "review_note": output["review_note"],
         "requested_unit_count": len(requested_unit_ids),
     }
+    if frozen_clause_contexts:
+        success_payload.update(
+            {
+                "clause_context_ids": [
+                    context.context_id
+                    for context in frozen_clause_contexts
+                ],
+                "clause_context_grouping_versions": sorted(
+                    {
+                        context.grouping_version
+                        for context in frozen_clause_contexts
+                    }
+                ),
+            }
+        )
     renew_job_lease(
         args.dsn,
         table="rule_reextraction_job",

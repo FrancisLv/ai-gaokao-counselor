@@ -483,6 +483,26 @@ func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 	}
 }
 
+func TestRetryReextractionUsesContextVersionsForV5(t *testing.T) {
+	promptKey, promptVersion, schemaKey, schemaVersion :=
+		reextractionRetryVersions(
+			ruleReextractionSourceUnit,
+			sourceUnitContextExtractionVersion,
+		)
+	if promptKey != "m8_rule_reextract_units" ||
+		promptVersion != "v14" ||
+		schemaKey != "m8_rule_extract_units_v9" ||
+		schemaVersion != "v1" {
+		t.Fatalf(
+			"versions = %s@%s %s@%s",
+			promptKey,
+			promptVersion,
+			schemaKey,
+			schemaVersion,
+		)
+	}
+}
+
 func TestMissingAdvisoryFeedbackHasDedicatedReasonsAndEligibility(
 	t *testing.T,
 ) {

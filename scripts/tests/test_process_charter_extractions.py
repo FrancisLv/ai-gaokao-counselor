@@ -18,6 +18,249 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterExtractionWorkerTests(unittest.TestCase):
+    def test_reextraction_loads_frozen_clause_context_for_target_only(
+        self,
+    ) -> None:
+        title = "第十三条 英语专业要求"
+        item_one = "（1）英语专业只招收英语语种考生。"
+        item_two = "（2）其他专业不限外语语种。"
+        text = f"{title}\n{item_one}\n{item_two}"
+        units = (
+            MODULE.RuleSourceUnit(
+                unit_id="rsu_title",
+                clause_group_id="rsg_clause_13",
+                source_section="九、录取原则",
+                start=0,
+                end=len(title),
+                text=title,
+                text_sha256=MODULE.sha256_text(title),
+                unit_type="ARTICLE",
+                unit_role="BODY",
+            ),
+            MODULE.RuleSourceUnit(
+                unit_id="rsu_item_one",
+                clause_group_id="rsg_clause_13",
+                source_section="九、录取原则",
+                start=len(title) + 1,
+                end=len(title) + 1 + len(item_one),
+                text=item_one,
+                text_sha256=MODULE.sha256_text(item_one),
+                unit_type="ITEM",
+                unit_role="BODY",
+            ),
+            MODULE.RuleSourceUnit(
+                unit_id="rsu_item_two",
+                clause_group_id="rsg_clause_13",
+                source_section="九、录取原则",
+                start=len(title) + 1 + len(item_one) + 1,
+                end=len(text),
+                text=item_two,
+                text_sha256=MODULE.sha256_text(item_two),
+                unit_type="ITEM",
+                unit_role="BODY",
+            ),
+        )
+        context_row = {
+            "context_id": "rcc_frozen_context",
+            "grouping_version": "complete-clause-context-v1",
+            "grouping_basis": "CLAUSE_GROUP",
+            "section_path": "九、录取原则",
+            "start": 0,
+            "end": len(text),
+            "text_sha256": MODULE.sha256_text(text),
+            "lead_unit_id": "rsu_title",
+            "members": [
+                {
+                    "unit_id": unit.unit_id,
+                    "start": unit.start,
+                    "end": unit.end,
+                    "relative_start": unit.start,
+                    "relative_end": unit.end,
+                    "unit_type": unit.unit_type,
+                    "unit_role": unit.unit_role,
+                    "state": "OPEN",
+                    "text_sha256": unit.text_sha256,
+                }
+                for unit in units
+            ],
+        }
+        checkpoints = (
+            SimpleNamespace(
+                initial_batch_index=0,
+                source_revision_id="revision-1",
+                clause_contexts=(context_row,),
+                clause_context_fallbacks=(),
+            ),
+            SimpleNamespace(
+                initial_batch_index=1,
+                source_revision_id="revision-other",
+                clause_contexts=(
+                    {
+                        **context_row,
+                        "context_id": "rcc_other_revision",
+                    },
+                ),
+                clause_context_fallbacks=(),
+            ),
+        )
+
+        contexts = MODULE.reextraction_clause_context_inputs(
+            checkpoints,
+            revision_id="revision-1",
+            full_text=text,
+            units=units,
+            requested_unit_ids=("rsu_item_one",),
+        )
+
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0].context_id, "rcc_frozen_context")
+        self.assertEqual(
+            [member.unit_id for member in contexts[0].members],
+            ["rsu_title", "rsu_item_one", "rsu_item_two"],
+        )
+        self.assertEqual(contexts[0].text, text)
+
+    def test_reextraction_selects_frozen_fallback_segment_by_owner(
+        self,
+    ) -> None:
+        title = "第十三条 航空服务艺术与管理专业报考条件"
+        item = "（1）视力无色盲、色弱；"
+        other = "（2）身高符合要求。"
+        text = f"{title}\n{item}\n{other}"
+        units = (
+            MODULE.RuleSourceUnit(
+                unit_id="rsu_title",
+                clause_group_id="rsg_clause_13",
+                source_section="九、录取原则",
+                start=0,
+                end=len(title),
+                text=title,
+                text_sha256=MODULE.sha256_text(title),
+                unit_type="ARTICLE",
+                unit_role="BODY",
+            ),
+            MODULE.RuleSourceUnit(
+                unit_id="rsu_item_one",
+                clause_group_id="rsg_clause_13",
+                source_section="九、录取原则",
+                start=len(title) + 1,
+                end=len(title) + 1 + len(item),
+                text=item,
+                text_sha256=MODULE.sha256_text(item),
+                unit_type="ITEM",
+                unit_role="BODY",
+            ),
+            MODULE.RuleSourceUnit(
+                unit_id="rsu_item_two",
+                clause_group_id="rsg_clause_13",
+                source_section="九、录取原则",
+                start=len(title) + 1 + len(item) + 1,
+                end=len(text),
+                text=other,
+                text_sha256=MODULE.sha256_text(other),
+                unit_type="ITEM",
+                unit_role="BODY",
+            ),
+        )
+        segment_text = f"{title}\n{item}"
+        segment_row = {
+            "context_id": "rcc_fallback_context",
+            "grouping_version": "complete-clause-context-v1",
+            "grouping_basis": "LEAD_IN_ITEMS",
+            "section_path": "九、录取原则",
+            "start": 0,
+            "end": len(text),
+            "text_sha256": MODULE.sha256_text(segment_text),
+            "lead_unit_id": "rsu_title",
+            "split_index": 0,
+            "split_count": 2,
+            "fallback_reason": "CONTEXT_SIZE_FALLBACK",
+            "original_context_length": len(text),
+            "original_context_text_sha256": MODULE.sha256_text(text),
+            "parent_member_ids": ["rsu_title"],
+            "owned_member_ids": ["rsu_item_one"],
+            "members": [
+                {
+                    "unit_id": "rsu_title",
+                    "start": 0,
+                    "end": len(title),
+                    "relative_start": 0,
+                    "relative_end": len(title),
+                    "unit_type": "ARTICLE",
+                    "unit_role": "BODY",
+                    "state": "OPEN",
+                    "text_sha256": MODULE.sha256_text(title),
+                },
+                {
+                    "unit_id": "rsu_item_one",
+                    "start": len(title) + 1,
+                    "end": len(title) + 1 + len(item),
+                    "relative_start": len(title) + 1,
+                    "relative_end": len(segment_text),
+                    "unit_type": "ITEM",
+                    "unit_role": "BODY",
+                    "state": "OPEN",
+                    "text_sha256": MODULE.sha256_text(item),
+                },
+            ],
+        }
+        parent_row = {
+            "context_id": "rcc_fallback_context",
+            "grouping_version": "complete-clause-context-v1",
+            "grouping_basis": "LEAD_IN_ITEMS",
+            "section_path": "九、录取原则",
+            "start": 0,
+            "end": len(text),
+            "text_sha256": MODULE.sha256_text(title),
+            "lead_unit_id": "rsu_title",
+            "split_index": None,
+            "split_count": 2,
+            "fallback_reason": "CONTEXT_SIZE_FALLBACK",
+            "original_context_length": len(text),
+            "original_context_text_sha256": MODULE.sha256_text(text),
+            "parent_member_ids": ["rsu_title"],
+            "owned_member_ids": ["rsu_title"],
+            "members": [
+                {
+                    "unit_id": "rsu_title",
+                    "start": 0,
+                    "end": len(title),
+                    "relative_start": 0,
+                    "relative_end": len(title),
+                    "unit_type": "ARTICLE",
+                    "unit_role": "BODY",
+                    "state": "OPEN",
+                    "text_sha256": MODULE.sha256_text(title),
+                }
+            ],
+        }
+        checkpoint = SimpleNamespace(
+            initial_batch_index=0,
+            source_revision_id="revision-1",
+            clause_contexts=(segment_row, parent_row),
+            clause_context_fallbacks=(),
+        )
+
+        contexts = MODULE.reextraction_clause_context_inputs(
+            (checkpoint,),
+            revision_id="revision-1",
+            full_text=text,
+            units=units,
+            requested_unit_ids=("rsu_item_one",),
+        )
+
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0].split_index, 0)
+        self.assertEqual(
+            contexts[0].owned_member_ids,
+            ("rsu_item_one",),
+        )
+        self.assertEqual(
+            contexts[0].parent_member_ids,
+            ("rsu_title",),
+        )
+        self.assertEqual(contexts[0].text, segment_text)
+
     def test_worker_defaults_main_model_to_v41_flash(self) -> None:
         with patch(
             "sys.argv",

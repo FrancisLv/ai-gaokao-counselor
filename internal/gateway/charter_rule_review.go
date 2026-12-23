@@ -20,16 +20,19 @@ const (
 	ruleFeedbackMissingRule     = "MISSING_RULE"
 	ruleFeedbackMissingAdvisory = "MISSING_ADVISORY"
 
-	ruleFeedbackTargetLegacy        = "LEGACY_CLAUSE_V1"
-	ruleFeedbackTargetSourceUnit    = "SOURCE_UNIT_FEEDBACK_V1"
-	ruleReextractionLegacy          = "LEGACY_CLAUSE_V1"
-	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
-	sourceUnitExtractionVersion     = "source-unit-v3"
-	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer    = "v11"
-	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v7"
-	sourceUnitExtractionSchemaVer   = "v1"
-	sourceUnitFeedbackEvidenceLimit = 64
+	ruleFeedbackTargetLegacy           = "LEGACY_CLAUSE_V1"
+	ruleFeedbackTargetSourceUnit       = "SOURCE_UNIT_FEEDBACK_V1"
+	ruleReextractionLegacy             = "LEGACY_CLAUSE_V1"
+	ruleReextractionSourceUnit         = "SOURCE_UNIT_REEXTRACT_V1"
+	sourceUnitExtractionVersion        = "source-unit-v3"
+	sourceUnitContextExtractionVersion = "source-unit-v5"
+	sourceUnitReextractPromptKey       = "m8_rule_reextract_units"
+	sourceUnitReextractPromptVer       = "v11"
+	sourceUnitReextractPromptVerV14    = "v14"
+	sourceUnitExtractionSchemaKey      = "m8_rule_extract_units_v7"
+	sourceUnitContextSchemaKey         = "m8_rule_extract_units_v9"
+	sourceUnitExtractionSchemaVer      = "v1"
+	sourceUnitFeedbackEvidenceLimit    = 64
 
 	deterministicUnscopedHealthDispositionSource = "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT"
 )
@@ -2689,6 +2692,11 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 		return CharterRuleReview{}, err
 	}
 	if input.TargetContractVersion == ruleFeedbackTargetSourceUnit {
+		reextractPromptKey, reextractPromptVersion,
+			reextractSchemaKey, reextractSchemaVersion :=
+			sourceUnitReextractionVersions(
+				sourceExtractionVersion,
+			)
 		for index, unitID := range sourceFeedback.UnitIDs {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO rule_extraction_feedback_unit (
@@ -2734,10 +2742,10 @@ func (p *PostgresAdmin) SubmitRuleExtractionFeedback(
 			sourceFeedback.UnitSnapshotSHA256,
 			skillContentSHA256,
 			sourceExtractionVersion,
-			sourceUnitReextractPromptKey,
-			sourceUnitReextractPromptVer,
-			sourceUnitExtractionSchemaKey,
-			sourceUnitExtractionSchemaVer,
+			reextractPromptKey,
+			reextractPromptVersion,
+			reextractSchemaKey,
+			reextractSchemaVersion,
 			ruleReextractionSourceUnit,
 		).Scan(&jobID); err != nil {
 			return CharterRuleReview{}, err
@@ -2917,9 +2925,11 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var batchID, docID, status, contractVersion string
+	var extractionVersion string
 	if err := tx.QueryRow(ctx, `
 		SELECT feedback.batch_id::text, feedback.doc_id, job.status,
-		       job.reextraction_contract_version
+		       job.reextraction_contract_version,
+		       COALESCE(job.extraction_version, '')
 		FROM rule_reextraction_job job
 		JOIN rule_extraction_feedback feedback
 		  ON feedback.feedback_id = job.feedback_id
@@ -2931,6 +2941,7 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 		&docID,
 		&status,
 		&contractVersion,
+		&extractionVersion,
 	); errors.Is(err, pgx.ErrNoRows) {
 		return CharterRuleReview{}, ErrAdminNotFound
 	} else if err != nil {
@@ -2940,7 +2951,10 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 		return CharterRuleReview{}, ErrAdminConflict
 	}
 	promptKey, promptVersion, schemaKey, schemaVersion :=
-		reextractionRetryVersions(contractVersion)
+		reextractionRetryVersions(
+			contractVersion,
+			extractionVersion,
+		)
 	if _, err := tx.Exec(ctx, `
 		UPDATE rule_reextraction_job
 		SET status = 'QUEUED',
@@ -2998,9 +3012,27 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 
 func reextractionRetryVersions(
 	contractVersion string,
+	extractionVersion ...string,
 ) (promptKey, promptVersion, schemaKey, schemaVersion string) {
 	if contractVersion != ruleReextractionSourceUnit {
 		return "", "", "", ""
+	}
+	if len(extractionVersion) > 0 {
+		return sourceUnitReextractionVersions(
+			extractionVersion[0],
+		)
+	}
+	return sourceUnitReextractionVersions("")
+}
+
+func sourceUnitReextractionVersions(
+	extractionVersion string,
+) (promptKey, promptVersion, schemaKey, schemaVersion string) {
+	if extractionVersion == sourceUnitContextExtractionVersion {
+		return sourceUnitReextractPromptKey,
+			sourceUnitReextractPromptVerV14,
+			sourceUnitContextSchemaKey,
+			sourceUnitExtractionSchemaVer
 	}
 	return sourceUnitReextractPromptKey,
 		sourceUnitReextractPromptVer,

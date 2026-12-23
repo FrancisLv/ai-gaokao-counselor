@@ -135,6 +135,7 @@ from charter_rule_source_units import (
     inventory_hard_cues,
 )
 from charter_clause_context import (
+    CLAUSE_CONTEXT_GROUPING_VERSION,
     ClauseContext,
     build_clause_contexts,
 )
@@ -699,6 +700,12 @@ class RulePartialModelOutput(RuleModelRecoverableError):
         first = self.failures[0]
         self.code = first[1] or "RULE_MODEL_OUTPUT_MALFORMED"
         super().__init__(first[2])
+
+
+class RuleReextractionContextError(ValueError):
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
 
 
 @dataclass(frozen=True)
@@ -1317,6 +1324,9 @@ class CharterRuleExtractionRequest:
     source_units: RuleSourceUnitSet | None = None
     hard_cue_inventory: HardCueInventory | None = None
     unit_ids: tuple[str, ...] = ()
+    frozen_clause_contexts: tuple[
+        RuleModelClauseContextInput, ...
+    ] = ()
     execution: CharterRuleExtractionExecutionContext | None = None
     shared_policy_catalog: tuple[
         SharedPolicyClauseCatalogItem, ...
@@ -2881,34 +2891,37 @@ class SourceUnitCharterRuleExtraction:
                 "RULE_MODEL_ADAPTER_UNSUPPORTED",
                 "source-unit-v1 requires extract_units",
             )
-        if self.complete_clause_contexts and request.unit_ids:
-            return self._failed_result(
-                request,
-                source_units,
-                cue_inventory,
-                snapshot,
-                "RULE_SOURCE_UNIT_CONTEXT_REEXTRACTION_UNSUPPORTED",
-                "完整条款上下文重抽尚未在当前 ticket 实现",
-            )
         try:
-            extracted_units = self._extract_units(
-                request,
-                requested_units,
-                snapshot,
-                cue_inventory,
-                source_units=source_units,
-            )
-            if isinstance(
-                extracted_units,
-                CharterRuleExtractionResult,
-            ):
-                return extracted_units
-            (
-                outcomes,
-                candidates,
-                original_batch_count,
-                prefilter_observations,
-            ) = extracted_units
+            if self.complete_clause_contexts and request.unit_ids:
+                outcomes, candidates = (
+                    self._extract_clause_context_reextraction(
+                        request,
+                        requested_units,
+                        snapshot,
+                        source_units=source_units,
+                    )
+                )
+                original_batch_count = 0
+                prefilter_observations = []
+            else:
+                extracted_units = self._extract_units(
+                    request,
+                    requested_units,
+                    snapshot,
+                    cue_inventory,
+                    source_units=source_units,
+                )
+                if isinstance(
+                    extracted_units,
+                    CharterRuleExtractionResult,
+                ):
+                    return extracted_units
+                (
+                    outcomes,
+                    candidates,
+                    original_batch_count,
+                    prefilter_observations,
+                ) = extracted_units
         except RuleExtractionCheckpointError as exc:
             failure_code = str(
                 getattr(exc, "code", "")
@@ -2983,6 +2996,172 @@ class SourceUnitCharterRuleExtraction:
             prefilter_observations=tuple(
                 prefilter_observations
             ),
+        )
+
+    def _extract_clause_context_reextraction(
+        self,
+        request: CharterRuleExtractionRequest,
+        requested_units: tuple[RuleSourceUnit, ...],
+        snapshot: str,
+        *,
+        source_units: RuleSourceUnitSet,
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        frozen_contexts = tuple(
+            request.frozen_clause_contexts or ()
+        )
+        if not frozen_contexts:
+            raise RuleReextractionContextError(
+                "REEXTRACTION_CLAUSE_CONTEXT_SNAPSHOT_REQUIRED"
+            )
+        units_by_id = {
+            unit.unit_id: unit for unit in source_units.units
+        }
+        target_order = {
+            unit.unit_id: index
+            for index, unit in enumerate(requested_units)
+        }
+        selected: list[
+            tuple[
+                RuleModelClauseContextInput,
+                tuple[RuleSourceUnit, ...],
+            ]
+        ] = []
+        claimed_targets: dict[str, str] = {}
+        max_input_chars = normalize_clause_context_max_input_chars(
+            request.policy.clause_context_max_input_chars,
+        )
+        for context in frozen_contexts:
+            if (
+                context.grouping_version
+                != CLAUSE_CONTEXT_GROUPING_VERSION
+            ):
+                raise RuleReextractionContextError(
+                    "REEXTRACTION_CONTEXT_GROUPING_VERSION_MISMATCH"
+                )
+            if sha256_text(context.text) != context.text_sha256:
+                raise RuleReextractionContextError(
+                    "REEXTRACTION_CONTEXT_TEXT_HASH_MISMATCH:"
+                    + context.context_id
+                )
+            if len(context.text) > max_input_chars:
+                raise RuleReextractionContextError(
+                    "REEXTRACTION_CONTEXT_INPUT_LIMIT_EXCEEDED:"
+                    + context.context_id
+                )
+            members_by_id = {
+                member.unit_id: member
+                for member in context.members
+            }
+            for member in context.members:
+                unit = units_by_id.get(member.unit_id)
+                if unit is None:
+                    raise RuleReextractionContextError(
+                        "REEXTRACTION_CONTEXT_UNIT_UNKNOWN:"
+                        + member.unit_id
+                    )
+                if (
+                    unit.start != member.start
+                    or unit.end != member.end
+                    or unit.text != member.text
+                    or unit.text_sha256 != member.text_sha256
+                ):
+                    raise RuleReextractionContextError(
+                        "REEXTRACTION_CONTEXT_MEMBER_MISMATCH:"
+                        + member.unit_id
+                    )
+                if member.state not in {"OPEN", "LOCKED"}:
+                    raise RuleReextractionContextError(
+                        "REEXTRACTION_CONTEXT_STATE_INVALID:"
+                        + member.unit_id
+                    )
+                if (
+                    member.relative_start < 0
+                    or member.relative_end
+                    > len(context.text)
+                    or context.text[
+                        member.relative_start : member.relative_end
+                    ]
+                    != member.text
+                ):
+                    raise RuleReextractionContextError(
+                        "REEXTRACTION_CONTEXT_MEMBER_OFFSET_MISMATCH:"
+                        + member.unit_id
+                    )
+            owned_ids = (
+                set(context.owned_member_ids)
+                if context.owned_member_ids
+                else set(members_by_id)
+            )
+            context_target_ids = [
+                unit_id
+                for unit_id in target_order
+                if unit_id in owned_ids
+            ]
+            if not context_target_ids:
+                continue
+            for unit_id in context_target_ids:
+                member = members_by_id.get(unit_id)
+                if member is None:
+                    raise RuleReextractionContextError(
+                        "REEXTRACTION_CONTEXT_TARGET_MISSING:"
+                        + unit_id
+                    )
+                if member.state != "OPEN":
+                    raise RuleReextractionContextError(
+                        "REEXTRACTION_TARGET_LOCKED:"
+                        + unit_id
+                    )
+                if unit_id in claimed_targets:
+                    raise RuleReextractionContextError(
+                        "REEXTRACTION_CONTEXT_TARGET_AMBIGUOUS:"
+                        + unit_id
+                    )
+                claimed_targets[unit_id] = context.context_id
+            target_units = tuple(
+                units_by_id[unit_id]
+                for unit_id in target_order
+                if unit_id in owned_ids
+            )
+            selected.append((context, target_units))
+        missing_targets = [
+            unit_id
+            for unit_id in target_order
+            if unit_id not in claimed_targets
+        ]
+        if missing_targets:
+            raise RuleReextractionContextError(
+                "REEXTRACTION_CONTEXT_TARGET_MISSING:"
+                + ",".join(missing_targets)
+            )
+        selected.sort(
+            key=lambda item: min(
+                target_order[unit.unit_id] for unit in item[1]
+            )
+        )
+        outcomes: list[RuleUnitOutcome] = []
+        candidates: list[dict[str, Any]] = []
+        for context, target_units in selected:
+            context_outcomes, context_candidates = (
+                self._extract_complete_batch(
+                    request,
+                    target_units,
+                    snapshot,
+                    depth=0,
+                    attempt_count=1,
+                    unit_attempts={},
+                    previous_context="",
+                    clause_contexts=(context,),
+                )
+            )
+            outcomes.extend(context_outcomes)
+            candidates.extend(context_candidates)
+        return self._finalize_unit_extraction(
+            request=request,
+            units=source_units.units,
+            model_units=requested_units,
+            scoped_outcomes={},
+            outcomes=outcomes,
+            candidates=candidates,
         )
 
     def _derive_rule_templates(
@@ -8544,6 +8723,10 @@ class SourceUnitCharterRuleExtraction:
                 context.context_id
                 for context in selected_clause_contexts
             ]
+        if request.policy.feedback_context:
+            request_identity["feedback_context_sha256"] = (
+                sha256_text(request.policy.feedback_context)
+            )
         request_id = _json_digest(request_identity)
         output = request.rule_model.extract_units(
             RuleModelBatchRequest(

@@ -14611,3 +14611,36 @@ rollout policy。
   剩余片段、检查点字段完整及模型适配器序列化。
 - 新增 rollout policy 默认值、显式配置和非法值校验；shadow 参数与 worker 传递测试。
 - `make py-check py-test` 共 633 项通过、34 项真实库测试按离线模式跳过。
+
+## 457. Ticket #125：子项重抽沿用冻结的完整条款上下文
+
+**日期与范围**：2026-12-23。实现 Ticket #125，使 `source-unit-v5` 的子项/整组重抽
+从原抽取批次的冻结快照恢复完整条款上下文，只更新重抽目标；不改变
+`source-unit-v4` 旧重抽语义、历史任务或当前 ACTIVE policy。
+
+### 实现
+
+- v5 重抽从原批次的不可变批次检查点读取 `clause_contexts`，按目标所属
+  `owned_member_ids` 选择原完整条款或原超长降级片段；不读取后来上传的章程，也不重新
+  分组。目标集合仍由冻结的 `rule_reextraction_job_unit` 决定。
+- 主模型请求沿用原 `context_id`、上下文分组版本、成员原文和 `OPEN/LOCKED` 状态；
+  仅重抽目标作为本次 `requested=true` 输出对象，兄弟成员保持原状态但
+  `requested=false`，不得返回或修改。锁定目标、兄弟成员输出、未知成员和跨上下文证据
+  均失败关闭。
+- 重抽直接调用主模型，不经过预筛；支持原超长上下文的 parent-only 与子片段
+  `split_index` 元数据，父级在子片段中只读。重抽结果只包含目标来源单元，持久化仍按
+  目标单元更新处置、候选、证据和覆盖账本。
+- 新增 `m8_rule_reextract_units@v14` Prompt（主 Prompt v14 的上下文语义 + 审核反馈
+  约束）；v5 重抽任务使用 Prompt v14 / Schema v9，Go gateway 创建与重试任务均按
+  v5 选择同一版本。v5 重抽同时使用原 batch rollout policy 的
+  `clause_context_max_input_chars`。
+- 冻结上下文与目标单元集合校验失败、缺少快照、分组版本不符、文本/偏移哈希不一致时
+  失败关闭；冻结上下文成功后在任务结果中记录 context ID 和分组版本。
+
+### 验证
+
+- 新增单子项重抽完整上下文、整组重抽、兄弟成员输出拒绝、锁定目标拒绝、冻结上下文
+  选择、fallback 片段 owner 选择及 v4 旧重抽回归测试。
+- 新增 Prompt v14 重抽语义测试和 Go v5 重抽/重试版本测试。
+- `make py-check py-test` 共 641 项通过、34 项真实库测试跳过；Go `make build check`、
+  完整 `make test` 通过；`git diff --check` 通过。

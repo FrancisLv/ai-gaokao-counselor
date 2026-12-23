@@ -11,8 +11,11 @@ from charter_rule_extraction import (
     CharterRuleExtractionRequest,
     EnrollmentPlanSnapshot,
     ParsedCharter,
+    RuleModelClauseContextInput,
+    RuleModelClauseContextMemberInput,
     resolve_extraction_version,
 )
+from charter_clause_context import build_clause_contexts
 from charter_rule_checkpoint import (
     RuleExtractionCheckpointConflict,
     RuleExtractionCheckpointPlanMismatch,
@@ -251,6 +254,46 @@ def _request_for_units(
         ),
         hard_cue_inventory=inventory_hard_cues(units),
         execution=execution,
+    )
+
+
+def _frozen_clause_context(
+    text: str,
+    units: tuple[RuleSourceUnit, ...],
+) -> RuleModelClauseContextInput:
+    context = build_clause_contexts(
+        revision_id="revision-clause-context",
+        full_text=text,
+        units=units,
+    )[0]
+    units_by_id = {unit.unit_id: unit for unit in units}
+    return RuleModelClauseContextInput(
+        context_id=context.context_id,
+        grouping_version=context.grouping_version,
+        grouping_basis=context.grouping_basis,
+        section_path=context.source_section,
+        start=context.start,
+        end=context.end,
+        text=context.text,
+        text_sha256=context.text_sha256,
+        lead_unit_id=context.lead_unit_id,
+        members=tuple(
+            RuleModelClauseContextMemberInput(
+                unit_id=member.unit_id,
+                state="OPEN",
+                start=member.start,
+                end=member.end,
+                relative_start=member.relative_start,
+                relative_end=member.relative_end,
+                unit_type=member.unit_type,
+                unit_role=member.unit_role,
+                text=units_by_id[member.unit_id].text,
+                text_sha256=units_by_id[
+                    member.unit_id
+                ].text_sha256,
+            )
+            for member in context.members
+        ),
     )
 
 
@@ -2068,7 +2111,68 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             ["rsu_title", "rsu_open"],
         )
 
-    def test_v5_reextraction_fails_closed_until_context_reextract_ticket(
+    def test_v5_reextraction_uses_frozen_full_context_for_target(
+        self,
+    ) -> None:
+        text = "第十三条 英语专业要求\n（1）英语专业只招收英语语种考生。"
+        units = (
+            _unit(
+                "rsu_title",
+                "第十三条 英语专业要求",
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_open",
+                "（1）英语专业只招收英语语种考生。",
+                start=12,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ITEM",
+            ),
+        )
+        model = ScriptedClauseContextModel()
+        prefilter = FailingContextPrefilterModel()
+        frozen = _frozen_clause_context(text, units)
+        request = replace(
+            _request_for_units(
+                text,
+                units,
+                model,
+                prefilter_model=prefilter,
+                prefilter_mode="ENABLED",
+            ),
+            unit_ids=("rsu_open",),
+            frozen_clause_contexts=(frozen,),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(prefilter.requests, [])
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[0].units],
+            ["rsu_open"],
+        )
+        self.assertEqual(len(model.requests[0].clause_contexts), 1)
+        self.assertEqual(
+            [
+                member.unit_id
+                for member in model.requests[0].clause_contexts[0].members
+            ],
+            ["rsu_title", "rsu_open"],
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            ["rsu_open"],
+        )
+
+    def test_v5_reextraction_can_update_whole_frozen_clause_group(
         self,
     ) -> None:
         text = "第十三条 英语专业要求\n（1）英语专业只招收英语语种考生。"
@@ -2093,7 +2197,63 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         model = ScriptedClauseContextModel()
         request = replace(
             _request_for_units(text, units, model),
+            unit_ids=("rsu_title", "rsu_open"),
+            frozen_clause_contexts=(
+                _frozen_clause_context(text, units),
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[0].units],
+            ["rsu_title", "rsu_open"],
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            ["rsu_title", "rsu_open"],
+        )
+
+    def test_v5_reextraction_rejects_locked_target(
+        self,
+    ) -> None:
+        text = "第十三条 英语专业要求\n（1）英语专业只招收英语语种考生。"
+        units = (
+            _unit(
+                "rsu_title",
+                "第十三条 英语专业要求",
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_open",
+                "（1）英语专业只招收英语语种考生。",
+                start=12,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ITEM",
+            ),
+        )
+        model = ScriptedClauseContextModel()
+        frozen = _frozen_clause_context(text, units)
+        frozen = replace(
+            frozen,
+            members=tuple(
+                replace(member, state="LOCKED")
+                if member.unit_id == "rsu_open"
+                else member
+                for member in frozen.members
+            ),
+        )
+        request = replace(
+            _request_for_units(text, units, model),
             unit_ids=("rsu_open",),
+            frozen_clause_contexts=(frozen,),
         )
 
         result = resolve_extraction_version(
@@ -2103,9 +2263,186 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         self.assertIsNotNone(result.failure)
         self.assertEqual(
             result.failure.code,
-            "RULE_SOURCE_UNIT_CONTEXT_REEXTRACTION_UNSUPPORTED",
+            "REEXTRACTION_TARGET_LOCKED:rsu_open",
         )
         self.assertEqual(model.requests, [])
+
+    def test_v5_reextraction_rejects_unrequested_sibling_output(
+        self,
+    ) -> None:
+        text = "第十三条 英语专业要求\n（1）英语专业只招收英语语种考生。"
+        units = (
+            _unit(
+                "rsu_title",
+                "第十三条 英语专业要求",
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_open",
+                "（1）英语专业只招收英语语种考生。",
+                start=12,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ITEM",
+            ),
+        )
+
+        class SiblingOutputModel:
+            def __init__(self) -> None:
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                return {
+                    "units": [
+                        {
+                            "unit_id": "rsu_open",
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "目标处置。",
+                        },
+                        {
+                            "unit_id": "rsu_title",
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "错误修改兄弟成员。",
+                        },
+                    ]
+                }
+
+        model = SiblingOutputModel()
+        request = replace(
+            _request_for_units(text, units, model),
+            unit_ids=("rsu_open",),
+            frozen_clause_contexts=(
+                _frozen_clause_context(text, units),
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertIsNotNone(result.failure)
+        self.assertEqual(result.failure.code, "RULE_UNIT_UNKNOWN")
+        self.assertEqual(len(model.requests), 1)
+
+    def test_v5_reextraction_reuses_frozen_fallback_segment(
+        self,
+    ) -> None:
+        title = "第十三条 航空服务艺术与管理专业报考条件"
+        item = "（1）视力无色盲、色弱；"
+        text = f"{title}\n{item}"
+        item_start = len(title) + 1
+        units = (
+            _unit(
+                "rsu_title",
+                title,
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_open",
+                item,
+                start=item_start,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ITEM",
+            ),
+        )
+        base_context = _frozen_clause_context(text, units)
+        frozen = replace(
+            base_context,
+            fallback_reason="CONTEXT_SIZE_FALLBACK",
+            split_index=0,
+            split_count=2,
+            parent_member_ids=("rsu_title",),
+            owned_member_ids=("rsu_open",),
+            original_context_length=len(text),
+            original_context_text_sha256=base_context.text_sha256,
+        )
+        model = ScriptedClauseContextModel()
+        request = replace(
+            _request_for_units(text, units, model),
+            unit_ids=("rsu_open",),
+            frozen_clause_contexts=(frozen,),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        context = model.requests[0].clause_contexts[0]
+        self.assertEqual(context.fallback_reason, "CONTEXT_SIZE_FALLBACK")
+        self.assertEqual(context.split_index, 0)
+        self.assertEqual(
+            [member.unit_id for member in context.members],
+            ["rsu_title", "rsu_open"],
+        )
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[0].units],
+            ["rsu_open"],
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            ["rsu_open"],
+        )
+
+    def test_v4_reextraction_keeps_unit_only_contract(self) -> None:
+        text = "第十三条 英语专业要求\n（1）英语专业只招收英语语种考生。"
+        units = (
+            _unit(
+                "rsu_title",
+                "第十三条 英语专业要求",
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_open",
+                "（1）英语专业只招收英语语种考生。",
+                start=12,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ITEM",
+            ),
+        )
+        model = ScriptedClauseContextModel()
+        request = replace(
+            _request_for_units(
+                text,
+                units,
+                model,
+                extraction_version="source-unit-v4",
+                prompt_version="v13",
+                schema_key="m8_rule_extract_units_v8",
+            ),
+            unit_ids=("rsu_open",),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests[0].clause_contexts, ())
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[0].units],
+            ["rsu_open"],
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            ["rsu_open"],
+        )
 
     def test_v5_rejects_mismatched_context_prompt_and_schema(
         self,
