@@ -14756,3 +14756,46 @@ rollout policy。
 - 前端 `npm --prefix frontend test`：32 个测试文件、263 项测试通过；`npm --prefix
   frontend run build`（含 `vue-tsc -b`）通过。
 - Go `make build`、`make check test` 通过。
+
+## 460. Ticket #115：报告概览 Agent 与 `report_explain` 受控调用
+
+**日期与范围**：2026-12-23。实现 Ticket #115，在现有 `EXPLAIN_RESULT` 执行链路中
+接入 `report_explain` 模型角色、白名单 `get_report_overview` 只读工具和一个小型
+LangGraph 子图。只解释当前正式报告的范围、冲稳保结构、候选索引、风险与待核验数据，
+不接入候选明细、政策检索、连续追问或修改方案能力。
+
+### 实现
+
+- LLM Gateway 白名单新增 `report_explain`；`seed_llm_release.py` 注册规划/回答两组
+  Prompt/Schema、`report_explain` 模型路由和最小 `PRINCIPAL_DATA` 允许范围。模型 key
+  仍只在 LLM Gateway。
+- `ReportExplanationModel` 是唯一新增测试注入 seam：规划调用输出受限工具计划，回答
+  调用输出结构化回答草稿；调用使用 `logical_call_id`、预算、账本和已注册 Prompt/Schema，
+  不新增旁路调用。
+- 解释 Agent 使用小型 LangGraph 子图，不设置独立 checkpoint；`RunLifecycle` 继续持有
+  run、租约、状态和不可变结果。单次问题最多两轮工具决策、六次不重复只读调用；首版仅
+  开放 `get_report_overview`，未知工具、重复参数、非法参数、超限计划和越界输出均失败关闭。
+- 工具只从当前 `result_version` 的报告和已确认画像范围读取裁剪后的事实：范围、方案
+  概况、总组数、冲稳保数量与摘要、候选索引/名称、风险和待核验数据。风险提示、保证
+  边界和免责声明作为强制限制由服务端渲染并保留。
+- 回答采用结构化 blocks/limitations/suggested_followups；关键数字和候选身份必须使用
+  `[[fact:<fact_id>]]` 占位符，由服务端按事实白名单渲染。模型直接写数字、候选身份、
+  未注册 fact、资格结论或录取保证时拒绝回答并走确定性降级。
+- 模型未配置、角色/Prompt/Schema/路由未注册、不可用、超时、Schema 失败、工具计划
+  非法、回答越界或内部异常时，保留现有确定性解释并写入稳定 `degradation_reason`；
+  不把模型失败伪装为正常回答。
+- 前端保留现有报告解释回答卡，阶段进度文案改为核对报告结构、风险与待核验数据，并
+  显示最终校验后的结构化回答；仍不展示内部工具 JSON 或模型思维链。
+- 复用 #114 的结构化报告解释结果与 Proto，不新增数据库表、迁移或 Proto 字段；
+  LangGraph 子图不设置独立 checkpoint，执行权仍归 `RunLifecycle`。
+
+### 验证
+
+- `make py-check py-test`：677 项通过，35 项真实库用例按离线模式跳过。
+- 独立测试库 `ai_gaokao_ticket115_test`：报告后对话、gRPC 传输、结构化解释契约和
+  LLM adapter 共 40 项通过，覆盖两轮工具、白名单拒绝、重复/越界参数、超限计划、
+  模型不可用、未注册事实、候选身份/数字越界、澄清路径和确定性降级。
+- `scripts/tests/test_seed_llm_release_report_explain.py`：4 项通过，验证工具白名单、
+  Prompt/Schema 和 `report_explain` 路由定义。
+- 前端 263 项测试与 Vite 生产构建通过；Go `make build`、`make check test` 通过；
+  `git diff --check` 通过。

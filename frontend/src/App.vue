@@ -684,8 +684,8 @@ function showConfirmationField(
             <div class="progress-card">
               <template v-if="chat.run?.taskKind === 'EXPLAIN_RESULT'">
                 <div class="progress-row"><span class="status-dot done"></span>已绑定当前报告版本</div>
-                <div class="progress-row"><span class="status-dot done"></span>正在核对排序、概率与风险依据</div>
-                <div class="progress-row"><span class="status-dot active"></span>正在生成解释</div>
+                <div class="progress-row"><span class="status-dot done"></span>正在核对报告结构、风险与待核验数据</div>
+                <div class="progress-row"><span class="status-dot active"></span>正在校验结构化解释</div>
               </template>
               <template v-else>
                 <div class="progress-row"><span class="status-dot done"></span>画像信息已提交</div>

@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
+from pathlib import Path
 
 import psycopg
 from psycopg.types.json import Jsonb
+
 
 from import_rule_extraction_candidates import (
     DEFAULT_PROFILE_FIELDS,
@@ -36,6 +39,29 @@ from charter_rule_prefilter import (
 from charter_rule_scope_contract import MAINLAND_PROVINCES
 
 
+ROOT = Path(__file__).resolve().parents[1]
+REPORT_EXPLAIN_CONTRACT_PATH = (
+    ROOT
+    / "services"
+    / "orchestrator"
+    / "app"
+    / "run_lifecycle"
+    / "report_explain_contract.py"
+)
+
+
+def load_report_explain_contract():
+    spec = importlib.util.spec_from_file_location(
+        "report_explain_contract_seed",
+        REPORT_EXPLAIN_CONTRACT_PATH,
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("report_explain_contract.py 无法加载")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 PRICE_TABLE = "deepseek-2026-11-21-peak-v1"
 PRIMARY_MODEL = "deepseek-v4-pro"
 FALLBACK_MODEL = "deepseek-flash"
@@ -52,6 +78,8 @@ INTENT_PROMPT_KEY = "m5b_conversation_intent"
 INTENT_PROMPT_VERSION = "v5"
 INTENT_SCHEMA_KEY = "m5b_conversation_intent_v1"
 INTENT_SCHEMA_VERSION = "v4"
+
+REPORT_EXPLAIN_ROUTE_VERSION = "report-explain-deepseek-v1"
 
 RULE_EXTRACT_PROMPT_KEY = "m8_rule_extract"
 RULE_EXTRACT_PROMPT_VERSION = "v9"
@@ -1411,6 +1439,19 @@ def rule_extract_route_definition():
     )
 
 
+def report_explain_route_definition():
+    return (
+        "report_explain",
+        REPORT_EXPLAIN_ROUTE_VERSION,
+        PRIMARY_MODEL,
+        [FALLBACK_MODEL],
+        4096,
+        20_000,
+        2,
+        ("PUBLIC_DATA", "PRINCIPAL_DATA"),
+    )
+
+
 def rule_audit_schema() -> dict:
     return {
         "type": "object",
@@ -1565,6 +1606,8 @@ def ensure_schema(
 
 def main() -> None:
     args = parse_args()
+    report_explain_contract = load_report_explain_contract()
+
     with psycopg.connect(args.dsn, autocommit=False) as conn:
         release = conn.execute(
             "SELECT status FROM release WHERE release_id = %s",
@@ -1649,6 +1692,22 @@ def main() -> None:
             INTENT_PROMPT_VERSION,
             INTENT_SYSTEM,
             INTENT_USER,
+        )
+        ensure_prompt(
+            conn,
+            args.release_id,
+            report_explain_contract.PLAN_PROMPT_KEY,
+            report_explain_contract.PLAN_PROMPT_VERSION,
+            report_explain_contract.PLAN_SYSTEM,
+            report_explain_contract.PLAN_USER,
+        )
+        ensure_prompt(
+            conn,
+            args.release_id,
+            report_explain_contract.ANSWER_PROMPT_KEY,
+            report_explain_contract.ANSWER_PROMPT_VERSION,
+            report_explain_contract.ANSWER_SYSTEM,
+            report_explain_contract.ANSWER_USER,
         )
         ensure_prompt(
             conn,
@@ -1779,6 +1838,20 @@ def main() -> None:
         ensure_schema(
             conn,
             args.release_id,
+            report_explain_contract.PLAN_SCHEMA_KEY,
+            report_explain_contract.PLAN_SCHEMA_VERSION,
+            report_explain_contract.plan_schema(),
+        )
+        ensure_schema(
+            conn,
+            args.release_id,
+            report_explain_contract.ANSWER_SCHEMA_KEY,
+            report_explain_contract.ANSWER_SCHEMA_VERSION,
+            report_explain_contract.answer_schema(),
+        )
+        ensure_schema(
+            conn,
+            args.release_id,
             RULE_EXTRACT_SCHEMA_KEY,
             RULE_EXTRACT_SCHEMA_VERSION,
             rule_extract_schema(),
@@ -1837,6 +1910,7 @@ def main() -> None:
                 2,
                 ("PUBLIC_DATA",),
             ),
+            report_explain_route_definition(),
             (
                 "profile",
                 "profile-intent-deepseek-v1",
@@ -1933,6 +2007,7 @@ def main() -> None:
                     ),
                     "roles": [
                         "report",
+                        "report_explain",
                         "profile",
                         "rule_extract",
                         "rule_prefilter",

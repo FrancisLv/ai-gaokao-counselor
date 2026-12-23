@@ -6,7 +6,64 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
+from app.run_lifecycle.report_explain_agent import (
+    ReportAnswerBlockDraft,
+    ReportAnswerDraft,
+    ReportExplainUnavailable,
+    ReportToolCall,
+    ReportToolPlan,
+)
 from run_lifecycle_support import RunLifecyclePostgresTest
+
+
+class ScriptedReportExplanationModel:
+    def __init__(self, *, plans, answers=()):
+        self._plans = list(plans)
+        self._answers = list(answers)
+        self.plan_requests = []
+        self.answer_requests = []
+
+    async def plan(self, request):
+        self.plan_requests.append(request)
+        if not self._plans:
+            raise AssertionError("unexpected plan call")
+        item = self._plans.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def answer(self, request):
+        self.answer_requests.append(request)
+        if not self._answers:
+            raise AssertionError("unexpected answer call")
+        item = self._answers.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def overview_answer_draft():
+    return ReportAnswerDraft(
+        status="ANSWERED",
+        blocks=(
+            ReportAnswerBlockDraft(
+                kind="SUMMARY",
+                text=(
+                    "这份方案包含 [[fact:report.total_groups]]，"
+                    "档位为 [[fact:report.tier_summary]]。"
+                ),
+            ),
+            ReportAnswerBlockDraft(
+                kind="REASON",
+                text=(
+                    "当前风险提示是 [[fact:report.risk_notice]]；"
+                    "待核验数据为 [[fact:report.data_gaps]]。"
+                ),
+            ),
+        ),
+        limitations=(),
+        suggested_followups=("这份方案的风险是什么？",),
+    )
 
 
 class ConversationHistoryTests(RunLifecyclePostgresTest):
@@ -195,7 +252,11 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             [citation.evidence_id for citation in explanation.citations],
         )
         self.assertTrue(explanation.limitations)
-        self.assertFalse(explanation.degraded)
+        self.assertTrue(explanation.degraded)
+        self.assertEqual(
+            explanation.degradation_reason,
+            "REPORT_EXPLAIN_MODEL_DISABLED",
+        )
         self.assertIn("确定性算法", explanation.answer)
         self.assertEqual(view.conversation_answer, explanation.answer)
 
@@ -266,6 +327,436 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         )
         self.assertEqual(view.report_explanation.candidate_refs, ())
         self.assertIn("没有找到", view.report_explanation.answer)
+
+    async def test_explain_overview_agent_uses_two_rounds_and_renders_facts(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_report_overview",
+                            arguments={"focus": "RISK"},
+                        ),
+                    ),
+                ),
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_report_overview",
+                            arguments={"focus": "GENERAL"},
+                        ),
+                    ),
+                ),
+            ),
+            answers=(overview_answer_draft(),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="report-explain-agent-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-report-explain",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-report-explain-plan",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-report-explain",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="这份方案有哪些风险和待核验数据？",
+            idempotency_key="report-explain-overview",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-report-explain",
+            run_id=submission.run_id,
+        )
+        explanation = view.report_explanation
+        self.assertIsNotNone(explanation)
+        self.assertEqual(explanation.status, "ANSWERED")
+        self.assertFalse(explanation.degraded)
+        self.assertEqual(explanation.degradation_reason, "")
+        self.assertIn("1 个院校专业组", explanation.answer)
+        self.assertIn("冲档 1 个、稳档 0 个、保档 0 个", explanation.answer)
+        self.assertIn("概率为历史估计。", explanation.answer)
+        self.assertNotIn("[[fact:", explanation.answer)
+        self.assertIn("report.total_groups", explanation.fact_refs)
+        self.assertIn("report.risk_notice", explanation.fact_refs)
+        self.assertIn("report.data_gaps", explanation.fact_refs)
+        self.assertIn("candidate:1001|03", explanation.candidate_refs)
+        self.assertIn(
+            "evidence:1001|03:probability",
+            [citation.evidence_id for citation in explanation.citations],
+        )
+        self.assertIn("概率为历史估计。", explanation.limitations)
+        self.assertIn("不保证录取。", explanation.limitations)
+        self.assertIn("本报告仅供决策参考。", explanation.limitations)
+        self.assertEqual(
+            explanation.suggested_followups,
+            ("这份方案的风险是什么？",),
+        )
+        self.assertEqual(len(model.plan_requests), 2)
+        self.assertEqual(len(model.answer_requests), 1)
+        self.assertIn(
+            "report.total_groups",
+            model.plan_requests[1].tool_results_json,
+        )
+        self.assertIn(
+            "report.total_groups",
+            model.answer_requests[0].facts_json,
+        )
+        self.assertEqual(view.conversation_answer, explanation.answer)
+
+    async def test_explain_agent_returns_valid_clarification_without_tool(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="CLARIFICATION_REQUIRED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text=(
+                                "请说明你关心的是报告结构、风险，"
+                                "还是待核验数据。"
+                            ),
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="report-explain-clarify-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-report-explain-clarify",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-explain-clarify",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-report-explain-clarify",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="这份报告怎么看？",
+            idempotency_key="explain-clarify",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-report-explain-clarify",
+            run_id=submission.run_id,
+        )
+        explanation = view.report_explanation
+        self.assertIsNotNone(explanation)
+        self.assertEqual(
+            explanation.status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertFalse(explanation.degraded)
+        self.assertEqual(explanation.fact_refs, ())
+        self.assertEqual(len(model.plan_requests), 1)
+        self.assertEqual(len(model.answer_requests), 1)
+
+    async def test_explain_agent_rejects_illegal_plans_and_marks_degraded(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        parent = await RunLifecycle(self.dsn).SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-invalid-plan",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-invalid-plan",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        cases = (
+            (
+                "TOOL_NOT_ALLOWED",
+                (
+                    ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name="delete_plan",
+                                arguments={},
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            (
+                "TOOL_ARGUMENTS_INVALID",
+                (
+                    ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name="get_report_overview",
+                                arguments={"focus": "DROP"},
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            (
+                "TOOL_CALL_LIMIT_EXCEEDED",
+                (
+                    ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=tuple(
+                            ReportToolCall(
+                                name="get_report_overview",
+                                arguments={
+                                    "focus": focus,
+                                },
+                            )
+                            for focus in (
+                                "GENERAL",
+                                "STRUCTURE",
+                                "RISK",
+                                "DATA_GAPS",
+                                "GENERAL",
+                                "STRUCTURE",
+                                "RISK",
+                            )
+                        ),
+                    ),
+                ),
+            ),
+            (
+                "DUPLICATE_TOOL_CALL",
+                (
+                    ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name="get_report_overview",
+                                arguments={"focus": "GENERAL"},
+                            ),
+                        ),
+                    ),
+                    ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name="get_report_overview",
+                                arguments={},
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        for index, (expected_reason, plans) in enumerate(cases):
+            model = ScriptedReportExplanationModel(
+                plans=plans,
+                answers=(overview_answer_draft(),),
+            )
+            lifecycle = RunLifecycle(
+                self.dsn,
+                worker_owner=f"invalid-plan-worker-{index}",
+                report_explanation_model=model,
+            )
+            self.addAsyncCleanup(lifecycle.close)
+            submission = await lifecycle.SubmitConversationMessage(
+                principal_id="principal-invalid-plan",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="这份方案有哪些风险和数据缺口？",
+                idempotency_key=f"invalid-plan-{index}",
+            )
+            await lifecycle.run_due_work_once()
+
+            view = await lifecycle.GetRun(
+                principal_id="principal-invalid-plan",
+                run_id=submission.run_id,
+            )
+            self.assertIsNotNone(view.report_explanation)
+            self.assertTrue(view.report_explanation.degraded)
+            self.assertEqual(
+                view.report_explanation.degradation_reason,
+                expected_reason,
+            )
+            self.assertEqual(len(model.answer_requests), 0)
+
+    async def test_explain_agent_degrades_on_unavailable_and_unsafe_output(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        parent = await RunLifecycle(self.dsn).SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-unsafe-output",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-unsafe-output",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        legal_plans = (
+            ReportToolPlan(
+                action="CALL_TOOL",
+                tool_calls=(
+                    ReportToolCall(
+                        name="get_report_overview",
+                        arguments={"focus": "GENERAL"},
+                    ),
+                ),
+            ),
+            ReportToolPlan(action="READY_TO_ANSWER"),
+        )
+        cases = (
+            (
+                "MODEL_UNAVAILABLE",
+                (ReportExplainUnavailable("MODEL_UNAVAILABLE"),),
+                (),
+            ),
+            (
+                "MODEL_WITHOUT_FACTS",
+                (ReportToolPlan(action="READY_TO_ANSWER"),),
+                (
+                    ReportAnswerDraft(
+                        status="ANSWERED",
+                        blocks=(
+                            ReportAnswerBlockDraft(
+                                kind="SUMMARY",
+                                text="这份方案整体比较稳妥。",
+                            ),
+                        ),
+                        limitations=(),
+                        suggested_followups=(),
+                    ),
+                ),
+            ),
+            (
+                "MODEL_OUTPUT_CONTAINS_DIGITS",
+                legal_plans,
+                (
+                    ReportAnswerDraft(
+                        status="ANSWERED",
+                        blocks=(
+                            ReportAnswerBlockDraft(
+                                kind="SUMMARY",
+                                text="报告共有 1 个院校专业组。",
+                            ),
+                        ),
+                        limitations=(),
+                        suggested_followups=(),
+                    ),
+                ),
+            ),
+            (
+                "UNKNOWN_FACT_REF",
+                legal_plans,
+                (
+                    ReportAnswerDraft(
+                        status="ANSWERED",
+                        blocks=(
+                            ReportAnswerBlockDraft(
+                                kind="SUMMARY",
+                                text="事实为 [[fact:report.not_exists]]。",
+                            ),
+                        ),
+                        limitations=(),
+                        suggested_followups=(),
+                    ),
+                ),
+            ),
+            (
+                "MODEL_OUTPUT_CONTAINS_CANDIDATE_IDENTITY",
+                legal_plans,
+                (
+                    ReportAnswerDraft(
+                        status="ANSWERED",
+                        blocks=(
+                            ReportAnswerBlockDraft(
+                                kind="SUMMARY",
+                                text="中南大学排在当前报告中。",
+                            ),
+                        ),
+                        limitations=(),
+                        suggested_followups=(),
+                    ),
+                ),
+            ),
+        )
+        for index, (expected_reason, plans, answers) in enumerate(cases):
+            model = ScriptedReportExplanationModel(
+                plans=plans,
+                answers=answers,
+            )
+            lifecycle = RunLifecycle(
+                self.dsn,
+                worker_owner=f"unsafe-output-worker-{index}",
+                report_explanation_model=model,
+            )
+            self.addAsyncCleanup(lifecycle.close)
+            submission = await lifecycle.SubmitConversationMessage(
+                principal_id="principal-unsafe-output",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="这份方案有哪些风险和数据缺口？",
+                idempotency_key=f"unsafe-output-{index}",
+            )
+            await lifecycle.run_due_work_once()
+
+            view = await lifecycle.GetRun(
+                principal_id="principal-unsafe-output",
+                run_id=submission.run_id,
+            )
+            self.assertIsNotNone(view.report_explanation)
+            self.assertTrue(view.report_explanation.degraded)
+            self.assertEqual(
+                view.report_explanation.degradation_reason,
+                expected_reason,
+            )
 
     async def test_legacy_text_only_explain_result_remains_readable(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
