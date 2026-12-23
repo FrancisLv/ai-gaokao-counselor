@@ -34,6 +34,7 @@ from charter_rule_requirements import (
 from charter_rule_extraction_concurrency import validate_batch_concurrency
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_PROMPT_VERSION,
+    clause_context_fallback_metadata,
 )
 
 
@@ -406,29 +407,9 @@ def extract_source_units(
                     for member in context.members
                 ],
             }
-            fallback_reason = str(
-                getattr(context, "fallback_reason", "") or ""
+            payload.update(
+                clause_context_fallback_metadata(context)
             )
-            if fallback_reason:
-                payload.update(
-                    {
-                        "split_index": context.split_index,
-                        "split_count": context.split_count,
-                        "fallback_reason": fallback_reason,
-                        "original_context_length": (
-                            context.original_context_length
-                        ),
-                        "original_context_text_sha256": (
-                            context.original_context_text_sha256
-                        ),
-                        "parent_member_ids": list(
-                            context.parent_member_ids
-                        ),
-                        "owned_member_ids": list(
-                            context.owned_member_ids
-                        ),
-                    }
-                )
             return payload
 
         serialized_contexts = [

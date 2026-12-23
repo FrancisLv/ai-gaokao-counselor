@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 SOURCE_UNIT_EXTRACTION_VERSION_V5 = "source-unit-v5"
@@ -9,6 +10,27 @@ CLAUSE_CONTEXT_PROMPT_VERSION = "v14"
 CLAUSE_CONTEXT_SCHEMA_KEY = "m8_rule_extract_units_v9"
 CLAUSE_CONTEXT_SCHEMA_VERSION = "v1"
 CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT = 12000
+
+
+def normalize_clause_context_max_input_chars(
+    value: Any,
+    *,
+    error_code: str = "RULE_MODEL_CLAUSE_CONTEXT_MAX_INPUT_INVALID",
+) -> int:
+    raw = (
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+        if value in (None, "")
+        else value
+    )
+    if isinstance(raw, bool):
+        raise ValueError(error_code)
+    try:
+        normalized = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(error_code) from exc
+    if normalized < 1:
+        raise ValueError(error_code)
+    return normalized
 
 
 def requires_complete_clause_contexts(
@@ -31,6 +53,53 @@ def clause_context_contract_matches(
         and str(schema_key or "").strip()
         == CLAUSE_CONTEXT_SCHEMA_KEY
     )
+
+
+def clause_context_fallback_metadata(
+    source: Any,
+) -> dict[str, Any]:
+    fallback_reason = str(
+        getattr(source, "fallback_reason", "") or ""
+    )
+    if not fallback_reason:
+        return {}
+    context = getattr(source, "context", None)
+    original_context_length = getattr(
+        source,
+        "original_context_length",
+        (
+            len(context.text)
+            if context is not None
+            else len(getattr(source, "text", ""))
+        ),
+    )
+    original_context_text_sha256 = str(
+        getattr(
+            source,
+            "original_context_text_sha256",
+            getattr(context, "text_sha256", ""),
+        )
+        or ""
+    )
+    return {
+        "split_index": getattr(source, "split_index", None),
+        "split_count": int(
+            getattr(source, "split_count", 1)
+        ),
+        "fallback_reason": fallback_reason,
+        "original_context_length": int(
+            original_context_length
+        ),
+        "original_context_text_sha256": (
+            original_context_text_sha256
+        ),
+        "parent_member_ids": tuple(
+            getattr(source, "parent_member_ids", ())
+        ),
+        "owned_member_ids": tuple(
+            getattr(source, "owned_member_ids", ())
+        ),
+    }
 
 
 @dataclass(frozen=True)

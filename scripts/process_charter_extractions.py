@@ -71,6 +71,7 @@ from charter_rule_checkpoint import (
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
     clause_context_contract_matches,
+    normalize_clause_context_max_input_chars,
     requires_complete_clause_contexts,
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
@@ -2238,6 +2239,11 @@ def process_charter_batch(
     stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     selected_extraction = resolve_extraction_version(extraction_version)
+    clause_context_max_input_chars = (
+        normalize_clause_context_max_input_chars(
+            clause_context_max_input_chars,
+        )
+    )
     resolved_batch_concurrency = validate_batch_concurrency(
         batch_concurrency
     )

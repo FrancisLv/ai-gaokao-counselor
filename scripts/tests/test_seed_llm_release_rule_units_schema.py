@@ -70,6 +70,22 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             "不得返回 LOCKED 成员",
             MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
         )
+        self.assertIn(
+            "fallback_reason=CONTEXT_SIZE_FALLBACK",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "split_index=null",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "requested=false",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "不能把降级片段当作完整条款",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
 
     def test_rule_units_prompt_decouples_school_rules_from_plan_mapping(
         self,

@@ -17,6 +17,7 @@ from charter_rule_source_units import (
 from charter_rule_extraction_concurrency import validate_batch_concurrency
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+    normalize_clause_context_max_input_chars,
 )
 from charter_rule_policy_store import (
     SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS,
@@ -326,24 +327,17 @@ def select_new_batch_version(
         raise ValueError(
             "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID"
         )
-    raw_clause_context_max_input_chars = policy.get(
-        "clause_context_max_input_chars",
-        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+    clause_context_max_input_chars = (
+        normalize_clause_context_max_input_chars(
+            policy.get(
+                "clause_context_max_input_chars",
+                CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+            ),
+            error_code=(
+                "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+            ),
+        )
     )
-    try:
-        clause_context_max_input_chars = int(
-            CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
-            if raw_clause_context_max_input_chars in (None, "")
-            else raw_clause_context_max_input_chars
-        )
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
-        ) from exc
-    if clause_context_max_input_chars < 1:
-        raise ValueError(
-            "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
-        )
     prefilter_repack_enabled = bool(
         policy.get("prefilter_repack_enabled", False)
     )
@@ -528,18 +522,14 @@ def _policy_payload(
         raise ValueError(
             "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID"
         )
-    try:
-        normalized_clause_context_max_input_chars = int(
-            clause_context_max_input_chars
+    normalized_clause_context_max_input_chars = (
+        normalize_clause_context_max_input_chars(
+            clause_context_max_input_chars,
+            error_code=(
+                "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+            ),
         )
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
-        ) from exc
-    if normalized_clause_context_max_input_chars < 1:
-        raise ValueError(
-            "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
-        )
+    )
     if normalized_prefilter_mode != PREFILTER_MODE_DISABLED and not (
         prefilter_prompt_version
         and prefilter_schema_version

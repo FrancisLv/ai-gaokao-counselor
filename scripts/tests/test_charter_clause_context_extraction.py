@@ -300,6 +300,199 @@ class InMemoryCheckpointStore:
 
 
 class CompleteClauseContextExtractionTests(unittest.TestCase):
+    def test_v5_size_fallback_keeps_parent_read_only_in_child_fragments(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 超长条款要求如下：",
+            "（1）第一项要求需要核对身体健康情况。",
+            "（2）第二项要求需要核对身体健康情况。",
+            "（3）第三项要求需要核对身体健康情况。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 超长条款要求"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[1])
+        )
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                model,
+                clause_context_max_input_chars=max_input_chars,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        parent_requests = [
+            request
+            for request in model.requests
+            if request.clause_contexts[0].split_index is None
+        ]
+        child_requests = [
+            request
+            for request in model.requests
+            if request.clause_contexts[0].split_index is not None
+        ]
+        self.assertEqual(len(parent_requests), 1)
+        parent_context = parent_requests[0].clause_contexts[0]
+        self.assertEqual(
+            parent_context.fallback_reason,
+            "CONTEXT_SIZE_FALLBACK",
+        )
+        self.assertEqual(parent_context.owned_member_ids, ("rsu_1",))
+        self.assertEqual(
+            [unit.unit_id for unit in parent_requests[0].units],
+            ["rsu_1"],
+        )
+        self.assertEqual(parent_context.text, lines[0])
+        self.assertEqual(len(child_requests), 3)
+        for request in child_requests:
+            context = request.clause_contexts[0]
+            self.assertEqual(
+                context.parent_member_ids,
+                ("rsu_1",),
+            )
+            self.assertNotIn("rsu_1", context.owned_member_ids)
+            self.assertNotIn(
+                "rsu_1",
+                [unit.unit_id for unit in request.units],
+            )
+            self.assertIn("rsu_1", [m.unit_id for m in context.members])
+
+    def test_v5_size_fallback_failures_persist_and_resume_without_model(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 " + ("父级说明" * 12),
+            "（1）较短要求。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-size-failure",
+            model_id="model-size-failure",
+            checkpoint_store=store,
+        )
+        first = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                NoCallClauseContextModel(),
+                clause_context_max_input_chars=12,
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(first.succeeded, first.failure)
+        self.assertEqual(len(store.checkpoints), 1)
+        checkpoint = next(iter(store.checkpoints.values()))
+        self.assertEqual(len(checkpoint.clause_context_fallbacks), 1)
+        fallback = checkpoint.clause_context_fallbacks[0]
+        self.assertEqual(
+            fallback["fallback_reason"],
+            "CONTEXT_SIZE_FALLBACK",
+        )
+        self.assertEqual(
+            fallback["original_context_length"],
+            len(text),
+        )
+        self.assertEqual(
+            fallback["failures"][0]["failure_code"],
+            "CONTEXT_SIZE_PARENT_TOO_LARGE",
+        )
+        self.assertEqual(
+            fallback["failures"][0]["owned_member_ids"],
+            ["rsu_1", "rsu_2"],
+        )
+
+        resumed = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                NoCallClauseContextModel(),
+                clause_context_max_input_chars=12,
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(resumed.succeeded, resumed.failure)
+        self.assertEqual(resumed.unit_outcomes, first.unit_outcomes)
+        self.assertEqual(len(store.checkpoints), 1)
+
+    def test_v5_partial_size_failure_is_persisted_in_checkpoint(
+        self,
+    ) -> None:
+        oversized = "（1）" + ("超长要求" * 12) + "。"
+        lines = [
+            "第十三条 条款标题。",
+            oversized,
+            "（2）较短要求。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 条款标题"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[2])
+        )
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-partial-size-failure",
+            model_id="model-partial-size-failure",
+            checkpoint_store=store,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                ScriptedClauseContextModel(),
+                clause_context_max_input_chars=max_input_chars,
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        failures = [
+            failure
+            for checkpoint in store.checkpoints.values()
+            for fallback in checkpoint.clause_context_fallbacks
+            for failure in fallback["failures"]
+        ]
+        self.assertTrue(
+            any(
+                failure["failure_code"]
+                == "CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE"
+                and failure["owned_member_ids"] == ["rsu_2"]
+                for failure in failures
+            )
+        )
+
     def test_v5_context_over_input_limit_splits_on_member_boundaries(
         self,
     ) -> None:
@@ -333,14 +526,27 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         ).extractor.extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
-        self.assertEqual(len(model.requests), 4)
+        self.assertEqual(len(model.requests), 5)
         context_ids = {
             ctx.context_id
             for item in model.requests
             for ctx in item.clause_contexts
         }
         self.assertEqual(len(context_ids), 1)
-        for index, item in enumerate(model.requests):
+        parent_request = model.requests[0]
+        self.assertEqual(len(parent_request.clause_contexts), 1)
+        parent_context = parent_request.clause_contexts[0]
+        self.assertIsNone(parent_context.split_index)
+        self.assertEqual(
+            parent_context.fallback_reason,
+            "CONTEXT_SIZE_FALLBACK",
+        )
+        self.assertEqual(
+            parent_context.owned_member_ids,
+            ("rsu_1",),
+        )
+        self.assertEqual(parent_context.text, lines[0])
+        for index, item in enumerate(model.requests[1:]):
             self.assertEqual(len(item.clause_contexts), 1)
             context = item.clause_contexts[0]
             self.assertEqual(context.split_index, index)
@@ -362,18 +568,13 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                 context.members[0].unit_id,
                 "rsu_1",
             )
-            if index > 0:
-                self.assertNotIn(
-                    "rsu_1",
-                    [unit.unit_id for unit in item.units],
-                )
+            self.assertNotIn(
+                "rsu_1",
+                [unit.unit_id for unit in item.units],
+            )
             self.assertEqual(
                 context.owned_member_ids,
-                (
-                    ("rsu_1", f"rsu_{index + 2}")
-                    if index == 0
-                    else (f"rsu_{index + 2}",)
-                ),
+                (f"rsu_{index + 2}",),
             )
         self.assertEqual(
             [unit.unit_id for unit in result.unit_outcomes],
@@ -418,7 +619,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
 
         self.assertTrue(result.succeeded, result.failure)
         self.assertEqual(prefilter_model.requests, [])
-        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(len(model.requests), 4)
         self.assertTrue(
             all(
                 observation["effective_route"] == "EXTRACT"
@@ -466,10 +667,13 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         ).extractor.extract(request)
 
         self.assertTrue(result.succeeded, result.failure)
-        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(len(model.requests), 2)
         self.assertEqual(
-            [unit.unit_id for unit in model.requests[0].units],
-            ["rsu_1", "rsu_3"],
+            [
+                [unit.unit_id for unit in item.units]
+                for item in model.requests
+            ],
+            [["rsu_1"], ["rsu_3"]],
         )
         self.assertFalse(
             any(
@@ -563,8 +767,8 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         ).extractor.extract(first_request)
 
         self.assertTrue(first.succeeded, first.failure)
-        self.assertEqual(len(first_model.requests), 3)
-        self.assertEqual(len(store.checkpoints), 3)
+        self.assertEqual(len(first_model.requests), 4)
+        self.assertEqual(len(store.checkpoints), 4)
         for checkpoint in store.checkpoints.values():
             saved = checkpoint.clause_contexts[0]
             self.assertEqual(
@@ -578,6 +782,17 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             self.assertIn("split_index", saved)
             self.assertIn("owned_member_ids", saved)
             self.assertIn("parent_member_ids", saved)
+            self.assertEqual(
+                len(checkpoint.clause_context_fallbacks),
+                1,
+            )
+            self.assertTrue(
+                any(
+                    entry.get("kind")
+                    == "CONTEXT_BATCH_BUDGET_EXPANSION"
+                    for entry in checkpoint.recovery_path
+                )
+            )
 
         resumed = resolve_extraction_version(
             "source-unit-v5"
@@ -818,8 +1033,8 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         )
 
         self.assertTrue(resumed.succeeded, resumed.failure)
-        self.assertEqual(len(resumed_model.requests), 3)
-        self.assertEqual(len(store.checkpoints), 4)
+        self.assertEqual(len(resumed_model.requests), 4)
+        self.assertEqual(len(store.checkpoints), 5)
         self.assertEqual(
             [outcome.unit_id for outcome in resumed.unit_outcomes],
             [f"rsu_{index + 1}" for index in range(5)],

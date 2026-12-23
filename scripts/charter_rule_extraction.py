@@ -101,12 +101,15 @@ from charter_clause_context_contract import (
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
     ClauseContextMemberInput,
     clause_context_contract_matches,
+    clause_context_fallback_metadata,
+    normalize_clause_context_max_input_chars,
 )
 from charter_clause_context_fallback import (
     CONTEXT_SIZE_FALLBACK,
     ClauseContextSegment,
     ClauseContextSizeFailure,
-    plan_clause_context_fallback,
+    clause_context_fallback_checkpoint_record,
+    plan_clause_context_batches,
 )
 from charter_rule_scope_contract import (
     INHERITED_SCOPE_REFERENCE_CUE_EXPANSION,
@@ -762,6 +765,8 @@ class _OriginalRuleUnitBatch:
     units: tuple[RuleSourceUnit, ...]
     previous_context: str
     clause_contexts: tuple[RuleModelClauseContextInput, ...] = ()
+    clause_context_fallbacks: tuple[Mapping[str, Any], ...] = ()
+    initial_recovery_entries: tuple[Mapping[str, Any], ...] = ()
 
 
 def _clause_context_model_input(
@@ -855,13 +860,7 @@ def _clause_context_segment_model_input(
         text_sha256=segment.text_sha256,
         lead_unit_id=context.lead_unit_id,
         members=tuple(members),
-        split_index=segment.split_index,
-        split_count=segment.split_count,
-        fallback_reason=segment.fallback_reason,
-        original_context_length=len(context.text),
-        original_context_text_sha256=context.text_sha256,
-        parent_member_ids=segment.parent_member_ids,
-        owned_member_ids=segment.owned_member_ids,
+        **clause_context_fallback_metadata(segment),
     )
 
 
@@ -941,26 +940,7 @@ def _clause_context_checkpoint_rows(
                 for member in context.members
             ],
         }
-        if context.fallback_reason:
-            row.update(
-                {
-                    "split_index": context.split_index,
-                    "split_count": context.split_count,
-                    "fallback_reason": context.fallback_reason,
-                    "original_context_length": (
-                        context.original_context_length
-                    ),
-                    "original_context_text_sha256": (
-                        context.original_context_text_sha256
-                    ),
-                    "parent_member_ids": list(
-                        context.parent_member_ids
-                    ),
-                    "owned_member_ids": list(
-                        context.owned_member_ids
-                    ),
-                }
-            )
+        row.update(clause_context_fallback_metadata(context))
         rows.append(row)
     return tuple(rows)
 
@@ -990,9 +970,11 @@ class _SharedJobAttemptBudget:
         with self._lock:
             return self._attempts < self._limit
 
-    def ensure_limit(self, limit: int) -> None:
+    def ensure_limit(self, limit: int) -> tuple[int, int]:
         with self._lock:
-            self._limit = max(self._limit, int(limit))
+            previous = self._limit
+            self._limit = max(previous, int(limit))
+            return previous, self._limit
 
 
 @dataclass
@@ -2831,12 +2813,9 @@ class SourceUnitCharterRuleExtraction:
             raise ValueError(
                 "SOURCE_UNIT_CONTEXT_CONTRACT_MISMATCH"
             )
-        if (
-            self.complete_clause_contexts
-            and request.policy.clause_context_max_input_chars < 1
-        ):
-            raise ValueError(
-                "RULE_MODEL_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+        if self.complete_clause_contexts:
+            normalize_clause_context_max_input_chars(
+                request.policy.clause_context_max_input_chars,
             )
         source_units = request.source_units or enumerate_rule_source_units(
             revision_id=request.charter.source_revision_id,
@@ -3718,7 +3697,7 @@ class SourceUnitCharterRuleExtraction:
                 }
                 failed_unit_ids: set[str] = set()
                 for failure in size_failures:
-                    for unit_id in failure.unit_ids:
+                    for unit_id in failure.owned_member_ids:
                         if (
                             unit_id not in open_unit_ids
                             or unit_id in scoped_outcomes
@@ -3741,13 +3720,46 @@ class SourceUnitCharterRuleExtraction:
                         if unit.unit_id not in failed_unit_ids
                     ]
             if original_batches:
-                job_budget.ensure_limit(
+                (
+                    previous_job_limit,
+                    adjusted_job_limit,
+                ) = job_budget.ensure_limit(
                     source_unit_model_attempt_limit(
                         request.policy,
                         len(original_batches) * max_units,
                     )
                     + prefilter_call_allowance
                 )
+                if adjusted_job_limit > previous_job_limit:
+                    fallback_context_ids = {
+                        str(record.get("context_id") or "")
+                        for batch in original_batches
+                        for record in batch.clause_context_fallbacks
+                    }
+                    fallback_context_ids.discard("")
+                    budget_audit = {
+                        "kind": (
+                            "CONTEXT_BATCH_BUDGET_EXPANSION"
+                        ),
+                        "previous_limit": previous_job_limit,
+                        "adjusted_limit": adjusted_job_limit,
+                        "original_batch_count": len(
+                            original_batches
+                        ),
+                        "fallback_context_count": len(
+                            fallback_context_ids
+                        ),
+                    }
+                    original_batches = tuple(
+                        replace(
+                            batch,
+                            initial_recovery_entries=(
+                                *batch.initial_recovery_entries,
+                                budget_audit,
+                            ),
+                        )
+                        for batch in original_batches
+                    )
             if checkpoint_store is not None:
                 checkpoint_store.record_plan(
                     RuleExtractionCheckpointPlan(
@@ -3769,6 +3781,24 @@ class SourceUnitCharterRuleExtraction:
                     original_batches=original_batches,
                     offset=offset,
                 )
+                for batch_index, original_batch in enumerate(
+                    original_batches
+                ):
+                    if original_batch.model_units:
+                        continue
+                    checkpoint = checkpoints.get(
+                        offset + batch_index
+                    )
+                    if checkpoint is None:
+                        continue
+                    allowed_ids = {
+                        unit.unit_id
+                        for unit in original_batch.units
+                    }
+                    for row in checkpoint.outcomes:
+                        outcome = self._outcome_from_checkpoint(row)
+                        if outcome.unit_id in allowed_ids:
+                            scoped_outcomes[outcome.unit_id] = outcome
         elif repack_enabled:
             original_batches = self._original_unit_batches(
                 tuple(units),
@@ -4863,6 +4893,10 @@ class SourceUnitCharterRuleExtraction:
                 request.policy,
                 batch_unit_count,
             ),
+            recovery_path=[
+                dict(entry)
+                for entry in original_batch.initial_recovery_entries
+            ],
         )
         try:
             if original_batch.model_units:
@@ -5948,6 +5982,10 @@ class SourceUnitCharterRuleExtraction:
                     request.policy,
                     len(original_batch.model_units),
                 ),
+                recovery_path=[
+                    dict(entry)
+                    for entry in original_batch.initial_recovery_entries
+                ],
             )
             if not original_batch.model_units:
                 self._save_original_batch_checkpoint(
@@ -6119,6 +6157,10 @@ class SourceUnitCharterRuleExtraction:
             clause_contexts=_clause_context_checkpoint_rows(
                 original_batch.clause_contexts
             ),
+            clause_context_fallbacks=tuple(
+                dict(record)
+                for record in original_batch.clause_context_fallbacks
+            ),
         )
         with checkpoint_lock:
             checkpoint_store.save(checkpoint)
@@ -6226,131 +6268,112 @@ class SourceUnitCharterRuleExtraction:
             full_text=full_text,
             units=units,
         )
-        units_by_id = {
-            unit.unit_id: unit for unit in units
-        }
-        open_ids = {
-            unit.unit_id for unit in model_units
-        }
+        units_by_id = {unit.unit_id: unit for unit in units}
+        open_ids = {unit.unit_id for unit in model_units}
+        batch_plan = plan_clause_context_batches(
+            contexts,
+            units_by_id=units_by_id,
+            open_unit_ids=frozenset(open_ids),
+            max_units=max_units,
+            max_input_chars=max_input_chars,
+        )
         batches: list[_OriginalRuleUnitBatch] = []
-        failures: list[ClauseContextSizeFailure] = []
-        current: list[
-            tuple[
-                ClauseContext,
-                RuleModelClauseContextInput,
-                tuple[RuleSourceUnit, ...],
-                tuple[RuleSourceUnit, ...],
-            ]
-        ] = []
-        current_member_count = 0
-        current_char_count = 0
-
-        def flush_current() -> None:
-            nonlocal current_member_count, current_char_count
-            if not current:
-                return
-            batches.append(
-                _OriginalRuleUnitBatch(
-                    model_units=tuple(
-                        unit
-                        for _context, _input, _units, model in current
-                        for unit in model
-                    ),
-                    units=tuple(
-                        unit
-                        for _context, _input, batch_units, _model in current
-                        for unit in batch_units
-                    ),
-                    previous_context="",
-                    clause_contexts=tuple(
-                        context_input
-                        for _context, context_input, _units, _model in current
-                    ),
-                )
-            )
-            current.clear()
-            current_member_count = 0
-            current_char_count = 0
-
-        for context in contexts:
-            open_members = [
-                member
-                for member in context.members
-                if member.unit_id in open_ids
-            ]
-            if not open_members:
-                continue
-            if len(context.text) <= max_input_chars:
-                context_input = _clause_context_model_input(
+        for group in batch_plan.normal_context_groups:
+            context_inputs = tuple(
+                _clause_context_model_input(
                     context,
                     units_by_id=units_by_id,
                     open_ids=open_ids,
                 )
-                batch_units = tuple(
-                    units_by_id[member.unit_id]
-                    for member in context.members
+                for context in group
+            )
+            batch_units = tuple(
+                units_by_id[member.unit_id]
+                for context in group
+                for member in context.members
+            )
+            batches.append(
+                _OriginalRuleUnitBatch(
+                    model_units=tuple(
+                        unit
+                        for unit in batch_units
+                        if unit.unit_id in open_ids
+                    ),
+                    units=batch_units,
+                    previous_context="",
+                    clause_contexts=context_inputs,
                 )
-                batch_model_units = tuple(
-                    unit
-                    for unit in batch_units
-                    if unit.unit_id in open_ids
+            )
+
+        failures: list[ClauseContextSizeFailure] = []
+        for fallback in batch_plan.fallback_contexts:
+            context = fallback.context
+            plan = fallback.plan
+            failures.extend(plan.failures)
+            fallback_record = (
+                clause_context_fallback_checkpoint_record(
+                    context,
+                    plan,
                 )
-                context_chars = len(context.text)
-                if current and (
-                    current_member_count + len(batch_units) > max_units
-                    or current_char_count + context_chars
-                    > max_input_chars
-                ):
-                    flush_current()
-                current.append(
-                    (
-                        context,
-                        context_input,
-                        batch_units,
-                        batch_model_units,
+            )
+            fallback_records = (fallback_record,)
+            request_segments = (
+                (
+                    (plan.parent_request,)
+                    if plan.parent_request is not None
+                    else ()
+                )
+                + plan.segments
+            )
+            for segment in request_segments:
+                context_input = (
+                    _clause_context_segment_model_input(
+                        segment,
+                        units_by_id=units_by_id,
+                        open_ids=open_ids,
                     )
                 )
-                current_member_count += len(batch_units)
-                current_char_count += context_chars
-                continue
-
-            flush_current()
-            plan = plan_clause_context_fallback(
-                context,
-                units_by_id=units_by_id,
-                open_unit_ids=frozenset(open_ids),
-                max_input_chars=max_input_chars,
-            )
-            failures.extend(plan.failures)
-            for segment in plan.segments:
-                context_input = _clause_context_segment_model_input(
-                    segment,
-                    units_by_id=units_by_id,
-                    open_ids=open_ids,
-                )
-                member_by_id = {
-                    member.unit_id: member
-                    for member in context.members
-                }
                 batch_units = tuple(
-                    units_by_id[member_by_id[unit_id].unit_id]
+                    units_by_id[unit_id]
                     for unit_id in segment.owned_member_ids
-                )
-                batch_model_units = tuple(
-                    unit
-                    for unit in batch_units
-                    if unit.unit_id in open_ids
                 )
                 batches.append(
                     _OriginalRuleUnitBatch(
-                        model_units=batch_model_units,
+                        model_units=tuple(
+                            unit
+                            for unit in batch_units
+                            if unit.unit_id in open_ids
+                        ),
                         units=batch_units,
                         previous_context="",
                         clause_contexts=(context_input,),
+                        clause_context_fallbacks=fallback_records,
                     )
                 )
 
-        flush_current()
+            failed_unit_ids: list[str] = []
+            seen_failed_ids: set[str] = set()
+            for failure in plan.failures:
+                for unit_id in failure.owned_member_ids:
+                    if (
+                        unit_id not in open_ids
+                        or unit_id in seen_failed_ids
+                    ):
+                        continue
+                    seen_failed_ids.add(unit_id)
+                    failed_unit_ids.append(unit_id)
+            if failed_unit_ids:
+                batches.append(
+                    _OriginalRuleUnitBatch(
+                        model_units=(),
+                        units=tuple(
+                            units_by_id[unit_id]
+                            for unit_id in failed_unit_ids
+                        ),
+                        previous_context="",
+                        clause_context_fallbacks=fallback_records,
+                    )
+                )
         return tuple(batches), tuple(failures)
 
     def _finalize_unit_extraction(
@@ -6719,6 +6742,13 @@ class SourceUnitCharterRuleExtraction:
             )
             for index, batch in enumerate(original_batches)
         }
+        expected_fallbacks = {
+            offset + index: tuple(
+                dict(record)
+                for record in batch.clause_context_fallbacks
+            )
+            for index, batch in enumerate(original_batches)
+        }
         loaded: dict[int, RuleExtractionCheckpoint] = {}
         for checkpoint in store.load_batch(batch_id):
             if checkpoint.identity != identity:
@@ -6751,6 +6781,18 @@ class SourceUnitCharterRuleExtraction:
             ):
                 raise RuleExtractionCheckpointIdentityMismatch(
                     "RULE_EXTRACTION_CHECKPOINT_CONTEXTS_MISMATCH:"
+                    f"{checkpoint.initial_batch_index}"
+                )
+            if _checkpoint_jsonable(
+                checkpoint.clause_context_fallbacks
+            ) != _checkpoint_jsonable(
+                expected_fallbacks.get(
+                    checkpoint.initial_batch_index,
+                    (),
+                )
+            ):
+                raise RuleExtractionCheckpointIdentityMismatch(
+                    "RULE_EXTRACTION_CHECKPOINT_FALLBACKS_MISMATCH:"
                     f"{checkpoint.initial_batch_index}"
                 )
             loaded[checkpoint.initial_batch_index] = checkpoint

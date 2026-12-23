@@ -297,13 +297,18 @@ RULE_EXTRACT_UNITS_SYSTEM_V14 = (
     RULE_EXTRACT_UNITS_SYSTEM_V13
     + "本 Prompt 使用 clause_contexts_json 代替 units_json；前文所称 units_json "
     "在完整条款模式中只指上下文内 state=OPEN 且 requested=true 的成员。"
-    "输入 clause_contexts_json 表示完整条款上下文，完整条款原文和成员只用于理解"
+    "输入 clause_contexts_json 表示完整条款上下文或其确定性降级片段，完整条款原文和成员只用于理解"
     "专业范围、条件、继承和指代。每个上下文中 state=OPEN 且 requested=true 的来源单元"
     "必须各返回且只返回一条处置；requested=false 的成员只作为本次请求的只读上下文，"
     "不得返回 requested=false 成员；state=LOCKED 成员已经由确定性门禁处置，"
     "不得返回 LOCKED 成员，也不得改变其处置。"
-    "每条规则或提醒的 evidence.source_unit_id 必须是本条款中 state=OPEN 的成员，"
-    "quote 必须逐字出现在该成员的 text 中；不能引用 LOCKED 成员或在本次请求之外的"
+    "当 fallback_reason=CONTEXT_SIZE_FALLBACK 时，表示该完整条款因输入上限被确定性分段："
+    "split_index=null 的请求只处理原条款标题和引导语中的 requested=true 来源单元，子项未提供，"
+    "不得据此推断子项；split_index 为整数时是子片段，members 中 requested=false 的标题/引导语"
+    "是只读父级上下文，只能返回本片段 requested=true 的成员；缺席的兄弟项并未提供，"
+    "不能把降级片段当作完整条款。"
+    "每条规则或提醒的 evidence.source_unit_id 必须是本片段可见且 state=OPEN 的成员，"
+    "quote 必须逐字出现在该成员的 text 中；不能引用 LOCKED 成员或本次请求之外的"
     "其他条款成员作为证据。不得把完整条款上下文本身当作一个 unit_id 输出。"
 )
 RULE_EXTRACT_UNITS_USER = (

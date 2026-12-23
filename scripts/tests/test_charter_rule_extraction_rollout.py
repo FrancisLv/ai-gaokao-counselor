@@ -274,6 +274,15 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                             "clause_context_max_input_chars": invalid,
                         }
                     )
+        migration = (
+            Path(__file__).resolve().parents[2]
+            / "migrations"
+            / "151_clause_context_input_limit.sql"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            f"DEFAULT {MODULE.CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT}",
+            migration,
+        )
 
     def test_policy_prefilter_batch_and_repack_defaults_and_validation(
         self,

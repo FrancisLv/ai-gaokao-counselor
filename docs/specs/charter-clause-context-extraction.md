@@ -196,10 +196,14 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
   3. 各片段共享原 `context_id` 并带稳定 `split_index`，映射回相同来源单元；
   4. 记录 `CONTEXT_SIZE_FALLBACK`、原始上下文长度和拆分原因；
   5. 超限片段仍不得改变覆盖账本中的子项身份。
-- 父级标题/引导语在首个片段承担一次来源单元处置，后续片段以相同 `unit_id` 和
-  `requested=false` 重复为只读上下文；所有片段保留 `parent_member_ids` 和
-  `owned_member_ids`，并记录 `split_count`、`original_context_length` 和
-  `original_context_text_sha256`。
+- 父级标题/引导语在每个子片段中 MUST 以 `requested=false` 出现并保持只读，
+  不得进入任何子片段的 `owned_member_ids`。父级中仍有开放来源单元时，另行形成受同一硬性
+  上限约束的 parent-only 请求（`split_index=null`），确保每个来源单元仍恰好获得一个处置；
+  锁定父级只读，不单独调用模型。所有片段保留 `parent_member_ids` 和 `owned_member_ids`，
+  并记录 `split_count`、`original_context_length` 和 `original_context_text_sha256`。
+- 降级记录 MUST 同时覆盖片段与失败：父级过大、单个来源单元与父级组合后过大或不可拆分时，
+  保存失败码、原因、受影响成员、原上下文长度和全文哈希；失败成员不得被静默送入模型或
+  从覆盖账本消失。
 - 若父级标题/引导语本身或任一来源单元与父级上下文一起仍无法放入上限，不得切分该来源
   单元；受影响的开放来源单元分别以 `CONTEXT_SIZE_PARENT_TOO_LARGE` /
   `CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE` 失败关闭。
@@ -213,7 +217,7 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 
 - 分组版本 `complete-clause-context-v1`；
 - 每个完整条款上下文的 `context_id`、有序成员 `unit_id` 和原文字符范围；
-- 上下文级预筛路由结果、重试和超长降级片段信息；
+- 上下文级预筛路由结果、重试，以及完整超长降级记录（父级、片段、成员映射和失败项）；
 - 每个开放成员的最终模型处置和候选结果。
 
 同批次续跑 MUST 恢复原上下文分组和原预筛决定，不得根据新规则重分上下文，也不得因重试

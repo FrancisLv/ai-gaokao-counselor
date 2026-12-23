@@ -1,8 +1,9 @@
 """Deterministic request-size fallback for complete clause contexts."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from charter_clause_context import (
     ClauseContext,
@@ -30,7 +31,7 @@ class ClauseContextSegmentMember:
 @dataclass(frozen=True)
 class ClauseContextSegment:
     context: ClauseContext
-    split_index: int
+    split_index: int | None
     split_count: int
     parent_member_ids: tuple[str, ...]
     owned_member_ids: tuple[str, ...]
@@ -42,16 +43,107 @@ class ClauseContextSegment:
 
 @dataclass(frozen=True)
 class ClauseContextSizeFailure:
-    unit_ids: tuple[str, ...]
+    context_id: str
+    grouping_version: str
+    original_context_length: int
+    original_context_text_sha256: str
+    parent_member_ids: tuple[str, ...]
+    owned_member_ids: tuple[str, ...]
+    context_member_ids: tuple[str, ...]
     failure_code: str
     failure_message: str
+    fallback_reason: str = CONTEXT_SIZE_FALLBACK
 
 
 @dataclass(frozen=True)
 class ClauseContextFallbackPlan:
     requires_fallback: bool
+    max_input_chars: int
+    parent_member_ids: tuple[str, ...]
+    parent_request: ClauseContextSegment | None
     segments: tuple[ClauseContextSegment, ...]
     failures: tuple[ClauseContextSizeFailure, ...]
+
+
+@dataclass(frozen=True)
+class ClauseContextFallbackContext:
+    context: ClauseContext
+    plan: ClauseContextFallbackPlan
+
+
+@dataclass(frozen=True)
+class ClauseContextBatchPlan:
+    normal_context_groups: tuple[tuple[ClauseContext, ...], ...]
+    fallback_contexts: tuple[ClauseContextFallbackContext, ...]
+
+
+def plan_clause_context_batches(
+    contexts: Sequence[ClauseContext],
+    *,
+    units_by_id: Mapping[str, RuleSourceUnit],
+    open_unit_ids: frozenset[str],
+    max_units: int,
+    max_input_chars: int,
+) -> ClauseContextBatchPlan:
+    if max_units < 1:
+        raise ValueError(
+            "RULE_MODEL_MAX_UNITS_PER_REQUEST_INVALID"
+        )
+    if max_input_chars < 1:
+        raise ValueError(
+            "RULE_MODEL_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+        )
+    normal_groups: list[tuple[ClauseContext, ...]] = []
+    fallback_contexts: list[ClauseContextFallbackContext] = []
+    current: list[ClauseContext] = []
+    current_member_count = 0
+    current_char_count = 0
+
+    def flush_normal() -> None:
+        nonlocal current_member_count, current_char_count
+        if not current:
+            return
+        normal_groups.append(tuple(current))
+        current.clear()
+        current_member_count = 0
+        current_char_count = 0
+
+    for context in contexts:
+        if not any(
+            member.unit_id in open_unit_ids
+            for member in context.members
+        ):
+            continue
+        if len(context.text) <= max_input_chars:
+            context_member_count = len(context.members)
+            context_char_count = len(context.text)
+            if current and (
+                current_member_count + context_member_count > max_units
+                or current_char_count + context_char_count
+                > max_input_chars
+            ):
+                flush_normal()
+            current.append(context)
+            current_member_count += context_member_count
+            current_char_count += context_char_count
+            continue
+        flush_normal()
+        fallback_contexts.append(
+            ClauseContextFallbackContext(
+                context=context,
+                plan=plan_clause_context_fallback(
+                    context,
+                    units_by_id=units_by_id,
+                    open_unit_ids=open_unit_ids,
+                    max_input_chars=max_input_chars,
+                ),
+            )
+        )
+    flush_normal()
+    return ClauseContextBatchPlan(
+        normal_context_groups=tuple(normal_groups),
+        fallback_contexts=tuple(fallback_contexts),
+    )
 
 
 def plan_clause_context_fallback(
@@ -73,13 +165,16 @@ def plan_clause_context_fallback(
     if len(context.text) <= max_input_chars or not open_members:
         return ClauseContextFallbackPlan(
             requires_fallback=False,
+            max_input_chars=max_input_chars,
+            parent_member_ids=(),
+            parent_request=None,
             segments=(),
             failures=(),
         )
 
     parent_members = _parent_members(context, units_by_id)
     parent_ids = tuple(member.unit_id for member in parent_members)
-    parent_text, _ = _compose_members(
+    parent_text, parent_spans = _compose_members(
         parent_members,
         (),
         units_by_id,
@@ -87,12 +182,15 @@ def plan_clause_context_fallback(
     if len(parent_text) > max_input_chars:
         return ClauseContextFallbackPlan(
             requires_fallback=True,
+            max_input_chars=max_input_chars,
+            parent_member_ids=parent_ids,
+            parent_request=None,
             segments=(),
             failures=(
-                ClauseContextSizeFailure(
-                    unit_ids=tuple(
-                        member.unit_id for member in open_members
-                    ),
+                _failure(
+                    context,
+                    parent_ids=parent_ids,
+                    affected_members=open_members,
                     failure_code=CONTEXT_SIZE_PARENT_TOO_LARGE,
                     failure_message=(
                         "完整条款的父级标题或引导语超过输入上限"
@@ -107,12 +205,15 @@ def plan_clause_context_fallback(
     if not children:
         return ClauseContextFallbackPlan(
             requires_fallback=True,
+            max_input_chars=max_input_chars,
+            parent_member_ids=parent_ids,
+            parent_request=None,
             segments=(),
             failures=(
-                ClauseContextSizeFailure(
-                    unit_ids=tuple(
-                        member.unit_id for member in open_members
-                    ),
+                _failure(
+                    context,
+                    parent_ids=parent_ids,
+                    affected_members=open_members,
                     failure_code=CONTEXT_SIZE_UNSPLITTABLE,
                     failure_message=(
                         "完整条款超过输入上限且没有可拆分的子项："
@@ -133,20 +234,23 @@ def plan_clause_context_fallback(
         if len(candidate_text) <= max_input_chars:
             valid_children.append(child)
             continue
-        if child.unit_id in open_unit_ids:
-            failures.append(
-                ClauseContextSizeFailure(
-                    unit_ids=(child.unit_id,),
-                    failure_code=(
-                        CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE
-                    ),
-                    failure_message=(
-                        f"来源单元 {child.unit_id} 无法与父级上下文"
-                        "一起放入输入上限："
-                        f"{len(candidate_text)} > {max_input_chars}"
-                    ),
-                )
+        affected = (
+            (child,) if child.unit_id in open_unit_ids else ()
+        )
+        failures.append(
+            _failure(
+                context,
+                parent_ids=parent_ids,
+                affected_members=affected,
+                failure_code=CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE,
+                failure_message=(
+                    f"来源单元 {child.unit_id} 无法与父级上下文"
+                    "一起放入输入上限："
+                    f"{len(candidate_text)} > {max_input_chars}"
+                ),
+                context_member_ids=(child.unit_id,),
             )
+        )
 
     child_groups: list[tuple[ClauseContextMember, ...]] = []
     current_children: list[ClauseContextMember] = []
@@ -165,53 +269,141 @@ def plan_clause_context_fallback(
     if current_children:
         child_groups.append(tuple(current_children))
 
-    if not child_groups:
-        open_parent_ids = tuple(
-            member.unit_id
-            for member in parent_members
-            if member.unit_id in open_unit_ids
+    segments = tuple(
+        ClauseContextSegment(
+            context=context,
+            split_index=split_index,
+            split_count=len(child_groups),
+            parent_member_ids=parent_ids,
+            owned_member_ids=tuple(
+                member.unit_id for member in child_group
+            ),
+            visible_members=spans,
+            text=segment_text,
+            text_sha256=sha256_text(segment_text),
+            fallback_reason=CONTEXT_SIZE_FALLBACK,
         )
-        if not open_parent_ids:
-            return ClauseContextFallbackPlan(
-                requires_fallback=True,
-                segments=(),
-                failures=tuple(failures),
-            )
-        child_groups = [()]
-
-    split_count = len(child_groups)
-    segments: list[ClauseContextSegment] = []
-    for split_index, child_group in enumerate(child_groups):
-        segment_text, spans = _compose_members(
-            parent_members,
-            child_group,
-            units_by_id,
+        for split_index, child_group in enumerate(child_groups)
+        for segment_text, spans in (
+            _compose_members(
+                parent_members,
+                child_group,
+                units_by_id,
+            ),
         )
-        owned_members = (
-            (*parent_members, *child_group)
-            if split_index == 0
-            else tuple(child_group)
+    )
+    parent_open_ids = tuple(
+        member.unit_id
+        for member in parent_members
+        if member.unit_id in open_unit_ids
+    )
+    parent_request = (
+        ClauseContextSegment(
+            context=context,
+            split_index=None,
+            split_count=len(child_groups),
+            parent_member_ids=parent_ids,
+            owned_member_ids=parent_ids,
+            visible_members=parent_spans,
+            text=parent_text,
+            text_sha256=sha256_text(parent_text),
+            fallback_reason=CONTEXT_SIZE_FALLBACK,
         )
-        segments.append(
-            ClauseContextSegment(
-                context=context,
-                split_index=split_index,
-                split_count=split_count,
-                parent_member_ids=parent_ids,
-                owned_member_ids=tuple(
-                    member.unit_id for member in owned_members
-                ),
-                visible_members=spans,
-                text=segment_text,
-                text_sha256=sha256_text(segment_text),
-                fallback_reason=CONTEXT_SIZE_FALLBACK,
-            )
-        )
-
+        if parent_open_ids
+        else None
+    )
     return ClauseContextFallbackPlan(
         requires_fallback=True,
-        segments=tuple(segments),
+        max_input_chars=max_input_chars,
+        parent_member_ids=parent_ids,
+        parent_request=parent_request,
+        segments=segments,
         failures=tuple(failures),
+    )
+
+
+def clause_context_fallback_checkpoint_record(
+    context: ClauseContext,
+    plan: ClauseContextFallbackPlan,
+) -> dict[str, Any]:
+    return {
+        "context_id": context.context_id,
+        "grouping_version": context.grouping_version,
+        "fallback_reason": CONTEXT_SIZE_FALLBACK,
+        "max_input_chars": plan.max_input_chars,
+        "original_context_length": len(context.text),
+        "original_context_text_sha256": context.text_sha256,
+        "parent_member_ids": list(plan.parent_member_ids),
+        "split_count": len(plan.segments),
+        "parent_request": (
+            _segment_checkpoint_record(plan.parent_request)
+            if plan.parent_request is not None
+            else None
+        ),
+        "segments": [
+            _segment_checkpoint_record(segment)
+            for segment in plan.segments
+        ],
+        "failures": [
+            {
+                "owned_member_ids": list(failure.owned_member_ids),
+                "context_member_ids": list(
+                    failure.context_member_ids
+                ),
+                "fallback_reason": failure.fallback_reason,
+                "failure_code": failure.failure_code,
+                "failure_message": failure.failure_message,
+            }
+            for failure in plan.failures
+        ],
+    }
+
+
+def _segment_checkpoint_record(
+    segment: ClauseContextSegment,
+) -> dict[str, Any]:
+    return {
+        "split_index": segment.split_index,
+        "split_count": segment.split_count,
+        "owned_member_ids": list(segment.owned_member_ids),
+        "visible_member_ids": [
+            item.member.unit_id
+            for item in segment.visible_members
+        ],
+        "text_length": len(segment.text),
+        "text_sha256": segment.text_sha256,
+        "fallback_reason": segment.fallback_reason,
+    }
+
+
+def _failure(
+    context: ClauseContext,
+    *,
+    parent_ids: tuple[str, ...],
+    affected_members: tuple[ClauseContextMember, ...],
+    failure_code: str,
+    failure_message: str,
+    context_member_ids: tuple[str, ...] | None = None,
+) -> ClauseContextSizeFailure:
+    return ClauseContextSizeFailure(
+        context_id=context.context_id,
+        grouping_version=context.grouping_version,
+        original_context_length=len(context.text),
+        original_context_text_sha256=context.text_sha256,
+        parent_member_ids=parent_ids,
+        owned_member_ids=tuple(
+            member.unit_id for member in affected_members
+        ),
+        context_member_ids=(
+            context_member_ids
+            if context_member_ids is not None
+            else tuple(
+                member.unit_id for member in context.members
+            )
+        ),
+        failure_code=failure_code,
+        failure_message=failure_message,
+        fallback_reason=CONTEXT_SIZE_FALLBACK,
     )
 
 
