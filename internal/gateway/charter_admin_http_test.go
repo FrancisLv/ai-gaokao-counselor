@@ -933,6 +933,8 @@ func TestCharterRuleReviewHTTPReturnsOptionalPrefilterEfficiency(t *testing.T) {
 				SafeSkipCount:                        11,
 				MainModelProcessedCount:              17,
 				MainModelBatchCount:                  2,
+				PrefilterCallCount:                    5,
+				MainModelCallCount:                    7,
 				BaselineBatchCount:                   &baselineBatchCount,
 				PrefilterActualCostMicroUSD:          &prefilterCost,
 				MainModelActualCostMicroUSD:          &mainCost,
@@ -954,6 +956,8 @@ func TestCharterRuleReviewHTTPReturnsOptionalPrefilterEfficiency(t *testing.T) {
 		efficiency["safe_skip_count"] != float64(11) ||
 		efficiency["main_model_processed_count"] != float64(17) ||
 		efficiency["main_model_batch_count"] != float64(2) ||
+		efficiency["prefilter_call_count"] != float64(5) ||
+		efficiency["main_model_call_count"] != float64(7) ||
 		efficiency["baseline_batch_count"] != float64(3) ||
 		efficiency["prefilter_actual_cost_micro_usd"] != float64(12345) ||
 		efficiency["main_model_actual_cost_micro_usd"] != float64(45678) ||

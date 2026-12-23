@@ -809,6 +809,8 @@ func TestPostgresCharterRuleReviewDerivesPrefilterEfficiency(
 		efficiency.SafeSkipCount != 1 ||
 		efficiency.MainModelProcessedCount != 2 ||
 		efficiency.MainModelBatchCount != 1 ||
+		efficiency.PrefilterCallCount != 1 ||
+		efficiency.MainModelCallCount != 1 ||
 		efficiency.BaselineBatchCount == nil ||
 		*efficiency.BaselineBatchCount != 2 {
 		t.Fatalf("counts = %#v", efficiency)
@@ -868,6 +870,8 @@ func TestPostgresCharterRuleReviewDerivesContextPrefilterEfficiency(
 		efficiency.PrefilterStageCount != 3 ||
 		efficiency.SafeSkipCount != 1 ||
 		efficiency.MainModelProcessedCount != 2 ||
+		efficiency.PrefilterCallCount != 1 ||
+		efficiency.MainModelCallCount != 1 ||
 		efficiency.PrefilterStageContextCount == nil ||
 		*efficiency.PrefilterStageContextCount != 2 ||
 		efficiency.BlockingGateContextCount == nil ||

@@ -14554,3 +14554,20 @@ rollout policy。
 - `make build check`、完整 `make test` 与 `git diff --check` 通过；Go 集成标签编译校验
   同时通过。
 - 迁移 150 尚未应用到验收库，v5 rollout policy 尚未启用或部署。
+
+### 审查修正
+
+- 上下文预筛强制条件扫描全部成员，包括 `LOCKED` 的 `OUT_OF_V1_SCOPE`/`NOT_RELEVANT`
+  成员；只要任一成员带阻断级硬提示，整条开放内容必须进入主模型，不得安全跳过。保留
+  `LOCKED_RULE_OR_ADVISORY` 相对普通硬提示的既有原因优先级。
+- 预筛效率摘要新增 `prefilter_call_count` 与 `main_model_call_count`，直接从 LLM 调用
+  账本聚合，并通过 Go API、TypeScript 类型和规则审核页展示；原有 `main_model_batch_count`
+  及上下文/来源单元指标语义不变。
+- 完整条款预筛观察新增并持久化 `observed_at`；检查点保存同一时间，续跑复用观察时保留
+  原值，缺失时间的旧观察不再复用为已确认决定。
+- 抽取逐单元/上下文两套响应字段校验与路由/安全跳过求值收敛到共享 helper；模型与预筛
+  共用上下文成员输入字段定义，减少后续字段漂移。
+
+审查修正后的验证：Python 619 项通过、34 项真实库测试跳过；前端 257 项测试与生产构建
+通过；Go `make build`、`make check`、完整 `make test` 通过；`git diff --check` 通过。
+迁移 150 仍未应用，v5 预筛仍未激活。

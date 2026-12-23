@@ -98,6 +98,7 @@ from charter_clause_context_contract import (
     CLAUSE_CONTEXT_PROMPT_VERSION as SOURCE_UNIT_PROMPT_VERSION_V14,
     CLAUSE_CONTEXT_SCHEMA_KEY as SOURCE_UNIT_SCHEMA_KEY_V9,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    ClauseContextMemberInput,
     clause_context_contract_matches,
 )
 from charter_rule_scope_contract import (
@@ -517,17 +518,8 @@ class RuleModelUnitInput:
 
 
 @dataclass(frozen=True)
-class RuleModelClauseContextMemberInput:
-    unit_id: str
-    start: int
-    end: int
-    relative_start: int
-    relative_end: int
-    unit_type: str
-    unit_role: str
-    state: str
-    text: str
-    text_sha256: str
+class RuleModelClauseContextMemberInput(ClauseContextMemberInput):
+    pass
 
 
 @dataclass(frozen=True)
@@ -4507,6 +4499,11 @@ class SourceUnitCharterRuleExtraction:
                 "OUT_OF_V1_SCOPE",
             }:
                 return "LOCKED_RULE_OR_ADVISORY"
+        if any(
+            member.blocking_cue_kinds
+            for member in context.members
+        ):
+            return "HARD_CUE"
         return ""
 
     @staticmethod
@@ -4542,6 +4539,9 @@ class SourceUnitCharterRuleExtraction:
                     or ""
                 )
                 != prefilter_attestation_id
+                or not str(
+                    observation.get("observed_at") or ""
+                ).strip()
             ):
                 return None
             current_signature = (

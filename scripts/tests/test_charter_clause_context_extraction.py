@@ -1476,6 +1476,70 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             )
         )
 
+    def test_v5_context_prefilter_locked_blocking_cue_forces_main(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 艺术类招生",
+            "（1）艺术类专业只招应届高中毕业生。",
+            "（2）学校图书馆馆藏丰富，阅览环境良好。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 艺术类招生"
+        units = _units_from_lines(
+            lines,
+            ["rsg_clause_13"] * len(lines),
+            section,
+        )
+        main_model = ScriptedClauseContextModel()
+        prefilter_model = ScriptedContextPrefilterModel(
+            context_route_response("SAFE_SKIP")
+        )
+        request = _request_for_units(
+            text,
+            units,
+            main_model,
+            prefilter_mode="ENABLED",
+            prefilter_model=prefilter_model,
+            prefilter_attestation_id="prefilter-proof",
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(prefilter_model.requests, [])
+        self.assertEqual(len(main_model.requests), 1)
+        self.assertEqual(
+            [unit.unit_id for unit in main_model.requests[0].units],
+            ["rsu_3"],
+        )
+        outcomes = {
+            outcome.unit_id: outcome
+            for outcome in result.unit_outcomes
+        }
+        self.assertEqual(
+            outcomes["rsu_1"].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertEqual(
+            outcomes["rsu_2"].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        self.assertNotEqual(
+            outcomes["rsu_3"].disposition_source,
+            PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
+        )
+        observation = next(
+            item
+            for item in result.prefilter_observations
+            if item["unit_id"] == "rsu_3"
+        )
+        self.assertEqual(observation["effective_route"], "EXTRACT")
+        self.assertEqual(observation["effective_reason"], "HARD_CUE")
+        self.assertFalse(observation["safe_skip_eligible"])
+
     def test_v5_context_prefilter_forces_main_for_cue_or_locked_advisory(
         self,
     ) -> None:
@@ -1866,6 +1930,17 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                 for observation in first_result.prefilter_observations
             ],
         )
+        self.assertTrue(
+            all(
+                observation.get("observed_at")
+                for observation in first_result.prefilter_observations
+            )
+        )
+        first_observed_at = {
+            observation["observed_at"]
+            for observation in first_result.prefilter_observations
+        }
+        self.assertEqual(len(first_observed_at), 1)
 
         second_prefilter = FailingContextPrefilterModel()
         second_main = ScriptedClauseContextModel()
@@ -1887,6 +1962,13 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         self.assertEqual(
             second_result.prefilter_observations,
             first_result.prefilter_observations,
+        )
+        self.assertEqual(
+            {
+                observation["observed_at"]
+                for observation in second_result.prefilter_observations
+            },
+            first_observed_at,
         )
 
 

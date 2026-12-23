@@ -202,6 +202,11 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
                 for item in shadow
             )
         )
+        self.assertTrue(shadow[0]["observed_at"])
+        self.assertEqual(
+            {item["observed_at"] for item in shadow},
+            {shadow[0]["observed_at"]},
+        )
 
         enabled = MODULE.shadow_prefilter_context_observations(
             context,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 import psycopg
@@ -11,6 +12,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from canonical_json import jsonable, sha256_json as canonical_sha256_json
+from charter_clause_context_contract import ClauseContextMemberInput
 from charter_rule_policy_store import (
     SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS,
     insert_policy_row,
@@ -120,17 +122,7 @@ class RulePrefilterUnitInput:
 
 
 @dataclass(frozen=True)
-class RulePrefilterClauseContextMemberInput:
-    unit_id: str
-    state: str
-    start: int
-    end: int
-    relative_start: int
-    relative_end: int
-    unit_type: str
-    unit_role: str
-    text: str
-    text_sha256: str
+class RulePrefilterClauseContextMemberInput(ClauseContextMemberInput):
     blocking_cue_kinds: tuple[str, ...] = ()
 
 
@@ -221,26 +213,9 @@ def validate_prefilter_response(
             raise ValueError(
                 "RULE_PREFILTER_UNIT_SET_MISMATCH"
             )
-        route = str(raw.get("route") or "")
-        if route not in PREFILTER_ROUTES:
-            raise ValueError(
-                "RULE_PREFILTER_ROUTE_INVALID"
-            )
-        try:
-            confidence = float(raw.get("confidence"))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                "RULE_PREFILTER_CONFIDENCE_INVALID"
-            ) from exc
-        if not 0.0 <= confidence <= 1.0:
-            raise ValueError(
-                "RULE_PREFILTER_CONFIDENCE_INVALID"
-            )
-        reason_code = str(raw.get("reason_code") or "").strip()
-        if not reason_code:
-            raise ValueError(
-                "RULE_PREFILTER_REASON_CODE_MISSING"
-            )
+        route, confidence, reason_code = (
+            _validated_prefilter_decision_fields(raw)
+        )
         by_id[unit_id] = RulePrefilterDecision(
             unit_id=unit_id,
             route=route,
@@ -279,26 +254,9 @@ def validate_prefilter_context_response(
             raise ValueError(
                 "RULE_PREFILTER_CONTEXT_SET_MISMATCH"
             )
-        route = str(raw.get("route") or "")
-        if route not in PREFILTER_ROUTES:
-            raise ValueError(
-                "RULE_PREFILTER_ROUTE_INVALID"
-            )
-        try:
-            confidence = float(raw.get("confidence"))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                "RULE_PREFILTER_CONFIDENCE_INVALID"
-            ) from exc
-        if not 0.0 <= confidence <= 1.0:
-            raise ValueError(
-                "RULE_PREFILTER_CONFIDENCE_INVALID"
-            )
-        reason_code = str(raw.get("reason_code") or "").strip()
-        if not reason_code:
-            raise ValueError(
-                "RULE_PREFILTER_REASON_CODE_MISSING"
-            )
+        route, confidence, reason_code = (
+            _validated_prefilter_decision_fields(raw)
+        )
         by_id[context_id] = RulePrefilterContextDecision(
             context_id=context_id,
             route=route,
@@ -315,28 +273,53 @@ def validate_prefilter_context_response(
     )
 
 
-def shadow_prefilter_observation(
-    unit: RulePrefilterUnitInput,
-    decision: RulePrefilterDecision | None,
+def _validated_prefilter_decision_fields(
+    raw: Mapping[str, Any],
+) -> tuple[str, float, str]:
+    route = str(raw.get("route") or "")
+    if route not in PREFILTER_ROUTES:
+        raise ValueError("RULE_PREFILTER_ROUTE_INVALID")
+    try:
+        confidence = float(raw.get("confidence"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "RULE_PREFILTER_CONFIDENCE_INVALID"
+        ) from exc
+    if not 0.0 <= confidence <= 1.0:
+        raise ValueError("RULE_PREFILTER_CONFIDENCE_INVALID")
+    reason_code = str(raw.get("reason_code") or "").strip()
+    if not reason_code:
+        raise ValueError("RULE_PREFILTER_REASON_CODE_MISSING")
+    return route, confidence, reason_code
+
+
+def _prefilter_route_evaluation(
     *,
+    decision_route: str,
+    decision_confidence: float | None,
+    decision_reason_code: str,
+    forced_reason: str,
     prefilter_mode: str,
-    prefilter_attestation_id: str = "",
+    prefilter_attestation_id: str,
 ) -> dict[str, Any]:
     if prefilter_mode not in PREFILTER_MODES:
         raise ValueError("RULE_PREFILTER_MODE_INVALID")
-    forced_reason = deterministic_force_main_reason(unit)
-    proposed_route = decision.route if decision is not None else ""
-    confidence = decision.confidence if decision is not None else None
-    reason_code = decision.reason_code if decision is not None else ""
     safe_skip_eligible = False
     effective_route = "EXTRACT"
     effective_reason = forced_reason
-    if decision is None:
-        effective_reason = forced_reason or "PREFILTER_UNAVAILABLE"
-    elif not forced_reason and proposed_route == "SAFE_SKIP":
-        if reason_code != PREFILTER_SAFE_SKIP_REASON_CODE:
+    if not decision_route:
+        effective_reason = (
+            forced_reason or "PREFILTER_UNAVAILABLE"
+        )
+    elif forced_reason:
+        effective_reason = forced_reason
+    elif decision_route == "SAFE_SKIP":
+        if decision_reason_code != PREFILTER_SAFE_SKIP_REASON_CODE:
             effective_reason = PREFILTER_REASON_CODE_MISMATCH
-        elif confidence is not None and confidence < PREFILTER_MIN_CONFIDENCE:
+        elif (
+            decision_confidence is not None
+            and decision_confidence < PREFILTER_MIN_CONFIDENCE
+        ):
             effective_reason = "LOW_CONFIDENCE"
         else:
             safe_skip_eligible = True
@@ -350,8 +333,38 @@ def shadow_prefilter_observation(
                     )
             else:
                 effective_reason = "SHADOW_MODE"
-    elif not forced_reason and proposed_route == "EXTRACT":
+    elif decision_route == "EXTRACT":
         effective_reason = "MODEL_ROUTE_EXTRACT"
+    return {
+        "proposed_route": decision_route,
+        "effective_route": effective_route,
+        "confidence": decision_confidence,
+        "reason_code": decision_reason_code,
+        "safe_skip_eligible": safe_skip_eligible,
+        "effective_reason": effective_reason,
+    }
+
+
+def shadow_prefilter_observation(
+    unit: RulePrefilterUnitInput,
+    decision: RulePrefilterDecision | None,
+    *,
+    prefilter_mode: str,
+    prefilter_attestation_id: str = "",
+) -> dict[str, Any]:
+    forced_reason = deterministic_force_main_reason(unit)
+    evaluation = _prefilter_route_evaluation(
+        decision_route=decision.route if decision is not None else "",
+        decision_confidence=(
+            decision.confidence if decision is not None else None
+        ),
+        decision_reason_code=(
+            decision.reason_code if decision is not None else ""
+        ),
+        forced_reason=forced_reason,
+        prefilter_mode=prefilter_mode,
+        prefilter_attestation_id=prefilter_attestation_id,
+    )
     return {
         "unit_id": unit.unit_id,
         "prefilter_mode": prefilter_mode,
@@ -361,12 +374,7 @@ def shadow_prefilter_observation(
             if prefilter_mode == PREFILTER_MODE_ENABLED
             else ""
         ),
-        "proposed_route": proposed_route,
-        "effective_route": effective_route,
-        "confidence": confidence,
-        "reason_code": reason_code,
-        "safe_skip_eligible": safe_skip_eligible,
-        "effective_reason": effective_reason,
+        **evaluation,
     }
 
 
@@ -378,38 +386,20 @@ def shadow_prefilter_context_observations(
     prefilter_mode: str,
     prefilter_attestation_id: str = "",
     prefilter_version: str = RULE_PREFILTER_CONTEXT_VERSION,
+    observed_at: str = "",
 ) -> tuple[dict[str, Any], ...]:
-    if prefilter_mode not in PREFILTER_MODES:
-        raise ValueError("RULE_PREFILTER_MODE_INVALID")
-    proposed_route = decision.route if decision is not None else ""
-    confidence = decision.confidence if decision is not None else None
-    reason_code = decision.reason_code if decision is not None else ""
-    safe_skip_eligible = False
-    effective_route = "EXTRACT"
-    effective_reason = forced_reason
-    if decision is None:
-        effective_reason = forced_reason or "PREFILTER_UNAVAILABLE"
-    elif forced_reason:
-        effective_reason = forced_reason
-    elif proposed_route == "SAFE_SKIP":
-        if reason_code != PREFILTER_SAFE_SKIP_REASON_CODE:
-            effective_reason = PREFILTER_REASON_CODE_MISMATCH
-        elif confidence is not None and confidence < PREFILTER_MIN_CONFIDENCE:
-            effective_reason = "LOW_CONFIDENCE"
-        else:
-            safe_skip_eligible = True
-            if prefilter_mode == PREFILTER_MODE_ENABLED:
-                if prefilter_attestation_id.strip():
-                    effective_route = "SAFE_SKIP"
-                    effective_reason = ""
-                else:
-                    effective_reason = (
-                        "PREFILTER_ATTESTATION_MISSING"
-                    )
-            else:
-                effective_reason = "SHADOW_MODE"
-    elif proposed_route == "EXTRACT":
-        effective_reason = "MODEL_ROUTE_EXTRACT"
+    evaluation = _prefilter_route_evaluation(
+        decision_route=decision.route if decision is not None else "",
+        decision_confidence=(
+            decision.confidence if decision is not None else None
+        ),
+        decision_reason_code=(
+            decision.reason_code if decision is not None else ""
+        ),
+        forced_reason=forced_reason,
+        prefilter_mode=prefilter_mode,
+        prefilter_attestation_id=prefilter_attestation_id,
+    )
     base = {
         "clause_context_id": context.context_id,
         "clause_context_grouping_version": (
@@ -423,12 +413,11 @@ def shadow_prefilter_context_observations(
             if prefilter_mode == PREFILTER_MODE_ENABLED
             else ""
         ),
-        "proposed_route": proposed_route,
-        "effective_route": effective_route,
-        "confidence": confidence,
-        "reason_code": reason_code,
-        "safe_skip_eligible": safe_skip_eligible,
-        "effective_reason": effective_reason,
+        **evaluation,
+        "observed_at": (
+            observed_at.strip()
+            or datetime.now(timezone.utc).isoformat()
+        ),
     }
     return tuple(
         {

@@ -4393,6 +4393,8 @@ describe("charter rule review page", () => {
       main_model_processed_count: 21,
       main_model_processed_context_count: 4,
       main_model_batch_count: 2,
+      prefilter_call_count: 5,
+      main_model_call_count: 7,
       baseline_batch_count: 3,
       prefilter_actual_cost_micro_usd: 12000,
       main_model_actual_cost_micro_usd: 45000,
@@ -4425,6 +4427,12 @@ describe("charter rule review page", () => {
     expect(
       prefilterEfficiencyMetric(details, "主模型处理"),
     ).toBe("4 条上下文 / 21 个来源单元");
+    expect(
+      prefilterEfficiencyMetric(details, "预筛调用次数"),
+    ).toBe("5");
+    expect(
+      prefilterEfficiencyMetric(details, "主模型调用次数"),
+    ).toBe("7");
     wrapper.unmount();
   });
 

@@ -37,6 +37,8 @@ type CharterRulePrefilterEfficiency struct {
 	SafeSkipContextCount                 *int   `json:"safe_skip_context_count,omitempty"`
 	MainModelProcessedContextCount       *int   `json:"main_model_processed_context_count,omitempty"`
 	MainModelBatchCount                  int    `json:"main_model_batch_count"`
+	PrefilterCallCount                   int64  `json:"prefilter_call_count"`
+	MainModelCallCount                   int64  `json:"main_model_call_count"`
 	BaselineBatchCount                   *int   `json:"baseline_batch_count"`
 	PrefilterActualCostMicroUSD          *int64 `json:"prefilter_actual_cost_micro_usd"`
 	MainModelActualCostMicroUSD          *int64 `json:"main_model_actual_cost_micro_usd"`
@@ -317,6 +319,8 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 			mainMissingCost += row.MissingCostCount
 		}
 	}
+	efficiency.PrefilterCallCount = prefilterCalls
+	efficiency.MainModelCallCount = mainCalls
 
 	if prefilterCalls > 0 {
 		if prefilterMissingCost == 0 {

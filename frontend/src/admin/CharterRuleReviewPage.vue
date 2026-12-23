@@ -3634,6 +3634,16 @@ function parseDiagnosticLocation(
               </dd>
             </div>
             <div>
+              <dt>预筛调用次数</dt>
+              <dd>{{ prefilterEfficiency.prefilter_call_count ?? 0 }}</dd>
+            </div>
+            <div>
+              <dt>主模型调用次数</dt>
+              <dd>
+                {{ prefilterEfficiency.main_model_call_count ?? 0 }}
+              </dd>
+            </div>
+            <div>
               <dt>主模型调用批次</dt>
               <dd>{{ prefilterEfficiency.main_model_batch_count }}</dd>
             </div>

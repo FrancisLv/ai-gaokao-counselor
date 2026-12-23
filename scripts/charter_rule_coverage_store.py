@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import NAMESPACE_URL, uuid5
 
@@ -845,10 +846,11 @@ def persist_source_unit_extraction(
                     effective_reason,
                     clause_context_id,
                     clause_context_grouping_version,
-                    clause_context_text_sha256
+                    clause_context_text_sha256,
+                    observed_at
                 ) VALUES (
                     %s::uuid, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s
                 )
                 ON CONFLICT (batch_id, unit_id) DO NOTHING
                 """,
@@ -903,6 +905,10 @@ def persist_source_unit_extraction(
                             or ""
                         ).strip()
                         or None
+                    ),
+                    (
+                        observation.get("observed_at")
+                        or datetime.now(timezone.utc)
                     ),
                 ),
             )

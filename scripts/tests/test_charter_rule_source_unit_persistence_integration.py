@@ -477,7 +477,8 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                            safe_skip_eligible, effective_reason,
                            clause_context_id,
                            clause_context_grouping_version,
-                           clause_context_text_sha256
+                           clause_context_text_sha256,
+                           observed_at
                     FROM rule_extraction_prefilter_observation
                     WHERE batch_id = %s::uuid
                     ORDER BY unit_id
@@ -566,6 +567,12 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                     row["clause_context_id"] == ""
                     and row["clause_context_grouping_version"] == ""
                     and row["clause_context_text_sha256"] is None
+                    for row in prefilter_observations
+                )
+            )
+            self.assertTrue(
+                all(
+                    row["observed_at"] is not None
                     for row in prefilter_observations
                 )
             )

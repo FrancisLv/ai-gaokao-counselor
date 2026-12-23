@@ -1,6 +1,8 @@
 """Versioned contract for complete clause context extraction."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 
 SOURCE_UNIT_EXTRACTION_VERSION_V5 = "source-unit-v5"
 CLAUSE_CONTEXT_PROMPT_VERSION = "v14"
@@ -28,3 +30,17 @@ def clause_context_contract_matches(
         and str(schema_key or "").strip()
         == CLAUSE_CONTEXT_SCHEMA_KEY
     )
+
+
+@dataclass(frozen=True)
+class ClauseContextMemberInput:
+    unit_id: str
+    state: str
+    start: int
+    end: int
+    relative_start: int
+    relative_end: int
+    unit_type: str
+    unit_role: str
+    text: str
+    text_sha256: str

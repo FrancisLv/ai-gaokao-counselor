@@ -145,6 +145,8 @@ func TestCharterRulePrefilterEfficiencySerializesContextCounts(
 		BlockingGateContextCount:       &blockingContexts,
 		SafeSkipContextCount:           &safeSkipContexts,
 		MainModelProcessedContextCount: &mainContexts,
+		PrefilterCallCount:             4,
+		MainModelCallCount:             6,
 	}
 
 	payload, err := json.Marshal(efficiency)
@@ -158,7 +160,9 @@ func TestCharterRulePrefilterEfficiencySerializesContextCounts(
 	if body["prefilter_stage_context_count"] != float64(2) ||
 		body["blocking_gate_context_count"] != float64(1) ||
 		body["safe_skip_context_count"] != float64(1) ||
-		body["main_model_processed_context_count"] != float64(1) {
+		body["main_model_processed_context_count"] != float64(1) ||
+		body["prefilter_call_count"] != float64(4) ||
+		body["main_model_call_count"] != float64(6) {
 		t.Fatalf("prefilter efficiency = %#v", body)
 	}
 }
