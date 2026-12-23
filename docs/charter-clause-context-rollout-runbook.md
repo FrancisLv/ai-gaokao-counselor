@@ -110,8 +110,13 @@ PYTHONPATH=services/orchestrator/pb:services/orchestrator:scripts \
 4. `critical_diffs` 中所有硬规则新增/缺失/变化、资格提醒变化、专业范围变化、证据变化、
    覆盖变化和上下文映射异常均已逐项解释，不能有静默漏抽或错误合并；
 5. `metrics` 记录完整条款上下文数、来源单元数、预筛/主模型调用数、失败率、耗时、
-   超长降级次数及调用账本成本；`failure_count` 必须为 0；
+   超长降级次数及调用账本成本；`failure_count` 必须为 0。
+   `cost_estimate_status=AVAILABLE` 仅在预筛观察、主模型 token、调用费用和价格表均完整时
+   成立；否则必须保留 `UNAVAILABLE` 与原因，不得把实际成本当作无预筛基线；
 6. `model_mode=REAL_MODEL`，无 fixture 或脚本化替身。
+7. 报告记录基线/候选 Prompt、Schema、主模型与预筛模型的实际调用身份、配置 release 和
+   `shadow_clause_context_max_input_chars`，且 `model_identity_equal=true`、
+   `config_release_equal=true`。
 
 ## 4. 签核与持久化证据
 
@@ -253,6 +258,7 @@ policy = activate_rollout_policy(
     eval_run_identity={
         "eval_attestation_id": eval_row["eval_attestation_id"],
         "report_sha256": eval_row["report_sha256"],
+        "config_release_id": "<CONFIG_RELEASE_ID>",
     },
     eval_dataset_version=eval_row["dataset_version"],
     eval_dataset_sha256=eval_row["dataset_sha256"],
@@ -277,6 +283,10 @@ policy = activate_rollout_policy(
 ```
 
 该函数会重新从数据库读取不可变证明并重算门禁，然后在同一事务中：
+
+激活门禁会逐项比对候选 policy 与评测/影子证据：Prompt v14 / Schema v9、来源单元与硬提示
+版本、预筛 v5/v2 与路由、`clause_context_max_input_chars`、主模型/预筛模型身份和配置
+release。任何一项不一致都会以 `CHARTER_RULE_ROLLOUT_ACTIVATION_BLOCKED` 失败关闭。
 
 1. 将当前 ACTIVE policy 标记为 `SUPERSEDED`；
 2. 插入新的 v5 `ACTIVE` policy；

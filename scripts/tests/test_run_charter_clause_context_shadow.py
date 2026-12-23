@@ -74,6 +74,7 @@ def _snapshot(
             "doc_id": "charter:no-number",
             "text": "13.航空服务艺术与管理专业报考条件",
             "unit_type": "PARAGRAPH",
+            "source_section": "九、录取原则、规则及要求",
             "disposition": "RULE",
             "failure_code": "",
         },
@@ -82,6 +83,7 @@ def _snapshot(
             "doc_id": "charter:article",
             "text": "第十五条 英语专业限招英语语种考生。",
             "unit_type": "ARTICLE",
+            "source_section": "第一章 录取规则 > 第十五条",
             "disposition": "RULE",
             "failure_code": "",
         },
@@ -90,6 +92,7 @@ def _snapshot(
             "doc_id": "charter:table",
             "text": "附件：招生专业目录",
             "unit_type": "TABLE_ROW",
+            "source_section": "附件2 > 招生专业目录",
             "disposition": "NOT_RELEVANT",
             "failure_code": "",
         },
@@ -113,6 +116,11 @@ def _snapshot(
         "prompt_version": prompt_version,
         "schema_key": schema_key,
         "schema_version": "v1",
+        "config_release_id": "rel-test",
+        "batch_model_id": "deepseek-flash",
+        "main_model_ids": ["deepseek-flash"],
+        "prefilter_model_ids": ["deepseek-flash"],
+        "clause_context_max_input_chars": 12000,
         "model_mode": "REAL_MODEL",
         "quality_mode": "REAL_MODEL",
         "source_snapshot_sha256": "a" * 64,
@@ -143,7 +151,9 @@ def _snapshot(
             "main_model_call_count": 1,
             "elapsed_seconds": 1.0,
             "actual_cost_micro_usd": 100,
-            "estimated_no_prefilter_main_cost_micro_usd": None,
+            "estimated_no_prefilter_main_cost_micro_usd": 120,
+            "estimated_net_saving_micro_usd": 20,
+            "cost_estimate_status": "AVAILABLE",
         },
     }
 
@@ -186,6 +196,32 @@ class RunCharterClauseContextShadowTests(unittest.TestCase):
             MODULE.validate_clause_context_shadow_policy_pair(
                 baseline_policy=baseline,
                 shadow_policy=same_version,
+            )
+
+    def test_policy_pair_requires_same_model(self) -> None:
+        baseline = _shadow_policy(
+            version="baseline-v4",
+            extraction_version="source-unit-v4",
+            prompt_version="v13",
+            prefilter_prompt_version="v4",
+            prefilter_schema_version="v1",
+        )
+        shadow = _shadow_policy(
+            version="shadow-v5",
+            extraction_version="source-unit-v5",
+            prompt_version="v14",
+            prefilter_prompt_version="v5",
+            prefilter_schema_version="v2",
+        )
+        shadow["model_id"] = "deepseek-v4-pro"
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_MODEL_MISMATCH",
+        ):
+            MODULE.validate_clause_context_shadow_policy_pair(
+                baseline_policy=baseline,
+                shadow_policy=shadow,
             )
 
     def test_pair_runner_keeps_active_policy_and_builds_three_category_report(

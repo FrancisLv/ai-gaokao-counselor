@@ -5,10 +5,10 @@ import re
 from typing import Any, Mapping
 
 from canonical_json import jsonable, sha256_json
-from charter_clause_context_shadow import (
-    BASELINE_EXTRACTION_VERSION,
+from charter_clause_context_shadow_contract import (
     SHADOW_COVERAGE_CATEGORIES,
     SHADOW_REPORT_VERSION,
+    validate_shadow_report_contract,
 )
 from charter_clause_context_contract import (
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
@@ -164,26 +164,12 @@ def verify_persisted_shadow_attestation(
         raise ValueError(
             "CHARTER_RULE_SHADOW_ATTESTATION_SOURCE_MISMATCH"
         )
-    if (
-        str(row.get("model_mode") or "")
-        != str(report.get("model_mode") or "")
+    if str(row.get("model_mode") or "") != str(
+        report.get("model_mode") or ""
     ):
         raise ValueError(
             "CHARTER_RULE_SHADOW_ATTESTATION_MODEL_MISMATCH"
         )
-    if not _HEX_64.fullmatch(
-        str(report.get("diff_sha256") or "")
-    ):
-        raise ValueError(
-            "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_HASH_INVALID"
-        )
-    if (
-        str(report.get("baseline_version") or "")
-        != BASELINE_EXTRACTION_VERSION
-        or str(report.get("shadow_version") or "")
-        != SOURCE_UNIT_EXTRACTION_VERSION_V5
-    ):
-        raise ValueError("CHARTER_RULE_SHADOW_ATTESTATION_VERSION_INVALID")
     report_dispositions = list(
         report.get("critical_diff_dispositions") or ()
     )
@@ -193,53 +179,15 @@ def verify_persisted_shadow_attestation(
         raise ValueError(
             "CHARTER_RULE_SHADOW_ATTESTATION_DISPOSITIONS_MISMATCH"
         )
+    validate_shadow_report_contract(
+        report,
+        require_signed=(
+            str(row.get("review_status") or "") == "PASS"
+        ),
+        enforce_quality_gates=False,
+        error_prefix="CHARTER_RULE_SHADOW_ATTESTATION",
+    )
     critical_diffs = list(report.get("critical_diffs") or ())
-    critical_ids = {
-        str(item.get("diff_id") or "")
-        for item in critical_diffs
-        if isinstance(item, Mapping)
-    }
-    if (
-        len(critical_ids) != len(critical_diffs)
-        or "" in critical_ids
-        or int(report.get("critical_diff_count") or -1)
-        != len(critical_diffs)
-    ):
-        raise ValueError(
-            "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_SET_INVALID"
-        )
-    if str(row.get("review_status") or "") == "PASS":
-        if str(report.get("review_status") or "") != "PASS":
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEW_NOT_SIGNED"
-            )
-        if not str(report.get("reviewed_by") or "").strip():
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEWER_MISSING"
-            )
-        if any(
-            not isinstance(item, Mapping)
-            or not str(item.get("note") or "").strip()
-            or not str(item.get("reviewed_by") or "").strip()
-            for item in report_dispositions
-        ):
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEW_METADATA_MISSING"
-            )
-        disposition_ids = {
-            str(item.get("diff_id") or "")
-            for item in report_dispositions
-            if isinstance(item, Mapping)
-            and str(item.get("decision") or "").upper()
-            in {"ACCEPTED", "RESOLVED"}
-        }
-        if (
-            len(report_dispositions) != len(critical_ids)
-            or disposition_ids != critical_ids
-        ):
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_UNREVIEWED"
-            )
     result.update(
         {
             "shadow_report_version": str(
@@ -250,6 +198,15 @@ def verify_persisted_shadow_attestation(
             ),
             "shadow_extraction_version": str(
                 report.get("shadow_version") or ""
+            ),
+            "shadow_baseline_prompt_version": str(
+                report.get("baseline_prompt_version") or ""
+            ),
+            "shadow_baseline_schema_key": str(
+                report.get("baseline_schema_key") or ""
+            ),
+            "shadow_baseline_schema_version": str(
+                report.get("baseline_schema_version") or ""
             ),
             "shadow_prompt_version": str(
                 report.get("shadow_prompt_version") or ""
@@ -271,6 +228,30 @@ def verify_persisted_shadow_attestation(
             ),
             "shadow_quality_mode": str(
                 report.get("quality_mode") or ""
+            ),
+            "shadow_baseline_main_model_ids": list(
+                report.get("baseline_main_model_ids") or ()
+            ),
+            "shadow_main_model_ids": list(
+                report.get("shadow_main_model_ids") or ()
+            ),
+            "shadow_baseline_prefilter_model_ids": list(
+                report.get("baseline_prefilter_model_ids") or ()
+            ),
+            "shadow_prefilter_model_ids": list(
+                report.get("shadow_prefilter_model_ids") or ()
+            ),
+            "shadow_baseline_config_release_id": str(
+                report.get("baseline_config_release_id") or ""
+            ),
+            "shadow_config_release_id": str(
+                report.get("shadow_config_release_id") or ""
+            ),
+            "shadow_clause_context_max_input_chars": int(
+                report.get(
+                    "shadow_clause_context_max_input_chars"
+                )
+                or 0
             ),
             "shadow_baseline_status": str(
                 report.get("baseline_status") or ""

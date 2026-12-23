@@ -58,6 +58,8 @@ def validate_clause_context_shadow_policy_pair(
         raise ValueError(
             "CHARTER_RULE_SHADOW_POLICY_PAIR_MUST_DIFFER"
         )
+    if baseline.model_id != shadow.model_id:
+        raise ValueError("CHARTER_RULE_SHADOW_MODEL_MISMATCH")
 
 
 def _summary_batch_id(

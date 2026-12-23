@@ -443,9 +443,19 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
             "report_version": "complete-clause-context-shadow-v1",
             "baseline_version": "source-unit-v4",
             "shadow_version": "source-unit-v5",
+            "baseline_prompt_version": "v13",
+            "baseline_schema_key": "m8_rule_extract_units_v8",
+            "baseline_schema_version": "v1",
             "shadow_prompt_version": "v14",
             "shadow_schema_key": "m8_rule_extract_units_v9",
             "shadow_schema_version": "v1",
+            "baseline_config_release_id": "rel-test",
+            "shadow_config_release_id": "rel-test",
+            "baseline_main_model_ids": ["deepseek-flash"],
+            "shadow_main_model_ids": ["deepseek-flash"],
+            "baseline_prefilter_model_ids": ["deepseek-flash"],
+            "shadow_prefilter_model_ids": ["deepseek-flash"],
+            "shadow_clause_context_max_input_chars": 12000,
             "source_snapshot_sha256": "e" * 64,
             "baseline_model_mode": "REAL_MODEL",
             "baseline_quality_mode": "REAL_MODEL",
@@ -488,6 +498,12 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
             "review_status": "PASS",
             "reviewed_by": "Francis",
         }
+        shadow_report["diff"] = {
+            "fixture": "complete-clause-context-shadow"
+        }
+        shadow_report["diff_sha256"] = MODULE.sha256_json(
+            shadow_report["diff"]
+        )
         eval_sha = MODULE.sha256_json(eval_report)
         shadow_sha = MODULE.sha256_json(shadow_report)
         eval_row = {
@@ -503,7 +519,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
             "shadow_review_id": "shadow-v5",
             "batch_id": "batch-v5",
             "report_sha256": shadow_sha,
-            "diff_sha256": "b" * 64,
+            "diff_sha256": shadow_report["diff_sha256"],
             "source_snapshot_sha256": "e" * 64,
             "model_mode": "REAL_MODEL",
             "real_batch": True,

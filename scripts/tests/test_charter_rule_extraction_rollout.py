@@ -45,7 +45,15 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             "authoritative_quality": True,
             "model_identity": {
                 "config_release_id": "rel-test",
-                "configured_model": "deepseek-flash",
+                "main": {
+                    "configured_model": "deepseek-flash",
+                    "fallback_models": [],
+                },
+                "prefilter": {
+                    "configured_model": "deepseek-flash",
+                    "fallback_models": [],
+                },
+                "observed_models": ["deepseek-flash"],
             },
             "partition_case_counts": {
                 "DEBUG": 30,
@@ -111,6 +119,23 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             ],
             "shadow_baseline_status": "REVIEW_READY",
             "shadow_batch_status": "REVIEW_READY",
+            "shadow_baseline_prompt_version": "v13",
+            "shadow_baseline_schema_key": (
+                "m8_rule_extract_units_v8"
+            ),
+            "shadow_baseline_schema_version": "v1",
+            "shadow_prompt_version": "v14",
+            "shadow_schema_key": "m8_rule_extract_units_v9",
+            "shadow_schema_version": "v1",
+            "shadow_baseline_main_model_ids": ["deepseek-flash"],
+            "shadow_main_model_ids": ["deepseek-flash"],
+            "shadow_baseline_prefilter_model_ids": [
+                "deepseek-flash"
+            ],
+            "shadow_prefilter_model_ids": ["deepseek-flash"],
+            "shadow_baseline_config_release_id": "rel-test",
+            "shadow_config_release_id": "rel-test",
+            "shadow_clause_context_max_input_chars": 12000,
             "shadow_clause_context_audit": {
                 "mapping_available": True,
                 "valid": True,
@@ -122,6 +147,15 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             },
             "shadow_failure_count": 0,
             "shadow_critical_diff_count": 1,
+            "candidate_extraction_version": "source-unit-v5",
+            "candidate_prompt_version": "v14",
+            "candidate_schema_key": "m8_rule_extract_units_v9",
+            "candidate_schema_version": "v1",
+            "candidate_unitization_version": "source-units-v5",
+            "candidate_hard_cue_inventory_version": "hard-cues-v5",
+            "candidate_clause_context_max_input_chars": 12000,
+            "candidate_model_id": "deepseek-flash",
+            "candidate_config_release_id": "rel-test",
         }
 
     def test_modes_select_versions_without_mutating_historical_batches(
@@ -295,6 +329,67 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             decision_prefilter["blockers"],
         )
 
+    def test_v5_activation_rejects_contract_and_model_mismatches(
+        self,
+    ) -> None:
+        evidence = self._complete_v5_evidence()
+
+        limit_mismatch = dict(
+            evidence,
+            candidate_clause_context_max_input_chars=11999,
+        )
+        decision_limit = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=limit_mismatch,
+            extraction_version="source-unit-v5",
+        )
+        self.assertIn(
+            "COMPLETE_CONTEXT_POLICY_INPUT_LIMIT_MISMATCH",
+            decision_limit["blockers"],
+        )
+
+        prompt_mismatch = dict(
+            evidence,
+            shadow_prompt_version="v13",
+        )
+        decision_prompt = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=prompt_mismatch,
+            extraction_version="source-unit-v5",
+        )
+        self.assertIn(
+            "COMPLETE_CONTEXT_SHADOW_PROMPT_SCHEMA_MISMATCH",
+            decision_prompt["blockers"],
+        )
+
+        model_mismatch = dict(
+            evidence,
+            shadow_main_model_ids=["deepseek-v4-pro"],
+        )
+        decision_model = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=model_mismatch,
+            extraction_version="source-unit-v5",
+        )
+        self.assertIn(
+            "COMPLETE_CONTEXT_SHADOW_MODEL_MISMATCH",
+            decision_model["blockers"],
+        )
+
+        release_mismatch = dict(
+            evidence,
+            shadow_config_release_id="rel-other",
+        )
+        decision_release = MODULE.evaluate_activation(
+            mode="SOURCE_UNIT",
+            evidence=release_mismatch,
+            extraction_version="source-unit-v5",
+        )
+        self.assertIn(
+            "COMPLETE_CONTEXT_SHADOW_CONFIG_RELEASE_MISMATCH",
+            decision_release["blockers"],
+        )
+
     def test_v5_policy_activation_rejects_unproven_prefilter(self) -> None:
         with self.assertRaisesRegex(
             ValueError,
@@ -391,6 +486,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                 eval_run_identity={
                     "eval_attestation_id": "eval-v5",
                     "report_sha256": "b" * 64,
+                    "config_release_id": "rel-test",
                 },
                 eval_dataset_version=(
                     "charter-rule-extraction-v0.9.0"
@@ -1058,9 +1154,19 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             "report_version": "complete-clause-context-shadow-v1",
             "baseline_version": "source-unit-v4",
             "shadow_version": "source-unit-v5",
+            "baseline_prompt_version": "v13",
+            "baseline_schema_key": "m8_rule_extract_units_v8",
+            "baseline_schema_version": "v1",
             "shadow_prompt_version": "v14",
             "shadow_schema_key": "m8_rule_extract_units_v9",
             "shadow_schema_version": "v1",
+            "baseline_config_release_id": "rel-test",
+            "shadow_config_release_id": "rel-test",
+            "baseline_main_model_ids": ["deepseek-flash"],
+            "shadow_main_model_ids": ["deepseek-flash"],
+            "baseline_prefilter_model_ids": ["deepseek-flash"],
+            "shadow_prefilter_model_ids": ["deepseek-flash"],
+            "shadow_clause_context_max_input_chars": 12000,
             "source_snapshot_sha256": "c" * 64,
             "baseline_model_mode": "REAL_MODEL",
             "baseline_quality_mode": "REAL_MODEL",
@@ -1101,6 +1207,10 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
             "review_status": "PASS",
             "reviewed_by": "Francis",
         }
+        report["diff"] = {
+            "fixture": "complete-clause-context-shadow"
+        }
+        report["diff_sha256"] = self._sha256_json(report["diff"])
         report_sha = self._sha256_json(report)
 
         evidence = MODULE.verify_persisted_shadow_attestation(
@@ -1108,7 +1218,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                 "shadow_review_id": "shadow-v5",
                 "batch_id": "shadow-batch",
                 "report_sha256": report_sha,
-                "diff_sha256": "d" * 64,
+                "diff_sha256": report["diff_sha256"],
                 "source_snapshot_sha256": "c" * 64,
                 "model_mode": "REAL_MODEL",
                 "real_batch": True,
@@ -1130,6 +1240,46 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         self.assertTrue(
             evidence["shadow_clause_context_audit"]["valid"]
         )
+        self.assertEqual(
+            evidence["shadow_main_model_ids"],
+            ["deepseek-flash"],
+        )
+        self.assertEqual(
+            evidence["shadow_config_release_id"],
+            "rel-test",
+        )
+        self.assertEqual(
+            evidence["shadow_clause_context_max_input_chars"],
+            12000,
+        )
+
+        mismatched_report = dict(
+            report,
+            shadow_main_model_ids=["deepseek-v4-pro"],
+        )
+        mismatched_sha = self._sha256_json(mismatched_report)
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_ATTESTATION:.*MODEL_MISMATCH",
+        ):
+            MODULE.verify_persisted_shadow_attestation(
+                {
+                    "shadow_review_id": "shadow-v5",
+                    "batch_id": "shadow-batch",
+                    "report_sha256": mismatched_sha,
+                    "diff_sha256": report["diff_sha256"],
+                    "source_snapshot_sha256": "c" * 64,
+                    "model_mode": "REAL_MODEL",
+                    "real_batch": True,
+                    "review_status": "PASS",
+                    "critical_diff_dispositions": (
+                        report["critical_diff_dispositions"]
+                    ),
+                    "report": mismatched_report,
+                },
+                shadow_batch_id="shadow-batch",
+                shadow_review_sha256=mismatched_sha,
+            )
 
 
 if __name__ == "__main__":

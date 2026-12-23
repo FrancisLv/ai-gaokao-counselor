@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
 from typing import Any
 
 import psycopg
@@ -17,24 +16,31 @@ from charter_clause_context import (
 from charter_clause_context_contract import (
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
 )
+from charter_clause_context_shadow_contract import (
+    BASELINE_EXTRACTION_VERSION,
+    COST_ESTIMATE_METHOD,
+    SHADOW_COVERAGE_CATEGORIES,
+    SHADOW_REPORT_VERSION,
+    shadow_identity_contract_blockers,
+)
+from charter_clause_context_shadow_cost import (
+    estimate_prefilter_baseline_cost as _prefilter_cost_estimate,
+)
+from charter_clause_context_shadow_review import (
+    finalize_clause_context_shadow_review,
+)
 from charter_rule_source_units import RuleSourceUnit
+from charter_rule_semantics import rule_identity_signature
 
 
-SHADOW_REPORT_VERSION = "complete-clause-context-shadow-v1"
-BASELINE_EXTRACTION_VERSION = "source-unit-v4"
-COST_ESTIMATE_METHOD = "observed-llm-ledger-cost-v1"
-SHADOW_COVERAGE_CATEGORIES = (
-    "NO_ARTICLE_NUMBER",
-    "ARTICLE_NUMBERED",
-    "TABLE_OR_ATTACHMENT",
+_ARTICLE_SECTION = re.compile(
+    r"^第[零〇一二三四五六七八九十百千万两0-9]+条"
+    r"(?:$|[ \t、：:])"
 )
-_ARTICLE_NUMBER = re.compile(
-    r"第[零〇一二三四五六七八九十百千万两\d]+条"
+_ATTACHMENT_SECTION = re.compile(
+    r"^(?:附件|附表)(?:[零〇一二三四五六七八九十百千万两0-9]+)?"
+    r"(?:$|[ \t：:])"
 )
-_TABLE_OR_ATTACHMENT = re.compile(
-    r"附件|附表|表格|招生计划表|专业目录"
-)
-_HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 def build_clause_context_shadow_report(
@@ -56,6 +62,10 @@ def build_clause_context_shadow_report(
         != SOURCE_UNIT_EXTRACTION_VERSION_V5
     ):
         raise ValueError("CHARTER_RULE_SHADOW_VERSION_PAIR_INVALID")
+    _validate_shadow_identity_contract(
+        baseline_snapshot,
+        shadow_snapshot,
+    )
     baseline_unit_ids = {
         unit["unit_id"] for unit in baseline_snapshot["source_units"]
     }
@@ -179,6 +189,42 @@ def build_clause_context_shadow_report(
         "shadow_schema_version": shadow_snapshot[
             "schema_version"
         ],
+        "baseline_config_release_id": baseline_snapshot[
+            "config_release_id"
+        ],
+        "shadow_config_release_id": shadow_snapshot[
+            "config_release_id"
+        ],
+        "baseline_model_id": (
+            baseline_snapshot["main_model_ids"][0]
+            if len(baseline_snapshot["main_model_ids"]) == 1
+            else ",".join(baseline_snapshot["main_model_ids"])
+        ),
+        "shadow_model_id": (
+            shadow_snapshot["main_model_ids"][0]
+            if len(shadow_snapshot["main_model_ids"]) == 1
+            else ",".join(shadow_snapshot["main_model_ids"])
+        ),
+        "baseline_main_model_ids": list(
+            baseline_snapshot["main_model_ids"]
+        ),
+        "shadow_main_model_ids": list(
+            shadow_snapshot["main_model_ids"]
+        ),
+        "baseline_prefilter_model_ids": list(
+            baseline_snapshot["prefilter_model_ids"]
+        ),
+        "shadow_prefilter_model_ids": list(
+            shadow_snapshot["prefilter_model_ids"]
+        ),
+        "baseline_clause_context_max_input_chars": (
+            baseline_snapshot["clause_context_max_input_chars"]
+        ),
+        "shadow_clause_context_max_input_chars": (
+            shadow_snapshot["clause_context_max_input_chars"]
+        ),
+        "model_identity_equal": True,
+        "config_release_equal": True,
         "source_snapshot_sha256": shadow_snapshot[
             "source_snapshot_sha256"
         ],
@@ -207,106 +253,6 @@ def build_clause_context_shadow_report(
     }
 
 
-def finalize_clause_context_shadow_review(
-    report: Mapping[str, Any],
-    *,
-    decisions: Sequence[Mapping[str, Any]],
-    reviewed_by: str,
-    reviewed_at: str = "",
-) -> dict[str, Any]:
-    """Attach explicit human review decisions without mutating the raw report."""
-    reviewer = str(reviewed_by or "").strip()
-    if not reviewer:
-        raise ValueError("CHARTER_RULE_SHADOW_REVIEWER_REQUIRED")
-    if str(report.get("report_version") or "") != SHADOW_REPORT_VERSION:
-        raise ValueError(
-            "CHARTER_RULE_SHADOW_REPORT_VERSION_INVALID"
-        )
-    blockers = _review_signoff_blockers(report)
-    if blockers:
-        raise ValueError(
-            "CHARTER_RULE_SHADOW_SIGNOFF_BLOCKED:"
-            + ",".join(blockers)
-        )
-    resolved_reviewed_at = (
-        reviewed_at.strip()
-        or datetime.now(timezone.utc).isoformat()
-    )
-    critical_diffs = {
-        str(item.get("diff_id") or ""): dict(item)
-        for item in report.get("critical_diffs") or ()
-        if isinstance(item, Mapping)
-    }
-    raw_critical_diffs = list(report.get("critical_diffs") or ())
-    if (
-        "" in critical_diffs
-        or len(critical_diffs) != len(raw_critical_diffs)
-        or int(report.get("critical_diff_count") or -1)
-        != len(critical_diffs)
-    ):
-        raise ValueError(
-            "CHARTER_RULE_SHADOW_DIFF_SET_INVALID"
-        )
-    dispositions: dict[str, dict[str, Any]] = {}
-    for raw_decision in decisions:
-        if not isinstance(raw_decision, Mapping):
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_DISPOSITION_INVALID"
-            )
-        diff_id = str(raw_decision.get("diff_id") or "").strip()
-        decision = str(
-            raw_decision.get("decision") or ""
-        ).strip().upper()
-        note = str(raw_decision.get("note") or "").strip()
-        if diff_id not in critical_diffs:
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_DIFF_UNKNOWN:" + diff_id
-            )
-        if diff_id in dispositions:
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_DIFF_DUPLICATE:" + diff_id
-            )
-        if decision not in {"ACCEPTED", "RESOLVED"}:
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_DIFF_DECISION_INVALID:"
-                + diff_id
-            )
-        if not note:
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_DIFF_NOTE_REQUIRED:"
-                + diff_id
-            )
-        dispositions[diff_id] = {
-            "diff_id": diff_id,
-            "kind": str(
-                critical_diffs[diff_id].get("kind") or ""
-            ),
-            "decision": decision,
-            "note": note,
-            "reviewed_by": reviewer,
-            "reviewed_at": resolved_reviewed_at,
-        }
-    missing = sorted(set(critical_diffs) - set(dispositions))
-    if missing:
-        raise ValueError(
-            "CHARTER_RULE_SHADOW_DIFF_UNREVIEWED:"
-            + ",".join(missing)
-        )
-    signed = dict(report)
-    signed.update(
-        {
-            "critical_diff_dispositions": [
-                dispositions[diff_id]
-                for diff_id in sorted(dispositions)
-            ],
-            "review_status": "PASS",
-            "reviewed_by": reviewer,
-            "reviewed_at": resolved_reviewed_at,
-        }
-    )
-    return signed
-
-
 def load_batch_shadow_snapshot(
     dsn: str,
     batch_id: str,
@@ -333,6 +279,9 @@ def load_batch_shadow_snapshot(
                    batch.created_at,
                    batch.completed_at,
                    COALESCE(policy.extraction_version, '') AS policy_extraction_version,
+                   COALESCE(
+                       policy.clause_context_max_input_chars, 0
+                   ) AS clause_context_max_input_chars,
                    COALESCE(
                        (
                            SELECT checkpoint.extraction_version
@@ -477,6 +426,18 @@ def load_batch_shadow_snapshot(
                 (normalized_batch_id,),
             ).fetchall()
         ]
+        prefilter_observation_rows = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT unit_id, effective_route, safe_skip_eligible
+                FROM rule_extraction_prefilter_observation
+                WHERE batch_id = %s::uuid
+                ORDER BY unit_id
+                """,
+                (normalized_batch_id,),
+            ).fetchall()
+        ]
         revision_text_rows = [
             dict(row)
             for row in conn.execute(
@@ -499,8 +460,23 @@ def load_batch_shadow_snapshot(
             dict(row)
             for row in conn.execute(
                 """
-                SELECT call.role,
+                SELECT call.release_id AS config_release_id,
+                       call.role,
+                       COALESCE(call.model_id, '') AS model_id,
+                       COALESCE(
+                           call.price_table_version, ''
+                       ) AS price_table_version,
                        COUNT(*)::bigint AS call_count,
+                       COALESCE(
+                           SUM(call.actual_input_tokens), 0
+                       )::bigint AS input_tokens,
+                       COALESCE(
+                           SUM(call.actual_output_tokens), 0
+                       )::bigint AS output_tokens,
+                       COUNT(*) FILTER (
+                           WHERE call.actual_input_tokens IS NULL
+                              OR call.actual_output_tokens IS NULL
+                       )::bigint AS missing_token_count,
                        COUNT(*) FILTER (
                            WHERE call.actual_cost_micro_usd IS NULL
                        )::bigint AS missing_cost_count,
@@ -514,7 +490,40 @@ def load_batch_shadow_snapshot(
                   AND call.role IN (
                       'rule_prefilter', 'rule_extract'
                   )
-                GROUP BY call.role
+                GROUP BY call.release_id, call.role, call.model_id,
+                         call.price_table_version
+                """,
+                (normalized_batch_id,),
+            ).fetchall()
+        ]
+        price_rows = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT DISTINCT
+                       call.role,
+                       call.model_id,
+                       route.price_table_version,
+                       entry.input_micro_usd_per_million_tokens,
+                       entry.output_micro_usd_per_million_tokens
+                FROM llm_logical_call call
+                JOIN llm_role_route route
+                  ON route.release_id = call.release_id
+                 AND route.role = call.role
+                JOIN llm_price_entry entry
+                  ON entry.price_table_version =
+                     route.price_table_version
+                 AND entry.model_id = call.model_id
+                WHERE call.run_id IN (
+                          SELECT run.run_id
+                          FROM run
+                          WHERE run.task_input->>'kind' = 'RULE_EXTRACT'
+                            AND run.task_input->>'batch_id' = %s
+                      )
+                  AND call.role IN (
+                      'rule_prefilter', 'rule_extract'
+                  )
+                ORDER BY call.role, call.model_id
                 """,
                 (normalized_batch_id,),
             ).fetchall()
@@ -527,7 +536,9 @@ def load_batch_shadow_snapshot(
         advisory_rows=advisory_rows,
         checkpoint_rows=checkpoint_rows,
         observation_context_rows=observation_context_rows,
+        prefilter_observation_rows=prefilter_observation_rows,
         call_rows=call_rows,
+        price_rows=price_rows,
         revision_text_rows=revision_text_rows,
     )
 
@@ -543,6 +554,8 @@ def _database_snapshot(
     observation_context_rows: Sequence[Mapping[str, Any]],
     call_rows: Sequence[Mapping[str, Any]],
     revision_text_rows: Sequence[Mapping[str, Any]] = (),
+    prefilter_observation_rows: Sequence[Mapping[str, Any]] = (),
+    price_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     context_ids = {
         str(row.get("clause_context_id") or "")
@@ -666,16 +679,35 @@ def _database_snapshot(
     prefilter_cost = 0
     main_cost = 0
     missing_cost = 0
+    config_release_ids: set[str] = set()
+    main_model_ids: set[str] = set()
+    prefilter_model_ids: set[str] = set()
+    missing_release_call_count = 0
+    missing_model_call_count = 0
     for row in call_rows:
         role = str(row.get("role") or "")
         count = int(row.get("call_count") or 0)
         role_cost = int(row.get("actual_cost_micro_usd") or 0)
+        release_id = str(
+            row.get("config_release_id") or ""
+        ).strip()
+        model_id = str(row.get("model_id") or "").strip()
+        if release_id:
+            config_release_ids.add(release_id)
+        elif count > 0:
+            missing_release_call_count += count
+        if not model_id and count > 0:
+            missing_model_call_count += count
         if role == "rule_prefilter":
             prefilter_calls += count
             prefilter_cost += role_cost
+            if model_id:
+                prefilter_model_ids.add(model_id)
         elif role == "rule_extract":
             main_calls += count
             main_cost += role_cost
+            if model_id:
+                main_model_ids.add(model_id)
         missing_cost += int(row.get("missing_cost_count") or 0)
     billing_complete = (
         missing_cost == 0 and (main_calls + prefilter_calls) > 0
@@ -684,11 +716,68 @@ def _database_snapshot(
         prefilter_cost + main_cost if billing_complete else None
     )
     has_real_calls = (main_calls + prefilter_calls) > 0
+    config_release_id = (
+        next(iter(config_release_ids))
+        if len(config_release_ids) == 1
+        and missing_release_call_count == 0
+        else ""
+    )
+    batch_model_id = str(batch_row.get("model_id") or "").strip()
+    has_complete_model_identity = (
+        bool(config_release_id)
+        and missing_model_call_count == 0
+        and main_calls > 0
+        and bool(main_model_ids)
+        and (
+            not batch_model_id
+            or batch_model_id in main_model_ids
+        )
+        and (
+            prefilter_calls == 0
+            or bool(prefilter_model_ids)
+        )
+    )
     model_mode = (
         "REAL_MODEL"
-        if str(batch_row.get("model_id") or "").strip()
-        and has_real_calls
+        if has_real_calls and has_complete_model_identity
         else "UNKNOWN"
+    )
+    if model_mode != "REAL_MODEL":
+        estimated_no_prefilter, cost_estimate_status, cost_reason = (
+            None,
+            "UNAVAILABLE",
+            "REAL_MODEL_IDENTITY_MISSING",
+        )
+    elif not billing_complete:
+        estimated_no_prefilter, cost_estimate_status, cost_reason = (
+            None,
+            "UNAVAILABLE",
+            "CALL_COST_MISSING",
+        )
+    elif (
+        prefilter_observation_rows
+        and prefilter_calls == 0
+    ):
+        estimated_no_prefilter, cost_estimate_status, cost_reason = (
+            None,
+            "UNAVAILABLE",
+            "PREFILTER_CALL_LEDGER_MISSING",
+        )
+    else:
+        estimated_no_prefilter, cost_estimate_status, cost_reason = (
+            _prefilter_cost_estimate(
+                call_rows=call_rows,
+                price_rows=price_rows,
+                prefilter_observation_rows=(
+                    prefilter_observation_rows
+                ),
+            )
+        )
+    estimated_net_saving = (
+        estimated_no_prefilter - actual_cost
+        if estimated_no_prefilter is not None
+        and actual_cost is not None
+        else None
     )
     elapsed_seconds = 0.0
     if batch_row.get("created_at") and batch_row.get("completed_at"):
@@ -715,6 +804,13 @@ def _database_snapshot(
         "rollout_policy_version": str(
             batch_row.get("rollout_policy_version") or ""
         ),
+        "config_release_id": config_release_id,
+        "clause_context_max_input_chars": int(
+            batch_row.get("clause_context_max_input_chars") or 0
+        ),
+        "batch_model_id": batch_model_id,
+        "main_model_ids": sorted(main_model_ids),
+        "prefilter_model_ids": sorted(prefilter_model_ids),
         "model_mode": model_mode,
         "quality_mode": (
             "REAL_MODEL" if model_mode == "REAL_MODEL" else "UNKNOWN"
@@ -792,8 +888,13 @@ def _database_snapshot(
             ),
             "missing_cost_count": missing_cost,
             "billing_complete": billing_complete,
-            "estimated_no_prefilter_main_cost_micro_usd": None,
-            "estimated_net_saving_micro_usd": None,
+            "cost_estimate_status": cost_estimate_status,
+            "cost_estimate_unavailable_reason": cost_reason,
+            "cost_estimate_method": COST_ESTIMATE_METHOD,
+            "estimated_no_prefilter_main_cost_micro_usd": (
+                estimated_no_prefilter
+            ),
+            "estimated_net_saving_micro_usd": estimated_net_saving,
         },
     }
 
@@ -806,6 +907,73 @@ def _candidate_source_unit_id(
         return ""
     value = str(normalized.get("source_unit_id") or "")
     return value
+
+
+def _validate_shadow_identity_contract(
+    baseline: Mapping[str, Any],
+    shadow: Mapping[str, Any],
+) -> None:
+    if (
+        int(
+            baseline["metrics"].get("prefilter_call_count") or 0
+        )
+        > 0
+        and not baseline["prefilter_model_ids"]
+    ) or (
+        int(
+            shadow["metrics"].get("prefilter_call_count") or 0
+        )
+        > 0
+        and not shadow["prefilter_model_ids"]
+    ):
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_MODEL_IDENTITY_MISSING"
+        )
+    blockers = shadow_identity_contract_blockers(
+        baseline_version=baseline["extraction_version"],
+        shadow_version=shadow["extraction_version"],
+        baseline_prompt_version=baseline["prompt_version"],
+        shadow_prompt_version=shadow["prompt_version"],
+        baseline_schema_key=baseline["schema_key"],
+        shadow_schema_key=shadow["schema_key"],
+        baseline_schema_version=baseline["schema_version"],
+        shadow_schema_version=shadow["schema_version"],
+        baseline_main_model_ids=baseline["main_model_ids"],
+        shadow_main_model_ids=shadow["main_model_ids"],
+        baseline_prefilter_model_ids=baseline[
+            "prefilter_model_ids"
+        ],
+        shadow_prefilter_model_ids=shadow["prefilter_model_ids"],
+        baseline_config_release_id=baseline[
+            "config_release_id"
+        ],
+        shadow_config_release_id=shadow["config_release_id"],
+        clause_context_max_input_chars=shadow[
+            "clause_context_max_input_chars"
+        ],
+        baseline_model_mode=baseline["model_mode"],
+        shadow_model_mode=shadow["model_mode"],
+        baseline_quality_mode=baseline["quality_mode"],
+        shadow_quality_mode=shadow["quality_mode"],
+    )
+    if "PROMPT_SCHEMA_MISMATCH" in blockers:
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_PROMPT_SCHEMA_MISMATCH"
+        )
+    if "CONFIG_RELEASE_MISMATCH" in blockers:
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_CONFIG_RELEASE_MISMATCH"
+        )
+    if "MODEL_IDENTITY_MISSING" in blockers:
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_MODEL_IDENTITY_MISSING"
+        )
+    if "MODEL_MISMATCH" in blockers:
+        raise ValueError("CHARTER_RULE_SHADOW_MODEL_MISMATCH")
+    if "INPUT_LIMIT_INVALID" in blockers:
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_INPUT_LIMIT_INVALID"
+        )
 
 
 def _snapshot(
@@ -826,6 +994,18 @@ def _snapshot(
         raise ValueError(
             f"CHARTER_RULE_SHADOW_{role.upper()}_UNIT_ID_MISSING"
         )
+    batch_model_id = str(
+        value.get("batch_model_id")
+        or value.get("model_id")
+        or ""
+    ).strip()
+    main_model_ids = sorted(
+        {
+            str(model_id).strip()
+            for model_id in value.get("main_model_ids") or ()
+            if str(model_id).strip()
+        }
+    )
     return {
         "batch_id": str(value.get("batch_id") or ""),
         "status": str(value.get("status") or ""),
@@ -835,6 +1015,21 @@ def _snapshot(
         "prompt_version": str(value.get("prompt_version") or ""),
         "schema_key": str(value.get("schema_key") or ""),
         "schema_version": str(value.get("schema_version") or ""),
+        "config_release_id": str(
+            value.get("config_release_id") or ""
+        ),
+        "batch_model_id": batch_model_id,
+        "main_model_ids": main_model_ids,
+        "prefilter_model_ids": sorted(
+            {
+                str(model_id).strip()
+                for model_id in value.get("prefilter_model_ids") or ()
+                if str(model_id).strip()
+            }
+        ),
+        "clause_context_max_input_chars": value.get(
+            "clause_context_max_input_chars", 0
+        ),
         "model_mode": str(value.get("model_mode") or "UNKNOWN"),
         "quality_mode": str(value.get("quality_mode") or "UNKNOWN"),
         "source_snapshot_sha256": str(
@@ -879,9 +1074,7 @@ def _normalized_rule(rule: Mapping[str, Any]) -> dict[str, Any]:
 def _rule_identity(
     rule: Mapping[str, Any],
 ) -> dict[str, Any]:
-    expression = rule.get("expression")
-    if expression is None:
-        expression = rule.get("normalized_expression")
+    signature = rule_identity_signature(rule)
     scope_items = []
     for item in rule.get("major_scope_items") or ():
         if not isinstance(item, Mapping):
@@ -895,21 +1088,13 @@ def _rule_identity(
         )
     scope_items.sort(key=compact_json)
     return {
-        "rule_type": str(rule.get("rule_type") or ""),
-        "expression": jsonable(expression),
-        "scope_basis": str(rule.get("scope_basis") or ""),
-        "major_names": sorted(
-            str(name) for name in rule.get("major_names") or ()
-        ),
-        "special_plan_names": sorted(
-            str(name) for name in rule.get("special_plan_names") or ()
-        ),
-        "academic_unit_names": sorted(
-            str(name) for name in rule.get("academic_unit_names") or ()
-        ),
-        "applicable_provinces": sorted(
-            str(name) for name in rule.get("applicable_provinces") or ()
-        ),
+        "rule_type": signature[0],
+        "expression_sha256": signature[1],
+        "scope_basis": signature[2],
+        "major_names": list(signature[3]),
+        "special_plan_names": list(signature[4]),
+        "academic_unit_names": list(signature[5]),
+        "applicable_provinces": list(signature[6]),
         "major_scope_items": scope_items,
     }
 
@@ -1238,24 +1423,11 @@ def _document_coverage(
     documents = []
     for doc_id, doc_units in sorted(by_document.items()):
         article_number_count = sum(
-            bool(
-                _ARTICLE_NUMBER.search(
-                    str(unit.get("text") or "")
-                    + "\n"
-                    + str(unit.get("source_section") or "")
-                )
-            )
+            _unit_has_article_number(unit)
             for unit in doc_units
         )
         table_unit_count = sum(
-            str(unit.get("unit_type") or "") == "TABLE_ROW"
-            or bool(
-                _TABLE_OR_ATTACHMENT.search(
-                    str(unit.get("source_section") or "")
-                    + "\n"
-                    + str(unit.get("text") or "")
-                )
-            )
+            _unit_is_table_or_attachment(unit)
             for unit in doc_units
         )
         categories = [
@@ -1279,6 +1451,30 @@ def _document_coverage(
             }
         )
     return documents
+
+
+def _unit_has_article_number(
+    unit: Mapping[str, Any],
+) -> bool:
+    section = str(unit.get("source_section") or "")
+    return any(
+        _ARTICLE_SECTION.match(segment.strip())
+        for segment in section.split(">")
+        if segment.strip()
+    )
+
+
+def _unit_is_table_or_attachment(
+    unit: Mapping[str, Any],
+) -> bool:
+    if str(unit.get("unit_type") or "") == "TABLE_ROW":
+        return True
+    section = str(unit.get("source_section") or "")
+    return any(
+        _ATTACHMENT_SECTION.match(segment.strip())
+        for segment in section.split(">")
+        if segment.strip()
+    )
 
 
 def _clause_context_audit(
@@ -1522,62 +1718,6 @@ def _persisted_context_mismatches(
     return mismatches
 
 
-def _review_signoff_blockers(
-    report: Mapping[str, Any],
-) -> list[str]:
-    blockers: list[str] = []
-    if report.get("baseline_version") != BASELINE_EXTRACTION_VERSION:
-        blockers.append("BASELINE_VERSION_INVALID")
-    if report.get("shadow_version") != SOURCE_UNIT_EXTRACTION_VERSION_V5:
-        blockers.append("SHADOW_VERSION_INVALID")
-    if (
-        str(report.get("baseline_model_mode") or "")
-        != "REAL_MODEL"
-        or str(report.get("model_mode") or "") != "REAL_MODEL"
-    ):
-        blockers.append("SHADOW_MODEL_NOT_REAL")
-    if bool(report.get("coverage_complete")) is not True:
-        blockers.append("SHADOW_COVERAGE_INCOMPLETE")
-    if (
-        str(report.get("baseline_status") or "")
-        != "REVIEW_READY"
-        or str(report.get("shadow_status") or "")
-        != "REVIEW_READY"
-    ):
-        blockers.append("SHADOW_BATCH_NOT_REVIEW_READY")
-    if not _HEX_64.fullmatch(
-        str(report.get("source_snapshot_sha256") or "")
-    ):
-        blockers.append("SHADOW_SOURCE_SNAPSHOT_INVALID")
-    diff_sha256 = str(report.get("diff_sha256") or "")
-    if (
-        not _HEX_64.fullmatch(diff_sha256)
-        or sha256_json(jsonable(report.get("diff") or {}))
-        != diff_sha256
-    ):
-        blockers.append("SHADOW_DIFF_HASH_INVALID")
-    audit = report.get("clause_context_audit")
-    if not isinstance(audit, Mapping):
-        blockers.append("CLAUSE_CONTEXT_AUDIT_MISSING")
-    else:
-        if audit.get("mapping_available") is not True:
-            blockers.append("CLAUSE_CONTEXT_MAPPING_MISSING")
-        if audit.get("valid") is not True:
-            blockers.append("CLAUSE_CONTEXT_COVERAGE_INVALID")
-    metrics = report.get("metrics")
-    if isinstance(metrics, Mapping):
-        failure_count = metrics.get("failure_count")
-        if (
-            isinstance(failure_count, bool)
-            or not isinstance(failure_count, int)
-            or failure_count != 0
-        ):
-            blockers.append("SHADOW_EXTRACTION_FAILED")
-    else:
-        blockers.append("SHADOW_METRICS_MISSING")
-    return sorted(set(blockers))
-
-
 def _report_metrics(
     baseline: Mapping[str, Any],
     shadow: Mapping[str, Any],
@@ -1607,17 +1747,25 @@ def _report_metrics(
     estimated_no_prefilter = shadow_metrics.get(
         "estimated_no_prefilter_main_cost_micro_usd"
     )
-    estimated_saving = shadow_metrics.get(
-        "estimated_net_saving_micro_usd"
-    )
-    if (
-        estimated_saving is None
-        and actual_cost is not None
+    estimated_saving = (
+        int(estimated_no_prefilter) - int(actual_cost)
+        if actual_cost is not None
         and estimated_no_prefilter is not None
-    ):
-        estimated_saving = (
-            int(estimated_no_prefilter) - int(actual_cost)
+        else None
+    )
+    cost_estimate_status = str(
+        shadow_metrics.get("cost_estimate_status") or ""
+    )
+    if cost_estimate_status not in {"AVAILABLE", "UNAVAILABLE"}:
+        cost_estimate_status = (
+            "AVAILABLE"
+            if estimated_no_prefilter is not None
+            else "UNAVAILABLE"
         )
+    cost_estimate_unavailable_reason = str(
+        shadow_metrics.get("cost_estimate_unavailable_reason")
+        or ""
+    )
     shadow_checkpoints = shadow["checkpoints"]
     context_ids = shadow_checkpoints.get("clause_context_ids") or ()
     fallback_context_ids = (
@@ -1677,11 +1825,10 @@ def _report_metrics(
         "shadow_main_actual_cost_micro_usd": main_actual_cost,
         "shadow_actual_cost_micro_usd": actual_cost,
         "actual_cost_micro_usd": actual_cost,
-        "estimated_cost_micro_usd": actual_cost,
-        "cost_estimate_status": (
-            "OBSERVED_LEDGER"
-            if actual_cost is not None
-            else "UNAVAILABLE"
+        "estimated_cost_micro_usd": estimated_no_prefilter,
+        "cost_estimate_status": cost_estimate_status,
+        "cost_estimate_unavailable_reason": (
+            cost_estimate_unavailable_reason
         ),
         "estimated_no_prefilter_main_cost_micro_usd": (
             estimated_no_prefilter

@@ -39,7 +39,7 @@ from charter_rule_extraction import (  # noqa: E402
 from charter_clause_context_contract import (  # noqa: E402
     normalize_clause_context_max_input_chars,
 )
-from charter_rule_semantics import canonical_expression  # noqa: E402
+from charter_rule_semantics import rule_identity_signature  # noqa: E402
 from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_DISABLED,
     PREFILTER_MODE_SHADOW,
@@ -469,36 +469,7 @@ def _rule_signature(
     rule: dict[str, Any],
     source_unit_to_group: dict[str, str] | None = None,
 ) -> tuple[str, ...]:
-    expression = rule.get("expression")
-    if expression is None:
-        expression = rule.get("normalized_expression")
-    signature: tuple[str, ...] = (
-        str(rule.get("rule_type") or ""),
-        sha256_json(canonical_expression(expression)),
-        str(rule.get("scope_basis") or "UNKNOWN"),
-        tuple(sorted(str(name) for name in rule.get("major_names") or ())),
-        tuple(
-            sorted(
-                str(name)
-                for name in rule.get("special_plan_names") or ()
-            )
-        ),
-        tuple(
-            sorted(
-                str(name)
-                for name in rule.get("academic_unit_names") or ()
-            )
-        ),
-        tuple(
-            sorted(
-                str(province)
-                for province in rule.get(
-                    "applicable_provinces"
-                )
-                or ()
-            )
-        ),
-    )
+    signature = rule_identity_signature(rule)
     if source_unit_to_group is None:
         return signature
     evidence_group = tuple(

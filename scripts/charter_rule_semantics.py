@@ -102,6 +102,46 @@ def canonical_expression(value: Any) -> Any:
     return normalized
 
 
+def rule_identity_signature(
+    rule: Mapping[str, Any],
+) -> tuple[Any, ...]:
+    """Return the shared semantic signature used by eval and shadow diffs."""
+    expression = rule.get("expression")
+    if expression is None:
+        expression = rule.get("normalized_expression")
+    return (
+        str(rule.get("rule_type") or ""),
+        sha256_json(canonical_expression(expression)),
+        str(rule.get("scope_basis") or "UNKNOWN"),
+        tuple(
+            sorted(
+                str(name) for name in rule.get("major_names") or ()
+            )
+        ),
+        tuple(
+            sorted(
+                str(name)
+                for name in rule.get("special_plan_names") or ()
+            )
+        ),
+        tuple(
+            sorted(
+                str(name)
+                for name in rule.get("academic_unit_names") or ()
+            )
+        ),
+        tuple(
+            sorted(
+                str(province)
+                for province in rule.get(
+                    "applicable_provinces"
+                )
+                or ()
+            )
+        ),
+    )
+
+
 def canonical_major_scope(
     candidate: Mapping[str, Any],
     *,
