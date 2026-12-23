@@ -116,6 +116,7 @@ from app.run_lifecycle.models import (
     NaturalLanguageAnswer,
     PolicyQaInput,
     RegionAnswer,
+    ReportExplanationView,
     RejectOrEditProfileAnswer,
     ResumeRunCommand,
     ResultReference,
@@ -158,6 +159,7 @@ from app.run_lifecycle.report_explanation import (
 from app.run_lifecycle.report_explain_agent import (
     ReportExplanationAgent,
     ReportExplanationModel,
+    question_refers_to_previous_report_context,
 )
 from evidence import (
     DerivedEvidenceRecomputer,
@@ -273,8 +275,79 @@ _MORE_RUSH_PATTERN = re.compile(
     r".{0,12}(?:增加|多加|多放|多来|再加|加几个|多几个|多一些)"
     r")"
 )
+_EXPLANATION_CONTEXT_MESSAGE_LIMIT = 4
+_EXPLANATION_CONTEXT_TEXT_LIMIT = 300
+_EXPLANATION_CONTEXT_REFERENCE_LIMIT = 8
+_SENSITIVE_CONTEXT_PATTERN = re.compile(
+    r"色盲|色弱|色觉|视力|听力|身高|疾病|心脏病|哮喘|结核|"
+    r"癫痫|肝炎|精神病|残疾|怀孕|体检|健康|手术|病史|"
+    r"HIV|艾滋病"
+)
+_DIRECT_IDENTIFIER_CONTEXT_PATTERN = re.compile(
+    r"(?i)[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}|"
+    r"(?<!\d)1[3-9]\d{9}(?!\d)|"
+    r"(?<!\d)[1-9]\d{5}(?:18|19|20)\d{2}"
+    r"(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]"
+)
+_EXPLAIN_RESULT_IN_PROGRESS_MESSAGE = (
+    "当前还有一条报告解释正在生成，请稍后再次提问。"
+)
+_EXPLAIN_PARENT_STALE_LIMITATION = (
+    "该解释所依据的报告已失效或被新版本替代，不能作为当前结论。"
+)
+_EXPLAIN_RELEASE_REVOKED_LIMITATION = (
+    "该解释所依据的数据版本已撤销，不能作为当前结论。"
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _conversation_context_text(
+    value: Any,
+    *,
+    user_message: bool,
+) -> str:
+    text = str(value or "").strip()
+    if not text or (
+        user_message
+        and (
+            _SENSITIVE_CONTEXT_PATTERN.search(text)
+            or _DIRECT_IDENTIFIER_CONTEXT_PATTERN.search(text)
+        )
+    ):
+        return ""
+    if len(text) > _EXPLANATION_CONTEXT_TEXT_LIMIT:
+        limit = _EXPLANATION_CONTEXT_TEXT_LIMIT - 1
+        return text[:limit] + "…"
+    return text
+
+
+def _mark_explanation_not_current(
+    view: ReportExplanationView | None,
+    reason: str,
+) -> ReportExplanationView | None:
+    if view is None or not reason:
+        return view
+    limitation = (
+        _EXPLAIN_RELEASE_REVOKED_LIMITATION
+        if reason == "RELEASE_REVOKED"
+        else _EXPLAIN_PARENT_STALE_LIMITATION
+    )
+    limitations = list(view.limitations)
+    if limitation not in limitations:
+        limitations.append(limitation)
+    answer = view.answer
+    if limitation not in answer:
+        answer = (
+            f"{answer}\n{limitation}" if answer else limitation
+        )
+    return replace(
+        view,
+        limitations=tuple(limitations),
+        degraded=True,
+        degradation_reason=reason,
+        answer=answer,
+    )
 
 
 class PolicyRetriever(Protocol):
@@ -479,14 +552,51 @@ class RunLifecycle:
                         await self._process_profile_run(receipt.run_id)
                     return receipt
 
-                release = None
-                if command.parent_result_version is not None:
-                    release = await select_parent_demo_release(
-                        conn,
-                        principal_id=command.principal_id,
-                        session_id=command.session_id,
-                        parent_result_version=command.parent_result_version,
+                if (
+                    command.task_kind == "EXPLAIN_RESULT"
+                    and command.session_id is not None
+                ):
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock("
+                        "hashtextextended(%s, 0))",
+                        (f"report-explain:{command.session_id}",),
                     )
+                release = None
+                if (
+                    command.task_kind == "EXPLAIN_RESULT"
+                    and command.parent_result_version is not None
+                ):
+                    parent_release = await (
+                        await conn.execute(
+                            """
+                            SELECT result.release_id
+                            FROM run_result result
+                            JOIN run result_run
+                              ON result_run.run_id = result.run_id
+                            WHERE result.result_version = %s
+                              AND result_run.principal_id = %s
+                              AND result_run.session_id = %s
+                            LIMIT 1
+                            """,
+                            (
+                                command.parent_result_version,
+                                command.principal_id,
+                                command.session_id,
+                            ),
+                        )
+                    ).fetchone()
+                    if parent_release is not None:
+                        release = str(parent_release["release_id"])
+                if command.parent_result_version is not None:
+                    if release is None:
+                        release = await select_parent_demo_release(
+                            conn,
+                            principal_id=command.principal_id,
+                            session_id=command.session_id,
+                            parent_result_version=(
+                                command.parent_result_version
+                            ),
+                        )
                 if release is None:
                     release = await self._select_active_release(
                         conn,
@@ -542,6 +652,28 @@ class RunLifecycle:
                         session_id=session_id,
                         parent_result_version=command.parent_result_version,
                     )
+                if command.task_kind == "EXPLAIN_RESULT":
+                    active = await (
+                        await conn.execute(
+                            """
+                            SELECT run_id
+                            FROM run
+                            WHERE session_id = %s
+                              AND task_kind = 'EXPLAIN_RESULT'
+                              AND state IN (
+                                  'QUEUED', 'RUNNING', 'WAITING_HITL'
+                              )
+                            ORDER BY created_at DESC, run_id DESC
+                            LIMIT 1
+                            """,
+                            (session_id,),
+                        )
+                    ).fetchone()
+                    if active is not None:
+                        raise RunLifecycleError(
+                            "EXPLAIN_RESULT_IN_PROGRESS",
+                            _EXPLAIN_RESULT_IN_PROGRESS_MESSAGE,
+                        )
                 run_id = uuid4()
                 await conn.execute(
                     """
@@ -784,6 +916,20 @@ class RunLifecycle:
                         parent_result_version=parent_version,
                         payload=result_payload,
                     )
+                    freshness_reason = (
+                        await self._report_explanation_parent_freshness(
+                            conn,
+                            principal_id=principal_id,
+                            session_id=row["session_id"],
+                            parent_result_version=parent_version,
+                        )
+                    )
+                    report_explanation = _mark_explanation_not_current(
+                        report_explanation,
+                        freshness_reason,
+                    )
+                    if report_explanation is not None:
+                        conversation_answer = report_explanation.answer
             current_interrupt = None
             if row["interrupt_id"] is not None:
                 current_interrupt = InterruptView(
@@ -987,6 +1133,7 @@ class RunLifecycle:
                 row["run_id"]: str(row["task_kind"] or "")
                 for row in run_rows
             }
+            freshness_by_parent: dict[UUID, str] = {}
             messages = []
             for row in message_rows:
                 if (
@@ -998,18 +1145,35 @@ class RunLifecycle:
                 ):
                     continue
                 explanation = None
+                content = row["content"]
                 if (
                     row["explanation_result_version"] is not None
                     and row["explanation_parent_result_version"] is not None
                     and row["explanation_payload"] is not None
                 ):
+                    parent_version = (
+                        row["explanation_parent_result_version"]
+                    )
                     explanation = normalize_report_explanation_view(
                         result_version=row["explanation_result_version"],
-                        parent_result_version=(
-                            row["explanation_parent_result_version"]
-                        ),
+                        parent_result_version=parent_version,
                         payload=dict(row["explanation_payload"] or {}),
                     )
+                    if parent_version not in freshness_by_parent:
+                        freshness_by_parent[parent_version] = (
+                            await self._report_explanation_parent_freshness(
+                                conn,
+                                principal_id=principal_id,
+                                session_id=session_id,
+                                parent_result_version=parent_version,
+                            )
+                        )
+                    explanation = _mark_explanation_not_current(
+                        explanation,
+                        freshness_by_parent[parent_version],
+                    )
+                    if explanation is not None:
+                        content = explanation.answer
                 messages.append(
                     ChatMessage(
                         message_id=row["message_id"],
@@ -1017,7 +1181,7 @@ class RunLifecycle:
                         run_id=row["run_id"],
                         role=row["role"],
                         kind=row["kind"],
-                        content=row["content"],
+                        content=content,
                         metadata=dict(row["metadata"] or {}),
                         created_at=row["created_at"],
                         explanation=explanation,
@@ -2511,50 +2675,62 @@ class RunLifecycle:
             assistant_message = (
                 "已收到筛选条件，正在重新计算方案。请确认更新后的画像。"
             )
-        receipt = await self.SubmitRun(
-            SubmitRunCommand(
+        try:
+            receipt = await self.SubmitRun(
+                SubmitRunCommand(
+                    principal_id=principal_id,
+                    session_id=session_id,
+                    task_kind=decision,
+                    input=revised_profile,
+                    idempotency_key=idempotency_key,
+                    parent_result_version=parent_result_version,
+                    messages=(
+                        *(
+                            (
+                                ChatMessageInput(
+                                    client_message_id=(
+                                        f"conversation:{idempotency_key}:user-region"
+                                    ),
+                                    role="USER",
+                                    kind="TEXT",
+                                    content=text,
+                                    metadata=region_resolution_metadata,
+                                ),
+                            )
+                            if region_resolution_metadata
+                            else ()
+                        ),
+                        ChatMessageInput(
+                            client_message_id=(
+                                f"conversation:{idempotency_key}:assistant"
+                            ),
+                            role="ASSISTANT",
+                            kind="TEXT",
+                            content=assistant_message,
+                            metadata=(
+                                {
+                                    "region_clarification_resolved": True,
+                                    **region_resolution_metadata,
+                                }
+                                if region_resolution_metadata
+                                else None
+                            ),
+                        ),
+                    ),
+                    user_message=text,
+                )
+            )
+        except RunLifecycleError as exc:
+            if exc.reason != "EXPLAIN_RESULT_IN_PROGRESS":
+                raise
+            return await self._conversation_only_response(
                 principal_id=principal_id,
                 session_id=session_id,
-                task_kind=decision,
-                input=revised_profile,
+                message_text=text,
                 idempotency_key=idempotency_key,
-                parent_result_version=parent_result_version,
-                messages=(
-                    *(
-                        (
-                            ChatMessageInput(
-                                client_message_id=(
-                                    f"conversation:{idempotency_key}:user-region"
-                                ),
-                                role="USER",
-                                kind="TEXT",
-                                content=text,
-                                metadata=region_resolution_metadata,
-                            ),
-                        )
-                        if region_resolution_metadata
-                        else ()
-                    ),
-                    ChatMessageInput(
-                        client_message_id=(
-                            f"conversation:{idempotency_key}:assistant"
-                        ),
-                        role="ASSISTANT",
-                        kind="TEXT",
-                        content=assistant_message,
-                        metadata=(
-                            {
-                                "region_clarification_resolved": True,
-                                **region_resolution_metadata,
-                            }
-                            if region_resolution_metadata
-                            else None
-                        ),
-                    ),
-                ),
-                user_message=text,
+                status="explanation_in_progress",
+                assistant_message=_EXPLAIN_RESULT_IN_PROGRESS_MESSAGE,
             )
-        )
         return ConversationSubmission(
             session_id=receipt.session_id,
             run_id=receipt.run_id,
@@ -2970,7 +3146,8 @@ class RunLifecycle:
             return "REVISE_PLAN"
         asks_question = re.search(
             r"(为什么|怎么|如何|解释|依据|排名|概率|风险|限制|"
-            r"是否|能不能|可以吗|吗[？?]?|呢[？?]?|[？?])",
+            r"什么|哪些|哪个|是否|能不能|可以吗|吗[？?]?|"
+            r"呢[？?]?|[？?])",
             text,
         )
         refers_to_report = re.search(
@@ -2979,7 +3156,10 @@ class RunLifecycle:
             r"这所学校|这所大学)",
             text,
         )
-        if asks_question is not None and refers_to_report is not None:
+        if asks_question is not None and (
+            refers_to_report is not None
+            or question_refers_to_previous_report_context(text)
+        ):
             return "EXPLAIN_RESULT"
         return "CLARIFY"
 
@@ -8314,7 +8494,6 @@ class RunLifecycle:
                        rr.payload, rr.confirmed_profile_version,
                        rr.data_revision_set_id,
                        r.session_id, r.principal_id,
-                       state.status AS result_state,
                        gate.artifact_json AS eligibility_artifact,
                        gate.release_id AS gate_release_id,
                        gate.applicable_as_of AS gate_applicable_as_of,
@@ -8324,13 +8503,6 @@ class RunLifecycle:
                 JOIN run r ON r.run_id = rr.run_id
                 LEFT JOIN run_formal_gate_artifact gate
                        ON gate.run_id = rr.run_id
-                LEFT JOIN LATERAL (
-                    SELECT status
-                    FROM run_result_state_event event
-                    WHERE event.result_version = rr.result_version
-                    ORDER BY event.event_id DESC
-                    LIMIT 1
-                ) state ON TRUE
                 WHERE rr.result_version = %s
                 """,
                 (parent_result_version,),
@@ -8349,8 +8521,16 @@ class RunLifecycle:
             raise RunLifecycleError(
                 "PARENT_RESULT_RELEASE_MISMATCH"
             )
-        if parent["result_state"] not in (None, "ACTIVE"):
-            raise RunLifecycleError("PARENT_RESULT_STALE")
+        freshness_reason = (
+            await self._report_explanation_parent_freshness(
+                conn,
+                principal_id=row["principal_id"],
+                session_id=row["session_id"],
+                parent_result_version=parent_result_version,
+            )
+        )
+        if freshness_reason:
+            raise RunLifecycleError(freshness_reason)
 
         question_row = await (
             await conn.execute(
@@ -8367,6 +8547,16 @@ class RunLifecycle:
         question = str(
             question_row["content"] if question_row is not None else ""
         ).strip()
+        conversation_context = (
+            await self._report_explanation_conversation_context(
+                conn,
+                principal_id=row["principal_id"],
+                session_id=row["session_id"],
+                parent_result_version=parent_result_version,
+                current_run_id=row["run_id"],
+                before=row["created_at"],
+            )
+        )
         result_version = uuid4()
         parent_payload = dict(parent["payload"] or {})
         eligibility_artifact = None
@@ -8417,6 +8607,7 @@ class RunLifecycle:
                 scope=scope,
                 eligibility_artifact=eligibility_artifact,
                 applicable_as_of=applicable_as_of,
+                conversation_context=conversation_context,
             )
             result_payload = outcome.payload
         except Exception as exc:
@@ -8455,6 +8646,16 @@ class RunLifecycle:
                 or current["cancel_requested_at"] is not None
             ):
                 raise RunLifecycleError("RUN_STATE_CONFLICT")
+            freshness_reason = (
+                await self._report_explanation_parent_freshness(
+                    conn,
+                    principal_id=row["principal_id"],
+                    session_id=row["session_id"],
+                    parent_result_version=parent_result_version,
+                )
+            )
+            if freshness_reason:
+                raise RunLifecycleError(freshness_reason)
             next_version = current["state_version"] + 1
             await conn.execute(
                 """
@@ -8556,6 +8757,204 @@ class RunLifecycle:
                 "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
                 (row["session_id"],),
             )
+
+    async def _report_explanation_parent_freshness(
+        self,
+        conn,
+        *,
+        principal_id: str,
+        session_id: UUID,
+        parent_result_version: UUID,
+    ) -> str:
+        row = await (
+            await conn.execute(
+                """
+                SELECT release.status AS release_status,
+                       release.revoked_at AS release_revoked_at,
+                       result_state.status AS result_state,
+                       EXISTS (
+                           SELECT 1
+                           FROM run newer_run
+                           JOIN run_result newer_result
+                             ON newer_result.run_id = newer_run.run_id
+                            AND newer_result.result_version =
+                                newer_run.result_version
+                           WHERE newer_run.session_id =
+                                     parent_run.session_id
+                             AND newer_result.result_kind = 'V1_FORMAL'
+                             AND newer_run.state = 'SUCCEEDED'
+                             AND (
+                                 newer_run.created_at,
+                                 newer_run.run_id
+                             ) > (
+                                 parent_run.created_at,
+                                 parent_run.run_id
+                             )
+                       ) AS superseded
+                FROM run parent_run
+                JOIN run_result parent_result
+                  ON parent_result.run_id = parent_run.run_id
+                 AND parent_result.result_version = %s
+                JOIN release release
+                  ON release.release_id = parent_result.release_id
+                LEFT JOIN LATERAL (
+                    SELECT status
+                    FROM run_result_state_event event
+                    WHERE event.result_version =
+                          parent_result.result_version
+                    ORDER BY event.event_id DESC
+                    LIMIT 1
+                ) result_state ON TRUE
+                WHERE parent_run.principal_id = %s
+                  AND parent_run.session_id = %s
+                LIMIT 1
+                """,
+                (
+                    parent_result_version,
+                    principal_id,
+                    session_id,
+                ),
+            )
+        ).fetchone()
+        if row is None:
+            return "PARENT_RESULT_STALE"
+        if (
+            row["release_status"] != "PUBLISHED"
+            or row["release_revoked_at"] is not None
+        ):
+            return "RELEASE_REVOKED"
+        if (
+            row["result_state"] not in (None, "ACTIVE")
+            or bool(row["superseded"])
+        ):
+            return "PARENT_RESULT_STALE"
+        return ""
+
+    async def _report_explanation_conversation_context(
+        self,
+        conn,
+        *,
+        principal_id: str,
+        session_id: UUID,
+        parent_result_version: UUID,
+        current_run_id: UUID,
+        before: datetime,
+    ) -> dict[str, Any]:
+        previous = await (
+            await conn.execute(
+                """
+                SELECT rr.result_version, rr.payload
+                FROM run r
+                JOIN run_result rr
+                  ON rr.run_id = r.run_id
+                 AND rr.result_version = r.result_version
+                WHERE r.session_id = %s
+                  AND r.principal_id = %s
+                  AND r.parent_result_version = %s
+                  AND r.task_kind = 'EXPLAIN_RESULT'
+                  AND r.state = 'SUCCEEDED'
+                  AND r.run_id <> %s
+                  AND r.created_at <= %s
+                ORDER BY r.created_at DESC, r.run_id DESC
+                LIMIT 1
+                """,
+                (
+                    session_id,
+                    principal_id,
+                    parent_result_version,
+                    current_run_id,
+                    before,
+                ),
+            )
+        ).fetchone()
+        candidate_refs: list[str] = []
+        evidence_ids: list[str] = []
+        if previous is not None:
+            view = normalize_report_explanation_view(
+                result_version=previous["result_version"],
+                parent_result_version=parent_result_version,
+                payload=dict(previous["payload"] or {}),
+            )
+            candidate_refs = list(
+                view.candidate_refs[
+                    :_EXPLANATION_CONTEXT_REFERENCE_LIMIT
+                ]
+            )
+            for block in view.blocks:
+                for evidence_id in block.evidence_ids:
+                    if (
+                        evidence_id
+                        and evidence_id not in evidence_ids
+                        and len(evidence_ids)
+                        < _EXPLANATION_CONTEXT_REFERENCE_LIMIT
+                    ):
+                        evidence_ids.append(evidence_id)
+            for citation in view.citations:
+                if (
+                    citation.evidence_id
+                    and citation.evidence_id not in evidence_ids
+                    and len(evidence_ids)
+                    < _EXPLANATION_CONTEXT_REFERENCE_LIMIT
+                ):
+                    evidence_ids.append(citation.evidence_id)
+        recent_rows = await (
+            await conn.execute(
+                """
+                SELECT message.role, message.content
+                FROM chat_message message
+                JOIN run message_run
+                  ON message_run.run_id = message.run_id
+                WHERE message.session_id = %s
+                  AND message_run.principal_id = %s
+                  AND message_run.parent_result_version = %s
+                  AND message_run.task_kind = 'EXPLAIN_RESULT'
+                  AND message_run.state = 'SUCCEEDED'
+                  AND message_run.run_id <> %s
+                  AND message_run.created_at <= %s
+                  AND message.kind = 'TEXT'
+                  AND (
+                      message.role = 'USER'
+                      OR (
+                          message.role = 'ASSISTANT'
+                          AND message.metadata
+                              ? 'explanation_result_version'
+                      )
+                  )
+                ORDER BY message.message_seq DESC
+                LIMIT %s
+                """,
+                (
+                    session_id,
+                    principal_id,
+                    parent_result_version,
+                    current_run_id,
+                    before,
+                    _EXPLANATION_CONTEXT_MESSAGE_LIMIT,
+                ),
+            )
+        ).fetchall()
+        recent_messages: list[dict[str, str]] = []
+        for message in reversed(recent_rows):
+            role = str(message["role"]).upper()
+            text = _conversation_context_text(
+                message["content"],
+                user_message=role == "USER",
+            )
+            if not text:
+                continue
+            recent_messages.append(
+                {
+                    "role": role,
+                    "text": text,
+                }
+            )
+        return {
+            "recent_messages": recent_messages,
+            "previous_explanation": {
+                "candidate_refs": candidate_refs,
+                "evidence_ids": evidence_ids,
+            },
+        }
 
     async def _report_explanation_scope(
         self,
@@ -9809,9 +10208,31 @@ class RunLifecycle:
                 """
                 SELECT r.run_id, r.session_id, r.principal_id,
                        rr.result_kind,
-                       state.status AS result_state
+                       release.status AS release_status,
+                       release.revoked_at AS release_revoked_at,
+                       state.status AS result_state,
+                       EXISTS (
+                           SELECT 1
+                           FROM run newer_run
+                           JOIN run_result newer_result
+                             ON newer_result.run_id = newer_run.run_id
+                            AND newer_result.result_version =
+                                newer_run.result_version
+                           WHERE newer_run.session_id = r.session_id
+                             AND newer_result.result_kind = 'V1_FORMAL'
+                             AND newer_run.state = 'SUCCEEDED'
+                             AND (
+                                 newer_run.created_at,
+                                 newer_run.run_id
+                             ) > (
+                                 r.created_at,
+                                 r.run_id
+                             )
+                       ) AS superseded
                 FROM run r
                 JOIN run_result rr ON rr.run_id = r.run_id
+                JOIN release release
+                  ON release.release_id = rr.release_id
                 LEFT JOIN LATERAL (
                     SELECT status
                     FROM run_result_state_event event
@@ -9833,7 +10254,15 @@ class RunLifecycle:
             raise RunLifecycleError("PARENT_RESULT_FORBIDDEN")
         if row["result_kind"] != "V1_FORMAL":
             raise RunLifecycleError("PARENT_RESULT_INVALID")
-        if row["result_state"] not in (None, "ACTIVE"):
+        if (
+            row["release_status"] != "PUBLISHED"
+            or row["release_revoked_at"] is not None
+        ):
+            raise RunLifecycleError("RELEASE_REVOKED")
+        if (
+            row["result_state"] not in (None, "ACTIVE")
+            or bool(row["superseded"])
+        ):
             raise RunLifecycleError("PARENT_RESULT_STALE")
 
     async def _store_messages(

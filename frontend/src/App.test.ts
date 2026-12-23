@@ -1470,6 +1470,302 @@ describe("报告解释结构化结果", () => {
     );
     wrapper.unmount();
   });
+
+  it("恢复多轮解释卡并通过现有追问入口继续提交", async () => {
+    history.replaceState(
+      {},
+      "",
+      "/?session=session-multi&run=run-formal",
+    );
+    const formal = {
+      ...formalRunView(),
+      sessionId: "session-multi",
+    };
+    const firstExplanation = {
+      resultVersion: "result-explain-1",
+      parentResultVersion: "result-formal",
+      status: "ANSWERED",
+      blocks: [
+        {
+          kind: "SUMMARY",
+          text: "第一轮解释：中南大学 03专业组当前排在第一。",
+          factRefs: [],
+          evidenceIds: [],
+        },
+      ],
+      candidateRefs: ["candidate:1001|03"],
+      factRefs: [],
+      citations: [],
+      limitations: [],
+      suggestedFollowups: ["它的资格限制是什么？"],
+      suggestedActions: [],
+      degraded: false,
+      degradationReason: "",
+      answer: "第一轮解释：中南大学 03专业组当前排在第一。",
+    };
+    const secondExplanation = {
+      ...firstExplanation,
+      resultVersion: "result-explain-2",
+      blocks: [
+        {
+          kind: "SUMMARY",
+          text: "第二轮解释：当前章程没有确认该项限制。",
+          factRefs: [],
+          evidenceIds: ["evidence-policy-1"],
+        },
+      ],
+      citations: [
+        {
+          evidenceId: "evidence-policy-1",
+          evidenceType: "DOCUMENT",
+          label: "中南大学2025年招生章程",
+          sourceUri: "https://example.invalid/charter",
+          sectionPath: "第二章 > 录取规则",
+          releaseId: "rel_legacy_v1",
+          contentSha256: "a".repeat(64),
+          excerpt: "该专业组按投档成绩择优录取。",
+          applicableCandidateLabels: ["中南大学 03专业组"],
+        },
+      ],
+      answer: "第二轮解释：当前章程没有确认该项限制。",
+    };
+    const sessionPayload = {
+      summary: {
+        sessionId: "session-multi",
+        title: "物理类 612 分志愿方案",
+        latestRunId: "run-explain-2",
+        latestState: "SUCCEEDED",
+        latestResultKind: "EXPLAIN_RESULT",
+        runCount: 3,
+      },
+      messages: [
+        {
+          messageId: "message-question-1",
+          runId: "run-explain-1",
+          role: "USER",
+          kind: "TEXT",
+          content: "为什么中南大学03专业组排在前面？",
+        },
+        {
+          messageId: "message-explanation-1",
+          runId: "run-explain-1",
+          role: "ASSISTANT",
+          kind: "TEXT",
+          content: firstExplanation.answer,
+          metadata: {
+            explanation_result_version: "result-explain-1",
+          },
+          reportExplanation: firstExplanation,
+        },
+        {
+          messageId: "message-question-2",
+          runId: "run-explain-2",
+          role: "USER",
+          kind: "TEXT",
+          content: "它的资格限制是什么？",
+        },
+        {
+          messageId: "message-explanation-2",
+          runId: "run-explain-2",
+          role: "ASSISTANT",
+          kind: "TEXT",
+          content: secondExplanation.answer,
+          metadata: {
+            explanation_result_version: "result-explain-2",
+          },
+          reportExplanation: secondExplanation,
+        },
+      ],
+      runs: [
+        {
+          runId: "run-formal",
+          taskKind: "GENERATE_PLAN",
+          state: "SUCCEEDED",
+          stage: "FORMAL_READY",
+          resultVersion: "result-formal",
+          resultKind: "V1_FORMAL",
+        },
+        {
+          runId: "run-explain-1",
+          taskKind: "EXPLAIN_RESULT",
+          state: "SUCCEEDED",
+          stage: "EXPLAIN_READY",
+          resultVersion: "result-explain-1",
+          resultKind: "EXPLAIN_RESULT",
+        },
+        {
+          runId: "run-explain-2",
+          taskKind: "EXPLAIN_RESULT",
+          state: "SUCCEEDED",
+          stage: "EXPLAIN_READY",
+          resultVersion: "result-explain-2",
+          resultKind: "EXPLAIN_RESULT",
+        },
+      ],
+      profileFields:
+        waitingRunView().currentInterrupt.fields,
+    };
+    let conversationSubmitted = false;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/v1/sessions?limit=20") {
+          return jsonResponse({
+            sessions: [
+              {
+                sessionId: "session-multi",
+                title: "物理类 612 分志愿方案",
+                latestRunId: "run-explain-2",
+                latestState: "SUCCEEDED",
+                latestResultKind: "EXPLAIN_RESULT",
+                runCount: 3,
+              },
+            ],
+          });
+        }
+        if (url === "/v1/runs/run-formal") {
+          return jsonResponse(formal);
+        }
+        if (url === "/v1/runs/run-explain-2") {
+          return jsonResponse({
+            ...formal,
+            runId: "run-explain-2",
+            taskKind: "EXPLAIN_RESULT",
+            stage: "EXPLAIN_READY",
+            formalResult: undefined,
+            result: {
+              resultVersion: "result-explain-2",
+              resultKind: "EXPLAIN_RESULT",
+            },
+            conversationAnswer: secondExplanation.answer,
+            reportExplanation: secondExplanation,
+          });
+        }
+        if (
+          url ===
+          "/v1/account/global-health-prerequisite"
+        ) {
+          return jsonResponse(
+            globalHealthStatePayload("CONFIRMED_NONE"),
+          );
+        }
+        if (url === "/v1/sessions/session-multi") {
+          return jsonResponse(
+            conversationSubmitted
+              ? {
+                  ...sessionPayload,
+                  messages: [
+                    ...sessionPayload.messages,
+                    {
+                      messageId: "message-question-3",
+                      role: "USER",
+                      kind: "TEXT",
+                      content: "它的资格限制是什么？",
+                    },
+                    {
+                      messageId: "message-notice-3",
+                      role: "ASSISTANT",
+                      kind: "TEXT",
+                      content:
+                        "当前还有一条报告解释正在生成，请稍后再次提问。",
+                    },
+                  ],
+                }
+              : sessionPayload,
+          );
+        }
+        if (
+          url === "/v1/sessions/session-multi/messages" &&
+          init?.method === "POST"
+        ) {
+          conversationSubmitted = true;
+          return jsonResponse({
+            sessionId: "session-multi",
+            status: "explanation_in_progress",
+            assistantMessage:
+              "当前还有一条报告解释正在生成，请稍后再次提问。",
+          });
+        }
+        return jsonResponse({});
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const cards = wrapper.findAll(".report-explanation-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.text()).toContain("第一轮解释");
+    expect(cards[1]!.text()).toContain("第二轮解释");
+    expect(cards[1]!.text()).toContain("中南大学2025年招生章程");
+
+    await cards[1]!.get(".explanation-followup").trigger("click");
+    const textarea = wrapper.get(
+      'textarea[aria-label="输入消息"]',
+    );
+    expect((textarea.element as HTMLTextAreaElement).value).toBe(
+      "它的资格限制是什么？",
+    );
+    await textarea.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    const conversationCall = fetchMock.mock.calls.find(
+      ([input]) =>
+        String(input) === "/v1/sessions/session-multi/messages",
+    );
+    expect(conversationCall).toBeTruthy();
+    const body = JSON.parse(
+      conversationCall![1]!.body as string,
+    );
+    expect(body).toMatchObject({
+      parent_result_version: "result-formal",
+      message_text: "它的资格限制是什么？",
+    });
+    expect(
+      wrapper.findAll(".report-explanation-card"),
+    ).toHaveLength(2);
+    expect(wrapper.text()).toContain("正在生成");
+    wrapper.unmount();
+  });
+
+  it("旧父结果被替代时显示可读的拒绝提示", async () => {
+    history.replaceState({}, "", "/?run=run-formal");
+    const fallback = routeFetch({ run: formalRunView() });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/v1/sessions/session-1/messages") {
+          return new Response(
+            JSON.stringify({
+              message: "PARENT_RESULT_STALE",
+            }),
+            {
+              status: 409,
+              headers: {
+                "content-type": "application/json",
+              },
+            },
+          );
+        }
+        return fallback(input, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const textarea = wrapper.get(
+      'textarea[aria-label="输入消息"]',
+    );
+    await textarea.setValue("它的资格限制是什么？");
+    await textarea.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "当前报告已失效或被新版本替代",
+    );
+    wrapper.unmount();
+  });
 });
 
 function routeFetch({

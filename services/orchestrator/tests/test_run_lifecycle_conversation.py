@@ -1,9 +1,11 @@
 """服务端对话记录、历史列表与报告后解释。"""
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timezone
 from dataclasses import replace
 import hashlib
+import json
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
@@ -2000,6 +2002,1181 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             self.assertNotIn("不接受调剂", explanation.answer)
             self.assertEqual(len(model.answer_requests), 1)
 
+    async def test_follow_up_pronoun_binds_previous_candidate_and_limited_context(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                candidate_answer_draft("candidate.1001.03"),
+                candidate_answer_draft("candidate.1001.03"),
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="follow-up-context-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-follow-up-context",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-follow-up-context",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-follow-up-context",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="follow-up-context-first",
+        )
+        self.assertEqual(first.task_kind, "EXPLAIN_RESULT")
+        await lifecycle.run_due_work_once()
+        first_view = await lifecycle.GetRun(
+            principal_id="principal-follow-up-context",
+            run_id=first.run_id,
+        )
+        self.assertEqual(first_view.report_explanation.status, "ANSWERED")
+        restored = await lifecycle.GetSession(
+            principal_id="principal-follow-up-context",
+            session_id=parent.session_id,
+        )
+        restored_explanation = next(
+            message.explanation
+            for message in reversed(restored.messages)
+            if message.explanation is not None
+        )
+        self.assertIn(
+            "candidate:1001|03",
+            restored_explanation.candidate_refs,
+        )
+
+        second = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-follow-up-context",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="它的资格限制是什么？",
+            idempotency_key="follow-up-context-second",
+        )
+        self.assertEqual(second.task_kind, "EXPLAIN_RESULT")
+        self.assertIsNotNone(second.run_id)
+        self.assertNotEqual(second.run_id, first.run_id)
+        await lifecycle.run_due_work_once()
+
+        second_view = await lifecycle.GetRun(
+            principal_id="principal-follow-up-context",
+            run_id=second.run_id,
+        )
+        explanation = second_view.report_explanation
+        self.assertEqual(explanation.status, "ANSWERED")
+        self.assertIn("candidate:1001|03", explanation.candidate_refs)
+        self.assertEqual(len(model.plan_requests), 4)
+        self.assertEqual(len(model.answer_requests), 2)
+        plans_by_run: dict[str, int] = {}
+        for request in model.plan_requests:
+            plans_by_run[request.run_id] = (
+                plans_by_run.get(request.run_id, 0) + 1
+            )
+        self.assertEqual(
+            sorted(plans_by_run.values()),
+            [2, 2],
+        )
+
+        second_plan = model.plan_requests[2]
+        candidate_context = json.loads(
+            second_plan.candidate_context_json
+        )
+        self.assertEqual(candidate_context["status"], "RESOLVED")
+        self.assertEqual(
+            candidate_context["candidate_ref"],
+            "candidate:1001|03",
+        )
+        context = json.loads(
+            second_plan.conversation_context_json
+        )
+        self.assertEqual(
+            set(context),
+            {"recent_messages", "previous_explanation"},
+        )
+        self.assertEqual(
+            context["previous_explanation"]["candidate_refs"],
+            ["candidate:1001|03"],
+        )
+        self.assertIn(
+            "evidence:candidate:1001|03:probability",
+            context["previous_explanation"]["evidence_ids"],
+        )
+        self.assertEqual(
+            [item["role"] for item in context["recent_messages"]],
+            ["USER", "ASSISTANT"],
+        )
+        self.assertTrue(
+            all(
+                len(item["text"]) <= 300
+                for item in context["recent_messages"]
+            )
+        )
+        self.assertEqual(
+            model.answer_requests[1].conversation_context_json,
+            second_plan.conversation_context_json,
+        )
+
+    async def test_follow_up_pronoun_does_not_guess_without_previous_candidate(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(
+                ReportAnswerDraft(
+                    status="CLARIFICATION_REQUIRED",
+                    blocks=(
+                        ReportAnswerBlockDraft(
+                            kind="SUMMARY",
+                            text="请说明你关心的是报告结构还是风险。",
+                        ),
+                    ),
+                    limitations=(),
+                    suggested_followups=(),
+                ),
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="follow-up-no-candidate-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-follow-up-no-candidate",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-follow-up-no-candidate",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-follow-up-no-candidate",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="这份报告怎么看？",
+            idempotency_key="follow-up-no-candidate-first",
+        )
+        await lifecycle.run_due_work_once()
+        first_view = await lifecycle.GetRun(
+            principal_id="principal-follow-up-no-candidate",
+            run_id=first.run_id,
+        )
+        self.assertEqual(
+            first_view.report_explanation.status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertEqual(
+            first_view.report_explanation.candidate_refs,
+            (),
+        )
+
+        second = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-follow-up-no-candidate",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="它的资格限制是什么？",
+            idempotency_key="follow-up-no-candidate-second",
+        )
+        self.assertEqual(second.task_kind, "EXPLAIN_RESULT")
+        await lifecycle.run_due_work_once()
+
+        second_view = await lifecycle.GetRun(
+            principal_id="principal-follow-up-no-candidate",
+            run_id=second.run_id,
+        )
+        explanation = second_view.report_explanation
+        self.assertEqual(
+            explanation.status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertEqual(explanation.candidate_refs, ())
+        self.assertIn(
+            "上一轮报告解释没有明确引用",
+            explanation.answer,
+        )
+        self.assertEqual(len(model.plan_requests), 1)
+        self.assertEqual(len(model.answer_requests), 1)
+
+    async def test_follow_up_pronoun_requires_unique_previous_candidate(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_report_overview",
+                            arguments={"focus": "GENERAL"},
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(overview_answer_draft(),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="follow-up-ambiguous-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-follow-up-ambiguous",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-follow-up-ambiguous",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-follow-up-ambiguous",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="这份方案的风险和数据缺口是什么？",
+            idempotency_key="follow-up-ambiguous-first",
+        )
+        await lifecycle.run_due_work_once()
+        first_view = await lifecycle.GetRun(
+            principal_id="principal-follow-up-ambiguous",
+            run_id=first.run_id,
+        )
+        self.assertGreaterEqual(
+            len(first_view.report_explanation.candidate_refs),
+            2,
+        )
+
+        second = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-follow-up-ambiguous",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="它的资格限制是什么？",
+            idempotency_key="follow-up-ambiguous-second",
+        )
+        await lifecycle.run_due_work_once()
+        second_view = await lifecycle.GetRun(
+            principal_id="principal-follow-up-ambiguous",
+            run_id=second.run_id,
+        )
+        explanation = second_view.report_explanation
+        self.assertEqual(
+            explanation.status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertIn("多个匹配", explanation.answer)
+        self.assertEqual(len(model.plan_requests), 2)
+        self.assertEqual(len(model.answer_requests), 1)
+
+    async def test_consecutive_follow_ups_keep_only_limited_recent_context(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        plans = tuple(
+            plan
+            for _ in range(4)
+            for plan in (
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            )
+        )
+        model = ScriptedReportExplanationModel(
+            plans=plans,
+            answers=tuple(
+                candidate_answer_draft("candidate.1001.03")
+                for _ in range(4)
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="consecutive-follow-up-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-consecutive-follow-up",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-consecutive-follow-up",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        questions = (
+            "为什么中南大学03专业组排在前面？第一轮标记",
+            (
+                "为什么中南大学03专业组排在前面？"
+                + "乙" * 500
+            ),
+            "为什么中南大学03专业组排在前面？第三轮标记",
+            "它的资格限制是什么？",
+        )
+        run_ids = []
+        for index, question in enumerate(questions):
+            submission = await lifecycle.SubmitConversationMessage(
+                principal_id="principal-consecutive-follow-up",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text=question,
+                idempotency_key=f"consecutive-follow-up-{index}",
+            )
+            self.assertEqual(
+                submission.task_kind,
+                "EXPLAIN_RESULT",
+                index,
+            )
+            run_ids.append(submission.run_id)
+            await lifecycle.run_due_work_once()
+
+        self.assertEqual(len(set(run_ids)), 4)
+        self.assertEqual(len(model.plan_requests), 8)
+        self.assertEqual(len(model.answer_requests), 4)
+        plans_by_run: dict[str, int] = {}
+        for request in model.plan_requests:
+            plans_by_run[request.run_id] = (
+                plans_by_run.get(request.run_id, 0) + 1
+            )
+        self.assertEqual(
+            sorted(plans_by_run.values()),
+            [2, 2, 2, 2],
+        )
+
+        final_plan = model.plan_requests[6]
+        context = json.loads(
+            final_plan.conversation_context_json
+        )
+        self.assertEqual(
+            set(context),
+            {"recent_messages", "previous_explanation"},
+        )
+        self.assertEqual(len(context["recent_messages"]), 4)
+        texts = [
+            item["text"] for item in context["recent_messages"]
+        ]
+        self.assertTrue(all(len(text) <= 300 for text in texts))
+        self.assertFalse(any("第一轮标记" in text for text in texts))
+        self.assertTrue(any("第三轮标记" in text for text in texts))
+        self.assertFalse(
+            any("乙" * 350 in text for text in texts)
+        )
+        self.assertEqual(
+            context["previous_explanation"]["candidate_refs"],
+            ["candidate:1001|03"],
+        )
+        self.assertIn(
+            "evidence:candidate:1001|03:probability",
+            context["previous_explanation"]["evidence_ids"],
+        )
+        self.assertNotIn('"sections"', final_plan.conversation_context_json)
+        self.assertNotIn('"tool_results"', final_plan.conversation_context_json)
+        self.assertNotIn('"report"', final_plan.conversation_context_json)
+        self.assertEqual(
+            model.answer_requests[3].conversation_context_json,
+            final_plan.conversation_context_json,
+        )
+
+    async def test_same_session_allows_only_one_active_explanation_run(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=tuple(
+                plan
+                for _ in range(2)
+                for plan in (
+                    ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name="get_candidate_explanation_bundle",
+                                arguments={
+                                    "candidate_ref": "candidate:1001|03",
+                                },
+                            ),
+                        ),
+                    ),
+                    ReportToolPlan(action="READY_TO_ANSWER"),
+                )
+            ),
+            answers=tuple(
+                candidate_answer_draft("candidate.1001.03")
+                for _ in range(2)
+            ),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="active-explain-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-active-explain",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-active-explain",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        replies = await asyncio.gather(
+            lifecycle.SubmitConversationMessage(
+                principal_id="principal-active-explain",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="为什么中南大学03专业组排在前面？",
+                idempotency_key="active-explain-first",
+            ),
+            lifecycle.SubmitConversationMessage(
+                principal_id="principal-active-explain",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="为什么中南大学03专业组排在前面？",
+                idempotency_key="active-explain-second",
+            ),
+            return_exceptions=True,
+        )
+        self.assertFalse(
+            any(isinstance(item, Exception) for item in replies),
+            replies,
+        )
+        accepted = [
+            reply for reply in replies if reply.run_id is not None
+        ]
+        rejected = [
+            reply for reply in replies if reply.run_id is None
+        ]
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(
+            rejected[0].status,
+            "explanation_in_progress",
+        )
+        self.assertIn("正在生成", rejected[0].assistant_message)
+
+        session = await lifecycle.GetSession(
+            principal_id="principal-active-explain",
+            session_id=parent.session_id,
+        )
+        active_explanations = [
+            run
+            for run in session.runs
+            if run.task_kind == "EXPLAIN_RESULT"
+        ]
+        self.assertEqual(len(active_explanations), 1)
+        self.assertEqual(active_explanations[0].state, "QUEUED")
+
+        await lifecycle.run_due_work_once()
+        first_view = await lifecycle.GetRun(
+            principal_id="principal-active-explain",
+            run_id=accepted[0].run_id,
+        )
+        self.assertEqual(first_view.report_explanation.status, "ANSWERED")
+
+        third = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-active-explain",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="active-explain-third",
+        )
+        self.assertIsNotNone(third.run_id)
+        self.assertNotEqual(third.run_id, accepted[0].run_id)
+        await lifecycle.run_due_work_once()
+        third_view = await lifecycle.GetRun(
+            principal_id="principal-active-explain",
+            run_id=third.run_id,
+        )
+        self.assertEqual(third_view.report_explanation.status, "ANSWERED")
+
+    async def test_explanation_context_never_crosses_session_or_owner(
+        self,
+    ):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            SubmitRunCommand,
+        )
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(candidate_answer_draft("candidate.1001.03"),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="context-isolation-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent_a = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-context-a",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-context-a",
+            )
+        )
+        parent_a_result = await self.publish_candidate_formal(
+            parent_a.run_id,
+            parent_a.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-context-a",
+            session_id=parent_a.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_a_result,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="context-isolation-first",
+        )
+        await lifecycle.run_due_work_once()
+        self.assertEqual(
+            len(
+                (
+                    await lifecycle.GetRun(
+                        principal_id="principal-context-a",
+                        run_id=first.run_id,
+                    )
+                ).report_explanation.candidate_refs
+            ),
+            1,
+        )
+
+        parent_b = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-context-b",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-context-b",
+            )
+        )
+        parent_b_result = await self.publish_candidate_formal(
+            parent_b.run_id,
+            parent_b.session_id,
+        )
+        other_session = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-context-b",
+            session_id=parent_b.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_b_result,
+            message_text="它的资格限制是什么？",
+            idempotency_key="context-isolation-other-session",
+        )
+        self.assertEqual(
+            other_session.task_kind,
+            "EXPLAIN_RESULT",
+        )
+        await lifecycle.run_due_work_once()
+        other_view = await lifecycle.GetRun(
+            principal_id="principal-context-b",
+            run_id=other_session.run_id,
+        )
+        self.assertEqual(
+            other_view.report_explanation.status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertEqual(
+            other_view.report_explanation.candidate_refs,
+            (),
+        )
+        self.assertEqual(len(model.plan_requests), 2)
+        self.assertEqual(len(model.answer_requests), 1)
+
+        session_a_before = await lifecycle.GetSession(
+            principal_id="principal-context-a",
+            session_id=parent_a.session_id,
+        )
+        with self.assertRaises(RunLifecycleError) as other_owner:
+            await lifecycle.SubmitConversationMessage(
+                principal_id="principal-context-b",
+                session_id=parent_a.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_a_result,
+                message_text="为什么中南大学03专业组排在前面？",
+                idempotency_key="context-isolation-cross-owner",
+            )
+        self.assertEqual(
+            other_owner.exception.reason,
+            "PARENT_RESULT_NOT_FOUND",
+        )
+        with self.assertRaises(RunLifecycleError) as wrong_session:
+            await lifecycle.SubmitConversationMessage(
+                principal_id="principal-context-a",
+                session_id=parent_b.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_a_result,
+                message_text="为什么中南大学03专业组排在前面？",
+                idempotency_key="context-isolation-wrong-session",
+            )
+        self.assertEqual(
+            wrong_session.exception.reason,
+            "PARENT_RESULT_NOT_FOUND",
+        )
+        with self.assertRaises(RunLifecycleError) as other_session_read:
+            await lifecycle.GetSession(
+                principal_id="principal-context-b",
+                session_id=parent_a.session_id,
+            )
+        self.assertEqual(
+            other_session_read.exception.reason,
+            "SESSION_NOT_FOUND",
+        )
+        with self.assertRaises(RunLifecycleError) as other_run_read:
+            await lifecycle.GetRun(
+                principal_id="principal-context-b",
+                run_id=first.run_id,
+            )
+        self.assertEqual(
+            other_run_read.exception.reason,
+            "RUN_NOT_FOUND",
+        )
+        session_a_after = await lifecycle.GetSession(
+            principal_id="principal-context-a",
+            session_id=parent_a.session_id,
+        )
+        self.assertEqual(
+            len(session_a_after.runs),
+            len(session_a_before.runs),
+        )
+
+    async def test_stale_parent_rejects_follow_up_and_marks_history(
+        self,
+    ):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            SubmitRunCommand,
+        )
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(candidate_answer_draft("candidate.1001.03"),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="stale-parent-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-stale-parent",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-stale-parent",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-stale-parent",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="stale-parent-first",
+        )
+        await lifecycle.run_due_work_once()
+
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO run_result_state_event (
+                    result_version, status, reason
+                )
+                VALUES (
+                    %s, 'STALE', 'ADMISSION_DATA_REVISION_CHANGED'
+                )
+                """,
+                (parent_result_version,),
+            )
+        finally:
+            await conn.close()
+
+        session = await lifecycle.GetSession(
+            principal_id="principal-stale-parent",
+            session_id=parent.session_id,
+        )
+        history = next(
+            message.explanation
+            for message in reversed(session.messages)
+            if message.explanation is not None
+        )
+        self.assertTrue(history.degraded)
+        self.assertEqual(
+            history.degradation_reason,
+            "PARENT_RESULT_STALE",
+        )
+        self.assertTrue(
+            any(
+                "不能作为当前结论" in limitation
+                for limitation in history.limitations
+            )
+        )
+        explanation_run = await lifecycle.GetRun(
+            principal_id="principal-stale-parent",
+            run_id=first.run_id,
+        )
+        self.assertTrue(
+            explanation_run.report_explanation.degraded
+        )
+        self.assertEqual(
+            explanation_run.report_explanation.degradation_reason,
+            "PARENT_RESULT_STALE",
+        )
+
+        runs_before = len(session.runs)
+        with self.assertRaises(RunLifecycleError) as raised:
+            await lifecycle.SubmitConversationMessage(
+                principal_id="principal-stale-parent",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="它的资格限制是什么？",
+                idempotency_key="stale-parent-follow-up",
+            )
+        self.assertEqual(
+            raised.exception.reason,
+            "PARENT_RESULT_STALE",
+        )
+        session_after = await lifecycle.GetSession(
+            principal_id="principal-stale-parent",
+            session_id=parent.session_id,
+        )
+        self.assertEqual(len(session_after.runs), runs_before)
+
+    async def test_superseded_parent_result_is_not_used_for_follow_up(
+        self,
+    ):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            SubmitRunCommand,
+        )
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(candidate_answer_draft("candidate.1001.03"),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="superseded-parent-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        first_parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-superseded-parent",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-superseded-first",
+            )
+        )
+        first_parent_result = await self.publish_candidate_formal(
+            first_parent.run_id,
+            first_parent.session_id,
+        )
+        first_explanation = (
+            await lifecycle.SubmitConversationMessage(
+                principal_id="principal-superseded-parent",
+                session_id=first_parent.session_id,
+                profile=self.profile(),
+                parent_result_version=first_parent_result,
+                message_text="为什么中南大学03专业组排在前面？",
+                idempotency_key="superseded-first-explanation",
+            )
+        )
+        await lifecycle.run_due_work_once()
+
+        second_parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-superseded-parent",
+                session_id=first_parent.session_id,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-superseded-second",
+            )
+        )
+        second_parent_result = await self.publish_candidate_formal(
+            second_parent.run_id,
+            second_parent.session_id,
+        )
+        self.assertNotEqual(
+            second_parent_result,
+            first_parent_result,
+        )
+
+        session = await lifecycle.GetSession(
+            principal_id="principal-superseded-parent",
+            session_id=first_parent.session_id,
+        )
+        history = next(
+            message.explanation
+            for message in reversed(session.messages)
+            if message.explanation is not None
+        )
+        self.assertTrue(history.degraded)
+        self.assertEqual(
+            history.degradation_reason,
+            "PARENT_RESULT_STALE",
+        )
+        old_view = await lifecycle.GetRun(
+            principal_id="principal-superseded-parent",
+            run_id=first_explanation.run_id,
+        )
+        self.assertEqual(
+            old_view.report_explanation.degradation_reason,
+            "PARENT_RESULT_STALE",
+        )
+        with self.assertRaises(RunLifecycleError) as raised:
+            await lifecycle.SubmitConversationMessage(
+                principal_id="principal-superseded-parent",
+                session_id=first_parent.session_id,
+                profile=self.profile(),
+                parent_result_version=first_parent_result,
+                message_text="它的资格限制是什么？",
+                idempotency_key="superseded-parent-follow-up",
+            )
+        self.assertEqual(
+            raised.exception.reason,
+            "PARENT_RESULT_STALE",
+        )
+
+    async def test_revoked_release_rejects_follow_up_and_marks_history(
+        self,
+    ):
+        from app.run_lifecycle import (
+            RunLifecycle,
+            RunLifecycleError,
+            SubmitRunCommand,
+        )
+
+        release_id = await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(candidate_answer_draft("candidate.1001.03"),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="revoked-release-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-revoked-release",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-revoked-release",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        first = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-revoked-release",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="revoked-release-first",
+        )
+        await lifecycle.run_due_work_once()
+        await self.revoke_release(release_id)
+
+        session = await lifecycle.GetSession(
+            principal_id="principal-revoked-release",
+            session_id=parent.session_id,
+        )
+        history = next(
+            message.explanation
+            for message in reversed(session.messages)
+            if message.explanation is not None
+        )
+        self.assertTrue(history.degraded)
+        self.assertEqual(
+            history.degradation_reason,
+            "RELEASE_REVOKED",
+        )
+        self.assertTrue(
+            any(
+                "数据版本已撤销" in limitation
+                for limitation in history.limitations
+            )
+        )
+        explanation_run = await lifecycle.GetRun(
+            principal_id="principal-revoked-release",
+            run_id=first.run_id,
+        )
+        self.assertEqual(
+            explanation_run.report_explanation.degradation_reason,
+            "RELEASE_REVOKED",
+        )
+
+        with self.assertRaises(RunLifecycleError) as raised:
+            await lifecycle.SubmitConversationMessage(
+                principal_id="principal-revoked-release",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="它的资格限制是什么？",
+                idempotency_key="revoked-release-follow-up",
+            )
+        self.assertEqual(
+            raised.exception.reason,
+            "RELEASE_REVOKED",
+        )
+
+    async def test_queued_explanation_rechecks_parent_and_release_freshness(
+        self,
+    ):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        release_id = await self.seed_release()
+        model = ScriptedReportExplanationModel(plans=(), answers=())
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="queued-freshness-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+
+        stale_parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-queued-freshness",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-queued-stale",
+            )
+        )
+        stale_parent_result = await self.publish_candidate_formal(
+            stale_parent.run_id,
+            stale_parent.session_id,
+        )
+        stale_run = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-queued-freshness",
+            session_id=stale_parent.session_id,
+            profile=self.profile(),
+            parent_result_version=stale_parent_result,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="queued-stale-explanation",
+        )
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO run_result_state_event (
+                    result_version, status, reason
+                )
+                VALUES (
+                    %s, 'STALE', 'ADMISSION_DATA_REVISION_CHANGED'
+                )
+                """,
+                (stale_parent_result,),
+            )
+        finally:
+            await conn.close()
+        await lifecycle.run_due_work_once()
+        stale_view = await lifecycle.GetRun(
+            principal_id="principal-queued-freshness",
+            run_id=stale_run.run_id,
+        )
+        self.assertEqual(stale_view.state, "FAILED")
+        self.assertEqual(
+            stale_view.terminal_reason,
+            "PARENT_RESULT_STALE",
+        )
+        self.assertIsNone(stale_view.report_explanation)
+
+        revoked_parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-queued-freshness",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-queued-revoked",
+            )
+        )
+        revoked_parent_result = await self.publish_candidate_formal(
+            revoked_parent.run_id,
+            revoked_parent.session_id,
+        )
+        revoked_run = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-queued-freshness",
+            session_id=revoked_parent.session_id,
+            profile=self.profile(),
+            parent_result_version=revoked_parent_result,
+            message_text="为什么中南大学03专业组排在前面？",
+            idempotency_key="queued-revoked-explanation",
+        )
+        await self.revoke_release(release_id)
+        await lifecycle.run_due_work_once()
+        revoked_view = await lifecycle.GetRun(
+            principal_id="principal-queued-freshness",
+            run_id=revoked_run.run_id,
+        )
+        self.assertEqual(revoked_view.state, "FAILED")
+        self.assertEqual(
+            revoked_view.terminal_reason,
+            "RELEASE_REVOKED",
+        )
+        self.assertIsNone(revoked_view.report_explanation)
+        self.assertEqual(model.plan_requests, [])
+        self.assertEqual(model.answer_requests, [])
+
     async def test_candidate_explanation_blocks_tampered_answers(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
 
@@ -3721,18 +4898,32 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             parent_fields = build_profile_fields(
                 StructuredProfileInput(**parent["task_input"])
             )
+            revision_no = (
+                await (
+                    await conn.execute(
+                        """
+                        SELECT COALESCE(MAX(revision_no), 0) + 1
+                            AS next_revision
+                        FROM profile_revision
+                        WHERE session_id = %s
+                        """,
+                        (session_id,),
+                    )
+                ).fetchone()
+            )["next_revision"]
             await conn.execute(
                 """
                 INSERT INTO profile_revision (
                     profile_version, session_id, run_id, revision_no,
                     lifecycle, fields, confirmed_at
                 )
-                VALUES (%s, %s, %s, 1, 'CONFIRMED', %s, NOW())
+                VALUES (%s, %s, %s, %s, 'CONFIRMED', %s, NOW())
                 """,
                 (
                     profile_version,
                     session_id,
                     run_id,
+                    revision_no,
                     Jsonb(parent_fields),
                 ),
             )

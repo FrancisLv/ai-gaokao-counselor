@@ -902,6 +902,9 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
             "PARENT_RESULT_FORBIDDEN": grpc.StatusCode.PERMISSION_DENIED,
             "PARENT_RESULT_INVALID": grpc.StatusCode.FAILED_PRECONDITION,
             "PARENT_RESULT_STALE": grpc.StatusCode.FAILED_PRECONDITION,
+            "PARENT_RESULT_RELEASE_MISMATCH":
+                grpc.StatusCode.FAILED_PRECONDITION,
+            "EXPLAIN_RESULT_IN_PROGRESS": grpc.StatusCode.ABORTED,
             "SESSION_REQUIRED": grpc.StatusCode.INVALID_ARGUMENT,
             "SESSION_NOT_FOUND": grpc.StatusCode.NOT_FOUND,
             "RESULT_NOT_FOUND": grpc.StatusCode.NOT_FOUND,

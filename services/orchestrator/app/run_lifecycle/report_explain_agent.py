@@ -112,6 +112,17 @@ _POLICY_UNAVAILABLE_SUMMARY = (
 _POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION = (
     "部分政策证据检索调用暂不可用。"
 )
+_CONTEXT_REFERENCE_PATTERN = re.compile(
+    r"(?<!其)它(?:们)?|这所学校|这所大学|这个学校|"
+    r"这所院校|这个院校|该校|该院校|那个学校|那个大学|"
+    r"这个专业组|该专业组|那个专业组|这个组|该组|"
+    r"上述(?:学校|院校|专业组|证据)|"
+    r"刚才(?:提到|说|回答)的|上一条|前一条|"
+    r"这条证据|那条证据|该证据"
+)
+_CONTEXT_MESSAGE_LIMIT = 4
+_CONTEXT_MESSAGE_TEXT_LIMIT = 300
+_CONTEXT_REFERENCE_LIMIT = 8
 
 
 class ReportExplainUnavailable(RuntimeError):
@@ -168,6 +179,7 @@ class ReportPlanRequest:
     previous_tool_calls_json: str
     tool_results_json: str
     candidate_context_json: str
+    conversation_context_json: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +191,7 @@ class ReportAnswerRequest:
     parent_result_version: str
     question: str
     facts_json: str
+    conversation_context_json: str
 
 
 class ReportExplanationModel(Protocol):
@@ -207,6 +220,33 @@ class ReportOverviewFact:
     text: str
     evidence_ids: tuple[str, ...] = ()
     candidate_refs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ReportConversationContext:
+    recent_messages: tuple[tuple[str, str], ...] = ()
+    previous_candidate_refs: tuple[str, ...] = ()
+    previous_evidence_ids: tuple[str, ...] = ()
+
+    def to_json(self) -> str:
+        payload = {
+            "recent_messages": [
+                {"role": role, "text": text}
+                for role, text in self.recent_messages
+            ],
+            "previous_explanation": {
+                "candidate_refs": list(
+                    self.previous_candidate_refs
+                ),
+                "evidence_ids": list(self.previous_evidence_ids),
+            },
+        }
+        return json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +325,7 @@ class CandidateResolution:
     candidate_refs: tuple[str, ...] = ()
     candidate_labels: tuple[str, ...] = ()
     university_code: str = ""
+    reason_code: str = ""
 
     def context_json(self) -> str:
         if self.status == "RESOLVED":
@@ -796,6 +837,9 @@ class GrpcReportExplanationModel:
                     "candidate_context_json": (
                         request.candidate_context_json
                     ),
+                    "conversation_context_json": (
+                        request.conversation_context_json
+                    ),
                 },
             ),
             metadata=(("x-principal-id", request.principal_id),),
@@ -845,6 +889,9 @@ class GrpcReportExplanationModel:
                         request.parent_result_version
                     ),
                     "facts_json": request.facts_json,
+                    "conversation_context_json": (
+                        request.conversation_context_json
+                    ),
                 },
             ),
             metadata=(("x-principal-id", request.principal_id),),
@@ -915,6 +962,7 @@ class ReportExplanationAgent:
         scope: Mapping[str, str],
         eligibility_artifact: Mapping[str, Any] | None = None,
         applicable_as_of: date | None = None,
+        conversation_context: Mapping[str, Any] | None = None,
     ) -> ReportExplanationOutcome:
         fallback = lambda reason: build_deterministic_report_explanation(
             result_version=result_version,
@@ -924,11 +972,22 @@ class ReportExplanationAgent:
             degraded=True,
             degradation_reason=reason,
         )
+        conversation_memory = _normalize_conversation_context(
+            conversation_context
+        )
+        conversation_context_json = conversation_memory.to_json()
         candidate_resolution = _resolve_candidate_question(
             question,
             parent_payload,
+            previous_candidate_refs=(
+                conversation_memory.previous_candidate_refs
+            ),
         )
-        if candidate_resolution.status in {"AMBIGUOUS", "NOT_FOUND"}:
+        if candidate_resolution.status in {
+            "AMBIGUOUS",
+            "NOT_FOUND",
+            "CONTEXT_UNRESOLVED",
+        }:
             return ReportExplanationOutcome(
                 payload=_candidate_clarification_payload(
                     result_version=result_version,
@@ -997,6 +1056,7 @@ class ReportExplanationAgent:
             "release_id": release_id,
             "parent_result_version": str(parent_result_version),
             "question": question,
+            "conversation_context_json": conversation_context_json,
         }
 
         async def plan_node(state: _GraphState) -> _GraphState:
@@ -1587,6 +1647,8 @@ def _candidate_entries(
 def _resolve_candidate_question(
     question: str,
     payload: Mapping[str, Any],
+    *,
+    previous_candidate_refs: Sequence[str] = (),
 ) -> CandidateResolution:
     entries = _candidate_entries(payload)
     report_names = {
@@ -1639,7 +1701,45 @@ def _resolve_candidate_question(
     )
     explicit_group = bool(group_matches)
     if not explicit_school and not explicit_group:
-        return CandidateResolution(status="NOT_REQUIRED")
+        if not question_refers_to_previous_report_context(question):
+            return CandidateResolution(status="NOT_REQUIRED")
+        entries_by_ref = {
+            entry["candidate_ref"]: entry for entry in entries
+        }
+        retained = _unique_entries(
+            [
+                entries_by_ref[reference]
+                for reference in _unique(previous_candidate_refs)
+                if reference in entries_by_ref
+            ]
+        )
+        if not retained:
+            return CandidateResolution(
+                status="CONTEXT_UNRESOLVED",
+                reason_code=(
+                    "PREVIOUS_CANDIDATE_NOT_FOUND"
+                    if previous_candidate_refs
+                    else "NO_PREVIOUS_CANDIDATE"
+                ),
+            )
+        if len(retained) == 1:
+            item = retained[0]
+            return CandidateResolution(
+                status="RESOLVED",
+                candidate_ref=item["candidate_ref"],
+                candidate_refs=(item["candidate_ref"],),
+                candidate_labels=(item["label"],),
+                university_code=item["university_code"],
+            )
+        return CandidateResolution(
+            status="AMBIGUOUS",
+            candidate_refs=tuple(
+                entry["candidate_ref"] for entry in retained
+            ),
+            candidate_labels=tuple(
+                entry["label"] for entry in retained
+            ),
+        )
     if unknown_universities or unknown_codes:
         if school_matches:
             return CandidateResolution(
@@ -1703,7 +1803,23 @@ def _candidate_clarification_payload(
     parent_result_version: UUID,
     resolution: CandidateResolution,
 ) -> dict[str, Any]:
-    if resolution.status == "AMBIGUOUS":
+    if resolution.status == "CONTEXT_UNRESOLVED":
+        summary = (
+            "上一轮引用的院校专业组已不属于当前报告，"
+            "请重新说明要询问的院校专业组。"
+            if resolution.reason_code == "PREVIOUS_CANDIDATE_NOT_FOUND"
+            else "上一轮报告解释没有明确引用可继续追问的院校专业组，"
+            "请说明具体学校或专业组。"
+        )
+        blocks = [
+            {
+                "kind": "SUMMARY",
+                "text": summary,
+                "fact_refs": [],
+                "evidence_ids": [],
+            }
+        ]
+    elif resolution.status == "AMBIGUOUS":
         summary = (
             "当前报告中有多个匹配的院校专业组，请明确学校、"
             "院校代码或专业组。"
@@ -2944,6 +3060,39 @@ def _policy_degradation_limitation(reason: str) -> str:
     if reason.startswith("RERANK_"):
         return "政策证据重排暂不可用，本次按基础检索顺序展示。"
     return "政策检索部分能力降级，本次仅使用可用证据。"
+
+
+def question_refers_to_previous_report_context(question: str) -> bool:
+    return _CONTEXT_REFERENCE_PATTERN.search(question) is not None
+
+
+def _normalize_conversation_context(
+    value: Mapping[str, Any] | None,
+) -> ReportConversationContext:
+    raw = _mapping(value)
+    previous = _mapping(raw.get("previous_explanation"))
+    messages: list[tuple[str, str]] = []
+    records = _mapping_sequence(raw.get("recent_messages"))
+    for item in records[-_CONTEXT_MESSAGE_LIMIT:]:
+        role = str(item.get("role") or "").strip().upper()
+        text = str(item.get("text") or "").strip()
+        if role not in {"USER", "ASSISTANT"} or not text:
+            continue
+        if len(text) > _CONTEXT_MESSAGE_TEXT_LIMIT:
+            limit = _CONTEXT_MESSAGE_TEXT_LIMIT - 1
+            text = text[:limit] + "…"
+        messages.append((role, text))
+    candidate_refs = _string_tuple(
+        previous.get("candidate_refs")
+    )[:_CONTEXT_REFERENCE_LIMIT]
+    evidence_ids = _string_tuple(
+        previous.get("evidence_ids")
+    )[:_CONTEXT_REFERENCE_LIMIT]
+    return ReportConversationContext(
+        recent_messages=tuple(messages),
+        previous_candidate_refs=candidate_refs,
+        previous_evidence_ids=evidence_ids,
+    )
 
 
 def _question_requires_policy_evidence(question: str) -> bool:
