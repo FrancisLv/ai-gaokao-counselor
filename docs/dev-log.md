@@ -14302,6 +14302,17 @@ policy、不部署服务，也不修改已签核 v0.6.0 与现行 v3 ACTIVE poli
 - `v0.8.0` fixture 仍为 43/43 通过；`make py-check py-test` 583 项通过，34 项真实库
   测试按离线模式跳过；`git diff --check` 通过。
 
+### 部署
+
+- 修复提交为 `ef935db`，已快进同步到持久验收目录
+  `/Users/francis/Code/ai-gaokao-counselor-acceptance`，并重启
+  `charter-extract-worker`。验收目录确认已包含 `scope_parent_lead_in` 和
+  `art-special-majors-2025-12-v2`。
+- 部署前用户重新上传的保定学院批次 `767fdb83…` 由旧进程处理，结果仍是旧版行为；
+  部署后已将其清理，供用户用新进程重新上传验收。
+- 本次未切换 ACTIVE policy；当前仍为
+  `rule_extract_2025_c4_v1_scope_v4_enabled_20261222`。
+
 ## 451. 定向清理保定学院 2025 年招生章程与抽取规则
 
 **日期与范围**：2026-12-23。按 Francis 要求清理验收库
@@ -14342,3 +14353,14 @@ rollout policy。
 - 当前 ACTIVE policy 仍为
   `rule_extract_2025_c4_v1_scope_v4_enabled_20261222`，无在途抽取批次；可在
   `http://127.0.0.1:5173/admin/materials.html` 重新上传保定学院 2025 年章程。
+
+### 部署后的二次清理
+
+- 部署修复前，用户再次上传的保定学院章程创建了修订版
+  `c2d23b26-4b92-42bf-aa35-d900046e460b` 和旧代码批次
+  `767fdb83-27f7-4c8f-9c0f-67a28577b394`。部署完成后再次备份并清理该尝试：
+  - 备份：`/private/tmp/ai-gaokao-baoding-cleanup-20261223/pre-cleanup-reupload.dump`
+  - 新章程文件移至
+    `/private/tmp/ai-gaokao-baoding-cleanup-20261223/removed/0b99534557cfe6ba0aa30b3e7bd788d5cf2b7ca9342d5fdcc88cc93ad3990cc8-reupload.txt`
+- 复查确认保定学院章程身份、修订版、导入、批次、来源单元均为 0，保留 6 条招生计划；
+  worker 以更新后的代码恢复运行。
