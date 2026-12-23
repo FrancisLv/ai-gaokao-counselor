@@ -29,6 +29,55 @@ REEXTRACTION_DISPOSITION_SOURCE = "MODEL_SOURCE_UNIT_REEXTRACT_V1"
 SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION = "SOURCE_UNIT_REEXTRACT_V1"
 
 
+def semantic_group_summary(
+    members: list[Mapping[str, Any]],
+    *,
+    preferred_candidate_id: str = "",
+) -> dict[str, Any] | None:
+    if not members:
+        return None
+    ordered = sorted(
+        members,
+        key=lambda item: (
+            int(item.get("source_priority", 1)),
+            int(item.get("ordinal", 0)),
+            str(item.get("candidate_id") or ""),
+        ),
+    )
+    minimum_priority = int(
+        ordered[0].get("source_priority", 1)
+    )
+    representative = next(
+        (
+            item
+            for item in ordered
+            if str(item.get("candidate_id") or "")
+            == preferred_candidate_id
+            and int(item.get("source_priority", 1))
+            == minimum_priority
+        ),
+        ordered[0],
+    )
+    evidence_count = sum(
+        max(0, int(item.get("evidence_count", 0)))
+        for item in ordered
+    )
+    if evidence_count < 1:
+        raise ValueError("RULE_SEMANTIC_GROUP_EVIDENCE_MISSING")
+    return {
+        "representative_candidate_id": str(
+            representative.get("candidate_id") or ""
+        ),
+        "representative_rule_template_id": (
+            str(representative.get("rule_template_id") or "")
+            or None
+        ),
+        "source_priority": minimum_priority,
+        "merged_candidate_count": len(ordered),
+        "merged_evidence_count": evidence_count,
+    }
+
+
 def _write_disposition_revision(
     conn,
     *,
@@ -1161,7 +1210,8 @@ def persist_source_unit_reextraction(
                 (job["job_id"],),
             ).fetchall()
         )
-        if set(frozen_unit_ids) != requested_set:
+        frozen_unit_set = set(frozen_unit_ids)
+        if not requested_set.issubset(frozen_unit_set):
             raise ValueError("REEXTRACTION_JOB_UNIT_SET_MISMATCH")
 
         result_templates = tuple(
@@ -1180,26 +1230,42 @@ def persist_source_unit_reextraction(
             error_code="REEXTRACTION_RULE_TEMPLATE_MISSING",
         )
 
+        retired_members = conn.execute(
+            """
+            SELECT DISTINCT mapped.candidate_id::text,
+                            member.semantic_rule_id,
+                            semantic.representative_candidate_id::text
+                                AS previous_representative_id
+            FROM rule_source_unit_candidate mapped
+            JOIN rule_extraction_semantic_member member
+              ON member.batch_id = mapped.batch_id
+             AND member.candidate_id = mapped.candidate_id
+             AND member.active
+            JOIN rule_extraction_semantic_rule semantic
+              ON semantic.batch_id = member.batch_id
+             AND semantic.semantic_rule_id = member.semantic_rule_id
+             AND semantic.status = 'CURRENT'
+            WHERE mapped.batch_id = %s::uuid
+              AND mapped.active
+              AND mapped.unit_id = ANY(%s::text[])
+            """,
+            (job["batch_id"], list(requested)),
+        ).fetchall()
+        retired_candidate_ids = sorted(
+            {
+                str(row["candidate_id"])
+                for row in retired_members
+            }
+        )
         old_groups = {
             str(row["semantic_rule_id"])
-            for row in conn.execute(
-                """
-                SELECT DISTINCT member.semantic_rule_id
-                FROM rule_source_unit_candidate mapped
-                JOIN rule_extraction_semantic_member member
-                  ON member.batch_id = mapped.batch_id
-                 AND member.candidate_id = mapped.candidate_id
-                 AND member.active
-                JOIN rule_extraction_semantic_rule semantic
-                  ON semantic.batch_id = member.batch_id
-                 AND semantic.semantic_rule_id = member.semantic_rule_id
-                 AND semantic.status = 'CURRENT'
-                WHERE mapped.batch_id = %s::uuid
-                  AND mapped.active
-                  AND mapped.unit_id = ANY(%s::text[])
-                """,
-                (job["batch_id"], list(requested)),
-            ).fetchall()
+            for row in retired_members
+        }
+        previous_representatives = {
+            str(row["semantic_rule_id"]): str(
+                row["previous_representative_id"] or ""
+            )
+            for row in retired_members
         }
         conn.execute(
             """
@@ -1213,7 +1279,7 @@ def persist_source_unit_reextraction(
             """,
             (job["job_id"], job["batch_id"], list(requested)),
         )
-        for semantic_rule_id in sorted(old_groups):
+        if retired_candidate_ids:
             conn.execute(
                 """
                 UPDATE rule_extraction_semantic_member
@@ -1221,27 +1287,20 @@ def persist_source_unit_reextraction(
                     retired_job_id = %s::uuid,
                     retired_at = clock_timestamp()
                 WHERE batch_id = %s::uuid
-                  AND semantic_rule_id = %s
+                  AND candidate_id = ANY(%s::uuid[])
                   AND active
                 """,
-                (job["job_id"], job["batch_id"], semantic_rule_id),
-            )
-            conn.execute(
-                """
-                UPDATE rule_extraction_semantic_rule
-                SET status = 'RETIRED',
-                    retired_job_id = %s::uuid,
-                    retired_at = clock_timestamp()
-                WHERE batch_id = %s::uuid
-                  AND semantic_rule_id = %s
-                """,
-                (job["job_id"], job["batch_id"], semantic_rule_id),
+                (
+                    job["job_id"],
+                    job["batch_id"],
+                    retired_candidate_ids,
+                ),
             )
 
         candidate_ids_by_ref: dict[str, str] = {}
         candidate_priority_by_ref: dict[str, int] = {}
         inserted_candidate_ids: list[str] = []
-        for unit_id in frozen_unit_ids:
+        for unit_id in requested:
             unit = unit_by_id[unit_id]
             outcome = outcome_by_unit[unit_id]
             _write_disposition_revision(
@@ -1324,13 +1383,22 @@ def persist_source_unit_reextraction(
                 )
                 inserted_candidate_ids.append(candidate_id)
 
-        _persist_semantic_groups(
+        persisted_semantic_groups = _persist_semantic_groups(
             conn,
             batch_id=job["batch_id"],
             doc_id=doc_id,
             groups=getattr(result, "semantic_rules", ()),
             candidate_ids_by_ref=candidate_ids_by_ref,
             candidate_priority_by_ref=candidate_priority_by_ref,
+            retired_job_id=job["job_id"],
+        )
+        _reconcile_semantic_groups(
+            conn,
+            batch_id=job["batch_id"],
+            semantic_rule_ids=(
+                old_groups | persisted_semantic_groups
+            ),
+            preferred_candidates=previous_representatives,
             retired_job_id=job["job_id"],
         )
 
@@ -1442,6 +1510,7 @@ def persist_source_unit_reextraction(
                 for template in result_templates
             ),
             "requested_unit_ids": list(frozen_unit_ids),
+            "updated_unit_ids": list(requested),
             "reextraction_contract_version": (
                 SOURCE_UNIT_REEXTRACT_CONTRACT_VERSION
             ),
@@ -1736,7 +1805,8 @@ def _persist_semantic_groups(
     candidate_ids_by_ref: dict[str, str],
     candidate_priority_by_ref: dict[str, int],
     retired_job_id: str | None = None,
-) -> None:
+) -> set[str]:
+    persisted_semantic_rule_ids: set[str] = set()
     for group in groups:
         member_refs = [
             str(ref)
@@ -1779,23 +1849,6 @@ def _persist_semantic_groups(
         persisted_semantic_rule_id = str(group["semantic_rule_id"])
         if existing:
             persisted_semantic_rule_id = str(existing["semantic_rule_id"])
-            if retired_job_id:
-                conn.execute(
-                    """
-                    UPDATE rule_extraction_semantic_member
-                    SET active = FALSE,
-                        retired_job_id = %s::uuid,
-                        retired_at = clock_timestamp()
-                    WHERE batch_id = %s::uuid
-                      AND semantic_rule_id = %s
-                      AND active
-                    """,
-                    (
-                        retired_job_id,
-                        batch_id,
-                        persisted_semantic_rule_id,
-                    ),
-                )
             conn.execute(
                 """
                 UPDATE rule_extraction_semantic_rule
@@ -1873,6 +1926,22 @@ def _persist_semantic_groups(
                     int(group["merged_evidence_count"]),
                 ),
             )
+        ordinal_offset = 0
+        if existing and retired_job_id:
+            existing_ordinals = conn.execute(
+                """
+                SELECT COALESCE(MAX(ordinal) + 1, 0)::int
+                    AS next_ordinal
+                FROM rule_extraction_semantic_member
+                WHERE batch_id = %s::uuid
+                  AND semantic_rule_id = %s
+                  AND active
+                """,
+                (batch_id, persisted_semantic_rule_id),
+            ).fetchone()
+            ordinal_offset = int(
+                existing_ordinals["next_ordinal"] or 0
+            )
         for ordinal, (member_ref, candidate_id) in enumerate(
             zip(member_refs, member_ids)
         ):
@@ -1899,6 +1968,115 @@ def _persist_semantic_groups(
                     persisted_semantic_rule_id,
                     candidate_id,
                     candidate_priority,
-                    ordinal,
+                    ordinal + ordinal_offset,
                 ),
             )
+        persisted_semantic_rule_ids.add(
+            persisted_semantic_rule_id
+        )
+    return persisted_semantic_rule_ids
+
+
+def _reconcile_semantic_groups(
+    conn,
+    *,
+    batch_id: str,
+    semantic_rule_ids: set[str],
+    preferred_candidates: Mapping[str, str] | None = None,
+    retired_job_id: str,
+) -> None:
+    for semantic_rule_id in sorted(semantic_rule_ids):
+        rule = conn.execute(
+            """
+            SELECT representative_candidate_id::text
+            FROM rule_extraction_semantic_rule
+            WHERE batch_id = %s::uuid
+              AND semantic_rule_id = %s
+            FOR UPDATE
+            """,
+            (batch_id, semantic_rule_id),
+        ).fetchone()
+        if rule is None:
+            continue
+        members = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT member.candidate_id::text,
+                       member.source_priority,
+                       member.ordinal,
+                       candidate.rule_template_id,
+                       CASE
+                           WHEN jsonb_typeof(
+                               candidate.normalized_rule -> 'evidence'
+                           ) = 'array'
+                           THEN jsonb_array_length(
+                               candidate.normalized_rule -> 'evidence'
+                           )
+                           ELSE 0
+                       END AS evidence_count
+                FROM rule_extraction_semantic_member member
+                JOIN rule_extraction_candidate candidate
+                  ON candidate.batch_id = member.batch_id
+                 AND candidate.candidate_id = member.candidate_id
+                WHERE member.batch_id = %s::uuid
+                  AND member.semantic_rule_id = %s
+                  AND member.active
+                ORDER BY member.source_priority,
+                         member.ordinal,
+                         member.candidate_id
+                """,
+                (batch_id, semantic_rule_id),
+            ).fetchall()
+        ]
+        summary = semantic_group_summary(
+            members,
+            preferred_candidate_id=(
+                (preferred_candidates or {}).get(
+                    semantic_rule_id,
+                    "",
+                )
+                or str(rule["representative_candidate_id"] or "")
+            ),
+        )
+        if summary is None:
+            conn.execute(
+                """
+                UPDATE rule_extraction_semantic_rule
+                SET status = 'RETIRED',
+                    retired_job_id = %s::uuid,
+                    retired_at = clock_timestamp()
+                WHERE batch_id = %s::uuid
+                  AND semantic_rule_id = %s
+                """,
+                (
+                    retired_job_id,
+                    batch_id,
+                    semantic_rule_id,
+                ),
+            )
+            continue
+        conn.execute(
+            """
+            UPDATE rule_extraction_semantic_rule
+            SET representative_candidate_id = %s::uuid,
+                representative_rule_template_id = %s,
+                source_priority = %s,
+                merged_candidate_count = %s,
+                merged_evidence_count = %s,
+                status = 'CURRENT',
+                retired_job_id = NULL,
+                retired_at = NULL
+            WHERE batch_id = %s::uuid
+              AND semantic_rule_id = %s
+            """,
+            (
+                summary["representative_candidate_id"],
+                summary["representative_rule_template_id"],
+                summary["source_priority"],
+                summary["merged_candidate_count"],
+                summary["merged_evidence_count"],
+                batch_id,
+                semantic_rule_id,
+            ),
+        )

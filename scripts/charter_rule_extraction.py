@@ -135,9 +135,9 @@ from charter_rule_source_units import (
     inventory_hard_cues,
 )
 from charter_clause_context import (
-    CLAUSE_CONTEXT_GROUPING_VERSION,
     ClauseContext,
     build_clause_contexts,
+    validate_clause_context_input,
 )
 from charter_rule_templates import (
     derive_candidate_rule_template,
@@ -3031,62 +3031,21 @@ class SourceUnitCharterRuleExtraction:
             request.policy.clause_context_max_input_chars,
         )
         for context in frozen_contexts:
-            if (
-                context.grouping_version
-                != CLAUSE_CONTEXT_GROUPING_VERSION
-            ):
-                raise RuleReextractionContextError(
-                    "REEXTRACTION_CONTEXT_GROUPING_VERSION_MISMATCH"
+            try:
+                validate_clause_context_input(
+                    context,
+                    units_by_id=units_by_id,
+                    max_input_chars=max_input_chars,
+                    error_prefix="REEXTRACTION_CONTEXT",
                 )
-            if sha256_text(context.text) != context.text_sha256:
+            except ValueError as exc:
                 raise RuleReextractionContextError(
-                    "REEXTRACTION_CONTEXT_TEXT_HASH_MISMATCH:"
-                    + context.context_id
-                )
-            if len(context.text) > max_input_chars:
-                raise RuleReextractionContextError(
-                    "REEXTRACTION_CONTEXT_INPUT_LIMIT_EXCEEDED:"
-                    + context.context_id
-                )
+                    str(exc)
+                ) from exc
             members_by_id = {
                 member.unit_id: member
                 for member in context.members
             }
-            for member in context.members:
-                unit = units_by_id.get(member.unit_id)
-                if unit is None:
-                    raise RuleReextractionContextError(
-                        "REEXTRACTION_CONTEXT_UNIT_UNKNOWN:"
-                        + member.unit_id
-                    )
-                if (
-                    unit.start != member.start
-                    or unit.end != member.end
-                    or unit.text != member.text
-                    or unit.text_sha256 != member.text_sha256
-                ):
-                    raise RuleReextractionContextError(
-                        "REEXTRACTION_CONTEXT_MEMBER_MISMATCH:"
-                        + member.unit_id
-                    )
-                if member.state not in {"OPEN", "LOCKED"}:
-                    raise RuleReextractionContextError(
-                        "REEXTRACTION_CONTEXT_STATE_INVALID:"
-                        + member.unit_id
-                    )
-                if (
-                    member.relative_start < 0
-                    or member.relative_end
-                    > len(context.text)
-                    or context.text[
-                        member.relative_start : member.relative_end
-                    ]
-                    != member.text
-                ):
-                    raise RuleReextractionContextError(
-                        "REEXTRACTION_CONTEXT_MEMBER_OFFSET_MISMATCH:"
-                        + member.unit_id
-                    )
             owned_ids = (
                 set(context.owned_member_ids)
                 if context.owned_member_ids
@@ -3141,16 +3100,38 @@ class SourceUnitCharterRuleExtraction:
         outcomes: list[RuleUnitOutcome] = []
         candidates: list[dict[str, Any]] = []
         for context, target_units in selected:
-            context_outcomes, context_candidates = (
-                self._extract_complete_batch(
+            job_budget = _SharedJobAttemptBudget(
+                attempts=0,
+                limit=source_unit_model_attempt_limit(
+                    request.policy,
+                    len(target_units),
+                ),
+            )
+            batch_budget = _OriginalBatchAttemptBudget(
+                job_budget=job_budget,
+                batch_limit=source_unit_batch_attempt_limit(
+                    request.policy,
+                    len(target_units),
+                ),
+                unit_limit=source_unit_attempt_limit(
+                    request.policy,
+                    len(target_units),
+                ),
+            )
+            (
+                context_outcomes,
+                context_candidates,
+                _,
+            ) = (
+                self._extract_batch(
                     request,
                     target_units,
                     snapshot,
                     depth=0,
-                    attempt_count=1,
-                    unit_attempts={},
                     previous_context="",
+                    budget=batch_budget,
                     clause_contexts=(context,),
+                    strict_unit_contract=True,
                 )
             )
             outcomes.extend(context_outcomes)
@@ -7812,6 +7793,7 @@ class SourceUnitCharterRuleExtraction:
         clause_contexts: tuple[
             RuleModelClauseContextInput, ...
         ] = (),
+        strict_unit_contract: bool = False,
     ) -> tuple[
         list[RuleUnitOutcome],
         list[dict[str, Any]],
@@ -7867,6 +7849,7 @@ class SourceUnitCharterRuleExtraction:
                         max_output_tokens=resolved_max_output_tokens,
                         validation_feedback=resolved_validation_feedback,
                         clause_contexts=clause_contexts,
+                        strict_unit_contract=strict_unit_contract,
                     )
                 )
                 return (
@@ -7947,6 +7930,15 @@ class SourceUnitCharterRuleExtraction:
                 continue
             except RuleModelRecoverableError as exc:
                 code = str(getattr(exc, "code", "RULE_MODEL_RECOVERABLE_ERROR"))
+                if strict_unit_contract and (
+                    isinstance(exc, RuleUnitSetMismatch)
+                    or code
+                    in {
+                        "RULE_UNIT_UNKNOWN",
+                        "RULE_UNIT_LOCKED",
+                    }
+                ):
+                    raise
                 if (
                     isinstance(exc, RulePartialModelOutput)
                     and len(units) > 1
@@ -8054,6 +8046,7 @@ class SourceUnitCharterRuleExtraction:
                                     )
                                 ),
                                 clause_contexts=clause_contexts,
+                                strict_unit_contract=strict_unit_contract,
                             )
                             outcomes_by_id.update(
                                 {
@@ -8148,6 +8141,7 @@ class SourceUnitCharterRuleExtraction:
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
                             clause_contexts=clause_contexts,
+                            strict_unit_contract=strict_unit_contract,
                         )
                         outcomes_by_id.update(
                             {
@@ -8219,6 +8213,7 @@ class SourceUnitCharterRuleExtraction:
                                 )
                             ),
                             clause_contexts=clause_contexts,
+                            strict_unit_contract=strict_unit_contract,
                         )
                         outcomes_by_id.update(
                             {
@@ -8298,6 +8293,7 @@ class SourceUnitCharterRuleExtraction:
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
                             clause_contexts=clause_contexts,
+                            strict_unit_contract=strict_unit_contract,
                         )
                     )
                     right_outcomes, right_candidates, budget = (
@@ -8314,6 +8310,7 @@ class SourceUnitCharterRuleExtraction:
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
                             clause_contexts=clause_contexts,
+                            strict_unit_contract=strict_unit_contract,
                         )
                     )
                     return (

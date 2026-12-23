@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from charter_rule_source_units import RuleSourceUnit, sha256_text
 
@@ -94,6 +95,71 @@ def build_clause_contexts(
         )
         for group in groups
     )
+
+
+def validate_clause_context_input(
+    context: Any,
+    *,
+    units_by_id: Mapping[str, RuleSourceUnit],
+    max_input_chars: int | None = None,
+    error_prefix: str = "CLAUSE_CONTEXT",
+) -> None:
+    prefix = str(error_prefix or "CLAUSE_CONTEXT").strip()
+    if (
+        str(getattr(context, "grouping_version", "") or "")
+        != CLAUSE_CONTEXT_GROUPING_VERSION
+    ):
+        raise ValueError(prefix + "_GROUPING_VERSION_MISMATCH")
+    context_id = str(getattr(context, "context_id", "") or "")
+    text = str(getattr(context, "text", "") or "")
+    if sha256_text(text) != str(
+        getattr(context, "text_sha256", "") or ""
+    ):
+        raise ValueError(
+            prefix + "_TEXT_HASH_MISMATCH:" + context_id
+        )
+    if max_input_chars is not None and len(text) > max_input_chars:
+        raise ValueError(
+            prefix + "_INPUT_LIMIT_EXCEEDED:" + context_id
+        )
+    members = tuple(getattr(context, "members", ()) or ())
+    for member in members:
+        unit_id = str(getattr(member, "unit_id", "") or "")
+        unit = units_by_id.get(unit_id)
+        if unit is None:
+            raise ValueError(
+                prefix + "_UNIT_UNKNOWN:" + unit_id
+            )
+        if (
+            int(getattr(member, "start", -1))
+            != unit.start
+            or int(getattr(member, "end", -1)) != unit.end
+            or str(getattr(member, "text", "") or "")
+            != unit.text
+            or str(getattr(member, "text_sha256", "") or "")
+            != unit.text_sha256
+        ):
+            raise ValueError(
+                prefix + "_MEMBER_MISMATCH:" + unit_id
+            )
+        state = str(getattr(member, "state", "") or "")
+        if state not in {"OPEN", "LOCKED"}:
+            raise ValueError(
+                prefix + "_STATE_INVALID:" + unit_id
+            )
+        relative_start = int(
+            getattr(member, "relative_start", -1)
+        )
+        relative_end = int(getattr(member, "relative_end", -1))
+        if (
+            relative_start < 0
+            or relative_end > len(text)
+            or relative_start > relative_end
+            or text[relative_start:relative_end] != unit.text
+        ):
+            raise ValueError(
+                prefix + "_MEMBER_OFFSET_MISMATCH:" + unit_id
+            )
 
 
 def _group_context_units(

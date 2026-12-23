@@ -18,6 +18,67 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterExtractionWorkerTests(unittest.TestCase):
+    def test_reextraction_target_selection_keeps_locked_members_read_only(
+        self,
+    ) -> None:
+        frozen_contexts = (
+            SimpleNamespace(
+                members=(
+                    SimpleNamespace(
+                        unit_id="rsu_open",
+                        state="OPEN",
+                    ),
+                    SimpleNamespace(
+                        unit_id="rsu_locked",
+                        state="LOCKED",
+                    ),
+                )
+            ),
+        )
+
+        mutable, locked = MODULE.select_reextraction_targets(
+            requested_unit_ids=("rsu_open", "rsu_locked"),
+            frozen_contexts=frozen_contexts,
+        )
+
+        self.assertEqual(mutable, ("rsu_open",))
+        self.assertEqual(locked, ("rsu_locked",))
+
+    def test_reextraction_target_selection_rejects_all_locked_group(
+        self,
+    ) -> None:
+        frozen_contexts = (
+            SimpleNamespace(
+                members=(
+                    SimpleNamespace(
+                        unit_id="rsu_locked",
+                        state="LOCKED",
+                    ),
+                )
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "REEXTRACTION_TARGET_LOCKED:rsu_locked",
+        ):
+            MODULE.select_reextraction_targets(
+                requested_unit_ids=("rsu_locked",),
+                frozen_contexts=frozen_contexts,
+            )
+
+    def test_reextraction_target_selection_rejects_missing_context(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "REEXTRACTION_CONTEXT_SNAPSHOT_MISSING:rsu_missing",
+        ):
+            MODULE.select_reextraction_targets(
+                requested_unit_ids=("rsu_missing",),
+                frozen_contexts=(),
+            )
+
     def test_reextraction_loads_frozen_clause_context_for_target_only(
         self,
     ) -> None:

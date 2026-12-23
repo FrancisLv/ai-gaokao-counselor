@@ -20,19 +20,16 @@ const (
 	ruleFeedbackMissingRule     = "MISSING_RULE"
 	ruleFeedbackMissingAdvisory = "MISSING_ADVISORY"
 
-	ruleFeedbackTargetLegacy           = "LEGACY_CLAUSE_V1"
-	ruleFeedbackTargetSourceUnit       = "SOURCE_UNIT_FEEDBACK_V1"
-	ruleReextractionLegacy             = "LEGACY_CLAUSE_V1"
-	ruleReextractionSourceUnit         = "SOURCE_UNIT_REEXTRACT_V1"
-	sourceUnitExtractionVersion        = "source-unit-v3"
-	sourceUnitContextExtractionVersion = "source-unit-v5"
-	sourceUnitReextractPromptKey       = "m8_rule_reextract_units"
-	sourceUnitReextractPromptVer       = "v11"
-	sourceUnitReextractPromptVerV14    = "v14"
-	sourceUnitExtractionSchemaKey      = "m8_rule_extract_units_v7"
-	sourceUnitContextSchemaKey         = "m8_rule_extract_units_v9"
-	sourceUnitExtractionSchemaVer      = "v1"
-	sourceUnitFeedbackEvidenceLimit    = 64
+	ruleFeedbackTargetLegacy        = "LEGACY_CLAUSE_V1"
+	ruleFeedbackTargetSourceUnit    = "SOURCE_UNIT_FEEDBACK_V1"
+	ruleReextractionLegacy          = "LEGACY_CLAUSE_V1"
+	ruleReextractionSourceUnit      = "SOURCE_UNIT_REEXTRACT_V1"
+	sourceUnitExtractionVersion     = "source-unit-v3"
+	sourceUnitReextractPromptKey    = "m8_rule_reextract_units"
+	sourceUnitReextractPromptVer    = "v11"
+	sourceUnitExtractionSchemaKey   = "m8_rule_extract_units_v7"
+	sourceUnitExtractionSchemaVer   = "v1"
+	sourceUnitFeedbackEvidenceLimit = 64
 
 	deterministicUnscopedHealthDispositionSource = "DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT"
 )
@@ -3012,27 +3009,22 @@ func (p *PostgresAdmin) RetryRuleReextractionJob(
 
 func reextractionRetryVersions(
 	contractVersion string,
-	extractionVersion ...string,
+	extractionVersion string,
 ) (promptKey, promptVersion, schemaKey, schemaVersion string) {
 	if contractVersion != ruleReextractionSourceUnit {
 		return "", "", "", ""
 	}
-	if len(extractionVersion) > 0 {
-		return sourceUnitReextractionVersions(
-			extractionVersion[0],
-		)
-	}
-	return sourceUnitReextractionVersions("")
+	return sourceUnitReextractionVersions(extractionVersion)
 }
 
 func sourceUnitReextractionVersions(
 	extractionVersion string,
 ) (promptKey, promptVersion, schemaKey, schemaVersion string) {
-	if extractionVersion == sourceUnitContextExtractionVersion {
-		return sourceUnitReextractPromptKey,
-			sourceUnitReextractPromptVerV14,
-			sourceUnitContextSchemaKey,
-			sourceUnitExtractionSchemaVer
+	if extractionVersion == charterClauseContextExtractionVersion {
+		return charterClauseContextReextractPromptKey,
+			charterClauseContextReextractPromptVer,
+			charterClauseContextSchemaKey,
+			charterClauseContextSchemaVersion
 	}
 	return sourceUnitReextractPromptKey,
 		sourceUnitReextractPromptVer,

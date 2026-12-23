@@ -13,6 +13,7 @@ from charter_rule_extraction import (
     ParsedCharter,
     RuleModelClauseContextInput,
     RuleModelClauseContextMemberInput,
+    RuleModelSchemaRejected,
     resolve_extraction_version,
 )
 from charter_clause_context import build_clause_contexts
@@ -2172,6 +2173,59 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             ["rsu_open"],
         )
 
+    def test_v5_reextraction_reuses_normal_schema_recovery(self) -> None:
+        text = "第十三条 英语专业要求\n（1）英语专业只招收英语语种考生。"
+        units = (
+            _unit(
+                "rsu_title",
+                "第十三条 英语专业要求",
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_open",
+                "（1）英语专业只招收英语语种考生。",
+                start=12,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ITEM",
+            ),
+        )
+
+        class RecoverableModel(ScriptedClauseContextModel):
+            def extract_units(self, request):
+                if not self.requests:
+                    self.requests.append(request)
+                    raise RuleModelSchemaRejected(
+                        "missing review_note"
+                    )
+                return super().extract_units(request)
+
+        model = RecoverableModel()
+        request = replace(
+            _request_for_units(text, units, model),
+            unit_ids=("rsu_open",),
+            frozen_clause_contexts=(
+                _frozen_clause_context(text, units),
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 2)
+        self.assertTrue(
+            model.requests[1].validation_feedback
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            ["rsu_open"],
+        )
+
     def test_v5_reextraction_can_update_whole_frozen_clause_group(
         self,
     ) -> None:
@@ -2330,6 +2384,53 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
 
         self.assertIsNotNone(result.failure)
         self.assertEqual(result.failure.code, "RULE_UNIT_UNKNOWN")
+        self.assertEqual(len(model.requests), 1)
+
+    def test_v5_reextraction_rejects_locked_member_output(
+        self,
+    ) -> None:
+        text = "第十三条 英语专业要求\n（1）英语专业只招收英语语种考生。"
+        units = (
+            _unit(
+                "rsu_title",
+                "第十三条 英语专业要求",
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_open",
+                "（1）英语专业只招收英语语种考生。",
+                start=12,
+                clause_group_id="rsg_clause_13",
+                section="九、录取原则",
+                unit_type="ITEM",
+            ),
+        )
+        model = InvalidUnitSetModel("locked")
+        frozen = _frozen_clause_context(text, units)
+        frozen = replace(
+            frozen,
+            members=tuple(
+                replace(member, state="LOCKED")
+                if member.unit_id == "rsu_title"
+                else member
+                for member in frozen.members
+            ),
+        )
+        request = replace(
+            _request_for_units(text, units, model),
+            unit_ids=("rsu_open",),
+            frozen_clause_contexts=(frozen,),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertIsNotNone(result.failure)
+        self.assertEqual(result.failure.code, "RULE_UNIT_LOCKED")
         self.assertEqual(len(model.requests), 1)
 
     def test_v5_reextraction_reuses_frozen_fallback_segment(

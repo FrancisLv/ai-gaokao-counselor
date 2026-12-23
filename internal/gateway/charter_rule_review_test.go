@@ -454,7 +454,10 @@ func TestRuleFeedbackAndJobSerializeSourceUnitContract(t *testing.T) {
 
 func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 	promptKey, promptVersion, schemaKey, schemaVersion :=
-		reextractionRetryVersions(ruleReextractionSourceUnit)
+		reextractionRetryVersions(
+			ruleReextractionSourceUnit,
+			"",
+		)
 	if promptKey != "m8_rule_reextract_units" ||
 		promptVersion != "v11" ||
 		schemaKey != "m8_rule_extract_units_v7" ||
@@ -468,7 +471,7 @@ func TestRetryReextractionUsesCurrentSourceUnitVersions(t *testing.T) {
 		)
 	}
 	legacyPrompt, legacyPromptVersion, legacySchema, legacySchemaVersion :=
-		reextractionRetryVersions(ruleReextractionLegacy)
+		reextractionRetryVersions(ruleReextractionLegacy, "")
 	if legacyPrompt != "" ||
 		legacyPromptVersion != "" ||
 		legacySchema != "" ||
@@ -487,12 +490,12 @@ func TestRetryReextractionUsesContextVersionsForV5(t *testing.T) {
 	promptKey, promptVersion, schemaKey, schemaVersion :=
 		reextractionRetryVersions(
 			ruleReextractionSourceUnit,
-			sourceUnitContextExtractionVersion,
+			charterClauseContextExtractionVersion,
 		)
-	if promptKey != "m8_rule_reextract_units" ||
-		promptVersion != "v14" ||
-		schemaKey != "m8_rule_extract_units_v9" ||
-		schemaVersion != "v1" {
+	if promptKey != charterClauseContextReextractPromptKey ||
+		promptVersion != charterClauseContextReextractPromptVer ||
+		schemaKey != charterClauseContextSchemaKey ||
+		schemaVersion != charterClauseContextSchemaVersion {
 		t.Fatalf(
 			"versions = %s@%s %s@%s",
 			promptKey,
