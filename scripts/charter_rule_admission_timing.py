@@ -29,6 +29,12 @@ _LANGUAGE_NOTICE_RE = re.compile(
 _SCHOOL_WIDE_LANGUAGE_RE = re.compile(
     r"(?:学校|全校)[^，。；]{0,24}(?:公共(?:基础)?外语|大学外语)"
 )
+_ALL_MAJORS_PUBLIC_COURSE_LANGUAGE_NOTICE_RE = re.compile(
+    r"(?:只|仅|均)?开设[^，,。；;]{0,8}(?:英语|外语)公共课"
+)
+_ALL_MAJORS_SCOPE_RE = re.compile(
+    r"(?:我校|学校|全校)?各专业(?:[（(]类[）)])?"
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +47,8 @@ class PostAdmissionLanguageNotice:
 
 def detect_post_admission_language_notice(
     text: Any,
+    *,
+    include_all_majors_public_course: bool = False,
 ) -> PostAdmissionLanguageNotice | None:
     normalized = unicodedata.normalize(
         "NFKC",
@@ -50,9 +58,21 @@ def detect_post_admission_language_notice(
         return None
     if _ADMISSION_STAGE_RE.search(normalized):
         return None
-    if not _LANGUAGE_NOTICE_RE.search(normalized):
+    language_notice = bool(_LANGUAGE_NOTICE_RE.search(normalized))
+    if include_all_majors_public_course:
+        language_notice = language_notice or bool(
+            _ALL_MAJORS_PUBLIC_COURSE_LANGUAGE_NOTICE_RE.search(
+                normalized
+            )
+        )
+    if not language_notice:
         return None
-    if _SCHOOL_WIDE_LANGUAGE_RE.search(normalized):
+    school_wide = bool(_SCHOOL_WIDE_LANGUAGE_RE.search(normalized))
+    if include_all_majors_public_course:
+        school_wide = school_wide or bool(
+            _ALL_MAJORS_SCOPE_RE.search(normalized)
+        )
+    if school_wide:
         return PostAdmissionLanguageNotice(
             scope_basis="ALL_MAJORS_EXPLICIT",
             major_names=(),

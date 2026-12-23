@@ -4112,6 +4112,72 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             ["CONDITION", "MAJOR_SCOPE"],
         )
 
+    def test_my_school_public_language_advisory_accepts_explicit_scope(
+        self,
+    ) -> None:
+        quote = "我校公共外语为英语，非英语语种考生谨慎报考。"
+        text = (
+            "第十五条 英语专业只招收外语语种为英语的考生。"
+            + quote
+            + "\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "LANGUAGE",
+                                "condition_text": quote,
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "全校公共外语提醒。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v5",
+                prompt_version="v14",
+                schema_key="m8_rule_extract_units_v9",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(
+            advisory["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
+
     def test_evidence_quote_disambiguates_complete_list_items(self) -> None:
         text = (
             "第三十条 外语要求\n"
@@ -9730,6 +9796,45 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                     outcome.disposition_source,
                     MODULE.POST_ADMISSION_LANGUAGE_ADVISORY_DISPOSITION_SOURCE,
                 )
+
+    def test_v5_all_majors_english_public_course_skips_model(
+        self,
+    ) -> None:
+        text = (
+            "第三十四条 我校各专业（类）不限制语种，"
+            "但只开设英语公共课。"
+        )
+        model = ScriptedUnitModel(
+            lambda _request: self.fail(
+                "v5 全校英语公共课提醒不应调用主模型"
+            )
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v5",
+                prompt_version="v14",
+                schema_key="m8_rule_extract_units_v9",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(len(result.unit_outcomes), 1)
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(outcome.disposition, "ADVISORY")
+        self.assertEqual(
+            outcome.disposition_source,
+            MODULE.POST_ADMISSION_LANGUAGE_ADVISORY_DISPOSITION_SOURCE,
+        )
+        self.assertEqual(
+            outcome.advisories[0]["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
 
     def test_v4_article_nineteen_keeps_five_advisories_without_rules(
         self,

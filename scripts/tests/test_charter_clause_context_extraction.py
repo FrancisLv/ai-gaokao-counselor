@@ -9,6 +9,7 @@ from charter_rule_extraction import (
     CharterRuleExtractionExecutionContext,
     CharterRuleExtractionPolicy,
     CharterRuleExtractionRequest,
+    DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE,
     EnrollmentPlanSnapshot,
     ParsedCharter,
     RuleModelClauseContextInput,
@@ -344,6 +345,68 @@ class InMemoryCheckpointStore:
 
 
 class CompleteClauseContextExtractionTests(unittest.TestCase):
+    def test_v5_structural_lead_in_failure_becomes_context_only(
+        self,
+    ) -> None:
+        lines = [
+            "5.身体健康状况要求参照有关规定执行。"
+            "患有下列疾病者，学校有关专业不予录取：",
+            "（1）第一项要求。",
+            "（2）第二项要求。",
+        ]
+        text = "\n".join(lines)
+        section = "五、录取规则及要求 > 5."
+        units = _units_from_lines(
+            lines,
+            ["rsg_health", "rsg_health", "rsg_health"],
+            section,
+            unit_types=["ARTICLE", "ARTICLE", "ARTICLE"],
+        )
+
+        class OmitLeadInModel:
+            def __init__(self) -> None:
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "仅返回具体子项。",
+                        }
+                        for unit in request.units
+                        if not unit.text.endswith("：")
+                    ]
+                }
+
+        model = OmitLeadInModel()
+        result = resolve_extraction_version("source-unit-v5").extractor.extract(
+            _request_for_units(text, units, model)
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        lead_in = next(
+            outcome
+            for outcome in result.unit_outcomes
+            if outcome.unit_id == "rsu_1"
+        )
+        self.assertEqual(lead_in.disposition, "NOT_RELEVANT")
+        self.assertEqual(
+            lead_in.disposition_source,
+            DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE,
+        )
+        self.assertEqual(lead_in.failure_code, "")
+        self.assertTrue(
+            any(
+                event.get("kind") == "CLAUSE_CONTEXT_LEAD_IN"
+                for event in lead_in.normalization_events
+            )
+        )
+
     def test_v5_size_fallback_keeps_parent_read_only_in_child_fragments(
         self,
     ) -> None:

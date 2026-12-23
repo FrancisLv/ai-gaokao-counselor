@@ -96,6 +96,7 @@ from charter_rule_requirements import (
 )
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+    CLAUSE_CONTEXT_GROUPING_VERSION,
     CLAUSE_CONTEXT_PROMPT_VERSION as SOURCE_UNIT_PROMPT_VERSION_V14,
     CLAUSE_CONTEXT_SCHEMA_KEY as SOURCE_UNIT_SCHEMA_KEY_V9,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
@@ -253,6 +254,9 @@ DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT_DISPOSITION_SOURCE = (
 DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_DISPOSITION_SOURCE = (
     "DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_V1"
 )
+DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE = (
+    "DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_V1"
+)
 MODEL_SEMANTIC_GLOBAL_HEALTH_RECONCILED_DISPOSITION_SOURCE = (
     "MODEL_SEMANTIC_GLOBAL_HEALTH_RECONCILED_V1"
 )
@@ -262,6 +266,7 @@ _CLAUSE_ITEM_PREFIX_RE = re.compile(
     r"^\s*(?:(?:[（(][一二三四五六七八九十百]+[）)])|"
     r"(?:[0-9]{1,3}[.、])|(?:[（(][0-9]{1,3}[）)]))\s*"
 )
+_CLAUSE_LEAD_IN_SUFFIX_RE = re.compile(r"[:：]\s*$")
 _EXCEPTION_SUFFIX_RE = re.compile(
     r"(?:除外|不适用|不含|不包括)[。；;]?$"
 )
@@ -2268,6 +2273,13 @@ _ALL_MAJOR_ADVISORY_SCOPE = re.compile(
     r"全校(?:公共)?(?:基础)?外语|"
     r"新生入学后|全体(?:新生|学生)|全部(?:新生|学生)"
 )
+_ALL_MAJOR_ADVISORY_SCOPE_V5 = re.compile(
+    _ALL_MAJOR_ADVISORY_SCOPE.pattern
+    + r"|"
+    r"(?:我校|学校|全校)?各专业(?:（类）|\(类\))?|"
+    r"(?:我校|学校)(?:公共)?(?:基础)?外语(?:必修)?课?|"
+    r"(?:我校|学校)[^，。；]{0,24}(?:公共)?(?:基础)?外语"
+)
 
 _LANGUAGE_ADVISORY = re.compile(
     r"外语语种|公共(?:基础)?外语|修读的外语|外语仅限|"
@@ -2360,6 +2372,54 @@ def _advisory_major_scope_evidence_from_source(
         "quote_sha256": sha256_text(quote),
         "source_unit_sha256": unit.text_sha256,
     }
+
+
+def _all_major_advisory_scope_evidence_from_source(
+    unit: RuleSourceUnit,
+    pattern: re.Pattern[str],
+) -> dict[str, Any] | None:
+    """Locate an explicit school-wide scope phrase in the source unit."""
+    match = pattern.search(unit.text)
+    if match is None:
+        return None
+    start, end = match.span()
+    quote = unit.text[start:end]
+    return {
+        "source_unit_id": unit.unit_id,
+        "quote": quote,
+        "role": "MAJOR_SCOPE",
+        "start_offset": start,
+        "end_offset": end,
+        "quote_sha256": sha256_text(quote),
+        "source_unit_sha256": unit.text_sha256,
+    }
+
+
+def _structural_clause_context_lead_in_unit_ids(
+    units: Sequence[RuleSourceUnit],
+) -> frozenset[str]:
+    """Identify trailing-colon lead-ins whose siblings are all numbered items."""
+    grouped: dict[str, list[RuleSourceUnit]] = {}
+    for unit in units:
+        grouped.setdefault(unit.clause_group_id, []).append(unit)
+    lead_in_ids: set[str] = set()
+    for group in grouped.values():
+        if len(group) < 2:
+            continue
+        ordered = sorted(
+            group,
+            key=lambda unit: (unit.start, unit.end, unit.unit_id),
+        )
+        lead_in = ordered[0]
+        if not _CLAUSE_LEAD_IN_SUFFIX_RE.search(lead_in.text):
+            continue
+        if not all(
+            _CLAUSE_ITEM_PREFIX_RE.match(unit.text)
+            for unit in ordered[1:]
+        ):
+            continue
+        lead_in_ids.add(lead_in.unit_id)
+    return frozenset(lead_in_ids)
 
 
 def _previous_unit_context(
@@ -3597,7 +3657,10 @@ class SourceUnitCharterRuleExtraction:
                     if soft_health_outcome is None:
                         post_admission_notice = (
                             detect_post_admission_language_notice(
-                                unit.text
+                                unit.text,
+                                include_all_majors_public_course=(
+                                    self.complete_clause_contexts
+                                ),
                             )
                         )
                 if soft_health_outcome is not None:
@@ -5125,6 +5188,16 @@ class SourceUnitCharterRuleExtraction:
                 )
             else:
                 batch_outcomes, batch_candidates = [], []
+            (
+                batch_outcomes,
+                batch_candidates,
+            ) = self._reconcile_clause_context_lead_in_outcomes(
+                request,
+                original_batch.units,
+                batch_outcomes,
+                batch_candidates,
+                scoped_outcomes=scoped_outcomes,
+            )
             self._save_original_batch_checkpoint(
                 request,
                 original_batch,
@@ -5157,6 +5230,69 @@ class SourceUnitCharterRuleExtraction:
                 dict(candidate)
                 for candidate in batch_candidates
             ),
+        )
+
+    @staticmethod
+    def _reconcile_clause_context_lead_in_outcomes(
+        request: CharterRuleExtractionRequest,
+        units: Sequence[RuleSourceUnit],
+        outcomes: Sequence[RuleUnitOutcome],
+        candidates: Sequence[dict[str, Any]],
+        *,
+        scoped_outcomes: Mapping[str, RuleUnitOutcome],
+    ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        if request.policy.version != SOURCE_UNIT_EXTRACTION_VERSION_V5:
+            return list(outcomes), list(candidates)
+        lead_in_ids = (
+            _structural_clause_context_lead_in_unit_ids(units)
+            - frozenset(scoped_outcomes)
+        )
+        if not lead_in_ids:
+            return list(outcomes), list(candidates)
+        reconciled_ids: set[str] = set()
+        reconciled_outcomes: list[RuleUnitOutcome] = []
+        for outcome in outcomes:
+            if (
+                outcome.unit_id in lead_in_ids
+                and outcome.disposition == "UNSUPPORTED"
+            ):
+                reconciled_ids.add(outcome.unit_id)
+                reconciled_outcomes.append(
+                    RuleUnitOutcome(
+                        unit_id=outcome.unit_id,
+                        disposition="NOT_RELEVANT",
+                        rules=(),
+                        evidence=(),
+                        review_note=(
+                            "该来源单元仅是后续连续编号子项的条款引导语；"
+                            "具体条件由后续成员承载，已作为完整条款上下文"
+                            "保留，不单独形成规则。"
+                        ),
+                        attempt_count=outcome.attempt_count,
+                        split_depth=outcome.split_depth,
+                        disposition_source=(
+                            DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE
+                        ),
+                        normalization_events=(
+                            {
+                                "kind": "CLAUSE_CONTEXT_LEAD_IN",
+                                "policy_version": (
+                                    CLAUSE_CONTEXT_GROUPING_VERSION
+                                ),
+                            },
+                        ),
+                    )
+                )
+                continue
+            reconciled_outcomes.append(outcome)
+        return (
+            reconciled_outcomes,
+            [
+                dict(candidate)
+                for candidate in candidates
+                if str(candidate.get("source_unit_id") or "")
+                not in reconciled_ids
+            ],
         )
 
     def _run_concurrent_pending_batches(
@@ -10173,8 +10309,14 @@ class SourceUnitCharterRuleExtraction:
                 ]
                 evidence.append(repaired)
         elif scope_basis == "ALL_MAJORS_EXPLICIT":
+            all_major_scope_pattern = (
+                _ALL_MAJOR_ADVISORY_SCOPE_V5
+                if request.policy.version
+                == SOURCE_UNIT_EXTRACTION_VERSION_V5
+                else _ALL_MAJOR_ADVISORY_SCOPE
+            )
             explicit_scope = any(
-                _ALL_MAJOR_ADVISORY_SCOPE.search(quote)
+                all_major_scope_pattern.search(quote)
                 for quote in scope_quotes
             )
             if not explicit_scope:
@@ -10183,23 +10325,33 @@ class SourceUnitCharterRuleExtraction:
                         item
                         for item in evidence
                         if item["role"] == "CONDITION"
-                        and _ALL_MAJOR_ADVISORY_SCOPE.search(
+                        and all_major_scope_pattern.search(
                             item["quote"]
                         )
                     ),
                     None,
                 )
                 if school_wide_evidence is None:
+                    school_wide_evidence = (
+                        _all_major_advisory_scope_evidence_from_source(
+                            unit,
+                            all_major_scope_pattern,
+                        )
+                    )
+                if school_wide_evidence is None:
                     raise RuleModelOutputMalformed(
                         "RULE_MODEL_OUTPUT_MALFORMED: "
                         "all-major advisory requires explicit scope evidence"
                     )
-                evidence.append(
-                    {
-                        **school_wide_evidence,
-                        "role": "MAJOR_SCOPE",
-                    }
-                )
+                if school_wide_evidence.get("role") == "MAJOR_SCOPE":
+                    evidence.append(dict(school_wide_evidence))
+                else:
+                    evidence.append(
+                        {
+                            **school_wide_evidence,
+                            "role": "MAJOR_SCOPE",
+                        }
+                    )
         if (
             scope_basis == "NAMED_MAJORS"
             and request.plan.province_adapter is not None
