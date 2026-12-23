@@ -32,13 +32,16 @@ from charter_rule_extraction import (
     LEGACY_EXTRACTION_VERSION,
     SOURCE_UNIT_EXTRACTION_VERSION_V2,
     SOURCE_UNIT_EXTRACTION_VERSION_V3,
+    SOURCE_UNIT_EXTRACTION_VERSION_V5,
     SOURCE_UNIT_EXTRACTION_VERSIONS,
     SOURCE_UNIT_PROMPT_KEY,
     SOURCE_UNIT_PROMPT_VERSION,
+    SOURCE_UNIT_PROMPT_VERSION_V14,
     RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS,
     SOURCE_UNIT_REEXTRACT_PROMPT_KEY,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
     SOURCE_UNIT_SCHEMA_KEY,
+    SOURCE_UNIT_SCHEMA_KEY_V9,
     SOURCE_UNIT_SCHEMA_VERSION,
     CharterRuleExtractionExecutionContext,
     CharterRuleExtractionPolicy,
@@ -2234,18 +2237,33 @@ def process_charter_batch(
         selected_extraction.extraction_version
         in SOURCE_UNIT_EXTRACTION_VERSIONS
     )
+    uses_complete_clause_contexts = (
+        selected_extraction.extraction_version
+        == SOURCE_UNIT_EXTRACTION_VERSION_V5
+    )
     resolved_prompt_key = (
         SOURCE_UNIT_PROMPT_KEY
         if is_source_unit_extraction
         else RULE_EXTRACT_PROMPT_KEY
     )
     resolved_prompt_version = (
-        (prompt_version or SOURCE_UNIT_PROMPT_VERSION)
+        (
+            prompt_version
+            or (
+                SOURCE_UNIT_PROMPT_VERSION_V14
+                if uses_complete_clause_contexts
+                else SOURCE_UNIT_PROMPT_VERSION
+            )
+        )
         if is_source_unit_extraction
         else RULE_EXTRACT_PROMPT_VERSION
     )
     resolved_schema_key = (
-        SOURCE_UNIT_SCHEMA_KEY
+        (
+            SOURCE_UNIT_SCHEMA_KEY_V9
+            if uses_complete_clause_contexts
+            else SOURCE_UNIT_SCHEMA_KEY
+        )
         if is_source_unit_extraction
         else RULE_EXTRACT_SCHEMA_KEY
     )
@@ -2254,6 +2272,13 @@ def process_charter_batch(
         if is_source_unit_extraction
         else RULE_EXTRACT_SCHEMA_VERSION
     )
+    if (
+        uses_complete_clause_contexts
+        and resolved_prompt_version != SOURCE_UNIT_PROMPT_VERSION_V14
+    ):
+        raise ValueError(
+            "SOURCE_UNIT_CONTEXT_PROMPT_VERSION_MISMATCH"
+        )
     prepared_items = []
     initial_failures = []
     for item in pending:
@@ -2510,13 +2535,27 @@ def process_charter_batch(
                         prefilter_repack_enabled=(
                             prefilter_repack_enabled
                         ),
+                        prompt_key=SOURCE_UNIT_PROMPT_KEY,
                         prompt_version=(
-                            prompt_version
-                            or SOURCE_UNIT_PROMPT_VERSION
+                            resolved_prompt_version
+                            if is_source_unit_extraction
+                            else (
+                                prompt_version
+                                or SOURCE_UNIT_PROMPT_VERSION
+                            )
+                        ),
+                        schema_key=(
+                            SOURCE_UNIT_SCHEMA_KEY_V9
+                            if uses_complete_clause_contexts
+                            else SOURCE_UNIT_SCHEMA_KEY
                         ),
                         schema_version=(
-                            schema_version
-                            or SOURCE_UNIT_SCHEMA_VERSION
+                            resolved_schema_version
+                            if is_source_unit_extraction
+                            else (
+                                schema_version
+                                or SOURCE_UNIT_SCHEMA_VERSION
+                            )
                         ),
                         unitization_version=(
                             unitization_version or UNITIZATION_VERSION

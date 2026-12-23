@@ -36,6 +36,7 @@ CONTROLLED_REQUIREMENT_SCHEMA_KEYS = frozenset(
         "m8_rule_extract_units_v6",
         "m8_rule_extract_units_v7",
         "m8_rule_extract_units_v8",
+        "m8_rule_extract_units_v9",
     }
 )
 

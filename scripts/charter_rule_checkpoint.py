@@ -89,6 +89,7 @@ class RuleExtractionCheckpoint:
     attempt_count: int
     recovery_path: tuple[Mapping[str, Any], ...] = ()
     prefilter_observations: tuple[Mapping[str, Any], ...] = ()
+    clause_contexts: tuple[Mapping[str, Any], ...] = ()
     completed_at: str = ""
 
     @property
@@ -108,6 +109,10 @@ class RuleExtractionCheckpoint:
         if self.prefilter_observations:
             payload["prefilter_observations"] = _jsonable(
                 self.prefilter_observations
+            )
+        if self.clause_contexts:
+            payload["clause_contexts"] = _jsonable(
+                self.clause_contexts
             )
         return sha256_json(payload)
 
@@ -206,7 +211,7 @@ class PostgresRuleExtractionCheckpointStore:
                        max_units_per_request, context_sha256,
                        unit_ids, outcomes, candidates, attempt_count,
                        recovery_path, prefilter_observations,
-                       checkpoint_sha256, completed_at
+                       clause_contexts, checkpoint_sha256, completed_at
                 FROM rule_extraction_batch_checkpoint
                 WHERE batch_id = %s::uuid
                 ORDER BY initial_batch_index
@@ -255,6 +260,10 @@ class PostgresRuleExtractionCheckpointStore:
                 dict(item)
                 for item in (row["prefilter_observations"] or [])
             )
+            clause_contexts = tuple(
+                dict(item)
+                for item in (row["clause_contexts"] or [])
+            )
             completed_at = row["completed_at"]
             checkpoint = RuleExtractionCheckpoint(
                 batch_id=str(row["batch_id"]),
@@ -274,6 +283,7 @@ class PostgresRuleExtractionCheckpointStore:
                 attempt_count=int(row["attempt_count"]),
                 recovery_path=recovery_path,
                 prefilter_observations=prefilter_observations,
+                clause_contexts=clause_contexts,
                 completed_at=(
                     completed_at.isoformat()
                     if completed_at is not None
@@ -313,12 +323,13 @@ class PostgresRuleExtractionCheckpointStore:
                     max_units_per_request, context_sha256,
                     unit_ids, unit_ids_sha256, outcomes, candidates,
                     attempt_count, recovery_path,
-                    prefilter_observations, checkpoint_sha256
+                    prefilter_observations, clause_contexts,
+                    checkpoint_sha256
                 ) VALUES (
                     %s::uuid, %s, %s::uuid, %s, %s,
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s
                 )
                 ON CONFLICT (batch_id, initial_batch_index)
                 DO NOTHING
@@ -350,6 +361,7 @@ class PostgresRuleExtractionCheckpointStore:
                     Jsonb(
                         list(checkpoint.prefilter_observations)
                     ),
+                    Jsonb(list(checkpoint.clause_contexts)),
                     checkpoint_sha256,
                 ),
             ).fetchone()

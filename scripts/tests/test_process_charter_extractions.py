@@ -1925,6 +1925,116 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             batch_id="existing-batch"
         )
 
+    def test_worker_defaults_v5_to_complete_clause_context_contract(
+        self,
+    ) -> None:
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def commit(self):
+                return None
+
+        class FakeExtractor:
+            def __init__(self):
+                self.requests = []
+
+            def extract(self, request):
+                self.requests.append(request)
+                return SimpleNamespace(interrupted=True)
+
+        extractor = FakeExtractor()
+        selected = SimpleNamespace(
+            extraction_version="source-unit-v5",
+            extractor=extractor,
+        )
+        item = {
+            "import_id": "charter_import_aaaaaaaaaaaaaaaa",
+            "item_index": 0,
+            "revision_id": "00000000-0000-0000-0000-000000000001",
+            "text_content": "第一章 总则\n第一条 学校地址为长沙市。",
+        }
+        find_resumable = Mock(
+            return_value=(
+                "existing-batch",
+                "existing-session",
+                "existing-run",
+            )
+        )
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "resolve_extraction_version",
+                return_value=selected,
+            ),
+            patch.object(
+                MODULE,
+                "load_profile_fields",
+                return_value={"field": {"value_type": "STRING"}},
+            ),
+            patch.object(
+                MODULE,
+                "load_published_extraction_skill",
+                return_value="规则抽取 Skill v1",
+            ),
+            patch.object(
+                MODULE,
+                "_province_adapter_for_prepared",
+                return_value=(None, ""),
+            ),
+            patch.object(
+                MODULE,
+                "load_candidate_plan",
+                return_value=([], ""),
+            ),
+            patch.object(
+                MODULE,
+                "find_resumable_extraction_batch",
+                find_resumable,
+            ),
+            patch.object(
+                MODULE,
+                "PostgresRuleExtractionProgressReporter",
+                return_value=Mock(),
+            ),
+        ):
+            result = MODULE.process_charter_batch(
+                "postgresql://test",
+                [item],
+                stub=object(),
+                config_release_id="config-release",
+                created_by="worker",
+                model_id="deepseek-flash",
+                extraction_version="source-unit-v5",
+                rollout_policy_version="policy-v5",
+            )
+
+        self.assertTrue(result["interrupted"])
+        self.assertEqual(len(extractor.requests), 1)
+        policy = extractor.requests[0].policy
+        self.assertEqual(policy.prompt_version, "v14")
+        self.assertEqual(
+            policy.schema_key,
+            "m8_rule_extract_units_v9",
+        )
+        self.assertEqual(policy.schema_version, "v1")
+        self.assertEqual(
+            find_resumable.call_args.kwargs["prompt_version"],
+            "v14",
+        )
+        self.assertEqual(
+            find_resumable.call_args.kwargs["schema_key"],
+            "m8_rule_extract_units_v9",
+        )
+
     def test_worker_passes_active_policy_concurrency_to_batch(self) -> None:
         class Cursor:
             def __init__(self, row):

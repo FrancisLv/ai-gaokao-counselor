@@ -12,7 +12,7 @@ import time
 from collections import deque
 from collections.abc import Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -109,6 +109,10 @@ from charter_rule_source_units import (
     enumerate_rule_source_units,
     inventory_hard_cues,
 )
+from charter_clause_context import (
+    ClauseContext,
+    build_clause_contexts,
+)
 from charter_rule_templates import (
     derive_candidate_rule_template,
     derive_physical_rule_templates,
@@ -144,11 +148,13 @@ SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
 SOURCE_UNIT_EXTRACTION_VERSION_V2 = "source-unit-v2"
 SOURCE_UNIT_EXTRACTION_VERSION_V3 = "source-unit-v3"
 SOURCE_UNIT_EXTRACTION_VERSION_V4 = "source-unit-v4"
+SOURCE_UNIT_EXTRACTION_VERSION_V5 = "source-unit-v5"
 SOURCE_UNIT_EXTRACTION_VERSIONS = {
     SOURCE_UNIT_EXTRACTION_VERSION,
     SOURCE_UNIT_EXTRACTION_VERSION_V2,
     SOURCE_UNIT_EXTRACTION_VERSION_V3,
     SOURCE_UNIT_EXTRACTION_VERSION_V4,
+    SOURCE_UNIT_EXTRACTION_VERSION_V5,
 }
 SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
     SEMANTIC_RULES_VERSION_V2,
@@ -158,9 +164,11 @@ SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
 SOURCE_UNIT_PROMPT_VERSION = "v11"
 SOURCE_UNIT_PROMPT_VERSION_V12 = "v12"
 SOURCE_UNIT_PROMPT_VERSION_V13 = "v13"
+SOURCE_UNIT_PROMPT_VERSION_V14 = "v14"
 SOURCE_UNIT_SCHEMA_KEY_V6 = "m8_rule_extract_units_v6"
 SOURCE_UNIT_SCHEMA_KEY_V7 = "m8_rule_extract_units_v7"
 SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v8"
+SOURCE_UNIT_SCHEMA_KEY_V9 = "m8_rule_extract_units_v9"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
 SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v12"
@@ -169,6 +177,7 @@ SOURCE_UNIT_SCHOOL_SCOPE_SCHEMA_KEYS = {
     SOURCE_UNIT_SCHEMA_KEY_V6,
     SOURCE_UNIT_SCHEMA_KEY_V7,
     SOURCE_UNIT_SCHEMA_KEY,
+    SOURCE_UNIT_SCHEMA_KEY_V9,
 }
 SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS = {
     "v9",
@@ -176,6 +185,7 @@ SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS = {
     SOURCE_UNIT_PROMPT_VERSION,
     SOURCE_UNIT_PROMPT_VERSION_V12,
     SOURCE_UNIT_PROMPT_VERSION_V13,
+    SOURCE_UNIT_PROMPT_VERSION_V14,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V13,
 }
@@ -184,6 +194,7 @@ SOURCE_UNIT_SEMANTIC_SCHEMA_KEYS = {
     SOURCE_UNIT_SCHEMA_KEY_V6,
     SOURCE_UNIT_SCHEMA_KEY_V7,
     SOURCE_UNIT_SCHEMA_KEY,
+    SOURCE_UNIT_SCHEMA_KEY_V9,
 }
 SOURCE_UNIT_SEMANTIC_PROMPT_VERSIONS = {
     "v5",
@@ -195,6 +206,7 @@ SOURCE_UNIT_SEMANTIC_PROMPT_VERSIONS = {
     SOURCE_UNIT_PROMPT_VERSION,
     SOURCE_UNIT_PROMPT_VERSION_V12,
     SOURCE_UNIT_PROMPT_VERSION_V13,
+    SOURCE_UNIT_PROMPT_VERSION_V14,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V13,
 }
@@ -494,6 +506,34 @@ class RuleModelUnitInput:
 
 
 @dataclass(frozen=True)
+class RuleModelClauseContextMemberInput:
+    unit_id: str
+    start: int
+    end: int
+    relative_start: int
+    relative_end: int
+    unit_type: str
+    unit_role: str
+    state: str
+    text: str
+    text_sha256: str
+
+
+@dataclass(frozen=True)
+class RuleModelClauseContextInput:
+    context_id: str
+    grouping_version: str
+    grouping_basis: str
+    section_path: str
+    start: int
+    end: int
+    text: str
+    text_sha256: str
+    lead_unit_id: str
+    members: tuple[RuleModelClauseContextMemberInput, ...]
+
+
+@dataclass(frozen=True)
 class RuleModelBatchRequest:
     request_id: str
     attempt_index: int
@@ -511,6 +551,7 @@ class RuleModelBatchRequest:
     feedback_context: str = ""
     validation_feedback: str = ""
     max_tokens: int = RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS
+    clause_contexts: tuple[RuleModelClauseContextInput, ...] = ()
 
 
 class SourceUnitRuleModelAdapter(Protocol):
@@ -700,6 +741,116 @@ class _OriginalRuleUnitBatch:
     model_units: tuple[RuleSourceUnit, ...]
     units: tuple[RuleSourceUnit, ...]
     previous_context: str
+    clause_contexts: tuple[RuleModelClauseContextInput, ...] = ()
+
+
+def _clause_context_model_input(
+    context: ClauseContext,
+    *,
+    units_by_id: Mapping[str, RuleSourceUnit],
+    open_ids: set[str],
+) -> RuleModelClauseContextInput:
+    members = []
+    for member in context.members:
+        unit = units_by_id.get(member.unit_id)
+        if unit is None:
+            raise ValueError(
+                "CLAUSE_CONTEXT_SOURCE_UNIT_MISSING:"
+                + member.unit_id
+            )
+        members.append(
+            RuleModelClauseContextMemberInput(
+                unit_id=member.unit_id,
+                start=member.start,
+                end=member.end,
+                relative_start=member.relative_start,
+                relative_end=member.relative_end,
+                unit_type=member.unit_type,
+                unit_role=member.unit_role,
+                state=(
+                    "OPEN"
+                    if member.unit_id in open_ids
+                    else "LOCKED"
+                ),
+                text=unit.text,
+                text_sha256=unit.text_sha256,
+            )
+        )
+    return RuleModelClauseContextInput(
+        context_id=context.context_id,
+        grouping_version=context.grouping_version,
+        grouping_basis=context.grouping_basis,
+        section_path=context.source_section,
+        start=context.start,
+        end=context.end,
+        text=context.text,
+        text_sha256=context.text_sha256,
+        lead_unit_id=context.lead_unit_id,
+        members=tuple(members),
+    )
+
+
+def _clause_contexts_for_units(
+    contexts: Sequence[RuleModelClauseContextInput],
+    units: Sequence[RuleSourceUnit],
+) -> tuple[RuleModelClauseContextInput, ...]:
+    selected_ids = {unit.unit_id for unit in units}
+    selected: list[RuleModelClauseContextInput] = []
+    for context in contexts:
+        if not any(
+            member.unit_id in selected_ids
+            for member in context.members
+        ):
+            continue
+        selected.append(
+            replace(
+                context,
+                members=tuple(
+                    replace(
+                        member,
+                        state=(
+                            "OPEN"
+                            if member.unit_id in selected_ids
+                            else "LOCKED"
+                        ),
+                    )
+                    for member in context.members
+                ),
+            )
+        )
+    return tuple(selected)
+
+
+def _clause_context_checkpoint_rows(
+    contexts: Sequence[RuleModelClauseContextInput],
+) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        {
+            "context_id": context.context_id,
+            "grouping_version": context.grouping_version,
+            "grouping_basis": context.grouping_basis,
+            "section_path": context.section_path,
+            "start": context.start,
+            "end": context.end,
+            "text_sha256": context.text_sha256,
+            "lead_unit_id": context.lead_unit_id,
+            "members": [
+                {
+                    "unit_id": member.unit_id,
+                    "start": member.start,
+                    "end": member.end,
+                    "relative_start": member.relative_start,
+                    "relative_end": member.relative_end,
+                    "unit_type": member.unit_type,
+                    "unit_role": member.unit_role,
+                    "state": member.state,
+                    "text_sha256": member.text_sha256,
+                }
+                for member in context.members
+            ],
+        }
+        for context in contexts
+    )
 
 
 class _ExtractionStopped(Exception):
@@ -1126,6 +1277,17 @@ def resolve_extraction_version(
                 v1_admission_scope_policy_version=(
                     V1_ADMISSION_SCOPE_POLICY_VERSION_V2
                 ),
+            ),
+        )
+    if version == SOURCE_UNIT_EXTRACTION_VERSION_V5:
+        return SelectedCharterRuleExtraction(
+            extraction_version=version,
+            extractor=SourceUnitCharterRuleExtraction(
+                semantic_identity_version=SEMANTIC_RULES_VERSION_V3,
+                v1_admission_scope_policy_version=(
+                    V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                ),
+                complete_clause_contexts=True,
             ),
         )
     raise ValueError(
@@ -2532,16 +2694,31 @@ class SourceUnitCharterRuleExtraction:
         v1_admission_scope_policy_version: str = (
             V1_ADMISSION_SCOPE_POLICY_VERSION_V1
         ),
+        complete_clause_contexts: bool = False,
     ) -> None:
         self.semantic_identity_version = semantic_identity_version
         self.v1_admission_scope_policy_version = (
             v1_admission_scope_policy_version
         )
+        self.complete_clause_contexts = complete_clause_contexts
 
     def extract(
         self,
         request: CharterRuleExtractionRequest,
     ) -> CharterRuleExtractionResult:
+        if self.complete_clause_contexts and (
+            request.policy.prompt_version
+            != SOURCE_UNIT_PROMPT_VERSION_V14
+            or request.policy.schema_key != SOURCE_UNIT_SCHEMA_KEY_V9
+        ):
+            request = replace(
+                request,
+                policy=replace(
+                    request.policy,
+                    prompt_version=SOURCE_UNIT_PROMPT_VERSION_V14,
+                    schema_key=SOURCE_UNIT_SCHEMA_KEY_V9,
+                ),
+            )
         source_units = request.source_units or enumerate_rule_source_units(
             revision_id=request.charter.source_revision_id,
             text=request.charter.text,
@@ -2605,6 +2782,15 @@ class SourceUnitCharterRuleExtraction:
                 snapshot,
                 "RULE_MODEL_ADAPTER_UNSUPPORTED",
                 "source-unit-v1 requires extract_units",
+            )
+        if self.complete_clause_contexts and request.unit_ids:
+            return self._failed_result(
+                request,
+                source_units,
+                cue_inventory,
+                snapshot,
+                "RULE_SOURCE_UNIT_CONTEXT_REEXTRACTION_UNSUPPORTED",
+                "完整条款上下文重抽尚未在当前 ticket 实现",
             )
         try:
             extracted_units = self._extract_units(
@@ -3242,8 +3428,13 @@ class SourceUnitCharterRuleExtraction:
         repack_enabled = bool(
             request.policy.prefilter_repack_enabled
         ) and prefilter_mode != PREFILTER_MODE_DISABLED
+        contextual = (
+            self.complete_clause_contexts
+            and not request.unit_ids
+        )
+        defer_batch_plan = repack_enabled or contextual
         original_batches: tuple[_OriginalRuleUnitBatch, ...] = ()
-        if not repack_enabled:
+        if not defer_batch_plan:
             original_batches = self._original_unit_batches(
                 tuple(units),
                 partition_units,
@@ -3273,7 +3464,7 @@ class SourceUnitCharterRuleExtraction:
         resume_checkpoints: tuple[
             RuleExtractionCheckpoint, ...
         ] = tuple(checkpoints.values())
-        if repack_enabled and checkpoint_store is not None:
+        if defer_batch_plan and checkpoint_store is not None:
             resume_checkpoints = tuple(
                 checkpoint
                 for checkpoint in checkpoint_store.load_batch(
@@ -3366,7 +3557,36 @@ class SourceUnitCharterRuleExtraction:
             for unit in partition_units
             if unit.unit_id not in safe_skip_ids
         ]
-        if repack_enabled:
+        if contextual:
+            original_batches = self._original_clause_context_batches(
+                revision_id=request.charter.source_revision_id,
+                full_text=request.charter.text,
+                units=tuple(units),
+                model_units=tuple(model_units),
+                max_units=max_units,
+            )
+            if checkpoint_store is not None:
+                checkpoint_store.record_plan(
+                    RuleExtractionCheckpointPlan(
+                        batch_id=execution.batch_id,
+                        source_revision_id=(
+                            request.charter.source_revision_id
+                        ),
+                        identity_sha256=identity.identity_sha256,
+                        context_sha256=context_sha256,
+                        total_batches=len(original_batches),
+                        total_units=len(units),
+                    )
+                )
+                checkpoints = self._load_checkpoint_map(
+                    checkpoint_store,
+                    batch_id=execution.batch_id,
+                    identity=identity,
+                    context_sha256=context_sha256,
+                    original_batches=original_batches,
+                    offset=offset,
+                )
+        elif repack_enabled:
             original_batches = self._original_unit_batches(
                 tuple(units),
                 tuple(model_units),
@@ -3939,6 +4159,10 @@ class SourceUnitCharterRuleExtraction:
                     depth=0,
                     previous_context=original_batch.previous_context,
                     budget=budget,
+                    clause_contexts=_clause_contexts_for_units(
+                        original_batch.clause_contexts,
+                        original_batch.model_units,
+                    ),
                 )
             else:
                 batch_outcomes, batch_candidates = [], []
@@ -4174,6 +4398,12 @@ class SourceUnitCharterRuleExtraction:
                     previous_context=task.previous_context,
                     max_output_tokens=task.max_output_tokens,
                     validation_feedback=task.validation_feedback,
+                    clause_contexts=_clause_contexts_for_units(
+                        original_batches[
+                            task.batch_index
+                        ].clause_contexts,
+                        task.units,
+                    ),
                 )
                 return _ConcurrentAttemptResult(
                     task=task,
@@ -5174,6 +5404,9 @@ class SourceUnitCharterRuleExtraction:
                 for observation in prefilter_observations
                 if observation.get("unit_id") in batch_unit_ids
             ),
+            clause_contexts=_clause_context_checkpoint_rows(
+                original_batch.clause_contexts
+            ),
         )
         with checkpoint_lock:
             checkpoint_store.save(checkpoint)
@@ -5255,6 +5488,82 @@ class SourceUnitCharterRuleExtraction:
             )
             if model_group:
                 previous_model_group = model_group
+        return tuple(batches)
+
+    def _original_clause_context_batches(
+        self,
+        *,
+        revision_id: str,
+        full_text: str,
+        units: tuple[RuleSourceUnit, ...],
+        model_units: tuple[RuleSourceUnit, ...],
+        max_units: int,
+    ) -> tuple[_OriginalRuleUnitBatch, ...]:
+        if not units:
+            return ()
+        contexts = build_clause_contexts(
+            revision_id=revision_id,
+            full_text=full_text,
+            units=units,
+        )
+        units_by_id = {
+            unit.unit_id: unit for unit in units
+        }
+        open_ids = {
+            unit.unit_id for unit in model_units
+        }
+        grouped_contexts: list[
+            tuple[ClauseContext, ...]
+        ] = []
+        current: list[ClauseContext] = []
+        current_member_count = 0
+        for context in contexts:
+            context_size = len(context.members)
+            if (
+                current
+                and current_member_count + context_size > max_units
+            ):
+                grouped_contexts.append(tuple(current))
+                current = []
+                current_member_count = 0
+            current.append(context)
+            current_member_count += context_size
+        if current:
+            grouped_contexts.append(tuple(current))
+
+        batches: list[_OriginalRuleUnitBatch] = []
+        for group in grouped_contexts:
+            context_inputs = tuple(
+                _clause_context_model_input(
+                    context,
+                    units_by_id=units_by_id,
+                    open_ids=open_ids,
+                )
+                for context in group
+            )
+            batch_units_by_id = {
+                member.unit_id: units_by_id[member.unit_id]
+                for context in group
+                for member in context.members
+            }
+            batch_units = tuple(
+                unit
+                for unit in units
+                if unit.unit_id in batch_units_by_id
+            )
+            batch_model_units = tuple(
+                unit
+                for unit in batch_units
+                if unit.unit_id in open_ids
+            )
+            batches.append(
+                _OriginalRuleUnitBatch(
+                    model_units=batch_model_units,
+                    units=batch_units,
+                    previous_context="",
+                    clause_contexts=context_inputs,
+                )
+            )
         return tuple(batches)
 
     def _finalize_unit_extraction(
@@ -5617,6 +5926,12 @@ class SourceUnitCharterRuleExtraction:
             )
             for index, batch in enumerate(original_batches)
         }
+        expected_contexts = {
+            offset + index: _clause_context_checkpoint_rows(
+                batch.clause_contexts
+            )
+            for index, batch in enumerate(original_batches)
+        }
         loaded: dict[int, RuleExtractionCheckpoint] = {}
         for checkpoint in store.load_batch(batch_id):
             if checkpoint.identity != identity:
@@ -5637,6 +5952,18 @@ class SourceUnitCharterRuleExtraction:
             if checkpoint.unit_ids != expected_unit_ids:
                 raise RuleExtractionCheckpointIdentityMismatch(
                     "RULE_EXTRACTION_CHECKPOINT_UNITS_MISMATCH:"
+                    f"{checkpoint.initial_batch_index}"
+                )
+            if _checkpoint_jsonable(
+                checkpoint.clause_contexts
+            ) != _checkpoint_jsonable(
+                expected_contexts.get(
+                    checkpoint.initial_batch_index,
+                    (),
+                )
+            ):
+                raise RuleExtractionCheckpointIdentityMismatch(
+                    "RULE_EXTRACTION_CHECKPOINT_CONTEXTS_MISMATCH:"
                     f"{checkpoint.initial_batch_index}"
                 )
             loaded[checkpoint.initial_batch_index] = checkpoint
@@ -6474,6 +6801,9 @@ class SourceUnitCharterRuleExtraction:
         budget: _OriginalBatchAttemptBudget,
         max_output_tokens: int | None = None,
         validation_feedback: str = "",
+        clause_contexts: tuple[
+            RuleModelClauseContextInput, ...
+        ] = (),
     ) -> tuple[
         list[RuleUnitOutcome],
         list[dict[str, Any]],
@@ -6528,6 +6858,10 @@ class SourceUnitCharterRuleExtraction:
                         budget=budget,
                         max_output_tokens=resolved_max_output_tokens,
                         validation_feedback=resolved_validation_feedback,
+                        clause_contexts=_clause_contexts_for_units(
+                            clause_contexts,
+                            remaining_units,
+                        ),
                     )
                 )
                 return (
@@ -6568,6 +6902,7 @@ class SourceUnitCharterRuleExtraction:
                     previous_context=previous_context,
                     max_output_tokens=resolved_max_output_tokens,
                     validation_feedback=resolved_validation_feedback,
+                    clause_contexts=clause_contexts,
                 )
                 return outcomes, candidates, budget
             except RuleModelTransportError as exc:
@@ -6713,6 +7048,10 @@ class SourceUnitCharterRuleExtraction:
                                         source_text=failed_unit.text,
                                     )
                                 ),
+                                clause_contexts=_clause_contexts_for_units(
+                                    clause_contexts,
+                                    (failed_unit,),
+                                ),
                             )
                             outcomes_by_id.update(
                                 {
@@ -6806,6 +7145,10 @@ class SourceUnitCharterRuleExtraction:
                             budget=budget,
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
+                            clause_contexts=_clause_contexts_for_units(
+                                clause_contexts,
+                                remaining_units,
+                            ),
                         )
                         outcomes_by_id.update(
                             {
@@ -6875,6 +7218,10 @@ class SourceUnitCharterRuleExtraction:
                                     policy=request.policy,
                                     source_text=invalid_unit.text,
                                 )
+                            ),
+                            clause_contexts=_clause_contexts_for_units(
+                                clause_contexts,
+                                (invalid_unit,),
                             ),
                         )
                         outcomes_by_id.update(
@@ -6954,6 +7301,10 @@ class SourceUnitCharterRuleExtraction:
                             budget=budget,
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
+                            clause_contexts=_clause_contexts_for_units(
+                                clause_contexts,
+                                units[:middle],
+                            ),
                         )
                     )
                     right_outcomes, right_candidates, budget = (
@@ -6969,6 +7320,10 @@ class SourceUnitCharterRuleExtraction:
                             budget=budget,
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
+                            clause_contexts=_clause_contexts_for_units(
+                                clause_contexts,
+                                units[middle:],
+                            ),
                         )
                     )
                     return (
@@ -7341,6 +7696,9 @@ class SourceUnitCharterRuleExtraction:
         previous_context: str,
         max_output_tokens: int | None = None,
         validation_feedback: str = "",
+        clause_contexts: tuple[
+            RuleModelClauseContextInput, ...
+        ] = (),
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         model_units = []
         previous_context = previous_context[-600:]
@@ -7353,17 +7711,25 @@ class SourceUnitCharterRuleExtraction:
                     unit_type=unit.unit_type,
                     text=unit.text,
                     text_sha256=unit.text_sha256,
-                    context_text=previous_context,
+                    context_text=(
+                        ""
+                        if clause_contexts
+                        else previous_context
+                    ),
                 )
             )
             previous_context = unit.text[:600]
-        request_id = _json_digest(
-            {
-                "snapshot": snapshot,
-                "policy": request.policy.version,
-                "unit_ids": [unit.unit_id for unit in units],
-            }
-        )
+        request_identity: dict[str, Any] = {
+            "snapshot": snapshot,
+            "policy": request.policy.version,
+            "unit_ids": [unit.unit_id for unit in units],
+        }
+        if clause_contexts:
+            request_identity["context_ids"] = [
+                context.context_id
+                for context in clause_contexts
+            ]
+        request_id = _json_digest(request_identity)
         output = request.rule_model.extract_units(
             RuleModelBatchRequest(
                 request_id=request_id,
@@ -7388,7 +7754,14 @@ class SourceUnitCharterRuleExtraction:
                     if max_output_tokens is not None
                     else request.policy.max_output_tokens
                 ),
+                clause_contexts=clause_contexts,
             )
+        )
+        locked_unit_ids = frozenset(
+            member.unit_id
+            for context in clause_contexts
+            for member in context.members
+            if member.state == "LOCKED"
         )
         return self._validated_output(
             request,
@@ -7397,6 +7770,7 @@ class SourceUnitCharterRuleExtraction:
             attempt_count=attempt_count,
             unit_attempts=unit_attempts,
             split_depth=depth,
+            locked_unit_ids=locked_unit_ids,
         )
 
     def _failure_outcome(
@@ -7469,6 +7843,7 @@ class SourceUnitCharterRuleExtraction:
         attempt_count: int,
         unit_attempts: Mapping[str, int] | None = None,
         split_depth: int,
+        locked_unit_ids: frozenset[str] = frozenset(),
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         if not isinstance(output, Mapping):
             raise RuleModelOutputMalformed(
@@ -7498,6 +7873,11 @@ class SourceUnitCharterRuleExtraction:
                 )
             seen.add(unit_id)
             if unit_id not in requested_by_id:
+                if unit_id in locked_unit_ids:
+                    raise RuleUnitSetMismatch(
+                        "RULE_UNIT_LOCKED",
+                        f"RULE_UNIT_LOCKED:{unit_id}",
+                    )
                 raise RuleUnitSetMismatch(
                     "RULE_UNIT_UNKNOWN",
                     f"RULE_UNIT_UNKNOWN:{unit_id}",
@@ -7759,6 +8139,7 @@ class SourceUnitCharterRuleExtraction:
                     in {
                         SOURCE_UNIT_SCHEMA_KEY_V7,
                         SOURCE_UNIT_SCHEMA_KEY,
+                        SOURCE_UNIT_SCHEMA_KEY_V9,
                     }
                 ),
                 normalization_events=normalization_events,

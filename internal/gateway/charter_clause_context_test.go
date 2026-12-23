@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -518,5 +519,49 @@ func TestBuildCharterClauseContextsCanonicalizesMemberOrder(t *testing.T) {
 		if member.UnitID != units[index].UnitID {
 			t.Fatalf("reordered members = %#v", reordered[0].Members)
 		}
+	}
+}
+
+func TestBuildCharterClauseContextsMatchesPythonContextIdentityParity(
+	t *testing.T,
+) {
+	lines := []string{
+		"航空服务艺术与管理专业要求如下：",
+		"（1）身体健康；",
+		"（2）无色盲色弱。",
+	}
+	fullText := strings.Join(lines, "\n")
+	start := 0
+	units := make([]CharterRuleReviewSourceUnit, 0, len(lines))
+	for index, line := range lines {
+		unitType := "ITEM"
+		if index == 0 {
+			unitType = "ARTICLE"
+		}
+		units = append(units, CharterRuleReviewSourceUnit{
+			UnitID:        fmt.Sprintf("rsu_u%d", index+1),
+			ClauseGroupID: fmt.Sprintf("rsg_unique_%d", index+1),
+			SourceSection: "九、录取原则、规则及要求",
+			Start:         start,
+			End:           start + utf8.RuneCountInString(line),
+			Text:          line,
+			TextSHA256:    charterTextSHA256(line),
+			UnitType:      unitType,
+			UnitRole:      "BODY",
+		})
+		start += utf8.RuneCountInString(line) + 1
+	}
+
+	contexts, err := buildCharterClauseContexts(
+		"revision-parity",
+		fullText,
+		units,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(contexts) != 1 ||
+		contexts[0].ContextID != "rcc_a50ff5626a698655e2a6cfa5" {
+		t.Fatalf("contexts = %#v", contexts)
 	}
 }

@@ -18,6 +18,34 @@ SPEC.loader.exec_module(MODULE)
 
 
 class RuleUnitsSchemaTests(unittest.TestCase):
+    def test_rule_units_context_prompt_is_versioned_for_clause_contexts(
+        self,
+    ) -> None:
+        self.assertEqual(
+            MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION_V14,
+            "v14",
+        )
+        self.assertEqual(
+            MODULE.RULE_EXTRACT_UNITS_SCHEMA_KEY_V9,
+            "m8_rule_extract_units_v9",
+        )
+        self.assertIn(
+            "{{clause_contexts_json}}",
+            MODULE.RULE_EXTRACT_UNITS_USER_V14,
+        )
+        self.assertIn(
+            "state=OPEN",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "state=LOCKED",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "不得返回 LOCKED 成员",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
+
     def test_rule_units_prompt_decouples_school_rules_from_plan_mapping(
         self,
     ) -> None:

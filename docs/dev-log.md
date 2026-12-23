@@ -14456,3 +14456,39 @@ rollout policy。
   测试全部通过，生产构建通过。
 - `make build check`、`make test` 通过；`make py-check py-test` 584 项通过，34 项真实库
   测试按离线模式跳过；`git diff --check` 通过。
+
+## 454. Ticket #122：主模型使用完整条款上下文抽取
+
+**日期与范围**：2026-12-23。实现 Ticket #122，在主抽取版本 `source-unit-v5` 中使用
+完整条款上下文作为主模型输入，保留逐来源单元覆盖、精确证据和检查点恢复。`source-unit-v4`
+和当前 ACTIVE policy 不变。
+
+### 实现
+
+- 新增 Python `complete-clause-context-v1` 构造器，与 Go 网关 #121 诊断实现保持相同的
+  分组规则、Unicode code point 偏移口径和 `context_id` 计算；保定学院旧产物形态（泛化章节、
+  独立条款组、标题与引导语合并行）形成一个完整上下文。
+- `source-unit-v5` 主模型请求新增 `RuleModelBatchRequest.clause_contexts`，包含稳定
+  `context_id`、分组版本、章节路径、完整原文和成员偏移；成员状态区分 `OPEN` 与
+  `LOCKED`，确定性/预筛锁定成员只作只读上下文。
+- 主模型只接收开放来源单元作为输出目标；返回缺失、重复、未知或锁定成员时失败关闭。
+  每个开放成员仍可返回多条规则/提醒，规则和提醒证据按该成员精确校验，覆盖账本继续逐来源
+  单元生成。
+- 批次按完整条款上下文打包，不因 `max_units_per_request` 拆开单条上下文；超过成员数目标
+  的单条上下文可独占请求。并发调度、二分/校验重试及中断恢复都保留完整上下文。
+- 检查点新增 `clause_contexts` 字段（迁移 149），保存上下文身份、分组版本、成员关系、
+  状态和文本哈希；续跑按原上下文身份校验并恢复，拒绝上下文分组变化。
+- 新增 Prompt v14 与 Schema v9，用于表达 `clause_contexts_json`、开放/锁定成员和只读
+  上下文规则；worker 对 v5 默认选择 v14/v9，并在显式传入旧 Prompt 时失败关闭。
+
+### 验证
+
+- 新增 Python 上下文构造/跨语言固定夹具测试：保定学院旧产物、表格行独立、跨章节同名编号、
+  引导语编号列表和续行边界均通过。
+- 新增 Go 对照测试断言与 Python 共享同一个 `context_id` 固定值。
+- 新增主抽取回归：完整上下文请求、锁定成员只读、缺失/重复/未知/锁定输出失败关闭、
+  超批大小上下文不拆分、并发批次上下文完整、检查点恢复、v4 契约不变。
+- 新增模型适配器 `clause_contexts_json` 序列化、Prompt v14/Schema v9 版本化以及 worker
+  默认契约测试。
+- `make py-check py-test` 600 项通过，34 项真实库测试按离线模式跳过；`make build check`、
+  `make test` 通过；`git diff --check` 通过。迁移 149 需在部署环境执行，尚未应用或上线。

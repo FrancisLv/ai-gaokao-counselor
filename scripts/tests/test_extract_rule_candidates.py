@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -21,6 +22,103 @@ SPEC.loader.exec_module(extractor)
 
 
 class RuleExtractionRunnerTests(unittest.TestCase):
+    def test_source_unit_request_serializes_complete_clause_contexts(
+        self,
+    ):
+        class FakeStub:
+            def Chat(self, request, metadata):
+                self.request = request
+                return extractor.llmgw_pb2.ChatResponse(
+                    structured_output={"units": []},
+                )
+
+        stub = FakeStub()
+        context = SimpleNamespace(
+            context_id="rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
+            grouping_version="complete-clause-context-v1",
+            grouping_basis="CLAUSE_GROUP",
+            section_path="九、录取原则 > 第十三条",
+            start=0,
+            end=20,
+            text="第十三条 专业要求\n（1）化学专业限报。",
+            text_sha256="a" * 64,
+            lead_unit_id="rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+            members=(
+                SimpleNamespace(
+                    unit_id="rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                    start=0,
+                    end=9,
+                    relative_start=0,
+                    relative_end=9,
+                    unit_type="ARTICLE",
+                    unit_role="BODY",
+                    state="OPEN",
+                    text="第十三条 专业要求",
+                    text_sha256="b" * 64,
+                ),
+                SimpleNamespace(
+                    unit_id="rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+                    start=10,
+                    end=20,
+                    relative_start=10,
+                    relative_end=20,
+                    unit_type="ITEM",
+                    unit_role="BODY",
+                    state="LOCKED",
+                    text="（1）化学专业限报。",
+                    text_sha256="c" * 64,
+                ),
+            ),
+        )
+        request = SimpleNamespace(
+            request_id="request-with-context",
+            attempt_index=1,
+            school_name="测试大学",
+            application_year=2025,
+            units=(),
+            clause_contexts=(context,),
+            profile_fields={},
+            candidate_plan_text="",
+            extraction_skill="",
+            feedback_context="",
+            validation_feedback="",
+            prompt_key="m8_rule_extract_units",
+            prompt_version="v14",
+            schema_key="m8_rule_extract_units_v9",
+            schema_version="v1",
+            max_tokens=8192,
+        )
+
+        extractor.extract_source_units(
+            stub,
+            batch_id="batch-id",
+            config_release_id="release-id",
+            session_id="session-id",
+            run_id="run-id",
+            request=request,
+        )
+
+        serialized = json.loads(
+            stub.request.prompt_variables["clause_contexts_json"]
+        )
+        self.assertEqual(len(serialized), 1)
+        self.assertEqual(
+            serialized[0]["context_id"],
+            "rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        self.assertEqual(
+            serialized[0]["grouping_version"],
+            "complete-clause-context-v1",
+        )
+        self.assertEqual(
+            [member["state"] for member in serialized[0]["members"]],
+            ["OPEN", "LOCKED"],
+        )
+        self.assertEqual(
+            serialized[0]["members"][0]["text"],
+            "第十三条 专业要求",
+        )
+
     def test_source_unit_prompt_profile_fields_match_registered_schema(
         self,
     ):

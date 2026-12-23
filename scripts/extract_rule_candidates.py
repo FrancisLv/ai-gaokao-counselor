@@ -361,6 +361,50 @@ def extract_source_units(
         )
     except (TypeError, ValueError) as error:
         raise ValueError("rule_extract_units request is not JSON serializable") from error
+    clause_contexts_json = ""
+    clause_contexts = tuple(
+        getattr(request, "clause_contexts", ()) or ()
+    )
+    if clause_contexts or request.prompt_version == "v14":
+        serialized_contexts = [
+            {
+                "context_id": context.context_id,
+                "grouping_version": context.grouping_version,
+                "grouping_basis": context.grouping_basis,
+                "section_path": context.section_path,
+                "start": context.start,
+                "end": context.end,
+                "text": context.text,
+                "text_sha256": context.text_sha256,
+                "lead_unit_id": context.lead_unit_id,
+                "members": [
+                    {
+                        "unit_id": member.unit_id,
+                        "start": member.start,
+                        "end": member.end,
+                        "relative_start": member.relative_start,
+                        "relative_end": member.relative_end,
+                        "unit_type": member.unit_type,
+                        "unit_role": member.unit_role,
+                        "state": member.state,
+                        "text": member.text,
+                        "text_sha256": member.text_sha256,
+                    }
+                    for member in context.members
+                ],
+            }
+            for context in clause_contexts
+        ]
+        try:
+            clause_contexts_json = json.dumps(
+                serialized_contexts,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "rule_extract_units clause_contexts are not JSON serializable"
+            ) from error
     prompt_variables = {
         "school_name": str(request.school_name),
         "application_year": str(request.application_year),
@@ -380,6 +424,8 @@ def extract_source_units(
             getattr(request, "validation_feedback", "") or ""
         ),
     }
+    if clause_contexts_json:
+        prompt_variables["clause_contexts_json"] = clause_contexts_json
     if request.prompt_version in _PROMPTS_WITH_PLAN_CONTEXT:
         # v6 之前的 Prompt 仍包含该占位符；新训练/抽取阶段不再提供计划，
         # 因而只传空值保持历史批次可恢复。
