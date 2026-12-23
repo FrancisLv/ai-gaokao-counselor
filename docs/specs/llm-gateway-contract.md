@@ -614,8 +614,9 @@ message 不得拼接供应商原始正文。
 | 证据详情 | `get_evidence_detail` 只接受一至三个 `evidence_id`，且只能读取当前报告或本轮绑定检索已命中的注册证据；未知、重复或跨 release 标识失败关闭 |
 | 会话上下文 | 每轮只携带同 session、同父 `result_version` 的最近四条问答和上一轮明确引用的候选/证据标识；不携带完整报告 JSON、完整工具结果或跨 session 记忆 |
 | 并发顺序 | 同一 session 同时只允许一个活跃 `EXPLAIN_RESULT` run；快速并发追问返回稳定提示，不产生并行乱序回答 |
+| 工具轨迹 | 每次工具调用追加 `PROGRESS` run event，只记录 `tool_name`、`candidate_ref`、状态、耗时、命中 `evidence_ids` 和稳定错误码；不记录 Prompt、原文摘录或健康信息 |
 | 无证据与降级 | 没有有效证据、范围不匹配时返回 `INSUFFICIENT_EVIDENCE`，不让模型补写政策结论；检索不可用或模型越界时返回带稳定原因的降级证据不足结果 |
-| 失败 | 角色/路由/Prompt/Schema 未注册、模型不可用、超时、输出越界或工具计划非法时退出模型路径；政策问题持久化为证据不足或明确限制，普通报告问题继续使用确定性降级解释 |
+| 失败 | 角色/路由/模型/Prompt/Schema 未注册、预算不足或敏感输入时在调用 provider 前失败关闭；模型不可用、超时、Schema 失败、保证录取、SQL、资格/排序/概率改写、未知事实或非法工具计划均退出正常回答路径 |
 
 `seed_llm_release.py` 为 release 注册 `report_explain` 路由、上述 Prompt/Schema 和最小
 `PRINCIPAL_DATA` 允许范围；模型 key 仍只存在于 LLM Gateway。

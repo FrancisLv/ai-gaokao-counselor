@@ -1766,6 +1766,59 @@ describe("报告解释结构化结果", () => {
     );
     wrapper.unmount();
   });
+
+  it("解释运行中只显示通用阶段进度和限制提示", async () => {
+    history.replaceState({}, "", "/?run=run-formal");
+    const base = routeFetch({
+      run: formalRunView(),
+      conversation: {
+        sessionId: "session-1",
+        runId: "run-explain-progress",
+        taskKind: "EXPLAIN_RESULT",
+        status: "accepted",
+        assistantMessage:
+          "正在核对当前报告事实并检索关联证据。",
+      },
+    });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/v1/runs/run-explain-progress") {
+          return jsonResponse({
+            ...formalRunView(),
+            runId: "run-explain-progress",
+            taskKind: "EXPLAIN_RESULT",
+            state: "RUNNING",
+            stage: "EXPLAINING",
+            formalResult: undefined,
+          });
+        }
+        return base(input, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const textarea = wrapper.get(
+      'textarea[aria-label="输入消息"]',
+    );
+    await textarea.setValue("为什么中南大学03专业组排在前面？");
+    await textarea.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "正在核对当前报告事实并检索关联证据。",
+    );
+    for (const forbidden of [
+      "report_explain_tool_trace",
+      "tool_name",
+      "duration_ms",
+      "system prompt",
+    ]) {
+      expect(wrapper.text()).not.toContain(forbidden);
+    }
+    wrapper.unmount();
+  });
 });
 
 function routeFetch({
