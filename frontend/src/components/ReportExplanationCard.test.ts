@@ -1,0 +1,129 @@
+import { mount } from "@vue/test-utils";
+import { describe, expect, it } from "vitest";
+
+import type {
+  ReportExplanation,
+  ReportExplanationStatus,
+} from "../api/types";
+import ReportExplanationCard from "./ReportExplanationCard.vue";
+
+function explanation(
+  overrides: Partial<ReportExplanation> = {},
+): ReportExplanation {
+  return {
+    resultVersion: "result-explain-1",
+    parentResultVersion: "result-formal-1",
+    status: "ANSWERED",
+    blocks: [
+      {
+        kind: "SUMMARY",
+        text: "这份方案先使用已确认画像筛除不符合规则的候选。",
+        factRefs: [],
+        evidenceIds: [],
+      },
+      {
+        kind: "REASON",
+        text: "中南大学 03专业组：录取概率约 34%，策略分档：冲。",
+        factRefs: ["claim:candidate:1001|03:probability"],
+        evidenceIds: ["evidence:1001|03:probability"],
+      },
+    ],
+    candidateRefs: ["candidate:1001|03"],
+    factRefs: ["claim:candidate:1001|03:probability"],
+    citations: [
+      {
+        evidenceId: "evidence:1001|03:probability",
+        evidenceType: "DERIVED",
+        label: "中南大学 03专业组录取概率为 0.34 比例。",
+        sourceUri: "",
+        sectionPath: "candidate:1001|03:probability",
+        releaseId: "rel_legacy_v1",
+        contentSha256: "d".repeat(64),
+        excerpt: "",
+      },
+    ],
+    limitations: ["概率为历史估计，不构成录取保证。"],
+    suggestedFollowups: ["这个专业组的资格限制是什么？"],
+    suggestedActions: [
+      {
+        kind: "REVISE_PLAN",
+        label: "调整当前方案",
+        messageText: "我想调整当前方案",
+      },
+    ],
+    degraded: false,
+    degradationReason: "",
+    answer: "这份方案先使用已确认画像筛除不符合规则的候选。",
+    ...overrides,
+  };
+}
+
+describe("ReportExplanationCard", () => {
+  it("展示结构化解释、证据、限制和后续追问", async () => {
+    const wrapper = mount(ReportExplanationCard, {
+      props: { explanation: explanation() },
+    });
+
+    expect(wrapper.text()).toContain("报告解释");
+    expect(wrapper.text()).toContain("这份方案先使用已确认画像");
+    expect(wrapper.text()).toContain("中南大学 03专业组");
+    expect(wrapper.text()).toContain("限制与风险");
+    expect(wrapper.text()).toContain("概率为历史估计");
+    expect(wrapper.text()).toContain("证据来源");
+    expect(wrapper.text()).toContain("中南大学 03专业组录取概率为 0.34 比例");
+
+    const followUp = wrapper
+      .findAll("button")
+      .find((button) => button.text().includes("资格限制"));
+    expect(followUp).toBeDefined();
+    await followUp!.trigger("click");
+    expect(wrapper.emitted("followUp")?.[0]).toEqual([
+      "这个专业组的资格限制是什么？",
+    ]);
+
+    const action = wrapper
+      .findAll("button")
+      .find((button) => button.text().includes("调整当前方案"));
+    expect(action).toBeDefined();
+    await action!.trigger("click");
+    expect(wrapper.emitted("action")?.[0]?.[0]).toEqual({
+      kind: "REVISE_PLAN",
+      label: "调整当前方案",
+      messageText: "我想调整当前方案",
+    });
+  });
+
+  it.each<[ReportExplanationStatus, string]>([
+    ["INSUFFICIENT_EVIDENCE", "证据不足"],
+    ["CLARIFICATION_REQUIRED", "需要澄清"],
+    ["DECLINED", "暂不回答"],
+  ])("显示 %s 状态", (status, label) => {
+    const wrapper = mount(ReportExplanationCard, {
+      props: {
+        explanation: explanation({
+          status,
+          blocks: [{ kind: "SUMMARY", text: "当前无法确认。", factRefs: [], evidenceIds: [] }],
+          citations: [],
+          suggestedFollowups: [],
+          suggestedActions: [],
+        }),
+      },
+    });
+
+    expect(wrapper.text()).toContain(label);
+  });
+
+  it("显示降级标识和原因", () => {
+    const wrapper = mount(ReportExplanationCard, {
+      props: {
+        explanation: explanation({
+          degraded: true,
+          degradationReason: "PROVIDER_TIMEOUT",
+        }),
+      },
+    });
+
+    expect(wrapper.text()).toContain("已降级");
+    expect(wrapper.text()).toContain("PROVIDER_TIMEOUT");
+  });
+});

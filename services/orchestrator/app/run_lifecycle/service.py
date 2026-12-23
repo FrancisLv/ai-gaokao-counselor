@@ -151,6 +151,10 @@ from app.run_lifecycle.report import (
     build_formal_report,
     filter_stripped_report_claims,
 )
+from app.run_lifecycle.report_explanation import (
+    build_deterministic_report_explanation,
+    normalize_report_explanation_view,
+)
 from evidence import (
     DerivedEvidenceRecomputer,
     EntailmentVerifier,
@@ -759,14 +763,21 @@ class RunLifecycle:
                     stale_reason=row["stale_reason"],
                 )
             conversation_answer = None
+            report_explanation = None
             if (
                 not personalized_content_blocked
                 and result is not None
                 and result.result_kind == "EXPLAIN_RESULT"
             ):
-                conversation_answer = (
-                    row["result_payload"] or {}
-                ).get("answer")
+                result_payload = row["result_payload"] or {}
+                conversation_answer = result_payload.get("answer")
+                parent_version = row["parent_result_version"]
+                if parent_version is not None:
+                    report_explanation = normalize_report_explanation_view(
+                        result_version=result.result_version,
+                        parent_result_version=parent_version,
+                        payload=result_payload,
+                    )
             current_interrupt = None
             if row["interrupt_id"] is not None:
                 current_interrupt = InterruptView(
@@ -810,6 +821,7 @@ class RunLifecycle:
                     if conversation_answer is not None
                     else None
                 ),
+                report_explanation=report_explanation,
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
                 expires_at=row["expires_at"],
@@ -908,11 +920,30 @@ class RunLifecycle:
             message_rows = await (
                 await conn.execute(
                     """
-                    SELECT message_id, session_id, run_id, role, kind,
-                           content, metadata, created_at
-                    FROM chat_message
-                    WHERE session_id = %s
-                    ORDER BY message_seq
+                    SELECT message.message_id,
+                           message.session_id,
+                           message.run_id,
+                           message.role,
+                           message.kind,
+                           message.content,
+                           message.metadata,
+                           message.created_at,
+                           explanation_result.result_version
+                               AS explanation_result_version,
+                           explanation_result.payload
+                               AS explanation_payload,
+                           message_run.parent_result_version
+                               AS explanation_parent_result_version
+                    FROM chat_message message
+                    LEFT JOIN run message_run
+                      ON message_run.run_id = message.run_id
+                    LEFT JOIN run_result explanation_result
+                      ON explanation_result.run_id = message.run_id
+                     AND explanation_result.result_kind = 'EXPLAIN_RESULT'
+                     AND explanation_result.result_version::text =
+                         message.metadata ->> 'explanation_result_version'
+                    WHERE message.session_id = %s
+                    ORDER BY message.message_seq
                     """,
                     (session_id,),
                 )
@@ -950,9 +981,30 @@ class RunLifecycle:
                 row["run_id"]: str(row["task_kind"] or "")
                 for row in run_rows
             }
-            return ChatSessionView(
-                summary=self._session_summary(session),
-                messages=tuple(
+            messages = []
+            for row in message_rows:
+                if (
+                    block_reason
+                    and run_task_by_id.get(row["run_id"])
+                    == "EXPLAIN_RESULT"
+                    and row["role"] == "ASSISTANT"
+                    and row["kind"] == "TEXT"
+                ):
+                    continue
+                explanation = None
+                if (
+                    row["explanation_result_version"] is not None
+                    and row["explanation_parent_result_version"] is not None
+                    and row["explanation_payload"] is not None
+                ):
+                    explanation = normalize_report_explanation_view(
+                        result_version=row["explanation_result_version"],
+                        parent_result_version=(
+                            row["explanation_parent_result_version"]
+                        ),
+                        payload=dict(row["explanation_payload"] or {}),
+                    )
+                messages.append(
                     ChatMessage(
                         message_id=row["message_id"],
                         session_id=row["session_id"],
@@ -962,16 +1014,12 @@ class RunLifecycle:
                         content=row["content"],
                         metadata=dict(row["metadata"] or {}),
                         created_at=row["created_at"],
+                        explanation=explanation,
                     )
-                    for row in message_rows
-                    if not (
-                        block_reason
-                        and run_task_by_id.get(row["run_id"])
-                        == "EXPLAIN_RESULT"
-                        and row["role"] == "ASSISTANT"
-                        and row["kind"] == "TEXT"
-                    )
-                ),
+                )
+            return ChatSessionView(
+                summary=self._session_summary(session),
+                messages=tuple(messages),
                 runs=tuple(
                     SessionRunSummary(
                         run_id=row["run_id"],
@@ -8301,17 +8349,14 @@ class RunLifecycle:
         question = str(
             question_row["content"] if question_row is not None else ""
         ).strip()
-        answer = self._deterministic_report_answer(
+        result_version = uuid4()
+        result_payload = build_deterministic_report_explanation(
+            result_version=result_version,
+            parent_result_version=parent_result_version,
             question=question,
             payload=dict(parent["payload"] or {}),
         )
-        result_version = uuid4()
-        result_payload = {
-            "result_version": str(result_version),
-            "result_kind": "EXPLAIN_RESULT",
-            "parent_result_version": str(parent_result_version),
-            "answer": answer,
-        }
+        answer = str(result_payload.get("answer") or "")
 
         async with conn.transaction():
             current = await (
@@ -8425,6 +8470,9 @@ class RunLifecycle:
                         role="ASSISTANT",
                         kind="TEXT",
                         content=answer,
+                        metadata={
+                            "explanation_result_version": str(result_version),
+                        },
                     ),
                 ),
             )
@@ -8432,42 +8480,6 @@ class RunLifecycle:
                 "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
                 (row["session_id"],),
             )
-
-    @staticmethod
-    def _deterministic_report_answer(
-        *,
-        question: str,
-        payload: dict[str, Any],
-    ) -> str:
-        report = payload.get("report") or {}
-        sections = report.get("sections") or []
-        candidates = [
-            section for section in sections
-            if str(section.get("section_key") or "").startswith("candidate:")
-        ]
-        matched = [
-            section for section in candidates
-            if any(
-                token and token in str(section.get("title") or "")
-                for token in re.findall(r"[\u4e00-\u9fff]{2,20}(?:大学|学院)", question)
-            )
-        ]
-        chosen = matched[:2] if matched else candidates[:3]
-        lines = [
-            "这份方案先使用已确认的画像筛除不符合选科与资格规则的院校专业组，"
-            "再由确定性算法估计录取概率、按志愿策略完成排序；模型不会改写候选身份、"
-            "概率或顺序。"
-        ]
-        if chosen:
-            lines.append("当前方案中可核对的关键说明：")
-            for section in chosen:
-                title = str(section.get("title") or "").strip()
-                body = str(section.get("body") or "").strip()
-                lines.append(f"{title}：{body}")
-        risk_notice = str(payload.get("risk_notice") or "").strip()
-        if risk_notice:
-            lines.append(f"风险提示：{risk_notice}")
-        return "\n".join(lines)
 
     @staticmethod
     def _pending_interrupt(snapshot):

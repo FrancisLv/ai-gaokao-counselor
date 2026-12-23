@@ -14660,3 +14660,44 @@ rollout policy。
 - 独立测试库验证共享语义组兄弟保护、结构化提醒重抽和来源单元原子持久化通过。
 - `make py-check py-test` 通过；Go `make build check`、完整 `make test` 通过；前端
   257 项测试与 Vite 生产构建通过；`git diff --check` 通过。
+
+## 458. Ticket #114：结构化报告解释结果贯穿前后端
+
+**日期与范围**：2026-12-23。实现 Ticket #114，把现有报告后确定性
+`EXPLAIN_RESULT` 结果升级为结构化“报告解释结果”，贯通不可变持久化、运行视图、
+会话历史、Proto 和报告对话前端。本票不接入真实 Agent 模型、工具调用或政策检索，
+保持解释链路只读。
+
+### 实现
+
+- `EXPLAIN_RESULT` payload 保留 `answer` 纯文本兼容字段，新增回答状态、回答块、
+  候选引用、事实引用、证据卡、限制说明、建议追问/动作、降级标识和降级原因；
+  成功、证据不足、需要澄清和明确拒绝均使用稳定状态值。
+- 确定性解释从 `RunLifecycle` 私有方法收敛到报告解释领域模块：优先按报告候选的
+  学校名匹配，找不到明确学校时返回 `CLARIFICATION_REQUIRED`；没有候选依据时返回
+  `INSUFFICIENT_EVIDENCE`。证据卡从报告 section citations 投影，事实引用通过
+  `verification_report.claims.checked_against` 与 `evidence_id` 建立关联。
+- 运行结果仍写入现有 `run_result` JSONB，不新增数据库表或迁移；最终回答
+  `chat_message` 的 metadata 绑定 `explanation_result_version`。`GetRun` 和
+  `GetSession` 都从不可变结果投影结构化报告解释；旧记录只有 `answer` 时兼容投影为
+  单个 `SUMMARY` 块。
+- Orchestrator Proto 以兼容方式新增 `ReportExplanation` 类型及 `RunViewReply`、
+  `ChatMessageView`、`RunEvent` 的新字段，不修改已有字段编号和语义；结果事件与
+  `GetRun` 返回同一结构。
+- 前端在现有报告对话中渲染结构化解释卡，展示结论、依据、限制与风险、可展开证据卡、
+  后续追问和后续动作；刷新或打开历史会话时从消息上的结构化结果恢复卡片。追问/动作
+  只预填输入框，不自动修改方案或提交修订。
+- 跨用户、旧报告、非正式父结果、只读边界和全局健康屏蔽内容继续失败关闭；解释结果
+  不改变父报告、候选、排序、概率、资格或志愿表。
+
+### 验证
+
+- `make py-check` 通过。
+- `make py-test`：651 项通过，35 项依赖真实库的测试按离线模式跳过。
+- 独立测试库 `ai_gaokao_ticket114_test`：
+  - 报告后对话与结构化解释回归 22 项通过；
+  - gRPC 传输与结果/历史恢复回归 10 项通过；
+  - 报告解释结果契约与旧文本兼容 2 项通过。
+- 前端 `npm --prefix frontend test`：32 个测试文件、263 项测试通过；`npm --prefix
+  frontend run build`（含 `vue-tsc -b`）通过。
+- Go `make build`、`make check test` 通过。

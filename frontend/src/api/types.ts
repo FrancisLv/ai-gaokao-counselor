@@ -489,6 +489,52 @@ export interface RejectedCandidate {
   reason: string;
 }
 
+export type ReportExplanationStatus =
+  | "ANSWERED"
+  | "INSUFFICIENT_EVIDENCE"
+  | "CLARIFICATION_REQUIRED"
+  | "DECLINED";
+
+export interface ReportExplanationBlock {
+  kind: "SUMMARY" | "REASON" | "FACT" | "LIMITATION";
+  text: string;
+  factRefs?: string[];
+  evidenceIds?: string[];
+}
+
+export interface ReportExplanationCitation {
+  evidenceId: string;
+  evidenceType: string;
+  label: string;
+  sourceUri?: string;
+  sectionPath?: string;
+  releaseId: string;
+  contentSha256: string;
+  excerpt?: string;
+}
+
+export interface ReportExplanationAction {
+  kind: string;
+  label: string;
+  messageText?: string;
+}
+
+export interface ReportExplanation {
+  resultVersion: string;
+  parentResultVersion: string;
+  status: ReportExplanationStatus;
+  blocks: ReportExplanationBlock[];
+  candidateRefs?: string[];
+  factRefs?: string[];
+  citations?: ReportExplanationCitation[];
+  limitations?: string[];
+  suggestedFollowups?: string[];
+  suggestedActions?: ReportExplanationAction[];
+  degraded: boolean;
+  degradationReason?: string;
+  answer: string;
+}
+
 export interface RunView {
   runId: string;
   sessionId: string;
@@ -515,6 +561,7 @@ export interface RunView {
   formalResult?: FormalResult;
   expiresAt?: string;
   conversationAnswer?: string;
+  reportExplanation?: ReportExplanation;
   personalizedContentBlocked?: boolean;
   personalizedContentBlockReason?: string;
 }
@@ -557,6 +604,7 @@ export interface ChatMessageView {
   content: string;
   createdAt?: string;
   metadata?: Record<string, string>;
+  reportExplanation?: ReportExplanation;
 }
 
 export interface SessionSummary {

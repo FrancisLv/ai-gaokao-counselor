@@ -33,6 +33,7 @@ from app.run_lifecycle import (
     RunLifecycleError,
     RunReceipt,
     RunView,
+    ReportExplanationView,
     RejectOrEditProfileAnswer,
     ResumeRunCommand,
     StructuredProfileInput,
@@ -46,6 +47,9 @@ from app.run_lifecycle.wire import (
     populate_global_health_prerequisite,
     populate_progress,
     populate_region_clarification,
+)
+from app.run_lifecycle.report_explanation import (
+    normalize_report_explanation_view,
 )
 
 log = logging.getLogger(__name__)
@@ -992,6 +996,12 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                     )
                 )
             )
+        if view.report_explanation is not None:
+            reply.report_explanation.CopyFrom(
+                OrchestratorServicer._report_explanation_message(
+                    view.report_explanation
+                )
+            )
         if view.result_payload is not None:
             if view.result is not None and view.result.result_kind == "POLICY_EVIDENCE":
                 reply.policy_evidence.CopyFrom(
@@ -1012,6 +1022,48 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
         reply.updated_at.FromDatetime(view.updated_at)
         reply.expires_at.FromDatetime(view.expires_at)
         return reply
+
+    @staticmethod
+    def _report_explanation_message(
+        view: ReportExplanationView,
+    ) -> "orchestrator_pb2.ReportExplanation":
+        message = orchestrator_pb2.ReportExplanation(
+            result_version=str(view.result_version),
+            parent_result_version=str(view.parent_result_version),
+            status=view.status,
+            degraded=view.degraded,
+            degradation_reason=view.degradation_reason,
+            answer=view.answer,
+        )
+        message.candidate_refs.extend(view.candidate_refs)
+        message.fact_refs.extend(view.fact_refs)
+        message.limitations.extend(view.limitations)
+        message.suggested_followups.extend(view.suggested_followups)
+        for block in view.blocks:
+            item = message.blocks.add(
+                kind=block.kind,
+                text=block.text,
+            )
+            item.fact_refs.extend(block.fact_refs)
+            item.evidence_ids.extend(block.evidence_ids)
+        for citation in view.citations:
+            message.citations.add(
+                evidence_id=citation.evidence_id,
+                evidence_type=citation.evidence_type,
+                label=citation.label,
+                source_uri=citation.source_uri,
+                section_path=citation.section_path,
+                release_id=citation.release_id,
+                content_sha256=citation.content_sha256,
+                excerpt=citation.excerpt,
+            )
+        for action in view.suggested_actions:
+            message.suggested_actions.add(
+                kind=action.kind,
+                label=action.label,
+                message_text=action.message_text,
+            )
+        return message
 
     @staticmethod
     def _structured_profile(profile) -> StructuredProfileInput:
@@ -1090,6 +1142,10 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                         separators=(",", ":"),
                         sort_keys=True,
                     )
+                )
+            if message.explanation is not None:
+                item.report_explanation.CopyFrom(
+                    cls._report_explanation_message(message.explanation)
                 )
         for run in view.runs:
             item = reply.runs.add(
@@ -1253,6 +1309,31 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                         formal_result
                     )
                 )
+            elif event.payload.get("result_kind") == "EXPLAIN_RESULT":
+                explanation = event.payload.get("explanation") or {}
+                try:
+                    explanation_view = normalize_report_explanation_view(
+                        result_version=UUID(
+                            str(explanation.get("result_version") or "")
+                        ),
+                        parent_result_version=UUID(
+                            str(
+                                explanation.get(
+                                    "parent_result_version"
+                                )
+                                or ""
+                            )
+                        ),
+                        payload=explanation,
+                    )
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    reply.report_explanation.CopyFrom(
+                        OrchestratorServicer._report_explanation_message(
+                            explanation_view
+                        )
+                    )
             else:
                 preview = event.payload.get("preview") or {}
                 reply.result.CopyFrom(
