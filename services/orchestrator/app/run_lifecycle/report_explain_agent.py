@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime
 import json
 import re
 from typing import Any, Protocol, TypedDict
@@ -24,14 +25,18 @@ from app.run_lifecycle.report_explain_contract import (
     ANSWER_SCHEMA_VERSION,
     AVAILABLE_TOOLS_JSON,
     CANDIDATE_TOOL_NAME,
+    EVIDENCE_DETAIL_TOOL_NAME,
     MAX_TOOL_CALLS,
     MAX_TOOL_CALLS_PER_ROUND,
     MAX_TOOL_ROUNDS,
+    MAX_EVIDENCE_DETAIL,
+    MAX_POLICY_EVIDENCE,
+    OVERVIEW_TOOL_NAME,
     PLAN_PROMPT_KEY,
     PLAN_PROMPT_VERSION,
     PLAN_SCHEMA_KEY,
     PLAN_SCHEMA_VERSION,
-    OVERVIEW_TOOL_NAME,
+    POLICY_SEARCH_TOOL_NAME,
     REPORT_EXPLAIN_ROLE,
     answer_schema,
     plan_schema,
@@ -40,6 +45,13 @@ from app.run_lifecycle.report_explanation import (
     build_deterministic_report_explanation,
     citation_view_from_payload,
 )
+from rag.policy_retrieval import (
+    ApplicabilityScope,
+    EvidenceRef,
+    PolicyRetrievalError,
+    PolicyRetrievalQuery,
+    PolicyRetrievalResult,
+)
 
 
 _FACT_PLACEHOLDER = re.compile(r"\[\[fact:([A-Za-z0-9_.:-]+)\]\]")
@@ -47,13 +59,9 @@ _DIGIT = re.compile(r"[0-9０-９]")
 _UNIVERSITY_PATTERN = re.compile(
     r"[\u4e00-\u9fffA-Za-z]{2,30}(?:大学|学院)"
 )
-_GUARANTEE_PATTERNS = (
-    "保证录取",
-    "包录取",
-    "一定录取",
-    "必录取",
-    "100%录取",
-    "100％录取",
+_POSITIVE_GUARANTEE_PATTERN = re.compile(
+    r"(?<!不)(?<!不得)(?<!不能)(?<!禁止)"
+    r"(?:保证录取|包录取|一定录取|必录取|100[%％]录取)"
 )
 _ELIGIBILITY_ASSERTION_PATTERNS = (
     "可以报考",
@@ -82,6 +90,27 @@ _MANDATORY_LIMITATION_FACTS = (
     "report.risk_notice",
     "report.no_admission_guarantee",
     "report.disclaimer",
+)
+_POLICY_QUESTION_PATTERN = re.compile(
+    r"招生章程|高校章程|章程|招生政策|政策限制|"
+    r"调剂|专业级差|录取规则|投档规则|"
+    r"单科要求|单科成绩|语种要求|外语要求|"
+    r"体检要求|色觉要求|选科要求"
+)
+_POLICY_SCOPE_MISMATCH_LIMITATION = (
+    "检索到的政策证据与当前报告绑定的发布版本、报考范围或候选学校不一致，"
+    "已拒绝作为回答依据。"
+)
+_POLICY_NO_EVIDENCE_SUMMARY = (
+    "当前报告绑定范围内没有检索到支持这个问题的已发布招生章程或政策证据，"
+    "因此无法确认相关限制。"
+)
+_POLICY_UNAVAILABLE_SUMMARY = (
+    "当前无法完成父报告绑定范围内的政策证据检索，"
+    "因此不能确认相关招生章程或政策限制。"
+)
+_POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION = (
+    "部分政策证据检索调用暂不可用。"
 )
 
 
@@ -163,6 +192,15 @@ class ReportExplanationModel(Protocol):
     ) -> ReportAnswerDraft: ...
 
 
+class ReportPolicyRetriever(Protocol):
+    """报告解释可消费的只读政策检索端口。"""
+
+    async def retrieve(
+        self,
+        query: PolicyRetrievalQuery,
+    ) -> PolicyRetrievalResult: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ReportOverviewFact:
     fact_id: str
@@ -192,6 +230,23 @@ class ReportFactBundle:
         return json.dumps(
             [
                 {"fact_id": fact.fact_id, "text": fact.text}
+                for fact in self.facts
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+
+    def planning_json(self) -> str:
+        """工具结果供规划器选择后续只读调用，保留可复核 evidence_id。"""
+
+        return json.dumps(
+            [
+                {
+                    "fact_id": fact.fact_id,
+                    "text": fact.text,
+                    "evidence_ids": list(fact.evidence_ids),
+                }
                 for fact in self.facts
             ],
             ensure_ascii=False,
@@ -229,6 +284,7 @@ class CandidateResolution:
     candidate_ref: str = ""
     candidate_refs: tuple[str, ...] = ()
     candidate_labels: tuple[str, ...] = ()
+    university_code: str = ""
 
     def context_json(self) -> str:
         if self.status == "RESOLVED":
@@ -240,6 +296,7 @@ class CandidateResolution:
                     if self.candidate_labels
                     else ""
                 ),
+                "university_code": self.university_code,
             }
         elif self.status == "AMBIGUOUS":
             payload = {
@@ -327,6 +384,344 @@ class ReportCandidateTool:
         )
         if bundle is None:
             raise ReportExplainRejected("CANDIDATE_REF_MISMATCH")
+        return bundle
+
+
+@dataclass(frozen=True, slots=True)
+class _RegisteredEvidence:
+    citation: ReportExplanationCitationView
+    fact: ReportOverviewFact
+
+
+@dataclass(frozen=True, slots=True)
+class _PolicySearchOutcome:
+    status: str
+    bundle: ReportFactBundle
+    limitation: str = ""
+    failure_reason: str = ""
+
+
+class ReportEvidenceRegistry:
+    """只注册当前报告或本轮绑定检索明确命中的证据。"""
+
+    def __init__(
+        self,
+        *,
+        release_id: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        self._release_id = release_id
+        self._items: dict[str, _RegisteredEvidence] = {}
+        self._load_report_evidence(payload)
+
+    def register_policy(
+        self,
+        citation: ReportExplanationCitationView,
+    ) -> _RegisteredEvidence:
+        safe_id = _safe_fact_component(citation.evidence_id)
+        fact = ReportOverviewFact(
+            fact_id=f"policy.evidence.{safe_id}.source",
+            text=citation.excerpt or citation.label,
+            evidence_ids=(citation.evidence_id,),
+            candidate_refs=citation.applicable_candidate_refs,
+        )
+        registered = _RegisteredEvidence(
+            citation=citation,
+            fact=fact,
+        )
+        self._items[citation.evidence_id] = registered
+        return registered
+
+    def detail_bundle(
+        self,
+        evidence_ids: Sequence[str],
+    ) -> ReportFactBundle | None:
+        citations: list[ReportExplanationCitationView] = []
+        facts: list[ReportOverviewFact] = []
+        for evidence_id in evidence_ids:
+            registered = self._items.get(evidence_id)
+            if registered is None:
+                return None
+            citations.append(registered.citation)
+            facts.append(registered.fact)
+        return ReportFactBundle(
+            facts=tuple(facts),
+            citations=tuple(citations),
+            forbidden_names=(),
+        )
+
+    def _load_report_evidence(
+        self,
+        payload: Mapping[str, Any],
+    ) -> None:
+        report = _mapping(payload.get("report"))
+        for section in _mapping_sequence(report.get("sections")):
+            for raw in _mapping_sequence(section.get("citations")):
+                citation = citation_view_from_payload(raw)
+                if (
+                    citation is None
+                    or citation.release_id != self._release_id
+                ):
+                    continue
+                existing = self._items.get(citation.evidence_id)
+                if existing is not None:
+                    citation = _merge_citation(
+                        existing.citation,
+                        citation,
+                    )
+                safe_id = _safe_fact_component(citation.evidence_id)
+                fact = ReportOverviewFact(
+                    fact_id=f"report.evidence.{safe_id}.detail",
+                    text=(
+                        citation.excerpt
+                        or citation.label
+                        or "当前报告已登记证据。"
+                    ),
+                    evidence_ids=(citation.evidence_id,),
+                    candidate_refs=citation.applicable_candidate_refs,
+                )
+                self._items[citation.evidence_id] = (
+                    _RegisteredEvidence(
+                        citation=citation,
+                        fact=fact,
+                    )
+                )
+
+
+class ReportPolicyTool:
+    """在父报告硬绑定范围内执行只读政策检索。"""
+
+    def __init__(
+        self,
+        *,
+        retriever: ReportPolicyRetriever | None,
+        principal_id: str,
+        release_id: str,
+        scope: Mapping[str, str],
+        resolution: CandidateResolution,
+        applicable_as_of: date | None,
+        registry: ReportEvidenceRegistry,
+    ) -> None:
+        self._retriever = retriever
+        self._principal_id = principal_id
+        self._release_id = release_id
+        self._scope = dict(scope)
+        self._resolution = resolution
+        self._applicable_as_of = _coerce_date(applicable_as_of)
+        self._registry = registry
+
+    async def search(
+        self,
+        call: ReportToolCall,
+    ) -> _PolicySearchOutcome:
+        if call.name != POLICY_SEARCH_TOOL_NAME:
+            raise ReportExplainRejected("TOOL_NOT_ALLOWED")
+        if set(call.arguments) != {"query_text"}:
+            raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        query_text = call.arguments.get("query_text")
+        if (
+            not isinstance(query_text, str)
+            or not query_text.strip()
+            or len(query_text.strip()) > 500
+        ):
+            raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        if self._resolution.status != "RESOLVED":
+            raise ReportExplainRejected("CANDIDATE_NOT_RESOLVED")
+        if not self._resolution.university_code:
+            raise ReportExplainRejected("CANDIDATE_NOT_RESOLVED")
+        scope = _validated_policy_scope(self._scope)
+        if scope is None:
+            return _empty_policy_outcome(
+                status="SCOPE_MISMATCH",
+                limitation=(
+                    "当前父报告未提供完整且受支持的政策检索报考范围，"
+                    "无法检索章程证据。"
+                ),
+            )
+        if self._retriever is None:
+            return _empty_policy_outcome(
+                status="UNAVAILABLE",
+                failure_reason="POLICY_RETRIEVAL_UNAVAILABLE",
+                limitation=_POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION,
+            )
+        try:
+            result = await self._retriever.retrieve(
+                PolicyRetrievalQuery(
+                    principal_id=self._principal_id,
+                    query_text=query_text.strip(),
+                    scope=scope,
+                    release_id=self._release_id,
+                    mode="hybrid",
+                    school_ids=(self._resolution.university_code,),
+                    top_k=MAX_POLICY_EVIDENCE,
+                    pool_k=20,
+                )
+            )
+        except PolicyRetrievalError:
+            return _empty_policy_outcome(
+                status="UNAVAILABLE",
+                failure_reason="POLICY_RETRIEVAL_UNAVAILABLE",
+                limitation=_POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION,
+            )
+        except Exception:
+            return _empty_policy_outcome(
+                status="UNAVAILABLE",
+                failure_reason="POLICY_RETRIEVAL_UNAVAILABLE",
+                limitation=_POLICY_RETRIEVAL_UNAVAILABLE_LIMITATION,
+            )
+        if (
+            not isinstance(result, PolicyRetrievalResult)
+            or result.release_id != self._release_id
+        ):
+            return _empty_policy_outcome(
+                status="SCOPE_MISMATCH",
+                limitation=_POLICY_SCOPE_MISMATCH_LIMITATION,
+            )
+        if result.status == "RELEASE_UNAVAILABLE":
+            return _empty_policy_outcome(
+                status="UNAVAILABLE",
+                failure_reason="POLICY_RELEASE_UNAVAILABLE",
+                limitation="当前发布版本不可用于政策证据检索。",
+            )
+        if result.status == "UNSUPPORTED_SCOPE":
+            return _empty_policy_outcome(
+                status="SCOPE_MISMATCH",
+                limitation=(
+                    "当前报告报考范围不在已支持的政策检索范围内，"
+                    "无法确认章程限制。"
+                ),
+            )
+        diagnostic_limitation = ""
+        diagnostics = getattr(result, "diagnostics", None)
+        degraded_reason = str(
+            getattr(diagnostics, "degraded_reason", "") or ""
+        ).strip()
+        if degraded_reason:
+            diagnostic_limitation = _policy_degradation_limitation(
+                degraded_reason
+            )
+        if result.status != "FOUND":
+            return _empty_policy_outcome(
+                status="NO_EVIDENCE",
+                limitation=diagnostic_limitation,
+            )
+
+        raw_items = getattr(result, "evidence", ())
+        if (
+            not isinstance(raw_items, Sequence)
+            or isinstance(raw_items, (str, bytes, bytearray))
+        ):
+            return _empty_policy_outcome(
+                status="UNAVAILABLE",
+                failure_reason="POLICY_RETRIEVAL_UNAVAILABLE",
+                limitation="政策检索返回了无法校验的结果。",
+            )
+        raw_evidence = tuple(raw_items)[:MAX_POLICY_EVIDENCE]
+        valid_evidence: list[EvidenceRef] = []
+        seen_evidence_ids: set[str] = set()
+        rejected = 0
+        for evidence in raw_evidence:
+            if _policy_evidence_is_bound(
+                evidence=evidence,
+                release_id=self._release_id,
+                scope=scope,
+                university_code=self._resolution.university_code,
+                applicable_as_of=self._applicable_as_of,
+            ):
+                if evidence.evidence_id in seen_evidence_ids:
+                    continue
+                seen_evidence_ids.add(evidence.evidence_id)
+                valid_evidence.append(evidence)
+            else:
+                rejected += 1
+        if not valid_evidence:
+            return _empty_policy_outcome(
+                status=(
+                    "SCOPE_MISMATCH"
+                    if raw_evidence
+                    else "NO_EVIDENCE"
+                ),
+                limitation=(
+                    _POLICY_SCOPE_MISMATCH_LIMITATION
+                    if rejected
+                    else ""
+                ),
+            )
+
+        citations: list[ReportExplanationCitationView] = []
+        facts: list[ReportOverviewFact] = []
+        for evidence in valid_evidence:
+            document = evidence.document
+            citation = ReportExplanationCitationView(
+                evidence_id=evidence.evidence_id,
+                evidence_type=evidence.evidence_type or "DOCUMENT",
+                label=str(document.title or "").strip(),
+                source_uri=str(document.source_uri or "").strip(),
+                section_path=str(document.section_path or "").strip(),
+                release_id=document.release_id,
+                content_sha256=evidence.content_sha256,
+                excerpt=str(document.excerpt or "").strip(),
+                applicable_candidate_refs=(
+                    self._resolution.candidate_ref,
+                ),
+                applicable_candidate_labels=(
+                    self._resolution.candidate_labels[:1]
+                ),
+            )
+            registered = self._registry.register_policy(citation)
+            citations.append(registered.citation)
+            facts.append(registered.fact)
+        limitations: list[str] = []
+        if rejected:
+            limitations.append(
+                "部分检索证据与当前报告绑定范围不一致，已过滤。"
+            )
+        if diagnostic_limitation:
+            limitations.append(diagnostic_limitation)
+        return _PolicySearchOutcome(
+            status="FOUND",
+            bundle=ReportFactBundle(
+                facts=tuple(facts),
+                citations=tuple(citations),
+                forbidden_names=(),
+            ),
+            limitation="；".join(_unique(limitations)),
+        )
+
+
+class ReportEvidenceTool:
+    """按 evidence_id 读取当前 run 已注册证据，不访问数据库。"""
+
+    def __init__(self, registry: ReportEvidenceRegistry) -> None:
+        self._registry = registry
+
+    def execute(self, call: ReportToolCall) -> ReportFactBundle:
+        if call.name != EVIDENCE_DETAIL_TOOL_NAME:
+            raise ReportExplainRejected("TOOL_NOT_ALLOWED")
+        if set(call.arguments) != {"evidence_ids"}:
+            raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        raw_ids = call.arguments.get("evidence_ids")
+        if (
+            not isinstance(raw_ids, Sequence)
+            or isinstance(raw_ids, (str, bytes, bytearray))
+            or not 1 <= len(raw_ids) <= MAX_EVIDENCE_DETAIL
+        ):
+            raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        evidence_ids: list[str] = []
+        for raw in raw_ids:
+            if (
+                not isinstance(raw, str)
+                or not raw.strip()
+                or len(raw.strip()) > 200
+            ):
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+            evidence_id = raw.strip()
+            if evidence_id in evidence_ids:
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+            evidence_ids.append(evidence_id)
+        bundle = self._registry.detail_bundle(evidence_ids)
+        if bundle is None:
+            raise ReportExplainRejected("EVIDENCE_NOT_REGISTERED")
         return bundle
 
 
@@ -486,6 +881,10 @@ class _GraphState(TypedDict, total=False):
     previous_tool_calls: tuple[dict[str, Any], ...]
     fact_bundle: ReportFactBundle | None
     candidate_bundle_used: bool
+    policy_search_attempted: bool
+    policy_evidence_found: bool
+    policy_failure_reason: str
+    policy_limitations: tuple[str, ...]
     failure_reason: str
     result_payload: dict[str, Any]
 
@@ -496,8 +895,11 @@ class ReportExplanationAgent:
     def __init__(
         self,
         model: ReportExplanationModel | None,
+        *,
+        policy_retriever: ReportPolicyRetriever | None = None,
     ) -> None:
         self._model = model
+        self._policy_retriever = policy_retriever
 
     async def explain(
         self,
@@ -512,6 +914,7 @@ class ReportExplanationAgent:
         parent_payload: Mapping[str, Any],
         scope: Mapping[str, str],
         eligibility_artifact: Mapping[str, Any] | None = None,
+        applicable_as_of: date | None = None,
     ) -> ReportExplanationOutcome:
         fallback = lambda reason: build_deterministic_report_explanation(
             result_version=result_version,
@@ -533,11 +936,40 @@ class ReportExplanationAgent:
                     resolution=candidate_resolution,
                 )
             )
+        policy_question_required = _question_requires_policy_evidence(
+            question
+        )
+        if (
+            policy_question_required
+            and candidate_resolution.status != "RESOLVED"
+        ):
+            return ReportExplanationOutcome(
+                payload=_policy_clarification_payload(
+                    result_version=result_version,
+                    parent_result_version=parent_result_version,
+                )
+            )
         if self._model is None:
+            if policy_question_required:
+                return ReportExplanationOutcome(
+                    payload=_policy_insufficient_evidence_payload(
+                        result_version=result_version,
+                        parent_result_version=parent_result_version,
+                        candidate_ref=candidate_resolution.candidate_ref,
+                        failure_reason=(
+                            "REPORT_EXPLAIN_MODEL_DISABLED"
+                        ),
+                        limitations=(),
+                    )
+                )
             return ReportExplanationOutcome(
                 payload=fallback("REPORT_EXPLAIN_MODEL_DISABLED"),
             )
 
+        registry = ReportEvidenceRegistry(
+            release_id=release_id,
+            payload=parent_payload,
+        )
         overview_tool = ReportOverviewTool(
             payload=parent_payload,
             scope=scope,
@@ -546,6 +978,16 @@ class ReportExplanationAgent:
             payload=parent_payload,
             eligibility_artifact=eligibility_artifact,
         )
+        policy_tool = ReportPolicyTool(
+            retriever=self._policy_retriever,
+            principal_id=principal_id,
+            release_id=release_id,
+            scope=scope,
+            resolution=candidate_resolution,
+            applicable_as_of=applicable_as_of,
+            registry=registry,
+        )
+        evidence_tool = ReportEvidenceTool(registry)
         candidate_context_json = candidate_resolution.context_json()
         model = self._model
         base_identity = {
@@ -579,7 +1021,7 @@ class ReportExplanationAgent:
                             sort_keys=True,
                         ),
                         tool_results_json=(
-                            fact_bundle.facts_json()
+                            fact_bundle.planning_json()
                             if fact_bundle is not None
                             else "[]"
                         ),
@@ -635,6 +1077,18 @@ class ReportExplanationAgent:
             candidate_bundle_used = bool(
                 state.get("candidate_bundle_used", False)
             )
+            policy_search_attempted = bool(
+                state.get("policy_search_attempted", False)
+            )
+            policy_evidence_found = bool(
+                state.get("policy_evidence_found", False)
+            )
+            policy_failure_reason = str(
+                state.get("policy_failure_reason") or ""
+            )
+            policy_limitations = list(
+                state.get("policy_limitations", ())
+            )
             previous = list(state.get("previous_tool_calls", ()))
             seen = list(state.get("seen_tool_calls", ()))
             try:
@@ -644,6 +1098,28 @@ class ReportExplanationAgent:
                     elif call.name == CANDIDATE_TOOL_NAME:
                         result = candidate_tool.execute(call)
                         candidate_bundle_used = True
+                    elif call.name == POLICY_SEARCH_TOOL_NAME:
+                        outcome = await policy_tool.search(call)
+                        policy_search_attempted = True
+                        result = outcome.bundle
+                        if outcome.status == "FOUND":
+                            policy_evidence_found = True
+                            policy_failure_reason = ""
+                        else:
+                            policy_failure_reason = (
+                                outcome.failure_reason
+                                or policy_failure_reason
+                            )
+                        if (
+                            outcome.limitation
+                            and outcome.limitation
+                            not in policy_limitations
+                        ):
+                            policy_limitations.append(
+                                outcome.limitation
+                            )
+                    elif call.name == EVIDENCE_DETAIL_TOOL_NAME:
+                        result = evidence_tool.execute(call)
                     else:
                         raise ReportExplainRejected(
                             "TOOL_NOT_ALLOWED"
@@ -668,6 +1144,10 @@ class ReportExplanationAgent:
             return {
                 "fact_bundle": fact_bundle,
                 "candidate_bundle_used": candidate_bundle_used,
+                "policy_search_attempted": policy_search_attempted,
+                "policy_evidence_found": policy_evidence_found,
+                "policy_failure_reason": policy_failure_reason,
+                "policy_limitations": tuple(policy_limitations),
                 "tool_calls_used": int(
                     state.get("tool_calls_used", 0)
                 ) + len(calls),
@@ -679,17 +1159,58 @@ class ReportExplanationAgent:
         async def compose_answer_node(
             state: _GraphState,
         ) -> _GraphState:
+            def failed_payload(reason: str) -> dict[str, Any]:
+                if (
+                    policy_question_required
+                    or state.get("policy_search_attempted")
+                ):
+                    return _policy_insufficient_evidence_payload(
+                        result_version=result_version,
+                        parent_result_version=parent_result_version,
+                        candidate_ref=(
+                            candidate_resolution.candidate_ref
+                            if candidate_resolution.status == "RESOLVED"
+                            else ""
+                        ),
+                        failure_reason=reason,
+                        limitations=tuple(
+                            state.get("policy_limitations", ())
+                        ),
+                    )
+                return fallback(reason)
+
             failure_reason = str(
                 state.get("failure_reason") or ""
             ).strip()
             if failure_reason:
-                return {"result_payload": fallback(failure_reason)}
+                return {
+                    "result_payload": failed_payload(failure_reason)
+                }
+            policy_attempted = bool(
+                state.get("policy_search_attempted", False)
+            )
+            policy_found = bool(
+                state.get("policy_evidence_found", False)
+            )
+            if policy_question_required and not policy_attempted:
+                return {
+                    "result_payload": failed_payload(
+                        "POLICY_SEARCH_REQUIRED"
+                    )
+                }
+            if policy_attempted and not policy_found:
+                failure = str(
+                    state.get("policy_failure_reason") or ""
+                ).strip()
+                return {
+                    "result_payload": failed_payload(failure)
+                }
             if (
                 candidate_resolution.status == "RESOLVED"
                 and not state.get("candidate_bundle_used")
             ):
                 return {
-                    "result_payload": fallback(
+                    "result_payload": failed_payload(
                         "CANDIDATE_BUNDLE_REQUIRED"
                     )
                 }
@@ -717,15 +1238,19 @@ class ReportExplanationAgent:
                         if candidate_resolution.status == "RESOLVED"
                         else None
                     ),
+                    require_policy_evidence=policy_attempted,
+                    extra_limitations=tuple(
+                        state.get("policy_limitations", ())
+                    ),
                 )
             except ReportExplainUnavailable as exc:
-                payload = fallback(exc.reason)
+                payload = failed_payload(exc.reason)
             except ReportExplainRejected as exc:
-                payload = fallback(exc.reason)
+                payload = failed_payload(exc.reason)
             except TimeoutError:
-                payload = fallback("MODEL_TIMEOUT")
+                payload = failed_payload("MODEL_TIMEOUT")
             except Exception:
-                payload = fallback("MODEL_UNAVAILABLE")
+                payload = failed_payload("MODEL_UNAVAILABLE")
             return {"result_payload": payload}
 
         def route_after_plan(state: _GraphState) -> str:
@@ -774,6 +1299,10 @@ class ReportExplanationAgent:
                 "previous_tool_calls": (),
                 "fact_bundle": None,
                 "candidate_bundle_used": False,
+                "policy_search_attempted": False,
+                "policy_evidence_found": False,
+                "policy_failure_reason": "",
+                "policy_limitations": (),
                 "failure_reason": "",
             },
             {"recursion_limit": 10},
@@ -1155,6 +1684,7 @@ def _resolve_candidate_question(
             candidate_ref=item["candidate_ref"],
             candidate_refs=(item["candidate_ref"],),
             candidate_labels=(item["label"],),
+            university_code=item["university_code"],
         )
     return CandidateResolution(
         status="AMBIGUOUS",
@@ -1315,7 +1845,6 @@ def _build_candidate_bundle(
     add_fact(
         "identity",
         identity,
-        evidence_ids=candidate_evidence,
         refs=candidate_refs,
     )
     add_fact(
@@ -1900,6 +2429,46 @@ def _validate_plan(
                 raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
             if candidate_ref.strip() != resolution.candidate_ref:
                 raise ReportExplainRejected("CANDIDATE_REF_MISMATCH")
+        elif call.name == POLICY_SEARCH_TOOL_NAME:
+            if resolution.status != "RESOLVED":
+                raise ReportExplainRejected(
+                    "CANDIDATE_NOT_RESOLVED"
+                )
+            if set(call.arguments) != {"query_text"}:
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+            query_text = call.arguments.get("query_text")
+            if (
+                not isinstance(query_text, str)
+                or not query_text.strip()
+                or len(query_text.strip()) > 500
+            ):
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        elif call.name == EVIDENCE_DETAIL_TOOL_NAME:
+            if set(call.arguments) != {"evidence_ids"}:
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+            raw_ids = call.arguments.get("evidence_ids")
+            if (
+                not isinstance(raw_ids, Sequence)
+                or isinstance(raw_ids, (str, bytes, bytearray))
+                or not 1 <= len(raw_ids) <= MAX_EVIDENCE_DETAIL
+            ):
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+            evidence_ids: set[str] = set()
+            for raw in raw_ids:
+                if (
+                    not isinstance(raw, str)
+                    or not raw.strip()
+                    or len(raw.strip()) > 200
+                ):
+                    raise ReportExplainRejected(
+                        "TOOL_ARGUMENTS_INVALID"
+                    )
+                evidence_id = raw.strip()
+                if evidence_id in evidence_ids:
+                    raise ReportExplainRejected(
+                        "TOOL_ARGUMENTS_INVALID"
+                    )
+                evidence_ids.add(evidence_id)
         else:
             raise ReportExplainRejected("TOOL_NOT_ALLOWED")
         canonical = _canonical_tool_call(call)
@@ -1931,9 +2500,13 @@ def _render_model_answer(
     result_version: UUID,
     parent_result_version: UUID,
     required_fact_prefix: str | None = None,
+    require_policy_evidence: bool = False,
+    extra_limitations: Sequence[str] = (),
 ) -> dict[str, Any]:
     if draft.status not in _MODEL_STATUSES:
         raise ReportExplainRejected("MODEL_STATUS_INVALID")
+    if require_policy_evidence and draft.status != "ANSWERED":
+        raise ReportExplainRejected("POLICY_ANSWER_STATUS_INVALID")
     if not draft.blocks or len(draft.blocks) > 6:
         raise ReportExplainRejected("MODEL_SCHEMA_FAILED")
     fact_map = (
@@ -1962,7 +2535,7 @@ def _render_model_answer(
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_CONTAINS_CANDIDATE_IDENTITY"
             )
-        if any(pattern in text for pattern in _GUARANTEE_PATTERNS):
+        if _POSITIVE_GUARANTEE_PATTERN.search(text):
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_GUARANTEE"
             )
@@ -1987,6 +2560,10 @@ def _render_model_answer(
             return fact.text
 
         rendered = _FACT_PLACEHOLDER.sub(replace, text)
+        if _POSITIVE_GUARANTEE_PATTERN.search(rendered):
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_GUARANTEE"
+            )
         if "{{" in rendered or "}}" in rendered:
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_TEMPLATE_INVALID"
@@ -2047,6 +2624,13 @@ def _render_model_answer(
             for fact_id in used_in_blocks
         ):
             raise ReportExplainRejected("CANDIDATE_BUNDLE_REQUIRED")
+        if require_policy_evidence and not any(
+            fact_id.startswith("policy.evidence.")
+            for fact_id in used_in_blocks
+        ):
+            raise ReportExplainRejected(
+                "POLICY_EVIDENCE_REQUIRED"
+            )
 
     if fact_bundle is not None:
         for fact_id in _MANDATORY_LIMITATION_FACTS:
@@ -2057,6 +2641,10 @@ def _render_model_answer(
                 used_facts.append(fact_id)
             if fact.text not in limitations:
                 limitations.append(fact.text)
+    for limitation in extra_limitations:
+        text = str(limitation).strip()
+        if text and text not in limitations:
+            limitations.append(text)
 
     candidate_refs: list[str] = []
     evidence_ids: list[str] = []
@@ -2090,11 +2678,14 @@ def _render_model_answer(
     for limitation in limitations:
         if limitation not in answer_lines:
             answer_lines.append(limitation)
+    final_answer = "\n".join(answer_lines)
+    if _POSITIVE_GUARANTEE_PATTERN.search(final_answer):
+        raise ReportExplainRejected("MODEL_OUTPUT_GUARANTEE")
     return {
         "result_version": str(result_version),
         "result_kind": "EXPLAIN_RESULT",
         "parent_result_version": str(parent_result_version),
-        "answer": "\n".join(answer_lines),
+        "answer": final_answer,
         "status": draft.status,
         "blocks": blocks,
         "candidate_refs": candidate_refs,
@@ -2125,7 +2716,7 @@ def _evidence_ids_for_facts(
 
 def _citation_dict(
     citation: ReportExplanationCitationView,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     return {
         "evidence_id": citation.evidence_id,
         "evidence_type": citation.evidence_type,
@@ -2135,6 +2726,12 @@ def _citation_dict(
         "release_id": citation.release_id,
         "content_sha256": citation.content_sha256,
         "excerpt": citation.excerpt,
+        "applicable_candidate_refs": list(
+            citation.applicable_candidate_refs
+        ),
+        "applicable_candidate_labels": list(
+            citation.applicable_candidate_labels
+        ),
     }
 
 
@@ -2159,6 +2756,277 @@ def _candidate_tier(section: Mapping[str, Any]) -> str:
         str(section.get("body") or ""),
     )
     return match.group(1) if match is not None else ""
+
+
+def _merge_citation(
+    first: ReportExplanationCitationView,
+    second: ReportExplanationCitationView,
+) -> ReportExplanationCitationView:
+    return ReportExplanationCitationView(
+        evidence_id=first.evidence_id,
+        evidence_type=first.evidence_type or second.evidence_type,
+        label=first.label or second.label,
+        source_uri=first.source_uri or second.source_uri,
+        section_path=first.section_path or second.section_path,
+        release_id=first.release_id or second.release_id,
+        content_sha256=first.content_sha256 or second.content_sha256,
+        excerpt=first.excerpt or second.excerpt,
+        applicable_candidate_refs=tuple(
+            _unique(
+                (
+                    *first.applicable_candidate_refs,
+                    *second.applicable_candidate_refs,
+                )
+            )
+        ),
+        applicable_candidate_labels=tuple(
+            _unique(
+                (
+                    *first.applicable_candidate_labels,
+                    *second.applicable_candidate_labels,
+                )
+            )
+        ),
+    )
+
+
+def _safe_fact_component(value: str) -> str:
+    cleaned = re.sub(r"[^0-9A-Za-z_.:-]+", "_", value).strip("_")
+    return cleaned or "evidence"
+
+
+def _coerce_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return date.fromisoformat(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _validated_policy_scope(
+    scope: Mapping[str, str],
+) -> ApplicabilityScope | None:
+    province = str(scope.get("province") or "").strip()
+    category = str(scope.get("category") or "").strip()
+    batch = str(scope.get("batch") or "").strip()
+    raw_year = str(scope.get("application_year") or "").strip()
+    try:
+        application_year = int(raw_year)
+    except ValueError:
+        return None
+    if (
+        not province
+        or not category
+        or not batch
+        or application_year <= 0
+    ):
+        return None
+    return ApplicabilityScope(
+        province=province,
+        application_year=application_year,
+        category=category,
+        batch=batch,
+    )
+
+
+def _empty_policy_outcome(
+    *,
+    status: str,
+    limitation: str = "",
+    failure_reason: str = "",
+) -> _PolicySearchOutcome:
+    return _PolicySearchOutcome(
+        status=status,
+        bundle=ReportFactBundle(
+            facts=(),
+            citations=(),
+            forbidden_names=(),
+        ),
+        limitation=limitation,
+        failure_reason=failure_reason,
+    )
+
+
+def _policy_evidence_is_bound(
+    *,
+    evidence: Any,
+    release_id: str,
+    scope: ApplicabilityScope,
+    university_code: str,
+    applicable_as_of: date | None,
+) -> bool:
+    if not isinstance(evidence, EvidenceRef):
+        return False
+    document = evidence.document
+    title = str(document.title or "").strip()
+    section_path = str(document.section_path or "").strip()
+    excerpt = str(document.excerpt or "").strip()
+    if (
+        not evidence.evidence_id.strip()
+        or evidence.evidence_type != "DOCUMENT"
+        or evidence.release_id != release_id
+        or document.release_id != release_id
+        or not title
+        or not section_path
+        or not excerpt
+    ):
+        return False
+    regions = set(document.applicability.regions)
+    categories = set(document.applicability.categories)
+    batches = set(document.applicability.batches)
+    if "全国" not in regions and scope.province not in regions:
+        return False
+    if (
+        scope.category != "不限"
+        and "不限" not in categories
+        and scope.category not in categories
+    ):
+        return False
+    if (
+        scope.batch != "不限"
+        and "不限" not in batches
+        and scope.batch not in batches
+    ):
+        return False
+    school_id = str(document.school_id or "").strip()
+    if school_id:
+        if school_id != university_code:
+            return False
+    elif (
+        document.issuer_type == "university"
+        or document.document_type in {"charter", "university_notice"}
+    ):
+        return False
+    valid_from = document.applicability.valid_from
+    valid_to = document.applicability.valid_to
+    if valid_to is not None and valid_to < valid_from:
+        return False
+    if (
+        scope.application_year is None
+        or valid_from.year > scope.application_year
+        or (
+            valid_to is not None
+            and valid_to.year < scope.application_year
+        )
+    ):
+        return False
+    # 历史回放报告可能在 2025 报考年之后才生成；检索器已按该 release 的
+    # 历史时点做日期硬过滤，只有与报考年相同的生成日才适合再次作为时点约束。
+    effective_as_of = (
+        applicable_as_of
+        if (
+            applicable_as_of is not None
+            and applicable_as_of.year == scope.application_year
+        )
+        else None
+    )
+    if effective_as_of is not None and (
+        valid_from > effective_as_of
+        or (
+            valid_to is not None
+            and effective_as_of > valid_to
+        )
+    ):
+        return False
+    return True
+
+
+def _policy_degradation_limitation(reason: str) -> str:
+    if reason == "VECTOR_UNAVAILABLE":
+        return "政策向量检索暂不可用，本次仅使用关键词检索结果。"
+    if reason == "KEYWORD_UNAVAILABLE":
+        return "政策关键词检索暂不可用，本次仅使用向量检索结果。"
+    if reason.startswith("RERANK_"):
+        return "政策证据重排暂不可用，本次按基础检索顺序展示。"
+    return "政策检索部分能力降级，本次仅使用可用证据。"
+
+
+def _question_requires_policy_evidence(question: str) -> bool:
+    return _POLICY_QUESTION_PATTERN.search(question) is not None
+
+
+def _policy_insufficient_evidence_payload(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+    candidate_ref: str,
+    failure_reason: str,
+    limitations: Sequence[str],
+) -> dict[str, Any]:
+    degraded = bool(failure_reason)
+    summary = (
+        _POLICY_UNAVAILABLE_SUMMARY
+        if degraded
+        else _POLICY_NO_EVIDENCE_SUMMARY
+    )
+    normalized_limitations = list(_unique(
+        str(item).strip()
+        for item in limitations
+        if isinstance(item, str) and item.strip()
+    ))
+    answer_lines = [summary, *normalized_limitations]
+    return {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": "\n".join(answer_lines),
+        "status": "INSUFFICIENT_EVIDENCE",
+        "blocks": [
+            {
+                "kind": "SUMMARY",
+                "text": summary,
+                "fact_refs": [],
+                "evidence_ids": [],
+            }
+        ],
+        "candidate_refs": [candidate_ref] if candidate_ref else [],
+        "fact_refs": [],
+        "citations": [],
+        "limitations": normalized_limitations,
+        "suggested_followups": [],
+        "suggested_actions": [],
+        "degraded": degraded,
+        "degradation_reason": failure_reason if degraded else "",
+    }
+
+
+def _policy_clarification_payload(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+) -> dict[str, Any]:
+    summary = (
+        "请先明确当前报告中的院校专业组，"
+        "再检索对应的招生章程或政策证据。"
+    )
+    return {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": summary,
+        "status": "CLARIFICATION_REQUIRED",
+        "blocks": [
+            {
+                "kind": "SUMMARY",
+                "text": summary,
+                "fact_refs": [],
+                "evidence_ids": [],
+            }
+        ],
+        "candidate_refs": [],
+        "fact_refs": [],
+        "citations": [],
+        "limitations": [],
+        "suggested_followups": [],
+        "suggested_actions": [],
+        "degraded": False,
+        "degradation_reason": "",
+    }
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:

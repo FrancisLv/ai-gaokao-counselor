@@ -146,6 +146,19 @@ describe("ReportExplanationCard", () => {
               evidenceIds: ["evidence:1001|03:probability"],
             },
           ],
+          citations: [
+            {
+              evidenceId: "evidence:1001|03:probability",
+              evidenceType: "DOCUMENT",
+              label: "中南大学 03专业组录取概率为 0.34 比例。",
+              sourceUri: "https://example.invalid/charter",
+              sectionPath: "第二章 > 录取规则",
+              releaseId: "rel_legacy_v1",
+              contentSha256: "d".repeat(64),
+              excerpt: "该专业组按投档成绩择优录取。",
+              applicableCandidateLabels: ["中南大学 03专业组"],
+            },
+          ],
         }),
       },
     });
@@ -156,5 +169,13 @@ describe("ReportExplanationCard", () => {
     expect(wrapper.text()).toContain(
       "中南大学 03专业组录取概率为 0.34 比例",
     );
+    expect(wrapper.text()).toContain("适用候选");
+    expect(wrapper.text()).toContain("第二章 > 录取规则");
+    expect(wrapper.text()).toContain("rel_legacy_v1");
+    expect(wrapper.text()).toContain("该专业组按投档成绩择优录取");
+    expect(wrapper.find("details.evidence-card").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("DOCUMENT");
+    expect(wrapper.text()).not.toContain("https://example.invalid/charter");
+    expect(wrapper.text()).not.toContain("d".repeat(12));
   });
 });

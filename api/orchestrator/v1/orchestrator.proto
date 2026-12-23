@@ -223,6 +223,8 @@ message ReportExplanationCitation {
   string release_id = 6;
   string content_sha256 = 7;
   string excerpt = 8;
+  repeated string applicable_candidate_refs = 9;
+  repeated string applicable_candidate_labels = 10;
 }
 
 message ReportExplanationAction {

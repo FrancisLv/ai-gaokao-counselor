@@ -185,6 +185,12 @@ def build_deterministic_report_explanation(
                 "release_id": citation.release_id,
                 "content_sha256": citation.content_sha256,
                 "excerpt": citation.excerpt,
+                "applicable_candidate_refs": list(
+                    citation.applicable_candidate_refs
+                ),
+                "applicable_candidate_labels": list(
+                    citation.applicable_candidate_labels
+                ),
             }
             for citation in citations_by_id.values()
         ],
@@ -379,6 +385,12 @@ def _citation_view(
         release_id=str(raw.get("release_id") or "").strip(),
         content_sha256=str(raw.get("content_sha256") or "").strip(),
         excerpt=str(raw.get("excerpt") or "").strip(),
+        applicable_candidate_refs=_string_tuple(
+            raw.get("applicable_candidate_refs")
+        ),
+        applicable_candidate_labels=_string_tuple(
+            raw.get("applicable_candidate_labels")
+        ),
     )
 
 
