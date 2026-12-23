@@ -53,6 +53,8 @@ def build_deterministic_report_explanation(
     parent_result_version: UUID,
     question: str,
     payload: Mapping[str, Any],
+    degraded: bool = False,
+    degradation_reason: str = "",
 ) -> dict[str, Any]:
     """把当前确定性报告解释转换为兼容旧文案的结构化结果。"""
 
@@ -196,8 +198,8 @@ def build_deterministic_report_explanation(
             }
             for action in suggested_actions
         ],
-        "degraded": False,
-        "degradation_reason": "",
+        "degraded": degraded,
+        "degradation_reason": degradation_reason,
     }
 
 
@@ -378,6 +380,12 @@ def _citation_view(
         content_sha256=str(raw.get("content_sha256") or "").strip(),
         excerpt=str(raw.get("excerpt") or "").strip(),
     )
+
+
+def citation_view_from_payload(
+    raw: Mapping[str, Any],
+) -> ReportExplanationCitationView | None:
+    return _citation_view(raw)
 
 
 def _report_limitations(

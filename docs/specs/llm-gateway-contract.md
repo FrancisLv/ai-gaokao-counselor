@@ -131,7 +131,7 @@ actual_cost =
 
 ```text
 RoleRoute
-  role: profile | strategy | critic | report | verify | policy_qa
+  role: profile | strategy | critic | report | report_explain | verify | policy_qa
   primary_model_id
   fallback_model_ids: list<string>
   route_version: string
@@ -595,3 +595,21 @@ message 不得拼接供应商原始正文。
   `APPLICABILITY` 证据，并由服务端再次校验证据确实支持所填省份。
 - 受控画像新增 `single_subject_scores.外语`。`requirement` 使用“外语成绩/外语单科成绩”
   时绑定该字段；`single_subject_scores.英语` 仅用于明确写“英语成绩/英语单科成绩”的原文。
+
+## 报告解释 Agent 的 `report_explain` 调用增量
+
+`report_explain` 只用于当前正式报告后的只读解释，不参与画像确认、候选计算或方案修订。
+调用方必须保留模型失败后的确定性降级，不能把模型失败当成业务成功。
+
+| 项 | 值／行为 |
+| --- | --- |
+| 角色 | `report_explain` |
+| 规划 Prompt/Schema | `m5b_report_explain_plan` / `m5b_report_explain_plan_v1`；提供白名单工具和当前轮次 |
+| 回答 Prompt/Schema | `m5b_report_explain_answer` / `m5b_report_explain_answer_v1`；事实槽位只能引用报告事实 |
+| 数据分类 | `PRINCIPAL_DATA`；只发送用户问题、最小报告事实与工具结果，不发送敏感资格或健康信息 |
+| logical call ID | 规划：`report-explain:{run_id}:plan:{round_no}`；回答：`report-explain:{run_id}:answer` |
+| 工具边界 | 首版仅允许 `get_report_overview`；最多两轮工具决策、六次不重复调用 |
+| 失败 | 角色/路由/Prompt/Schema 未注册、模型不可用、超时、输出越界或工具计划非法时退出模型路径，持久化明确降级的确定性解释 |
+
+`seed_llm_release.py` 为 release 注册 `report_explain` 路由、上述 Prompt/Schema 和最小
+`PRINCIPAL_DATA` 允许范围；模型 key 仍只存在于 LLM Gateway。

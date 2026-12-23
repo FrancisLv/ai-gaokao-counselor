@@ -22,6 +22,9 @@ async def _serve() -> None:
     from app.run_lifecycle.intake import GrpcIntakeParser
     from app.run_lifecycle.llm_report import GrpcReportNarrativeWriter
     from app.run_lifecycle.policy import PostgresPolicyRetriever
+    from app.run_lifecycle.report_explain_agent import (
+        GrpcReportExplanationModel,
+    )
     from app.run_lifecycle.worker import RunLifecycleWorker
     from app.server import OrchestratorServicer
     from api.orchestrator.v1 import orchestrator_pb2_grpc
@@ -54,6 +57,11 @@ async def _serve() -> None:
         if llm_gateway_channel is not None
         else None
     )
+    report_explanation_model = (
+        GrpcReportExplanationModel(llm_gateway_channel)
+        if llm_gateway_channel is not None
+        else None
+    )
     lifecycle = (
         RunLifecycle(
             dsn,
@@ -78,6 +86,7 @@ async def _serve() -> None:
             ),
             report_narrative_writer=report_narrative_writer,
             conversation_intent_classifier=conversation_intent_classifier,
+            report_explanation_model=report_explanation_model,
         )
         if dsn
         else None

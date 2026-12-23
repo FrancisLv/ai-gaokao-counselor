@@ -155,6 +155,10 @@ from app.run_lifecycle.report_explanation import (
     build_deterministic_report_explanation,
     normalize_report_explanation_view,
 )
+from app.run_lifecycle.report_explain_agent import (
+    ReportExplanationAgent,
+    ReportExplanationModel,
+)
 from evidence import (
     DerivedEvidenceRecomputer,
     EntailmentVerifier,
@@ -325,6 +329,7 @@ class RunLifecycle:
         historical_demo_release_id: str | None = None,
         intake_parser: IntakeParser | None = None,
         supported_application_year: int = 2025,
+        report_explanation_model: ReportExplanationModel | None = None,
     ) -> None:
         if not dsn:
             raise ValueError("RunLifecycle 需要 PostgreSQL DSN")
@@ -343,6 +348,7 @@ class RunLifecycle:
         self._report_narrative_writer = report_narrative_writer
         self._conversation_intent_classifier = conversation_intent_classifier
         self._intake_parser = intake_parser
+        self._report_explanation_model = report_explanation_model
         self._historical_demo_release_id = (historical_demo_release_id or "").strip() or None
         if supported_application_year <= 0:
             raise ValueError("supported_application_year 必须为正整数")
@@ -8350,12 +8356,49 @@ class RunLifecycle:
             question_row["content"] if question_row is not None else ""
         ).strip()
         result_version = uuid4()
-        result_payload = build_deterministic_report_explanation(
-            result_version=result_version,
-            parent_result_version=parent_result_version,
-            question=question,
-            payload=dict(parent["payload"] or {}),
-        )
+        parent_payload = dict(parent["payload"] or {})
+        if self._report_explanation_model is None:
+            result_payload = build_deterministic_report_explanation(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                question=question,
+                payload=parent_payload,
+                degraded=True,
+                degradation_reason="REPORT_EXPLAIN_MODEL_DISABLED",
+            )
+        else:
+            try:
+                scope = await self._report_explanation_scope(
+                    conn,
+                    parent["confirmed_profile_version"],
+                )
+                outcome = await ReportExplanationAgent(
+                    self._report_explanation_model
+                ).explain(
+                    result_version=result_version,
+                    parent_result_version=parent_result_version,
+                    principal_id=row["principal_id"],
+                    session_id=row["session_id"],
+                    run_id=row["run_id"],
+                    release_id=row["release_id"],
+                    question=question,
+                    parent_payload=parent_payload,
+                    scope=scope,
+                )
+                result_payload = outcome.payload
+            except Exception as exc:
+                logger.warning(
+                    "report explanation agent failed: %s",
+                    type(exc).__name__,
+                )
+                result_payload = build_deterministic_report_explanation(
+                    result_version=result_version,
+                    parent_result_version=parent_result_version,
+                    question=question,
+                    payload=parent_payload,
+                    degraded=True,
+                    degradation_reason="REPORT_EXPLAIN_INTERNAL_ERROR",
+                )
         answer = str(result_payload.get("answer") or "")
 
         async with conn.transaction():
@@ -8480,6 +8523,41 @@ class RunLifecycle:
                 "UPDATE chat_session SET updated_at = NOW() WHERE id = %s",
                 (row["session_id"],),
             )
+
+    async def _report_explanation_scope(
+        self,
+        conn,
+        profile_version: UUID | None,
+    ) -> dict[str, str]:
+        if profile_version is None:
+            return {}
+        row = await (
+            await conn.execute(
+                """
+                SELECT fields
+                FROM profile_revision
+                WHERE profile_version = %s
+                """,
+                (profile_version,),
+            )
+        ).fetchone()
+        if row is None:
+            return {}
+        fields = dict(row["fields"] or {})
+        scope: dict[str, str] = {}
+        for key in (
+            "province",
+            "application_year",
+            "category",
+            "batch",
+        ):
+            entry = fields.get(key)
+            if not isinstance(entry, dict):
+                continue
+            value = entry.get("value")
+            if value is not None and str(value).strip():
+                scope[key] = str(value).strip()
+        return scope
 
     @staticmethod
     def _pending_interrupt(snapshot):
