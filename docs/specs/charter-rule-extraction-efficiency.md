@@ -7,6 +7,9 @@
 | 上游 | [PRD v1.3 FR-10](../prd.md)、[ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0064](../adr/0064-charter-rule-extraction-versioned-rollout.md)、[ADR-0082](../adr/0082-extraction-does-not-gate-on-plan-major-existence.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0099](../adr/0099-rule-extraction-truncation-and-feedback-retry.md)、[ADR-0100](../adr/0100-special-plan-scope-and-projection.md)、[ADR-0101](../adr/0101-academic-unit-rule-scope.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md) |
 | 关联 | [章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[资格规则契约](./eligibility-rules-contract.md)、[LLM Gateway 契约](./llm-gateway-contract.md) |
 
+> `source-unit-v5` 起，模型调度改用[完整条款上下文规则抽取契约](./charter-clause-context-extraction.md)；
+> 本文 §3.1 的“按原始来源单元每批 12 个且不动态合并”只适用于 `source-unit-v4` 及以前版本。
+
 ## 1. 目标与边界
 
 本规格优化同一规则抽取批次内部的执行效率、失败恢复和进度可观测性，不改变规则来源单元、
