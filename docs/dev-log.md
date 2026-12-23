@@ -14939,3 +14939,10 @@ rollout policy。
 - Go 定向与全量测试通过；Python 686 项通过，35 项真实库测试按离线模式跳过。
 - 首次失败的 v5 批次及已完成的 v4 基线批次保持原样；修复部署后复用已完成的 v4
   批次，只重跑 v5 候选，不重复消耗 v4 模型调用。
+- 修复提交 `39f3670` 同步到验收目录并仅重启 `llm-gateway` 后，复用 v4 批次
+  `6eb816c0-60a4-4142-a4f2-bd2894c2796c` 完成 v5 候选批次
+  `7e2ebabe-c9d7-4886-b23f-cb1e440aae75`，生成
+  `complete-clause-context-shadow-v1` 报告。三类覆盖与 144/144 上下文映射通过，但候选
+  仍有 4 条单元级失败，契约阻塞为 `SHADOW_EXTRACTION_FAILED`，报告保持
+  `PENDING_HUMAN_REVIEW`，未签核且 ACTIVE 仍为 v4。核对记录见
+  [`charter-clause-context-shadow-review-20261223.md`](charter-clause-context-shadow-review-20261223.md)。
