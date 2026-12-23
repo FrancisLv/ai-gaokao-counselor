@@ -175,11 +175,21 @@ class FormalResultPayload(TypedDict):
     stale_reason: str | None
 
 
-class ExplainResultPayload(TypedDict):
+class ExplainResultPayload(TypedDict, total=False):
     result_version: str
     result_kind: str
     parent_result_version: str
     answer: str
+    status: str
+    blocks: list[dict[str, Any]]
+    candidate_refs: list[str]
+    fact_refs: list[str]
+    citations: list[dict[str, Any]]
+    limitations: list[str]
+    suggested_followups: list[str]
+    suggested_actions: list[dict[str, Any]]
+    degraded: bool
+    degradation_reason: str
 
 
 RunEventPayload = (
@@ -358,6 +368,51 @@ class ChatMessage:
     content: str
     metadata: dict[str, Any]
     created_at: datetime
+    explanation: "ReportExplanationView | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReportExplanationBlockView:
+    kind: str
+    text: str
+    fact_refs: tuple[str, ...] = ()
+    evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ReportExplanationCitationView:
+    evidence_id: str
+    evidence_type: str
+    label: str
+    source_uri: str
+    section_path: str
+    release_id: str
+    content_sha256: str
+    excerpt: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ReportExplanationActionView:
+    kind: str
+    label: str
+    message_text: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ReportExplanationView:
+    result_version: UUID
+    parent_result_version: UUID
+    status: str
+    blocks: tuple[ReportExplanationBlockView, ...]
+    candidate_refs: tuple[str, ...]
+    fact_refs: tuple[str, ...]
+    citations: tuple[ReportExplanationCitationView, ...]
+    limitations: tuple[str, ...]
+    suggested_followups: tuple[str, ...]
+    suggested_actions: tuple[ReportExplanationActionView, ...]
+    degraded: bool
+    degradation_reason: str
+    answer: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,6 +577,7 @@ class RunView:
         AlgorithmPreviewPayload
         | PolicyEvidencePayload
         | FormalResultPayload
+        | ExplainResultPayload
         | None
     )
     formal_result: FormalResultView | None
@@ -532,6 +588,7 @@ class RunView:
     expires_at: datetime
     personalized_content_blocked: bool = False
     personalized_content_block_reason: str = ""
+    report_explanation: ReportExplanationView | None = None
 
 
 @dataclass(frozen=True, slots=True)

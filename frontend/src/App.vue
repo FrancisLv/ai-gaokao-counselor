@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 
-import type { FormalReportSection, ProfileFieldView } from "./api/types";
+import type {
+  FormalReportSection,
+  ProfileFieldView,
+  ReportExplanationAction,
+} from "./api/types";
 import GlobalHealthPolicyClauses from "./components/GlobalHealthPolicyClauses.vue";
 import ReportCard from "./components/ReportCard.vue";
+import ReportExplanationCard from "./components/ReportExplanationCard.vue";
 import HistoricalScope from "./components/HistoricalScope.vue";
 import ProfileIntakeForm from "./components/ProfileIntakeForm.vue";
 import WorkspaceSidebar from "./components/WorkspaceSidebar.vue";
@@ -209,6 +214,16 @@ watch(
 
 function choosePrompt(text: string): void {
   chat.startConversation(text);
+}
+
+function useExplanationFollowUp(text: string): void {
+  chat.askExplanationFollowUp(text);
+  void nextTick(() => composerInput.value?.focus());
+}
+
+function useExplanationAction(action: ReportExplanationAction): void {
+  chat.applyExplanationAction(action);
+  void nextTick(() => composerInput.value?.focus());
 }
 
 function fieldLabel(key: string): string {
@@ -418,6 +433,20 @@ function showConfirmationField(
                 :report-run="chat.reportRun"
                 :tier-groups="candidateTierGroups"
                 :formal-versions="formalVersions"
+              />
+            </div>
+            <div
+              v-else-if="
+                message.kind !== 'RESULT' &&
+                message.explanation
+              "
+              class="chat-message assistant"
+            >
+              <div class="avatar">愿</div>
+              <ReportExplanationCard
+                :explanation="message.explanation"
+                @follow-up="useExplanationFollowUp"
+                @action="useExplanationAction"
               />
             </div>
             <div

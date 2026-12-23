@@ -204,6 +204,47 @@ message ChatMessageView {
   string content = 5;
   google.protobuf.Timestamp created_at = 6;
   map<string, string> metadata = 7;
+  ReportExplanation report_explanation = 8;
+}
+
+message ReportExplanationBlock {
+  string kind = 1;
+  string text = 2;
+  repeated string fact_refs = 3;
+  repeated string evidence_ids = 4;
+}
+
+message ReportExplanationCitation {
+  string evidence_id = 1;
+  string evidence_type = 2;
+  string label = 3;
+  string source_uri = 4;
+  string section_path = 5;
+  string release_id = 6;
+  string content_sha256 = 7;
+  string excerpt = 8;
+}
+
+message ReportExplanationAction {
+  string kind = 1;
+  string label = 2;
+  string message_text = 3;
+}
+
+message ReportExplanation {
+  string result_version = 1;
+  string parent_result_version = 2;
+  string status = 3;
+  repeated ReportExplanationBlock blocks = 4;
+  repeated string candidate_refs = 5;
+  repeated string fact_refs = 6;
+  repeated ReportExplanationCitation citations = 7;
+  repeated string limitations = 8;
+  repeated string suggested_followups = 9;
+  repeated ReportExplanationAction suggested_actions = 10;
+  bool degraded = 11;
+  string degradation_reason = 12;
+  string answer = 13;
 }
 
 message RunReceiptReply {
@@ -695,6 +736,7 @@ message RunViewReply {
   string data_revision_set_id = 22;
   bool personalized_content_blocked = 23;
   string personalized_content_block_reason = 24;
+  ReportExplanation report_explanation = 25;
 }
 
 message SessionRunView {
@@ -938,5 +980,6 @@ message RunEvent {
     AlgorithmPreview result = 12;
     PolicyEvidenceResult policy_evidence = 13;
     FormalResultSummary formal_result = 14;
+    ReportExplanation report_explanation = 15;
   }
 }

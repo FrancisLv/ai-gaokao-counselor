@@ -29,6 +29,8 @@ import type {
   ProfileFieldView,
   ProfileScopeOption,
   ProfileScopeResolution,
+  ReportExplanation,
+  ReportExplanationAction,
   RegionAnswer,
   RegionClarification,
   RunView,
@@ -66,6 +68,7 @@ type ChatMessage = {
   role: "user" | "assistant";
   text: string;
   kind: "TEXT" | "PROGRESS" | "RESULT" | "ERROR";
+  explanation?: ReportExplanation;
 };
 
 const ALL_SUBJECTS = ["物理", "历史", "化学", "生物", "政治", "地理"];
@@ -421,7 +424,22 @@ export function useConversation() {
         role: item.role === "USER" ? "user" : "assistant",
         text: item.content,
         kind: item.kind,
+        explanation: item.reportExplanation,
       }));
+  }
+
+  function askExplanationFollowUp(text: string): void {
+    const value = text.trim();
+    if (!value) return;
+    prompt.value = value;
+  }
+
+  function applyExplanationAction(
+    action: ReportExplanationAction,
+  ): void {
+    const value = (action.messageText || action.label).trim();
+    if (!value) return;
+    prompt.value = value;
   }
 
   function restoreProfile(
@@ -1894,6 +1912,8 @@ export function useConversation() {
     receipt,
     run,
     reportRun,
+    askExplanationFollowUp,
+    applyExplanationAction,
     sessionRuns,
     regionClarification,
     selectedRegionPresetIds,

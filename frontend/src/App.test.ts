@@ -1318,6 +1318,160 @@ describe("全局健康前置确认", () => {
   });
 });
 
+describe("报告解释结构化结果", () => {
+  it("从会话历史恢复结构化回答卡和证据限制", async () => {
+    history.replaceState(
+      {},
+      "",
+      "/?session=session-explain&run=run-formal",
+    );
+    const formal = {
+      ...formalRunView(),
+      sessionId: "session-explain",
+    };
+    const explanation = {
+      resultVersion: "result-explain",
+      parentResultVersion: "result-formal",
+      status: "ANSWERED",
+      blocks: [
+        {
+          kind: "SUMMARY",
+          text: "这份方案先使用已确认画像筛除不符合规则的专业组。",
+          factRefs: [],
+          evidenceIds: [],
+        },
+        {
+          kind: "REASON",
+          text: "中南大学 03专业组：录取概率约 34%，策略分档：冲。",
+          factRefs: ["claim:candidate:1001|03:probability"],
+          evidenceIds: ["evidence:1001|03:probability"],
+        },
+      ],
+      candidateRefs: ["candidate:1001|03"],
+      factRefs: ["claim:candidate:1001|03:probability"],
+      citations: [
+        {
+          evidenceId: "evidence:1001|03:probability",
+          evidenceType: "DERIVED",
+          label: "中南大学 03专业组录取概率为 0.34 比例。",
+          sourceUri: "",
+          sectionPath: "candidate:1001|03:probability",
+          releaseId: "rel_legacy_v1",
+          contentSha256: "d".repeat(64),
+          excerpt: "",
+        },
+      ],
+      limitations: ["概率为历史估计，不构成录取保证。"],
+      suggestedFollowups: ["这个专业组的资格限制是什么？"],
+      suggestedActions: [],
+      degraded: false,
+      degradationReason: "",
+      answer: "这份方案先使用已确认画像筛除不符合规则的专业组。",
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/v1/sessions?limit=20") {
+        return jsonResponse({
+          sessions: [
+            {
+              sessionId: "session-explain",
+              title: "物理类 612 分志愿方案",
+              latestRunId: "run-formal",
+              latestState: "SUCCEEDED",
+              runCount: 2,
+            },
+          ],
+        });
+      }
+      if (url === "/v1/runs/run-formal") {
+        return jsonResponse(formal);
+      }
+      if (url === "/v1/account/global-health-prerequisite") {
+        return jsonResponse(globalHealthStatePayload("CONFIRMED_NONE"));
+      }
+      if (url === "/v1/sessions/session-explain") {
+        return jsonResponse({
+          summary: {
+            sessionId: "session-explain",
+            title: "物理类 612 分志愿方案",
+            latestRunId: "run-formal",
+            latestState: "SUCCEEDED",
+            runCount: 2,
+          },
+          messages: [
+            {
+              messageId: "message-user",
+              role: "USER",
+              kind: "TEXT",
+              content: "我物理类 612 分，选的是物化生",
+            },
+            {
+              messageId: "message-report",
+              runId: "run-formal",
+              role: "ASSISTANT",
+              kind: "RESULT",
+              content: "正式推荐方案已生成。",
+            },
+            {
+              messageId: "message-question",
+              runId: "run-explain",
+              role: "USER",
+              kind: "TEXT",
+              content: "为什么中南大学排在前面？",
+            },
+            {
+              messageId: "message-explanation",
+              runId: "run-explain",
+              role: "ASSISTANT",
+              kind: "TEXT",
+              content: explanation.answer,
+              metadata: {
+                explanation_result_version: "result-explain",
+              },
+              reportExplanation: explanation,
+            },
+          ],
+          runs: [
+            {
+              runId: "run-formal",
+              taskKind: "GENERATE_PLAN",
+              state: "SUCCEEDED",
+              stage: "FORMAL_READY",
+              resultVersion: "result-formal",
+              resultKind: "V1_FORMAL",
+            },
+            {
+              runId: "run-explain",
+              taskKind: "EXPLAIN_RESULT",
+              state: "SUCCEEDED",
+              stage: "EXPLAIN_READY",
+              resultVersion: "result-explain",
+              resultKind: "EXPLAIN_RESULT",
+            },
+          ],
+          profileFields: {},
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const card = wrapper.get(".report-explanation-card");
+    expect(card.text()).toContain("报告解释");
+    expect(card.text()).toContain("中南大学 03专业组");
+    expect(card.text()).toContain("限制与风险");
+    expect(card.text()).toContain("概率为历史估计");
+    expect(card.text()).toContain("证据来源");
+    expect(card.text()).toContain(
+      "中南大学 03专业组录取概率为 0.34 比例",
+    );
+    wrapper.unmount();
+  });
+});
+
 function routeFetch({
   run,
   conversation,

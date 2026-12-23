@@ -667,6 +667,104 @@ class RunLifecycleGrpcTests(RunLifecyclePostgresTest):
             await asyncio.sleep(0.01)
         self.fail("gRPC run 未进入 interrupt")
 
+    async def test_grpc_report_explanation_is_typed_and_restorable(self):
+        import asyncio
+
+        from app.run_lifecycle import (
+            RunLifecycle,
+            StructuredProfileInput,
+            SubmitRunCommand,
+        )
+
+        await self.seed_release()
+        profile = StructuredProfileInput(
+            province="湖南",
+            application_year=2025,
+            category="物理类",
+            batch="本科批",
+            score=612,
+            subjects=("物理", "化学", "生物"),
+        )
+        lifecycle = RunLifecycle(self.dsn, worker_owner="grpc-explain-worker")
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-grpc-explain",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=profile,
+                idempotency_key="grpc-parent-explain",
+            )
+        )
+        parent_result_version = await self._publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+            profile,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-grpc-explain",
+            session_id=parent.session_id,
+            profile=profile,
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学排在前面？",
+            idempotency_key="grpc-explain-question",
+        )
+        await lifecycle.run_due_work_once()
+
+        metadata = (("x-principal-id", "principal-grpc-explain"),)
+        view = await self.client.GetRun(
+            pb.GetRunRequest(run_id=str(submission.run_id)),
+            metadata=metadata,
+        )
+        self.assertEqual(view.report_explanation.status, "ANSWERED")
+        self.assertEqual(
+            view.report_explanation.answer,
+            view.conversation_answer,
+        )
+        self.assertIn(
+            "candidate:1001|03",
+            list(view.report_explanation.candidate_refs),
+        )
+        self.assertEqual(len(view.report_explanation.citations), 1)
+        self.assertEqual(
+            view.report_explanation.citations[0].evidence_id,
+            "evidence:1001|03:probability",
+        )
+
+        events = self.client.WatchRun(
+            pb.WatchRunRequest(
+                run_id=str(submission.run_id),
+                after_event_seq=0,
+            ),
+            metadata=metadata,
+        )
+        result_event = None
+        try:
+            while result_event is None:
+                event = await asyncio.wait_for(events.read(), timeout=1)
+                if event.type == pb.RESULT:
+                    result_event = event
+        finally:
+            events.cancel()
+        self.assertEqual(
+            result_event.report_explanation,
+            view.report_explanation,
+        )
+
+        session = await self.client.GetSession(
+            pb.GetSessionRequest(session_id=str(parent.session_id)),
+            metadata=metadata,
+        )
+        answer_message = next(
+            message
+            for message in session.messages
+            if message.HasField("report_explanation")
+        )
+        self.assertEqual(
+            answer_message.report_explanation,
+            view.report_explanation,
+        )
+
     async def _wait_for_grpc_confirmation(self, client, run_id, metadata):
         import asyncio
 
@@ -692,3 +790,140 @@ class RunLifecycleGrpcTests(RunLifecyclePostgresTest):
                 return view
             await asyncio.sleep(0.01)
         self.fail("gRPC run 未发布 V1_FORMAL 正式报告")
+
+    async def _publish_minimal_formal(self, run_id, session_id, profile):
+        from uuid import uuid4
+
+        from psycopg.types.json import Jsonb
+
+        from app.run_lifecycle.profile import build_profile_fields
+
+        profile_version = uuid4()
+        result_version = uuid4()
+        conn = await self._connect()
+        try:
+            run_row = await (
+                await conn.execute(
+                    "SELECT data_revision_set_id FROM run WHERE run_id = %s",
+                    (run_id,),
+                )
+            ).fetchone()
+            await conn.execute(
+                """
+                INSERT INTO profile_revision (
+                    profile_version, session_id, run_id, revision_no,
+                    lifecycle, fields, confirmed_at
+                )
+                VALUES (%s, %s, %s, 1, 'CONFIRMED', %s, NOW())
+                """,
+                (
+                    profile_version,
+                    session_id,
+                    run_id,
+                    Jsonb(build_profile_fields(profile)),
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO run_result (
+                    result_version, run_id, release_id,
+                    confirmed_profile_version, result_kind, payload,
+                    verification_summary, unverified_conditions,
+                    source_package_sha256, evidence_package_sha256,
+                    verification_report_sha256, data_revision_set_id
+                )
+                VALUES (
+                    %s, %s, 'rel_legacy_v1', %s, 'V1_FORMAL', %s,
+                    '[]'::jsonb, '[]'::jsonb, %s, %s, %s, %s
+                )
+                """,
+                (
+                    result_version,
+                    run_id,
+                    profile_version,
+                    Jsonb(
+                        {
+                            "report": {
+                                "sections": [
+                                    {
+                                        "section_key": "candidate:1001|03",
+                                        "title": "1. 中南大学 03专业组",
+                                        "body": (
+                                            "录取概率约 34%，策略分档：冲。"
+                                        ),
+                                        "citations": [
+                                            {
+                                                "evidence_id": (
+                                                    "evidence:1001|03:probability"
+                                                ),
+                                                "evidence_type": "DERIVED",
+                                                "content_sha256": "d" * 64,
+                                                "label": (
+                                                    "中南大学 03专业组录取概率为 "
+                                                    "0.34 比例。"
+                                                ),
+                                                "source_uri": "",
+                                                "section_path": (
+                                                    "candidate:1001|03:probability"
+                                                ),
+                                                "release_id": "rel_legacy_v1",
+                                            }
+                                        ],
+                                        "university_code": "1001",
+                                        "university_name": "中南大学",
+                                        "major_group": "03",
+                                        "strategy_tier": "冲",
+                                        "final_rank": 1,
+                                        "probability": 0.34,
+                                    }
+                                ],
+                                "unverified_facts": [],
+                                "disclaimer": "仅供志愿参考。",
+                                "no_admission_guarantee": "不保证录取。",
+                            },
+                            "verification_report": {
+                                "claims": [
+                                    {
+                                        "claim_id": (
+                                            "claim:candidate:1001|03:probability"
+                                        ),
+                                        "checked_against": [
+                                            "evidence:1001|03:probability"
+                                        ],
+                                    }
+                                ],
+                            },
+                            "risk_notice": "概率为历史估计。",
+                        }
+                    ),
+                    "a" * 64,
+                    "b" * 64,
+                    "c" * 64,
+                    run_row["data_revision_set_id"],
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO run_result_state_event (
+                    result_version, status, reason
+                )
+                VALUES (%s, 'ACTIVE', NULL)
+                """,
+                (result_version,),
+            )
+            await conn.execute(
+                """
+                UPDATE run
+                SET state = 'SUCCEEDED',
+                    stage = 'FORMAL_READY',
+                    confirmed_profile_version = %s,
+                    result_version = %s,
+                    result_kind = 'V1_FORMAL',
+                    state_version = state_version + 1
+                WHERE run_id = %s
+                """,
+                (profile_version, result_version, run_id),
+            )
+        finally:
+            await conn.close()
+        return result_version

@@ -148,6 +148,222 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             )
         )
 
+    async def test_explain_result_persists_structured_explanation_and_history(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(self.dsn, worker_owner="structured-explain-worker")
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-structured-explain",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-structured-plan",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-structured-explain",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学排在前面？",
+            idempotency_key="structured-explain-report",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-structured-explain",
+            run_id=submission.run_id,
+        )
+        explanation = view.report_explanation
+        self.assertIsNotNone(explanation)
+        self.assertEqual(explanation.status, "ANSWERED")
+        self.assertTrue(explanation.blocks)
+        self.assertIn("candidate:1001|03", explanation.candidate_refs)
+        self.assertIn(
+            "claim:candidate:1001|03:probability",
+            explanation.fact_refs,
+        )
+        self.assertIn(
+            "evidence:1001|03:probability",
+            [citation.evidence_id for citation in explanation.citations],
+        )
+        self.assertTrue(explanation.limitations)
+        self.assertFalse(explanation.degraded)
+        self.assertIn("确定性算法", explanation.answer)
+        self.assertEqual(view.conversation_answer, explanation.answer)
+
+        session = await lifecycle.GetSession(
+            principal_id="principal-structured-explain",
+            session_id=parent.session_id,
+        )
+        answer_message = next(
+            message
+            for message in session.messages
+            if message.run_id == submission.run_id
+            and message.explanation is not None
+        )
+        self.assertEqual(
+            answer_message.explanation.result_version,
+            explanation.result_version,
+        )
+        parent_after = await lifecycle.GetRun(
+            principal_id="principal-structured-explain",
+            run_id=parent.run_id,
+        )
+        self.assertEqual(parent_after.result.result_kind, "V1_FORMAL")
+        self.assertEqual(
+            parent_after.result.result_version,
+            parent_result_version,
+        )
+        self.assertFalse(
+            any(run.task_kind == "REVISE_PLAN" for run in session.runs)
+        )
+
+    async def test_explain_result_requests_clarification_for_unreported_school(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(self.dsn, worker_owner="clarify-explain-worker")
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-clarify-explain",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-clarify-plan",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-clarify-explain",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么北京理工大学排在前面？",
+            idempotency_key="clarify-explain-report",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-clarify-explain",
+            run_id=submission.run_id,
+        )
+        self.assertIsNotNone(view.report_explanation)
+        self.assertEqual(
+            view.report_explanation.status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertEqual(view.report_explanation.candidate_refs, ())
+        self.assertIn("没有找到", view.report_explanation.answer)
+
+    async def test_legacy_text_only_explain_result_remains_readable(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        lifecycle = RunLifecycle(self.dsn, worker_owner="legacy-explain-worker")
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-legacy-explain",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-legacy-plan",
+            )
+        )
+        parent_result_version = await self.publish_minimal_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        parent_view = await lifecycle.GetRun(
+            principal_id="principal-legacy-explain",
+            run_id=parent.run_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-legacy-explain",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学排在前面？",
+            idempotency_key="legacy-explain-report",
+        )
+        legacy_result_version = uuid4()
+        conn = await self._connect()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO run_result (
+                    result_version, run_id, release_id,
+                    confirmed_profile_version, result_kind, payload,
+                    verification_summary, unverified_conditions,
+                    data_revision_set_id
+                )
+                VALUES (
+                    %s, %s, 'rel_legacy_v1', %s, 'EXPLAIN_RESULT',
+                    %s, '[]'::jsonb, '[]'::jsonb, %s
+                )
+                """,
+                (
+                    legacy_result_version,
+                    submission.run_id,
+                    parent_view.confirmed_profile_version,
+                    Jsonb(
+                        {
+                            "result_version": str(legacy_result_version),
+                            "result_kind": "EXPLAIN_RESULT",
+                            "parent_result_version": str(
+                                parent_result_version
+                            ),
+                            "answer": "这是升级前保存的纯文本解释。",
+                        }
+                    ),
+                    parent_view.data_revision_set_id,
+                ),
+            )
+            await conn.execute(
+                """
+                UPDATE run
+                SET state = 'SUCCEEDED',
+                    stage = 'EXPLAIN_READY',
+                    confirmed_profile_version = %s,
+                    result_version = %s,
+                    result_kind = 'EXPLAIN_RESULT',
+                    state_version = state_version + 1
+                WHERE run_id = %s
+                """,
+                (
+                    parent_view.confirmed_profile_version,
+                    legacy_result_version,
+                    submission.run_id,
+                ),
+            )
+        finally:
+            await conn.close()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-legacy-explain",
+            run_id=submission.run_id,
+        )
+        self.assertEqual(view.conversation_answer, "这是升级前保存的纯文本解释。")
+        self.assertIsNotNone(view.report_explanation)
+        self.assertEqual(view.report_explanation.status, "ANSWERED")
+        self.assertEqual(len(view.report_explanation.blocks), 1)
+        self.assertEqual(
+            view.report_explanation.blocks[0].text,
+            "这是升级前保存的纯文本解释。",
+        )
+        self.assertFalse(view.report_explanation.degraded)
+
     async def test_llm_fallback_can_patch_an_ambiguous_revision(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
         from app.run_lifecycle.conversation_intent import ConversationIntent
@@ -1224,11 +1440,64 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                                     {
                                         "section_key": "candidate:1001|03",
                                         "title": "1. 中南大学 03专业组",
-                                        "body": "录取概率约 34%，策略分档：冲。",
+                                        "body": (
+                                            "院校：中南大学 03专业组。"
+                                            "录取概率约 34%，策略分档：冲。"
+                                        ),
+                                        "citations": [
+                                            {
+                                                "evidence_id": (
+                                                    "evidence:1001|03:probability"
+                                                ),
+                                                "evidence_type": "DERIVED",
+                                                "content_sha256": "d" * 64,
+                                                "label": (
+                                                    "中南大学 03专业组录取概率为 "
+                                                    "0.34 比例。"
+                                                ),
+                                                "source_uri": "",
+                                                "section_path": (
+                                                    "candidate:1001|03:probability"
+                                                ),
+                                                "release_id": "rel_legacy_v1",
+                                            }
+                                        ],
+                                        "university_code": "1001",
+                                        "university_name": "中南大学",
+                                        "major_group": "03",
+                                        "strategy_tier": "冲",
+                                        "final_rank": 1,
+                                        "probability": 0.34,
                                     }
-                                ]
+                                ],
+                                "unverified_facts": ["历史样本仅有合成数据。"],
+                                "disclaimer": "本报告仅供决策参考。",
+                                "no_admission_guarantee": "不保证录取。",
+                            },
+                            "verification_report": {
+                                "status": "PASS",
+                                "claims": [
+                                    {
+                                        "claim_id": (
+                                            "claim:candidate:1001|03:probability"
+                                        ),
+                                        "criticality": "CRITICAL",
+                                        "status": "VERIFIED",
+                                        "reason": "CLAIM_VERIFIED",
+                                        "checked_against": [
+                                            "evidence:1001|03:probability"
+                                        ],
+                                        "deterministic": True,
+                                        "claim_type": "DERIVED_FACT",
+                                    }
+                                ],
+                                "blocking_reasons": [],
+                                "stripped_claim_ids": [],
+                                "citation_coverage": 1.0,
                             },
                             "risk_notice": "概率为历史估计。",
+                            "disclaimer": "本报告仅供决策参考。",
+                            "no_admission_guarantee": "不保证录取。",
                         }
                     ),
                     "a" * 64,
