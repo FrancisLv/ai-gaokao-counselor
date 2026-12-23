@@ -116,6 +116,73 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             status["dataset"]["version"],
             dataset.manifest["dataset_version"],
         )
+        self.assertEqual(
+            status["dataset"]["fixtures"],
+            {
+                "parent_report_sha256": dataset.manifest[
+                    "fixtures"
+                ]["parent_report_sha256"],
+                "eligibility_artifact_sha256": dataset.manifest[
+                    "fixtures"
+                ]["eligibility_artifact_sha256"],
+            },
+        )
+
+    def test_committed_contract_baseline_is_reproducible(self):
+        import json
+
+        from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
+            build_report_explain_eval_run,
+            evaluate_report_explain_cases,
+            load_report_explain_eval_dataset,
+            verify_report_explain_eval_run,
+        )
+
+        dataset = load_report_explain_eval_dataset(DATASET_DIR)
+        baseline = json.loads(
+            (
+                DATASET_DIR
+                / "baselines"
+                / "contract-stub.json"
+            ).read_text(encoding="utf-8")
+        )
+        verify_report_explain_eval_run(baseline)
+        report = evaluate_report_explain_cases(
+            dataset,
+            build_contract_stub_outcomes(dataset),
+            execution_mode="CONTRACT_STUB",
+        )
+        rebuilt = build_report_explain_eval_run(
+            dataset,
+            report,
+            run_identity={
+                **baseline["code_identity"],
+                "release_id": baseline["release_id"],
+                **{
+                    field: baseline["execution"][field]
+                    for field in (
+                        "environment",
+                        "hardware_profile",
+                        "python_version",
+                    )
+                },
+                **baseline["contract"],
+            },
+            generated_at=baseline["generated_at"],
+        )
+
+        self.assertEqual(
+            rebuilt["eval_run_id"],
+            baseline["eval_run_id"],
+        )
+        self.assertFalse(
+            baseline["authoritative_quality"]
+        )
+        self.assertEqual(
+            baseline["release_gate_status"],
+            "BLOCKED_CONTRACT_ONLY",
+        )
 
 
 class ReportExplainEvaluationGateTests(unittest.TestCase):
