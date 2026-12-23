@@ -184,12 +184,23 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                 eval_dataset_version="test",
                 eval_dataset_sha256="0" * 64,
                 batch_concurrency=4,
+                clause_context_max_input_chars=6400,
             )
 
         self.assertEqual(policy["batch_concurrency"], 4)
         self.assertEqual(
+            policy["clause_context_max_input_chars"],
+            6400,
+        )
+        self.assertEqual(
             connection.executed[-1][1]["batch_concurrency"],
             4,
+        )
+        self.assertEqual(
+            connection.executed[-1][1][
+                "clause_context_max_input_chars"
+            ],
+            6400,
         )
 
     def test_policy_batch_concurrency_defaults_to_serial_and_validates_range(
@@ -222,6 +233,45 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                             "policy_version": "rollout-invalid",
                             "mode": "SOURCE_UNIT",
                             "batch_concurrency": invalid,
+                        }
+                    )
+
+    def test_policy_clause_context_input_limit_defaults_and_validates(
+        self,
+    ) -> None:
+        default_selection = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-context-default",
+                "mode": "SOURCE_UNIT",
+            }
+        )
+        configured = MODULE.select_new_batch_version(
+            {
+                "policy_version": "rollout-context-configured",
+                "mode": "SOURCE_UNIT",
+                "clause_context_max_input_chars": 6400,
+            }
+        )
+
+        self.assertEqual(
+            default_selection.clause_context_max_input_chars,
+            12000,
+        )
+        self.assertEqual(
+            configured.clause_context_max_input_chars,
+            6400,
+        )
+        for invalid in (0, -1, "large"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID",
+                ):
+                    MODULE.select_new_batch_version(
+                        {
+                            "policy_version": "rollout-context-invalid",
+                            "mode": "SOURCE_UNIT",
+                            "clause_context_max_input_chars": invalid,
                         }
                     )
 

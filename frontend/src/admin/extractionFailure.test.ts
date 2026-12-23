@@ -71,6 +71,17 @@ describe("extraction failure presentation", () => {
       "证据引用无法唯一定位",
     );
     expect(
+      extractionFailureLabel(
+        "CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE",
+      ),
+    ).toBe("来源单元超过条款输入上限");
+    expect(
+      extractionFailureLabel("CONTEXT_SIZE_PARENT_TOO_LARGE"),
+    ).toBe("条款父级上下文超过输入上限");
+    expect(
+      extractionFailureLabel("CONTEXT_SIZE_UNSPLITTABLE"),
+    ).toBe("超长条款无法按来源单元安全拆分");
+    expect(
       extractionFailureSummary({
         failure_code: "EVIDENCE_QUOTE_AMBIGUOUS",
         failure_message:

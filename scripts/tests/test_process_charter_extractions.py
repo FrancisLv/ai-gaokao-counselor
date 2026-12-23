@@ -2031,6 +2031,10 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         self.assertEqual(policy.prefilter_prompt_version, "v5")
         self.assertEqual(policy.prefilter_schema_version, "v2")
         self.assertEqual(
+            policy.clause_context_max_input_chars,
+            12000,
+        )
+        self.assertEqual(
             find_resumable.call_args.kwargs["prompt_version"],
             "v14",
         )
@@ -2114,6 +2118,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             extraction_version="source-unit-v3",
             rollout_role="CONTROL",
             batch_concurrency=4,
+            clause_context_max_input_chars=6400,
             prompt_version="v5",
             schema_version="v1",
             unitization_version="source-units-v5",
@@ -2164,6 +2169,12 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         self.assertEqual(
             process_batch.call_args.kwargs["batch_concurrency"],
             4,
+        )
+        self.assertEqual(
+            process_batch.call_args.kwargs[
+                "clause_context_max_input_chars"
+            ],
+            6400,
         )
         self.assertEqual(
             process_batch.call_args.kwargs[

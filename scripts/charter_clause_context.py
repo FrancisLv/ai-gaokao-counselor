@@ -286,6 +286,10 @@ def _numbered_item(value: str) -> tuple[str, int] | None:
     return None
 
 
+def is_numbered_clause_item(value: str) -> bool:
+    return _numbered_item(value) is not None
+
+
 def _article_number(value: str) -> int | None:
     if value.isascii() and value.isdigit():
         ordinal = int(value)

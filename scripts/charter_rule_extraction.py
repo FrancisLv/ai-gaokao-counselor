@@ -95,11 +95,18 @@ from charter_rule_requirements import (
     validate_requirement_evidence,
 )
 from charter_clause_context_contract import (
+    CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
     CLAUSE_CONTEXT_PROMPT_VERSION as SOURCE_UNIT_PROMPT_VERSION_V14,
     CLAUSE_CONTEXT_SCHEMA_KEY as SOURCE_UNIT_SCHEMA_KEY_V9,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
     ClauseContextMemberInput,
     clause_context_contract_matches,
+)
+from charter_clause_context_fallback import (
+    CONTEXT_SIZE_FALLBACK,
+    ClauseContextSegment,
+    ClauseContextSizeFailure,
+    plan_clause_context_fallback,
 )
 from charter_rule_scope_contract import (
     INHERITED_SCOPE_REFERENCE_CUE_EXPANSION,
@@ -444,6 +451,9 @@ class CharterRuleExtractionPolicy:
     extraction_skill: str = ""
     profile_fields: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     max_units_per_request: int = 12
+    clause_context_max_input_chars: int = (
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+    )
     max_singleton_attempts: int = 2
     max_validation_feedback_retries: int = (
         RULE_EXTRACT_MAX_VALIDATION_FEEDBACK_RETRIES
@@ -534,6 +544,13 @@ class RuleModelClauseContextInput:
     text_sha256: str
     lead_unit_id: str
     members: tuple[RuleModelClauseContextMemberInput, ...]
+    split_index: int | None = None
+    split_count: int = 1
+    fallback_reason: str = ""
+    original_context_length: int = 0
+    original_context_text_sha256: str = ""
+    parent_member_ids: tuple[str, ...] = ()
+    owned_member_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -793,6 +810,61 @@ def _clause_context_model_input(
     )
 
 
+def _clause_context_segment_model_input(
+    segment: ClauseContextSegment,
+    *,
+    units_by_id: Mapping[str, RuleSourceUnit],
+    open_ids: set[str],
+) -> RuleModelClauseContextInput:
+    context = segment.context
+    members = []
+    for segment_member in segment.visible_members:
+        member = segment_member.member
+        unit = units_by_id.get(member.unit_id)
+        if unit is None:
+            raise ValueError(
+                "CLAUSE_CONTEXT_SOURCE_UNIT_MISSING:"
+                + member.unit_id
+            )
+        members.append(
+            RuleModelClauseContextMemberInput(
+                unit_id=member.unit_id,
+                start=member.start,
+                end=member.end,
+                relative_start=segment_member.relative_start,
+                relative_end=segment_member.relative_end,
+                unit_type=member.unit_type,
+                unit_role=member.unit_role,
+                state=(
+                    "OPEN"
+                    if member.unit_id in open_ids
+                    else "LOCKED"
+                ),
+                text=unit.text,
+                text_sha256=unit.text_sha256,
+            )
+        )
+    return RuleModelClauseContextInput(
+        context_id=context.context_id,
+        grouping_version=context.grouping_version,
+        grouping_basis=context.grouping_basis,
+        section_path=context.source_section,
+        start=context.start,
+        end=context.end,
+        text=segment.text,
+        text_sha256=segment.text_sha256,
+        lead_unit_id=context.lead_unit_id,
+        members=tuple(members),
+        split_index=segment.split_index,
+        split_count=segment.split_count,
+        fallback_reason=segment.fallback_reason,
+        original_context_length=len(context.text),
+        original_context_text_sha256=context.text_sha256,
+        parent_member_ids=segment.parent_member_ids,
+        owned_member_ids=segment.owned_member_ids,
+    )
+
+
 def _clause_contexts_for_units(
     contexts: Sequence[RuleModelClauseContextInput],
     units: Sequence[RuleSourceUnit],
@@ -843,8 +915,9 @@ def _clause_context_evidence_units(
 def _clause_context_checkpoint_rows(
     contexts: Sequence[RuleModelClauseContextInput],
 ) -> tuple[dict[str, Any], ...]:
-    return tuple(
-        {
+    rows = []
+    for context in contexts:
+        row = {
             "context_id": context.context_id,
             "grouping_version": context.grouping_version,
             "grouping_basis": context.grouping_basis,
@@ -868,8 +941,28 @@ def _clause_context_checkpoint_rows(
                 for member in context.members
             ],
         }
-        for context in contexts
-    )
+        if context.fallback_reason:
+            row.update(
+                {
+                    "split_index": context.split_index,
+                    "split_count": context.split_count,
+                    "fallback_reason": context.fallback_reason,
+                    "original_context_length": (
+                        context.original_context_length
+                    ),
+                    "original_context_text_sha256": (
+                        context.original_context_text_sha256
+                    ),
+                    "parent_member_ids": list(
+                        context.parent_member_ids
+                    ),
+                    "owned_member_ids": list(
+                        context.owned_member_ids
+                    ),
+                }
+            )
+        rows.append(row)
+    return tuple(rows)
 
 
 class _ExtractionStopped(Exception):
@@ -896,6 +989,10 @@ class _SharedJobAttemptBudget:
     def has_capacity(self) -> bool:
         with self._lock:
             return self._attempts < self._limit
+
+    def ensure_limit(self, limit: int) -> None:
+        with self._lock:
+            self._limit = max(self._limit, int(limit))
 
 
 @dataclass
@@ -2734,6 +2831,13 @@ class SourceUnitCharterRuleExtraction:
             raise ValueError(
                 "SOURCE_UNIT_CONTEXT_CONTRACT_MISMATCH"
             )
+        if (
+            self.complete_clause_contexts
+            and request.policy.clause_context_max_input_chars < 1
+        ):
+            raise ValueError(
+                "RULE_MODEL_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+            )
         source_units = request.source_units or enumerate_rule_source_units(
             revision_id=request.charter.source_revision_id,
             text=request.charter.text,
@@ -3596,13 +3700,54 @@ class SourceUnitCharterRuleExtraction:
             if unit.unit_id not in safe_skip_ids
         ]
         if contextual:
-            original_batches = self._original_clause_context_batches(
-                revision_id=request.charter.source_revision_id,
-                full_text=request.charter.text,
-                units=tuple(units),
-                model_units=tuple(model_units),
-                max_units=max_units,
+            original_batches, size_failures = (
+                self._original_clause_context_batches(
+                    revision_id=request.charter.source_revision_id,
+                    full_text=request.charter.text,
+                    units=tuple(units),
+                    model_units=tuple(model_units),
+                    max_units=max_units,
+                    max_input_chars=(
+                        request.policy.clause_context_max_input_chars
+                    ),
+                )
             )
+            if size_failures:
+                open_unit_ids = {
+                    unit.unit_id for unit in model_units
+                }
+                failed_unit_ids: set[str] = set()
+                for failure in size_failures:
+                    for unit_id in failure.unit_ids:
+                        if (
+                            unit_id not in open_unit_ids
+                            or unit_id in scoped_outcomes
+                        ):
+                            continue
+                        scoped_outcomes[unit_id] = RuleUnitOutcome(
+                            unit_id=unit_id,
+                            disposition="UNSUPPORTED",
+                            rules=(),
+                            evidence=(),
+                            review_note=failure.failure_message,
+                            failure_code=failure.failure_code,
+                            failure_message=failure.failure_message,
+                        )
+                        failed_unit_ids.add(unit_id)
+                if failed_unit_ids:
+                    model_units = [
+                        unit
+                        for unit in model_units
+                        if unit.unit_id not in failed_unit_ids
+                    ]
+            if original_batches:
+                job_budget.ensure_limit(
+                    source_unit_model_attempt_limit(
+                        request.policy,
+                        len(original_batches) * max_units,
+                    )
+                    + prefilter_call_allowance
+                )
             if checkpoint_store is not None:
                 checkpoint_store.record_plan(
                     RuleExtractionCheckpointPlan(
@@ -4132,6 +4277,13 @@ class SourceUnitCharterRuleExtraction:
             f"{route_version}"
         )
         max_units = _resolved_prefilter_batch_size(request.policy)
+        max_input_chars = (
+            request.policy.clause_context_max_input_chars
+        )
+        if max_input_chars < 1:
+            raise ValueError(
+                "RULE_MODEL_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+            )
         contexts = build_clause_contexts(
             revision_id=request.charter.source_revision_id,
             full_text=request.charter.text,
@@ -4153,6 +4305,7 @@ class SourceUnitCharterRuleExtraction:
         ] = []
         open_ids_by_context: dict[str, tuple[str, ...]] = {}
         forced_reason_by_context: dict[str, str] = {}
+        oversize_context_ids: set[str] = set()
         for context in contexts:
             context_input = self._prefilter_clause_context_input(
                 context,
@@ -4171,13 +4324,18 @@ class SourceUnitCharterRuleExtraction:
                 continue
             context_inputs.append(context_input)
             open_ids_by_context[context_input.context_id] = open_ids
-            forced_reason_by_context[
-                context_input.context_id
-            ] = self._context_prefilter_forced_reason(
+            forced_reason = self._context_prefilter_forced_reason(
                 context_input,
                 open_units_by_id=open_units_by_id,
                 scoped_outcomes=scoped_outcomes,
             )
+            if len(context.text) > max_input_chars:
+                oversize_context_ids.add(context_input.context_id)
+                if not forced_reason:
+                    forced_reason = CONTEXT_SIZE_FALLBACK
+            forced_reason_by_context[
+                context_input.context_id
+            ] = forced_reason
 
         observations_by_unit: dict[str, dict[str, Any]] = {}
         eligible_contexts: list[
@@ -4210,8 +4368,10 @@ class SourceUnitCharterRuleExtraction:
                     ] = observation
                 continue
             forced_reason = forced_reason_by_context[context_id]
-            if request.prefilter_model is not None and (
-                not forced_reason or observe_forced_contexts
+            if (
+                context_id not in oversize_context_ids
+                and request.prefilter_model is not None
+                and (not forced_reason or observe_forced_contexts)
             ):
                 eligible_contexts.append(context_input)
 
@@ -4222,6 +4382,7 @@ class SourceUnitCharterRuleExtraction:
             chunks = self._clause_context_prefilter_batches(
                 eligible_contexts,
                 max_units=max_units,
+                max_input_chars=max_input_chars,
             )
             batch_concurrency = validate_batch_concurrency(
                 request.policy.batch_concurrency
@@ -4566,6 +4727,7 @@ class SourceUnitCharterRuleExtraction:
         contexts: Sequence[RulePrefilterClauseContextInput],
         *,
         max_units: int,
+        max_input_chars: int,
     ) -> tuple[
         tuple[RulePrefilterClauseContextInput, ...], ...
     ]:
@@ -4574,18 +4736,28 @@ class SourceUnitCharterRuleExtraction:
         ] = []
         current: list[RulePrefilterClauseContextInput] = []
         current_member_count = 0
+        current_char_count = 0
         for context in contexts:
+            if len(context.text) > max_input_chars:
+                raise ValueError(
+                    "RULE_PREFILTER_CONTEXT_INPUT_LIMIT_EXCEEDED"
+                )
             context_size = len(context.members)
             if (
                 current
-                and current_member_count + context_size
-                > max_units
+                and (
+                    current_member_count + context_size > max_units
+                    or current_char_count + len(context.text)
+                    > max_input_chars
+                )
             ):
                 chunks.append(tuple(current))
                 current = []
                 current_member_count = 0
+                current_char_count = 0
             current.append(context)
             current_member_count += context_size
+            current_char_count += len(context.text)
         if current:
             chunks.append(tuple(current))
         return tuple(chunks)
@@ -6038,9 +6210,17 @@ class SourceUnitCharterRuleExtraction:
         units: tuple[RuleSourceUnit, ...],
         model_units: tuple[RuleSourceUnit, ...],
         max_units: int,
-    ) -> tuple[_OriginalRuleUnitBatch, ...]:
+        max_input_chars: int,
+    ) -> tuple[
+        tuple[_OriginalRuleUnitBatch, ...],
+        tuple[ClauseContextSizeFailure, ...],
+    ]:
         if not units:
-            return ()
+            return (), ()
+        if max_input_chars < 1:
+            raise ValueError(
+                "RULE_MODEL_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+            )
         contexts = build_clause_contexts(
             revision_id=revision_id,
             full_text=full_text,
@@ -6052,59 +6232,126 @@ class SourceUnitCharterRuleExtraction:
         open_ids = {
             unit.unit_id for unit in model_units
         }
-        grouped_contexts: list[
-            tuple[ClauseContext, ...]
-        ] = []
-        current: list[ClauseContext] = []
-        current_member_count = 0
-        for context in contexts:
-            context_size = len(context.members)
-            if (
-                current
-                and current_member_count + context_size > max_units
-            ):
-                grouped_contexts.append(tuple(current))
-                current = []
-                current_member_count = 0
-            current.append(context)
-            current_member_count += context_size
-        if current:
-            grouped_contexts.append(tuple(current))
-
         batches: list[_OriginalRuleUnitBatch] = []
-        for group in grouped_contexts:
-            context_inputs = tuple(
-                _clause_context_model_input(
+        failures: list[ClauseContextSizeFailure] = []
+        current: list[
+            tuple[
+                ClauseContext,
+                RuleModelClauseContextInput,
+                tuple[RuleSourceUnit, ...],
+                tuple[RuleSourceUnit, ...],
+            ]
+        ] = []
+        current_member_count = 0
+        current_char_count = 0
+
+        def flush_current() -> None:
+            nonlocal current_member_count, current_char_count
+            if not current:
+                return
+            batches.append(
+                _OriginalRuleUnitBatch(
+                    model_units=tuple(
+                        unit
+                        for _context, _input, _units, model in current
+                        for unit in model
+                    ),
+                    units=tuple(
+                        unit
+                        for _context, _input, batch_units, _model in current
+                        for unit in batch_units
+                    ),
+                    previous_context="",
+                    clause_contexts=tuple(
+                        context_input
+                        for _context, context_input, _units, _model in current
+                    ),
+                )
+            )
+            current.clear()
+            current_member_count = 0
+            current_char_count = 0
+
+        for context in contexts:
+            open_members = [
+                member
+                for member in context.members
+                if member.unit_id in open_ids
+            ]
+            if not open_members:
+                continue
+            if len(context.text) <= max_input_chars:
+                context_input = _clause_context_model_input(
                     context,
                     units_by_id=units_by_id,
                     open_ids=open_ids,
                 )
-                for context in group
-            )
-            batch_units_by_id = {
-                member.unit_id: units_by_id[member.unit_id]
-                for context in group
-                for member in context.members
-            }
-            batch_units = tuple(
-                unit
-                for unit in units
-                if unit.unit_id in batch_units_by_id
-            )
-            batch_model_units = tuple(
-                unit
-                for unit in batch_units
-                if unit.unit_id in open_ids
-            )
-            batches.append(
-                _OriginalRuleUnitBatch(
-                    model_units=batch_model_units,
-                    units=batch_units,
-                    previous_context="",
-                    clause_contexts=context_inputs,
+                batch_units = tuple(
+                    units_by_id[member.unit_id]
+                    for member in context.members
                 )
+                batch_model_units = tuple(
+                    unit
+                    for unit in batch_units
+                    if unit.unit_id in open_ids
+                )
+                context_chars = len(context.text)
+                if current and (
+                    current_member_count + len(batch_units) > max_units
+                    or current_char_count + context_chars
+                    > max_input_chars
+                ):
+                    flush_current()
+                current.append(
+                    (
+                        context,
+                        context_input,
+                        batch_units,
+                        batch_model_units,
+                    )
+                )
+                current_member_count += len(batch_units)
+                current_char_count += context_chars
+                continue
+
+            flush_current()
+            plan = plan_clause_context_fallback(
+                context,
+                units_by_id=units_by_id,
+                open_unit_ids=frozenset(open_ids),
+                max_input_chars=max_input_chars,
             )
-        return tuple(batches)
+            failures.extend(plan.failures)
+            for segment in plan.segments:
+                context_input = _clause_context_segment_model_input(
+                    segment,
+                    units_by_id=units_by_id,
+                    open_ids=open_ids,
+                )
+                member_by_id = {
+                    member.unit_id: member
+                    for member in context.members
+                }
+                batch_units = tuple(
+                    units_by_id[member_by_id[unit_id].unit_id]
+                    for unit_id in segment.owned_member_ids
+                )
+                batch_model_units = tuple(
+                    unit
+                    for unit in batch_units
+                    if unit.unit_id in open_ids
+                )
+                batches.append(
+                    _OriginalRuleUnitBatch(
+                        model_units=batch_model_units,
+                        units=batch_units,
+                        previous_context="",
+                        clause_contexts=(context_input,),
+                    )
+                )
+
+        flush_current()
+        return tuple(batches), tuple(failures)
 
     def _finalize_unit_extraction(
         self,

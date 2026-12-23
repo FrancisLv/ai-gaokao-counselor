@@ -200,6 +200,9 @@ def build_isolated_shadow_batch_arguments(
         "rollout_policy_version": selection.policy_version,
         "rollout_role": "CONTROL",
         "batch_concurrency": selection.batch_concurrency,
+        "clause_context_max_input_chars": (
+            selection.clause_context_max_input_chars
+        ),
         "prefilter_mode": selection.prefilter_mode,
         "prefilter_prompt_version": (
             selection.prefilter_prompt_version

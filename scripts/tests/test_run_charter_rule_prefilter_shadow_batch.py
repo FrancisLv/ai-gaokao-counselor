@@ -138,6 +138,7 @@ def isolated_shadow_policy(**overrides):
         "model_id": "deepseek-flash",
         "extraction_skill_sha256": "a" * 64,
         "batch_concurrency": 4,
+        "clause_context_max_input_chars": 12000,
         "prefilter_mode": "SHADOW",
         "prefilter_prompt_version": "v3",
         "prefilter_schema_version": "v1",
@@ -170,6 +171,10 @@ class RunCharterRulePrefilterShadowBatchTests(unittest.TestCase):
             "hard-cues-v5",
         )
         self.assertEqual(selection.prefilter_max_units_per_request, 32)
+        self.assertEqual(
+            selection.clause_context_max_input_chars,
+            12000,
+        )
         self.assertTrue(selection.prefilter_repack_enabled)
 
     def test_accepts_non_active_v4_shadow_policy(self) -> None:
@@ -310,6 +315,10 @@ class RunCharterRulePrefilterShadowBatchTests(unittest.TestCase):
         )
         self.assertTrue(arguments["prefilter_repack_enabled"])
         self.assertEqual(arguments["batch_concurrency"], 4)
+        self.assertEqual(
+            arguments["clause_context_max_input_chars"],
+            12000,
+        )
 
     def test_builds_v4_shadow_batch_arguments(self) -> None:
         arguments = MODULE.build_isolated_shadow_batch_arguments(

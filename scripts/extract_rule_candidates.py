@@ -375,8 +375,8 @@ def extract_source_units(
         clause_contexts
         or request.prompt_version == CLAUSE_CONTEXT_PROMPT_VERSION
     ):
-        serialized_contexts = [
-            {
+        def serialize_context(context):
+            payload = {
                 "context_id": context.context_id,
                 "grouping_version": context.grouping_version,
                 "grouping_basis": context.grouping_basis,
@@ -406,6 +406,33 @@ def extract_source_units(
                     for member in context.members
                 ],
             }
+            fallback_reason = str(
+                getattr(context, "fallback_reason", "") or ""
+            )
+            if fallback_reason:
+                payload.update(
+                    {
+                        "split_index": context.split_index,
+                        "split_count": context.split_count,
+                        "fallback_reason": fallback_reason,
+                        "original_context_length": (
+                            context.original_context_length
+                        ),
+                        "original_context_text_sha256": (
+                            context.original_context_text_sha256
+                        ),
+                        "parent_member_ids": list(
+                            context.parent_member_ids
+                        ),
+                        "owned_member_ids": list(
+                            context.owned_member_ids
+                        ),
+                    }
+                )
+            return payload
+
+        serialized_contexts = [
+            serialize_context(context)
             for context in clause_contexts
         ]
         try:

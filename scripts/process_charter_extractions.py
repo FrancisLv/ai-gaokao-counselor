@@ -69,6 +69,7 @@ from charter_rule_checkpoint import (
     PostgresRuleExtractionCheckpointStore,
 )
 from charter_clause_context_contract import (
+    CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
     clause_context_contract_matches,
     requires_complete_clause_contexts,
 )
@@ -2219,6 +2220,9 @@ def process_charter_batch(
     rollout_role: str = "CONTROL",
     shadow_of_batch_id: str = "",
     batch_concurrency: int = 1,
+    clause_context_max_input_chars: int = (
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+    ),
     prefilter_mode: str = PREFILTER_MODE_DISABLED,
     prefilter_prompt_version: str = "",
     prefilter_schema_version: str = "",
@@ -2550,6 +2554,9 @@ def process_charter_batch(
                         extraction_skill=extraction_skill,
                         profile_fields=profile_fields,
                         batch_concurrency=resolved_batch_concurrency,
+                        clause_context_max_input_chars=(
+                            clause_context_max_input_chars
+                        ),
                         prefilter_mode=resolved_prefilter_mode,
                         prefilter_prompt_version=(
                             resolved_prefilter_prompt_version
@@ -4646,6 +4653,15 @@ def process_pending_once(
                         selection.batch_concurrency
                         if selection is not None
                         else 1
+                    ),
+                    clause_context_max_input_chars=(
+                        getattr(
+                            selection,
+                            "clause_context_max_input_chars",
+                            CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+                        )
+                        if selection is not None
+                        else CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
                     ),
                     prefilter_mode=(
                         getattr(

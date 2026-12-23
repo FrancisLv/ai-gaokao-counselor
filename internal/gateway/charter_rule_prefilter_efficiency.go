@@ -103,7 +103,8 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		                 'CONTEXT_DEPENDENCY',
 		                 'V1_SCOPE_BOUNDARY',
 		                 'AMBIGUITY',
-		                 'LOCKED_RULE_OR_ADVISORY'
+		                 'LOCKED_RULE_OR_ADVISORY',
+		                 'CONTEXT_SIZE_FALLBACK'
 		             )
 		       )::int,
 		       COUNT(*) FILTER (
@@ -123,7 +124,8 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		                 'CONTEXT_DEPENDENCY',
 		                 'V1_SCOPE_BOUNDARY',
 		                 'AMBIGUITY',
-		                 'LOCKED_RULE_OR_ADVISORY'
+		                 'LOCKED_RULE_OR_ADVISORY',
+		                 'CONTEXT_SIZE_FALLBACK'
 		             )
 		       )::int,
 		       COUNT(DISTINCT clause_context_id) FILTER (

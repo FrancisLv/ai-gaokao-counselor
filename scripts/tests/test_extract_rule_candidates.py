@@ -240,6 +240,132 @@ class RuleExtractionRunnerTests(unittest.TestCase):
             "第十三条 专业要求",
         )
 
+    def test_source_unit_request_serializes_fallback_context_metadata(
+        self,
+    ):
+        class FakeStub:
+            def Chat(self, request, metadata):
+                self.request = request
+                return extractor.llmgw_pb2.ChatResponse(
+                    structured_output={"units": []},
+                )
+
+        stub = FakeStub()
+        context = SimpleNamespace(
+            context_id="rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
+            grouping_version="complete-clause-context-v1",
+            grouping_basis="CLAUSE_GROUP",
+            section_path="九、录取原则 > 第十三条",
+            start=10,
+            end=80,
+            text="第十三条 专业要求\n（3）化学专业限报。",
+            text_sha256="a" * 64,
+            lead_unit_id="rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+            split_index=1,
+            split_count=3,
+            fallback_reason="CONTEXT_SIZE_FALLBACK",
+            original_context_length=200,
+            original_context_text_sha256="e" * 64,
+            parent_member_ids=("rsu_aaaaaaaaaaaaaaaaaaaaaaaa",),
+            owned_member_ids=("rsu_cccccccccccccccccccccccc",),
+            members=(
+                SimpleNamespace(
+                    unit_id="rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+                    start=10,
+                    end=20,
+                    relative_start=0,
+                    relative_end=10,
+                    unit_type="ARTICLE",
+                    unit_role="BODY",
+                    state="OPEN",
+                    text="第十三条 专业要求",
+                    text_sha256="b" * 64,
+                ),
+                SimpleNamespace(
+                    unit_id="rsu_cccccccccccccccccccccccc",
+                    start=21,
+                    end=80,
+                    relative_start=11,
+                    relative_end=70,
+                    unit_type="ITEM",
+                    unit_role="BODY",
+                    state="OPEN",
+                    text="（3）化学专业限报。",
+                    text_sha256="d" * 64,
+                ),
+            ),
+        )
+        requested_unit = SimpleNamespace(
+            unit_id="rsu_cccccccccccccccccccccccc",
+            rule_group_id="rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+            section_path="九、录取原则 > 第十三条",
+            unit_type="ITEM",
+            text="（3）化学专业限报。",
+            text_sha256="d" * 64,
+            context_text="",
+        )
+        request = SimpleNamespace(
+            request_id="fallback-context-request",
+            attempt_index=1,
+            school_name="测试大学",
+            application_year=2025,
+            units=(requested_unit,),
+            clause_contexts=(context,),
+            profile_fields={},
+            candidate_plan_text="",
+            extraction_skill="",
+            feedback_context="",
+            validation_feedback="",
+            prompt_key="m8_rule_extract_units",
+            prompt_version="v14",
+            schema_key="m8_rule_extract_units_v9",
+            schema_version="v1",
+            max_tokens=8192,
+        )
+
+        extractor.extract_source_units(
+            stub,
+            batch_id="batch-id",
+            config_release_id="release-id",
+            session_id="session-id",
+            run_id="run-id",
+            request=request,
+        )
+
+        serialized = json.loads(
+            stub.request.prompt_variables["clause_contexts_json"]
+        )[0]
+        self.assertEqual(
+            serialized["context_id"],
+            "rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        self.assertEqual(serialized["split_index"], 1)
+        self.assertEqual(serialized["split_count"], 3)
+        self.assertEqual(
+            serialized["fallback_reason"],
+            "CONTEXT_SIZE_FALLBACK",
+        )
+        self.assertEqual(serialized["original_context_length"], 200)
+        self.assertEqual(
+            serialized["original_context_text_sha256"],
+            "e" * 64,
+        )
+        self.assertEqual(
+            serialized["parent_member_ids"],
+            ["rsu_aaaaaaaaaaaaaaaaaaaaaaaa"],
+        )
+        self.assertEqual(
+            serialized["owned_member_ids"],
+            ["rsu_cccccccccccccccccccccccc"],
+        )
+        self.assertEqual(
+            [
+                member["requested"]
+                for member in serialized["members"]
+            ],
+            [False, True],
+        )
+
     def test_source_unit_prompt_profile_fields_match_registered_schema(
         self,
     ):

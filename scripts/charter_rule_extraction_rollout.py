@@ -15,6 +15,9 @@ from charter_rule_source_units import (
     UNITIZATION_VERSION,
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
+from charter_clause_context_contract import (
+    CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+)
 from charter_rule_policy_store import (
     SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS,
     insert_policy_row,
@@ -258,6 +261,9 @@ class NewBatchSelection:
     extraction_skill_sha256: str = "0" * 64
     rollout_role: str = "CONTROL"
     batch_concurrency: int = 1
+    clause_context_max_input_chars: int = (
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+    )
     prefilter_mode: str = PREFILTER_MODE_DISABLED
     prefilter_prompt_version: str = ""
     prefilter_schema_version: str = ""
@@ -320,6 +326,24 @@ def select_new_batch_version(
         raise ValueError(
             "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID"
         )
+    raw_clause_context_max_input_chars = policy.get(
+        "clause_context_max_input_chars",
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+    )
+    try:
+        clause_context_max_input_chars = int(
+            CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+            if raw_clause_context_max_input_chars in (None, "")
+            else raw_clause_context_max_input_chars
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+        ) from exc
+    if clause_context_max_input_chars < 1:
+        raise ValueError(
+            "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+        )
     prefilter_repack_enabled = bool(
         policy.get("prefilter_repack_enabled", False)
     )
@@ -350,6 +374,9 @@ def select_new_batch_version(
         ),
         batch_concurrency=validate_batch_concurrency(
             policy.get("batch_concurrency", 1)
+        ),
+        clause_context_max_input_chars=(
+            clause_context_max_input_chars
         ),
         prefilter_mode=prefilter_mode,
         prefilter_prompt_version=prefilter_prompt_version,
@@ -472,6 +499,9 @@ def _policy_payload(
     unitization_version: str = UNITIZATION_VERSION,
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
     batch_concurrency: int = 1,
+    clause_context_max_input_chars: int = (
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+    ),
     model_id: str = "",
     extraction_skill_sha256: str = "0" * 64,
     prefilter_mode: str = PREFILTER_MODE_DISABLED,
@@ -498,6 +528,18 @@ def _policy_payload(
         raise ValueError(
             "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID"
         )
+    try:
+        normalized_clause_context_max_input_chars = int(
+            clause_context_max_input_chars
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+        ) from exc
+    if normalized_clause_context_max_input_chars < 1:
+        raise ValueError(
+            "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
+        )
     if normalized_prefilter_mode != PREFILTER_MODE_DISABLED and not (
         prefilter_prompt_version
         and prefilter_schema_version
@@ -522,6 +564,9 @@ def _policy_payload(
         "unitization_version": unitization_version,
         "hard_cue_inventory_version": hard_cue_inventory_version,
         "batch_concurrency": validated_concurrency,
+        "clause_context_max_input_chars": (
+            normalized_clause_context_max_input_chars
+        ),
         "model_id": model_id,
         "extraction_skill_sha256": extraction_skill_sha256,
         "prefilter_mode": normalized_prefilter_mode,
@@ -570,6 +615,9 @@ def activate_rollout_policy(
     unitization_version: str = UNITIZATION_VERSION,
     hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
     batch_concurrency: int = 1,
+    clause_context_max_input_chars: int = (
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+    ),
     model_id: str = "",
     extraction_skill_sha256: str = "0" * 64,
     prefilter_mode: str = PREFILTER_MODE_DISABLED,
@@ -675,6 +723,9 @@ def activate_rollout_policy(
             unitization_version=unitization_version,
             hard_cue_inventory_version=hard_cue_inventory_version,
             batch_concurrency=batch_concurrency,
+            clause_context_max_input_chars=(
+                clause_context_max_input_chars
+            ),
             model_id=model_id,
             extraction_skill_sha256=extraction_skill_sha256,
             prefilter_mode=prefilter_mode,

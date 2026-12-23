@@ -5,6 +5,10 @@ from typing import Any, Mapping
 
 from psycopg.types.json import Jsonb
 
+from charter_clause_context_contract import (
+    CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+)
+
 
 _ZERO_SHA256 = "0" * 64
 SOURCE_UNIT_ACTIVATION_EXTRACTION_VERSIONS = frozenset(
@@ -23,6 +27,7 @@ POLICY_COLUMNS = (
     "unitization_version",
     "hard_cue_inventory_version",
     "batch_concurrency",
+    "clause_context_max_input_chars",
     "model_id",
     "extraction_skill_sha256",
     "prefilter_mode",
@@ -44,6 +49,9 @@ POLICY_COLUMNS = (
 
 POLICY_DEFAULTS: dict[str, Any] = {
     "batch_concurrency": 1,
+    "clause_context_max_input_chars": (
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+    ),
     "model_id": "",
     "extraction_skill_sha256": _ZERO_SHA256,
     "prefilter_mode": "DISABLED",

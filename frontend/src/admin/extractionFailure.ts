@@ -23,6 +23,12 @@ export function extractionFailureLabel(code?: string): string {
       return "证据引用无法唯一定位";
     case "RULE_MODEL_UNSUPPORTED":
       return "模型无法可靠抽取该来源单元";
+    case "CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE":
+      return "来源单元超过条款输入上限";
+    case "CONTEXT_SIZE_PARENT_TOO_LARGE":
+      return "条款父级上下文超过输入上限";
+    case "CONTEXT_SIZE_UNSPLITTABLE":
+      return "超长条款无法按来源单元安全拆分";
     case "EXTRACTION_FAILED":
       return "抽取执行失败，可重试";
     case "":

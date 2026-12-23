@@ -14571,3 +14571,35 @@ rollout policy。
 审查修正后的验证：Python 619 项通过、34 项真实库测试跳过；前端 257 项测试与生产构建
 通过；Go `make build`、`make check`、完整 `make test` 通过；`git diff --check` 通过。
 迁移 150 仍未应用，v5 预筛仍未激活。
+
+## 456. Ticket #124：超长完整条款的确定性降级与恢复
+
+**日期与范围**：2026-12-23。实现 Ticket #124，在 `source-unit-v5` 中为完整条款上下文
+增加版本化字符硬上限和确定性降级；正常批处理继续以完整条款为原子，`source-unit-v4`、
+历史批次和当前 ACTIVE policy 保持不变。
+
+### 实现
+
+- rollout policy 新增 `clause_context_max_input_chars`（迁移 151，默认 `12000`），选择与
+  worker 传参链路使用同一配置；原 policy 与批次不原地修改。
+- 正常多上下文打包同时遵守 `max_units_per_request` 和字符预算；单条上下文不因批大小
+  拆分。超过字符预算时，按父级标题/引导语前缀和来源单元边界拆成确定性片段。
+- 每个降级片段保留原 `context_id`、`split_index`、`split_count`、
+  `CONTEXT_SIZE_FALLBACK`、原始上下文长度/哈希、`parent_member_ids`、`owned_member_ids`；
+  首个片段承担父级来源单元的一次处置，后续片段把父级成员以只读上下文重复给模型。
+- 超长上下文跳过预筛模型调用，保守记为 `EXTRACT + CONTEXT_SIZE_FALLBACK` 后交给主模型。
+  单个来源单元或父级上下文自身无法放入预算时，不切分文本，产出带
+  `CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE` / `CONTEXT_SIZE_PARENT_TOO_LARGE` 的
+  `UNSUPPORTED` 处置。
+- 片段作为独立原始批次参与检查点计划、并发执行和恢复；检查点保存降级元数据，续跑使用
+  同一分组和片段映射，不重新拆分。模型适配器序列化片段元数据；前后端失败标签显示超限
+  原因。
+- 按字符预算拆分多批次时同步扩展任务级主模型调用预算，保持 v4 与原最大成员数语义不变。
+
+### 验证
+
+- 新增端到端回归：超长上下文按成员边界拆分、片段共享 context_id、父级上下文与成员映射、
+  预筛跳过超长上下文、单来源单元/父级超限失败关闭、正常上下文字符预算打包、并发等价、
+  中断续跑只处理剩余片段、检查点字段完整及模型适配器序列化。
+- 新增 rollout policy 默认值、显式配置和非法值校验；shadow 参数与 worker 传递测试。
+- `make py-check py-test` 共 630 项通过、34 项真实库测试按离线模式跳过。

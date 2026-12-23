@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 import unittest
 from dataclasses import replace
 
@@ -94,6 +95,13 @@ class ScriptedClauseContextModel:
                 for unit in request.units
             ]
         }
+
+
+class NoCallClauseContextModel:
+    def extract_units(self, request):
+        raise AssertionError(
+            "resumed fallback batch must not call the model"
+        )
 
 
 class ScriptedContextPrefilterModel:
@@ -191,6 +199,7 @@ def _request_for_units(
     prompt_version: str = "v14",
     schema_key: str = "m8_rule_extract_units_v9",
     max_units_per_request: int = 12,
+    clause_context_max_input_chars: int = 12000,
     batch_concurrency: int = 1,
     execution=None,
     prefilter_mode: str = "DISABLED",
@@ -217,6 +226,9 @@ def _request_for_units(
         policy=CharterRuleExtractionPolicy(
             version=extraction_version,
             max_units_per_request=max_units_per_request,
+            clause_context_max_input_chars=(
+                clause_context_max_input_chars
+            ),
             batch_concurrency=batch_concurrency,
             prompt_key="m8_rule_extract_units",
             prompt_version=prompt_version,
@@ -288,6 +300,531 @@ class InMemoryCheckpointStore:
 
 
 class CompleteClauseContextExtractionTests(unittest.TestCase):
+    def test_v5_context_over_input_limit_splits_on_member_boundaries(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 超长条款要求如下：",
+            "（1）第一项要求需要核对身体健康情况。",
+            "（2）第二项要求需要核对身体健康情况。",
+            "（3）第三项要求需要核对身体健康情况。",
+            "（4）第四项要求需要核对身体健康情况。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 超长条款要求"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[1])
+        )
+        model = ScriptedClauseContextModel()
+        request = _request_for_units(
+            text,
+            units,
+            model,
+            clause_context_max_input_chars=max_input_chars,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 4)
+        context_ids = {
+            ctx.context_id
+            for item in model.requests
+            for ctx in item.clause_contexts
+        }
+        self.assertEqual(len(context_ids), 1)
+        for index, item in enumerate(model.requests):
+            self.assertEqual(len(item.clause_contexts), 1)
+            context = item.clause_contexts[0]
+            self.assertEqual(context.split_index, index)
+            self.assertEqual(context.split_count, 4)
+            self.assertEqual(
+                context.fallback_reason,
+                "CONTEXT_SIZE_FALLBACK",
+            )
+            self.assertLessEqual(
+                len(context.text),
+                max_input_chars,
+            )
+            self.assertIn(lines[0], context.text)
+            self.assertEqual(
+                context.parent_member_ids,
+                ("rsu_1",),
+            )
+            self.assertEqual(
+                context.members[0].unit_id,
+                "rsu_1",
+            )
+            if index > 0:
+                self.assertNotIn(
+                    "rsu_1",
+                    [unit.unit_id for unit in item.units],
+                )
+            self.assertEqual(
+                context.owned_member_ids,
+                (
+                    ("rsu_1", f"rsu_{index + 2}")
+                    if index == 0
+                    else (f"rsu_{index + 2}",)
+                ),
+            )
+        self.assertEqual(
+            [unit.unit_id for unit in result.unit_outcomes],
+            [f"rsu_{index + 1}" for index in range(5)],
+        )
+
+    def test_v5_oversized_context_skips_prefilter_and_falls_back_to_main(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 超长条款要求如下：",
+            "（1）第一项要求需要核对。",
+            "（2）第二项要求需要核对。",
+            "（3）第三项要求需要核对。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 超长条款要求"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[1])
+        )
+        prefilter_model = ScriptedContextPrefilterModel(
+            context_route_response("SAFE_SKIP")
+        )
+        model = ScriptedClauseContextModel()
+        request = _request_for_units(
+            text,
+            units,
+            model,
+            prefilter_mode="SHADOW",
+            prefilter_model=prefilter_model,
+            clause_context_max_input_chars=max_input_chars,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(prefilter_model.requests, [])
+        self.assertEqual(len(model.requests), 3)
+        self.assertTrue(
+            all(
+                observation["effective_route"] == "EXTRACT"
+                and observation["effective_reason"]
+                == "CONTEXT_SIZE_FALLBACK"
+                for observation in result.prefilter_observations
+            )
+        )
+        self.assertFalse(
+            any(
+                observation["effective_route"] == "SAFE_SKIP"
+                for observation in result.prefilter_observations
+            )
+        )
+
+    def test_v5_unsplittable_source_unit_fails_without_slicing_text(
+        self,
+    ) -> None:
+        oversized = "（1）" + ("超长要求" * 12) + "。"
+        lines = [
+            "第十三条 条款标题。",
+            oversized,
+            "（2）较短要求。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 条款标题"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[2])
+        )
+        model = ScriptedClauseContextModel()
+        request = _request_for_units(
+            text,
+            units,
+            model,
+            clause_context_max_input_chars=max_input_chars,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[0].units],
+            ["rsu_1", "rsu_3"],
+        )
+        self.assertFalse(
+            any(
+                "rsu_2" in unit.unit_id
+                for request_item in model.requests
+                for unit in request_item.units
+            )
+        )
+        outcome = {
+            item.unit_id: item for item in result.unit_outcomes
+        }["rsu_2"]
+        self.assertEqual(outcome.disposition, "UNSUPPORTED")
+        self.assertEqual(
+            outcome.failure_code,
+            "CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE",
+        )
+        self.assertTrue(outcome.review_note)
+
+    def test_v5_too_large_parent_context_fails_closed(self) -> None:
+        lines = [
+            "第十三条 " + ("父级说明" * 12),
+            "（1）较短要求。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        model = ScriptedClauseContextModel()
+        request = _request_for_units(
+            text,
+            units,
+            model,
+            clause_context_max_input_chars=12,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(
+            [
+                (outcome.unit_id, outcome.failure_code)
+                for outcome in result.unit_outcomes
+            ],
+            [
+                ("rsu_1", "CONTEXT_SIZE_PARENT_TOO_LARGE"),
+                ("rsu_2", "CONTEXT_SIZE_PARENT_TOO_LARGE"),
+            ],
+        )
+
+    def test_v5_size_fallback_checkpoint_resumes_without_regrouping(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 超长条款要求如下：",
+            "（1）第一项要求需要核对身体健康情况。",
+            "（2）第二项要求需要核对身体健康情况。",
+            "（3）第三项要求需要核对身体健康情况。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 超长条款要求"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[1])
+        )
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-size-fallback",
+            model_id="model-size-fallback",
+            checkpoint_store=store,
+        )
+        first_model = ScriptedClauseContextModel()
+        first_request = _request_for_units(
+            text,
+            units,
+            first_model,
+            clause_context_max_input_chars=max_input_chars,
+            execution=execution,
+        )
+        first = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(first_request)
+
+        self.assertTrue(first.succeeded, first.failure)
+        self.assertEqual(len(first_model.requests), 3)
+        self.assertEqual(len(store.checkpoints), 3)
+        for checkpoint in store.checkpoints.values():
+            saved = checkpoint.clause_contexts[0]
+            self.assertEqual(
+                saved["fallback_reason"],
+                "CONTEXT_SIZE_FALLBACK",
+            )
+            self.assertEqual(
+                saved["original_context_length"],
+                len(text),
+            )
+            self.assertIn("split_index", saved)
+            self.assertIn("owned_member_ids", saved)
+            self.assertIn("parent_member_ids", saved)
+
+        resumed = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                NoCallClauseContextModel(),
+                clause_context_max_input_chars=max_input_chars,
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(resumed.succeeded, resumed.failure)
+        self.assertEqual(
+            [outcome.unit_id for outcome in resumed.unit_outcomes],
+            [outcome.unit_id for outcome in first.unit_outcomes],
+        )
+        self.assertEqual(
+            [outcome.disposition for outcome in resumed.unit_outcomes],
+            [outcome.disposition for outcome in first.unit_outcomes],
+        )
+
+    def test_v5_normal_contexts_respect_character_budget_without_split(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 甲要求如下：",
+            "（1）甲项要求需要核对。",
+            "第十四条 乙要求如下：",
+            "（1）乙项要求需要核对。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        groups = ["rsg_a", "rsg_a", "rsg_b", "rsg_b"]
+        units = _units_from_lines(lines, groups, section)
+        first_context = "\n".join(lines[:2])
+        second_context = "\n".join(lines[2:])
+        max_input_chars = max(
+            len(first_context),
+            len(second_context),
+        )
+        model = ScriptedClauseContextModel()
+        request = _request_for_units(
+            text,
+            units,
+            model,
+            clause_context_max_input_chars=max_input_chars,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(
+            [
+                item.clause_contexts[0].text
+                for item in model.requests
+            ],
+            [first_context, second_context],
+        )
+        self.assertTrue(
+            all(
+                item.clause_contexts[0].split_index is None
+                and item.clause_contexts[0].fallback_reason == ""
+                for item in model.requests
+            )
+        )
+
+    def test_v5_prefilter_respects_character_budget_without_splitting(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 甲要求如下：",
+            "（1）甲项要求需要核对。",
+            "第十四条 乙要求如下：",
+            "（1）乙项要求需要核对。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        groups = ["rsg_a", "rsg_a", "rsg_b", "rsg_b"]
+        units = _units_from_lines(lines, groups, section)
+        first_context = "\n".join(lines[:2])
+        second_context = "\n".join(lines[2:])
+        max_input_chars = max(
+            len(first_context),
+            len(second_context),
+        )
+        prefilter_model = ScriptedContextPrefilterModel(
+            context_route_response("EXTRACT")
+        )
+        model = ScriptedClauseContextModel()
+        request = _request_for_units(
+            text,
+            units,
+            model,
+            prefilter_mode="SHADOW",
+            prefilter_model=prefilter_model,
+            clause_context_max_input_chars=max_input_chars,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter_model.requests), 2)
+        self.assertEqual(
+            [
+                len(request_item.clause_contexts)
+                for request_item in prefilter_model.requests
+            ],
+            [1, 1],
+        )
+        self.assertEqual(
+            [
+                request_item.clause_contexts[0].text
+                for request_item in prefilter_model.requests
+            ],
+            [first_context, second_context],
+        )
+
+    def test_v5_size_fallback_is_concurrency_equivalent(self) -> None:
+        lines = [
+            "第十三条 超长条款要求如下：",
+            "（1）第一项要求需要核对身体健康情况。",
+            "（2）第二项要求需要核对身体健康情况。",
+            "（3）第三项要求需要核对身体健康情况。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 超长条款要求"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[1])
+        )
+        serial_model = ScriptedClauseContextModel()
+        serial = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                serial_model,
+                clause_context_max_input_chars=max_input_chars,
+                batch_concurrency=1,
+            )
+        )
+        concurrent_model = ScriptedClauseContextModel()
+        concurrent = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                concurrent_model,
+                clause_context_max_input_chars=max_input_chars,
+                batch_concurrency=2,
+            )
+        )
+
+        self.assertTrue(serial.succeeded, serial.failure)
+        self.assertTrue(concurrent.succeeded, concurrent.failure)
+        self.assertEqual(serial.unit_outcomes, concurrent.unit_outcomes)
+        self.assertEqual(serial.candidates, concurrent.candidates)
+
+    def test_v5_size_fallback_interrupt_resumes_remaining_segments(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 超长条款要求如下：",
+            "（1）第一项要求需要核对身体健康情况。",
+            "（2）第二项要求需要核对身体健康情况。",
+            "（3）第三项要求需要核对身体健康情况。",
+            "（4）第四项要求需要核对身体健康情况。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 超长条款要求"
+        units = _units_from_lines(
+            lines,
+            ["rsg_long_clause"] * len(lines),
+            section,
+        )
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[1])
+        )
+        store = InMemoryCheckpointStore()
+        stop_event = threading.Event()
+
+        class StopAfterFirstModel(ScriptedClauseContextModel):
+            def extract_units(self, request):
+                response = super().extract_units(request)
+                stop_event.set()
+                return response
+
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-size-interrupt",
+            model_id="model-size-interrupt",
+            checkpoint_store=store,
+            stop_event=stop_event,
+        )
+        first_model = StopAfterFirstModel()
+        first = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                first_model,
+                clause_context_max_input_chars=max_input_chars,
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(first.interrupted)
+        self.assertEqual(len(first_model.requests), 1)
+        self.assertEqual(len(store.checkpoints), 1)
+
+        resumed_model = ScriptedClauseContextModel()
+        resumed = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                resumed_model,
+                clause_context_max_input_chars=max_input_chars,
+                execution=replace(
+                    execution,
+                    stop_event=threading.Event(),
+                ),
+            )
+        )
+
+        self.assertTrue(resumed.succeeded, resumed.failure)
+        self.assertEqual(len(resumed_model.requests), 3)
+        self.assertEqual(len(store.checkpoints), 4)
+        self.assertEqual(
+            [outcome.unit_id for outcome in resumed.unit_outcomes],
+            [f"rsu_{index + 1}" for index in range(5)],
+        )
+
     def test_v5_main_request_keeps_locked_members_read_only(self) -> None:
         lines = [
             "第十三条 专业要求",
