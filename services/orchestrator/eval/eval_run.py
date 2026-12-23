@@ -97,7 +97,13 @@ def verify_eval_run(payload: dict[str, Any]) -> EvalRunRecord:
         raise EvalRunIntegrityError("EvalRun dataset_sha256 is invalid")
     if len(required["git_sha"]) != 40:
         raise EvalRunIntegrityError("EvalRun git_sha is invalid")
-    if required["gate_status"] == "PASS":
+    if payload.get("schema_version") == "report-explain-eval-run-v1":
+        from eval.report_explain_eval import (
+            verify_report_explain_eval_run,
+        )
+
+        verify_report_explain_eval_run(payload)
+    elif required["gate_status"] == "PASS":
         _validate_pass_payload(payload)
     return EvalRunRecord(
         eval_run_id=eval_run_id,
