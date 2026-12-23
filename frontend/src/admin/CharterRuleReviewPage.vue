@@ -329,6 +329,19 @@ function mergeSourceUnitsWithFullCharter(
     splitCharterClauses(fullText),
     ruleCandidates,
   );
+  if (
+    clauses.length === 1 &&
+    clauses[0].label === "完整章程" &&
+    units.length > 0
+  ) {
+    return groupRuleSourceUnits(units)
+      .map((group, index) => sourceUnitClause(group, index))
+      .sort(
+        (left, right) =>
+          left.start - right.start || left.end - right.end,
+      )
+      .map((clause, index) => ({ ...clause, index }));
+  }
   const unmatched: CharterClause[] = [];
   for (const [index, group] of groupRuleSourceUnits(units).entries()) {
     const sourceClause = sourceUnitClause(group, index);
@@ -731,10 +744,14 @@ function sourceUnitClause(
   const article = section.match(
     /第[一二三四五六七八九十百千零〇两0-9]+条/,
   )?.[0];
+  const semanticSection = section && section !== "招生章程" ? section : "";
+  const firstLine = sourceUnit.text.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const textLabel =
+    firstLine.length > 32 ? `${firstLine.slice(0, 32)}…` : firstLine;
   return {
     clauseId: units.length > 1 ? unit.clause_group_id : unit.unit_id,
     index,
-    label: article || section || `条款 ${index + 1}`,
+    label: article || semanticSection || textLabel || `条款 ${index + 1}`,
     sectionPath: unit.source_section || "招生章程",
     start: Math.min(...units.map((item) => item.start)),
     end: Math.max(...units.map((item) => item.end)),

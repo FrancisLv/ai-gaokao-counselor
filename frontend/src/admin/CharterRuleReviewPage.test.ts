@@ -4677,6 +4677,151 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("groups conventional numbered source units without repeating the whole charter", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    payload.full_text = [
+      "一、学校名称：保定学院",
+      "九、录取原则、规则及要求",
+      "1.学校严格执行教育部和河北省招生规定，坚持公平公正公开原则。",
+      "高考改革省份按当地规定执行。",
+      "4.普通类专业录取规则",
+      "（1）对于实行高考综合改革的省份，按投档成绩排序录取。",
+      "（2）对于未实行高考综合改革的省份，按专业志愿优先录取。",
+    ].join("\n");
+    const clauseOne =
+      "1.学校严格执行教育部和河北省招生规定，坚持公平公正公开原则。";
+    const clauseOneContinuation = "高考改革省份按当地规定执行。";
+    const clauseFour = "4.普通类专业录取规则";
+    const clauseFourItemOne =
+      "（1）对于实行高考综合改革的省份，按投档成绩排序录取。";
+    const clauseFourItemTwo =
+      "（2）对于未实行高考综合改革的省份，按专业志愿优先录取。";
+    const sourceUnit = (
+      unitID: string,
+      groupID: string,
+      section: string,
+      text: string,
+    ) => {
+      const start = payload.full_text.indexOf(text);
+      return {
+        unit_id: unitID,
+        clause_group_id: groupID,
+        source_section: section,
+        start,
+        end: start + text.length,
+        text,
+        text_sha256: "a".repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      };
+    };
+    payload.source_units = [
+      sourceUnit(
+        "rsu_clause_one",
+        "rsg_clause_one",
+        "九、录取原则、规则及要求 > 1.",
+        clauseOne,
+      ),
+      sourceUnit(
+        "rsu_clause_one_continuation",
+        "rsg_clause_one",
+        "九、录取原则、规则及要求 > 1.",
+        clauseOneContinuation,
+      ),
+      sourceUnit(
+        "rsu_clause_four",
+        "rsg_clause_four",
+        "九、录取原则、规则及要求 > 4. 普通类专业录取规则",
+        clauseFour,
+      ),
+      sourceUnit(
+        "rsu_clause_four_item_one",
+        "rsg_clause_four",
+        "九、录取原则、规则及要求 > 4. 普通类专业录取规则",
+        clauseFourItemOne,
+      ),
+      sourceUnit(
+        "rsu_clause_four_item_two",
+        "rsg_clause_four",
+        "九、录取原则、规则及要求 > 4. 普通类专业录取规则",
+        clauseFourItemTwo,
+      ),
+    ];
+    payload.coverage = {
+      ...payload.coverage,
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v5",
+      hard_cue_inventory_version: "hard-cues-v5",
+      total_units: 5,
+      hard_cue_units: 0,
+      disposed_units: 5,
+      unresolved_units: 0,
+      unresolved_zero_candidate_units: 0,
+      rule_units: 0,
+      advisory_units: 0,
+      not_relevant_units: 5,
+      unsupported_units: 0,
+      no_rule_explained_units: 0,
+      manual_exclusion_units: 0,
+      candidate_count: 0,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const clauseLabels = wrapper
+      .findAll(".charter-clause .clause-label")
+      .map((label) => label.text());
+    expect(clauseLabels).toEqual(["1.", "4. 普通类专业录取规则"]);
+    expect(clauseLabels).not.toContain("完整章程");
+    expect(wrapper.findAll(".charter-clause")).toHaveLength(2);
+    const groupedClause = wrapper
+      .findAll(".charter-clause")
+      .find((clause) =>
+        clause.text().includes("4. 普通类专业录取规则"),
+      )!;
+    expect(groupedClause.text()).toContain(clauseFourItemOne);
+    expect(groupedClause.text()).toContain(clauseFourItemTwo);
+    wrapper.unmount();
+  });
+
   it("labels a standalone major table and shows its aggregated subject rule", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";

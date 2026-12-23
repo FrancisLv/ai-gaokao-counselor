@@ -257,6 +257,149 @@ func TestDefaultCharterTextParserAnnotatesPlainTextArticles(t *testing.T) {
 	}
 }
 
+func TestDefaultCharterTextParserAnnotatesConventionalNumberingHierarchy(
+	t *testing.T,
+) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"一、学校名称：保定学院\n"+
+				"九、录取原则、规则及要求\n"+
+				"1.学校严格执行教育部和河北省招生规定，坚持公平公正公开原则。\n"+
+				"高考改革省份按当地规定执行。\n"+
+				"4.普通类专业录取规则\n"+
+				"（1）对于实行高考综合改革的省份，按投档成绩排序录取。\n"+
+				"（2）对于未实行高考综合改革的省份，按专业志愿优先录取。\n"+
+				"12.舞蹈学本科专业报考条件\n"+
+				"舞蹈学专业要求：考生身体健康，无色盲色弱。\n"+
+				"13.航空服务艺术与管理专业报考条件\n"+
+				"（1）男生身高不低于175厘米。\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	blocks := result.Structure.Blocks
+	if len(blocks) != 11 {
+		t.Fatalf("blocks = %#v", blocks)
+	}
+	expected := []struct {
+		text     string
+		role     string
+		article  string
+		sectionP []string
+	}{
+		{
+			text:     "一、学校名称：保定学院",
+			role:     "BODY",
+			article:  "",
+			sectionP: []string{"一、学校名称：保定学院"},
+		},
+		{
+			text:     "九、录取原则、规则及要求",
+			role:     "CONTEXT",
+			article:  "",
+			sectionP: []string{"九、录取原则、规则及要求"},
+		},
+		{
+			text:    "1.学校严格执行教育部和河北省招生规定，坚持公平公正公开原则。",
+			role:    "BODY",
+			article: "1.",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"1.",
+			},
+		},
+		{
+			text:    "高考改革省份按当地规定执行。",
+			role:    "BODY",
+			article: "1.",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"1.",
+			},
+		},
+		{
+			text:    "4.普通类专业录取规则",
+			role:    "BODY",
+			article: "4. 普通类专业录取规则",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"4. 普通类专业录取规则",
+			},
+		},
+		{
+			text:    "（1）对于实行高考综合改革的省份，按投档成绩排序录取。",
+			role:    "BODY",
+			article: "4. 普通类专业录取规则",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"4. 普通类专业录取规则",
+			},
+		},
+		{
+			text:    "（2）对于未实行高考综合改革的省份，按专业志愿优先录取。",
+			role:    "BODY",
+			article: "4. 普通类专业录取规则",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"4. 普通类专业录取规则",
+			},
+		},
+		{
+			text:    "12.舞蹈学本科专业报考条件",
+			role:    "BODY",
+			article: "12. 舞蹈学本科专业报考条件",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"12. 舞蹈学本科专业报考条件",
+			},
+		},
+		{
+			text:    "舞蹈学专业要求：考生身体健康，无色盲色弱。",
+			role:    "BODY",
+			article: "12. 舞蹈学本科专业报考条件",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"12. 舞蹈学本科专业报考条件",
+			},
+		},
+		{
+			text:    "13.航空服务艺术与管理专业报考条件",
+			role:    "BODY",
+			article: "13. 航空服务艺术与管理专业报考条件",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"13. 航空服务艺术与管理专业报考条件",
+			},
+		},
+		{
+			text:    "（1）男生身高不低于175厘米。",
+			role:    "BODY",
+			article: "13. 航空服务艺术与管理专业报考条件",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"13. 航空服务艺术与管理专业报考条件",
+			},
+		},
+	}
+	for index, want := range expected {
+		block := blocks[index]
+		if block.Text != want.text ||
+			block.Role != want.role ||
+			block.ArticleLabel != want.article ||
+			fmt.Sprint(block.SectionPath) != fmt.Sprint(want.sectionP) {
+			t.Fatalf("block %d = %#v, want %#v", index, block, want)
+		}
+	}
+}
+
 func TestDefaultCharterTextParserKeepsInlineArticleBodyOutOfContext(
 	t *testing.T,
 ) {

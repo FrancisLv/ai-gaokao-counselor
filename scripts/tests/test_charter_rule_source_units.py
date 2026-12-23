@@ -18,6 +18,109 @@ SPEC.loader.exec_module(MODULE)
 
 
 class CharterRuleSourceUnitTests(unittest.TestCase):
+    def test_conventional_numbered_clause_groups_are_scoped_by_section(
+        self,
+    ) -> None:
+        text = (
+            "一、总则\n"
+            "1.学校严格执行招生规定。\n"
+            "二、录取规则\n"
+            "1.学校按投档成绩择优录取。\n"
+            "（1）普通类按分数优先录取。\n"
+        )
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            section: list[str],
+            *,
+            role: str = "BODY",
+        ) -> dict:
+            start = text.index(value)
+            article = section[-1] if section[-1] == "1." else ""
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": role,
+                "section_path": section,
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "6"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(
+                    "pblk_general_heading",
+                    0,
+                    "一、总则",
+                    ["一、总则"],
+                    role="CONTEXT",
+                ),
+                block(
+                    "pblk_general_clause",
+                    1,
+                    "1.学校严格执行招生规定。",
+                    ["一、总则", "1."],
+                ),
+                block(
+                    "pblk_admission_heading",
+                    2,
+                    "二、录取规则",
+                    ["二、录取规则"],
+                    role="CONTEXT",
+                ),
+                block(
+                    "pblk_admission_clause",
+                    3,
+                    "1.学校按投档成绩择优录取。",
+                    ["二、录取规则", "1."],
+                ),
+                block(
+                    "pblk_admission_item",
+                    4,
+                    "（1）普通类按分数优先录取。",
+                    ["二、录取规则", "1."],
+                ),
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-conventional-numbering",
+            text=text,
+            structure=structure,
+        )
+
+        units = {unit.structure_block_id: unit for unit in result.units}
+        self.assertEqual(len(units), 3)
+        self.assertEqual(
+            units["pblk_general_clause"].source_section,
+            "一、总则 > 1.",
+        )
+        self.assertEqual(
+            units["pblk_admission_clause"].clause_group_id,
+            units["pblk_admission_item"].clause_group_id,
+        )
+        self.assertNotEqual(
+            units["pblk_general_clause"].clause_group_id,
+            units["pblk_admission_clause"].clause_group_id,
+        )
+
     def test_enumerates_stable_articles_and_items_without_context_bleed(
         self,
     ) -> None:

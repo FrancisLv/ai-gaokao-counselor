@@ -51,6 +51,14 @@ var charterAppendixHeadingPattern = regexp.MustCompile(
 	`^[ \t]*((?:附件|附表)(?:[一二三四五六七八九十百千万0-9]+)?[：:]?)[ \t]*(.*)$`,
 )
 
+var charterOrdinalSectionPattern = regexp.MustCompile(
+	`^[ \t]*([一二三四五六七八九十百千零〇两]+[、.．])[ \t]*(.*)$`,
+)
+
+var charterArabicArticlePattern = regexp.MustCompile(
+	`^[ \t]*([0-9]{1,3}[.．、])[ \t]*(.*)$`,
+)
+
 type CharterParsedStructure struct {
 	SchemaVersion        string                      `json:"schema_version"`
 	Format               string                      `json:"format"`
@@ -274,6 +282,21 @@ func buildCharterStructure(
 }
 
 func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
+	hasExplicitArticles := false
+	for index := range blocks {
+		if charterArticleHeadingPattern.MatchString(
+			strings.TrimSpace(blocks[index].Text),
+		) {
+			hasExplicitArticles = true
+			break
+		}
+	}
+	if !hasExplicitArticles &&
+		charterUsesConventionalNumbering(blocks) {
+		annotateConventionalNumberedBlocks(blocks)
+		return
+	}
+
 	sectionPath := []string{}
 	articleLabel := ""
 	hasArticles := false
@@ -383,6 +406,140 @@ func annotateCharterStructureBlocks(blocks []CharterStructureBlock) {
 		block.ArticleLabel = articleLabel
 		block.Role = "BODY"
 	}
+}
+
+func charterUsesConventionalNumbering(
+	blocks []CharterStructureBlock,
+) bool {
+	hasSection := false
+	hasArticle := false
+	for index := range blocks {
+		text := strings.TrimSpace(blocks[index].Text)
+		if match := charterOrdinalSectionPattern.FindStringSubmatch(text); match != nil &&
+			strings.TrimSpace(match[2]) != "" {
+			hasSection = true
+		}
+		if charterArabicArticlePattern.MatchString(text) {
+			hasArticle = true
+		}
+		if hasSection && hasArticle {
+			return true
+		}
+	}
+	return false
+}
+
+func annotateConventionalNumberedBlocks(
+	blocks []CharterStructureBlock,
+) {
+	sectionPath := []string{}
+	articleLabel := ""
+	inAppendix := false
+
+	for index := range blocks {
+		block := &blocks[index]
+		text := strings.TrimSpace(block.Text)
+		if text == "" {
+			continue
+		}
+		if appendixLabel, isAppendix := charterAppendixHeading(
+			text,
+		); isAppendix {
+			inAppendix = true
+			sectionPath = []string{appendixLabel}
+			articleLabel = ""
+			block.SectionPath = append([]string(nil), sectionPath...)
+			block.ArticleLabel = ""
+			block.Role = "CONTEXT"
+			continue
+		}
+		if inAppendix {
+			block.SectionPath = append([]string(nil), sectionPath...)
+			block.ArticleLabel = ""
+			if block.Role == "" {
+				block.Role = "BODY"
+			}
+			continue
+		}
+		if match := charterOrdinalSectionPattern.FindStringSubmatch(
+			text,
+		); match != nil {
+			sectionPath = []string{text}
+			articleLabel = ""
+			block.SectionPath = append([]string(nil), sectionPath...)
+			block.ArticleLabel = ""
+			block.Role = charterConventionalSectionRole(
+				blocks,
+				index,
+				match[2],
+			)
+			continue
+		}
+		if match := charterArabicArticlePattern.FindStringSubmatch(
+			text,
+		); match != nil {
+			articleLabel = charterConventionalArticleLabel(
+				match[1],
+				match[2],
+			)
+			block.SectionPath = append(
+				append([]string(nil), sectionPath...),
+				articleLabel,
+			)
+			block.ArticleLabel = articleLabel
+			block.Role = "BODY"
+			continue
+		}
+		block.SectionPath = append([]string(nil), sectionPath...)
+		if articleLabel != "" {
+			block.SectionPath = append(
+				block.SectionPath,
+				articleLabel,
+			)
+		}
+		block.ArticleLabel = articleLabel
+		block.Role = "BODY"
+	}
+}
+
+func charterConventionalSectionRole(
+	blocks []CharterStructureBlock,
+	index int,
+	remainder string,
+) string {
+	trimmed := strings.TrimSpace(remainder)
+	if trimmed == "" {
+		return "CONTEXT"
+	}
+	if colon := strings.IndexAny(trimmed, "：:"); colon >= 0 &&
+		strings.TrimSpace(trimmed[colon+1:]) != "" {
+		return "BODY"
+	}
+	if len([]rune(trimmed)) > 32 ||
+		strings.ContainsAny(trimmed, "。；;！？!?") {
+		return "BODY"
+	}
+	if index+1 < len(blocks) {
+		next := strings.TrimSpace(blocks[index+1].Text)
+		if charterArabicArticlePattern.MatchString(next) {
+			return "CONTEXT"
+		}
+	}
+	return "BODY"
+}
+
+func charterConventionalArticleLabel(
+	marker string,
+	remainder string,
+) string {
+	marker = strings.TrimSpace(marker)
+	trimmed := strings.TrimSpace(remainder)
+	if trimmed == "" ||
+		!charterLooksLikeArticleTitle(trimmed) ||
+		strings.ContainsAny(trimmed, "：:") {
+		return marker
+	}
+	return marker + " " + trimmed
 }
 
 func charterArticleSectionLabel(text string, label string) string {

@@ -28,6 +28,9 @@ _ITEM_RE = re.compile(
     r"(?m)^[ \t]*(?:(?:[（(][一二三四五六七八九十百]+[）)])|"
     r"(?:[0-9]{1,3}[.、])|(?:[（(][0-9]{1,3}[）)]))"
 )
+_CONVENTIONAL_ARTICLE_LABEL_RE = re.compile(
+    r"^[0-9]{1,3}[.．、](?:\s|$)"
+)
 _HARD_CUE_PATTERNS = (
     (
         "PROHIBITION",
@@ -648,6 +651,10 @@ def _structure_rule_source_units(
         if unit_type == "TABLE_ROW" and table_id in lost_table_ids:
             unit_type = "PARAGRAPH"
         group_key = article_label or f"block:{block_id}"
+        if article_label and _CONVENTIONAL_ARTICLE_LABEL_RE.match(
+            article_label
+        ):
+            group_key = f"{section}\x00{article_label}"
         if unit_type == "TABLE_ROW" and table_id and not article_label:
             group_key = f"table:{table_id}"
         group_id = _stable_id("rsg", revision_id, group_key)
