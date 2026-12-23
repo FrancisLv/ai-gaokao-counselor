@@ -8313,9 +8313,15 @@ class RunLifecycle:
                        rr.payload, rr.confirmed_profile_version,
                        rr.data_revision_set_id,
                        r.session_id, r.principal_id,
-                       state.status AS result_state
+                       state.status AS result_state,
+                       gate.artifact_json AS eligibility_artifact,
+                       gate.release_id AS gate_release_id,
+                       gate.confirmed_profile_version
+                           AS gate_profile_version
                 FROM run_result rr
                 JOIN run r ON r.run_id = rr.run_id
+                LEFT JOIN run_formal_gate_artifact gate
+                       ON gate.run_id = rr.run_id
                 LEFT JOIN LATERAL (
                     SELECT status
                     FROM run_result_state_event event
@@ -8357,48 +8363,59 @@ class RunLifecycle:
         ).strip()
         result_version = uuid4()
         parent_payload = dict(parent["payload"] or {})
-        if self._report_explanation_model is None:
+        eligibility_artifact = None
+        if (
+            parent["eligibility_artifact"] is not None
+            and parent["gate_release_id"] == row["release_id"]
+            and parent["gate_profile_version"]
+            == parent["confirmed_profile_version"]
+            and str(
+                parent["eligibility_artifact"].get("release_id")
+                or ""
+            )
+            == row["release_id"]
+            and str(
+                parent["eligibility_artifact"].get("profile_version")
+                or ""
+            )
+            == str(parent["confirmed_profile_version"])
+        ):
+            eligibility_artifact = dict(
+                parent["eligibility_artifact"]
+            )
+        try:
+            scope = await self._report_explanation_scope(
+                conn,
+                parent["confirmed_profile_version"],
+            )
+            outcome = await ReportExplanationAgent(
+                self._report_explanation_model
+            ).explain(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                principal_id=row["principal_id"],
+                session_id=row["session_id"],
+                run_id=row["run_id"],
+                release_id=row["release_id"],
+                question=question,
+                parent_payload=parent_payload,
+                scope=scope,
+                eligibility_artifact=eligibility_artifact,
+            )
+            result_payload = outcome.payload
+        except Exception as exc:
+            logger.warning(
+                "report explanation agent failed: %s",
+                type(exc).__name__,
+            )
             result_payload = build_deterministic_report_explanation(
                 result_version=result_version,
                 parent_result_version=parent_result_version,
                 question=question,
                 payload=parent_payload,
                 degraded=True,
-                degradation_reason="REPORT_EXPLAIN_MODEL_DISABLED",
+                degradation_reason="REPORT_EXPLAIN_INTERNAL_ERROR",
             )
-        else:
-            try:
-                scope = await self._report_explanation_scope(
-                    conn,
-                    parent["confirmed_profile_version"],
-                )
-                outcome = await ReportExplanationAgent(
-                    self._report_explanation_model
-                ).explain(
-                    result_version=result_version,
-                    parent_result_version=parent_result_version,
-                    principal_id=row["principal_id"],
-                    session_id=row["session_id"],
-                    run_id=row["run_id"],
-                    release_id=row["release_id"],
-                    question=question,
-                    parent_payload=parent_payload,
-                    scope=scope,
-                )
-                result_payload = outcome.payload
-            except Exception as exc:
-                logger.warning(
-                    "report explanation agent failed: %s",
-                    type(exc).__name__,
-                )
-                result_payload = build_deterministic_report_explanation(
-                    result_version=result_version,
-                    parent_result_version=parent_result_version,
-                    question=question,
-                    payload=parent_payload,
-                    degraded=True,
-                    degradation_reason="REPORT_EXPLAIN_INTERNAL_ERROR",
-                )
         answer = str(result_payload.get("answer") or "")
 
         async with conn.transaction():

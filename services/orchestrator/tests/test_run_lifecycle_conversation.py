@@ -66,6 +66,39 @@ def overview_answer_draft():
     )
 
 
+def candidate_answer_draft(prefix: str):
+    return ReportAnswerDraft(
+        status="ANSWERED",
+        blocks=(
+            ReportAnswerBlockDraft(
+                kind="SUMMARY",
+                text=(
+                    f"[[fact:{prefix}.identity]]在本次方案中属于"
+                    f"[[fact:{prefix}.tier]]，当前排序为"
+                    f"[[fact:{prefix}.rank]]。"
+                ),
+            ),
+            ReportAnswerBlockDraft(
+                kind="REASON",
+                text=(
+                    f"报告给出的[[fact:{prefix}.probability]]，"
+                    f"历史参考为[[fact:{prefix}.history]]。"
+                ),
+            ),
+            ReportAnswerBlockDraft(
+                kind="FACT",
+                text=(
+                    f"资格摘要：[[fact:{prefix}.eligibility]]；"
+                    f"组内专业：[[fact:{prefix}.majors]]；"
+                    f"风险提示：[[fact:{prefix}.risk]]。"
+                ),
+            ),
+        ),
+        limitations=(),
+        suggested_followups=("这个专业组的风险是什么？",),
+    )
+
+
 class ConversationHistoryTests(RunLifecyclePostgresTest):
     async def test_messages_are_persisted_and_listed_for_the_owner(self):
         from app.run_lifecycle import (
@@ -424,6 +457,461 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
             model.answer_requests[0].facts_json,
         )
         self.assertEqual(view.conversation_answer, explanation.answer)
+
+    async def test_candidate_explanation_binds_named_school_and_group(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(candidate_answer_draft("candidate.1001.03"),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="candidate-explain-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-candidate-explain",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-candidate-explain",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-candidate-explain",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text=(
+                "为什么中南大学03专业组排在前面？"
+                "概率和资格依据是什么？"
+            ),
+            idempotency_key="candidate-explain-named",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-candidate-explain",
+            run_id=submission.run_id,
+        )
+        explanation = view.report_explanation
+        self.assertIsNotNone(explanation)
+        self.assertEqual(explanation.status, "ANSWERED")
+        self.assertFalse(explanation.degraded)
+        self.assertIn("中南大学 03专业组（院校代码 1001）", explanation.answer)
+        self.assertIn("策略分档：冲", explanation.answer)
+        self.assertIn("当前志愿顺序：第 1 位", explanation.answer)
+        self.assertIn("录取概率约 34%", explanation.answer)
+        self.assertIn("2023年", explanation.answer)
+        self.assertIn("资格核验：PASS", explanation.answer)
+        self.assertIn("计算机科学与技术", explanation.answer)
+        self.assertIn("需核对体检色觉要求", explanation.answer)
+        self.assertIn("candidate:1001|03", explanation.candidate_refs)
+        self.assertIn(
+            "candidate.1001.03.probability",
+            explanation.fact_refs,
+        )
+        self.assertIn(
+            "evidence:candidate:1001|03:probability",
+            [citation.evidence_id for citation in explanation.citations],
+        )
+        self.assertEqual(len(model.plan_requests), 2)
+        self.assertIn(
+            "candidate:1001|03",
+            model.plan_requests[0].candidate_context_json,
+        )
+        self.assertIn(
+            "candidate.1001.03.eligibility",
+            model.plan_requests[1].tool_results_json,
+        )
+
+    async def test_candidate_resolution_supports_code_and_group(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|04",
+                            },
+                        ),
+                    ),
+                ),
+                ReportToolPlan(action="READY_TO_ANSWER"),
+            ),
+            answers=(candidate_answer_draft("candidate.1001.04"),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="candidate-code-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-candidate-code",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-candidate-code",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-candidate-code",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="院校代码 1001 的 04 专业组为什么在稳档？",
+            idempotency_key="candidate-explain-code",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-candidate-code",
+            run_id=submission.run_id,
+        )
+        explanation = view.report_explanation
+        self.assertIsNotNone(explanation)
+        self.assertEqual(explanation.status, "ANSWERED")
+        self.assertFalse(explanation.degraded)
+        self.assertIn("中南大学 04专业组（院校代码 1001）", explanation.answer)
+        self.assertIn("策略分档：稳", explanation.answer)
+        self.assertIn("PASS_PARTIAL", explanation.answer)
+        self.assertIn("受限专业：080904", explanation.answer)
+        self.assertIn("candidate:1001|04", explanation.candidate_refs)
+        self.assertIn(
+            "candidate:1001|04",
+            model.plan_requests[0].candidate_context_json,
+        )
+
+    async def test_candidate_resolution_requests_clarification(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        model = ScriptedReportExplanationModel(plans=(), answers=())
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="candidate-clarify-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        parent = await lifecycle.SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-candidate-clarify",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-candidate-clarify",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        ambiguous = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-candidate-clarify",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么中南大学排在前面？",
+            idempotency_key="candidate-clarify-ambiguous",
+        )
+        await lifecycle.run_due_work_once()
+        ambiguous_view = await lifecycle.GetRun(
+            principal_id="principal-candidate-clarify",
+            run_id=ambiguous.run_id,
+        )
+        self.assertEqual(
+            ambiguous_view.report_explanation.status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertFalse(ambiguous_view.report_explanation.degraded)
+        self.assertIn("03专业组", ambiguous_view.report_explanation.answer)
+        self.assertIn("04专业组", ambiguous_view.report_explanation.answer)
+
+        missing = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-candidate-clarify",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="为什么北京理工大学排在前面？",
+            idempotency_key="candidate-clarify-missing",
+        )
+        await lifecycle.run_due_work_once()
+        missing_view = await lifecycle.GetRun(
+            principal_id="principal-candidate-clarify",
+            run_id=missing.run_id,
+        )
+        self.assertEqual(
+            missing_view.report_explanation.status,
+            "CLARIFICATION_REQUIRED",
+        )
+        self.assertIn("没有找到", missing_view.report_explanation.answer)
+        self.assertEqual(model.plan_requests, [])
+        self.assertEqual(model.answer_requests, [])
+
+    async def test_candidate_explanation_requires_resolved_bundle(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        parent = await RunLifecycle(self.dsn).SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-candidate-binding",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-candidate-binding",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        cases = (
+            (
+                "CANDIDATE_REF_MISMATCH",
+                (
+                    ReportToolPlan(
+                        action="CALL_TOOL",
+                        tool_calls=(
+                            ReportToolCall(
+                                name="get_candidate_explanation_bundle",
+                                arguments={
+                                    "candidate_ref": "candidate:9999|99",
+                                },
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            (
+                "CANDIDATE_BUNDLE_REQUIRED",
+                (ReportToolPlan(action="READY_TO_ANSWER"),),
+            ),
+        )
+        for index, (expected_reason, plans) in enumerate(cases):
+            model = ScriptedReportExplanationModel(
+                plans=plans,
+                answers=(candidate_answer_draft("candidate.1001.03"),),
+            )
+            lifecycle = RunLifecycle(
+                self.dsn,
+                worker_owner=f"candidate-binding-worker-{index}",
+                report_explanation_model=model,
+            )
+            self.addAsyncCleanup(lifecycle.close)
+            submission = await lifecycle.SubmitConversationMessage(
+                principal_id="principal-candidate-binding",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="为什么中南大学03专业组排在前面？",
+                idempotency_key=f"candidate-binding-{index}",
+            )
+            await lifecycle.run_due_work_once()
+
+            view = await lifecycle.GetRun(
+                principal_id="principal-candidate-binding",
+                run_id=submission.run_id,
+            )
+            self.assertIsNotNone(view.report_explanation)
+            self.assertTrue(view.report_explanation.degraded)
+            self.assertEqual(
+                view.report_explanation.degradation_reason,
+                expected_reason,
+            )
+            self.assertEqual(len(model.answer_requests), 0)
+
+    async def test_candidate_tool_cannot_guess_without_deterministic_resolution(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        parent = await RunLifecycle(self.dsn).SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-candidate-no-guess",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-candidate-no-guess",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        model = ScriptedReportExplanationModel(
+            plans=(
+                ReportToolPlan(
+                    action="CALL_TOOL",
+                    tool_calls=(
+                        ReportToolCall(
+                            name="get_candidate_explanation_bundle",
+                            arguments={
+                                "candidate_ref": "candidate:1001|03",
+                            },
+                        ),
+                    ),
+                ),
+            ),
+            answers=(candidate_answer_draft("candidate.1001.03"),),
+        )
+        lifecycle = RunLifecycle(
+            self.dsn,
+            worker_owner="candidate-no-guess-worker",
+            report_explanation_model=model,
+        )
+        self.addAsyncCleanup(lifecycle.close)
+        submission = await lifecycle.SubmitConversationMessage(
+            principal_id="principal-candidate-no-guess",
+            session_id=parent.session_id,
+            profile=self.profile(),
+            parent_result_version=parent_result_version,
+            message_text="这份方案有哪些风险和数据缺口？",
+            idempotency_key="candidate-no-guess",
+        )
+        await lifecycle.run_due_work_once()
+
+        view = await lifecycle.GetRun(
+            principal_id="principal-candidate-no-guess",
+            run_id=submission.run_id,
+        )
+        self.assertTrue(view.report_explanation.degraded)
+        self.assertEqual(
+            view.report_explanation.degradation_reason,
+            "CANDIDATE_NOT_RESOLVED",
+        )
+        self.assertEqual(len(model.answer_requests), 0)
+
+    async def test_candidate_explanation_blocks_tampered_answers(self):
+        from app.run_lifecycle import RunLifecycle, SubmitRunCommand
+
+        await self.seed_release()
+        parent = await RunLifecycle(self.dsn).SubmitRun(
+            SubmitRunCommand(
+                principal_id="principal-candidate-tamper",
+                session_id=None,
+                task_kind="GENERATE_PLAN",
+                input=self.profile(),
+                idempotency_key="parent-candidate-tamper",
+            )
+        )
+        parent_result_version = await self.publish_candidate_formal(
+            parent.run_id,
+            parent.session_id,
+        )
+        legal_plans = (
+            ReportToolPlan(
+                action="CALL_TOOL",
+                tool_calls=(
+                    ReportToolCall(
+                        name="get_candidate_explanation_bundle",
+                        arguments={
+                            "candidate_ref": "candidate:1001|03",
+                        },
+                    ),
+                ),
+            ),
+            ReportToolPlan(action="READY_TO_ANSWER"),
+        )
+        cases = (
+            (
+                "MODEL_OUTPUT_CONTAINS_DIGITS",
+                "该专业组录取概率为 34%。",
+            ),
+            (
+                "MODEL_OUTPUT_CONTAINS_CANDIDATE_IDENTITY",
+                "中南大学在方案中排在前面。",
+            ),
+            (
+                "MODEL_OUTPUT_ELIGIBILITY_CLAIM",
+                "该专业组可以报考。",
+            ),
+            (
+                "MODEL_OUTPUT_ELIGIBILITY_CLAIM",
+                "该专业组资格核验为PASS。",
+            ),
+            (
+                "MODEL_OUTPUT_GUARANTEE",
+                "该专业组保证录取。",
+            ),
+            (
+                "UNKNOWN_FACT_REF",
+                "事实为 [[fact:candidate.1001.03.not_exists]]。",
+            ),
+        )
+        for index, (expected_reason, text) in enumerate(cases):
+            model = ScriptedReportExplanationModel(
+                plans=legal_plans,
+                answers=(
+                    ReportAnswerDraft(
+                        status="ANSWERED",
+                        blocks=(
+                            ReportAnswerBlockDraft(
+                                kind="SUMMARY",
+                                text=text,
+                            ),
+                        ),
+                        limitations=(),
+                        suggested_followups=(),
+                    ),
+                ),
+            )
+            lifecycle = RunLifecycle(
+                self.dsn,
+                worker_owner=f"candidate-tamper-worker-{index}",
+                report_explanation_model=model,
+            )
+            self.addAsyncCleanup(lifecycle.close)
+            submission = await lifecycle.SubmitConversationMessage(
+                principal_id="principal-candidate-tamper",
+                session_id=parent.session_id,
+                profile=self.profile(),
+                parent_result_version=parent_result_version,
+                message_text="为什么中南大学03专业组排在前面？",
+                idempotency_key=f"candidate-tamper-{index}",
+            )
+            await lifecycle.run_due_work_once()
+
+            view = await lifecycle.GetRun(
+                principal_id="principal-candidate-tamper",
+                run_id=submission.run_id,
+            )
+            self.assertIsNotNone(view.report_explanation)
+            self.assertTrue(view.report_explanation.degraded)
+            self.assertEqual(
+                view.report_explanation.degradation_reason,
+                expected_reason,
+            )
 
     async def test_explain_agent_returns_valid_clarification_without_tool(self):
         from app.run_lifecycle import RunLifecycle, SubmitRunCommand
@@ -2017,6 +2505,355 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
                 WHERE run_id = %s
                 """,
                 (profile_version, result_version, run_id),
+            )
+        finally:
+            await conn.close()
+        return result_version
+
+    async def publish_candidate_formal(self, run_id, session_id):
+        from datetime import date
+
+        from app.run_lifecycle import StructuredProfileInput
+        from app.run_lifecycle.formal import formal_gate_artifact_sha256
+        from app.run_lifecycle.profile import build_profile_fields
+
+        profile_version = uuid4()
+        result_version = uuid4()
+        conn = await self._connect()
+        try:
+            parent = await (await conn.execute(
+                "SELECT task_input FROM run WHERE run_id = %s",
+                (run_id,),
+            )).fetchone()
+            parent_fields = build_profile_fields(
+                StructuredProfileInput(**parent["task_input"])
+            )
+            await conn.execute(
+                """
+                INSERT INTO profile_revision (
+                    profile_version, session_id, run_id, revision_no,
+                    lifecycle, fields, confirmed_at
+                )
+                VALUES (%s, %s, %s, 1, 'CONFIRMED', %s, NOW())
+                """,
+                (
+                    profile_version,
+                    session_id,
+                    run_id,
+                    Jsonb(parent_fields),
+                ),
+            )
+            sections = [
+                {
+                    "section_key": "candidate:1001|03",
+                    "title": "1. 中南大学 03专业组",
+                    "body": (
+                        "院校：中南大学 03专业组，院校代码 1001。"
+                        "录取概率约 34%，策略分档：冲。"
+                        "招生计划数：12。"
+                    ),
+                    "citations": [
+                        {
+                            "evidence_id": (
+                                "evidence:candidate:1001|03:probability"
+                            ),
+                            "evidence_type": "DERIVED",
+                            "content_sha256": "d" * 64,
+                            "label": "中南大学 03专业组录取概率为 0.34。",
+                            "source_uri": "",
+                            "section_path": "candidate:1001|03:probability",
+                            "release_id": "rel_legacy_v1",
+                        }
+                    ],
+                    "history": [
+                        {
+                            "year": 2023,
+                            "min_score": 630,
+                            "min_rank": 6100,
+                            "total_count": 310000,
+                            "mapping_method": "EXACT_CODE",
+                            "mapping_confidence": 1.0,
+                        },
+                        {
+                            "year": 2024,
+                            "min_score": 624,
+                            "min_rank": 6798,
+                            "total_count": 313685,
+                            "mapping_method": "MAJOR_NAME_JACCARD",
+                            "mapping_confidence": 0.75,
+                        },
+                    ],
+                    "majors": [
+                        {
+                            "major_code": "080901",
+                            "major_name": "计算机科学与技术",
+                            "subject_req": "物理+化学",
+                            "min_score": 630,
+                            "min_rank": 6100,
+                            "reference_year": 2024,
+                            "admission_probability": 0.28,
+                            "probability_data_years": 2,
+                            "probability_sample_years": [2023, 2024],
+                            "plan_count": 5,
+                            "tuition": 6500.0,
+                            "duration": "四年",
+                            "recommended": True,
+                            "recommendation_rank": 1,
+                            "selectable": True,
+                            "unavailable_reason": "",
+                            "advisories": [
+                                {
+                                    "advisory_id": "advisory-1",
+                                    "label": "色觉要求",
+                                    "message": "需核对体检色觉要求。",
+                                    "kind": "HEALTH",
+                                    "severity": "INFO",
+                                }
+                            ],
+                        },
+                        {
+                            "major_code": "080902",
+                            "major_name": "软件工程",
+                            "subject_req": "物理+化学",
+                            "plan_count": 4,
+                            "tuition": 6500.0,
+                            "duration": "四年",
+                            "recommended": True,
+                            "recommendation_rank": 2,
+                            "selectable": True,
+                            "unavailable_reason": "",
+                        },
+                    ],
+                    "advisory_summary": {
+                        "affected_major_count": 1,
+                        "advisory_count": 1,
+                    },
+                    "plan_count": 12,
+                    "probability": 0.34,
+                    "strategy_tier": "冲",
+                    "final_rank": 1,
+                    "university_code": "1001",
+                    "university_name": "中南大学",
+                    "major_group": "03",
+                },
+                {
+                    "section_key": "candidate:1001|04",
+                    "title": "2. 中南大学 04专业组",
+                    "body": (
+                        "院校：中南大学 04专业组，院校代码 1001。"
+                        "录取概率约 57%，策略分档：稳。"
+                        "招生计划数：20。"
+                    ),
+                    "citations": [
+                        {
+                            "evidence_id": (
+                                "evidence:candidate:1001|04:probability"
+                            ),
+                            "evidence_type": "DERIVED",
+                            "content_sha256": "e" * 64,
+                            "label": "中南大学 04专业组录取概率为 0.57。",
+                            "source_uri": "",
+                            "section_path": "candidate:1001|04:probability",
+                            "release_id": "rel_legacy_v1",
+                        }
+                    ],
+                    "history": [
+                        {
+                            "year": 2024,
+                            "min_score": 600,
+                            "min_rank": 15000,
+                            "total_count": 313685,
+                            "mapping_method": "EXACT_CODE",
+                            "mapping_confidence": 1.0,
+                        }
+                    ],
+                    "majors": [
+                        {
+                            "major_code": "080903",
+                            "major_name": "网络空间安全",
+                            "subject_req": "物理+化学",
+                            "plan_count": 12,
+                            "selectable": True,
+                            "unavailable_reason": "",
+                        }
+                    ],
+                    "plan_count": 20,
+                    "probability": 0.57,
+                    "strategy_tier": "稳",
+                    "final_rank": 2,
+                    "university_code": "1001",
+                    "university_name": "中南大学",
+                    "major_group": "04",
+                },
+                {
+                    "section_key": "candidate:2001|01",
+                    "title": "3. 湖南大学 01专业组",
+                    "body": (
+                        "院校：湖南大学 01专业组，院校代码 2001。"
+                        "录取概率约 86%，策略分档：保。"
+                        "招生计划数：30。"
+                    ),
+                    "history": [],
+                    "majors": [
+                        {
+                            "major_code": "050101",
+                            "major_name": "汉语言文学",
+                            "subject_req": "不限",
+                            "plan_count": 30,
+                            "selectable": True,
+                            "unavailable_reason": "",
+                        }
+                    ],
+                    "plan_count": 30,
+                    "probability": 0.86,
+                    "strategy_tier": "保",
+                    "final_rank": 3,
+                    "university_code": "2001",
+                    "university_name": "湖南大学",
+                    "major_group": "01",
+                },
+            ]
+            await conn.execute(
+                """
+                INSERT INTO run_result (
+                    result_version, run_id, release_id,
+                    confirmed_profile_version, result_kind, payload,
+                    verification_summary, unverified_conditions,
+                    source_package_sha256, evidence_package_sha256,
+                    verification_report_sha256
+                )
+                VALUES (
+                    %s, %s, 'rel_legacy_v1', %s, 'V1_FORMAL', %s,
+                    '[]'::jsonb, '[]'::jsonb, %s, %s, %s
+                )
+                """,
+                (
+                    result_version,
+                    run_id,
+                    profile_version,
+                    Jsonb(
+                        {
+                            "report": {
+                                "sections": sections,
+                                "unverified_facts": [],
+                                "disclaimer": "本报告仅供决策参考。",
+                                "no_admission_guarantee": "不保证录取。",
+                            },
+                            "risk_notice": "概率为历史估计。",
+                            "disclaimer": "本报告仅供决策参考。",
+                            "no_admission_guarantee": "不保证录取。",
+                        }
+                    ),
+                    "a" * 64,
+                    "b" * 64,
+                    "c" * 64,
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO run_result_state_event (
+                    result_version, status, reason
+                )
+                VALUES (%s, 'ACTIVE', NULL)
+                """,
+                (result_version,),
+            )
+            await conn.execute(
+                """
+                UPDATE run
+                SET state = 'SUCCEEDED',
+                    stage = 'FORMAL_READY',
+                    confirmed_profile_version = %s,
+                    result_version = %s,
+                    result_kind = 'V1_FORMAL',
+                    state_version = state_version + 1
+                WHERE run_id = %s
+                """,
+                (profile_version, result_version, run_id),
+            )
+            artifact = {
+                "release_id": "rel_legacy_v1",
+                "profile_version": str(profile_version),
+                "verifier_version": "evidence-verifier-v1",
+                "applicable_as_of": date(2025, 6, 1).isoformat(),
+                "algorithm_config_version": "algorithm-config-v1",
+                "algorithm_config_sha256": "f" * 64,
+                "qualification": {
+                    "status": "COMPLETE",
+                    "coverage": [
+                        {
+                            "rule_type": "SUBJECT_REQUIREMENT",
+                            "status": "FULL",
+                        }
+                    ],
+                    "groups": [
+                        {
+                            "group_key": "1001|03",
+                            "status": "PASS",
+                            "majors": [
+                                {
+                                    "major_code": "080901",
+                                    "status": "PASS",
+                                },
+                                {
+                                    "major_code": "080902",
+                                    "status": "PASS",
+                                },
+                            ],
+                            "restrictions": [],
+                        },
+                        {
+                            "group_key": "1001|04",
+                            "status": "PASS_PARTIAL",
+                            "majors": [
+                                {
+                                    "major_code": "080903",
+                                    "status": "PASS",
+                                },
+                                {
+                                    "major_code": "080904",
+                                    "status": "FAIL",
+                                },
+                            ],
+                            "restrictions": ["受限专业：080904"],
+                        },
+                        {
+                            "group_key": "2001|01",
+                            "status": "PASS",
+                            "majors": [
+                                {
+                                    "major_code": "050101",
+                                    "status": "PASS",
+                                }
+                            ],
+                            "restrictions": [],
+                        },
+                    ],
+                    "conflict_count": 0,
+                    "unknown_count": 0,
+                },
+            }
+            await conn.execute(
+                """
+                INSERT INTO run_formal_gate_artifact (
+                    run_id, release_id, confirmed_profile_version,
+                    verifier_version, applicable_as_of,
+                    algorithm_config_version, algorithm_config_sha256,
+                    artifact_sha256, artifact_json
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    run_id,
+                    "rel_legacy_v1",
+                    profile_version,
+                    artifact["verifier_version"],
+                    date(2025, 6, 1),
+                    artifact["algorithm_config_version"],
+                    artifact["algorithm_config_sha256"],
+                    formal_gate_artifact_sha256(artifact),
+                    Jsonb(artifact),
+                ),
             )
         finally:
             await conn.close()

@@ -35,7 +35,7 @@ class ReportExplainSeedTests(unittest.TestCase):
             "m5b_report_explain_answer",
         )
 
-    def test_plan_contract_allows_only_overview_tool(self) -> None:
+    def test_plan_contract_whitelists_overview_and_candidate_tools(self) -> None:
         schema = CONTRACT.plan_schema()
         tool_schema = schema["properties"]["tool_calls"]["items"]
 
@@ -46,7 +46,10 @@ class ReportExplainSeedTests(unittest.TestCase):
         )
         self.assertEqual(
             tool_schema["properties"]["name"]["enum"],
-            ["get_report_overview"],
+            [
+                "get_report_overview",
+                "get_candidate_explanation_bundle",
+            ],
         )
         self.assertEqual(
             set(
@@ -55,6 +58,16 @@ class ReportExplainSeedTests(unittest.TestCase):
                 ]["enum"]
             ),
             set(CONTRACT.ALLOWED_TOOL_FOCUSES),
+        )
+        self.assertIn(
+            "candidate_ref",
+            tool_schema["properties"]["arguments"]["properties"],
+        )
+        self.assertEqual(CONTRACT.PLAN_PROMPT_VERSION, "v2")
+        self.assertEqual(CONTRACT.PLAN_SCHEMA_VERSION, "v2")
+        self.assertIn(
+            "candidate_context_json",
+            CONTRACT.PLAN_USER,
         )
         self.assertEqual(CONTRACT.MAX_TOOL_ROUNDS, 2)
         self.assertEqual(CONTRACT.MAX_TOOL_CALLS, 6)

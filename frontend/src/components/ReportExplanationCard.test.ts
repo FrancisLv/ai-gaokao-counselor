@@ -126,4 +126,35 @@ describe("ReportExplanationCard", () => {
     expect(wrapper.text()).toContain("已降级");
     expect(wrapper.text()).toContain("PROVIDER_TIMEOUT");
   });
+
+  it("展示候选级解释、证据和澄清状态", () => {
+    const wrapper = mount(ReportExplanationCard, {
+      props: {
+        explanation: explanation({
+          status: "CLARIFICATION_REQUIRED",
+          blocks: [
+            {
+              kind: "SUMMARY",
+              text: "请明确要解释的院校专业组。",
+              factRefs: [],
+              evidenceIds: [],
+            },
+            {
+              kind: "REASON",
+              text: "中南大学 03专业组：录取概率约 34%，策略分档：冲。",
+              factRefs: ["candidate.1001.03.probability"],
+              evidenceIds: ["evidence:1001|03:probability"],
+            },
+          ],
+        }),
+      },
+    });
+
+    expect(wrapper.text()).toContain("需要澄清");
+    expect(wrapper.text()).toContain("中南大学 03专业组");
+    expect(wrapper.text()).toContain("证据来源");
+    expect(wrapper.text()).toContain(
+      "中南大学 03专业组录取概率为 0.34 比例",
+    );
+  });
 });
