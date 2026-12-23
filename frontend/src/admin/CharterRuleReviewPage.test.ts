@@ -5200,10 +5200,14 @@ describe("charter rule review page", () => {
     );
     expect(members).toHaveLength(2);
     expect(members[0].text()).toContain("rsu_title");
-    expect(members[0].text()).toContain("原文字符 10–34");
+    expect(members[0].text()).toContain(
+      "原文位置（Unicode 字符） 10–34",
+    );
     expect(members[0].text()).toContain("上下文内 0–24");
     expect(members[1].text()).toContain("rsu_item_1");
-    expect(members[1].text()).toContain("原文字符 35–80");
+    expect(members[1].text()).toContain(
+      "原文位置（Unicode 字符） 35–80",
+    );
     expect(members[1].text()).toContain("上下文内 25–70");
     wrapper.unmount();
   });

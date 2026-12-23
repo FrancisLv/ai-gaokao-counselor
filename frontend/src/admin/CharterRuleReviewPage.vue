@@ -3818,7 +3818,7 @@ function parseDiagnosticLocation(
           </header>
           <pre class="charter-clause-context-text">{{ context.text }}</pre>
           <small class="charter-clause-context-range">
-            原文字符 {{ context.start }}–{{ context.end }}
+            原文位置（Unicode 字符） {{ context.start }}–{{ context.end }}
           </small>
           <details class="technical-details compact-details">
             <summary>
@@ -3837,7 +3837,7 @@ function parseDiagnosticLocation(
                   {{ clauseContextUnitRoleLabel(member.unit_role) }}
                 </span>
                 <span>
-                  原文字符 {{ member.start }}–{{ member.end }}
+                  原文位置（Unicode 字符） {{ member.start }}–{{ member.end }}
                 </span>
                 <span>
                   上下文内 {{ member.relative_start }}–{{

@@ -81,7 +81,7 @@ func TestBuildCharterClauseContextsGroupsBaodingClauseThirteen(t *testing.T) {
 	)
 	before := append([]CharterRuleReviewSourceUnit(nil), units...)
 
-	contexts, err := BuildCharterClauseContexts(
+	contexts, err := buildCharterClauseContexts(
 		"revision-1",
 		fullText,
 		units,
@@ -135,6 +135,7 @@ func TestBuildCharterClauseContextsGroupsLeadInAndNumberedItems(
 ) {
 	fullText := strings.Join([]string{
 		"航空服务艺术与管理专业要求如下：",
+		"以下条件同时适用。",
 		"（1）男生身高不低于175厘米；",
 		"身体条件以当年高考体检表为准。",
 		"（2）视力无色盲、色弱；",
@@ -146,6 +147,7 @@ func TestBuildCharterClauseContextsGroupsLeadInAndNumberedItems(
 		fullText,
 		[]charterClauseContextFixtureUnit{
 			{unitID: "rsu_lead", clauseGroupID: "rsg_lead", sourceSection: section, unitType: "ARTICLE", text: "航空服务艺术与管理专业要求如下："},
+			{unitID: "rsu_intro", clauseGroupID: "rsg_intro", sourceSection: section, unitType: "PARAGRAPH", text: "以下条件同时适用。"},
 			{unitID: "rsu_item_1", clauseGroupID: "rsg_item_1", sourceSection: section, unitType: "ITEM", text: "（1）男生身高不低于175厘米；"},
 			{unitID: "rsu_continuation", clauseGroupID: "rsg_continuation", sourceSection: section, unitType: "PARAGRAPH", text: "身体条件以当年高考体检表为准。"},
 			{unitID: "rsu_item_2", clauseGroupID: "rsg_item_2", sourceSection: section, unitType: "ITEM", text: "（2）视力无色盲、色弱；"},
@@ -153,7 +155,7 @@ func TestBuildCharterClauseContextsGroupsLeadInAndNumberedItems(
 		},
 	)
 
-	contexts, err := BuildCharterClauseContexts(
+	contexts, err := buildCharterClauseContexts(
 		"revision-1",
 		fullText,
 		units,
@@ -167,11 +169,12 @@ func TestBuildCharterClauseContextsGroupsLeadInAndNumberedItems(
 	clause := contexts[0]
 	if clause.GroupingBasis != CharterClauseContextBasisLeadInItems ||
 		clause.LeadUnitID != "rsu_lead" ||
-		len(clause.Members) != 4 {
+		len(clause.Members) != 5 {
 		t.Fatalf("lead-in clause = %#v", clause)
 	}
 	for index, want := range []string{
 		"rsu_lead",
+		"rsu_intro",
 		"rsu_item_1",
 		"rsu_continuation",
 		"rsu_item_2",
@@ -183,6 +186,112 @@ func TestBuildCharterClauseContextsGroupsLeadInAndNumberedItems(
 	if contexts[1].LeadUnitID != "rsu_other" ||
 		len(contexts[1].Members) != 1 {
 		t.Fatalf("ordinary paragraph = %#v", contexts[1])
+	}
+}
+
+func TestBuildCharterClauseContextsUsesUnicodeCodePointOffsets(
+	t *testing.T,
+) {
+	fullText := "😀专业要求如下：\n（1）色盲慎报。"
+	units := charterClauseContextFixtureUnits(
+		t,
+		fullText,
+		[]charterClauseContextFixtureUnit{
+			{unitID: "rsu_lead", clauseGroupID: "rsg_lead", sourceSection: "九、录取原则", unitType: "ARTICLE", text: "😀专业要求如下："},
+			{unitID: "rsu_item_1", clauseGroupID: "rsg_item_1", sourceSection: "九、录取原则", unitType: "ITEM", text: "（1）色盲慎报。"},
+		},
+	)
+
+	contexts, err := buildCharterClauseContexts(
+		"revision-code-point",
+		fullText,
+		units,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(contexts) != 1 {
+		t.Fatalf("contexts = %#v", contexts)
+	}
+	context := contexts[0]
+	if context.Start != 0 ||
+		context.End != 17 ||
+		len(context.Members) != 2 ||
+		context.Members[1].Start != 9 ||
+		context.Members[1].RelativeStart != 9 {
+		t.Fatalf("code point offsets = %#v", context)
+	}
+}
+
+func TestBuildCharterClauseContextsGroupsLegacyBaodingClauseThirteen(
+	t *testing.T,
+) {
+	fullText := strings.Join([]string{
+		"12.舞蹈学本科专业报考条件",
+		"舞蹈学专业要求：男生身高不低于173厘米，女生身高不低于163厘米。",
+		"13.航空服务艺术与管理专业报考条件航空服务艺术与管理为校企合作专业，考生身体要求以当年高考体检表为准，相关要求如下：",
+		"（1）男生身高175厘米～185厘米；女生身高163厘米～175厘米；",
+		"（2）视力：眼球大小适中，对称，无色弱、色盲；",
+		"（3）五官端正、身材匀称、肤色健康，无“X”形腿、“O”形腿，无骨关节疾病或畸形；",
+		"（4）身体裸露部位无明显疤痕；全身无纹身、无烟疤、无自残型疤痕；",
+		"（5）无精神病史，肝功能正常，无各类慢性疾病；",
+		"（6）其它身体条件按照国家普通高考招生体检指导意见中有关艺术类专业条件要求执行。",
+		"14.新生入学后公共外语教学统一采用英语，请小语种考生慎重报考。",
+	}, "\n")
+	units := charterClauseContextFixtureUnits(
+		t,
+		fullText,
+		[]charterClauseContextFixtureUnit{
+			{unitID: "rsu_12_title", clauseGroupID: "rsg_legacy_12_title", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "12.舞蹈学本科专业报考条件"},
+			{unitID: "rsu_12_body", clauseGroupID: "rsg_legacy_12_body", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "舞蹈学专业要求：男生身高不低于173厘米，女生身高不低于163厘米。"},
+			{unitID: "rsu_13_lead", clauseGroupID: "rsg_legacy_13_lead", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "13.航空服务艺术与管理专业报考条件航空服务艺术与管理为校企合作专业，考生身体要求以当年高考体检表为准，相关要求如下："},
+			{unitID: "rsu_13_item_1", clauseGroupID: "rsg_legacy_13_item_1", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "（1）男生身高175厘米～185厘米；女生身高163厘米～175厘米；"},
+			{unitID: "rsu_13_item_2", clauseGroupID: "rsg_legacy_13_item_2", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "（2）视力：眼球大小适中，对称，无色弱、色盲；"},
+			{unitID: "rsu_13_item_3", clauseGroupID: "rsg_legacy_13_item_3", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "（3）五官端正、身材匀称、肤色健康，无“X”形腿、“O”形腿，无骨关节疾病或畸形；"},
+			{unitID: "rsu_13_item_4", clauseGroupID: "rsg_legacy_13_item_4", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "（4）身体裸露部位无明显疤痕；全身无纹身、无烟疤、无自残型疤痕；"},
+			{unitID: "rsu_13_item_5", clauseGroupID: "rsg_legacy_13_item_5", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "（5）无精神病史，肝功能正常，无各类慢性疾病；"},
+			{unitID: "rsu_13_item_6", clauseGroupID: "rsg_legacy_13_item_6", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "（6）其它身体条件按照国家普通高考招生体检指导意见中有关艺术类专业条件要求执行。"},
+			{unitID: "rsu_14", clauseGroupID: "rsg_legacy_14", sourceSection: "招生章程", unitType: "PARAGRAPH", text: "14.新生入学后公共外语教学统一采用英语，请小语种考生慎重报考。"},
+		},
+	)
+
+	contexts, err := buildCharterClauseContexts(
+		"revision-baoding-legacy",
+		fullText,
+		units,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clauseThirteen *CharterClauseContext
+	for index := range contexts {
+		if contexts[index].LeadUnitID == "rsu_13_lead" {
+			clauseThirteen = &contexts[index]
+			break
+		}
+	}
+	if clauseThirteen == nil ||
+		clauseThirteen.GroupingBasis !=
+			CharterClauseContextBasisLeadInItems ||
+		len(clauseThirteen.Members) != 7 {
+		t.Fatalf("clause thirteen contexts = %#v", contexts)
+	}
+	for index, want := range []string{
+		"rsu_13_lead",
+		"rsu_13_item_1",
+		"rsu_13_item_2",
+		"rsu_13_item_3",
+		"rsu_13_item_4",
+		"rsu_13_item_5",
+		"rsu_13_item_6",
+	} {
+		if clauseThirteen.Members[index].UnitID != want {
+			t.Fatalf("member %d = %#v", index, clauseThirteen.Members[index])
+		}
+	}
+	if !strings.HasPrefix(clauseThirteen.Text, "13.航空服务艺术与管理") ||
+		!strings.HasSuffix(clauseThirteen.Text, "有关艺术类专业条件要求执行。") {
+		t.Fatalf("clause thirteen text = %q", clauseThirteen.Text)
 	}
 }
 
@@ -214,7 +323,7 @@ func TestBuildCharterClauseContextsKeepsSectionsAndTableRowsSeparate(
 	)
 	before := append([]CharterRuleReviewSourceUnit(nil), units...)
 
-	contexts, err := BuildCharterClauseContexts(
+	contexts, err := buildCharterClauseContexts(
 		"revision-1",
 		fullText,
 		units,
@@ -254,7 +363,7 @@ func TestBuildCharterClauseContextsKeepsSectionsAndTableRowsSeparate(
 			t.Fatalf("table context %s = %#v", unitID, context)
 		}
 	}
-	replayed, err := BuildCharterClauseContexts(
+	replayed, err := buildCharterClauseContexts(
 		"revision-1",
 		fullText,
 		units,
@@ -316,7 +425,7 @@ func TestBuildCharterClauseContextsSupportsLeadInAndNumberingVariants(
 			if len(lines) > 0 {
 				units[0].Start = 0
 			}
-			contexts, err := BuildCharterClauseContexts(
+			contexts, err := buildCharterClauseContexts(
 				"revision-variants",
 				testCase.text,
 				units,
@@ -334,6 +443,40 @@ func TestBuildCharterClauseContextsSupportsLeadInAndNumberingVariants(
 	}
 }
 
+func TestBuildCharterClauseContextsAcceptsNumberedItemsStartingAboveOne(
+	t *testing.T,
+) {
+	fullText := strings.Join([]string{
+		"航空服务艺术与管理专业要求如下：",
+		"（2）视力无色盲、色弱；",
+		"（3）身体条件以当年高考体检表为准。",
+	}, "\n")
+	const section = "九、录取原则、规则及要求 > 航空服务艺术与管理专业要求"
+	units := charterClauseContextFixtureUnits(
+		t,
+		fullText,
+		[]charterClauseContextFixtureUnit{
+			{unitID: "rsu_lead", clauseGroupID: "rsg_lead", sourceSection: section, unitType: "ARTICLE", text: "航空服务艺术与管理专业要求如下："},
+			{unitID: "rsu_item_2", clauseGroupID: "rsg_item_2", sourceSection: section, unitType: "ITEM", text: "（2）视力无色盲、色弱；"},
+			{unitID: "rsu_item_3", clauseGroupID: "rsg_item_3", sourceSection: section, unitType: "ITEM", text: "（3）身体条件以当年高考体检表为准。"},
+		},
+	)
+
+	contexts, err := buildCharterClauseContexts(
+		"revision-leading-number",
+		fullText,
+		units,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(contexts) != 1 ||
+		contexts[0].GroupingBasis != CharterClauseContextBasisLeadInItems ||
+		len(contexts[0].Members) != 3 {
+		t.Fatalf("contexts = %#v", contexts)
+	}
+}
+
 func TestBuildCharterClauseContextsCanonicalizesMemberOrder(t *testing.T) {
 	fullText := "专业要求如下：\n（1）身高符合规定。\n（2）视力符合规定。"
 	units := charterClauseContextFixtureUnits(
@@ -345,7 +488,7 @@ func TestBuildCharterClauseContextsCanonicalizesMemberOrder(t *testing.T) {
 			{unitID: "rsu_item_2", clauseGroupID: "rsg_item_2", sourceSection: "九、录取原则", unitType: "ITEM", text: "（2）视力符合规定。"},
 		},
 	)
-	ordered, err := BuildCharterClauseContexts(
+	ordered, err := buildCharterClauseContexts(
 		"revision-order",
 		fullText,
 		units,
@@ -358,7 +501,7 @@ func TestBuildCharterClauseContextsCanonicalizesMemberOrder(t *testing.T) {
 		units[1],
 		units[0],
 	}
-	reordered, err := BuildCharterClauseContexts(
+	reordered, err := buildCharterClauseContexts(
 		"revision-order",
 		fullText,
 		reversedUnits,

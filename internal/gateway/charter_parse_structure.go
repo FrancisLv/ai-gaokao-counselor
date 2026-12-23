@@ -51,14 +51,6 @@ var charterAppendixHeadingPattern = regexp.MustCompile(
 	`^[ \t]*((?:附件|附表)(?:[一二三四五六七八九十百千万0-9]+)?[：:]?)[ \t]*(.*)$`,
 )
 
-var charterOrdinalSectionPattern = regexp.MustCompile(
-	`^[ \t]*([一二三四五六七八九十百千零〇两]+[、.．])[ \t]*(.*)$`,
-)
-
-var charterArabicArticlePattern = regexp.MustCompile(
-	`^[ \t]*([0-9]{1,3}[.．、])[ \t]*(.*)$`,
-)
-
 type CharterParsedStructure struct {
 	SchemaVersion        string                      `json:"schema_version"`
 	Format               string                      `json:"format"`
@@ -415,11 +407,13 @@ func charterUsesConventionalNumbering(
 	hasArticle := false
 	for index := range blocks {
 		text := strings.TrimSpace(blocks[index].Text)
-		if match := charterOrdinalSectionPattern.FindStringSubmatch(text); match != nil &&
-			strings.TrimSpace(match[2]) != "" {
+		marker, ok := parseCharterNumberedMarker(text)
+		if ok &&
+			marker.style == charterNumberStyleChinese &&
+			marker.remainder != "" {
 			hasSection = true
 		}
-		if charterArabicArticlePattern.MatchString(text) {
+		if ok && marker.style == charterNumberStyleArabic {
 			hasArticle = true
 		}
 		if hasSection && hasArticle {
@@ -461,9 +455,8 @@ func annotateConventionalNumberedBlocks(
 			}
 			continue
 		}
-		if match := charterOrdinalSectionPattern.FindStringSubmatch(
-			text,
-		); match != nil {
+		marker, hasMarker := parseCharterNumberedMarker(text)
+		if hasMarker && marker.style == charterNumberStyleChinese {
 			sectionPath = []string{text}
 			articleLabel = ""
 			block.SectionPath = append([]string(nil), sectionPath...)
@@ -471,16 +464,14 @@ func annotateConventionalNumberedBlocks(
 			block.Role = charterConventionalSectionRole(
 				blocks,
 				index,
-				match[2],
+				marker.remainder,
 			)
 			continue
 		}
-		if match := charterArabicArticlePattern.FindStringSubmatch(
-			text,
-		); match != nil {
+		if hasMarker && marker.style == charterNumberStyleArabic {
 			articleLabel = charterConventionalArticleLabel(
-				match[1],
-				match[2],
+				marker.marker,
+				marker.remainder,
 			)
 			block.SectionPath = append(
 				append([]string(nil), sectionPath...),
@@ -521,7 +512,8 @@ func charterConventionalSectionRole(
 	}
 	if index+1 < len(blocks) {
 		next := strings.TrimSpace(blocks[index+1].Text)
-		if charterArabicArticlePattern.MatchString(next) {
+		marker, ok := parseCharterNumberedMarker(next)
+		if ok && marker.style == charterNumberStyleArabic {
 			return "CONTEXT"
 		}
 	}

@@ -1493,7 +1493,7 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
-	clauseContexts, err := BuildCharterClauseContexts(
+	clauseContexts, err := buildCharterClauseContexts(
 		revisionID,
 		fullText,
 		sourceUnits,

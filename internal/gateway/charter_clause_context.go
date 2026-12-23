@@ -15,6 +15,8 @@ const (
 	CharterClauseContextBasisTableRow    = "TABLE_ROW"
 )
 
+// CharterClauseContext is a deterministic, read-only view of one complete
+// clause. All offsets use Unicode code points.
 type CharterClauseContext struct {
 	ContextID       string                       `json:"context_id"`
 	GroupingVersion string                       `json:"grouping_version"`
@@ -29,6 +31,8 @@ type CharterClauseContext struct {
 	Members         []CharterClauseContextMember `json:"members"`
 }
 
+// CharterClauseContextMember identifies one rule source unit in a clause
+// context. All offsets use Unicode code points.
 type CharterClauseContextMember struct {
 	UnitID        string `json:"unit_id"`
 	Start         int    `json:"start"`
@@ -49,22 +53,7 @@ var charterClauseLeadInPattern = regexp.MustCompile(
 	`(?:如下|以下|下列)\s*[:：]?\s*$|[:：]\s*$`,
 )
 
-var (
-	charterClauseParenArabicItemPattern = regexp.MustCompile(
-		`^[（(]([0-9]{1,3})[）)]`,
-	)
-	charterClauseParenChineseItemPattern = regexp.MustCompile(
-		`^[（(]([一二三四五六七八九十百]+)[）)]`,
-	)
-	charterClauseArabicItemPattern = regexp.MustCompile(
-		`^([0-9]{1,3})[.．、]`,
-	)
-	charterClauseChineseItemPattern = regexp.MustCompile(
-		`^([一二三四五六七八九十百]+)[、.．]`,
-	)
-)
-
-func BuildCharterClauseContexts(
+func buildCharterClauseContexts(
 	revisionID string,
 	fullText string,
 	units []CharterRuleReviewSourceUnit,
@@ -156,7 +145,7 @@ func mergeCharterClauseLeadInGroups(
 			current.units...,
 		)
 		expectedStyle := ""
-		expectedNumber := 1
+		expectedNumber := 0
 		nextIndex := index + 1
 		for nextIndex < len(groups) {
 			next := groups[nextIndex]
@@ -268,7 +257,11 @@ func charterClauseGroupItemStep(
 			continue
 		}
 		if style == "" {
+			if ordinal <= 0 {
+				return "", 0, false
+			}
 			style = unitStyle
+			nextNumber = ordinal
 		}
 		if unitStyle != style || ordinal != nextNumber {
 			return "", 0, false
@@ -283,32 +276,11 @@ func charterClauseGroupItemStep(
 }
 
 func charterClauseNumberedItem(value string) (string, int, bool) {
-	trimmed := strings.TrimSpace(value)
-	if match := charterClauseParenArabicItemPattern.FindStringSubmatch(
-		trimmed,
-	); match != nil {
-		number, ok := charterArticleNumber(match[1])
-		return "PAREN_ARABIC", number, ok
+	marker, ok := parseCharterNumberedMarker(value)
+	if !ok {
+		return "", 0, false
 	}
-	if match := charterClauseParenChineseItemPattern.FindStringSubmatch(
-		trimmed,
-	); match != nil {
-		number, ok := charterArticleNumber(match[1])
-		return "PAREN_CHINESE", number, ok
-	}
-	if match := charterClauseArabicItemPattern.FindStringSubmatch(
-		trimmed,
-	); match != nil {
-		number, ok := charterArticleNumber(match[1])
-		return "ARABIC_ORDINAL", number, ok
-	}
-	if match := charterClauseChineseItemPattern.FindStringSubmatch(
-		trimmed,
-	); match != nil {
-		number, ok := charterArticleNumber(match[1])
-		return "CHINESE_ORDINAL", number, ok
-	}
-	return "", 0, false
+	return marker.style, marker.ordinal, true
 }
 
 func sameCharterClauseContextSection(
@@ -380,10 +352,10 @@ func buildCharterClauseContext(
 		}
 	}
 	contextText := string(contextRunes)
-	memberIDs := make([]string, 0, len(group.units)*3)
+	contextIdentityParts := make([]string, 0, len(group.units)*3)
 	for _, unit := range group.units {
-		memberIDs = append(
-			memberIDs,
+		contextIdentityParts = append(
+			contextIdentityParts,
 			unit.UnitID,
 			fmt.Sprintf("%d", unit.Start),
 			fmt.Sprintf("%d", unit.End),
@@ -395,7 +367,7 @@ func buildCharterClauseContext(
 				CharterClauseContextGroupingVersion,
 				revisionID,
 			},
-			memberIDs...,
+			contextIdentityParts...,
 		),
 		"\x00",
 	)
