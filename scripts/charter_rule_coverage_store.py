@@ -842,10 +842,13 @@ def persist_source_unit_extraction(
                     prefilter_attestation_id,
                     proposed_route, effective_route, confidence,
                     reason_code, safe_skip_eligible,
-                    effective_reason
+                    effective_reason,
+                    clause_context_id,
+                    clause_context_grouping_version,
+                    clause_context_text_sha256
                 ) VALUES (
                     %s::uuid, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s
                 )
                 ON CONFLICT (batch_id, unit_id) DO NOTHING
                 """,
@@ -881,6 +884,25 @@ def persist_source_unit_extraction(
                     str(
                         observation.get("effective_reason")
                         or ""
+                    ),
+                    str(
+                        observation.get("clause_context_id")
+                        or ""
+                    ),
+                    str(
+                        observation.get(
+                            "clause_context_grouping_version"
+                        )
+                        or ""
+                    ),
+                    (
+                        str(
+                            observation.get(
+                                "clause_context_text_sha256"
+                            )
+                            or ""
+                        ).strip()
+                        or None
                     ),
                 ),
             )

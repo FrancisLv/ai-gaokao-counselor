@@ -2015,6 +2015,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
                 model_id="deepseek-flash",
                 extraction_version="source-unit-v5",
                 rollout_policy_version="policy-v5",
+                prefilter_mode="SHADOW",
             )
 
         self.assertTrue(result["interrupted"])
@@ -2026,6 +2027,9 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             "m8_rule_extract_units_v9",
         )
         self.assertEqual(policy.schema_version, "v1")
+        self.assertEqual(policy.prefilter_mode, "SHADOW")
+        self.assertEqual(policy.prefilter_prompt_version, "v5")
+        self.assertEqual(policy.prefilter_schema_version, "v2")
         self.assertEqual(
             find_resumable.call_args.kwargs["prompt_version"],
             "v14",
@@ -2034,6 +2038,25 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             find_resumable.call_args.kwargs["schema_key"],
             "m8_rule_extract_units_v9",
         )
+
+    def test_worker_rejects_mismatched_v5_prefilter_contract(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "RULE_PREFILTER_CONTEXT_CONTRACT_MISMATCH",
+        ):
+            MODULE.process_charter_batch(
+                "postgresql://test",
+                [],
+                stub=object(),
+                config_release_id="config-release",
+                created_by="worker",
+                model_id="deepseek-flash",
+                extraction_version="source-unit-v5",
+                prefilter_mode="SHADOW",
+                prefilter_prompt_version="v4",
+            )
 
     def test_worker_rejects_mismatched_v5_context_prompt_version(
         self,

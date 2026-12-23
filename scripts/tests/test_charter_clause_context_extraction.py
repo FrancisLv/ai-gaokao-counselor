@@ -16,7 +16,11 @@ from charter_rule_checkpoint import (
     RuleExtractionCheckpointConflict,
     RuleExtractionCheckpointPlanMismatch,
 )
+from charter_rule_prefilter import (
+    PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
+)
 from charter_rule_source_units import (
+    inventory_hard_cues,
     RuleSourceUnit,
     RuleSourceUnitSet,
 )
@@ -43,6 +47,35 @@ def _unit(
     )
 
 
+def _units_from_lines(
+    lines: list[str],
+    group_ids: list[str],
+    section: str,
+    *,
+    unit_types: list[str] | None = None,
+) -> tuple[RuleSourceUnit, ...]:
+    units = []
+    start = 0
+    for index, (line, group_id) in enumerate(zip(lines, group_ids)):
+        unit_type = (
+            unit_types[index]
+            if unit_types is not None
+            else ("ARTICLE" if index == 0 else "ITEM")
+        )
+        units.append(
+            _unit(
+                f"rsu_{index + 1}",
+                line,
+                start=start,
+                clause_group_id=group_id,
+                section=section,
+                unit_type=unit_type,
+            )
+        )
+        start += len(line) + 1
+    return tuple(units)
+
+
 class ScriptedClauseContextModel:
     def __init__(self):
         self.requests = []
@@ -61,6 +94,43 @@ class ScriptedClauseContextModel:
                 for unit in request.units
             ]
         }
+
+
+class ScriptedContextPrefilterModel:
+    def __init__(self, response_factory):
+        self.response_factory = response_factory
+        self.requests = []
+
+    def prefilter_units(self, request):
+        self.requests.append(request)
+        return self.response_factory(request)
+
+
+class FailingContextPrefilterModel:
+    def __init__(self):
+        self.requests = []
+
+    def prefilter_units(self, request):
+        self.requests.append(request)
+        raise ValueError("prefilter unavailable")
+
+
+def context_route_response(route: str, confidence: float = 0.99):
+    return lambda request: {
+        "contexts": [
+            {
+                "context_id": context.context_id,
+                "route": route,
+                "confidence": confidence,
+                "reason_code": (
+                    "NO_ELIGIBILITY_CONTENT"
+                    if route == "SAFE_SKIP"
+                    else "ELIGIBILITY_CONTENT"
+                ),
+            }
+            for context in request.clause_contexts
+        ]
+    }
 
 
 class InvalidUnitSetModel(ScriptedClauseContextModel):
@@ -123,6 +193,12 @@ def _request_for_units(
     max_units_per_request: int = 12,
     batch_concurrency: int = 1,
     execution=None,
+    prefilter_mode: str = "DISABLED",
+    prefilter_model=None,
+    prefilter_prompt_version: str = "v5",
+    prefilter_schema_version: str = "v2",
+    prefilter_attestation_id: str = "",
+    prefilter_max_units_per_request: int = 12,
 ) -> CharterRuleExtractionRequest:
     return CharterRuleExtractionRequest(
         charter=ParsedCharter(
@@ -146,13 +222,22 @@ def _request_for_units(
             prompt_version=prompt_version,
             schema_key=schema_key,
             schema_version="v1",
+            prefilter_mode=prefilter_mode,
+            prefilter_prompt_version=prefilter_prompt_version,
+            prefilter_schema_version=prefilter_schema_version,
+            prefilter_attestation_id=prefilter_attestation_id,
+            prefilter_max_units_per_request=(
+                prefilter_max_units_per_request
+            ),
         ),
         rule_model=model,
+        prefilter_model=prefilter_model,
         source_units=RuleSourceUnitSet(
             revision_id="revision-clause-context",
             unitization_version="source-units-v5",
             units=units,
         ),
+        hard_cue_inventory=inventory_hard_cues(units),
         execution=execution,
     )
 
@@ -1308,6 +1393,501 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                         "source-unit-v5"
                     ).extractor.extract(request)
                 self.assertEqual(model.requests, [])
+
+    def test_v5_context_prefilter_safe_skips_all_open_members_in_context(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 办学条件",
+            "（1）学校图书馆馆藏丰富，阅览环境良好。",
+            "（2）学校教学设施完善，学习氛围浓厚。",
+            "（3）艺术类考生须参加专业统考。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 办学条件"
+        units = _units_from_lines(
+            lines,
+            ["rsg_clause_13"] * len(lines),
+            section,
+        )
+        main_model = ScriptedClauseContextModel()
+        prefilter_model = ScriptedContextPrefilterModel(
+            context_route_response("SAFE_SKIP")
+        )
+        request = _request_for_units(
+            text,
+            units,
+            main_model,
+            prefilter_mode="ENABLED",
+            prefilter_model=prefilter_model,
+            prefilter_attestation_id="prefilter-proof",
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter_model.requests), 1)
+        prefilter_request = prefilter_model.requests[0]
+        self.assertEqual(prefilter_request.units, ())
+        self.assertEqual(len(prefilter_request.clause_contexts), 1)
+        self.assertEqual(
+            [
+                member.state
+                for member in prefilter_request.clause_contexts[0].members
+            ],
+            ["OPEN", "OPEN", "OPEN", "LOCKED"],
+        )
+        self.assertEqual(main_model.requests, [])
+        outcomes = {
+            outcome.unit_id: outcome
+            for outcome in result.unit_outcomes
+        }
+        self.assertEqual(
+            outcomes["rsu_4"].disposition,
+            "OUT_OF_V1_SCOPE",
+        )
+        for unit_id in ("rsu_1", "rsu_2", "rsu_3"):
+            self.assertEqual(
+                outcomes[unit_id].disposition,
+                "NOT_RELEVANT",
+            )
+            self.assertEqual(
+                outcomes[unit_id].disposition_source,
+                PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
+            )
+        context_id = prefilter_request.clause_contexts[0].context_id
+        self.assertEqual(len(result.prefilter_observations), 3)
+        self.assertEqual(
+            {
+                observation["unit_id"]
+                for observation in result.prefilter_observations
+            },
+            {"rsu_1", "rsu_2", "rsu_3"},
+        )
+        self.assertTrue(
+            all(
+                observation["clause_context_id"] == context_id
+                and observation["effective_route"] == "SAFE_SKIP"
+                and observation["prefilter_attestation_id"]
+                == "prefilter-proof"
+                for observation in result.prefilter_observations
+            )
+        )
+
+    def test_v5_context_prefilter_forces_main_for_cue_or_locked_advisory(
+        self,
+    ) -> None:
+        lines = [
+            "第十四条 身体条件",
+            "（1）色盲考生不得报考本校。",
+            "第十五条 报考提醒",
+            "（1）色弱考生不宜就读农学、园艺专业。",
+            "（2）学校联系方式见招生网。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        units = _units_from_lines(
+            lines,
+            [
+                "rsg_clause_14",
+                "rsg_clause_14",
+                "rsg_clause_15",
+                "rsg_clause_15",
+                "rsg_clause_15",
+            ],
+            section,
+        )
+        main_model = ScriptedClauseContextModel()
+        prefilter_model = ScriptedContextPrefilterModel(
+            context_route_response("SAFE_SKIP")
+        )
+        request = _request_for_units(
+            text,
+            units,
+            main_model,
+            prefilter_mode="SHADOW",
+            prefilter_model=prefilter_model,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter_model.requests), 1)
+        self.assertEqual(
+            len(prefilter_model.requests[0].clause_contexts),
+            2,
+        )
+        self.assertEqual(len(main_model.requests), 1)
+        self.assertEqual(
+            [unit.unit_id for unit in main_model.requests[0].units],
+            ["rsu_1", "rsu_2", "rsu_3", "rsu_5"],
+        )
+        outcomes = {
+            outcome.unit_id: outcome
+            for outcome in result.unit_outcomes
+        }
+        self.assertEqual(outcomes["rsu_4"].disposition, "ADVISORY")
+        self.assertEqual(
+            outcomes["rsu_1"].disposition_source,
+            "",
+        )
+        observations = {
+            observation["unit_id"]: observation
+            for observation in result.prefilter_observations
+        }
+        self.assertEqual(
+            set(observations),
+            {"rsu_1", "rsu_2", "rsu_3", "rsu_5"},
+        )
+        self.assertEqual(
+            observations["rsu_1"]["effective_reason"],
+            "HARD_CUE",
+        )
+        self.assertEqual(
+            observations["rsu_2"]["effective_reason"],
+            "HARD_CUE",
+        )
+        self.assertEqual(
+            observations["rsu_3"]["effective_reason"],
+            "LOCKED_RULE_OR_ADVISORY",
+        )
+        self.assertTrue(
+            all(
+                observation["effective_route"] == "EXTRACT"
+                and not observation["safe_skip_eligible"]
+                for observation in observations.values()
+            )
+        )
+
+    def test_v5_context_prefilter_fails_closed_to_main_when_not_eligible(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 学校介绍",
+            "（1）学校现有多个本科专业。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 学校介绍"
+        units = _units_from_lines(
+            lines,
+            ["rsg_clause_13", "rsg_clause_13"],
+            section,
+        )
+        cases = (
+            (
+                "low confidence",
+                "ENABLED",
+                "prefilter-proof",
+                ScriptedContextPrefilterModel(
+                    context_route_response(
+                        "SAFE_SKIP",
+                        confidence=0.5,
+                    )
+                ),
+                "LOW_CONFIDENCE",
+                False,
+            ),
+            (
+                "missing attestation",
+                "ENABLED",
+                "",
+                ScriptedContextPrefilterModel(
+                    context_route_response("SAFE_SKIP")
+                ),
+                "PREFILTER_ATTESTATION_MISSING",
+                True,
+            ),
+            (
+                "shadow mode",
+                "SHADOW",
+                "",
+                ScriptedContextPrefilterModel(
+                    context_route_response("SAFE_SKIP")
+                ),
+                "SHADOW_MODE",
+                True,
+            ),
+            (
+                "prefilter failure",
+                "ENABLED",
+                "prefilter-proof",
+                FailingContextPrefilterModel(),
+                "PREFILTER_UNAVAILABLE",
+                False,
+            ),
+            (
+                "missing prefilter model",
+                "ENABLED",
+                "prefilter-proof",
+                None,
+                "PREFILTER_UNAVAILABLE",
+                False,
+            ),
+        )
+        for (
+            name,
+            mode,
+            attestation_id,
+            prefilter_model,
+            expected_reason,
+            expected_safe_skip_eligible,
+        ) in cases:
+            with self.subTest(name=name):
+                main_model = ScriptedClauseContextModel()
+                request = _request_for_units(
+                    text,
+                    units,
+                    main_model,
+                    prefilter_mode=mode,
+                    prefilter_model=prefilter_model,
+                    prefilter_attestation_id=attestation_id,
+                )
+
+                result = resolve_extraction_version(
+                    "source-unit-v5"
+                ).extractor.extract(request)
+
+                self.assertTrue(result.succeeded, result.failure)
+                self.assertEqual(len(main_model.requests), 1)
+                self.assertTrue(
+                    all(
+                        outcome.disposition_source
+                        != PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE
+                        for outcome in result.unit_outcomes
+                    )
+                )
+                observations = result.prefilter_observations
+                self.assertEqual(len(observations), 2)
+                self.assertTrue(
+                    all(
+                        observation["effective_route"] == "EXTRACT"
+                        and observation["safe_skip_eligible"]
+                        == expected_safe_skip_eligible
+                        and observation["effective_reason"]
+                        == expected_reason
+                        for observation in observations
+                    )
+                )
+
+    def test_v5_context_prefilter_reason_mismatch_retries_whole_context(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 学校介绍",
+            "（1）学校现有多个本科专业。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 学校介绍"
+        units = _units_from_lines(
+            lines,
+            ["rsg_clause_13", "rsg_clause_13"],
+            section,
+        )
+
+        class ReasonRetryPrefilter:
+            def __init__(self):
+                self.requests = []
+
+            def prefilter_units(self, request):
+                self.requests.append(request)
+                reason_code = (
+                    "ELIGIBILITY_CONTENT"
+                    if len(self.requests) == 1
+                    else "NO_ELIGIBILITY_CONTENT"
+                )
+                return {
+                    "contexts": [
+                        {
+                            "context_id": context.context_id,
+                            "route": "SAFE_SKIP",
+                            "confidence": 0.99,
+                            "reason_code": reason_code,
+                        }
+                        for context in request.clause_contexts
+                    ]
+                }
+
+        prefilter_model = ReasonRetryPrefilter()
+        main_model = ScriptedClauseContextModel()
+        request = _request_for_units(
+            text,
+            units,
+            main_model,
+            prefilter_mode="ENABLED",
+            prefilter_model=prefilter_model,
+            prefilter_attestation_id="prefilter-proof",
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter_model.requests), 2)
+        self.assertEqual(
+            len(prefilter_model.requests[1].clause_contexts),
+            1,
+        )
+        self.assertEqual(
+            len(
+                prefilter_model.requests[1]
+                .clause_contexts[0]
+                .members
+            ),
+            2,
+        )
+        self.assertEqual(main_model.requests, [])
+        self.assertTrue(
+            all(
+                outcome.disposition == "NOT_RELEVANT"
+                and outcome.disposition_source
+                == PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE
+                for outcome in result.unit_outcomes
+            )
+        )
+
+    def test_v5_prefilter_batches_whole_contexts_without_splitting(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 学校介绍",
+            "（1）学校位于长沙市。",
+            "（2）学校环境优美。",
+            "第十四条 办学条件",
+            "（1）学校图书馆藏书丰富。",
+            "（2）学校教学设施完善。",
+            "第十五条 校园生活",
+            "（1）学校社团活动丰富。",
+            "（2）学校住宿条件良好。",
+            "（3）学校体育设施齐全。",
+            "（4）学校食堂服务周到。",
+            "（5）学生课余活动多样。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        group_ids = (
+            ["rsg_clause_13"] * 3
+            + ["rsg_clause_14"] * 3
+            + ["rsg_clause_15"] * 6
+        )
+        units = _units_from_lines(lines, group_ids, section)
+        prefilter_model = ScriptedContextPrefilterModel(
+            context_route_response("EXTRACT")
+        )
+        request = _request_for_units(
+            text,
+            units,
+            ScriptedClauseContextModel(),
+            prefilter_mode="SHADOW",
+            prefilter_model=prefilter_model,
+            prefilter_max_units_per_request=3,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter_model.requests), 3)
+        self.assertEqual(
+            [
+                [len(context.members) for context in request.clause_contexts]
+                for request in prefilter_model.requests
+            ],
+            [[3], [3], [6]],
+        )
+        self.assertTrue(
+            all(
+                request.units == ()
+                for request in prefilter_model.requests
+            )
+        )
+
+    def test_v5_prefilter_checkpoint_resume_reuses_context_decision(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 学校介绍",
+            "（1）学校现有多个本科专业。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 学校介绍"
+        units = _units_from_lines(
+            lines,
+            ["rsg_clause_13", "rsg_clause_13"],
+            section,
+        )
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-context-prefilter",
+            model_id="model-context-prefilter",
+            checkpoint_store=store,
+        )
+        first_prefilter = ScriptedContextPrefilterModel(
+            context_route_response("SAFE_SKIP")
+        )
+        first_main = ScriptedClauseContextModel()
+        first_request = _request_for_units(
+            text,
+            units,
+            first_main,
+            execution=execution,
+            prefilter_mode="SHADOW",
+            prefilter_model=first_prefilter,
+        )
+
+        first_result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(first_request)
+
+        self.assertTrue(first_result.succeeded, first_result.failure)
+        self.assertEqual(len(first_prefilter.requests), 1)
+        self.assertEqual(len(first_main.requests), 1)
+        checkpoints = store.load_batch("batch-context-prefilter")
+        self.assertEqual(len(checkpoints), 1)
+        self.assertTrue(
+            all(
+                observation["clause_context_id"]
+                == first_prefilter.requests[0].clause_contexts[0].context_id
+                for observation in first_result.prefilter_observations
+            )
+        )
+        self.assertEqual(
+            [
+                dict(observation)
+                for observation in checkpoints[0].prefilter_observations
+            ],
+            [
+                dict(observation)
+                for observation in first_result.prefilter_observations
+            ],
+        )
+
+        second_prefilter = FailingContextPrefilterModel()
+        second_main = ScriptedClauseContextModel()
+        second_request = _request_for_units(
+            text,
+            units,
+            second_main,
+            execution=execution,
+            prefilter_mode="SHADOW",
+            prefilter_model=second_prefilter,
+        )
+        second_result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(second_request)
+
+        self.assertTrue(second_result.succeeded, second_result.failure)
+        self.assertEqual(second_prefilter.requests, [])
+        self.assertEqual(second_main.requests, [])
+        self.assertEqual(
+            second_result.prefilter_observations,
+            first_result.prefilter_observations,
+        )
 
 
 if __name__ == "__main__":

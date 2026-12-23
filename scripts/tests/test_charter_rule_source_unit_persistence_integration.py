@@ -474,7 +474,10 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
                 prefilter_observations = conn.execute(
                     """
                     SELECT unit_id, proposed_route, effective_route,
-                           safe_skip_eligible, effective_reason
+                           safe_skip_eligible, effective_reason,
+                           clause_context_id,
+                           clause_context_grouping_version,
+                           clause_context_text_sha256
                     FROM rule_extraction_prefilter_observation
                     WHERE batch_id = %s::uuid
                     ORDER BY unit_id
@@ -555,6 +558,14 @@ class SourceUnitPersistenceIntegrationTests(unittest.TestCase):
             self.assertTrue(
                 all(
                     row["effective_route"] == "EXTRACT"
+                    for row in prefilter_observations
+                )
+            )
+            self.assertTrue(
+                all(
+                    row["clause_context_id"] == ""
+                    and row["clause_context_grouping_version"] == ""
+                    and row["clause_context_text_sha256"] is None
                     for row in prefilter_observations
                 )
             )

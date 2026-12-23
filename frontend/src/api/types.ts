@@ -2000,9 +2000,13 @@ export interface CharterRulePrefilterEfficiency {
     | string;
   source_unit_count: number;
   prefilter_stage_count: number;
+  prefilter_stage_context_count?: number | null;
   blocking_gate_count: number;
+  blocking_gate_context_count?: number | null;
   safe_skip_count: number;
+  safe_skip_context_count?: number | null;
   main_model_processed_count: number;
+  main_model_processed_context_count?: number | null;
   main_model_batch_count: number;
   baseline_batch_count: number | null;
   prefilter_actual_cost_micro_usd: number | null;

@@ -1876,6 +1876,16 @@ function prefilterModeLabel(mode: string): string {
   }
 }
 
+function prefilterMetricCount(
+  contextCount: number | null | undefined,
+  sourceUnitCount: number,
+): string {
+  if (contextCount === null || contextCount === undefined) {
+    return String(sourceUnitCount);
+  }
+  return `${contextCount} 条上下文 / ${sourceUnitCount} 个来源单元`;
+}
+
 function prefilterEstimateStatusLabel(status: string): string {
   return status === "AVAILABLE" ? "估算可用" : "估算不可用";
 }
@@ -3581,20 +3591,46 @@ function parseDiagnosticLocation(
             </div>
             <div>
               <dt>进入预筛阶段</dt>
-              <dd>{{ prefilterEfficiency.prefilter_stage_count }}</dd>
+              <dd>
+                {{
+                  prefilterMetricCount(
+                    prefilterEfficiency.prefilter_stage_context_count,
+                    prefilterEfficiency.prefilter_stage_count,
+                  )
+                }}
+              </dd>
             </div>
             <div>
               <dt>必须进主模型</dt>
-              <dd>{{ prefilterEfficiency.blocking_gate_count }}</dd>
+              <dd>
+                {{
+                  prefilterMetricCount(
+                    prefilterEfficiency.blocking_gate_context_count,
+                    prefilterEfficiency.blocking_gate_count,
+                  )
+                }}
+              </dd>
             </div>
             <div>
               <dt>可安全跳过</dt>
-              <dd>{{ prefilterEfficiency.safe_skip_count }}</dd>
+              <dd>
+                {{
+                  prefilterMetricCount(
+                    prefilterEfficiency.safe_skip_context_count,
+                    prefilterEfficiency.safe_skip_count,
+                  )
+                }}
+              </dd>
             </div>
             <div>
               <dt>主模型处理</dt>
               <dd>
-                {{ prefilterEfficiency.main_model_processed_count }}
+                {{
+                  prefilterMetricCount(
+                    prefilterEfficiency.main_model_processed_context_count,
+                    prefilterEfficiency.main_model_processed_count,
+                  )
+                }}
               </dd>
             </div>
             <div>

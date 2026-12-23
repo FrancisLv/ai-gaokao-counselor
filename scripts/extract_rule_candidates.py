@@ -515,26 +515,79 @@ def prefilter_source_units(
     run_id: str,
     request,
 ) -> dict[str, Any]:
-    units = [
-        {
-            "unit_id": unit.unit_id,
-            "rule_group_id": unit.rule_group_id,
-            "section_path": unit.section_path,
-            "unit_type": unit.unit_type,
-            "unit_role": unit.unit_role,
-            "text": unit.text,
-            "text_sha256": unit.text_sha256,
-            "context_text": str(
-                getattr(unit, "context_text", "") or ""
-            ),
-        }
-        for unit in request.units
-    ]
-    units_json = json.dumps(
-        units,
-        ensure_ascii=False,
-        separators=(",", ":"),
+    clause_contexts = tuple(
+        getattr(request, "clause_contexts", ()) or ()
     )
+    prompt_variables = {
+        "school_name": str(request.school_name),
+        "application_year": str(request.application_year),
+    }
+    if clause_contexts:
+        serialized_contexts = [
+            {
+                "context_id": context.context_id,
+                "grouping_version": context.grouping_version,
+                "section_path": context.section_path,
+                "start": context.start,
+                "end": context.end,
+                "text": context.text,
+                "text_sha256": context.text_sha256,
+                "members": [
+                    {
+                        "unit_id": member.unit_id,
+                        "state": member.state,
+                        "start": member.start,
+                        "end": member.end,
+                        "relative_start": member.relative_start,
+                        "relative_end": member.relative_end,
+                        "unit_type": member.unit_type,
+                        "unit_role": member.unit_role,
+                        "text": member.text,
+                        "text_sha256": member.text_sha256,
+                        "blocking_cue_kinds": list(
+                            getattr(
+                                member,
+                                "blocking_cue_kinds",
+                                (),
+                            )
+                            or ()
+                        ),
+                    }
+                    for member in context.members
+                ],
+            }
+            for context in clause_contexts
+        ]
+        prompt_variables["clause_contexts_json"] = json.dumps(
+            serialized_contexts,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        message_content = (
+            "只判断完整条款上下文是否需要主模型抽取资格规则。"
+        )
+    else:
+        units = [
+            {
+                "unit_id": unit.unit_id,
+                "rule_group_id": unit.rule_group_id,
+                "section_path": unit.section_path,
+                "unit_type": unit.unit_type,
+                "unit_role": unit.unit_role,
+                "text": unit.text,
+                "text_sha256": unit.text_sha256,
+                "context_text": str(
+                    getattr(unit, "context_text", "") or ""
+                ),
+            }
+            for unit in request.units
+        ]
+        prompt_variables["units_json"] = json.dumps(
+            units,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        message_content = "只判断来源单元是否需要主模型抽取资格规则。"
     chat_request = llmgw_pb2.ChatRequest(
         trace=common_pb2.Trace(
             trace_id=f"rule-prefilter-units:{batch_id}",
@@ -545,7 +598,7 @@ def prefilter_source_units(
         messages=(
             llmgw_pb2.Msg(
                 role="user",
-                content="只判断来源单元是否需要主模型抽取资格规则。",
+                content=message_content,
             ),
         ),
         temperature=0,
@@ -564,11 +617,7 @@ def prefilter_source_units(
         response_schema_version=request.schema_version,
         data_classification="PUBLIC_DATA",
         data_class=llmgw_pb2.PUBLIC_DATA,
-        prompt_variables={
-            "school_name": str(request.school_name),
-            "application_year": str(request.application_year),
-            "units_json": units_json,
-        },
+        prompt_variables=prompt_variables,
     )
     response = stub.Chat(
         chat_request,

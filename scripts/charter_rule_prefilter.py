@@ -27,13 +27,22 @@ RULE_PREFILTER_ROLE = "rule_prefilter"
 RULE_PREFILTER_PROMPT_KEY = "m8_rule_prefilter_units"
 RULE_PREFILTER_PROMPT_VERSION = "v3"
 RULE_PREFILTER_PROMPT_VERSION_V4 = "v4"
-PREFILTER_GRADED_HARD_CUE_PROMPT_VERSIONS = frozenset({"v3", "v4"})
+RULE_PREFILTER_PROMPT_VERSION_V5 = "v5"
+PREFILTER_GRADED_HARD_CUE_PROMPT_VERSIONS = frozenset(
+    {"v3", "v4", "v5"}
+)
 RULE_PREFILTER_SCHEMA_KEY = "m8_rule_prefilter_units_v2"
 RULE_PREFILTER_SCHEMA_VERSION = "v1"
+RULE_PREFILTER_SCHEMA_VERSION_V2 = "v2"
 RULE_PREFILTER_ROUTE_VERSION = "rule-prefilter-deepseek-flash-v1"
 RULE_PREFILTER_VERSION = (
     f"{RULE_PREFILTER_PROMPT_KEY}@{RULE_PREFILTER_PROMPT_VERSION}/"
     f"{RULE_PREFILTER_SCHEMA_KEY}@{RULE_PREFILTER_SCHEMA_VERSION}/"
+    f"{RULE_PREFILTER_ROUTE_VERSION}"
+)
+RULE_PREFILTER_CONTEXT_VERSION = (
+    f"{RULE_PREFILTER_PROMPT_KEY}@{RULE_PREFILTER_PROMPT_VERSION_V5}/"
+    f"{RULE_PREFILTER_SCHEMA_KEY}@{RULE_PREFILTER_SCHEMA_VERSION_V2}/"
     f"{RULE_PREFILTER_ROUTE_VERSION}"
 )
 
@@ -84,6 +93,19 @@ def prefilter_uses_graded_hard_cues(
     )
 
 
+def context_prefilter_contract_matches(
+    *,
+    prompt_version: str,
+    schema_version: str,
+) -> bool:
+    return (
+        str(prompt_version or "").strip()
+        == RULE_PREFILTER_PROMPT_VERSION_V5
+        and str(schema_version or "").strip()
+        == RULE_PREFILTER_SCHEMA_VERSION_V2
+    )
+
+
 @dataclass(frozen=True)
 class RulePrefilterUnitInput:
     unit_id: str
@@ -95,6 +117,33 @@ class RulePrefilterUnitInput:
     text_sha256: str
     context_text: str
     blocking_cue_kinds: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RulePrefilterClauseContextMemberInput:
+    unit_id: str
+    state: str
+    start: int
+    end: int
+    relative_start: int
+    relative_end: int
+    unit_type: str
+    unit_role: str
+    text: str
+    text_sha256: str
+    blocking_cue_kinds: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RulePrefilterClauseContextInput:
+    context_id: str
+    grouping_version: str
+    section_path: str
+    start: int
+    end: int
+    text: str
+    text_sha256: str
+    members: tuple[RulePrefilterClauseContextMemberInput, ...]
 
 
 @dataclass(frozen=True)
@@ -110,11 +159,20 @@ class RulePrefilterBatchRequest:
     schema_key: str = RULE_PREFILTER_SCHEMA_KEY
     schema_version: str = RULE_PREFILTER_SCHEMA_VERSION
     route_version: str = RULE_PREFILTER_ROUTE_VERSION
+    clause_contexts: tuple[RulePrefilterClauseContextInput, ...] = ()
 
 
 @dataclass(frozen=True)
 class RulePrefilterDecision:
     unit_id: str
+    route: str
+    confidence: float
+    reason_code: str
+
+
+@dataclass(frozen=True)
+class RulePrefilterContextDecision:
+    context_id: str
     route: str
     confidence: float
     reason_code: str
@@ -196,6 +254,67 @@ def validate_prefilter_response(
     return tuple(by_id[unit.unit_id] for unit in request.units)
 
 
+def validate_prefilter_context_response(
+    request: RulePrefilterBatchRequest,
+    response: Mapping[str, Any],
+) -> tuple[RulePrefilterContextDecision, ...]:
+    raw_contexts = response.get("contexts")
+    if not isinstance(raw_contexts, list):
+        raise ValueError("RULE_PREFILTER_CONTEXTS_INVALID")
+    expected_ids = {
+        context.context_id for context in request.clause_contexts
+    }
+    by_id: dict[str, RulePrefilterContextDecision] = {}
+    for raw in raw_contexts:
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                "RULE_PREFILTER_CONTEXT_INVALID"
+            )
+        context_id = str(raw.get("context_id") or "")
+        if (
+            not context_id
+            or context_id in by_id
+            or context_id not in expected_ids
+        ):
+            raise ValueError(
+                "RULE_PREFILTER_CONTEXT_SET_MISMATCH"
+            )
+        route = str(raw.get("route") or "")
+        if route not in PREFILTER_ROUTES:
+            raise ValueError(
+                "RULE_PREFILTER_ROUTE_INVALID"
+            )
+        try:
+            confidence = float(raw.get("confidence"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "RULE_PREFILTER_CONFIDENCE_INVALID"
+            ) from exc
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError(
+                "RULE_PREFILTER_CONFIDENCE_INVALID"
+            )
+        reason_code = str(raw.get("reason_code") or "").strip()
+        if not reason_code:
+            raise ValueError(
+                "RULE_PREFILTER_REASON_CODE_MISSING"
+            )
+        by_id[context_id] = RulePrefilterContextDecision(
+            context_id=context_id,
+            route=route,
+            confidence=confidence,
+            reason_code=reason_code,
+        )
+    if set(by_id) != expected_ids:
+        raise ValueError(
+            "RULE_PREFILTER_CONTEXT_SET_MISMATCH"
+        )
+    return tuple(
+        by_id[context.context_id]
+        for context in request.clause_contexts
+    )
+
+
 def shadow_prefilter_observation(
     unit: RulePrefilterUnitInput,
     decision: RulePrefilterDecision | None,
@@ -249,6 +368,76 @@ def shadow_prefilter_observation(
         "safe_skip_eligible": safe_skip_eligible,
         "effective_reason": effective_reason,
     }
+
+
+def shadow_prefilter_context_observations(
+    context: RulePrefilterClauseContextInput,
+    decision: RulePrefilterContextDecision | None,
+    *,
+    forced_reason: str = "",
+    prefilter_mode: str,
+    prefilter_attestation_id: str = "",
+    prefilter_version: str = RULE_PREFILTER_CONTEXT_VERSION,
+) -> tuple[dict[str, Any], ...]:
+    if prefilter_mode not in PREFILTER_MODES:
+        raise ValueError("RULE_PREFILTER_MODE_INVALID")
+    proposed_route = decision.route if decision is not None else ""
+    confidence = decision.confidence if decision is not None else None
+    reason_code = decision.reason_code if decision is not None else ""
+    safe_skip_eligible = False
+    effective_route = "EXTRACT"
+    effective_reason = forced_reason
+    if decision is None:
+        effective_reason = forced_reason or "PREFILTER_UNAVAILABLE"
+    elif forced_reason:
+        effective_reason = forced_reason
+    elif proposed_route == "SAFE_SKIP":
+        if reason_code != PREFILTER_SAFE_SKIP_REASON_CODE:
+            effective_reason = PREFILTER_REASON_CODE_MISMATCH
+        elif confidence is not None and confidence < PREFILTER_MIN_CONFIDENCE:
+            effective_reason = "LOW_CONFIDENCE"
+        else:
+            safe_skip_eligible = True
+            if prefilter_mode == PREFILTER_MODE_ENABLED:
+                if prefilter_attestation_id.strip():
+                    effective_route = "SAFE_SKIP"
+                    effective_reason = ""
+                else:
+                    effective_reason = (
+                        "PREFILTER_ATTESTATION_MISSING"
+                    )
+            else:
+                effective_reason = "SHADOW_MODE"
+    elif proposed_route == "EXTRACT":
+        effective_reason = "MODEL_ROUTE_EXTRACT"
+    base = {
+        "clause_context_id": context.context_id,
+        "clause_context_grouping_version": (
+            context.grouping_version
+        ),
+        "clause_context_text_sha256": context.text_sha256,
+        "prefilter_mode": prefilter_mode,
+        "prefilter_version": prefilter_version,
+        "prefilter_attestation_id": (
+            prefilter_attestation_id.strip()
+            if prefilter_mode == PREFILTER_MODE_ENABLED
+            else ""
+        ),
+        "proposed_route": proposed_route,
+        "effective_route": effective_route,
+        "confidence": confidence,
+        "reason_code": reason_code,
+        "safe_skip_eligible": safe_skip_eligible,
+        "effective_reason": effective_reason,
+    }
+    return tuple(
+        {
+            **base,
+            "unit_id": member.unit_id,
+        }
+        for member in context.members
+        if member.state == "OPEN"
+    )
 
 
 def evaluate_prefilter_activation(

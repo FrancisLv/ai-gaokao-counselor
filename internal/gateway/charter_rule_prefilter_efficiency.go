@@ -32,6 +32,10 @@ type CharterRulePrefilterEfficiency struct {
 	BlockingGateCount                    int    `json:"blocking_gate_count"`
 	SafeSkipCount                        int    `json:"safe_skip_count"`
 	MainModelProcessedCount              int    `json:"main_model_processed_count"`
+	PrefilterStageContextCount           *int   `json:"prefilter_stage_context_count,omitempty"`
+	BlockingGateContextCount             *int   `json:"blocking_gate_context_count,omitempty"`
+	SafeSkipContextCount                 *int   `json:"safe_skip_context_count,omitempty"`
+	MainModelProcessedContextCount       *int   `json:"main_model_processed_context_count,omitempty"`
 	MainModelBatchCount                  int    `json:"main_model_batch_count"`
 	BaselineBatchCount                   *int   `json:"baseline_batch_count"`
 	PrefilterActualCostMicroUSD          *int64 `json:"prefilter_actual_cost_micro_usd"`
@@ -83,6 +87,8 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		EstimateUnavailableReason: prefilterEfficiencyReasonObservationsMissing,
 	}
 	var observationCount, safeSkipCount, blockingGateCount, proposedRouteCount int
+	var contextObservationCount, stageContextCount, blockingContextCount int
+	var safeSkipContextCount, mainProcessedContextCount int
 	if err := p.pool.QueryRow(ctx, `
 		SELECT COUNT(*)::int,
 		       COUNT(*) FILTER (
@@ -94,11 +100,37 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		                 'HARD_CUE',
 		                 'CONTEXT_DEPENDENCY',
 		                 'V1_SCOPE_BOUNDARY',
-		                 'AMBIGUITY'
+		                 'AMBIGUITY',
+		                 'LOCKED_RULE_OR_ADVISORY'
 		             )
 		       )::int,
 		       COUNT(*) FILTER (
 		           WHERE proposed_route <> ''
+		       )::int,
+		       COUNT(*) FILTER (
+		           WHERE clause_context_id <> ''
+		       )::int,
+		       COUNT(DISTINCT clause_context_id) FILTER (
+		           WHERE clause_context_id <> ''
+		       )::int,
+		       COUNT(DISTINCT clause_context_id) FILTER (
+		           WHERE clause_context_id <> ''
+		             AND effective_route = 'EXTRACT'
+		             AND effective_reason IN (
+		                 'HARD_CUE',
+		                 'CONTEXT_DEPENDENCY',
+		                 'V1_SCOPE_BOUNDARY',
+		                 'AMBIGUITY',
+		                 'LOCKED_RULE_OR_ADVISORY'
+		             )
+		       )::int,
+		       COUNT(DISTINCT clause_context_id) FILTER (
+		           WHERE clause_context_id <> ''
+		             AND effective_route = 'SAFE_SKIP'
+		       )::int,
+		       COUNT(DISTINCT clause_context_id) FILTER (
+		           WHERE clause_context_id <> ''
+		             AND effective_route = 'EXTRACT'
 		       )::int
 		FROM rule_extraction_prefilter_observation
 		WHERE batch_id = $1::uuid`,
@@ -108,6 +140,11 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 		&safeSkipCount,
 		&blockingGateCount,
 		&proposedRouteCount,
+		&contextObservationCount,
+		&stageContextCount,
+		&blockingContextCount,
+		&safeSkipContextCount,
+		&mainProcessedContextCount,
 	); err != nil {
 		return nil, err
 	}
@@ -132,6 +169,20 @@ func (p *PostgresAdmin) loadCharterRulePrefilterEfficiency(
 	efficiency.PrefilterStageCount = observationCount
 	efficiency.SafeSkipCount = safeSkipCount
 	efficiency.BlockingGateCount = blockingGateCount
+	if contextObservationCount > 0 {
+		efficiency.PrefilterStageContextCount = intPointer(
+			stageContextCount,
+		)
+		efficiency.BlockingGateContextCount = intPointer(
+			blockingContextCount,
+		)
+		efficiency.SafeSkipContextCount = intPointer(
+			safeSkipContextCount,
+		)
+		efficiency.MainModelProcessedContextCount = intPointer(
+			mainProcessedContextCount,
+		)
+	}
 	if observationCount > 0 {
 		efficiency.MainModelProcessedCount = observationCount - safeSkipCount
 		if err := p.pool.QueryRow(ctx, `

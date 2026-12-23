@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1 |
-| 状态 | 设计已确认，待实现（2026-12-23） |
+| 状态 | 部分实现：#121、#122、#123 已完成，#124–#126 待完成（2026-12-23） |
 | 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md) |
 | 术语来源 | [GLOSSARY.md](../../GLOSSARY.md) |
 | 关联 | [章程规则抽取效率与恢复契约](./charter-rule-extraction-efficiency.md)、[章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[章程导入契约](./charter-import-contract.md) |

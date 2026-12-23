@@ -52,15 +52,23 @@ from charter_rule_prefilter import (
     PREFILTER_SAFE_SKIP_DISPOSITION_SOURCE,
     RULE_PREFILTER_PROMPT_KEY,
     RULE_PREFILTER_PROMPT_VERSION,
+    RULE_PREFILTER_PROMPT_VERSION_V5,
     RULE_PREFILTER_ROUTE_VERSION,
     RULE_PREFILTER_SCHEMA_KEY,
     RULE_PREFILTER_SCHEMA_VERSION,
+    RULE_PREFILTER_SCHEMA_VERSION_V2,
     RulePrefilterBatchRequest,
+    RulePrefilterClauseContextInput,
+    RulePrefilterClauseContextMemberInput,
+    RulePrefilterContextDecision,
     RulePrefilterModelAdapter,
     RulePrefilterUnitInput,
+    context_prefilter_contract_matches,
     deterministic_force_main_reason,
     prefilter_uses_graded_hard_cues,
+    shadow_prefilter_context_observations,
     shadow_prefilter_observation,
+    validate_prefilter_context_response,
     validate_prefilter_mode,
     validate_prefilter_response,
 )
@@ -3514,10 +3522,14 @@ class SourceUnitCharterRuleExtraction:
         prefilter_call_allowance = (
             (
                 len(partition_units)
-                + prefilter_batch_size
-                - 1
+                if contextual
+                else (
+                    len(partition_units)
+                    + prefilter_batch_size
+                    - 1
+                )
+                // prefilter_batch_size
             )
-            // prefilter_batch_size
             if (
                 prefilter_mode != PREFILTER_MODE_DISABLED
                 and request.prefilter_model is not None
@@ -3549,17 +3561,36 @@ class SourceUnitCharterRuleExtraction:
             attempts=0,
             limit=prefilter_retry_allowance,
         )
-        prefilter_observations = self._run_prefilter_observations(
-            request,
-            partition_units,
-            blocking_cue_kinds_by_unit,
-            snapshot,
-            job_budget=job_budget,
-            retry_job_budget=prefilter_retry_job_budget,
-            existing_observations=(
-                existing_prefilter_observations
-            ),
-        )
+        if contextual:
+            prefilter_observations = (
+                self._run_clause_context_prefilter_observations(
+                    request,
+                    units=tuple(units),
+                    open_units=partition_units,
+                    blocking_cue_kinds_by_unit=(
+                        blocking_cue_kinds_by_unit
+                    ),
+                    scoped_outcomes=scoped_outcomes,
+                    snapshot=snapshot,
+                    job_budget=job_budget,
+                    retry_job_budget=prefilter_retry_job_budget,
+                    existing_observations=(
+                        existing_prefilter_observations
+                    ),
+                )
+            )
+        else:
+            prefilter_observations = self._run_prefilter_observations(
+                request,
+                partition_units,
+                blocking_cue_kinds_by_unit,
+                snapshot,
+                job_budget=job_budget,
+                retry_job_budget=prefilter_retry_job_budget,
+                existing_observations=(
+                    existing_prefilter_observations
+                ),
+            )
         safe_skip_outcomes = self._prefilter_safe_skip_outcomes(
             request,
             partition_units,
@@ -4058,6 +4089,506 @@ class SourceUnitCharterRuleExtraction:
             )
             observations.append(observation)
         return observations
+
+    def _run_clause_context_prefilter_observations(
+        self,
+        request: CharterRuleExtractionRequest,
+        *,
+        units: tuple[RuleSourceUnit, ...],
+        open_units: tuple[RuleSourceUnit, ...],
+        blocking_cue_kinds_by_unit: Mapping[str, list[str]],
+        scoped_outcomes: Mapping[str, RuleUnitOutcome],
+        snapshot: str,
+        job_budget: _SharedJobAttemptBudget,
+        retry_job_budget: _SharedJobAttemptBudget,
+        existing_observations: Mapping[
+            str, Mapping[str, Any]
+        ] | None = None,
+    ) -> list[dict[str, Any]]:
+        mode = validate_prefilter_mode(
+            request.policy.prefilter_mode
+        )
+        if mode == PREFILTER_MODE_DISABLED:
+            return []
+        prompt_version = (
+            request.policy.prefilter_prompt_version.strip()
+            or RULE_PREFILTER_PROMPT_VERSION_V5
+        )
+        schema_version = (
+            request.policy.prefilter_schema_version.strip()
+            or RULE_PREFILTER_SCHEMA_VERSION_V2
+        )
+        route_version = (
+            request.policy.prefilter_route_version.strip()
+            or RULE_PREFILTER_ROUTE_VERSION
+        )
+        if not context_prefilter_contract_matches(
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+        ):
+            raise ValueError(
+                "RULE_PREFILTER_CONTEXT_CONTRACT_MISMATCH"
+            )
+        prefilter_attestation_id = (
+            request.policy.prefilter_attestation_id.strip()
+            if mode == PREFILTER_MODE_ENABLED
+            else ""
+        )
+        prefilter_version = (
+            f"{RULE_PREFILTER_PROMPT_KEY}@{prompt_version}/"
+            f"{RULE_PREFILTER_SCHEMA_KEY}@{schema_version}/"
+            f"{route_version}"
+        )
+        max_units = _resolved_prefilter_batch_size(request.policy)
+        contexts = build_clause_contexts(
+            revision_id=request.charter.source_revision_id,
+            full_text=request.charter.text,
+            units=units,
+        )
+        units_by_id = {unit.unit_id: unit for unit in units}
+        open_unit_ids = {unit.unit_id for unit in open_units}
+        open_units_by_id = {
+            unit.unit_id: unit for unit in open_units
+        }
+        existing_by_id = {
+            str(unit_id): dict(observation)
+            for unit_id, observation in (
+                existing_observations or {}
+            ).items()
+        }
+        context_inputs: list[
+            RulePrefilterClauseContextInput
+        ] = []
+        open_ids_by_context: dict[str, tuple[str, ...]] = {}
+        forced_reason_by_context: dict[str, str] = {}
+        for context in contexts:
+            context_input = self._prefilter_clause_context_input(
+                context,
+                units_by_id=units_by_id,
+                open_unit_ids=open_unit_ids,
+                blocking_cue_kinds_by_unit=(
+                    blocking_cue_kinds_by_unit
+                ),
+            )
+            open_ids = tuple(
+                member.unit_id
+                for member in context_input.members
+                if member.state == "OPEN"
+            )
+            if not open_ids:
+                continue
+            context_inputs.append(context_input)
+            open_ids_by_context[context_input.context_id] = open_ids
+            forced_reason_by_context[
+                context_input.context_id
+            ] = self._context_prefilter_forced_reason(
+                context_input,
+                open_units_by_id=open_units_by_id,
+                scoped_outcomes=scoped_outcomes,
+            )
+
+        observations_by_unit: dict[str, dict[str, Any]] = {}
+        eligible_contexts: list[
+            RulePrefilterClauseContextInput
+        ] = []
+        observe_forced_contexts = (
+            mode == PREFILTER_MODE_SHADOW
+            and prefilter_uses_graded_hard_cues(
+                prompt_version=prompt_version,
+                hard_cue_inventory_version=(
+                    request.policy.hard_cue_inventory_version
+                ),
+            )
+        )
+        for context_input in context_inputs:
+            context_id = context_input.context_id
+            open_ids = open_ids_by_context[context_id]
+            reused = self._reuse_context_prefilter_observations(
+                context_id=context_id,
+                open_ids=open_ids,
+                existing_by_id=existing_by_id,
+                prefilter_mode=mode,
+                prefilter_version=prefilter_version,
+                prefilter_attestation_id=prefilter_attestation_id,
+            )
+            if reused is not None:
+                for observation in reused:
+                    observations_by_unit[
+                        str(observation["unit_id"])
+                    ] = observation
+                continue
+            forced_reason = forced_reason_by_context[context_id]
+            if request.prefilter_model is not None and (
+                not forced_reason or observe_forced_contexts
+            ):
+                eligible_contexts.append(context_input)
+
+        decisions_by_context: dict[
+            str, RulePrefilterContextDecision
+        ] = {}
+        if request.prefilter_model is not None and eligible_contexts:
+            chunks = self._clause_context_prefilter_batches(
+                eligible_contexts,
+                max_units=max_units,
+            )
+            batch_concurrency = validate_batch_concurrency(
+                request.policy.batch_concurrency
+            )
+
+            def evaluate_contexts(
+                chunk: tuple[
+                    RulePrefilterClauseContextInput, ...
+                ],
+                *,
+                attempt_index: int,
+                budget: _SharedJobAttemptBudget,
+            ) -> tuple[RulePrefilterContextDecision, ...] | None:
+                execution = request.execution
+                if (
+                    execution is not None
+                    and execution.stop_event is not None
+                    and execution.stop_event.is_set()
+                ):
+                    return None
+                batch_request = RulePrefilterBatchRequest(
+                    request_id=_json_digest(
+                        {
+                            "snapshot": snapshot,
+                            "policy": request.policy.version,
+                            "prefilter_version": prefilter_version,
+                            "context_ids": [
+                                context.context_id
+                                for context in chunk
+                            ],
+                        }
+                    ),
+                    attempt_index=attempt_index,
+                    source_snapshot_sha256=snapshot,
+                    school_name=request.charter.school_name,
+                    application_year=request.charter.application_year,
+                    units=(),
+                    clause_contexts=chunk,
+                    prompt_key=RULE_PREFILTER_PROMPT_KEY,
+                    prompt_version=prompt_version,
+                    schema_key=RULE_PREFILTER_SCHEMA_KEY,
+                    schema_version=schema_version,
+                    route_version=route_version,
+                )
+                if budget.reserve() is None:
+                    return None
+                self._record_call_started(request)
+                try:
+                    response = (
+                        request.prefilter_model.prefilter_units(
+                            batch_request
+                        )
+                    )
+                    return validate_prefilter_context_response(
+                        batch_request,
+                        response,
+                    )
+                except Exception:
+                    budget.refund()
+                    raise
+                finally:
+                    self._record_call_finished(request)
+
+            def evaluate_context_chunk(
+                chunk: tuple[
+                    RulePrefilterClauseContextInput, ...
+                ],
+            ):
+                for attempt_index in (1, 2):
+                    try:
+                        decisions = evaluate_contexts(
+                            chunk,
+                            attempt_index=attempt_index,
+                            budget=job_budget,
+                        )
+                    except Exception as exc:
+                        error_code = str(
+                            getattr(exc, "code", "") or ""
+                        )
+                        if (
+                            attempt_index == 1
+                            and error_code
+                            in PREFILTER_RETRYABLE_ERROR_CODES
+                        ):
+                            if PREFILTER_RETRY_BACKOFF_SECONDS > 0:
+                                time.sleep(
+                                    PREFILTER_RETRY_BACKOFF_SECONDS
+                                )
+                            continue
+                        return ()
+                    if decisions is None:
+                        return ()
+                    return decisions
+                return ()
+
+            if batch_concurrency == 1:
+                decision_chunks = [
+                    evaluate_context_chunk(chunk)
+                    for chunk in chunks
+                ]
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=batch_concurrency
+                ) as executor:
+                    decision_chunks = list(
+                        executor.map(
+                            evaluate_context_chunk,
+                            chunks,
+                        )
+                    )
+            for decisions in decision_chunks:
+                for decision in decisions:
+                    decisions_by_context[
+                        decision.context_id
+                    ] = decision
+
+            retry_candidates = [
+                decision
+                for decision in decisions_by_context.values()
+                if (
+                    decision.route == "SAFE_SKIP"
+                    and decision.reason_code
+                    != PREFILTER_SAFE_SKIP_REASON_CODE
+                )
+            ]
+            contexts_by_id = {
+                context.context_id: context
+                for context in eligible_contexts
+            }
+            for original_decision in retry_candidates:
+                context = contexts_by_id.get(
+                    original_decision.context_id
+                )
+                if context is None:
+                    continue
+                try:
+                    retried = evaluate_contexts(
+                        (context,),
+                        attempt_index=2,
+                        budget=retry_job_budget,
+                    )
+                except Exception:
+                    continue
+                if not retried:
+                    continue
+                retried_decision = retried[0]
+                if (
+                    retried_decision.route == "SAFE_SKIP"
+                    and retried_decision.reason_code
+                    == PREFILTER_SAFE_SKIP_REASON_CODE
+                ):
+                    decisions_by_context[
+                        retried_decision.context_id
+                    ] = retried_decision
+
+        for context_input in context_inputs:
+            context_id = context_input.context_id
+            open_ids = open_ids_by_context[context_id]
+            if all(
+                unit_id in observations_by_unit
+                for unit_id in open_ids
+            ):
+                continue
+            observations = (
+                shadow_prefilter_context_observations(
+                    context_input,
+                    decisions_by_context.get(context_id),
+                    forced_reason=forced_reason_by_context.get(
+                        context_id,
+                        "",
+                    ),
+                    prefilter_mode=mode,
+                    prefilter_attestation_id=(
+                        prefilter_attestation_id
+                    ),
+                    prefilter_version=prefilter_version,
+                )
+            )
+            for observation in observations:
+                observations_by_unit[
+                    str(observation["unit_id"])
+                ] = observation
+
+        return [
+            observations_by_unit[unit.unit_id]
+            for unit in open_units
+            if unit.unit_id in observations_by_unit
+        ]
+
+    def _prefilter_clause_context_input(
+        self,
+        context: ClauseContext,
+        *,
+        units_by_id: Mapping[str, RuleSourceUnit],
+        open_unit_ids: set[str],
+        blocking_cue_kinds_by_unit: Mapping[str, list[str]],
+    ) -> RulePrefilterClauseContextInput:
+        members = []
+        for member in context.members:
+            unit = units_by_id.get(member.unit_id)
+            if unit is None:
+                raise ValueError(
+                    "RULE_PREFILTER_CONTEXT_UNIT_MISSING:"
+                    + member.unit_id
+                )
+            members.append(
+                RulePrefilterClauseContextMemberInput(
+                    unit_id=member.unit_id,
+                    state=(
+                        "OPEN"
+                        if member.unit_id in open_unit_ids
+                        else "LOCKED"
+                    ),
+                    start=member.start,
+                    end=member.end,
+                    relative_start=member.relative_start,
+                    relative_end=member.relative_end,
+                    unit_type=member.unit_type,
+                    unit_role=member.unit_role,
+                    text=unit.text,
+                    text_sha256=unit.text_sha256,
+                    blocking_cue_kinds=tuple(
+                        blocking_cue_kinds_by_unit.get(
+                            member.unit_id,
+                            (),
+                        )
+                    ),
+                )
+            )
+        return RulePrefilterClauseContextInput(
+            context_id=context.context_id,
+            grouping_version=context.grouping_version,
+            section_path=context.source_section,
+            start=context.start,
+            end=context.end,
+            text=context.text,
+            text_sha256=context.text_sha256,
+            members=tuple(members),
+        )
+
+    def _context_prefilter_forced_reason(
+        self,
+        context: RulePrefilterClauseContextInput,
+        *,
+        open_units_by_id: Mapping[str, RuleSourceUnit],
+        scoped_outcomes: Mapping[str, RuleUnitOutcome],
+    ) -> str:
+        for member in context.members:
+            if member.state != "OPEN":
+                continue
+            unit = open_units_by_id.get(member.unit_id)
+            if unit is None:
+                continue
+            reason = deterministic_force_main_reason(
+                RulePrefilterUnitInput(
+                    unit_id=unit.unit_id,
+                    rule_group_id=context.context_id,
+                    section_path=context.section_path,
+                    unit_type=member.unit_type,
+                    unit_role=member.unit_role,
+                    text=member.text,
+                    text_sha256=member.text_sha256,
+                    context_text="",
+                    blocking_cue_kinds=member.blocking_cue_kinds,
+                )
+            )
+            if reason:
+                return reason
+        for member in context.members:
+            if member.state == "OPEN":
+                continue
+            outcome = scoped_outcomes.get(member.unit_id)
+            if outcome is not None and outcome.disposition not in {
+                "NOT_RELEVANT",
+                "OUT_OF_V1_SCOPE",
+            }:
+                return "LOCKED_RULE_OR_ADVISORY"
+        return ""
+
+    @staticmethod
+    def _reuse_context_prefilter_observations(
+        *,
+        context_id: str,
+        open_ids: tuple[str, ...],
+        existing_by_id: Mapping[str, Mapping[str, Any]],
+        prefilter_mode: str,
+        prefilter_version: str,
+        prefilter_attestation_id: str,
+    ) -> tuple[dict[str, Any], ...] | None:
+        reused = []
+        decision_signature: tuple[Any, ...] | None = None
+        for unit_id in open_ids:
+            observation = existing_by_id.get(unit_id)
+            if (
+                observation is None
+                or str(
+                    observation.get("clause_context_id") or ""
+                )
+                != context_id
+                or str(
+                    observation.get("prefilter_version") or ""
+                )
+                != prefilter_version
+                or str(
+                    observation.get("prefilter_mode") or ""
+                )
+                != prefilter_mode
+                or str(
+                    observation.get("prefilter_attestation_id")
+                    or ""
+                )
+                != prefilter_attestation_id
+            ):
+                return None
+            current_signature = (
+                observation.get("proposed_route", ""),
+                observation.get("effective_route", ""),
+                observation.get("confidence"),
+                observation.get("reason_code", ""),
+                bool(observation.get("safe_skip_eligible")),
+                observation.get("effective_reason", ""),
+            )
+            if (
+                decision_signature is not None
+                and current_signature != decision_signature
+            ):
+                return None
+            decision_signature = current_signature
+            reused.append(dict(observation))
+        return tuple(reused)
+
+    @staticmethod
+    def _clause_context_prefilter_batches(
+        contexts: Sequence[RulePrefilterClauseContextInput],
+        *,
+        max_units: int,
+    ) -> tuple[
+        tuple[RulePrefilterClauseContextInput, ...], ...
+    ]:
+        chunks: list[
+            tuple[RulePrefilterClauseContextInput, ...]
+        ] = []
+        current: list[RulePrefilterClauseContextInput] = []
+        current_member_count = 0
+        for context in contexts:
+            context_size = len(context.members)
+            if (
+                current
+                and current_member_count + context_size
+                > max_units
+            ):
+                chunks.append(tuple(current))
+                current = []
+                current_member_count = 0
+            current.append(context)
+            current_member_count += context_size
+        if current:
+            chunks.append(tuple(current))
+        return tuple(chunks)
 
     def _prefilter_safe_skip_outcomes(
         self,

@@ -40,12 +40,197 @@ def prefilter_input(
     )
 
 
+def prefilter_context_input():
+    return MODULE.RulePrefilterClauseContextInput(
+        context_id="rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
+        grouping_version="complete-clause-context-v1",
+        section_path="九、录取原则、规则及要求 > 第十三条 专业要求",
+        start=0,
+        end=42,
+        text="第十三条专业要求\n（1）说明\n（2）条件",
+        text_sha256="c" * 64,
+        members=(
+            MODULE.RulePrefilterClauseContextMemberInput(
+                unit_id="rsu_000000000000000000000001",
+                state="OPEN",
+                start=0,
+                end=9,
+                relative_start=0,
+                relative_end=9,
+                unit_type="ARTICLE",
+                unit_role="BODY",
+                text="第十三条专业要求",
+                text_sha256="a" * 64,
+                blocking_cue_kinds=(),
+            ),
+            MODULE.RulePrefilterClauseContextMemberInput(
+                unit_id="rsu_000000000000000000000002",
+                state="OPEN",
+                start=10,
+                end=18,
+                relative_start=10,
+                relative_end=18,
+                unit_type="ITEM",
+                unit_role="BODY",
+                text="（1）说明",
+                text_sha256="b" * 64,
+                blocking_cue_kinds=(),
+            ),
+            MODULE.RulePrefilterClauseContextMemberInput(
+                unit_id="rsu_000000000000000000000003",
+                state="LOCKED",
+                start=19,
+                end=26,
+                relative_start=19,
+                relative_end=26,
+                unit_type="ITEM",
+                unit_role="BODY",
+                text="（2）条件",
+                text_sha256="d" * 64,
+                blocking_cue_kinds=(),
+            ),
+        ),
+    )
+
+
 class CharterRulePrefilterContractTests(unittest.TestCase):
     def test_v4_uses_graded_hard_cue_routing(self) -> None:
         self.assertTrue(
             MODULE.prefilter_uses_graded_hard_cues(
                 prompt_version="v4",
                 hard_cue_inventory_version="hard-cues-v5",
+            )
+        )
+        self.assertTrue(
+            MODULE.prefilter_uses_graded_hard_cues(
+                prompt_version="v5",
+                hard_cue_inventory_version="hard-cues-v5",
+            )
+        )
+
+    def test_context_response_requires_exactly_one_route_per_context(
+        self,
+    ) -> None:
+        context = prefilter_context_input()
+        request = MODULE.RulePrefilterBatchRequest(
+            request_id="req-context",
+            attempt_index=1,
+            source_snapshot_sha256="b" * 64,
+            school_name="测试大学",
+            application_year=2025,
+            units=(),
+            clause_contexts=(context,),
+            prompt_key=MODULE.RULE_PREFILTER_PROMPT_KEY,
+            prompt_version=MODULE.RULE_PREFILTER_PROMPT_VERSION_V5,
+            schema_key=MODULE.RULE_PREFILTER_SCHEMA_KEY,
+            schema_version=MODULE.RULE_PREFILTER_SCHEMA_VERSION_V2,
+            route_version=MODULE.RULE_PREFILTER_ROUTE_VERSION,
+        )
+        valid = {
+            "contexts": [
+                {
+                    "context_id": context.context_id,
+                    "route": "SAFE_SKIP",
+                    "confidence": 0.99,
+                    "reason_code": "NO_ELIGIBILITY_CONTENT",
+                }
+            ]
+        }
+
+        decisions = MODULE.validate_prefilter_context_response(
+            request,
+            valid,
+        )
+
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(decisions[0].context_id, context.context_id)
+        self.assertEqual(decisions[0].route, "SAFE_SKIP")
+        with self.assertRaisesRegex(
+            ValueError,
+            "RULE_PREFILTER_CONTEXT_SET_MISMATCH",
+        ):
+            MODULE.validate_prefilter_context_response(
+                request,
+                {"contexts": []},
+            )
+        with self.assertRaisesRegex(
+            ValueError,
+            "RULE_PREFILTER_CONTEXT_SET_MISMATCH",
+        ):
+            MODULE.validate_prefilter_context_response(
+                request,
+                {
+                    "contexts": [
+                        valid["contexts"][0],
+                        valid["contexts"][0],
+                    ]
+                },
+            )
+
+    def test_context_shadow_observes_only_open_members_and_gates_skip(
+        self,
+    ) -> None:
+        context = prefilter_context_input()
+        decision = MODULE.RulePrefilterContextDecision(
+            context_id=context.context_id,
+            route="SAFE_SKIP",
+            confidence=0.99,
+            reason_code="NO_ELIGIBILITY_CONTENT",
+        )
+
+        shadow = MODULE.shadow_prefilter_context_observations(
+            context,
+            decision,
+            prefilter_mode="SHADOW",
+        )
+        self.assertEqual(
+            [item["unit_id"] for item in shadow],
+            [
+                "rsu_000000000000000000000001",
+                "rsu_000000000000000000000002",
+            ],
+        )
+        self.assertTrue(
+            all(
+                item["clause_context_id"] == context.context_id
+                and item["clause_context_grouping_version"]
+                == "complete-clause-context-v1"
+                and item["clause_context_text_sha256"]
+                == context.text_sha256
+                and item["effective_route"] == "EXTRACT"
+                and item["safe_skip_eligible"]
+                for item in shadow
+            )
+        )
+
+        enabled = MODULE.shadow_prefilter_context_observations(
+            context,
+            decision,
+            prefilter_mode="ENABLED",
+            prefilter_attestation_id="prefilter-proof",
+        )
+        self.assertTrue(
+            all(
+                item["effective_route"] == "SAFE_SKIP"
+                and item["prefilter_attestation_id"]
+                == "prefilter-proof"
+                for item in enabled
+            )
+        )
+
+        forced = MODULE.shadow_prefilter_context_observations(
+            context,
+            decision,
+            forced_reason="HARD_CUE",
+            prefilter_mode="ENABLED",
+            prefilter_attestation_id="prefilter-proof",
+        )
+        self.assertTrue(
+            all(
+                item["effective_route"] == "EXTRACT"
+                and not item["safe_skip_eligible"]
+                and item["effective_reason"] == "HARD_CUE"
+                for item in forced
             )
         )
         self.assertFalse(

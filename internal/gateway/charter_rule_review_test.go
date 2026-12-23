@@ -127,6 +127,42 @@ func TestCharterRuleReviewSerializesClauseContexts(t *testing.T) {
 	}
 }
 
+func TestCharterRulePrefilterEfficiencySerializesContextCounts(
+	t *testing.T,
+) {
+	stageContexts := 2
+	blockingContexts := 1
+	safeSkipContexts := 1
+	mainContexts := 1
+	efficiency := CharterRulePrefilterEfficiency{
+		PrefilterMode:                  "ENABLED",
+		SourceUnitCount:                7,
+		PrefilterStageCount:            5,
+		BlockingGateCount:              3,
+		SafeSkipCount:                  2,
+		MainModelProcessedCount:        3,
+		PrefilterStageContextCount:     &stageContexts,
+		BlockingGateContextCount:       &blockingContexts,
+		SafeSkipContextCount:           &safeSkipContexts,
+		MainModelProcessedContextCount: &mainContexts,
+	}
+
+	payload, err := json.Marshal(efficiency)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(payload, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["prefilter_stage_context_count"] != float64(2) ||
+		body["blocking_gate_context_count"] != float64(1) ||
+		body["safe_skip_context_count"] != float64(1) ||
+		body["main_model_processed_context_count"] != float64(1) {
+		t.Fatalf("prefilter efficiency = %#v", body)
+	}
+}
+
 func TestCharterRuleReviewSerializesEligibilityPolicyReference(t *testing.T) {
 	review := CharterRuleReview{
 		Advisories: []CharterEligibilityAdvisory{{

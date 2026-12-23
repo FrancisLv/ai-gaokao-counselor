@@ -4379,6 +4379,55 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("shows complete clause context and source unit prefilter counts", async () => {
+    const payload = reviewPayload() as any;
+    payload.prefilter_efficiency = {
+      prefilter_mode: "ENABLED",
+      source_unit_count: 29,
+      prefilter_stage_count: 25,
+      prefilter_stage_context_count: 6,
+      blocking_gate_count: 8,
+      blocking_gate_context_count: 3,
+      safe_skip_count: 4,
+      safe_skip_context_count: 2,
+      main_model_processed_count: 21,
+      main_model_processed_context_count: 4,
+      main_model_batch_count: 2,
+      baseline_batch_count: 3,
+      prefilter_actual_cost_micro_usd: 12000,
+      main_model_actual_cost_micro_usd: 45000,
+      estimated_no_prefilter_main_cost_micro_usd: 68000,
+      estimated_net_saving_micro_usd: 11000,
+      estimate_status: "AVAILABLE",
+      estimate_unavailable_reason: "",
+    };
+    stubCharterRuleReviewFetch(payload);
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    await wrapper
+      .get('[data-testid="prefilter-efficiency-toggle"]')
+      .trigger("click");
+    const details = wrapper.get(
+      '[data-testid="prefilter-efficiency-details"]',
+    ).element;
+
+    expect(
+      prefilterEfficiencyMetric(details, "进入预筛阶段"),
+    ).toBe("6 条上下文 / 25 个来源单元");
+    expect(
+      prefilterEfficiencyMetric(details, "必须进主模型"),
+    ).toBe("3 条上下文 / 8 个来源单元");
+    expect(
+      prefilterEfficiencyMetric(details, "可安全跳过"),
+    ).toBe("2 条上下文 / 4 个来源单元");
+    expect(
+      prefilterEfficiencyMetric(details, "主模型处理"),
+    ).toBe("4 条上下文 / 21 个来源单元");
+    wrapper.unmount();
+  });
+
   it("collapses extraction run statistics again when switching batches", async () => {
     const first = reviewPayload() as any;
     first.prefilter_efficiency = {

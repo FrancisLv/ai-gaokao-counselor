@@ -14510,3 +14510,47 @@ rollout policy。
 
 审查修正后的验证：`make py-check py-test` 共 607 项通过、34 项真实库测试跳过；
 `make build check`、完整 `make test` 与 `git diff --check` 均通过。
+
+## 455. Ticket #123：预筛按完整条款上下文统一分流
+
+**日期与范围**：2026-12-23。实现 Ticket #123，在 `source-unit-v5` 中将预筛从逐来源
+单元改为完整条款上下文级路由；`source-unit-v4` 的逐来源单元预筛、当前 ACTIVE policy
+和历史批次保持不变。
+
+### 实现
+
+- 新增上下文级预筛请求/响应契约与 Prompt v5 / Schema v2：
+  - 输入 `clause_contexts_json`，包含稳定 `context_id`、完整条文、成员及其
+    `OPEN/LOCKED` 状态；
+  - 每个上下文只返回一个 `context_id` 路由结论，不允许逐来源单元返回；
+  - `state=LOCKED` 成员由确定性门禁处置，只读且不参与输出。
+- `source-unit-v5` 在主模型前先按完整条款上下文执行预筛：
+  - 上下文作为原子打包，不因 `prefilter_max_units_per_request` 拆开；
+  - 任一开放成员命中阻断级硬提示、上下文依赖、V1 范围边界、歧义或任一锁定规则/提醒时，
+    整条上下文强制 `EXTRACT`；
+  - 仅整条上下文无阻断且预筛高质量返回 `SAFE_SKIP` 时，全部开放来源单元写入
+    `NOT_RELEVANT` + 预筛来源；锁定的确定性成员保持原处置；
+  - 低置信、缺质量证明、影子模式、预筛模型不可用、超时或返回结构异常时均不回退为
+    安全跳过，全部开放内容进入主模型；
+  - 原因码不合法时只重试该完整上下文一次，重试仍不合法则失败关闭到主模型。
+- 预筛观察新增上下文身份字段（迁移 150）：
+  `clause_context_id`、`clause_context_grouping_version`、
+  `clause_context_text_sha256`；同上下文的开放成员共享路由决定，检查点保存并复用原决定。
+- 预筛效率摘要新增完整条款上下文计数字段：
+  `prefilter_stage_context_count`、`blocking_gate_context_count`、
+  `safe_skip_context_count`、`main_model_processed_context_count`。前端同时展示上下文数
+  与来源单元数；v4 缺少上下文计数时保持原来源单元展示。
+- worker 对 `source-unit-v5` 默认使用预筛 Prompt v5 / Schema v2，显式混用旧契约时
+  失败关闭；新预筛版本仍在 rollout policy 控制下，不改变当前 ACTIVE policy。
+
+### 验证
+
+- 新增预筛契约、适配器、上下文安全跳过、阻断强制主模型、低置信/缺证明/失败回退、
+  完整上下文批处理、原因码重试、检查点续跑及 v4 回归测试。
+- 新增 Go 效率摘要 JSON 合同与真实库上下文计数集成断言。
+- 前端新增双口径指标测试，确认 v4 旧 payload 的显示保持不变。
+- `make py-check py-test` 共 618 项通过，34 项真实库测试跳过；前端 257 项测试与生产
+  构建通过。
+- `make build check`、完整 `make test` 与 `git diff --check` 通过；Go 集成标签编译校验
+  同时通过。
+- 迁移 150 尚未应用到验收库，v5 rollout policy 尚未启用或部署。

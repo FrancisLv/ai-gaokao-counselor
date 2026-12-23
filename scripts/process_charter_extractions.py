@@ -78,6 +78,10 @@ from charter_rule_progress import (
 )
 from charter_rule_prefilter import (
     PREFILTER_MODE_DISABLED,
+    RULE_PREFILTER_PROMPT_VERSION_V5,
+    RULE_PREFILTER_ROUTE_VERSION,
+    RULE_PREFILTER_SCHEMA_VERSION_V2,
+    context_prefilter_contract_matches,
     validate_prefilter_mode,
 )
 from charter_rule_coverage_store import (
@@ -2243,6 +2247,32 @@ def process_charter_batch(
     uses_complete_clause_contexts = requires_complete_clause_contexts(
         selected_extraction.extraction_version
     )
+    resolved_prefilter_prompt_version = prefilter_prompt_version
+    resolved_prefilter_schema_version = prefilter_schema_version
+    resolved_prefilter_route_version = prefilter_route_version
+    if (
+        uses_complete_clause_contexts
+        and resolved_prefilter_mode != PREFILTER_MODE_DISABLED
+    ):
+        resolved_prefilter_prompt_version = (
+            resolved_prefilter_prompt_version
+            or RULE_PREFILTER_PROMPT_VERSION_V5
+        )
+        resolved_prefilter_schema_version = (
+            resolved_prefilter_schema_version
+            or RULE_PREFILTER_SCHEMA_VERSION_V2
+        )
+        resolved_prefilter_route_version = (
+            resolved_prefilter_route_version
+            or RULE_PREFILTER_ROUTE_VERSION
+        )
+        if not context_prefilter_contract_matches(
+            prompt_version=resolved_prefilter_prompt_version,
+            schema_version=resolved_prefilter_schema_version,
+        ):
+            raise ValueError(
+                "RULE_PREFILTER_CONTEXT_CONTRACT_MISMATCH"
+            )
     resolved_prompt_key = (
         SOURCE_UNIT_PROMPT_KEY
         if is_source_unit_extraction
@@ -2522,13 +2552,13 @@ def process_charter_batch(
                         batch_concurrency=resolved_batch_concurrency,
                         prefilter_mode=resolved_prefilter_mode,
                         prefilter_prompt_version=(
-                            prefilter_prompt_version
+                            resolved_prefilter_prompt_version
                         ),
                         prefilter_schema_version=(
-                            prefilter_schema_version
+                            resolved_prefilter_schema_version
                         ),
                         prefilter_route_version=(
-                            prefilter_route_version
+                            resolved_prefilter_route_version
                         ),
                         prefilter_attestation_id=(
                             prefilter_attestation_id

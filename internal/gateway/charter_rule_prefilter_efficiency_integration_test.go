@@ -22,6 +22,7 @@ type prefilterEfficiencySeedOptions struct {
 	ReviewableMainModelUnit         bool
 	OmitPrefilterObservations       bool
 	NewerPriceTableMissingMainModel bool
+	ContextClauseObservations       bool
 }
 
 type prefilterEfficiencySeed struct {
@@ -377,6 +378,7 @@ func seedPrefilterEfficiencyReview(
 		if !options.OmitPrefilterObservations {
 			observations := []struct {
 				unitID           string
+				contextID        string
 				proposedRoute    string
 				effectiveRoute   string
 				confidence       float64
@@ -384,22 +386,37 @@ func seedPrefilterEfficiencyReview(
 				safeSkipEligible bool
 				effectiveReason  string
 			}{
-				{unitIDs[0], "", "EXTRACT", 0, "", false, "HARD_CUE"},
-				{unitIDs[1], "SAFE_SKIP", "SAFE_SKIP", 0.99, "NO_ELIGIBILITY_CONTENT", true, ""},
-				{unitIDs[2], "EXTRACT", "EXTRACT", 0.97, "ELIGIBILITY_CONTENT", false, "MODEL_ROUTE_EXTRACT"},
+				{unitIDs[0], "", "", "EXTRACT", 0, "", false, "HARD_CUE"},
+				{unitIDs[1], "", "SAFE_SKIP", "SAFE_SKIP", 0.99, "NO_ELIGIBILITY_CONTENT", true, ""},
+				{unitIDs[2], "", "EXTRACT", "EXTRACT", 0.97, "ELIGIBILITY_CONTENT", false, "MODEL_ROUTE_EXTRACT"},
+			}
+			if options.ContextClauseObservations {
+				observations[0].contextID = "rcc_" + strings.Repeat("a", 24)
+				observations[1].contextID = "rcc_" + strings.Repeat("b", 24)
+				observations[2].contextID = "rcc_" + strings.Repeat("a", 24)
 			}
 			for _, observation := range observations {
+				groupingVersion := ""
+				var contextTextSHA256 any
+				if observation.contextID != "" {
+					groupingVersion = "complete-clause-context-v1"
+					contextTextSHA256 = strings.Repeat("e", 64)
+				}
 				if _, err := pool.Exec(ctx, `
 					INSERT INTO rule_extraction_prefilter_observation (
 						batch_id, unit_id, prefilter_policy_version,
 						prefilter_mode, prefilter_version,
 						prefilter_attestation_id, proposed_route,
 						effective_route, confidence, reason_code,
-						safe_skip_eligible, effective_reason
+						safe_skip_eligible, effective_reason,
+						clause_context_id,
+						clause_context_grouping_version,
+						clause_context_text_sha256
 					) VALUES (
 						$1::uuid, $2, $3, 'ENABLED',
 						'm8_rule_prefilter_units@v3/m8_rule_prefilter_units_v2@v1/rule-prefilter-deepseek-flash-v1',
-						$4, $5, $6, $7, $8, $9, $10
+						$4, $5, $6, $7, $8, $9, $10,
+						$11, $12, $13
 					)`,
 					batchID,
 					observation.unitID,
@@ -411,6 +428,9 @@ func seedPrefilterEfficiencyReview(
 					observation.reasonCode,
 					observation.safeSkipEligible,
 					observation.effectiveReason,
+					observation.contextID,
+					groupingVersion,
+					contextTextSHA256,
 				); err != nil {
 					t.Fatal(err)
 				}
@@ -803,6 +823,60 @@ func TestPostgresCharterRuleReviewDerivesPrefilterEfficiency(
 		*efficiency.EstimatedNetSavingMicroUSD != 9500 ||
 		efficiency.EstimateStatus != "AVAILABLE" {
 		t.Fatalf("cost estimate = %#v", efficiency)
+	}
+}
+
+func TestPostgresCharterRuleReviewDerivesContextPrefilterEfficiency(
+	t *testing.T,
+) {
+	dsn := strings.TrimSpace(os.Getenv("GATEWAY_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("GATEWAY_TEST_DSN 未设置")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	fixture := seedPrefilterEfficiencyReview(
+		t,
+		ctx,
+		pool,
+		prefilterEfficiencySeedOptions{
+			PrefilterMode:             "ENABLED",
+			WithCalls:                 true,
+			WithPrice:                 true,
+			ContextClauseObservations: true,
+		},
+	)
+	admin, err := NewPostgresAdmin(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := admin.GetCharterRuleReview(
+		ctx,
+		fixture.ReviewerID,
+		fixture.BatchID,
+		fixture.DocID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	efficiency := review.PrefilterEfficiency
+	if efficiency == nil ||
+		efficiency.PrefilterStageCount != 3 ||
+		efficiency.SafeSkipCount != 1 ||
+		efficiency.MainModelProcessedCount != 2 ||
+		efficiency.PrefilterStageContextCount == nil ||
+		*efficiency.PrefilterStageContextCount != 2 ||
+		efficiency.BlockingGateContextCount == nil ||
+		*efficiency.BlockingGateContextCount != 1 ||
+		efficiency.SafeSkipContextCount == nil ||
+		*efficiency.SafeSkipContextCount != 1 ||
+		efficiency.MainModelProcessedContextCount == nil ||
+		*efficiency.MainModelProcessedContextCount != 1 {
+		t.Fatalf("context counts = %#v", efficiency)
 	}
 }
 
