@@ -742,6 +742,27 @@ func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing
 				PolicyTitle:    "普通高等学校招生体检工作指导意见",
 				ReviewStatus:   "VERIFIED",
 			}},
+			ClauseContexts: []CharterClauseContext{{
+				ContextID:       "rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
+				GroupingVersion: CharterClauseContextGroupingVersion,
+				GroupingBasis:   CharterClauseContextBasisClauseGroup,
+				SourceSection:   "九、录取原则、规则及要求 > 13. 航空服务艺术与管理专业报考条件",
+				Start:           10,
+				End:             80,
+				Text:            "航空服务艺术与管理专业要求如下：",
+				TextSHA256:      strings.Repeat("a", 64),
+				LeadUnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+				Members: []CharterClauseContextMember{{
+					UnitID:        "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+					Start:         10,
+					End:           30,
+					RelativeStart: 0,
+					RelativeEnd:   20,
+					UnitType:      "ARTICLE",
+					UnitRole:      "BODY",
+					TextSHA256:    strings.Repeat("b", 64),
+				}},
+			}},
 		},
 	}
 	service := attachTestEmployeeIdentity(newServiceWithIdentity(
@@ -795,6 +816,14 @@ func TestCharterRuleReviewHTTPReturnsChineseReasonsAndAcceptsFeedback(t *testing
 			"missing prefilter efficiency should be omitted: %#v",
 			reviewPayload["prefilter_efficiency"],
 		)
+	}
+	contexts := reviewPayload["clause_contexts"].([]any)
+	if len(contexts) != 1 ||
+		contexts[0].(map[string]any)["context_id"] !=
+			"rcc_aaaaaaaaaaaaaaaaaaaaaaaa" ||
+		contexts[0].(map[string]any)["grouping_version"] !=
+			CharterClauseContextGroupingVersion {
+		t.Fatalf("clause contexts = %#v", reviewPayload["clause_contexts"])
 	}
 
 	body := []byte(`{

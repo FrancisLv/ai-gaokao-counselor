@@ -52,9 +52,11 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		"第二条 学校地址\n学校地址为湖南省长沙市。\n"
 	firstUnit := "第一条 外语要求\n英语专业限招英语语种考生。"
 	secondUnit := "第二条 学校地址\n学校地址为湖南省长沙市。"
+	firstByteStart := strings.Index(text, firstUnit)
+	firstStart := utf8.RuneCountInString(text[:firstByteStart])
 	secondByteStart := strings.Index(text, secondUnit)
 	secondStart := utf8.RuneCountInString(text[:secondByteStart])
-	firstUnitEnd := utf8.RuneCountInString(firstUnit)
+	firstUnitEnd := firstStart + utf8.RuneCountInString(firstUnit)
 	secondEnd := secondStart + utf8.RuneCountInString(secondUnit)
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO charter_revision (
@@ -259,7 +261,7 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		) VALUES
 			(
 				$1::uuid, $2, $3::uuid, $4, $5, 0,
-				'第一章 录取规则 > 第一条 外语要求', 0, $6,
+				'第一章 录取规则 > 第一条 外语要求', $18, $6,
 				$7, $8, 'ARTICLE', 'BODY', TRUE,
 				ARRAY['LIMITED_ENROLLMENT'], 'source-units-v1',
 				'hard-cues-v1', $14, $15, $16
@@ -288,6 +290,7 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 		structureSHA256,
 		CharterParseQualityPolicyVersion,
 		"pblk_"+strings.Repeat("c", 24),
+		firstStart,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -440,8 +443,15 @@ func TestPostgresCharterRuleReviewReturnsPersistedCoverage(t *testing.T) {
 	if len(review.Documents) != 2 ||
 		review.SelectedDocument.DocID != docID ||
 		len(review.SourceUnits) != 2 ||
+		len(review.ClauseContexts) != 2 ||
 		review.Coverage == nil {
 		t.Fatalf("review = %#v", review)
+	}
+	if review.ClauseContexts[0].LeadUnitID != unitOneID ||
+		len(review.ClauseContexts[0].Members) != 1 ||
+		review.ClauseContexts[1].LeadUnitID != unitTwoID ||
+		len(review.ClauseContexts[1].Members) != 1 {
+		t.Fatalf("clause contexts = %#v", review.ClauseContexts)
 	}
 	if review.ParseQuality.Status != CharterParseQualityWarning ||
 		review.ParseQuality.ArtifactID != "parsed-structure-v1" ||

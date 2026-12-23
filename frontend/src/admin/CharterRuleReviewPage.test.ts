@@ -5103,6 +5103,111 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("shows complete clause contexts as read-only extraction diagnostics", async () => {
+    const payload = reviewPayload() as any;
+    const contextText =
+      "13.航空服务艺术与管理专业报考条件\n（1）男生身高175厘米～185厘米；";
+    payload.clause_contexts = [
+      {
+        context_id: "rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
+        grouping_version: "complete-clause-context-v1",
+        grouping_basis: "CLAUSE_GROUP",
+        doc_id: payload.selected_document.doc_id,
+        source_section:
+          "九、录取原则、规则及要求 > 13. 航空服务艺术与管理专业报考条件",
+        start: 10,
+        end: 80,
+        text: contextText,
+        text_sha256: "a".repeat(64),
+        lead_unit_id: "rsu_title",
+        members: [
+          {
+            unit_id: "rsu_title",
+            start: 10,
+            end: 34,
+            relative_start: 0,
+            relative_end: 24,
+            unit_type: "ARTICLE",
+            unit_role: "BODY",
+            text_sha256: "b".repeat(64),
+          },
+          {
+            unit_id: "rsu_item_1",
+            start: 35,
+            end: 80,
+            relative_start: 25,
+            relative_end: 70,
+            unit_type: "ITEM",
+            unit_role: "BODY",
+            text_sha256: "c".repeat(64),
+          },
+        ],
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const panel = wrapper.get(
+      '[data-testid="charter-clause-context-panel"]',
+    );
+    expect(panel.text()).toContain("完整条款上下文");
+    expect(panel.text()).toContain("1 个上下文");
+    expect(panel.text()).toContain("complete-clause-context-v1");
+    expect(panel.text()).toContain("只读");
+    expect(panel.findAll("button")).toHaveLength(0);
+
+    const item = panel.get(
+      '[data-testid="charter-clause-context-item"]',
+    );
+    expect(item.text()).toContain(
+      "九、录取原则、规则及要求 > 13. 航空服务艺术与管理专业报考条件",
+    );
+    expect(item.text()).toContain("显式条款结构");
+    expect(item.text()).toContain(contextText);
+    expect(item.text()).toContain("2 个来源单元");
+
+    const members = item.findAll(
+      '[data-testid="charter-clause-context-member"]',
+    );
+    expect(members).toHaveLength(2);
+    expect(members[0].text()).toContain("rsu_title");
+    expect(members[0].text()).toContain("原文字符 10–34");
+    expect(members[0].text()).toContain("上下文内 0–24");
+    expect(members[1].text()).toContain("rsu_item_1");
+    expect(members[1].text()).toContain("原文字符 35–80");
+    expect(members[1].text()).toContain("上下文内 25–70");
+    wrapper.unmount();
+  });
+
   it("lists extracting, review-ready and reviewing batches", async () => {
     const requestedStatuses: string[] = [];
     const batches = [

@@ -59,6 +59,74 @@ func TestCharterRuleReviewSerializesEvidenceAndValidity(t *testing.T) {
 	}
 }
 
+func TestCharterRuleReviewSerializesClauseContexts(t *testing.T) {
+	review := CharterRuleReview{
+		ClauseContexts: []CharterClauseContext{{
+			ContextID:       "rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
+			GroupingVersion: CharterClauseContextGroupingVersion,
+			GroupingBasis:   CharterClauseContextBasisClauseGroup,
+			DocID:           "charter:00000000-0000-0000-0000-000000000001",
+			SourceSection:   "九、录取原则、规则及要求 > 13. 航空服务艺术与管理专业报考条件",
+			Start:           10,
+			End:             80,
+			Text:            "13.航空服务艺术与管理专业报考条件\n（1）男生身高175厘米～185厘米；",
+			TextSHA256:      strings.Repeat("a", 64),
+			LeadUnitID:      "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			Members: []CharterClauseContextMember{
+				{
+					UnitID:        "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+					Start:         10,
+					End:           34,
+					RelativeStart: 0,
+					RelativeEnd:   24,
+					UnitType:      "ARTICLE",
+					UnitRole:      "BODY",
+					TextSHA256:    strings.Repeat("b", 64),
+				},
+				{
+					UnitID:        "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+					Start:         35,
+					End:           80,
+					RelativeStart: 25,
+					RelativeEnd:   70,
+					UnitType:      "ITEM",
+					UnitRole:      "BODY",
+					TextSHA256:    strings.Repeat("c", 64),
+				},
+			},
+		}},
+	}
+
+	payload, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(payload, &body); err != nil {
+		t.Fatal(err)
+	}
+	contexts, ok := body["clause_contexts"].([]any)
+	if !ok || len(contexts) != 1 {
+		t.Fatalf("clause_contexts = %#v", body["clause_contexts"])
+	}
+	context := contexts[0].(map[string]any)
+	if context["context_id"] != "rcc_aaaaaaaaaaaaaaaaaaaaaaaa" ||
+		context["grouping_version"] != CharterClauseContextGroupingVersion ||
+		context["grouping_basis"] != CharterClauseContextBasisClauseGroup ||
+		context["lead_unit_id"] != "rsu_aaaaaaaaaaaaaaaaaaaaaaaa" ||
+		context["start"] != float64(10) ||
+		context["end"] != float64(80) {
+		t.Fatalf("context = %#v", context)
+	}
+	members := context["members"].([]any)
+	member := members[1].(map[string]any)
+	if member["unit_id"] != "rsu_bbbbbbbbbbbbbbbbbbbbbbbb" ||
+		member["relative_start"] != float64(25) ||
+		member["relative_end"] != float64(70) {
+		t.Fatalf("member = %#v", member)
+	}
+}
+
 func TestCharterRuleReviewSerializesEligibilityPolicyReference(t *testing.T) {
 	review := CharterRuleReview{
 		Advisories: []CharterEligibilityAdvisory{{

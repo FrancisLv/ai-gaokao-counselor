@@ -411,6 +411,7 @@ type CharterRuleReview struct {
 	Advisories                []CharterEligibilityAdvisory      `json:"advisories"`
 	GlobalHealthPrerequisites []CharterGlobalHealthPrerequisite `json:"global_health_prerequisites"`
 	SourceUnits               []CharterRuleReviewSourceUnit     `json:"source_units"`
+	ClauseContexts            []CharterClauseContext            `json:"clause_contexts"`
 	Coverage                  *CharterRuleReviewCoverage        `json:"coverage"`
 	PrefilterEfficiency       *CharterRulePrefilterEfficiency   `json:"prefilter_efficiency,omitempty"`
 	Feedbacks                 []CharterRuleReviewFeedback       `json:"feedbacks"`
@@ -1492,6 +1493,14 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 	if err != nil {
 		return CharterRuleReview{}, err
 	}
+	clauseContexts, err := BuildCharterClauseContexts(
+		revisionID,
+		fullText,
+		sourceUnits,
+	)
+	if err != nil {
+		return CharterRuleReview{}, err
+	}
 	advisories, err := loadCharterEligibilityAdvisories(
 		ctx,
 		p.pool,
@@ -1641,6 +1650,7 @@ func (p *PostgresAdmin) GetCharterRuleReview(
 		Advisories:                advisories,
 		GlobalHealthPrerequisites: globalHealthPrerequisites,
 		SourceUnits:               sourceUnits,
+		ClauseContexts:            clauseContexts,
 		Coverage:                  coverage,
 		PrefilterEfficiency:       prefilterEfficiency,
 		Feedbacks:                 feedbacks,

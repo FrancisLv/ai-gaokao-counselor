@@ -32,6 +32,7 @@ import type {
   AdminCharterRuleSetProvinceReadiness,
   AdminCharterRuleSetReadiness,
   AdminSession,
+  CharterClauseContext,
   CharterParseDiagnostic,
   CharterAdvisoryResolutionCase,
   CharterEligibilityAdvisory,
@@ -496,6 +497,12 @@ function articleLabelFromSection(sectionPath: string): string {
 }
 
 const coverage = computed(() => review.value?.coverage ?? null);
+const clauseContexts = computed<CharterClauseContext[]>(
+  () => review.value?.clause_contexts ?? [],
+);
+const clauseContextGroupingVersion = computed(
+  () => clauseContexts.value[0]?.grouping_version ?? "",
+);
 const prefilterEfficiency = computed(
   () => review.value?.prefilter_efficiency ?? null,
 );
@@ -3122,6 +3129,38 @@ function parseDiagnosticSeverityLabel(severity: string): string {
   );
 }
 
+function clauseContextBasisLabel(basis: string): string {
+  return (
+    {
+      CLAUSE_GROUP: "显式条款结构",
+      LEAD_IN_ITEMS: "引导语与编号子项",
+      SINGLETON: "单一段落",
+      TABLE_ROW: "表格行",
+    }[basis] ?? "上下文结构"
+  );
+}
+
+function clauseContextUnitTypeLabel(unitType: string): string {
+  return (
+    {
+      ARTICLE: "条款",
+      ITEM: "编号子项",
+      PARAGRAPH: "段落",
+      TABLE_ROW: "表格行",
+    }[unitType] ?? "来源单元"
+  );
+}
+
+function clauseContextUnitRoleLabel(role: string): string {
+  return (
+    {
+      BODY: "正文",
+      INTRODUCTION: "引导语",
+      CONTEXT: "上下文",
+    }[role] ?? "正文"
+  );
+}
+
 function parseDiagnosticLocation(
   diagnostic: CharterParseDiagnostic,
 ): string {
@@ -3731,6 +3770,84 @@ function parseDiagnosticLocation(
               : "当前筛选没有解析诊断。"
           }}
         </p>
+      </div>
+    </details>
+
+    <details
+      v-if="review && clauseContexts.length"
+      class="admin-panel charter-clause-context-panel"
+      data-testid="charter-clause-context-panel"
+    >
+      <summary class="charter-panel-header charter-details-summary">
+        <div>
+          <span class="panel-kicker">抽取上下文诊断</span>
+          <h2>完整条款上下文</h2>
+          <p>
+            只读核对模型将合并的条款范围；不改变来源单元覆盖与审核结论。
+          </p>
+        </div>
+        <span class="admin-chip" data-tone="info">
+          {{ clauseContexts.length }} 个上下文
+        </span>
+      </summary>
+      <div class="charter-clause-context-meta">
+        <span>
+          分组版本
+          <code>{{ clauseContextGroupingVersion || "未知" }}</code>
+        </span>
+        <span>上下文用于理解完整条款，覆盖账本仍按来源单元计算。</span>
+      </div>
+      <div class="charter-clause-context-list">
+        <article
+          v-for="context in clauseContexts"
+          :key="context.context_id"
+          class="charter-clause-context-item"
+          data-testid="charter-clause-context-item"
+        >
+          <header>
+            <div>
+              <strong>{{ context.source_section || "招生章程" }}</strong>
+              <small>{{ context.context_id }}</small>
+            </div>
+            <div class="charter-clause-context-markers">
+              <span class="admin-chip">
+                {{ clauseContextBasisLabel(context.grouping_basis) }}
+              </span>
+              <span>{{ context.members.length }} 个来源单元</span>
+            </div>
+          </header>
+          <pre class="charter-clause-context-text">{{ context.text }}</pre>
+          <small class="charter-clause-context-range">
+            原文字符 {{ context.start }}–{{ context.end }}
+          </small>
+          <details class="technical-details compact-details">
+            <summary>
+              查看 {{ context.members.length }} 个成员来源单元
+            </summary>
+            <ol class="charter-clause-context-members">
+              <li
+                v-for="(member, memberIndex) in context.members"
+                :key="member.unit_id"
+                data-testid="charter-clause-context-member"
+              >
+                <span>{{ memberIndex + 1 }}.</span>
+                <code>{{ member.unit_id }}</code>
+                <span>
+                  {{ clauseContextUnitTypeLabel(member.unit_type) }} ·
+                  {{ clauseContextUnitRoleLabel(member.unit_role) }}
+                </span>
+                <span>
+                  原文字符 {{ member.start }}–{{ member.end }}
+                </span>
+                <span>
+                  上下文内 {{ member.relative_start }}–{{
+                    member.relative_end
+                  }}
+                </span>
+              </li>
+            </ol>
+          </details>
+        </article>
       </div>
     </details>
 

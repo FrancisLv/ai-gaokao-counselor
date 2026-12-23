@@ -1721,6 +1721,36 @@ export interface CharterRulePrefilterTrace {
   prefilter_effective_reason?: string;
 }
 
+export interface CharterClauseContextMember {
+  unit_id: string;
+  start: number;
+  end: number;
+  relative_start: number;
+  relative_end: number;
+  unit_type: "ARTICLE" | "ITEM" | "PARAGRAPH" | "TABLE_ROW" | string;
+  unit_role: string;
+  text_sha256: string;
+}
+
+export interface CharterClauseContext {
+  context_id: string;
+  grouping_version: string;
+  grouping_basis:
+    | "CLAUSE_GROUP"
+    | "LEAD_IN_ITEMS"
+    | "SINGLETON"
+    | "TABLE_ROW"
+    | string;
+  doc_id: string;
+  source_section: string;
+  start: number;
+  end: number;
+  text: string;
+  text_sha256: string;
+  lead_unit_id: string;
+  members: CharterClauseContextMember[];
+}
+
 export interface CharterRuleReviewSourceUnit
   extends CharterRulePrefilterTrace {
   doc_id?: string;
@@ -2001,6 +2031,7 @@ export interface CharterRuleReview {
   advisories?: CharterEligibilityAdvisory[];
   global_health_prerequisites?: CharterGlobalHealthPrerequisite[];
   source_units: CharterRuleReviewSourceUnit[];
+  clause_contexts?: CharterClauseContext[];
   coverage: CharterRuleReviewCoverage | null;
   prefilter_efficiency?: CharterRulePrefilterEfficiency | null;
   feedbacks: CharterRuleReviewFeedback[];
