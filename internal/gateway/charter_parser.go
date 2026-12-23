@@ -93,7 +93,7 @@ func parseCharterPDF(content []byte) (CharterParseResult, error) {
 	blocks, furniture, diagnostics := charterPDFBodyAndFurniture(lines)
 	structure := buildCharterStructure(
 		"PDF",
-		CharterParserIdentity{Name: "charter-pdf", Version: "5"},
+		CharterParserIdentity{Name: "charter-pdf", Version: "6"},
 		blocks,
 		furniture,
 		diagnostics,
@@ -470,7 +470,7 @@ func parseCharterHTML(content []byte) (CharterParseResult, error) {
 	walk(document, 0)
 	structure := buildCharterStructure(
 		"HTML",
-		CharterParserIdentity{Name: "charter-html", Version: "5"},
+		CharterParserIdentity{Name: "charter-html", Version: "6"},
 		blocks,
 		furniture,
 		diagnostics,
@@ -794,7 +794,7 @@ func charterParseStructuredText(value string, format string) CharterParseResult 
 		format,
 		CharterParserIdentity{
 			Name:    "charter-" + strings.ToLower(format),
-			Version: "7",
+			Version: "8",
 		},
 		blocks,
 		nil,

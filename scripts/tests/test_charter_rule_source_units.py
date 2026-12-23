@@ -121,6 +121,96 @@ class CharterRuleSourceUnitTests(unittest.TestCase):
             units["pblk_admission_clause"].clause_group_id,
         )
 
+    def test_conventional_subsections_keep_same_article_number_separate(
+        self,
+    ) -> None:
+        first = "1.严重心脏病、心肌病、高血压病。"
+        second = "1.轻度色觉异常（俗称色弱）不能录取。"
+        text = (
+            "十、考生体检要求\n"
+            "（一）患有下列疾病者，学校不予录取\n"
+            f"{first}\n"
+            "（二）患有下列疾病者，学校有关专业不予录取\n"
+            f"{second}\n"
+        )
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            section: list[str],
+        ) -> dict:
+            start = text.index(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "section_path": section,
+                "article_label": "1.",
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "8"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": [
+                block(
+                    "pblk_first",
+                    0,
+                    first,
+                    [
+                        "十、考生体检要求",
+                        "（一）患有下列疾病者，学校不予录取",
+                        "1.",
+                    ],
+                ),
+                block(
+                    "pblk_second",
+                    1,
+                    second,
+                    [
+                        "十、考生体检要求",
+                        "（二）患有下列疾病者，学校有关专业不予录取",
+                        "1.",
+                    ],
+                ),
+            ],
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        result = MODULE.enumerate_rule_source_units(
+            revision_id="revision-conventional-subsections",
+            text=text,
+            structure=structure,
+        )
+
+        units = {unit.structure_block_id: unit for unit in result.units}
+        self.assertEqual(len(units), 2)
+        self.assertNotEqual(
+            units["pblk_first"].clause_group_id,
+            units["pblk_second"].clause_group_id,
+        )
+        self.assertEqual(
+            units["pblk_first"].source_section,
+            "十、考生体检要求 > （一）患有下列疾病者，学校不予录取 > 1.",
+        )
+        self.assertEqual(
+            units["pblk_second"].source_section,
+            "十、考生体检要求 > （二）患有下列疾病者，学校有关专业不予录取 > 1.",
+        )
+
     def test_enumerates_stable_articles_and_items_without_context_bleed(
         self,
     ) -> None:
