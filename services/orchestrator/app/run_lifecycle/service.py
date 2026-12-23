@@ -8310,12 +8310,14 @@ class RunLifecycle:
             await conn.execute(
                 """
                 SELECT rr.result_version, rr.run_id, rr.result_kind,
+                       rr.release_id AS parent_release_id,
                        rr.payload, rr.confirmed_profile_version,
                        rr.data_revision_set_id,
                        r.session_id, r.principal_id,
                        state.status AS result_state,
                        gate.artifact_json AS eligibility_artifact,
                        gate.release_id AS gate_release_id,
+                       gate.applicable_as_of AS gate_applicable_as_of,
                        gate.confirmed_profile_version
                            AS gate_profile_version
                 FROM run_result rr
@@ -8343,6 +8345,10 @@ class RunLifecycle:
             raise RunLifecycleError("PARENT_RESULT_FORBIDDEN")
         if parent["result_kind"] != "V1_FORMAL":
             raise RunLifecycleError("PARENT_RESULT_INVALID")
+        if parent["parent_release_id"] != row["release_id"]:
+            raise RunLifecycleError(
+                "PARENT_RESULT_RELEASE_MISMATCH"
+            )
         if parent["result_state"] not in (None, "ACTIVE"):
             raise RunLifecycleError("PARENT_RESULT_STALE")
 
@@ -8364,6 +8370,7 @@ class RunLifecycle:
         result_version = uuid4()
         parent_payload = dict(parent["payload"] or {})
         eligibility_artifact = None
+        applicable_as_of = None
         if (
             parent["eligibility_artifact"] is not None
             and parent["gate_release_id"] == row["release_id"]
@@ -8383,13 +8390,21 @@ class RunLifecycle:
             eligibility_artifact = dict(
                 parent["eligibility_artifact"]
             )
+        if (
+            parent["gate_applicable_as_of"] is not None
+            and parent["gate_release_id"] == row["release_id"]
+            and parent["gate_profile_version"]
+            == parent["confirmed_profile_version"]
+        ):
+            applicable_as_of = parent["gate_applicable_as_of"]
         try:
             scope = await self._report_explanation_scope(
                 conn,
                 parent["confirmed_profile_version"],
             )
             outcome = await ReportExplanationAgent(
-                self._report_explanation_model
+                self._report_explanation_model,
+                policy_retriever=self._policy_retriever,
             ).explain(
                 result_version=result_version,
                 parent_result_version=parent_result_version,
@@ -8401,6 +8416,7 @@ class RunLifecycle:
                 parent_payload=parent_payload,
                 scope=scope,
                 eligibility_artifact=eligibility_artifact,
+                applicable_as_of=applicable_as_of,
             )
             result_payload = outcome.payload
         except Exception as exc:

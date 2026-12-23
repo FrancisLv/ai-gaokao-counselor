@@ -389,6 +389,8 @@ class ReportExplanationCitationView:
     release_id: str
     content_sha256: str
     excerpt: str = ""
+    applicable_candidate_refs: tuple[str, ...] = ()
+    applicable_candidate_labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

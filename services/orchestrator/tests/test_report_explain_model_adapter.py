@@ -99,7 +99,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         )
         self.assertEqual(
             plan_request.prompt_template_version,
-            "v2",
+            "v3",
         )
         self.assertEqual(
             plan_request.response_schema_key,
@@ -107,7 +107,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         )
         self.assertEqual(
             plan_request.response_schema_version,
-            "v2",
+            "v3",
         )
         self.assertEqual(
             plan_request.logical_call_id,
@@ -123,6 +123,14 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         )
         self.assertIn(
             "get_report_overview",
+            plan_request.prompt_variables["available_tools_json"],
+        )
+        self.assertIn(
+            "search_bound_policy",
+            plan_request.prompt_variables["available_tools_json"],
+        )
+        self.assertIn(
+            "get_evidence_detail",
             plan_request.prompt_variables["available_tools_json"],
         )
         self.assertEqual(

@@ -35,7 +35,7 @@ class ReportExplainSeedTests(unittest.TestCase):
             "m5b_report_explain_answer",
         )
 
-    def test_plan_contract_whitelists_overview_and_candidate_tools(self) -> None:
+    def test_plan_contract_whitelists_report_explain_tools(self) -> None:
         schema = CONTRACT.plan_schema()
         tool_schema = schema["properties"]["tool_calls"]["items"]
 
@@ -49,6 +49,8 @@ class ReportExplainSeedTests(unittest.TestCase):
             [
                 "get_report_overview",
                 "get_candidate_explanation_bundle",
+                "search_bound_policy",
+                "get_evidence_detail",
             ],
         )
         self.assertEqual(
@@ -63,8 +65,19 @@ class ReportExplainSeedTests(unittest.TestCase):
             "candidate_ref",
             tool_schema["properties"]["arguments"]["properties"],
         )
-        self.assertEqual(CONTRACT.PLAN_PROMPT_VERSION, "v2")
-        self.assertEqual(CONTRACT.PLAN_SCHEMA_VERSION, "v2")
+        self.assertIn(
+            "query_text",
+            tool_schema["properties"]["arguments"]["properties"],
+        )
+        evidence_ids = tool_schema["properties"]["arguments"][
+            "properties"
+        ]["evidence_ids"]
+        self.assertEqual(evidence_ids["minItems"], 1)
+        self.assertEqual(evidence_ids["maxItems"], 3)
+        self.assertEqual(CONTRACT.MAX_POLICY_EVIDENCE, 5)
+        self.assertEqual(CONTRACT.MAX_EVIDENCE_DETAIL, 3)
+        self.assertEqual(CONTRACT.PLAN_PROMPT_VERSION, "v3")
+        self.assertEqual(CONTRACT.PLAN_SCHEMA_VERSION, "v3")
         self.assertIn(
             "candidate_context_json",
             CONTRACT.PLAN_USER,

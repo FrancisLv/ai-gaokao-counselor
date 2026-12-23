@@ -604,13 +604,16 @@ message 不得拼接供应商原始正文。
 | 项 | 值／行为 |
 | --- | --- |
 | 角色 | `report_explain` |
-| 规划 Prompt/Schema | `m5b_report_explain_plan@v2` / `m5b_report_explain_plan_v1@v2`；提供白名单工具、候选解析结果和当前轮次 |
-| 回答 Prompt/Schema | `m5b_report_explain_answer` / `m5b_report_explain_answer_v1`；事实槽位只能引用报告事实 |
+| 规划 Prompt/Schema | `m5b_report_explain_plan@v3` / `m5b_report_explain_plan_v1@v3`；提供四个白名单只读工具、候选解析结果和当前轮次 |
+| 回答 Prompt/Schema | `m5b_report_explain_answer` / `m5b_report_explain_answer_v1`；事实槽位只能引用报告事实或本轮已注册证据原文 |
 | 数据分类 | `PRINCIPAL_DATA`；只发送用户问题、最小报告事实与工具结果，不发送敏感资格或健康信息 |
 | logical call ID | 规划：`report-explain:{run_id}:plan:{round_no}`；回答：`report-explain:{run_id}:answer` |
-| 工具边界 | 仅允许 `get_report_overview` 与 `get_candidate_explanation_bundle`；最多两轮工具决策、六次不重复调用 |
+| 工具边界 | 仅允许 `get_report_overview`、`get_candidate_explanation_bundle`、`search_bound_policy` 与 `get_evidence_detail`；最多两轮工具决策、六次不重复调用 |
 | 候选绑定 | 候选由确定性解析唯一绑定；候选工具只能使用已解析的 `candidate_ref`；歧义或无匹配时直接返回澄清 |
-| 失败 | 角色/路由/Prompt/Schema 未注册、模型不可用、超时、输出越界或工具计划非法时退出模型路径，持久化明确降级的确定性解释 |
+| 政策检索 | `search_bound_policy` 只接受 `query_text`，服务端硬绑定父报告 `release_id`、省份、报考年、科类、批次和已解析候选学校；最多返回五条有效证据，范围不匹配或跨 release 证据一律过滤 |
+| 证据详情 | `get_evidence_detail` 只接受一至三个 `evidence_id`，且只能读取当前报告或本轮绑定检索已命中的注册证据；未知、重复或跨 release 标识失败关闭 |
+| 无证据与降级 | 没有有效证据、范围不匹配时返回 `INSUFFICIENT_EVIDENCE`，不让模型补写政策结论；检索不可用或模型越界时返回带稳定原因的降级证据不足结果 |
+| 失败 | 角色/路由/Prompt/Schema 未注册、模型不可用、超时、输出越界或工具计划非法时退出模型路径；政策问题持久化为证据不足或明确限制，普通报告问题继续使用确定性降级解释 |
 
 `seed_llm_release.py` 为 release 注册 `report_explain` 路由、上述 Prompt/Schema 和最小
 `PRINCIPAL_DATA` 允许范围；模型 key 仍只存在于 LLM Gateway。

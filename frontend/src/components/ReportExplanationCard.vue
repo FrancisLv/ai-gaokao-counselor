@@ -128,25 +128,24 @@ function blockLabel(kind: ReportExplanationBlock["kind"]): string {
       >
         <summary>{{ citation.label || "查看证据" }}</summary>
         <dl>
-          <template v-if="citation.evidenceType">
-            <dt>类型</dt>
-            <dd>{{ citation.evidenceType }}</dd>
+          <template
+            v-if="
+              citation.applicableCandidateLabels &&
+              citation.applicableCandidateLabels.length
+            "
+          >
+            <dt>适用候选</dt>
+            <dd>
+              {{ citation.applicableCandidateLabels.join("、") }}
+            </dd>
           </template>
           <template v-if="citation.sectionPath">
             <dt>定位</dt>
             <dd>{{ citation.sectionPath }}</dd>
           </template>
-          <template v-if="citation.sourceUri">
-            <dt>来源</dt>
-            <dd>{{ citation.sourceUri }}</dd>
-          </template>
           <template v-if="citation.releaseId">
             <dt>release</dt>
             <dd>{{ citation.releaseId }}</dd>
-          </template>
-          <template v-if="citation.contentSha256">
-            <dt>内容哈希</dt>
-            <dd>{{ citation.contentSha256.slice(0, 12) }}…</dd>
           </template>
         </dl>
         <p

@@ -14840,3 +14840,51 @@ LangGraph 子图。只解释当前正式报告的范围、冲稳保结构、候�
   契约同时包含概览与候选工具。
 - 前端 264 项测试与 Vite 生产构建通过；Go `make build`、`make check test` 通过；
   `git diff --check` 通过。
+
+## 462. Ticket #117：关联章程证据、引用卡与无证据拒答
+
+**日期与范围**：2026-12-23。实现 Ticket #117，在报告解释 Agent 中增加
+`search_bound_policy` 与 `get_evidence_detail` 两个只读工具，为当前已解析候选检索
+当前父报告绑定范围内的已发布章程证据，并返回可展开的引用卡。本票不做跨轮追问、
+会话顺序或方案修订。
+
+### 实现
+
+- 规划 Prompt/Schema 升级到 v3，白名单扩展为四个只读工具。`search_bound_policy`
+  只接受 `query_text`，服务端硬绑定父报告 `release_id`、省份、报考年、科类、批次
+  和已解析候选的院校代码，检索固定使用 `top_k=5`、`pool_k=20` 和
+  `hybrid` 模式。
+- 检索结果经过二次确定性校验：`evidence.release_id`、`document.release_id`、
+  学校范围、适用省份/科类/批次和报考年全部匹配才可注册；当
+  `run_formal_gate_artifact.applicable_as_of` 与报考年相同时再按该时点核验，
+  避免历史回放报告因当前生成日期误拒 2025 年章程。跨 release、跨校、跨年或范围不
+  匹配的证据一律过滤，不发布为引用。
+- 新增 run 内证据注册表，只登记父报告当前 release 的 citations 和本轮绑定检索命中
+  的 policy evidence。`get_evidence_detail` 只接受一至三个不重复
+  `evidence_id`，不访问数据库；未知、超额、重复或跨 release 标识失败关闭。
+- 政策证据使用 `policy.evidence.<evidence_id>.source` 事实槽位，由服务端渲染固定
+  原文摘录；引用卡携带来源标题、章节定位、release、摘要和适用候选。模型不能改写
+  原文、补造政策或在没有引用政策事实时声称已回答政策问题。
+- 政策问题必须发生绑定检索。无证据或范围不匹配时返回 `INSUFFICIENT_EVIDENCE`；
+  检索不可用、模型越界或引用未注册证据时返回带稳定原因的降级证据不足结果，不调用
+  回答模型补写政策结论。检索仅部分能力降级但仍有有效证据时，正常回答并显示用户可读
+  限制说明。
+- 政策原文按数据处理。服务端在最终渲染后再次检查正向录取保证表述，政策原文中的
+  Prompt Injection 不能绕过保证、数字、资格结论、候选身份和事实引用校验。
+- Proto 以兼容字段扩展引用卡 `applicable_candidate_refs` /
+  `applicable_candidate_labels`；前端展开卡展示标题、定位、release、原文摘录和适用
+  候选，不展示内部类型枚举、内容哈希或原始存储 URI。
+- 整个链路保持只读：不创建 `REVISE_PLAN`，不修改父报告、候选、资格、顺序、概率或
+  志愿表；继续不新增数据库表和迁移。
+
+### 验证
+
+- `make py-check py-test`：677 项通过，35 项真实库用例按离线模式跳过。
+- 独立测试库 `ai_gaokao_ticket117_test`：报告后对话、gRPC 传输、结构化解释契约和
+  LLM adapter 共 54 项通过，覆盖同校不同年、错误省份/科类/批次/学校、跨 release、
+  证据五条上限、详情三条上限、无证据、检索不可用、部分降级、Prompt Injection、
+  未知证据和只读边界。
+- `scripts/tests/test_seed_llm_release_report_explain.py`：4 项通过，验证 v3 规划
+  契约与四个只读工具白名单。
+- 前端 264 项测试与 Vite 生产构建通过；Go `make build`、`make check test` 通过；
+  `git diff --check` 通过。

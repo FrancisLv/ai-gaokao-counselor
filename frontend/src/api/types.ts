@@ -511,6 +511,8 @@ export interface ReportExplanationCitation {
   releaseId: string;
   contentSha256: string;
   excerpt?: string;
+  applicableCandidateRefs?: string[];
+  applicableCandidateLabels?: string[];
 }
 
 export interface ReportExplanationAction {
