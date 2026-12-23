@@ -301,6 +301,12 @@ def load_batch_shadow_snapshot(
         ).fetchone()
         if batch_row is None:
             raise ValueError("CHARTER_RULE_SHADOW_BATCH_NOT_FOUND")
+        batch_status = str(batch_row["status"] or "")
+        if batch_status != "REVIEW_READY":
+            raise ValueError(
+                "CHARTER_RULE_SHADOW_BATCH_NOT_READY:"
+                + batch_status
+            )
         extraction_version = str(
             batch_row["policy_extraction_version"]
             or batch_row["checkpoint_extraction_version"]
@@ -443,7 +449,7 @@ def load_batch_shadow_snapshot(
             for row in conn.execute(
                 """
                 SELECT DISTINCT
-                       unit.revision_id::text,
+                       unit.revision_id::text AS revision_id,
                        artifact.text_content
                 FROM rule_source_unit unit
                 JOIN charter_processing_artifact artifact
@@ -451,7 +457,7 @@ def load_batch_shadow_snapshot(
                  AND artifact.artifact_kind = 'PARSED_TEXT'
                  AND artifact.artifact_id = 'parsed-text-v1'
                 WHERE unit.batch_id = %s::uuid
-                ORDER BY unit.revision_id
+                ORDER BY revision_id
                 """,
                 (normalized_batch_id,),
             ).fetchall()

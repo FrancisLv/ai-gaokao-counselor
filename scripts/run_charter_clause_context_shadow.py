@@ -83,6 +83,23 @@ def _summary_batch_id(
     return batch_id
 
 
+def _require_successful_summary(
+    summary: Mapping[str, Any],
+    *,
+    role: str,
+) -> None:
+    result = summary.get("result")
+    failures = (
+        result.get("failures") or ()
+        if isinstance(result, Mapping)
+        else ()
+    )
+    if failures:
+        raise ValueError(
+            f"CHARTER_RULE_SHADOW_{role.upper()}_FAILED"
+        )
+
+
 def run_clause_context_shadow_pair(
     dsn: str,
     *,
@@ -157,6 +174,15 @@ def run_clause_context_shadow_pair(
             policy_version=shadow_version,
             created_by=created_by,
         )
+    )
+    if baseline_version:
+        _require_successful_summary(
+            baseline_summary,
+            role="BASELINE",
+        )
+    _require_successful_summary(
+        shadow_summary,
+        role="CANDIDATE",
     )
 
     with connect(dsn, row_factory=dict_row) as conn:

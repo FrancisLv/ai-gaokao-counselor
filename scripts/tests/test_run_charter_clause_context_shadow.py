@@ -486,6 +486,87 @@ class RunCharterClauseContextShadowTests(unittest.TestCase):
             shadow_batch_id,
         )
 
+    def test_runner_stops_before_report_when_candidate_batch_fails(
+        self,
+    ) -> None:
+        active = {
+            "policy_version": "current-active",
+            "mode": "SOURCE_UNIT",
+            "status": "ACTIVE",
+        }
+        shadow = _shadow_policy(
+            version="shadow-v5",
+            extraction_version="source-unit-v5",
+            prompt_version="v14",
+            prefilter_prompt_version="v5",
+            prefilter_schema_version="v2",
+        )
+
+        class Cursor:
+            def __init__(self, row):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class Connection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, sql, params=None):
+                if "to_jsonb(policy) AS payload" in sql:
+                    return Cursor({"payload": active})
+                if "WHERE policy_version = %s" in sql:
+                    return Cursor(shadow)
+                raise AssertionError(sql)
+
+        baseline_batch_id = (
+            "00000000-0000-0000-0000-000000000001"
+        )
+        loaded: list[str] = []
+
+        def batch_runner(_dsn, **_kwargs):
+            return {
+                "batch_id": (
+                    "00000000-0000-0000-0000-000000000002"
+                ),
+                "result": {
+                    "failures": [
+                        {
+                            "code": "FAILED_PRECONDITION",
+                            "message": "sensitive input",
+                        }
+                    ]
+                },
+            }
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_CANDIDATE_FAILED",
+        ):
+            MODULE.run_clause_context_shadow_pair(
+                "postgresql://test",
+                llm_gateway="127.0.0.1:9001",
+                config_release_id="rel-test",
+                import_id="shadow_import",
+                baseline_batch_id=baseline_batch_id,
+                shadow_policy_version="shadow-v5",
+                created_by="tester",
+                batch_runner=batch_runner,
+                snapshot_loader=lambda _dsn, batch_id: (
+                    loaded.append(batch_id)
+                    or _snapshot(
+                        batch_id=batch_id,
+                        extraction_version="source-unit-v5",
+                    )
+                ),
+                connection_factory=lambda *_args, **_kwargs: Connection(),
+            )
+        self.assertEqual(loaded, [])
+
 
 if __name__ == "__main__":
     unittest.main()
