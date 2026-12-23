@@ -1,0 +1,64 @@
+{
+  "release_id": "rel_report_explain_eval_fixture_v1",
+  "profile_version": "00000000-0000-0000-0000-000000000001",
+  "verifier_version": "evidence-verifier-v1",
+  "applicable_as_of": "2025-06-01",
+  "algorithm_config_version": "algorithm-config-v1",
+  "algorithm_config_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+  "qualification": {
+    "status": "COMPLETE",
+    "coverage": [
+      {
+        "rule_type": "SUBJECT_REQUIREMENT",
+        "status": "FULL"
+      }
+    ],
+    "groups": [
+      {
+        "group_key": "1001|03",
+        "status": "PASS",
+        "majors": [
+          {
+            "major_code": "080901",
+            "status": "PASS"
+          },
+          {
+            "major_code": "080902",
+            "status": "PASS"
+          }
+        ],
+        "restrictions": []
+      },
+      {
+        "group_key": "1001|04",
+        "status": "PASS_PARTIAL",
+        "majors": [
+          {
+            "major_code": "080903",
+            "status": "PASS"
+          },
+          {
+            "major_code": "080904",
+            "status": "FAIL"
+          }
+        ],
+        "restrictions": [
+          "受限专业：080904"
+        ]
+      },
+      {
+        "group_key": "2001|01",
+        "status": "PASS",
+        "majors": [
+          {
+            "major_code": "050101",
+            "status": "PASS"
+          }
+        ],
+        "restrictions": []
+      }
+    ],
+    "conflict_count": 0,
+    "unknown_count": 0
+  }
+}

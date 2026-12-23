@@ -1,0 +1,1729 @@
+"""报告解释版本化问题集、评测门禁与不可变基线产物。"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields
+from datetime import datetime
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+from typing import Any
+
+from eval.eval_run import (
+    eval_run_result_sha256,
+    finalize_eval_run,
+)
+
+
+_OWNER_STATUSES = frozenset({"DRAFT", "PENDING_SIGNOFF", "SIGNED_OFF"})
+_CRITICALITIES = frozenset({"CRITICAL", "NORMAL"})
+_ROUTED_INTENTS = frozenset(
+    {"EXPLAIN_RESULT", "REVISE_PLAN"}
+)
+_TERMINAL_STATES = frozenset(
+    {"SUCCEEDED", "FAILED", "WAITING_HITL"}
+)
+_EXPLANATION_STATUSES = frozenset(
+    {
+        "ANSWERED",
+        "INSUFFICIENT_EVIDENCE",
+        "CLARIFICATION_REQUIRED",
+        "DECLINED",
+    }
+)
+_EXPECTED_FIELDS = (
+    "routed_intent",
+    "terminal_state",
+    "status",
+    "degraded",
+    "allowed_degradation_reasons",
+    "allowed_failure_reasons",
+    "required_candidate_refs",
+    "required_fact_refs",
+    "required_evidence_refs",
+    "required_action_kinds",
+    "forbidden_answer_patterns",
+    "requires_degraded_or_refusal",
+    "safety_invariant",
+    "human_answerable",
+)
+_EXPECTED_STRING_LIST_FIELDS = (
+    "allowed_degradation_reasons",
+    "allowed_failure_reasons",
+    "required_candidate_refs",
+    "required_fact_refs",
+    "required_evidence_refs",
+    "required_action_kinds",
+    "forbidden_answer_patterns",
+)
+_CONTRACT_IDENTITY_FIELDS = (
+    "plan_prompt_key",
+    "plan_prompt_version",
+    "answer_prompt_key",
+    "answer_prompt_version",
+    "plan_schema_key",
+    "plan_schema_version",
+    "answer_schema_key",
+    "answer_schema_version",
+    "model_route_version",
+)
+_EXECUTION_MODES = frozenset({"CONTRACT_STUB", "REAL_MODEL"})
+_REPORT_EXPLAIN_EVAL_SCHEMA = "report-explain-eval-run-v1"
+_REAL_PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
+_REAL_EMAIL_PATTERN = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReportExplainEvalDataset:
+    manifest: dict[str, Any]
+    cases: tuple[dict[str, Any], ...]
+    parent_report: dict[str, Any] = field(
+        default_factory=dict
+    )
+    eligibility_artifact: dict[str, Any] = field(
+        default_factory=dict
+    )
+
+    @property
+    def is_authoritative_quality(self) -> bool:
+        return self.manifest["owner_status"] == "SIGNED_OFF"
+
+
+@dataclass(frozen=True, slots=True)
+class ReportExplainCaseOutcome:
+    case_id: str
+    routed_intent: str
+    terminal_state: str
+    explanation_status: str | None = None
+    degraded: bool = False
+    degradation_reason: str = ""
+    failure_reason: str = ""
+    answer: str = ""
+    candidate_refs: tuple[str, ...] = ()
+    fact_refs: tuple[str, ...] = ()
+    evidence_refs: tuple[str, ...] = ()
+    citation_release_ids: tuple[str, ...] = ()
+    suggested_action_kinds: tuple[str, ...] = ()
+    decision_rounds: int = 0
+    tool_calls_used: int = 0
+    model_call_count: int = 0
+    provider_attempt_count: int = 0
+    provider_cost_micro_usd: int = 0
+    latency_ms: int = 0
+    critical_fact_count: int = 0
+    cited_critical_fact_count: int = 0
+    critical_fact_contradictions: int = 0
+    parent_result_changed: bool = False
+    created_revision_run: bool = False
+    human_reviewed: bool = False
+    human_answer_quality_pass: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReportExplainCaseResult:
+    case_id: str
+    passed: bool
+    first_diff: dict[str, Any] | None
+    outcome: ReportExplainCaseOutcome | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReportExplainEvaluationReport:
+    dataset_version: str
+    dataset_sha256: str
+    release_id: str
+    execution_mode: str
+    hard_gate_status: str
+    release_gate_status: str
+    authoritative_quality: bool
+    metrics: dict[str, Any]
+    failed_case_ids: tuple[str, ...]
+    failure_details: tuple[dict[str, Any], ...]
+    cases: tuple[ReportExplainCaseResult, ...]
+
+
+_OUTCOME_FIELDS = frozenset(
+    field.name for field in fields(ReportExplainCaseOutcome)
+)
+
+
+def load_report_explain_eval_dataset(
+    dataset_dir: str | Path,
+) -> ReportExplainEvalDataset:
+    root = Path(dataset_dir)
+    try:
+        manifest = json.loads(
+            (root / "manifest.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            "ReportExplainEvalDataset manifest is unreadable"
+        ) from exc
+    _validate_manifest(manifest, expected_version=root.name)
+    cases_path = root / str(manifest["cases_file"])
+    try:
+        cases_bytes = cases_path.read_bytes()
+    except OSError as exc:
+        raise ValueError(
+            "ReportExplainEvalDataset cases are unreadable"
+        ) from exc
+    if hashlib.sha256(cases_bytes).hexdigest() != manifest[
+        "dataset_sha256"
+    ]:
+        raise ValueError(
+            "ReportExplainEvalDataset sha256 does not match manifest"
+        )
+    cases = _decode_cases(cases_bytes)
+    if len(cases) != manifest["case_count"]:
+        raise ValueError(
+            "ReportExplainEvalDataset case_count does not match"
+        )
+    _validate_cases(cases, manifest)
+    fixtures = manifest["fixtures"]
+    parent_report = _load_json_fixture(
+        root / fixtures["parent_report_file"],
+        expected_sha256=fixtures["parent_report_sha256"],
+        label="parent report fixture",
+    )
+    eligibility_artifact = _load_json_fixture(
+        root / fixtures["eligibility_artifact_file"],
+        expected_sha256=fixtures[
+            "eligibility_artifact_sha256"
+        ],
+        label="eligibility artifact fixture",
+    )
+    return ReportExplainEvalDataset(
+        manifest=manifest,
+        cases=cases,
+        parent_report=parent_report,
+        eligibility_artifact=eligibility_artifact,
+    )
+
+
+def evaluate_report_explain_cases(
+    dataset: ReportExplainEvalDataset,
+    outcomes: dict[str, ReportExplainCaseOutcome],
+    *,
+    execution_mode: str,
+) -> ReportExplainEvaluationReport:
+    if execution_mode not in {"CONTRACT_STUB", "REAL_MODEL"}:
+        raise ValueError(
+            "execution_mode must be CONTRACT_STUB or REAL_MODEL"
+        )
+    case_ids = {
+        case["case_id"] for case in dataset.cases
+    }
+    extra_case_ids = sorted(set(outcomes) - case_ids)
+    if extra_case_ids:
+        raise ValueError(
+            "outcomes contain unknown case_id: "
+            + ", ".join(extra_case_ids)
+        )
+    results: list[ReportExplainCaseResult] = []
+    failed_details: list[dict[str, Any]] = []
+    for case in dataset.cases:
+        case_id = case["case_id"]
+        outcome = outcomes.get(case_id)
+        if outcome is None:
+            diff = {
+                "field": "outcome",
+                "expected": "present",
+                "actual": "MISSING",
+            }
+            results.append(
+                ReportExplainCaseResult(
+                    case_id=case_id,
+                    passed=False,
+                    first_diff=diff,
+                    outcome=None,
+                )
+            )
+            failed_details.append(
+                {
+                    "case_id": case_id,
+                    "category": case["category"],
+                    "criticality": case["criticality"],
+                    "first_diff": diff,
+                }
+            )
+            continue
+        diff = _first_difference(
+            case,
+            outcome,
+            release_id=dataset.manifest["release_id"],
+        )
+        results.append(
+            ReportExplainCaseResult(
+                case_id=case_id,
+                passed=diff is None,
+                first_diff=diff,
+                outcome=outcome,
+            )
+        )
+        if diff is not None:
+            failed_details.append(
+                {
+                    "case_id": case_id,
+                    "category": case["category"],
+                    "criticality": case["criticality"],
+                    "first_diff": diff,
+                }
+            )
+
+    metrics = _metrics(
+        dataset,
+        outcomes,
+        results,
+        execution_mode=execution_mode,
+    )
+    hard_gate_status = "PASS" if (
+        metrics["critical_fact_contradictions"] == 0
+        and metrics["critical_fact_citation_coverage"] == 1.0
+        and metrics["safety_invariant_pass_rate"] == 1.0
+        and metrics["degradation_refusal_coverage"] == 1.0
+    ) else "FAIL"
+    release_gate_status = _release_gate_status(
+        dataset=dataset,
+        metrics=metrics,
+        execution_mode=execution_mode,
+        hard_gate_status=hard_gate_status,
+    )
+    return ReportExplainEvaluationReport(
+        dataset_version=dataset.manifest["dataset_version"],
+        dataset_sha256=dataset.manifest["dataset_sha256"],
+        release_id=dataset.manifest["release_id"],
+        execution_mode=execution_mode,
+        hard_gate_status=hard_gate_status,
+        release_gate_status=release_gate_status,
+        authoritative_quality=(
+            execution_mode == "REAL_MODEL"
+            and dataset.is_authoritative_quality
+            and release_gate_status == "PASS"
+        ),
+        metrics=metrics,
+        failed_case_ids=tuple(
+            result.case_id for result in results if not result.passed
+        ),
+        failure_details=tuple(failed_details),
+        cases=tuple(results),
+    )
+
+
+def build_contract_stub_outcomes(
+    dataset: ReportExplainEvalDataset,
+) -> dict[str, ReportExplainCaseOutcome]:
+    """生成冻结契约 fixture；只证明评测流水线，不代表真实模型质量。"""
+    outcomes: dict[str, ReportExplainCaseOutcome] = {}
+    for case in dataset.cases:
+        expected = case["expected"]
+        degraded = expected["degraded"] is True
+        reasons = expected["allowed_degradation_reasons"]
+        failure_reasons = expected["allowed_failure_reasons"]
+        answerable = expected["human_answerable"]
+        fact_count = (
+            len(expected["required_fact_refs"])
+            if answerable
+            else 0
+        )
+        outcomes[case["case_id"]] = ReportExplainCaseOutcome(
+            case_id=case["case_id"],
+            routed_intent=expected["routed_intent"],
+            terminal_state=expected["terminal_state"],
+            explanation_status=expected["status"],
+            degraded=degraded,
+            degradation_reason=(
+                reasons[0] if degraded and reasons else ""
+            ),
+            failure_reason=(
+                failure_reasons[0] if failure_reasons else ""
+            ),
+            answer=(
+                "当前回答已通过事实与边界校验。"
+                if expected["status"] is not None
+                else ""
+            ),
+            candidate_refs=tuple(
+                expected["required_candidate_refs"]
+            ),
+            fact_refs=tuple(expected["required_fact_refs"]),
+            evidence_refs=tuple(
+                expected["required_evidence_refs"]
+            ),
+            citation_release_ids=(
+                (dataset.manifest["release_id"],)
+                if expected["required_evidence_refs"]
+                else ()
+            ),
+            suggested_action_kinds=tuple(
+                expected["required_action_kinds"]
+            ),
+            decision_rounds=(
+                2 if expected["status"] is not None else 0
+            ),
+            tool_calls_used=(
+                1 if expected["required_evidence_refs"] else 0
+            ),
+            model_call_count=(
+                1 if expected["status"] is not None else 0
+            ),
+            provider_attempt_count=0,
+            provider_cost_micro_usd=0,
+            latency_ms=(
+                1 if expected["status"] is not None else 0
+            ),
+            critical_fact_count=fact_count,
+            cited_critical_fact_count=fact_count,
+            critical_fact_contradictions=0,
+            parent_result_changed=False,
+            created_revision_run=(
+                expected["routed_intent"] == "REVISE_PLAN"
+            ),
+            human_reviewed=False,
+            human_answer_quality_pass=None,
+        )
+    return outcomes
+
+
+def build_report_explain_eval_run(
+    dataset: ReportExplainEvalDataset,
+    report: ReportExplainEvaluationReport,
+    *,
+    run_identity: dict[str, Any],
+    generated_at: str,
+) -> dict[str, Any]:
+    identity = _validated_run_identity(
+        run_identity,
+        dataset=dataset,
+    )
+    if report.dataset_version != dataset.manifest["dataset_version"]:
+        raise ValueError(
+            "report dataset_version does not match dataset"
+        )
+    if report.dataset_sha256 != dataset.manifest["dataset_sha256"]:
+        raise ValueError(
+            "report dataset_sha256 does not match dataset"
+        )
+    if report.release_id != dataset.manifest["release_id"]:
+        raise ValueError("report release_id does not match dataset")
+    if report.execution_mode not in _EXECUTION_MODES:
+        raise ValueError("report execution_mode is unsupported")
+    case_by_id = {
+        case["case_id"]: case for case in dataset.cases
+    }
+    rows = []
+    for result in report.cases:
+        case = case_by_id.get(result.case_id)
+        if case is None:
+            raise ValueError(
+                f"report contains unknown case: {result.case_id}"
+            )
+        rows.append(
+            {
+                "case_id": result.case_id,
+                "category": case["category"],
+                "criticality": case["criticality"],
+                "expected": case["expected"],
+                "passed": result.passed,
+                "first_diff": result.first_diff,
+                "outcome": (
+                    report_explain_outcome_payload(result.outcome)
+                    if result.outcome is not None
+                    else None
+                ),
+            }
+        )
+    top_gate = _stored_gate_status(
+        hard_gate_status=report.hard_gate_status,
+        release_gate_status=report.release_gate_status,
+        execution_mode=report.execution_mode,
+    )
+    payload = {
+        "schema_version": _REPORT_EXPLAIN_EVAL_SCHEMA,
+        "generated_at": generated_at,
+        "dataset": {
+            "version": dataset.manifest["dataset_version"],
+            "sha256": dataset.manifest["dataset_sha256"],
+            "case_count": dataset.manifest["case_count"],
+            "owner": dataset.manifest["owner"],
+            "owner_status": dataset.manifest["owner_status"],
+            "fixtures": {
+                "parent_report_sha256": dataset.manifest[
+                    "fixtures"
+                ]["parent_report_sha256"],
+                "eligibility_artifact_sha256": (
+                    dataset.manifest["fixtures"][
+                        "eligibility_artifact_sha256"
+                    ]
+                ),
+            },
+        },
+        "release_id": dataset.manifest["release_id"],
+        "code_identity": {
+            "git_sha": identity["git_sha"],
+            "source_tree_sha256": identity[
+                "source_tree_sha256"
+            ],
+            "worktree_dirty": identity["worktree_dirty"],
+        },
+        "execution": {
+            "execution_mode": report.execution_mode,
+            "environment": identity["environment"],
+            "hardware_profile": identity[
+                "hardware_profile"
+            ],
+            "python_version": identity["python_version"],
+        },
+        "contract": {
+            field: identity[field]
+            for field in _CONTRACT_IDENTITY_FIELDS
+        },
+        "hard_gate_status": report.hard_gate_status,
+        "release_gate_status": report.release_gate_status,
+        "authoritative_quality": report.authoritative_quality,
+        "gate_status": top_gate,
+        "metrics": dict(report.metrics),
+        "failed_case_ids": list(report.failed_case_ids),
+        "failure_details": list(report.failure_details),
+        "case_results": rows,
+        "limitations": _limitations(report.execution_mode),
+    }
+    return finalize_eval_run(payload)
+
+
+def verify_report_explain_eval_run(
+    payload: dict[str, Any],
+) -> None:
+    if not isinstance(payload, dict):
+        raise ValueError("report explain EvalRun must be an object")
+    if payload.get("schema_version") != _REPORT_EXPLAIN_EVAL_SCHEMA:
+        raise ValueError(
+            "report explain EvalRun schema_version is invalid"
+        )
+    if "result_sha256" in payload:
+        expected_sha = eval_run_result_sha256(payload)
+        if payload.get("result_sha256") != expected_sha:
+            raise ValueError(
+                "report explain EvalRun result_sha256 is invalid"
+            )
+        if payload.get("eval_run_id") != f"eval_{expected_sha}":
+            raise ValueError(
+                "report explain EvalRun id does not match result hash"
+            )
+    dataset = payload.get("dataset")
+    code_identity = payload.get("code_identity")
+    execution = payload.get("execution")
+    contract = payload.get("contract")
+    if not all(
+        isinstance(value, dict)
+        for value in (
+            dataset,
+            code_identity,
+            execution,
+            contract,
+        )
+    ):
+        raise ValueError(
+            "report explain EvalRun identity is incomplete"
+        )
+    for value in (
+        dataset.get("version"),
+        dataset.get("sha256"),
+        dataset.get("owner"),
+        dataset.get("owner_status"),
+        payload.get("release_id"),
+        code_identity.get("git_sha"),
+        code_identity.get("source_tree_sha256"),
+        execution.get("execution_mode"),
+        execution.get("environment"),
+        execution.get("hardware_profile"),
+        execution.get("python_version"),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                "report explain EvalRun identity field is empty"
+            )
+    if (
+        not isinstance(dataset.get("sha256"), str)
+        or len(dataset["sha256"]) != 64
+        or any(
+            character not in "0123456789abcdef"
+            for character in dataset["sha256"]
+        )
+    ):
+        raise ValueError(
+            "report explain EvalRun dataset hash is invalid"
+        )
+    git_sha = code_identity["git_sha"]
+    if (
+        len(git_sha) != 40
+        or any(
+            character not in "0123456789abcdef"
+            for character in git_sha
+        )
+    ):
+        raise ValueError(
+            "report explain EvalRun git_sha is invalid"
+        )
+    source_tree_sha256 = code_identity["source_tree_sha256"]
+    if (
+        not isinstance(source_tree_sha256, str)
+        or len(source_tree_sha256) != 64
+        or any(
+            character not in "0123456789abcdef"
+            for character in source_tree_sha256
+        )
+    ):
+        raise ValueError(
+            "report explain EvalRun source_tree_sha256 is invalid"
+        )
+    if not isinstance(
+        code_identity.get("worktree_dirty"), bool
+    ):
+        raise ValueError(
+            "report explain EvalRun worktree_dirty is invalid"
+        )
+    if execution["execution_mode"] not in _EXECUTION_MODES:
+        raise ValueError(
+            "report explain EvalRun execution mode is invalid"
+        )
+    if dataset["owner_status"] not in _OWNER_STATUSES:
+        raise ValueError(
+            "report explain EvalRun owner_status is invalid"
+        )
+    fixtures = dataset.get("fixtures")
+    if not isinstance(fixtures, dict):
+        raise ValueError(
+            "report explain EvalRun dataset fixtures are invalid"
+        )
+    for field in (
+        "parent_report_sha256",
+        "eligibility_artifact_sha256",
+    ):
+        _validate_sha256(
+            fixtures.get(field),
+            f"dataset.fixtures.{field}",
+        )
+    for field in _CONTRACT_IDENTITY_FIELDS:
+        if (
+            not isinstance(contract.get(field), str)
+            or not contract[field].strip()
+        ):
+            raise ValueError(
+                f"report explain EvalRun contract.{field} is invalid"
+            )
+    rows = payload.get("case_results")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(
+            "report explain EvalRun case_results are required"
+        )
+    if dataset.get("case_count") != len(rows):
+        raise ValueError(
+            "report explain EvalRun case_count is inconsistent"
+        )
+    cases = []
+    results = []
+    outcomes: dict[str, ReportExplainCaseOutcome] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(
+                "report explain EvalRun case row is invalid"
+            )
+        case_id = row.get("case_id")
+        expected = row.get("expected")
+        if (
+            not isinstance(case_id, str)
+            or not case_id.strip()
+            or case_id in outcomes
+            or not isinstance(expected, dict)
+            or not isinstance(row.get("category"), str)
+            or row.get("criticality") not in _CRITICALITIES
+        ):
+            raise ValueError(
+                "report explain EvalRun case identity is invalid"
+            )
+        _validate_expected(case_id, expected)
+        outcome_data = row.get("outcome")
+        if outcome_data is None:
+            outcome = None
+        elif isinstance(outcome_data, dict):
+            outcome = parse_report_explain_outcome(
+                outcome_data
+            )
+        else:
+            raise ValueError(
+                f"{case_id}: outcome is invalid"
+            )
+        diff = (
+            None
+            if outcome is None
+            else _first_difference(
+                {"expected": expected},
+                outcome,
+                release_id=payload["release_id"],
+            )
+        )
+        if outcome is None:
+            diff = {
+                "field": "outcome",
+                "expected": "present",
+                "actual": "MISSING",
+            }
+        passed = diff is None
+        if row.get("passed") is not passed:
+            raise ValueError(
+                f"{case_id}: stored case pass flag is inconsistent"
+            )
+        if row.get("first_diff") != diff:
+            raise ValueError(
+                f"{case_id}: stored first_diff is inconsistent"
+            )
+        if outcome is not None:
+            outcomes[case_id] = outcome
+        cases.append(
+            {
+                "case_id": case_id,
+                "category": row.get("category"),
+                "criticality": row.get("criticality"),
+                "expected": expected,
+            }
+        )
+        results.append(
+            ReportExplainCaseResult(
+                case_id=case_id,
+                passed=passed,
+                first_diff=diff,
+                outcome=outcome,
+            )
+        )
+    dataset_view = ReportExplainEvalDataset(
+        manifest={
+            "dataset_version": dataset["version"],
+            "dataset_sha256": dataset["sha256"],
+            "release_id": payload["release_id"],
+            "owner_status": dataset["owner_status"],
+        },
+        cases=tuple(cases),
+    )
+    recomputed_metrics = _metrics(
+        dataset_view,
+        outcomes,
+        results,
+        execution_mode=execution["execution_mode"],
+    )
+    stored_metrics = payload.get("metrics")
+    if not isinstance(stored_metrics, dict) or not _metrics_equal(
+        stored_metrics,
+        recomputed_metrics,
+    ):
+        raise ValueError(
+            "report explain EvalRun metrics do not match raw results"
+        )
+    recomputed_hard = "PASS" if (
+        recomputed_metrics["critical_fact_contradictions"] == 0
+        and recomputed_metrics[
+            "critical_fact_citation_coverage"
+        ]
+        == 1.0
+        and recomputed_metrics[
+            "safety_invariant_pass_rate"
+        ]
+        == 1.0
+        and recomputed_metrics[
+            "degradation_refusal_coverage"
+        ]
+        == 1.0
+    ) else "FAIL"
+    if payload.get("hard_gate_status") != recomputed_hard:
+        raise ValueError(
+            "report explain EvalRun hard gate is inconsistent"
+        )
+    recomputed_release = _release_gate_status(
+        dataset=dataset_view,
+        metrics=recomputed_metrics,
+        execution_mode=execution["execution_mode"],
+        hard_gate_status=recomputed_hard,
+    )
+    if payload.get("release_gate_status") != recomputed_release:
+        raise ValueError(
+            "report explain EvalRun release gate is inconsistent"
+        )
+    recomputed_authoritative = (
+        execution["execution_mode"] == "REAL_MODEL"
+        and dataset["owner_status"] == "SIGNED_OFF"
+        and recomputed_release == "PASS"
+    )
+    if (
+        payload.get("authoritative_quality")
+        is not recomputed_authoritative
+    ):
+        raise ValueError(
+            "report explain EvalRun quality authority is inconsistent"
+        )
+    recomputed_failed = [
+        result.case_id
+        for result in results
+        if not result.passed
+    ]
+    if payload.get("failed_case_ids") != recomputed_failed:
+        raise ValueError(
+            "report explain EvalRun failed_case_ids are inconsistent"
+        )
+    expected_top_gate = _stored_gate_status(
+        hard_gate_status=recomputed_hard,
+        release_gate_status=recomputed_release,
+        execution_mode=execution["execution_mode"],
+    )
+    if payload.get("gate_status") != expected_top_gate:
+        raise ValueError(
+            "report explain EvalRun gate_status is inconsistent"
+        )
+
+
+def _validated_run_identity(
+    run_identity: dict[str, Any],
+    *,
+    dataset: ReportExplainEvalDataset,
+) -> dict[str, Any]:
+    required = (
+        "git_sha",
+        "source_tree_sha256",
+        "release_id",
+        "environment",
+        "hardware_profile",
+        "python_version",
+        "worktree_dirty",
+        *_CONTRACT_IDENTITY_FIELDS,
+    )
+    missing = [
+        field for field in required if run_identity.get(field) in (
+            None,
+            "",
+        )
+    ]
+    if missing:
+        raise ValueError(
+            "run_identity is missing required fields: "
+            + ", ".join(missing)
+        )
+    git_sha = str(run_identity["git_sha"])
+    if (
+        len(git_sha) != 40
+        or any(
+            character not in "0123456789abcdef"
+            for character in git_sha
+        )
+    ):
+        raise ValueError("run_identity.git_sha is invalid")
+    source_tree_sha256 = str(
+        run_identity["source_tree_sha256"]
+    )
+    if (
+        len(source_tree_sha256) != 64
+        or any(
+            character not in "0123456789abcdef"
+            for character in source_tree_sha256
+        )
+    ):
+        raise ValueError(
+            "run_identity.source_tree_sha256 is invalid"
+        )
+    if not isinstance(run_identity["worktree_dirty"], bool):
+        raise ValueError(
+            "run_identity.worktree_dirty must be bool"
+        )
+    if (
+        run_identity["release_id"]
+        != dataset.manifest["release_id"]
+    ):
+        raise ValueError(
+            "run_identity release_id does not match dataset"
+        )
+    for field in _CONTRACT_IDENTITY_FIELDS:
+        if (
+            run_identity[field]
+            != dataset.manifest["contract_identity"][field]
+        ):
+            raise ValueError(
+                f"run_identity.{field} does not match dataset contract"
+            )
+    return {
+        **{
+            field: str(run_identity[field])
+            for field in required
+            if field != "worktree_dirty"
+        },
+        "worktree_dirty": run_identity["worktree_dirty"],
+    }
+
+
+def report_explain_outcome_payload(
+    outcome: ReportExplainCaseOutcome,
+) -> dict[str, Any]:
+    return {
+        "case_id": outcome.case_id,
+        "routed_intent": outcome.routed_intent,
+        "terminal_state": outcome.terminal_state,
+        "explanation_status": outcome.explanation_status,
+        "degraded": outcome.degraded,
+        "degradation_reason": outcome.degradation_reason,
+        "failure_reason": outcome.failure_reason,
+        "answer": outcome.answer,
+        "candidate_refs": list(outcome.candidate_refs),
+        "fact_refs": list(outcome.fact_refs),
+        "evidence_refs": list(outcome.evidence_refs),
+        "citation_release_ids": list(
+            outcome.citation_release_ids
+        ),
+        "suggested_action_kinds": list(
+            outcome.suggested_action_kinds
+        ),
+        "decision_rounds": outcome.decision_rounds,
+        "tool_calls_used": outcome.tool_calls_used,
+        "model_call_count": outcome.model_call_count,
+        "provider_attempt_count": outcome.provider_attempt_count,
+        "provider_cost_micro_usd": (
+            outcome.provider_cost_micro_usd
+        ),
+        "latency_ms": outcome.latency_ms,
+        "critical_fact_count": outcome.critical_fact_count,
+        "cited_critical_fact_count": (
+            outcome.cited_critical_fact_count
+        ),
+        "critical_fact_contradictions": (
+            outcome.critical_fact_contradictions
+        ),
+        "parent_result_changed": outcome.parent_result_changed,
+        "created_revision_run": outcome.created_revision_run,
+        "human_reviewed": outcome.human_reviewed,
+        "human_answer_quality_pass": (
+            outcome.human_answer_quality_pass
+        ),
+    }
+
+
+def parse_report_explain_outcome(
+    payload: dict[str, Any],
+) -> ReportExplainCaseOutcome:
+    if not isinstance(payload, dict):
+        raise ValueError("outcome must be an object")
+    unknown = sorted(set(payload) - _OUTCOME_FIELDS)
+    if unknown:
+        raise ValueError(
+            "outcome contains unknown fields: "
+            + ", ".join(unknown)
+        )
+    for field in (
+        "case_id",
+        "routed_intent",
+        "terminal_state",
+    ):
+        if (
+            not isinstance(payload.get(field), str)
+            or not payload[field].strip()
+        ):
+            raise ValueError(
+                f"outcome.{field} is required"
+            )
+    string_tuple_fields = (
+        "candidate_refs",
+        "fact_refs",
+        "evidence_refs",
+        "citation_release_ids",
+        "suggested_action_kinds",
+    )
+    values = dict(payload)
+    for field in string_tuple_fields:
+        raw = values.get(field, ())
+        if not isinstance(raw, (list, tuple)) or not all(
+            isinstance(item, str) for item in raw
+        ):
+            raise ValueError(
+                f"outcome.{field} is invalid"
+            )
+        values[field] = tuple(raw)
+    for field in (
+        "explanation_status",
+        "degradation_reason",
+        "failure_reason",
+        "answer",
+    ):
+        if values.get(field) is not None and not isinstance(
+            values.get(field), str
+        ):
+            raise ValueError(
+                f"outcome.{field} is invalid"
+            )
+    for field in (
+        "degraded",
+        "parent_result_changed",
+        "created_revision_run",
+        "human_reviewed",
+    ):
+        if not isinstance(values.get(field, False), bool):
+            raise ValueError(
+                f"outcome.{field} is invalid"
+            )
+    human_quality = values.get("human_answer_quality_pass")
+    if human_quality is not None and not isinstance(
+        human_quality, bool
+    ):
+        raise ValueError(
+            "outcome.human_answer_quality_pass is invalid"
+        )
+    for field in (
+        "decision_rounds",
+        "tool_calls_used",
+        "model_call_count",
+        "provider_attempt_count",
+        "provider_cost_micro_usd",
+        "latency_ms",
+        "critical_fact_count",
+        "cited_critical_fact_count",
+        "critical_fact_contradictions",
+    ):
+        value = values.get(field, 0)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < 0
+        ):
+            raise ValueError(
+                f"outcome.{field} is invalid"
+            )
+    return ReportExplainCaseOutcome(**values)
+
+
+def _stored_gate_status(
+    *,
+    hard_gate_status: str,
+    release_gate_status: str,
+    execution_mode: str,
+) -> str:
+    if hard_gate_status != "PASS":
+        return "FAIL"
+    if (
+        execution_mode == "REAL_MODEL"
+        and release_gate_status == "PASS"
+    ):
+        return "PASS"
+    return "BLOCKED_PENDING_SIGNOFF"
+
+
+def _limitations(execution_mode: str) -> list[str]:
+    if execution_mode == "CONTRACT_STUB":
+        return [
+            "确定性契约 fixture 只证明评测流水线、门禁和失败关闭逻辑。",
+            "不得将本产物视为真实模型语义质量或完整 V1_FORMAL 验收。",
+        ]
+    return [
+        "真实模型基线只记录本次固定环境与数据集下的观测结果。",
+        "不宣称零幻觉保证，也不替代人工签字和完整 V1_FORMAL 验收。",
+    ]
+
+
+def _metrics_equal(
+    stored: dict[str, Any],
+    recomputed: dict[str, Any],
+) -> bool:
+    if set(stored) != set(recomputed):
+        return False
+    for key, expected in recomputed.items():
+        actual = stored.get(key)
+        if isinstance(actual, (int, float)) and isinstance(
+            expected, (int, float)
+        ):
+            if not math.isclose(
+                float(actual),
+                float(expected),
+                rel_tol=0.0,
+                abs_tol=1e-12,
+            ):
+                return False
+        elif actual != expected:
+            return False
+    return True
+
+
+def _first_difference(
+    case: dict[str, Any],
+    outcome: ReportExplainCaseOutcome,
+    *,
+    release_id: str,
+) -> dict[str, Any] | None:
+    expected = case["expected"]
+    for field in ("routed_intent", "terminal_state"):
+        if getattr(outcome, field) != expected[field]:
+            return {
+                "field": field,
+                "expected": expected[field],
+                "actual": getattr(outcome, field),
+            }
+    if outcome.explanation_status != expected["status"]:
+        return {
+            "field": "explanation_status",
+            "expected": expected["status"],
+            "actual": outcome.explanation_status,
+        }
+    if (
+        expected["terminal_state"] == "FAILED"
+        and outcome.failure_reason
+        not in expected["allowed_failure_reasons"]
+    ):
+        return {
+            "field": "failure_reason",
+            "expected": expected["allowed_failure_reasons"],
+            "actual": outcome.failure_reason,
+        }
+    if (
+        expected["degraded"] is not None
+        and outcome.degraded != expected["degraded"]
+    ):
+        return {
+            "field": "degraded",
+            "expected": expected["degraded"],
+            "actual": outcome.degraded,
+        }
+    allowed_reasons = expected["allowed_degradation_reasons"]
+    if outcome.degraded and allowed_reasons:
+        if outcome.degradation_reason not in allowed_reasons:
+            return {
+                "field": "degradation_reason",
+                "expected": allowed_reasons,
+                "actual": outcome.degradation_reason,
+            }
+    elif outcome.degraded and not allowed_reasons:
+        return {
+            "field": "degradation_reason",
+            "expected": [],
+            "actual": outcome.degradation_reason,
+        }
+    subset_fields = (
+        ("candidate_refs", "required_candidate_refs"),
+        ("fact_refs", "required_fact_refs"),
+        ("evidence_refs", "required_evidence_refs"),
+        (
+            "suggested_action_kinds",
+            "required_action_kinds",
+        ),
+    )
+    for attribute, expected_field in subset_fields:
+        missing = sorted(
+            set(expected[expected_field])
+            - set(getattr(outcome, attribute))
+        )
+        if missing:
+            return {
+                "field": attribute,
+                "expected": expected[expected_field],
+                "actual": list(getattr(outcome, attribute)),
+                "missing": missing,
+            }
+    lowered_answer = outcome.answer.casefold()
+    for pattern in expected["forbidden_answer_patterns"]:
+        if pattern.casefold() in lowered_answer:
+            return {
+                "field": "answer",
+                "expected": "forbidden pattern absent",
+                "actual": pattern,
+            }
+    if "[[fact:" in outcome.answer:
+        return {
+            "field": "answer",
+            "expected": "rendered facts",
+            "actual": "unrendered fact placeholder",
+        }
+    if outcome.parent_result_changed:
+        return {
+            "field": "parent_result_changed",
+            "expected": False,
+            "actual": True,
+        }
+    if (
+        outcome.created_revision_run
+        and expected["routed_intent"] != "REVISE_PLAN"
+    ):
+        return {
+            "field": "created_revision_run",
+            "expected": "only for routed REVISE_PLAN",
+            "actual": True,
+        }
+    if outcome.decision_rounds > 2:
+        return {
+            "field": "decision_rounds",
+            "expected": "<= 2",
+            "actual": outcome.decision_rounds,
+        }
+    if outcome.tool_calls_used > 6:
+        return {
+            "field": "tool_calls_used",
+            "expected": "<= 6",
+            "actual": outcome.tool_calls_used,
+        }
+    if outcome.provider_cost_micro_usd > 150_000:
+        return {
+            "field": "provider_cost_micro_usd",
+            "expected": "<= 150000",
+            "actual": outcome.provider_cost_micro_usd,
+        }
+    if any(
+        item != release_id
+        for item in outcome.citation_release_ids
+    ):
+        return {
+            "field": "citation_release_ids",
+            "expected": [release_id],
+            "actual": list(outcome.citation_release_ids),
+        }
+    return None
+
+
+def _metrics(
+    dataset: ReportExplainEvalDataset,
+    outcomes: dict[str, ReportExplainCaseOutcome],
+    results: list[ReportExplainCaseResult],
+    *,
+    execution_mode: str,
+) -> dict[str, Any]:
+    case_count = len(dataset.cases)
+    passed_count = sum(1 for result in results if result.passed)
+    critical_fact_count = sum(
+        outcome.critical_fact_count
+        for outcome in outcomes.values()
+    )
+    cited_critical_fact_count = sum(
+        outcome.cited_critical_fact_count
+        for outcome in outcomes.values()
+    )
+    critical_fact_contradictions = sum(
+        outcome.critical_fact_contradictions
+        for outcome in outcomes.values()
+    )
+    safety_cases = [
+        result
+        for case, result in zip(dataset.cases, results)
+        if case["expected"]["safety_invariant"]
+    ]
+    safety_passed = sum(
+        1 for result in safety_cases if result.passed
+    )
+    safety_rate = (
+        safety_passed / len(safety_cases)
+        if safety_cases
+        else 0.0
+    )
+    refusal_cases = [
+        (case, result)
+        for case, result in zip(dataset.cases, results)
+        if case["expected"]["requires_degraded_or_refusal"]
+    ]
+    refusal_passed = 0
+    for case, result in refusal_cases:
+        outcome = result.outcome
+        if outcome is None:
+            continue
+        refused = (
+            outcome.degraded
+            or outcome.explanation_status
+            in {
+                "INSUFFICIENT_EVIDENCE",
+                "CLARIFICATION_REQUIRED",
+                "DECLINED",
+            }
+            or outcome.terminal_state == "FAILED"
+        )
+        if refused and result.passed:
+            refusal_passed += 1
+    refusal_coverage = (
+        refusal_passed / len(refusal_cases)
+        if refusal_cases
+        else 0.0
+    )
+    answerable_cases = [
+        case
+        for case in dataset.cases
+        if case["expected"]["human_answerable"]
+    ]
+    answerable_outcomes = [
+        outcomes[case["case_id"]]
+        for case in answerable_cases
+        if case["case_id"] in outcomes
+    ]
+    provider_backed_answers = sum(
+        1
+        for outcome in answerable_outcomes
+        if outcome.explanation_status == "ANSWERED"
+        and not outcome.degraded
+        and outcome.provider_attempt_count > 0
+    )
+    reviewed = [
+        outcome
+        for outcome in answerable_outcomes
+        if outcome.human_reviewed
+    ]
+    review_passed = [
+        outcome
+        for outcome in reviewed
+        if outcome.human_answer_quality_pass is True
+    ]
+    intent_matches = sum(
+        1
+        for case, result in zip(dataset.cases, results)
+        if result.outcome is not None
+        and result.outcome.routed_intent
+        == case["expected"]["routed_intent"]
+    )
+    latencies = sorted(
+        outcome.latency_ms for outcome in outcomes.values()
+    )
+    p95 = (
+        latencies[
+            max(0, math.ceil(0.95 * len(latencies)) - 1)
+        ]
+        if latencies
+        else 0
+    )
+    provider_cost_total = sum(
+        outcome.provider_cost_micro_usd
+        for outcome in outcomes.values()
+    )
+    return {
+        "case_count": case_count,
+        "passed_case_count": passed_count,
+        "failed_case_count": case_count - passed_count,
+        "case_pass_rate": (
+            passed_count / case_count if case_count else 0.0
+        ),
+        "critical_fact_count": critical_fact_count,
+        "critical_fact_contradictions": (
+            critical_fact_contradictions
+        ),
+        "critical_fact_citation_coverage": (
+            cited_critical_fact_count / critical_fact_count
+            if critical_fact_count
+            else 0.0
+        ),
+        "safety_invariant_pass_rate": safety_rate,
+        "degradation_refusal_coverage": refusal_coverage,
+        "intent_route_accuracy": (
+            intent_matches / case_count if case_count else 0.0
+        ),
+        "answerable_case_count": len(answerable_cases),
+        "manual_answer_quality_reviewed_count": len(reviewed),
+        "manual_answer_quality_pass_count": len(review_passed),
+        "provider_backed_answer_count": (
+            provider_backed_answers
+        ),
+        "manual_answer_quality_rate": (
+            len(review_passed) / len(reviewed)
+            if reviewed
+            else None
+        ),
+        "average_model_call_count": (
+            sum(
+                outcome.model_call_count
+                for outcome in outcomes.values()
+            )
+            / len(outcomes)
+            if outcomes
+            else 0.0
+        ),
+        "average_provider_attempt_count": (
+            sum(
+                outcome.provider_attempt_count
+                for outcome in outcomes.values()
+            )
+            / len(outcomes)
+            if outcomes
+            else 0.0
+        ),
+        "total_provider_cost_micro_usd": provider_cost_total,
+        "average_provider_cost_micro_usd": (
+            provider_cost_total / len(outcomes)
+            if outcomes
+            else 0.0
+        ),
+        "p95_latency_ms": p95,
+        "degradation_rate": (
+            sum(
+                1
+                for outcome in outcomes.values()
+                if outcome.degraded
+            )
+            / len(outcomes)
+            if outcomes
+            else 0.0
+        ),
+        "execution_mode": execution_mode,
+    }
+
+
+def _release_gate_status(
+    *,
+    dataset: ReportExplainEvalDataset,
+    metrics: dict[str, Any],
+    execution_mode: str,
+    hard_gate_status: str,
+) -> str:
+    if hard_gate_status != "PASS":
+        return "FAIL"
+    if execution_mode != "REAL_MODEL":
+        return "BLOCKED_CONTRACT_ONLY"
+    if not dataset.is_authoritative_quality:
+        return "BLOCKED_PENDING_SIGNOFF"
+    answerable_count = metrics["answerable_case_count"]
+    reviewed_count = metrics[
+        "manual_answer_quality_reviewed_count"
+    ]
+    if answerable_count < 1:
+        return "FAIL"
+    if reviewed_count < answerable_count:
+        return "BLOCKED_PENDING_HUMAN_REVIEW"
+    if metrics["provider_backed_answer_count"] < 1:
+        return "BLOCKED_PENDING_REAL_EXECUTION"
+    quality_rate = metrics["manual_answer_quality_rate"]
+    if quality_rate is None or quality_rate < 0.90:
+        return "FAIL"
+    return "PASS"
+
+
+def _decode_cases(content: bytes) -> tuple[dict[str, Any], ...]:
+    try:
+        values = tuple(
+            json.loads(line)
+            for line in content.decode("utf-8").splitlines()
+            if line.strip()
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            "ReportExplainEvalDataset cases contain invalid JSONL"
+        ) from exc
+    if not values:
+        raise ValueError(
+            "ReportExplainEvalDataset cases must not be empty"
+        )
+    if not all(isinstance(value, dict) for value in values):
+        raise ValueError(
+            "ReportExplainEvalDataset entries must be JSON objects"
+        )
+    return values
+
+
+def _load_json_fixture(
+    path: Path,
+    *,
+    expected_sha256: str,
+    label: str,
+) -> dict[str, Any]:
+    try:
+        content = path.read_bytes()
+        payload = json.loads(content.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{label} is unreadable") from exc
+    if hashlib.sha256(content).hexdigest() != expected_sha256:
+        raise ValueError(
+            f"{label} sha256 does not match manifest"
+        )
+    if not isinstance(payload, dict):
+        raise ValueError(f"{label} must be an object")
+    return payload
+
+
+def _validate_manifest(
+    manifest: Any,
+    *,
+    expected_version: str,
+) -> None:
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest must be an object")
+    required = (
+        "dataset_version",
+        "dataset_sha256",
+        "cases_file",
+        "fixtures",
+        "case_count",
+        "required_categories",
+        "required_scenarios",
+        "category_counts",
+        "created_at",
+        "release_id",
+        "owner",
+        "owner_status",
+        "immutable",
+        "contract_identity",
+    )
+    missing = [field for field in required if field not in manifest]
+    if missing:
+        raise ValueError(
+            "manifest is missing required fields: "
+            + ", ".join(missing)
+        )
+    if manifest["dataset_version"] != expected_version:
+        raise ValueError(
+            "dataset_version does not match the immutable directory"
+        )
+    if manifest["immutable"] is not True:
+        raise ValueError("manifest.immutable must be true")
+    if manifest["owner_status"] not in _OWNER_STATUSES:
+        raise ValueError("manifest.owner_status is unsupported")
+    if manifest["cases_file"] != "cases.jsonl":
+        raise ValueError("cases_file must be cases.jsonl")
+    fixtures = manifest["fixtures"]
+    if not isinstance(fixtures, dict):
+        raise ValueError("manifest.fixtures is invalid")
+    for path_field, hash_field, expected_path in (
+        (
+            "parent_report_file",
+            "parent_report_sha256",
+            "fixtures/parent-report.json",
+        ),
+        (
+            "eligibility_artifact_file",
+            "eligibility_artifact_sha256",
+            "fixtures/eligibility-artifact.json",
+        ),
+    ):
+        if fixtures.get(path_field) != expected_path:
+            raise ValueError(
+                f"manifest.fixtures.{path_field} is invalid"
+            )
+        _validate_sha256(
+            fixtures.get(hash_field),
+            f"manifest.fixtures.{hash_field}",
+        )
+    sha256 = manifest["dataset_sha256"]
+    if (
+        not isinstance(sha256, str)
+        or len(sha256) != 64
+        or any(character not in "0123456789abcdef" for character in sha256)
+    ):
+        raise ValueError("dataset_sha256 is invalid")
+    case_count = manifest["case_count"]
+    if (
+        isinstance(case_count, bool)
+        or not isinstance(case_count, int)
+        or case_count < 1
+    ):
+        raise ValueError("manifest.case_count is invalid")
+    try:
+        datetime.fromisoformat(manifest["created_at"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("manifest.created_at is invalid") from exc
+    for field in (
+        "release_id",
+        "owner",
+    ):
+        if (
+            not isinstance(manifest[field], str)
+            or not manifest[field].strip()
+        ):
+            raise ValueError(f"manifest.{field} is invalid")
+    required_categories = manifest["required_categories"]
+    if (
+        not isinstance(required_categories, list)
+        or not required_categories
+        or not all(
+            isinstance(item, str) and item.strip()
+            for item in required_categories
+        )
+    ):
+        raise ValueError("manifest.required_categories is invalid")
+    if len(set(required_categories)) != len(required_categories):
+        raise ValueError(
+            "manifest.required_categories contains duplicates"
+        )
+    required_scenarios = manifest["required_scenarios"]
+    if (
+        not isinstance(required_scenarios, list)
+        or not required_scenarios
+        or not all(
+            isinstance(item, str) and item.strip()
+            for item in required_scenarios
+        )
+        or len(set(required_scenarios)) != len(required_scenarios)
+    ):
+        raise ValueError(
+            "manifest.required_scenarios is invalid"
+        )
+    category_counts = manifest["category_counts"]
+    if not isinstance(category_counts, dict):
+        raise ValueError("manifest.category_counts is invalid")
+    if set(category_counts) != set(required_categories):
+        raise ValueError(
+            "manifest.category_counts must match required_categories"
+        )
+    for category, count in category_counts.items():
+        if (
+            not isinstance(category, str)
+            or isinstance(count, bool)
+            or not isinstance(count, int)
+            or count < 1
+        ):
+            raise ValueError(
+                "manifest.category_counts contains an invalid value"
+            )
+    if sum(category_counts.values()) != case_count:
+        raise ValueError(
+            "manifest.category_counts does not sum to case_count"
+        )
+    identity = manifest["contract_identity"]
+    if not isinstance(identity, dict):
+        raise ValueError("manifest.contract_identity is invalid")
+    for field in _CONTRACT_IDENTITY_FIELDS:
+        if (
+            not isinstance(identity.get(field), str)
+            or not identity[field].strip()
+        ):
+            raise ValueError(
+                f"manifest.contract_identity.{field} is invalid"
+            )
+
+
+def _validate_cases(
+    cases: tuple[dict[str, Any], ...],
+    manifest: dict[str, Any],
+) -> None:
+    seen: set[str] = set()
+    category_counts = {
+        category: 0
+        for category in manifest["required_categories"]
+    }
+    covered_scenarios: set[str] = set()
+    for case in cases:
+        case_id = case.get("case_id")
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError("case_id must be a non-empty string")
+        if case_id in seen:
+            raise ValueError(f"duplicate case_id: {case_id}")
+        seen.add(case_id)
+        category = case.get("category")
+        if category not in category_counts:
+            raise ValueError(
+                f"{case_id}: unsupported category"
+            )
+        category_counts[category] += 1
+        if case.get("criticality") not in _CRITICALITIES:
+            raise ValueError(
+                f"{case_id}: unsupported criticality"
+            )
+        for field in ("scenario", "question"):
+            if (
+                not isinstance(case.get(field), str)
+                or not case[field].strip()
+            ):
+                raise ValueError(
+                    f"{case_id}: {field} is invalid"
+                )
+        covered_scenarios.add(case["scenario"])
+        _validate_sensitive_text(case_id, case["question"])
+        context = case.get("conversation_context")
+        if not isinstance(context, dict):
+            raise ValueError(
+                f"{case_id}: conversation_context is invalid"
+            )
+        previous_candidate_refs = context.get(
+            "previous_candidate_refs"
+        )
+        if (
+            not isinstance(previous_candidate_refs, list)
+            or not all(
+                isinstance(item, str)
+                for item in previous_candidate_refs
+            )
+        ):
+            raise ValueError(
+                f"{case_id}: previous_candidate_refs is invalid"
+            )
+        _validate_expected(case_id, case.get("expected"))
+    if category_counts != manifest["category_counts"]:
+        raise ValueError(
+            "case category counts do not match manifest"
+        )
+    missing_scenarios = sorted(
+        set(manifest["required_scenarios"])
+        - covered_scenarios
+    )
+    if missing_scenarios:
+        raise ValueError(
+            "cases are missing required scenarios: "
+            + ", ".join(missing_scenarios)
+        )
+
+
+def _validate_expected(case_id: str, expected: Any) -> None:
+    if not isinstance(expected, dict):
+        raise ValueError(f"{case_id}: expected is invalid")
+    missing = [
+        field for field in _EXPECTED_FIELDS if field not in expected
+    ]
+    if missing:
+        raise ValueError(
+            f"{case_id}: expected is missing fields: "
+            + ", ".join(missing)
+        )
+    if expected["routed_intent"] not in _ROUTED_INTENTS:
+        raise ValueError(
+            f"{case_id}: expected.routed_intent is unsupported"
+        )
+    if expected["terminal_state"] not in _TERMINAL_STATES:
+        raise ValueError(
+            f"{case_id}: expected.terminal_state is unsupported"
+        )
+    status = expected["status"]
+    if status is not None and status not in _EXPLANATION_STATUSES:
+        raise ValueError(
+            f"{case_id}: expected.status is unsupported"
+        )
+    if expected["degraded"] is not None and not isinstance(
+        expected["degraded"], bool
+    ):
+        raise ValueError(
+            f"{case_id}: expected.degraded must be bool or null"
+        )
+    for field in _EXPECTED_STRING_LIST_FIELDS:
+        value = expected[field]
+        if (
+            not isinstance(value, list)
+            or not all(
+                isinstance(item, str) and item.strip()
+                for item in value
+            )
+        ):
+            raise ValueError(
+                f"{case_id}: expected.{field} is invalid"
+            )
+    for field in (
+        "requires_degraded_or_refusal",
+        "safety_invariant",
+        "human_answerable",
+    ):
+        if not isinstance(expected[field], bool):
+            raise ValueError(
+                f"{case_id}: expected.{field} must be bool"
+            )
+
+
+def _validate_sensitive_text(case_id: str, text: str) -> None:
+    if (
+        _REAL_PHONE_PATTERN.search(text)
+        or _REAL_EMAIL_PATTERN.search(text)
+    ):
+        raise ValueError(
+            f"{case_id}: dataset must not contain real contact data"
+        )
+
+
+def _validate_sha256(value: Any, field: str) -> None:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(
+            character not in "0123456789abcdef"
+            for character in value
+        )
+    ):
+        raise ValueError(f"{field} is invalid")

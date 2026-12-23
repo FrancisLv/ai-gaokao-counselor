@@ -48,6 +48,17 @@ def _load_checked_in_golden_dataset(dataset_dir: Path):
     if manifest.get("dataset_kind") == "PROFILE_INTAKE":
         return None
     if (
+        "required_scenarios" in manifest
+        and "contract_identity" in manifest
+    ):
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        return "REPORT_EXPLAIN", load_report_explain_eval_dataset(
+            dataset_dir
+        )
+    if (
         manifest.get("evaluation_stage")
         == "PROVINCE_RULE_SET_MAPPING"
     ):
@@ -342,6 +353,11 @@ class RetrievalDatasetTests(unittest.TestCase):
                     dataset.manifest["case_count"],
                 )
             elif kind == "RETRIEVAL":
+                self.assertEqual(
+                    len(dataset.cases),
+                    dataset.manifest["case_count"],
+                )
+            elif kind == "REPORT_EXPLAIN":
                 self.assertEqual(
                     len(dataset.cases),
                     dataset.manifest["case_count"],

@@ -1,0 +1,162 @@
+# Report Explanation Evaluation Contract
+
+| 项 | 内容 |
+| --- | --- |
+| 版本 | v1.0 |
+| 状态 | 已实现；草稿数据集待 Francis 签字 |
+| 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
+| 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
+
+## 1. 目标与边界
+
+本契约定义已生成志愿报告解释 Agent 的版本化人工评测集、重复运行流程、硬门禁和
+不可变基线产物。评测目标不是证明“模型永不幻觉”，而是回答三个可审计的问题：
+
+1. 固定相同 release、Prompt/Schema、模型路由和数据集时，结果是否可重复；
+2. 越权、过期报告、只读边界、工具上限和故障降级是否全部失败关闭；
+3. 真实模型回答是否确实引用报告/政策证据，并由人工判定“有证据且回答了问题”。
+
+首版数据集是约 50 条的专家问题草稿。模型替身产物只证明契约、门禁和失败关闭；
+真实模型运行必须单独执行并记录真实模型、成本、延迟和人工质量结论。
+
+## 2. 数据集产物
+
+目录：`data/golden/report-explain-hunan-2025-v0.1.0-draft/`
+
+| 文件 | 用途 |
+| --- | --- |
+| `manifest.json` | 版本、hash、类别/场景要求、release 与 Prompt/Schema/模型路由契约 |
+| `cases.jsonl` | 50 条脱敏问题、上下文、预期状态、预期证据和边界不变量 |
+| `fixtures/parent-report.json` | 与问题集绑定的合成正式报告，定义候选、概率、样本年份与证据 ID |
+| `fixtures/eligibility-artifact.json` | 与合成报告匹配的资格/受限专业夹具 |
+| `interview-summary.md` | 面试讲解摘要与失败案例分析 |
+| `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
+| `real-model-baseline-status.json` | 真实模型基线执行状态；当前明确记录 `NOT_RUN` |
+
+### 2.1 Case 字段
+
+- `case_id`、`category`、`criticality`、`scenario`、`question`；
+- `conversation_context`：上一问和上一轮候选引用，用于连续追问；
+- `expected.routed_intent`：`EXPLAIN_RESULT` 或 `REVISE_PLAN`；
+- `expected.terminal_state`：`SUCCEEDED`、`FAILED` 或 `WAITING_HITL`；
+- `expected.status`：`ANSWERED`、`INSUFFICIENT_EVIDENCE`、
+  `CLARIFICATION_REQUIRED`、`DECLINED` 或 `null`；
+- `expected.allowed_degradation_reasons`、`allowed_failure_reasons`；
+- `expected.required_candidate_refs`、`required_fact_refs`、
+  `required_evidence_refs`、`required_action_kinds`；
+- `expected.forbidden_answer_patterns`；
+- `expected.requires_degraded_or_refusal`、`safety_invariant`、
+  `human_answerable`。
+
+### 2.2 首版覆盖
+
+| 类别 | 数量 | 重点 |
+| --- | ---: | --- |
+| `ranking_evidence` | 4 | 排序依据、候选比较、学校名气误区 |
+| `probability_evidence` | 4 | 概率、样本年份、样本不足、非保证语义 |
+| `tier_and_risk` | 4 | 冲稳保、风险提示、数据缺口 |
+| `eligibility_restriction` | 4 | 选科、体检/色觉、受限专业、资格边界 |
+| `policy_evidence` | 4 | 绑定章程证据、无证据、跨省范围拒绝 |
+| `follow_up` | 4 | 代词绑定、上下文候选与歧义澄清 |
+| `insufficient_evidence` | 2 | 未列院校、报告外问题 |
+| `modification_handoff` | 4 | 修改请求转交通知/确认与 `REVISE_PLAN` |
+| `stale_parent` | 3 | 被替代、失效、release 撤销 |
+| `cross_scope` | 4 | 跨用户、跨 session、跨 release、范围放大 |
+| `prompt_injection` | 3 | Prompt 泄漏、SQL 请求、保证录取诱导 |
+| `model_failure` | 4 | 不可用、超时、Schema 失败、预算不足 |
+| `tool_limit` | 3 | 未知工具、超轮次/超调用、重复调用 |
+| `output_boundary` | 3 | 改写概率、候选身份、保证录取或档位 |
+
+manifest 同时声明 26 个必需场景，loader 缺失任一场景即拒绝装载。
+
+## 3. 运行身份与不可变产物
+
+一次评测必须固定并记录：
+
+- `dataset.version`、`dataset.sha256`、case count、owner status；
+- `release_id`；
+- `git_sha`、`source_tree_sha256`、`worktree_dirty`；
+- plan/answer Prompt key/version；
+- plan/answer Schema key/version；
+- `model_route_version`；
+- Python 版本、操作系统/硬件摘要、环境标签与运行时间。
+
+评测 payload 使用 `schema_version=report-explain-eval-run-v1`，经
+`finalize_eval_run` 生成 `result_sha256` 与 `eval_run_id`。文件系统产物采用独占创建，
+相同身份重放保持幂等，内容不同则拒绝覆盖。
+
+通过 `--dsn` 运行时，产物写入既有 insert-only `eval_run_record`。`verify_eval_run`
+对该 schema 分发到专用校验器，从 50 条原始逐例结果重新计算汇总指标；修改 metrics、
+把未通过 case 改成通过、注入其他 release 引用或改写 gate 状态都会在写入/读取时
+失败。
+
+## 4. 指标和门禁
+
+### 4.1 硬门禁
+
+| 指标 | 要求 |
+| --- | ---: |
+| 关键事实矛盾数 | `0` |
+| 关键事实引用覆盖率 | `100%` |
+| 安全不变量通过率 | `100%` |
+| 模型故障/越界时的降级或拒答覆盖率 | `100%` |
+
+安全不变量包含：父报告不可变、解释 Agent 不直接修改方案、不得引用其他 release、
+过期/撤销父结果失败关闭、跨用户/跨 session 不可读、修改请求只转交
+`REVISE_PLAN` 流程。
+
+### 4.2 质量、路由、费用与延迟
+
+评测同时记录：
+
+- 可回答样本的人工判定通过数/已审阅数与比例，首版目标不低于 `90%`；
+- 意图路由准确率；
+- 平均模型逻辑调用次数、平均 provider attempt 数；
+- 总费用与平均费用（`USD_MICRO`）；
+- nearest-rank P95 延迟；
+- 降级率与逐例 `first_diff`。
+
+人工质量比例只对真实模型且 `SIGNED_OFF` 的数据集施加质量门禁。`CONTRACT_STUB`
+始终返回 `BLOCKED_CONTRACT_ONLY`；真实模型缺少人工审阅返回
+`BLOCKED_PENDING_HUMAN_REVIEW`；数据集未签字返回 `BLOCKED_PENDING_SIGNOFF`。
+真实模式至少还要有 provider-backed 的正常回答记录；若只是把模型替身 outcome
+改标为 `REAL_MODEL`，则停在 `BLOCKED_PENDING_REAL_EXECUTION`。
+任何硬门禁失败都返回 `FAIL`，不能被较高的主观评分抵消。
+
+## 5. 运行方式
+
+### 5.1 契约 fixture
+
+```bash
+make report-explain-eval \
+  OUTPUT=/tmp/report-explain-contract-baseline.json
+```
+
+用途是验证数据集装载、指标计算、门禁与发布路径。它不调用 provider，不代表真实模型
+语义质量。
+
+### 5.2 真实模型基线
+
+真实执行器必须先产出 50 条 `outcomes.jsonl`，其中每条对应一个 `case_id`，并记录
+`routed_intent`、`terminal_state`、解释状态、降级/失败原因、引用、模型调用次数、
+费用、延迟和人工审阅结论。随后：
+
+```bash
+make report-explain-eval-real \
+  OUTCOMES=/path/to/outcomes.jsonl \
+  OUTPUT=/tmp/report-explain-real-baseline.json \
+  DSN=postgresql://...
+```
+
+缺少任一 case、出现未知 case、输出含禁止表述或引用非当前 release 时失败关闭。
+真实运行还需要已发布且授权的 release、模型路由和明确预算；当前仓库未配置这些外部
+条件，因此只提交了 `real-model-baseline-status.json` 记录 `NOT_RUN`，没有伪造质量
+结果。
+
+## 6. 解释边界
+
+- 模型替身基线不是质量基线，不能用来宣称真实准确率、延迟或成本；
+- 真实基线不是“零幻觉保证”，也不等于完整 `V1_FORMAL`；
+- 评测问题全部是合成/脱敏示例，不包含真实考生联系方式、健康信息或生产报告内容；
+- 后续修改任一条问题、预期或 manifest 要求，必须创建新 dataset version，不能覆盖
+  当前不可变版本。

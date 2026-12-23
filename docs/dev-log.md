@@ -14974,3 +14974,49 @@ LangGraph 子图。只解释当前正式报告的范围、冲稳保结构、候�
   Schema/模型不在白名单/预算不足/敏感上下文的 provider 零调用测试。
 - 前端 267 项测试与 Vite 生产构建通过，覆盖降级卡、限制说明、阶段进度及内部轨迹
   不出现在界面；Go `make build`、`make check test` 通过；`git diff --check` 通过。
+
+## 465. Ticket #120：报告解释 50 例人工评测集与真实模型质量基线
+
+**日期与范围**：2026-12-23。实现 Ticket #120，为报告解释 Agent 建立版本化 50 例
+问题草稿、固定身份的不可变评测产物、硬门禁、人工质量门槛、延迟/费用统计和面试可用
+摘要。本票不新增数据库表、迁移、Proto 或生产业务状态机。
+
+### 实现
+
+- 新增 `data/golden/report-explain-hunan-2025-v0.1.0-draft/`：
+  `cases.jsonl` 固定 50 条脱敏/合成问题，覆盖 14 类场景与 26 个强制场景，包括排序与
+  概率依据、冲稳保风险、资格/专业限制、绑定章程证据、连续追问、证据不足、修改意图
+  转交、旧报告失效、跨用户/session/release、Prompt Injection、未知工具/超轮次调用、
+  模型故障和输出改写；`fixtures/parent-report.json` 与
+  `fixtures/eligibility-artifact.json` 提供可复现的合成报告上下文。
+- 新增 `services/orchestrator/eval/report_explain_eval.py`，校验 manifest、cases 与
+  fixture hash，计算关键事实矛盾、引用覆盖、安全不变量、降级/拒答覆盖、意图路由、
+  人工可回答质量、平均模型调用、费用、P95 延迟和降级率。
+- 新 `schema_version=report-explain-eval-run-v1` 经 `finalize_eval_run` 生成内容 hash
+  与 `eval_run_id`，复用 insert-only `eval_run_record`；`verify_eval_run` 对该 schema
+  从 50 条原始逐例结果重算指标，篡改汇总、伪造通过、跨 release 引用和数据库 UPDATE
+  均被拒绝。
+- `CONTRACT_STUB` 只能通过硬门禁并停在 `BLOCKED_CONTRACT_ONLY`；真实模式还需要
+  `SIGNED_OFF` 数据集、全部可回答样本人工审阅、人工通过率不低于 90% 且至少存在
+  provider-backed 正常回答。只把替身 outcome 改标为 `REAL_MODEL` 会停在
+  `BLOCKED_PENDING_REAL_EXECUTION`。
+- `scripts/run_report_explain_eval.py` 与 Makefile 增加 `report-explain-eval`、
+  `report-explain-eval-real` 入口；文件产物独占创建，相同身份重放幂等，内容变化拒绝
+  覆盖。已提交 `baselines/contract-stub.json`，其 `git_sha` 指向实现提交 `91eb426`，
+  `worktree_dirty=false`。
+- 新增 `docs/specs/report-explain-evaluation.md` 与数据集
+  `interview-summary.md`，给出面试讲解路径、覆盖矩阵和 8 类失败案例分析，不含真实
+  考生敏感信息。`real-model-baseline-status.json` 明确记录 `NOT_RUN`：当前工作树
+  未配置授权发布 release、真实模型密钥、预算和人工审阅结论，因此不伪造真实指标。
+
+### 验证
+
+- `make py-test`：orchestrator 579 项通过（290 项按离线 DSN 跳过），scripts 681 项
+  通过（35 项跳过），合计 1260 项。
+- 独立测试库 `ai_gaokao_ticket120_test`：报告解释 EvalRun 存储/重算/数据库不可变
+  测试与既有 `test_eval_run_store`、`test_e2e_eval` 共 9 项通过。
+- `make report-explain-eval`：50/50 契约 case 通过，硬门禁 `PASS`，
+  `release_gate_status=BLOCKED_CONTRACT_ONLY`，`authoritative_quality=false`。
+- `make api` 后 `make build check test` 通过；`make py-check` 与 `git diff --check`
+  通过。真实模型基线未执行，等待授权环境与人工签字后使用
+  `make report-explain-eval-real` 生成独立基线。
