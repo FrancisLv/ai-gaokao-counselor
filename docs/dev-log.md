@@ -15002,8 +15002,8 @@ LangGraph 子图。只解释当前正式报告的范围、冲稳保结构、候�
   `BLOCKED_PENDING_REAL_EXECUTION`。
 - `scripts/run_report_explain_eval.py` 与 Makefile 增加 `report-explain-eval`、
   `report-explain-eval-real` 入口；文件产物独占创建，相同身份重放幂等，内容变化拒绝
-  覆盖。已提交 `baselines/contract-stub.json`，其 `git_sha` 指向实现提交 `91eb426`，
-  `worktree_dirty=false`。
+  覆盖。已提交 `baselines/contract-stub.json`，其 `git_sha` 指向 code-review 修正提交
+  `774dbeb`，`worktree_dirty=false`。
 - 新增 `docs/specs/report-explain-evaluation.md` 与数据集
   `interview-summary.md`，给出面试讲解路径、覆盖矩阵和 8 类失败案例分析，不含真实
   考生敏感信息。`real-model-baseline-status.json` 明确记录 `NOT_RUN`：当前工作树
@@ -15020,3 +15020,6 @@ LangGraph 子图。只解释当前正式报告的范围、冲稳保结构、候�
 - `make api` 后 `make build check test` 通过；`make py-check` 与 `git diff --check`
   通过。真实模型基线未执行，等待授权环境与人工签字后使用
   `make report-explain-eval-real` 生成独立基线。
+- code-review 收口补强：outcome 严格校验文本/状态/计数，`EvalRun` 校验会重算
+  `failure_details` 与 `limitations`，契约基线将安全反例中的 28 个预期事实引用一并
+  计入引用覆盖率。
