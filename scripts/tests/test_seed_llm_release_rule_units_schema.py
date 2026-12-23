@@ -18,6 +18,23 @@ SPEC.loader.exec_module(MODULE)
 
 
 class RuleUnitsSchemaTests(unittest.TestCase):
+    def test_v9_schema_allows_complete_clause_contexts_over_batch_size(
+        self,
+    ) -> None:
+        legacy = MODULE.rule_extract_units_schema()
+        clause_context = MODULE.rule_extract_units_schema(
+            max_units=None,
+        )
+
+        self.assertEqual(
+            legacy["properties"]["units"]["maxItems"],
+            32,
+        )
+        self.assertNotIn(
+            "maxItems",
+            clause_context["properties"]["units"],
+        )
+
     def test_rule_units_context_prompt_is_versioned_for_clause_contexts(
         self,
     ) -> None:
@@ -39,6 +56,14 @@ class RuleUnitsSchemaTests(unittest.TestCase):
         )
         self.assertIn(
             "state=LOCKED",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "requested=true",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
+        )
+        self.assertIn(
+            "requested=false",
             MODULE.RULE_EXTRACT_UNITS_SYSTEM_V14,
         )
         self.assertIn(

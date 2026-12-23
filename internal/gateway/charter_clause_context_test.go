@@ -1,12 +1,16 @@
 package gateway
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+const charterClauseContextParityFixturePath = "../../scripts/testdata/charter_clause_context_parity.json"
 
 type charterClauseContextFixtureUnit struct {
 	unitID        string
@@ -48,6 +52,94 @@ func charterClauseContextFixtureUnits(
 		byteCursor = byteEnd
 	}
 	return units
+}
+
+func TestBuildCharterClauseContextsMatchesSharedCrossLanguageFixtures(
+	t *testing.T,
+) {
+	raw, err := os.ReadFile(charterClauseContextParityFixturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Cases []struct {
+			Name       string `json:"name"`
+			RevisionID string `json:"revision_id"`
+			FullText   string `json:"full_text"`
+			Units      []struct {
+				UnitID        string `json:"unit_id"`
+				ClauseGroupID string `json:"clause_group_id"`
+				SourceSection string `json:"source_section"`
+				UnitType      string `json:"unit_type"`
+				Text          string `json:"text"`
+			} `json:"units"`
+			Contexts []struct {
+				ContextID     string   `json:"context_id"`
+				GroupingBasis string   `json:"grouping_basis"`
+				LeadUnitID    string   `json:"lead_unit_id"`
+				Start         int      `json:"start"`
+				End           int      `json:"end"`
+				MemberIDs     []string `json:"member_ids"`
+			} `json:"contexts"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range fixture.Cases {
+		t.Run(testCase.Name, func(t *testing.T) {
+			specs := make(
+				[]charterClauseContextFixtureUnit,
+				0,
+				len(testCase.Units),
+			)
+			for _, unit := range testCase.Units {
+				specs = append(specs, charterClauseContextFixtureUnit{
+					unitID:        unit.UnitID,
+					clauseGroupID: unit.ClauseGroupID,
+					sourceSection: unit.SourceSection,
+					unitType:      unit.UnitType,
+					text:          unit.Text,
+				})
+			}
+			units := charterClauseContextFixtureUnits(
+				t,
+				testCase.FullText,
+				specs,
+			)
+			contexts, err := buildCharterClauseContexts(
+				testCase.RevisionID,
+				testCase.FullText,
+				units,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(contexts) != len(testCase.Contexts) {
+				t.Fatalf("contexts = %#v", contexts)
+			}
+			for index, want := range testCase.Contexts {
+				context := contexts[index]
+				memberIDs := make([]string, 0, len(context.Members))
+				for _, member := range context.Members {
+					memberIDs = append(memberIDs, member.UnitID)
+				}
+				if context.ContextID != want.ContextID ||
+					context.GroupingBasis != want.GroupingBasis ||
+					context.LeadUnitID != want.LeadUnitID ||
+					context.Start != want.Start ||
+					context.End != want.End ||
+					fmt.Sprint(memberIDs) != fmt.Sprint(want.MemberIDs) {
+					t.Fatalf(
+						"context %d = %#v, want %#v",
+						index,
+						context,
+						want,
+					)
+				}
+			}
+		})
+	}
 }
 
 func TestBuildCharterClauseContextsGroupsBaodingClauseThirteen(t *testing.T) {

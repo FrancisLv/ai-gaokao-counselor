@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from import_rule_extraction_candidates import DEFAULT_PROFILE_FIELDS
+from charter_clause_context_contract import CLAUSE_CONTEXT_SCHEMA_KEY
 
 
 REQUIREMENT_COMPILER_VERSION = "admission-requirement-v1"
@@ -36,7 +37,7 @@ CONTROLLED_REQUIREMENT_SCHEMA_KEYS = frozenset(
         "m8_rule_extract_units_v6",
         "m8_rule_extract_units_v7",
         "m8_rule_extract_units_v8",
-        "m8_rule_extract_units_v9",
+        CLAUSE_CONTEXT_SCHEMA_KEY,
     }
 )
 

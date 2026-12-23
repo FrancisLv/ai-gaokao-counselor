@@ -32,6 +32,9 @@ from charter_rule_requirements import (
     controlled_requirement_profile_fields,
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
+from charter_clause_context_contract import (
+    CLAUSE_CONTEXT_PROMPT_VERSION,
+)
 
 
 PRINCIPAL = "rule-extract-service"
@@ -365,7 +368,13 @@ def extract_source_units(
     clause_contexts = tuple(
         getattr(request, "clause_contexts", ()) or ()
     )
-    if clause_contexts or request.prompt_version == "v14":
+    requested_unit_ids = {
+        unit.unit_id for unit in request.units
+    }
+    if (
+        clause_contexts
+        or request.prompt_version == CLAUSE_CONTEXT_PROMPT_VERSION
+    ):
         serialized_contexts = [
             {
                 "context_id": context.context_id,
@@ -387,6 +396,10 @@ def extract_source_units(
                         "unit_type": member.unit_type,
                         "unit_role": member.unit_role,
                         "state": member.state,
+                        "requested": (
+                            member.unit_id in requested_unit_ids
+                            and member.state == "OPEN"
+                        ),
                         "text": member.text,
                         "text_sha256": member.text_sha256,
                     }

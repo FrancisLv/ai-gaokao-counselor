@@ -15,6 +15,11 @@ from import_rule_extraction_candidates import (
 from charter_rule_requirements import (
     controlled_requirement_profile_fields,
 )
+from charter_clause_context_contract import (
+    CLAUSE_CONTEXT_PROMPT_VERSION,
+    CLAUSE_CONTEXT_SCHEMA_KEY,
+    CLAUSE_CONTEXT_SCHEMA_VERSION,
+)
 from charter_rule_prefilter import (
     RULE_PREFILTER_PROMPT_KEY,
     RULE_PREFILTER_PROMPT_VERSION,
@@ -52,10 +57,10 @@ RULE_EXTRACT_UNITS_PROMPT_KEY = "m8_rule_extract_units"
 RULE_EXTRACT_UNITS_PROMPT_VERSION = "v11"
 RULE_EXTRACT_UNITS_PROMPT_VERSION_V12 = "v12"
 RULE_EXTRACT_UNITS_PROMPT_VERSION_V13 = "v13"
-RULE_EXTRACT_UNITS_PROMPT_VERSION_V14 = "v14"
+RULE_EXTRACT_UNITS_PROMPT_VERSION_V14 = CLAUSE_CONTEXT_PROMPT_VERSION
 RULE_EXTRACT_UNITS_SCHEMA_KEY = "m8_rule_extract_units_v8"
-RULE_EXTRACT_UNITS_SCHEMA_KEY_V9 = "m8_rule_extract_units_v9"
-RULE_EXTRACT_UNITS_SCHEMA_VERSION = "v1"
+RULE_EXTRACT_UNITS_SCHEMA_KEY_V9 = CLAUSE_CONTEXT_SCHEMA_KEY
+RULE_EXTRACT_UNITS_SCHEMA_VERSION = CLAUSE_CONTEXT_SCHEMA_VERSION
 RULE_REEXTRACT_UNITS_PROMPT_KEY = "m8_rule_reextract_units"
 RULE_REEXTRACT_UNITS_PROMPT_VERSION = "v12"
 RULE_REEXTRACT_UNITS_PROMPT_VERSION_V13 = "v13"
@@ -289,13 +294,15 @@ RULE_EXTRACT_UNITS_SYSTEM_V13 = (
 RULE_EXTRACT_UNITS_SYSTEM_V14 = (
     RULE_EXTRACT_UNITS_SYSTEM_V13
     + "本 Prompt 使用 clause_contexts_json 代替 units_json；前文所称 units_json "
-    "在完整条款模式中只指上下文内 state=OPEN 的成员。"
+    "在完整条款模式中只指上下文内 state=OPEN 且 requested=true 的成员。"
     "输入 clause_contexts_json 表示完整条款上下文，完整条款原文和成员只用于理解"
-    "专业范围、条件、继承和指代。每个上下文中 state=OPEN 的来源单元必须各返回且只返回"
-    "一条处置；state=LOCKED 成员已经由确定性门禁处置，只能作为只读上下文，不得返回"
-    " LOCKED 成员，也不得改变其处置。每条规则或提醒的 evidence.source_unit_id 必须是"
-    "本条款中 state=OPEN 的成员，quote 必须逐字出现在该成员的 text 中；不能引用 LOCKED "
-    "成员作为证据。不得把完整条款上下文本身当作一个 unit_id 输出。"
+    "专业范围、条件、继承和指代。每个上下文中 state=OPEN 且 requested=true 的来源单元"
+    "必须各返回且只返回一条处置；requested=false 的成员只作为本次请求的只读上下文，"
+    "不得返回 requested=false 成员；state=LOCKED 成员已经由确定性门禁处置，"
+    "不得返回 LOCKED 成员，也不得改变其处置。"
+    "每条规则或提醒的 evidence.source_unit_id 必须是本条款中 state=OPEN 的成员，"
+    "quote 必须逐字出现在该成员的 text 中；不能引用 LOCKED 成员或在本次请求之外的"
+    "其他条款成员作为证据。不得把完整条款上下文本身当作一个 unit_id 输出。"
 )
 RULE_EXTRACT_UNITS_USER = (
     "院校：{{school_name}}；报考年：{{application_year}}。"
@@ -311,7 +318,8 @@ RULE_EXTRACT_UNITS_USER_V14 = (
     "允许画像字段（字段:类型=枚举）：{{profile_fields}}。"
     "本次固定规则抽取 Skill（仅作判断规范，不是学校规则事实）：\n"
     "{{extraction_skill}}。"
-    "待处理完整条款上下文 JSON；只返回每个上下文中 state=OPEN 的来源单元，"
+    "待处理完整条款上下文 JSON；只返回每个上下文中 state=OPEN 且 requested=true "
+    "的来源单元，"
     "每个成员必须恰好返回一条处置：\n{{clause_contexts_json}}"
     "上次输出校验反馈（空字符串表示首次抽取；只用于修正字段结构，"
     "不得作为新增规则事实）：\n{{validation_feedback}}"
@@ -867,7 +875,10 @@ def admission_requirement_schema() -> dict:
     }
 
 
-def rule_extract_units_schema() -> dict:
+def rule_extract_units_schema(
+    *,
+    max_units: int | None = 32,
+) -> dict:
     legacy = rule_extract_schema()
     rule_schema = json.loads(
         json.dumps(legacy["properties"]["rules"]["items"])
@@ -1146,56 +1157,58 @@ def rule_extract_units_schema() -> dict:
             "evidence": rule_schema["properties"]["evidence"],
         },
     }
+    units_schema: dict = {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": [
+                "unit_id",
+                "disposition",
+                "rules",
+                "advisories",
+                "review_note",
+            ],
+            "properties": {
+                "unit_id": {
+                    "type": "string",
+                    "pattern": "^rsu_[0-9a-f]{24}$",
+                },
+                "disposition": {
+                    "type": "string",
+                    "enum": [
+                        "RULE",
+                        "ADVISORY",
+                        "NOT_RELEVANT",
+                        "UNSUPPORTED",
+                    ],
+                },
+                "rules": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": rule_schema,
+                },
+                "advisories": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": advisory_schema,
+                },
+                "review_note": {
+                    "type": "string",
+                    "maxLength": 1000,
+                },
+            },
+        },
+    }
+    if max_units is not None:
+        units_schema["maxItems"] = max_units
     return {
         "type": "object",
         "additionalProperties": False,
         "required": ["units"],
         "properties": {
-            "units": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 32,
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": [
-                        "unit_id",
-                        "disposition",
-                        "rules",
-                        "advisories",
-                        "review_note",
-                    ],
-                    "properties": {
-                        "unit_id": {
-                            "type": "string",
-                            "pattern": "^rsu_[0-9a-f]{24}$",
-                        },
-                        "disposition": {
-                            "type": "string",
-                            "enum": [
-                                "RULE",
-                                "ADVISORY",
-                                "NOT_RELEVANT",
-                                "UNSUPPORTED",
-                            ],
-                        },
-                        "rules": {
-                            "type": "array",
-                            "maxItems": 20,
-                            "items": rule_schema,
-                        },
-                        "advisories": {
-                            "type": "array",
-                            "maxItems": 20,
-                            "items": advisory_schema,
-                        },
-                        "review_note": {
-                            "type": "string",
-                            "maxLength": 1000,
-                        },
-                    },
-                },
-            },
+            "units": units_schema,
         },
         "$defs": {
             "requirement": admission_requirement_schema(),
@@ -1655,7 +1668,7 @@ def main() -> None:
             args.release_id,
             RULE_EXTRACT_UNITS_SCHEMA_KEY_V9,
             RULE_EXTRACT_UNITS_SCHEMA_VERSION,
-            rule_extract_units_schema(),
+            rule_extract_units_schema(max_units=None),
         )
         ensure_schema(
             conn,

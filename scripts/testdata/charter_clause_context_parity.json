@@ -1,0 +1,224 @@
+{
+  "cases": [
+    {
+      "name": "lead_in_items",
+      "revision_id": "revision-parity",
+      "full_text": "航空服务艺术与管理专业要求如下：\n（1）身体健康；\n（2）无色盲色弱。",
+      "units": [
+        {
+          "unit_id": "rsu_u1",
+          "clause_group_id": "rsg_u1",
+          "source_section": "九、录取原则、规则及要求",
+          "unit_type": "ARTICLE",
+          "text": "航空服务艺术与管理专业要求如下："
+        },
+        {
+          "unit_id": "rsu_u2",
+          "clause_group_id": "rsg_u2",
+          "source_section": "九、录取原则、规则及要求",
+          "unit_type": "ITEM",
+          "text": "（1）身体健康；"
+        },
+        {
+          "unit_id": "rsu_u3",
+          "clause_group_id": "rsg_u3",
+          "source_section": "九、录取原则、规则及要求",
+          "unit_type": "ITEM",
+          "text": "（2）无色盲色弱。"
+        }
+      ],
+      "contexts": [
+        {
+          "context_id": "rcc_a50ff5626a698655e2a6cfa5",
+          "grouping_basis": "LEAD_IN_ITEMS",
+          "lead_unit_id": "rsu_u1",
+          "start": 0,
+          "end": 35,
+          "member_ids": ["rsu_u1", "rsu_u2", "rsu_u3"]
+        }
+      ]
+    },
+    {
+      "name": "legacy_baoding_clause_thirteen",
+      "revision_id": "revision-baoding-legacy",
+      "full_text": "13.航空服务艺术与管理专业报考条件航空服务艺术与管理为校企合作专业，考生身体要求以当年高考体检表为准，相关要求如下：\n（1）男生身高175厘米～185厘米；女生身高163厘米～175厘米；\n（2）视力：眼球大小适中，对称，无色弱、色盲；\n（3）五官端正、身材匀称、肤色健康，无“X”形腿、“O”形腿，无骨关节疾病或畸形；\n（4）身体裸露部位无明显疤痕；全身无纹身、无烟疤、无自残型疤痕；\n（5）无精神病史，肝功能正常，无各类慢性疾病；\n（6）其它身体条件按照国家普通高考招生体检指导意见中有关艺术类专业条件要求执行。",
+      "units": [
+        {
+          "unit_id": "rsu_13_lead",
+          "clause_group_id": "rsg_legacy_13_lead",
+          "source_section": "招生章程",
+          "unit_type": "PARAGRAPH",
+          "text": "13.航空服务艺术与管理专业报考条件航空服务艺术与管理为校企合作专业，考生身体要求以当年高考体检表为准，相关要求如下："
+        },
+        {
+          "unit_id": "rsu_13_item_1",
+          "clause_group_id": "rsg_legacy_13_item_1",
+          "source_section": "招生章程",
+          "unit_type": "PARAGRAPH",
+          "text": "（1）男生身高175厘米～185厘米；女生身高163厘米～175厘米；"
+        },
+        {
+          "unit_id": "rsu_13_item_2",
+          "clause_group_id": "rsg_legacy_13_item_2",
+          "source_section": "招生章程",
+          "unit_type": "PARAGRAPH",
+          "text": "（2）视力：眼球大小适中，对称，无色弱、色盲；"
+        },
+        {
+          "unit_id": "rsu_13_item_3",
+          "clause_group_id": "rsg_legacy_13_item_3",
+          "source_section": "招生章程",
+          "unit_type": "PARAGRAPH",
+          "text": "（3）五官端正、身材匀称、肤色健康，无“X”形腿、“O”形腿，无骨关节疾病或畸形；"
+        },
+        {
+          "unit_id": "rsu_13_item_4",
+          "clause_group_id": "rsg_legacy_13_item_4",
+          "source_section": "招生章程",
+          "unit_type": "PARAGRAPH",
+          "text": "（4）身体裸露部位无明显疤痕；全身无纹身、无烟疤、无自残型疤痕；"
+        },
+        {
+          "unit_id": "rsu_13_item_5",
+          "clause_group_id": "rsg_legacy_13_item_5",
+          "source_section": "招生章程",
+          "unit_type": "PARAGRAPH",
+          "text": "（5）无精神病史，肝功能正常，无各类慢性疾病；"
+        },
+        {
+          "unit_id": "rsu_13_item_6",
+          "clause_group_id": "rsg_legacy_13_item_6",
+          "source_section": "招生章程",
+          "unit_type": "PARAGRAPH",
+          "text": "（6）其它身体条件按照国家普通高考招生体检指导意见中有关艺术类专业条件要求执行。"
+        }
+      ],
+      "contexts": [
+        {
+          "context_id": "rcc_3e19115a977682a08d4769ee",
+          "grouping_basis": "LEAD_IN_ITEMS",
+          "lead_unit_id": "rsu_13_lead",
+          "start": 0,
+          "end": 259,
+          "member_ids": [
+            "rsu_13_lead",
+            "rsu_13_item_1",
+            "rsu_13_item_2",
+            "rsu_13_item_3",
+            "rsu_13_item_4",
+            "rsu_13_item_5",
+            "rsu_13_item_6"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "leading_number_above_one",
+      "revision_id": "revision-leading-number",
+      "full_text": "航空服务艺术与管理专业要求如下：\n（2）视力无色盲、色弱；\n（3）身体条件以当年高考体检表为准。",
+      "units": [
+        {
+          "unit_id": "rsu_lead",
+          "clause_group_id": "rsg_lead",
+          "source_section": "九、录取原则、规则及要求",
+          "unit_type": "ARTICLE",
+          "text": "航空服务艺术与管理专业要求如下："
+        },
+        {
+          "unit_id": "rsu_item_2",
+          "clause_group_id": "rsg_item_2",
+          "source_section": "九、录取原则、规则及要求",
+          "unit_type": "ITEM",
+          "text": "（2）视力无色盲、色弱；"
+        },
+        {
+          "unit_id": "rsu_item_3",
+          "clause_group_id": "rsg_item_3",
+          "source_section": "九、录取原则、规则及要求",
+          "unit_type": "ITEM",
+          "text": "（3）身体条件以当年高考体检表为准。"
+        }
+      ],
+      "contexts": [
+        {
+          "context_id": "rcc_f5aa7834d63e5c72f96d51f2",
+          "grouping_basis": "LEAD_IN_ITEMS",
+          "lead_unit_id": "rsu_lead",
+          "start": 0,
+          "end": 48,
+          "member_ids": ["rsu_lead", "rsu_item_2", "rsu_item_3"]
+        }
+      ]
+    },
+    {
+      "name": "non_bmp_code_point_offsets",
+      "revision_id": "revision-code-point",
+      "full_text": "😀专业要求如下：\n（1）色盲慎报。",
+      "units": [
+        {
+          "unit_id": "rsu_lead",
+          "clause_group_id": "rsg_lead",
+          "source_section": "九、录取原则",
+          "unit_type": "ARTICLE",
+          "text": "😀专业要求如下："
+        },
+        {
+          "unit_id": "rsu_item_1",
+          "clause_group_id": "rsg_item_1",
+          "source_section": "九、录取原则",
+          "unit_type": "ITEM",
+          "text": "（1）色盲慎报。"
+        }
+      ],
+      "contexts": [
+        {
+          "context_id": "rcc_1f2b69d8ebb192533892ceea",
+          "grouping_basis": "LEAD_IN_ITEMS",
+          "lead_unit_id": "rsu_lead",
+          "start": 0,
+          "end": 17,
+          "member_ids": ["rsu_lead", "rsu_item_1"]
+        }
+      ]
+    },
+    {
+      "name": "duplicate_numbering_in_different_sections",
+      "revision_id": "revision-sections",
+      "full_text": "一、总则\n1.总则要求。\n二、录取\n1.录取要求。",
+      "units": [
+        {
+          "unit_id": "rsu_first",
+          "clause_group_id": "rsg_same",
+          "source_section": "一、总则 > 1.",
+          "unit_type": "ARTICLE",
+          "text": "1.总则要求。"
+        },
+        {
+          "unit_id": "rsu_second",
+          "clause_group_id": "rsg_same",
+          "source_section": "二、录取 > 1.",
+          "unit_type": "ARTICLE",
+          "text": "1.录取要求。"
+        }
+      ],
+      "contexts": [
+        {
+          "context_id": "rcc_6e1dc80dfa7d9b5fd654c8a5",
+          "grouping_basis": "SINGLETON",
+          "lead_unit_id": "rsu_first",
+          "start": 5,
+          "end": 12,
+          "member_ids": ["rsu_first"]
+        },
+        {
+          "context_id": "rcc_3f45aabdb7ff3e3d0c71a765",
+          "grouping_basis": "SINGLETON",
+          "lead_unit_id": "rsu_second",
+          "start": 18,
+          "end": 25,
+          "member_ids": ["rsu_second"]
+        }
+      ]
+    }
+  ]
+}

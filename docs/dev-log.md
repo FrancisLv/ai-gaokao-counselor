@@ -14492,3 +14492,21 @@ rollout policy。
   默认契约测试。
 - `make py-check py-test` 600 项通过，34 项真实库测试按离线模式跳过；`make build check`、
   `make test` 通过；`git diff --check` 通过。迁移 149 需在部署环境执行，尚未应用或上线。
+
+### 审查修正
+
+- Schema v8 保持历史 `units.maxItems=32`；仅 v9 移除该硬上限，使超过 32 个开放成员的
+  一条完整条款上下文仍可独占请求并逐成员返回。新增 34 个开放成员的端到端回归。
+- 区分成员真实状态与本次请求目标：`state=OPEN/LOCKED` 保留语义，模型序列化新增
+  `requested`，重试和二分只改变本次 `requested`，不再把未选中的普通开放成员伪造为
+  `LOCKED`。Prompt v14 同步要求只返回 `state=OPEN` 且 `requested=true` 的成员。
+- `source-unit-v5` 的证据校验限制在当前 `context_id` 的 `state=OPEN` 成员；同上下文开放
+  成员证据仍可引用，跨上下文或锁定成员证据失败关闭，v4 保持旧行为。
+- `source-unit-v5`、Prompt v14、Schema v9 版本契约收敛到单一定义；抽取引擎和 worker
+  对不匹配契约统一失败关闭并返回 `SOURCE_UNIT_CONTEXT_CONTRACT_MISMATCH`，不再静默替换。
+- 新增 Go/Python 共用金标准夹具 `scripts/testdata/charter_clause_context_parity.json`，
+  覆盖引导语列表、保定学院第 13 条、起始编号大于 1、非 BMP 字符与跨章节同名编号，两侧
+  共同断言 `context_id`、成员顺序和原文范围。
+
+审查修正后的验证：`make py-check py-test` 共 607 项通过、34 项真实库测试跳过；
+`make build check`、完整 `make test` 与 `git diff --check` 均通过。

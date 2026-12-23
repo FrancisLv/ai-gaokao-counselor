@@ -86,6 +86,12 @@ from charter_rule_requirements import (
     controlled_requirement_profile_fields,
     validate_requirement_evidence,
 )
+from charter_clause_context_contract import (
+    CLAUSE_CONTEXT_PROMPT_VERSION as SOURCE_UNIT_PROMPT_VERSION_V14,
+    CLAUSE_CONTEXT_SCHEMA_KEY as SOURCE_UNIT_SCHEMA_KEY_V9,
+    SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    clause_context_contract_matches,
+)
 from charter_rule_scope_contract import (
     INHERITED_SCOPE_REFERENCE_CUE_EXPANSION,
     academic_unit_name_supported_by_quote,
@@ -148,7 +154,6 @@ SOURCE_UNIT_EXTRACTION_VERSION = "source-unit-v1"
 SOURCE_UNIT_EXTRACTION_VERSION_V2 = "source-unit-v2"
 SOURCE_UNIT_EXTRACTION_VERSION_V3 = "source-unit-v3"
 SOURCE_UNIT_EXTRACTION_VERSION_V4 = "source-unit-v4"
-SOURCE_UNIT_EXTRACTION_VERSION_V5 = "source-unit-v5"
 SOURCE_UNIT_EXTRACTION_VERSIONS = {
     SOURCE_UNIT_EXTRACTION_VERSION,
     SOURCE_UNIT_EXTRACTION_VERSION_V2,
@@ -164,11 +169,9 @@ SOURCE_UNIT_PROMPT_KEY = "m8_rule_extract_units"
 SOURCE_UNIT_PROMPT_VERSION = "v11"
 SOURCE_UNIT_PROMPT_VERSION_V12 = "v12"
 SOURCE_UNIT_PROMPT_VERSION_V13 = "v13"
-SOURCE_UNIT_PROMPT_VERSION_V14 = "v14"
 SOURCE_UNIT_SCHEMA_KEY_V6 = "m8_rule_extract_units_v6"
 SOURCE_UNIT_SCHEMA_KEY_V7 = "m8_rule_extract_units_v7"
 SOURCE_UNIT_SCHEMA_KEY = "m8_rule_extract_units_v8"
-SOURCE_UNIT_SCHEMA_KEY_V9 = "m8_rule_extract_units_v9"
 SOURCE_UNIT_SCHEMA_VERSION = "v1"
 SOURCE_UNIT_REEXTRACT_PROMPT_KEY = "m8_rule_reextract_units"
 SOURCE_UNIT_REEXTRACT_PROMPT_VERSION = "v12"
@@ -795,30 +798,46 @@ def _clause_contexts_for_units(
     units: Sequence[RuleSourceUnit],
 ) -> tuple[RuleModelClauseContextInput, ...]:
     selected_ids = {unit.unit_id for unit in units}
-    selected: list[RuleModelClauseContextInput] = []
-    for context in contexts:
-        if not any(
+    return tuple(
+        context
+        for context in contexts
+        if any(
             member.unit_id in selected_ids
             for member in context.members
-        ):
-            continue
-        selected.append(
-            replace(
-                context,
-                members=tuple(
-                    replace(
-                        member,
-                        state=(
-                            "OPEN"
-                            if member.unit_id in selected_ids
-                            else "LOCKED"
-                        ),
-                    )
-                    for member in context.members
-                ),
-            )
         )
-    return tuple(selected)
+    )
+
+
+def _clause_context_evidence_units(
+    contexts: Sequence[RuleModelClauseContextInput],
+    requested_by_id: Mapping[str, RuleSourceUnit],
+) -> dict[str, dict[str, RuleSourceUnit]]:
+    if not contexts:
+        return {}
+    evidence_by_unit: dict[str, dict[str, RuleSourceUnit]] = {}
+    for context in contexts:
+        open_members: dict[str, RuleSourceUnit] = {}
+        for member in context.members:
+            if member.state != "OPEN":
+                continue
+            source_unit = requested_by_id.get(member.unit_id)
+            if source_unit is None:
+                source_unit = RuleSourceUnit(
+                    unit_id=member.unit_id,
+                    clause_group_id=context.context_id,
+                    source_section=context.section_path,
+                    start=member.start,
+                    end=member.end,
+                    text=member.text,
+                    text_sha256=member.text_sha256,
+                    unit_type=member.unit_type,
+                    unit_role=member.unit_role,
+                )
+            open_members[member.unit_id] = source_unit
+        for member in context.members:
+            if member.unit_id in requested_by_id:
+                evidence_by_unit[member.unit_id] = dict(open_members)
+    return evidence_by_unit
 
 
 def _clause_context_checkpoint_rows(
@@ -2706,18 +2725,14 @@ class SourceUnitCharterRuleExtraction:
         self,
         request: CharterRuleExtractionRequest,
     ) -> CharterRuleExtractionResult:
-        if self.complete_clause_contexts and (
-            request.policy.prompt_version
-            != SOURCE_UNIT_PROMPT_VERSION_V14
-            or request.policy.schema_key != SOURCE_UNIT_SCHEMA_KEY_V9
+        if self.complete_clause_contexts and not (
+            clause_context_contract_matches(
+                prompt_version=request.policy.prompt_version,
+                schema_key=request.policy.schema_key,
+            )
         ):
-            request = replace(
-                request,
-                policy=replace(
-                    request.policy,
-                    prompt_version=SOURCE_UNIT_PROMPT_VERSION_V14,
-                    schema_key=SOURCE_UNIT_SCHEMA_KEY_V9,
-                ),
+            raise ValueError(
+                "SOURCE_UNIT_CONTEXT_CONTRACT_MISMATCH"
             )
         source_units = request.source_units or enumerate_rule_source_units(
             revision_id=request.charter.source_revision_id,
@@ -4159,10 +4174,7 @@ class SourceUnitCharterRuleExtraction:
                     depth=0,
                     previous_context=original_batch.previous_context,
                     budget=budget,
-                    clause_contexts=_clause_contexts_for_units(
-                        original_batch.clause_contexts,
-                        original_batch.model_units,
-                    ),
+                    clause_contexts=original_batch.clause_contexts,
                 )
             else:
                 batch_outcomes, batch_candidates = [], []
@@ -4398,12 +4410,9 @@ class SourceUnitCharterRuleExtraction:
                     previous_context=task.previous_context,
                     max_output_tokens=task.max_output_tokens,
                     validation_feedback=task.validation_feedback,
-                    clause_contexts=_clause_contexts_for_units(
-                        original_batches[
-                            task.batch_index
-                        ].clause_contexts,
-                        task.units,
-                    ),
+                    clause_contexts=original_batches[
+                        task.batch_index
+                    ].clause_contexts,
                 )
                 return _ConcurrentAttemptResult(
                     task=task,
@@ -6858,10 +6867,7 @@ class SourceUnitCharterRuleExtraction:
                         budget=budget,
                         max_output_tokens=resolved_max_output_tokens,
                         validation_feedback=resolved_validation_feedback,
-                        clause_contexts=_clause_contexts_for_units(
-                            clause_contexts,
-                            remaining_units,
-                        ),
+                        clause_contexts=clause_contexts,
                     )
                 )
                 return (
@@ -7048,10 +7054,7 @@ class SourceUnitCharterRuleExtraction:
                                         source_text=failed_unit.text,
                                     )
                                 ),
-                                clause_contexts=_clause_contexts_for_units(
-                                    clause_contexts,
-                                    (failed_unit,),
-                                ),
+                                clause_contexts=clause_contexts,
                             )
                             outcomes_by_id.update(
                                 {
@@ -7145,10 +7148,7 @@ class SourceUnitCharterRuleExtraction:
                             budget=budget,
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
-                            clause_contexts=_clause_contexts_for_units(
-                                clause_contexts,
-                                remaining_units,
-                            ),
+                            clause_contexts=clause_contexts,
                         )
                         outcomes_by_id.update(
                             {
@@ -7219,10 +7219,7 @@ class SourceUnitCharterRuleExtraction:
                                     source_text=invalid_unit.text,
                                 )
                             ),
-                            clause_contexts=_clause_contexts_for_units(
-                                clause_contexts,
-                                (invalid_unit,),
-                            ),
+                            clause_contexts=clause_contexts,
                         )
                         outcomes_by_id.update(
                             {
@@ -7301,10 +7298,7 @@ class SourceUnitCharterRuleExtraction:
                             budget=budget,
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
-                            clause_contexts=_clause_contexts_for_units(
-                                clause_contexts,
-                                units[:middle],
-                            ),
+                            clause_contexts=clause_contexts,
                         )
                     )
                     right_outcomes, right_candidates, budget = (
@@ -7320,10 +7314,7 @@ class SourceUnitCharterRuleExtraction:
                             budget=budget,
                             max_output_tokens=resolved_max_output_tokens,
                             validation_feedback=resolved_validation_feedback,
-                            clause_contexts=_clause_contexts_for_units(
-                                clause_contexts,
-                                units[middle:],
-                            ),
+                            clause_contexts=clause_contexts,
                         )
                     )
                     return (
@@ -7700,6 +7691,10 @@ class SourceUnitCharterRuleExtraction:
             RuleModelClauseContextInput, ...
         ] = (),
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
+        selected_clause_contexts = _clause_contexts_for_units(
+            clause_contexts,
+            units,
+        )
         model_units = []
         previous_context = previous_context[-600:]
         for unit in units:
@@ -7713,7 +7708,7 @@ class SourceUnitCharterRuleExtraction:
                     text_sha256=unit.text_sha256,
                     context_text=(
                         ""
-                        if clause_contexts
+                        if selected_clause_contexts
                         else previous_context
                     ),
                 )
@@ -7724,10 +7719,10 @@ class SourceUnitCharterRuleExtraction:
             "policy": request.policy.version,
             "unit_ids": [unit.unit_id for unit in units],
         }
-        if clause_contexts:
+        if selected_clause_contexts:
             request_identity["context_ids"] = [
                 context.context_id
-                for context in clause_contexts
+                for context in selected_clause_contexts
             ]
         request_id = _json_digest(request_identity)
         output = request.rule_model.extract_units(
@@ -7754,12 +7749,12 @@ class SourceUnitCharterRuleExtraction:
                     if max_output_tokens is not None
                     else request.policy.max_output_tokens
                 ),
-                clause_contexts=clause_contexts,
+                clause_contexts=selected_clause_contexts,
             )
         )
         locked_unit_ids = frozenset(
             member.unit_id
-            for context in clause_contexts
+            for context in selected_clause_contexts
             for member in context.members
             if member.state == "LOCKED"
         )
@@ -7771,6 +7766,7 @@ class SourceUnitCharterRuleExtraction:
             unit_attempts=unit_attempts,
             split_depth=depth,
             locked_unit_ids=locked_unit_ids,
+            clause_contexts=selected_clause_contexts,
         )
 
     def _failure_outcome(
@@ -7844,6 +7840,9 @@ class SourceUnitCharterRuleExtraction:
         unit_attempts: Mapping[str, int] | None = None,
         split_depth: int,
         locked_unit_ids: frozenset[str] = frozenset(),
+        clause_contexts: Sequence[
+            RuleModelClauseContextInput
+        ] = (),
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         if not isinstance(output, Mapping):
             raise RuleModelOutputMalformed(
@@ -7855,6 +7854,10 @@ class SourceUnitCharterRuleExtraction:
                 "RULE_MODEL_OUTPUT_MALFORMED: units must be an array"
             )
         requested_by_id = {unit.unit_id: unit for unit in units}
+        evidence_units_by_unit = _clause_context_evidence_units(
+            clause_contexts,
+            requested_by_id,
+        )
         seen: set[str] = set()
         for raw_unit in raw_units:
             if not isinstance(raw_unit, Mapping):
@@ -7914,7 +7917,16 @@ class SourceUnitCharterRuleExtraction:
                     request,
                     unit,
                     raw_unit,
-                    requested_by_id,
+                    evidence_units_by_unit.get(
+                        unit.unit_id,
+                        (
+                            {
+                                unit.unit_id: unit,
+                            }
+                            if clause_contexts
+                            else requested_by_id
+                        ),
+                    ),
                     attempt_count=resolved_attempt_count,
                     split_depth=split_depth,
                 )
@@ -7957,7 +7969,7 @@ class SourceUnitCharterRuleExtraction:
         request: CharterRuleExtractionRequest,
         unit: RuleSourceUnit,
         raw_unit: Mapping[str, Any],
-        requested_by_id: Mapping[str, RuleSourceUnit],
+        evidence_units_by_id: Mapping[str, RuleSourceUnit],
         *,
         attempt_count: int,
         split_depth: int,
@@ -8125,14 +8137,14 @@ class SourceUnitCharterRuleExtraction:
             )
             evidence = self._validated_evidence(
                 rule.get("evidence"),
-                requested_by_id,
+                evidence_units_by_id,
             )
             has_structured_scope = "major_scope_items" in rule
             scope_items = self._validated_major_scope_items(
                 rule.get("major_scope_items"),
                 major_names=major_names,
                 evidence=evidence,
-                units_by_id=requested_by_id,
+                units_by_id=evidence_units_by_id,
                 rule_index=rule_index,
                 strict_inherited_reference=(
                     request.policy.schema_key
@@ -8433,7 +8445,7 @@ class SourceUnitCharterRuleExtraction:
                     request,
                     unit,
                     advisory,
-                    requested_by_id,
+                    evidence_units_by_id,
                 )
                 for advisory in raw_advisories
             ]

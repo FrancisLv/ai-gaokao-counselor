@@ -2035,6 +2035,24 @@ class CharterExtractionWorkerTests(unittest.TestCase):
             "m8_rule_extract_units_v9",
         )
 
+    def test_worker_rejects_mismatched_v5_context_prompt_version(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "SOURCE_UNIT_CONTEXT_CONTRACT_MISMATCH",
+        ):
+            MODULE.process_charter_batch(
+                "postgresql://test",
+                [],
+                stub=object(),
+                config_release_id="config-release",
+                created_by="worker",
+                model_id="deepseek-flash",
+                extraction_version="source-unit-v5",
+                prompt_version="v13",
+            )
+
     def test_worker_passes_active_policy_concurrency_to_batch(self) -> None:
         class Cursor:
             def __init__(self, row):

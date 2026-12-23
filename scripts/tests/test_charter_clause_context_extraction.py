@@ -377,6 +377,50 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             [2, 2, 5],
         )
 
+    def test_v5_single_context_over_schema_batch_limit_owns_request(
+        self,
+    ) -> None:
+        lines = ["第十三条 大列表要求"] + [
+            f"（{index}）第 {index} 项要求。"
+            for index in range(1, 34)
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        units = []
+        start = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_{index + 1}",
+                    line,
+                    start=start,
+                    clause_group_id="rsg_large_clause",
+                    section=section,
+                    unit_type="ARTICLE" if index == 0 else "ITEM",
+                )
+            )
+            start += len(line) + 1
+        model = ScriptedClauseContextModel()
+        request = _request_for_units(
+            text,
+            tuple(units),
+            model,
+            max_units_per_request=12,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(len(model.requests[0].units), 34)
+        self.assertEqual(
+            len(model.requests[0].clause_contexts[0].members),
+            34,
+        )
+        self.assertEqual(len(result.unit_outcomes), 34)
+
     def test_v5_rejects_invalid_model_member_sets(self) -> None:
         lines = [
             "第十三条 专业要求",
@@ -558,6 +602,111 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         self.assertEqual(
             [outcome.unit_id for outcome in second_result.unit_outcomes],
             ["rsu_title", "rsu_locked", "rsu_open"],
+        )
+
+    def test_v5_retry_keeps_unrequested_open_members_open(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 专业要求",
+            "（1）第一项要求。",
+            "（2）第二项要求。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求 > 第十三条 专业要求"
+        units = (
+            _unit(
+                "rsu_title",
+                lines[0],
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section=section,
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_open_one",
+                lines[1],
+                start=len(lines[0]) + 1,
+                clause_group_id="rsg_clause_13",
+                section=section,
+                unit_type="ITEM",
+            ),
+            _unit(
+                "rsu_open_two",
+                lines[2],
+                start=len(lines[0]) + len(lines[1]) + 2,
+                clause_group_id="rsg_clause_13",
+                section=section,
+                unit_type="ITEM",
+            ),
+        )
+
+        class PartialThenCompleteModel:
+            def __init__(self) -> None:
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                if len(self.requests) == 1:
+                    return {
+                        "units": [
+                            {
+                                "unit_id": "rsu_title",
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "引导语。",
+                            },
+                            {
+                                "unit_id": "rsu_open_one",
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "第一项。",
+                            },
+                            {
+                                "unit_id": "rsu_open_two",
+                                "disposition": "INVALID",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "结构错误。",
+                            },
+                        ]
+                    }
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "重试成功。",
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        model = PartialThenCompleteModel()
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(text, units, model)
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[1].units],
+            ["rsu_open_two"],
+        )
+        retry_context = model.requests[1].clause_contexts[0]
+        self.assertEqual(
+            [member.unit_id for member in retry_context.members],
+            ["rsu_title", "rsu_open_one", "rsu_open_two"],
+        )
+        self.assertEqual(
+            [member.state for member in retry_context.members],
+            ["OPEN", "OPEN", "OPEN"],
         )
 
     def test_v5_concurrent_batches_keep_complete_contexts(self) -> None:
@@ -756,6 +905,276 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             },
         )
 
+    def test_v5_rejects_evidence_from_another_clause_context(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 英语专业要求",
+            "（1）英语专业只招收英语语种考生。",
+            "第十四条 化学专业要求",
+            "（1）化学专业不招收色盲考生。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        units = (
+            _unit(
+                "rsu_english_title",
+                lines[0],
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section=section,
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_english",
+                lines[1],
+                start=len(lines[0]) + 1,
+                clause_group_id="rsg_clause_13",
+                section=section,
+                unit_type="ITEM",
+            ),
+            _unit(
+                "rsu_chem_title",
+                lines[2],
+                start=len(lines[0]) + len(lines[1]) + 2,
+                clause_group_id="rsg_clause_14",
+                section=section,
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_chem",
+                lines[3],
+                start=(
+                    len(lines[0])
+                    + len(lines[1])
+                    + len(lines[2])
+                    + 3
+                ),
+                clause_group_id="rsg_clause_14",
+                section=section,
+                unit_type="ITEM",
+            ),
+        )
+
+        class CrossContextEvidenceModel:
+            def extract_units(self, request):
+                outputs = []
+                for unit in request.units:
+                    if unit.unit_id != "rsu_english":
+                        outputs.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "非规则内容。",
+                            }
+                        )
+                        continue
+                    outputs.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "RULE",
+                            "rules": [
+                                {
+                                    "rule_key": "english-only",
+                                    "rule_type": "SUBJECT_REQUIREMENT",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": ["英语"],
+                                    "major_scope_items": [
+                                        {
+                                            "relation": "DIRECT",
+                                            "source_name": "英语",
+                                            "evidence": [
+                                                {
+                                                    "source_unit_id": (
+                                                        "rsu_english"
+                                                    ),
+                                                    "quote": lines[1],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "required_profile_fields": [
+                                        "foreign_language"
+                                    ],
+                                    "requirement": {
+                                        "kind": "ALLOWED_VALUES",
+                                        "field": "foreign_language",
+                                        "values": ["英语"],
+                                    },
+                                    "reason_code": (
+                                        "FOREIGN_LANGUAGE_RESTRICTED"
+                                    ),
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": "rsu_chem",
+                                            "quote": lines[3],
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": "rsu_english",
+                                            "quote": lines[1],
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ],
+                            "advisories": [],
+                            "review_note": "英语语种要求。",
+                        }
+                    )
+                return {"units": outputs}
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                CrossContextEvidenceModel(),
+            )
+        )
+
+        self.assertFalse(
+            any(
+                candidate.get("source_unit_id") == "rsu_english"
+                for candidate in result.candidates
+            )
+        )
+        outcomes = {
+            outcome.unit_id: outcome
+            for outcome in result.unit_outcomes
+        }
+        self.assertEqual(
+            outcomes["rsu_english"].disposition,
+            "UNSUPPORTED",
+        )
+        self.assertEqual(
+            outcomes["rsu_english"].failure_code,
+            "RULE_UNIT_UNKNOWN",
+        )
+
+    def test_v5_accepts_evidence_from_open_member_in_same_context(
+        self,
+    ) -> None:
+        lines = [
+            "第十三条 英语专业要求",
+            "（1）英语专业只招收英语语种考生。",
+        ]
+        text = "\n".join(lines)
+        section = "九、录取原则、规则及要求"
+        units = (
+            _unit(
+                "rsu_english_title",
+                lines[0],
+                start=0,
+                clause_group_id="rsg_clause_13",
+                section=section,
+                unit_type="ARTICLE",
+            ),
+            _unit(
+                "rsu_english",
+                lines[1],
+                start=len(lines[0]) + 1,
+                clause_group_id="rsg_clause_13",
+                section=section,
+                unit_type="ITEM",
+            ),
+        )
+
+        class SameContextEvidenceModel:
+            def extract_units(self, request):
+                outputs = []
+                for unit in request.units:
+                    if unit.unit_id != "rsu_english":
+                        outputs.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "条款标题。",
+                            }
+                        )
+                        continue
+                    outputs.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "RULE",
+                            "rules": [
+                                {
+                                    "rule_key": "english-only",
+                                    "rule_type": "SUBJECT_REQUIREMENT",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": ["英语"],
+                                    "major_scope_items": [
+                                        {
+                                            "relation": "DIRECT",
+                                            "source_name": "英语",
+                                            "evidence": [
+                                                {
+                                                    "source_unit_id": (
+                                                        "rsu_english"
+                                                    ),
+                                                    "quote": lines[1],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "required_profile_fields": [
+                                        "foreign_language"
+                                    ],
+                                    "requirement": {
+                                        "kind": "ALLOWED_VALUES",
+                                        "field": "foreign_language",
+                                        "values": ["英语"],
+                                    },
+                                    "reason_code": (
+                                        "FOREIGN_LANGUAGE_RESTRICTED"
+                                    ),
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": (
+                                                "rsu_english_title"
+                                            ),
+                                            "quote": lines[0],
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": (
+                                                "rsu_english"
+                                            ),
+                                            "quote": lines[1],
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ],
+                            "advisories": [],
+                            "review_note": "同条款证据。",
+                        }
+                    )
+                return {"units": outputs}
+
+        result = resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                SameContextEvidenceModel(),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        english = [
+            candidate
+            for candidate in result.candidates
+            if candidate.get("source_unit_id") == "rsu_english"
+        ]
+        self.assertEqual(len(english), 1)
+
     def test_v4_request_keeps_existing_unit_batch_contract(self) -> None:
         lines = [
             "第十三条 专业要求",
@@ -851,7 +1270,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         )
         self.assertEqual(model.requests, [])
 
-    def test_v5_normalizes_default_policy_to_context_prompt_and_schema(
+    def test_v5_rejects_mismatched_context_prompt_and_schema(
         self,
     ) -> None:
         text = "第十三条 专业说明。"
@@ -865,25 +1284,30 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                 unit_type="ARTICLE",
             ),
         )
-        model = ScriptedClauseContextModel()
-        request = _request_for_units(
-            text,
-            units,
-            model,
-            prompt_version="v11",
-            schema_key="m8_rule_extract_units_v8",
-        )
-
-        result = resolve_extraction_version(
-            "source-unit-v5"
-        ).extractor.extract(request)
-
-        self.assertTrue(result.succeeded, result.failure)
-        self.assertEqual(model.requests[0].prompt_version, "v14")
-        self.assertEqual(
-            model.requests[0].schema_key,
-            "m8_rule_extract_units_v9",
-        )
+        for prompt_version, schema_key in (
+            ("v13", "m8_rule_extract_units_v9"),
+            ("v14", "m8_rule_extract_units_v8"),
+        ):
+            with self.subTest(
+                prompt_version=prompt_version,
+                schema_key=schema_key,
+            ):
+                model = ScriptedClauseContextModel()
+                request = _request_for_units(
+                    text,
+                    units,
+                    model,
+                    prompt_version=prompt_version,
+                    schema_key=schema_key,
+                )
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "SOURCE_UNIT_CONTEXT_CONTRACT_MISMATCH",
+                ):
+                    resolve_extraction_version(
+                        "source-unit-v5"
+                    ).extractor.extract(request)
+                self.assertEqual(model.requests, [])
 
 
 if __name__ == "__main__":

@@ -32,7 +32,6 @@ from charter_rule_extraction import (
     LEGACY_EXTRACTION_VERSION,
     SOURCE_UNIT_EXTRACTION_VERSION_V2,
     SOURCE_UNIT_EXTRACTION_VERSION_V3,
-    SOURCE_UNIT_EXTRACTION_VERSION_V5,
     SOURCE_UNIT_EXTRACTION_VERSIONS,
     SOURCE_UNIT_PROMPT_KEY,
     SOURCE_UNIT_PROMPT_VERSION,
@@ -68,6 +67,10 @@ from charter_rule_extraction import (
 )
 from charter_rule_checkpoint import (
     PostgresRuleExtractionCheckpointStore,
+)
+from charter_clause_context_contract import (
+    clause_context_contract_matches,
+    requires_complete_clause_contexts,
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
 from charter_rule_progress import (
@@ -2237,9 +2240,8 @@ def process_charter_batch(
         selected_extraction.extraction_version
         in SOURCE_UNIT_EXTRACTION_VERSIONS
     )
-    uses_complete_clause_contexts = (
+    uses_complete_clause_contexts = requires_complete_clause_contexts(
         selected_extraction.extraction_version
-        == SOURCE_UNIT_EXTRACTION_VERSION_V5
     )
     resolved_prompt_key = (
         SOURCE_UNIT_PROMPT_KEY
@@ -2272,12 +2274,14 @@ def process_charter_batch(
         if is_source_unit_extraction
         else RULE_EXTRACT_SCHEMA_VERSION
     )
-    if (
-        uses_complete_clause_contexts
-        and resolved_prompt_version != SOURCE_UNIT_PROMPT_VERSION_V14
+    if uses_complete_clause_contexts and not (
+        clause_context_contract_matches(
+            prompt_version=resolved_prompt_version,
+            schema_key=resolved_schema_key,
+        )
     ):
         raise ValueError(
-            "SOURCE_UNIT_CONTEXT_PROMPT_VERSION_MISMATCH"
+            "SOURCE_UNIT_CONTEXT_CONTRACT_MISMATCH"
         )
     prepared_items = []
     initial_failures = []
@@ -2545,9 +2549,9 @@ def process_charter_batch(
                             )
                         ),
                         schema_key=(
-                            SOURCE_UNIT_SCHEMA_KEY_V9
-                            if uses_complete_clause_contexts
-                            else SOURCE_UNIT_SCHEMA_KEY
+                            resolved_schema_key
+                            if is_source_unit_extraction
+                            else RULE_EXTRACT_SCHEMA_KEY
                         ),
                         schema_version=(
                             resolved_schema_version

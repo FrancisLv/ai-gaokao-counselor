@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import unittest
+from pathlib import Path
 
 from charter_clause_context import build_clause_contexts
 from charter_rule_source_units import RuleSourceUnit
+
+
+PARITY_FIXTURE = (
+    Path(__file__).resolve().parents[1]
+    / "testdata"
+    / "charter_clause_context_parity.json"
+)
 
 
 def _unit(
@@ -29,6 +38,51 @@ def _unit(
 
 
 class CharterClauseContextTests(unittest.TestCase):
+    def test_shared_cross_language_identity_fixtures(self) -> None:
+        fixture = json.loads(
+            PARITY_FIXTURE.read_text(encoding="utf-8")
+        )
+        for case in fixture["cases"]:
+            with self.subTest(case=case["name"]):
+                full_text = case["full_text"]
+                cursor = 0
+                units = []
+                for spec in case["units"]:
+                    start = full_text.index(spec["text"], cursor)
+                    units.append(
+                        _unit(
+                            spec["unit_id"],
+                            spec["text"],
+                            start=start,
+                            clause_group_id=spec["clause_group_id"],
+                            section=spec["source_section"],
+                            unit_type=spec["unit_type"],
+                        )
+                    )
+                    cursor = start + len(spec["text"])
+                contexts = build_clause_contexts(
+                    revision_id=case["revision_id"],
+                    full_text=full_text,
+                    units=tuple(units),
+                )
+                self.assertEqual(
+                    [
+                        {
+                            "context_id": context.context_id,
+                            "grouping_basis": context.grouping_basis,
+                            "lead_unit_id": context.lead_unit_id,
+                            "start": context.start,
+                            "end": context.end,
+                            "member_ids": [
+                                member.unit_id
+                                for member in context.members
+                            ],
+                        }
+                        for context in contexts
+                    ],
+                    case["contexts"],
+                )
+
     def test_groups_lead_in_and_numbered_items_with_cross_language_identity(
         self,
     ) -> None:

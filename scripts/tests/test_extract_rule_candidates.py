@@ -64,18 +64,39 @@ class RuleExtractionRunnerTests(unittest.TestCase):
                     relative_end=20,
                     unit_type="ITEM",
                     unit_role="BODY",
-                    state="LOCKED",
+                    state="OPEN",
                     text="（1）化学专业限报。",
                     text_sha256="c" * 64,
                 ),
+                SimpleNamespace(
+                    unit_id="rsu_cccccccccccccccccccccccc",
+                    start=21,
+                    end=30,
+                    relative_start=21,
+                    relative_end=30,
+                    unit_type="ITEM",
+                    unit_role="BODY",
+                    state="LOCKED",
+                    text="（2）计算机专业限报。",
+                    text_sha256="d" * 64,
+                ),
             ),
+        )
+        requested_unit = SimpleNamespace(
+            unit_id="rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+            rule_group_id="rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+            section_path="九、录取原则 > 第十三条",
+            unit_type="ARTICLE",
+            text="第十三条 专业要求",
+            text_sha256="b" * 64,
+            context_text="",
         )
         request = SimpleNamespace(
             request_id="request-with-context",
             attempt_index=1,
             school_name="测试大学",
             application_year=2025,
-            units=(),
+            units=(requested_unit,),
             clause_contexts=(context,),
             profile_fields={},
             candidate_plan_text="",
@@ -112,7 +133,14 @@ class RuleExtractionRunnerTests(unittest.TestCase):
         )
         self.assertEqual(
             [member["state"] for member in serialized[0]["members"]],
-            ["OPEN", "LOCKED"],
+            ["OPEN", "OPEN", "LOCKED"],
+        )
+        self.assertEqual(
+            [
+                member["requested"]
+                for member in serialized[0]["members"]
+            ],
+            [True, False, False],
         )
         self.assertEqual(
             serialized[0]["members"][0]["text"],
