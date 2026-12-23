@@ -75,6 +75,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
             previous_tool_calls_json="[]",
             tool_results_json="[]",
             candidate_context_json='{"status":"NOT_REQUIRED"}',
+            conversation_context_json='{"recent_messages":[]}',
         )))
         answer = asyncio.run(model.answer(ReportAnswerRequest(
             principal_id="principal-1",
@@ -84,6 +85,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
             parent_result_version="parent-1",
             question="这份方案有哪些风险？",
             facts_json='[{"fact_id":"report.total_groups","text":"1 个院校专业组"}]',
+            conversation_context_json='{"recent_messages":[]}',
         )))
 
         self.assertEqual(plan.action, "CALL_TOOL")
@@ -99,7 +101,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         )
         self.assertEqual(
             plan_request.prompt_template_version,
-            "v3",
+            "v4",
         )
         self.assertEqual(
             plan_request.response_schema_key,
@@ -137,11 +139,19 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
             plan_request.prompt_variables["candidate_context_json"],
             '{"status":"NOT_REQUIRED"}',
         )
+        self.assertEqual(
+            plan_request.prompt_variables["conversation_context_json"],
+            '{"recent_messages":[]}',
+        )
 
         answer_request = channel.chat.requests[1][0]
         self.assertEqual(
             answer_request.prompt_template_key,
             "m5b_report_explain_answer",
+        )
+        self.assertEqual(
+            answer_request.prompt_template_version,
+            "v2",
         )
         self.assertEqual(
             answer_request.response_schema_key,
@@ -154,6 +164,12 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         self.assertIn(
             "report.total_groups",
             answer_request.prompt_variables["facts_json"],
+        )
+        self.assertEqual(
+            answer_request.prompt_variables[
+                "conversation_context_json"
+            ],
+            '{"recent_messages":[]}',
         )
 
     def test_missing_structured_output_is_rejected(self):
@@ -173,6 +189,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
                 previous_tool_calls_json="[]",
                 tool_results_json="[]",
                 candidate_context_json='{"status":"NOT_REQUIRED"}',
+                conversation_context_json='{"recent_messages":[]}',
             )))
         self.assertEqual(raised.exception.reason, "MODEL_SCHEMA_FAILED")
 

@@ -14888,3 +14888,49 @@ LangGraph 子图。只解释当前正式报告的范围、冲稳保结构、候�
   契约与四个只读工具白名单。
 - 前端 264 项测试与 Vite 生产构建通过；Go `make build`、`make check test` 通过；
   `git diff --check` 通过。
+
+## 463. Ticket #118：连续追问、会话顺序与上下文边界
+
+**日期与范围**：2026-12-23。实现 Ticket #118，为同一 session 的报告解释追问增加
+有限上下文、确定性指代绑定、单活跃 run 顺序控制和父报告新鲜度校验；前端复用现有会话与
+解释卡组件，不新增独立状态机。
+
+### 实现
+
+- 报告解释规划 Prompt 升级到 v4、回答 Prompt 升级到 v2，新增
+  `conversation_context_json`。每轮只携带同 session、同父 `result_version` 的最近
+  四条问答（每条最多 300 字）和上一轮明确引用的最多八个候选/证据标识；不携带完整
+  报告 JSON、历史工具结果、fact 正文或跨 session 记忆。
+- 上一轮上下文只从成功后且绑定同一父结果的 `EXPLAIN_RESULT` 结果中提取；用户历史
+  消息如含健康/资格敏感词或手机号、邮箱、身份证等直接标识符则不发送给云模型，
+  上一条最终解释回答则只用截断后的已校验正文。
+- “它 / 这所学校 / 该专业组 / 刚才那条证据”等指代由确定性代码绑定到上一轮唯一
+  且仍属于当前父报告的候选；无上一轮候选引用、引用已不属于当前报告或上一轮引用了
+  多个候选时返回 `CLARIFICATION_REQUIRED`，不调用模型猜测。
+- `SubmitRun` 的 `EXPLAIN_RESULT` 分支使用 session 级事务 advisory lock 串行化
+  并发追问，硬绑定父报告 `release_id`，并检查同 session 是否已有
+  `QUEUED / RUNNING / WAITING_HITL` 的解释 run。并发请求返回稳定的
+  `explanation_in_progress` 对话提示，不创建第二个并行 run。
+- 提交、worker 开始、发布解释结果前都复核父结果是否仍为最新、是否转为 `STALE`、
+  release 是否撤销。旧父结果被替代、父结果失效、release 撤销以及跨用户/跨 session
+  访问全部失败关闭；历史解释卡在 `GetRun / GetSession` 中保留可追溯正文，但标记
+  `PARENT_RESULT_STALE` 或 `RELEASE_REVOKED` 并追加“不能作为当前结论”的限制。
+- 每个连续问题仍创建独立 `EXPLAIN_RESULT` run，不共享上一 run 的工具计数，重新获得
+  两轮/六次工具预算；session 级模型预算继续使用既有 LLM Gateway Budget Guard。
+- 前端继续复用现有 `ReportExplanationCard` 的 `suggestedFollowups` 入口和会话
+  composer：点击追问只填充当前消息框，发送仍走同一 `SubmitConversationMessage`
+  接口；刷新后恢复多轮结构化解释卡和证据，不新增前端状态机。新增可读错误提示覆盖
+  父报告失效、release 撤销与并发解释提示。
+- 复用既有 `chat_message`、`run`、`run_result` 与 Proto，不新增数据库表、迁移或字段。
+
+### 验证
+
+- `make py-check py-test`：677 项通过，35 项真实库用例按离线模式跳过。
+- 独立测试库 `ai_gaokao_ticket118_test`：报告后对话、gRPC 传输、结构化解释契约和
+  LLM adapter 共 64 项通过，新增覆盖代词指代、上一轮无候选/多候选、连续四问上下文
+  截断、每轮独立预算、快速并发提交、跨所有权/跨 session、刷新恢复、旧父结果被替代、
+  `STALE`、release 撤销、排队期间失效与历史卡过期标记。
+- `scripts/tests/test_seed_llm_release_report_explain.py`：4 项通过，验证 v4 规划
+  Prompt、v2 回答 Prompt 与 `conversation_context_json` 变量。
+- 前端 266 项测试与 Vite 生产构建通过，覆盖多轮解释卡恢复、追问入口复用和父结果
+  失效拒绝提示；Go `make build`、`make check test` 通过；`git diff --check` 通过。

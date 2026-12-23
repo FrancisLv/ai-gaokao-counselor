@@ -2044,6 +2044,21 @@ function errorMessage(cause: unknown): string {
     if (cause.message.includes("RELEASE_SCOPE_UNAVAILABLE")) {
       return "当前选择的省份、年份、科类或批次缺少可用招生计划或规则数据，请核对报考范围后重试。";
     }
+    if (cause.message.includes("EXPLAIN_RESULT_IN_PROGRESS")) {
+      return "当前还有一条报告解释正在生成，请稍后再次提问。";
+    }
+    if (cause.message.includes("PARENT_RESULT_STALE")) {
+      return "当前报告已失效或被新版本替代，请刷新并使用最新报告继续追问。";
+    }
+    if (cause.message.includes("RELEASE_REVOKED")) {
+      return "当前报告所依据的数据版本已撤销，不能继续解释；请重新生成方案。";
+    }
+    if (
+      cause.message.includes("PARENT_RESULT_FORBIDDEN") ||
+      cause.message.includes("RUN_FORBIDDEN")
+    ) {
+      return "无权访问该报告或会话。";
+    }
     return `${cause.status}: ${cause.message}`;
   }
   return cause instanceof Error ? cause.message : String(cause);
