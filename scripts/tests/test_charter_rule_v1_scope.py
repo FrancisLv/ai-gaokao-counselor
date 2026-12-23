@@ -128,6 +128,111 @@ class CharterRuleV1ScopeTests(unittest.TestCase):
             scope.OUT_OF_V1_SPORTS_SPECIAL,
         )
 
+    def test_music_qualifier_notation_matches_art_scope(self) -> None:
+        decision = scope.classify_source_unit_v1_scope(
+            (
+                "11.音乐学[器乐]本科专业只招小提琴、钢琴器种考生；"
+                "音乐教育[器乐主项]本科专业只招钢琴、琵琶器种考生。"
+            ),
+            policy_version=scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
+        )
+
+        self.assertEqual(
+            decision.decision,
+            scope.V1_SCOPE_OUT_OF_SCOPE,
+        )
+        self.assertEqual(decision.reason_code, scope.OUT_OF_V1_ART_SPECIAL)
+        self.assertIn("音乐学", decision.excluded_major_names)
+        self.assertIn("音乐教育", decision.excluded_major_names)
+
+    def test_parent_context_applies_to_numbered_health_subitems(
+        self,
+    ) -> None:
+        context = (
+            "13.航空服务艺术与管理专业报考条件"
+            "航空服务艺术与管理为校企合作专业，考生身体要求以当年"
+            "高考体检表为准，相关要求如下："
+        )
+        children = (
+            "（1）男生身高175厘米～185厘米；女生身高163厘米～175厘米；",
+            "（3）五官端正、身材匀称、肤色健康，无“X”形腿、“O”形腿，"
+            "无骨关节疾病或畸形；",
+            "（4）身体裸露部位无明显疤痕；全身无纹身、无烟疤、无自残型疤痕；",
+            "（5）无精神病史，肝功能正常，无各类慢性疾病；",
+        )
+
+        for text in children:
+            with self.subTest(text=text[:20]):
+                own = scope.classify_source_unit_v1_scope(
+                    text,
+                    policy_version=(
+                        scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                    ),
+                )
+                inherited = scope.classify_source_unit_v1_scope(
+                    text,
+                    policy_version=(
+                        scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                    ),
+                    context_text=context,
+                )
+                self.assertEqual(own.decision, scope.V1_SCOPE_IN_SCOPE)
+                self.assertEqual(
+                    inherited.decision,
+                    scope.V1_SCOPE_OUT_OF_SCOPE,
+                )
+                self.assertEqual(
+                    inherited.reason_code,
+                    scope.OUT_OF_V1_ART_SPECIAL,
+                )
+
+    def test_natural_language_is_not_misread_as_mixed_scope(self) -> None:
+        texts = (
+            (
+                "7.航空服务艺术与管理本科专业录取规则"
+                "航空服务艺术与管理的专业成绩使用河北省服装表演类"
+                "专业统考成绩。执行河北省艺术类相应类别平行志愿投档规则。"
+            ),
+            (
+                "8.体育类本科专业录取规则文化和专业成绩均达到生源省份"
+                "录取控制分数线的进档考生，采用专业志愿优先的方法按"
+                "综合成绩从高分到低分录取。"
+            ),
+        )
+
+        for text in texts:
+            with self.subTest(text=text[:20]):
+                decision = scope.classify_source_unit_v1_scope(
+                    text,
+                    policy_version=(
+                        scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                    ),
+                )
+                self.assertEqual(
+                    decision.decision,
+                    scope.V1_SCOPE_OUT_OF_SCOPE,
+                )
+
+        explicit_mixed = scope.classify_source_unit_v1_scope(
+            "艺术类专业与计算机类专业分别执行不同录取规则。",
+            policy_version=scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
+        )
+        self.assertEqual(
+            explicit_mixed.decision,
+            scope.V1_SCOPE_MIXED,
+        )
+
+    def test_scope_item_levels_identify_parent_and_children(self) -> None:
+        self.assertEqual(scope.scope_item_level("13.航空服务..."), 3)
+        self.assertEqual(scope.scope_item_level("（1）男生身高..."), 4)
+        self.assertEqual(scope.scope_item_level("（一）普通要求"), 2)
+        self.assertTrue(
+            scope.scope_parent_lead_in("航空服务艺术与管理专业要求如下：")
+        )
+        self.assertFalse(
+            scope.scope_parent_lead_in("（6）其它身体条件按指导意见执行。")
+        )
+
     def test_ordinary_majors_with_art_or_sports_words_remain_in_scope(
         self,
     ) -> None:

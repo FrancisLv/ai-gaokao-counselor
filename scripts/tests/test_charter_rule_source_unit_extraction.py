@@ -9063,6 +9063,219 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertNotIn("美术学、绘画", requested_text)
         self.assertNotIn("中国舞舞种", requested_text)
 
+    def test_v4_baoding_art_children_inherit_parent_scope(self) -> None:
+        paragraphs = (
+            (
+                "11.音乐学[器乐]本科专业只招小提琴、钢琴器种考生；"
+                "音乐教育[器乐主项]本科专业只招钢琴、琵琶器种考生。"
+            ),
+            (
+                "13.航空服务艺术与管理专业报考条件"
+                "航空服务艺术与管理为校企合作专业，考生身体要求以当年"
+                "高考体检表为准，相关要求如下："
+            ),
+            "（1）男生身高175厘米～185厘米；女生身高163厘米～175厘米；",
+            (
+                "（3）五官端正、身材匀称、肤色健康，无“X”形腿、"
+                "“O”形腿，无骨关节疾病或畸形；"
+            ),
+            (
+                "（4）身体裸露部位无明显疤痕；全身无纹身、无烟疤、"
+                "无自残型疤痕；"
+            ),
+            "（5）无精神病史，肝功能正常，无各类慢性疾病；",
+            "14.英语专业只招英语语种考生。",
+        )
+        text = "\n\n".join(paragraphs)
+
+        def respond(request):
+            self.assertEqual(len(request.units), 1)
+            unit = request.units[0]
+            self.assertIn("14.英语专业", unit.text)
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "baoding-english-language",
+                                "rule_type": "SUBJECT_REQUIREMENT",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": ["英语"],
+                                "required_profile_fields": [
+                                    "foreign_language"
+                                ],
+                                "requirement": {
+                                    "kind": "ALLOWED_VALUES",
+                                    "field": "foreign_language",
+                                    "values": ["英语"],
+                                },
+                                "reason_code": (
+                                    "FOREIGN_LANGUAGE_RESTRICTED"
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "普通英语语种要求。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v4",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V13,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        outcomes_by_text = {
+            unit.text: outcome
+            for unit, outcome in zip(
+                result.source_units.units,
+                result.unit_outcomes,
+                strict=True,
+            )
+        }
+        for marker in (
+            "音乐学[器乐]",
+            "航空服务艺术与管理专业报考条件",
+            "男生身高175",
+            "五官端正",
+            "身体裸露部位",
+            "无精神病史",
+        ):
+            outcome = outcomes_by_text[
+                next(
+                    unit_text
+                    for unit_text in outcomes_by_text
+                    if marker in unit_text
+                )
+            ]
+            self.assertEqual(
+                outcome.disposition,
+                "OUT_OF_V1_SCOPE",
+                msg=marker,
+            )
+            self.assertEqual(outcome.rules, ())
+            self.assertEqual(outcome.advisories, ())
+
+        ordinary = outcomes_by_text[
+            next(
+                unit_text
+                for unit_text in outcomes_by_text
+                if "14.英语专业" in unit_text
+            )
+        ]
+        self.assertEqual(ordinary.disposition, "RULE")
+
+    def test_v4_post_extraction_scope_fallback_converts_unsupported(
+        self,
+    ) -> None:
+        parent_text = (
+            "13.航空服务艺术与管理专业报考条件"
+            "航空服务艺术与管理为校企合作专业，考生身体要求以当年"
+            "高考体检表为准，相关要求如下："
+        )
+        child_text = (
+            "（1）男生身高175厘米～185厘米；"
+            "女生身高163厘米～175厘米；"
+        )
+        parent = MODULE.RuleSourceUnit(
+            unit_id="rsu_scope_parent",
+            clause_group_id="rsg_scope_parent",
+            source_section="招生章程",
+            start=0,
+            end=len(parent_text),
+            text=parent_text,
+            text_sha256=MODULE.sha256_text(parent_text),
+            unit_type="PARAGRAPH",
+        )
+        child = MODULE.RuleSourceUnit(
+            unit_id="rsu_scope_child",
+            clause_group_id="rsg_scope_child",
+            source_section="招生章程",
+            start=len(parent_text) + 2,
+            end=len(parent_text) + 2 + len(child_text),
+            text=child_text,
+            text_sha256=MODULE.sha256_text(child_text),
+            unit_type="PARAGRAPH",
+        )
+        request = source_unit_request(
+            parent_text + "\n\n" + child_text,
+            ScriptedUnitModel(
+                lambda _request: self.fail("fallback 测试不应调用模型")
+            ),
+            extraction_version="source-unit-v4",
+            prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V13,
+            schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+        )
+        outcome = MODULE.RuleUnitOutcome(
+            unit_id=child.unit_id,
+            disposition="UNSUPPORTED",
+            rules=(),
+            evidence=(),
+            review_note="受控画像字段无法表达",
+            failure_code="RULE_MODEL_UNSUPPORTED",
+            failure_message="受控画像字段无法表达",
+            attempt_count=1,
+        )
+        extractor = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor
+
+        filtered_outcomes, filtered_candidates = (
+            extractor._filter_v1_excluded_rule_scopes(
+                request,
+                (parent, child),
+                [outcome],
+                [],
+            )
+        )
+
+        self.assertEqual(filtered_candidates, [])
+        self.assertEqual(len(filtered_outcomes), 1)
+        filtered = filtered_outcomes[0]
+        self.assertEqual(filtered.disposition, "OUT_OF_V1_SCOPE")
+        self.assertEqual(filtered.failure_code, "")
+        self.assertEqual(filtered.failure_message, "")
+        self.assertEqual(
+            filtered.disposition_source,
+            MODULE.V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
+        )
+        event = filtered.normalization_events[-1]
+        self.assertEqual(
+            event["kind"],
+            MODULE.V1_SCOPE_EXCLUSION_NORMALIZATION_EVENT,
+        )
+        self.assertEqual(
+            event["stage"],
+            "POST_EXTRACTION_FALLBACK",
+        )
+        self.assertEqual(
+            event["scope_context_unit_id"],
+            parent.unit_id,
+        )
+
     def test_v4_filters_art_scope_from_mixed_extracted_rule(self) -> None:
         text = (
             "第一条 外语要求\n"

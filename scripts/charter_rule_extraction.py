@@ -124,6 +124,8 @@ from charter_rule_v1_scope import (
     classify_source_unit_v1_scope,
     filter_advisory_v1_scope,
     filter_rule_v1_scope,
+    scope_item_level,
+    scope_parent_lead_in,
 )
 from extract_rule_candidates import candidate_rows
 from import_rule_extraction_candidates import (
@@ -2935,6 +2937,41 @@ class SourceUnitCharterRuleExtraction:
             ),
         )
 
+    def _v1_scope_context_parents(
+        self,
+        units: tuple[RuleSourceUnit, ...],
+    ) -> dict[str, RuleSourceUnit]:
+        if (
+            self.v1_admission_scope_policy_version
+            != V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+        ):
+            return {}
+        contexts: dict[str, RuleSourceUnit] = {}
+        active_parent: RuleSourceUnit | None = None
+        active_level = 0
+        for unit in units:
+            level = scope_item_level(unit.text)
+            if active_parent is not None:
+                if level == 0 or (
+                    active_level > 0 and level <= active_level
+                ):
+                    active_parent = None
+                else:
+                    contexts[unit.unit_id] = active_parent
+                    continue
+            if not scope_parent_lead_in(unit.text):
+                continue
+            decision = classify_source_unit_v1_scope(
+                unit.text,
+                policy_version=(
+                    self.v1_admission_scope_policy_version
+                ),
+            )
+            if decision.decision == V1_SCOPE_OUT_OF_SCOPE:
+                active_parent = unit
+                active_level = level
+        return contexts
+
     def _extract_units(
         self,
         request: CharterRuleExtractionRequest,
@@ -2957,6 +2994,7 @@ class SourceUnitCharterRuleExtraction:
             raise ValueError("RULE_MODEL_MAX_UNITS_INVALID")
         scoped_outcomes: dict[str, RuleUnitOutcome] = {}
         model_units = []
+        scope_context_parents = self._v1_scope_context_parents(units)
         group_global_health_outcomes = (
             self._deterministic_global_health_group_outcomes(
                 request,
@@ -2983,10 +3021,16 @@ class SourceUnitCharterRuleExtraction:
                 self.v1_admission_scope_policy_version
                 == V1_ADMISSION_SCOPE_POLICY_VERSION_V2
             ):
+                scope_parent = scope_context_parents.get(unit.unit_id)
                 scope_decision = classify_source_unit_v1_scope(
                     unit.text,
                     policy_version=(
                         self.v1_admission_scope_policy_version
+                    ),
+                    context_text=(
+                        scope_parent.text
+                        if scope_parent is not None
+                        else ""
                     ),
                 )
                 if scope_decision.decision == V1_SCOPE_OUT_OF_SCOPE:
@@ -3016,6 +3060,11 @@ class SourceUnitCharterRuleExtraction:
                                 ),
                                 "excluded_major_names": list(
                                     scope_decision.excluded_major_names
+                                ),
+                                "scope_context_unit_id": (
+                                    scope_parent.unit_id
+                                    if scope_parent is not None
+                                    else ""
                                 ),
                             },
                         ),
@@ -5278,6 +5327,25 @@ class SourceUnitCharterRuleExtraction:
         if policy_version != V1_ADMISSION_SCOPE_POLICY_VERSION_V2:
             return outcomes, candidates
         units_by_id = {unit.unit_id: unit for unit in units}
+        scope_context_parents = self._v1_scope_context_parents(units)
+        scope_override_by_unit: dict[
+            str,
+            tuple[V1AdmissionScopeDecision, RuleSourceUnit | None],
+        ] = {}
+        for unit in units:
+            parent = scope_context_parents.get(unit.unit_id)
+            decision = classify_source_unit_v1_scope(
+                unit.text,
+                policy_version=policy_version,
+                context_text=(
+                    parent.text if parent is not None else ""
+                ),
+            )
+            if decision.decision == V1_SCOPE_OUT_OF_SCOPE:
+                scope_override_by_unit[unit.unit_id] = (
+                    decision,
+                    parent,
+                )
         filtered_candidates: list[dict[str, Any]] = []
         removed_by_unit: dict[str, list[str]] = {}
         affected_units: set[str] = set()
@@ -5289,6 +5357,8 @@ class SourceUnitCharterRuleExtraction:
             unit = units_by_id.get(source_unit_id)
             if not isinstance(normalized_rule, Mapping) or unit is None:
                 filtered_candidates.append(candidate)
+                continue
+            if source_unit_id in scope_override_by_unit:
                 continue
             result = filter_rule_v1_scope(
                 normalized_rule,
@@ -5329,6 +5399,59 @@ class SourceUnitCharterRuleExtraction:
 
         filtered_outcomes: list[RuleUnitOutcome] = []
         for outcome in outcomes:
+            scope_override = scope_override_by_unit.get(
+                outcome.unit_id
+            )
+            if scope_override is not None:
+                decision, parent = scope_override
+                filtered_outcomes.append(
+                    RuleUnitOutcome(
+                        unit_id=outcome.unit_id,
+                        disposition="OUT_OF_V1_SCOPE",
+                        rules=(),
+                        evidence=(),
+                        review_note=(
+                            decision.review_note
+                            or (
+                                "该来源单元属于 V1 不支持的艺术类、"
+                                "体育类或定向类招生范围，已跳过。"
+                            )
+                        ),
+                        failure_code="",
+                        failure_message="",
+                        attempt_count=outcome.attempt_count,
+                        split_depth=outcome.split_depth,
+                        advisories=(),
+                        global_health_prerequisites=(),
+                        disposition_source=policy_version,
+                        normalization_events=(
+                            *outcome.normalization_events,
+                            {
+                                "kind": (
+                                    V1_SCOPE_EXCLUSION_NORMALIZATION_EVENT
+                                ),
+                                "policy_version": policy_version,
+                                "stage": "POST_EXTRACTION_FALLBACK",
+                                "reason_code": decision.reason_code,
+                                "excluded_domains": list(
+                                    decision.excluded_domains
+                                ),
+                                "excluded_major_names": list(
+                                    decision.excluded_major_names
+                                ),
+                                "scope_context_unit_id": (
+                                    parent.unit_id
+                                    if parent is not None
+                                    else ""
+                                ),
+                                "art_special_major_roster_version": (
+                                    ART_SPECIAL_MAJOR_ROSTER_VERSION
+                                ),
+                            },
+                        ),
+                    )
+                )
+                continue
             unit_candidates = candidates_by_unit.get(
                 outcome.unit_id,
                 [],

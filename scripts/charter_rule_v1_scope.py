@@ -13,7 +13,7 @@ from charter_major_names import canonical_major_name
 
 V1_ADMISSION_SCOPE_POLICY_VERSION_V1 = "v1-admission-scope-v1"
 V1_ADMISSION_SCOPE_POLICY_VERSION_V2 = "v1-admission-scope-v2"
-ART_SPECIAL_MAJOR_ROSTER_VERSION = "art-special-majors-2025-12"
+ART_SPECIAL_MAJOR_ROSTER_VERSION = "art-special-majors-2025-12-v2"
 
 V1_SCOPE_IN_SCOPE = "IN_SCOPE"
 V1_SCOPE_OUT_OF_SCOPE = "OUT_OF_V1_SCOPE"
@@ -31,6 +31,7 @@ ART_SPECIAL_MAJOR_NAMES = frozenset(
     {
         "音乐学",
         "音乐表演",
+        "音乐教育",
         "作曲与作曲技术理论",
         "舞蹈学",
         "舞蹈表演",
@@ -111,9 +112,11 @@ _SPECIAL_EXCEPTION_GUARD_RE = re.compile(
     r"[^。；]{0,40}(?:外|除外)"
 )
 _MIXED_ADMISSION_SCOPE_RE = re.compile(
-    r"(?:艺术类?|体育类?|定向类?)"
-    r"[^。；]{0,20}(?:与|和|及|以及)"
-    r"[^。；]{0,30}(?:类专业|专业|类)"
+    r"(?:艺术类|体育类|定向类)"
+    r"[^。；;]{0,20}(?:与|和|及|以及)"
+    r"(?![^。；;]{0,8}(?:专业)?"
+    r"(?:成绩|考试|分数|测试|统考|联考|校考))"
+    r"[^。；;，,]{1,20}(?:类|专业|招生计划)"
 )
 _RESTRICTION_PREDICATE_RE = re.compile(
     r"不招收|不予录取|不能录取|不得录取|不得报考|不录取|"
@@ -150,6 +153,31 @@ _NON_MAJOR_SCOPE_TOKENS = frozenset(
         "根据",
     }
 )
+_MAJOR_QUALIFIER_SUFFIX_RE = re.compile(
+    r"(?:"
+    r"本科|专科|职业本科|职教本科|"
+    r"[（(][^）)]*[）)]|"
+    r"\[[^\]]*\]"
+    r")\s*$"
+)
+_SCOPE_ITEM_LEVEL_PATTERNS = (
+    (
+        1,
+        re.compile(r"^[一二三四五六七八九十百]+[、.．]"),
+    ),
+    (
+        2,
+        re.compile(r"^[（(][一二三四五六七八九十百]+[）)]"),
+    ),
+    (
+        3,
+        re.compile(r"^[0-9]{1,3}[.、．]"),
+    ),
+    (
+        4,
+        re.compile(r"^[（(][0-9]{1,3}[）)]"),
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -173,7 +201,29 @@ def _normalize_text(value: Any) -> str:
 
 def _artifact_major_name(value: Any) -> str:
     name = canonical_major_name(value)
-    return re.sub(r"[（(][^）)]*[）)]$", "", name).strip()
+    previous = ""
+    while name and name != previous:
+        previous = name
+        name = _MAJOR_QUALIFIER_SUFFIX_RE.sub("", name).strip()
+    return name
+
+
+def scope_item_level(value: Any) -> int:
+    normalized = _normalize_text(value)
+    for level, pattern in _SCOPE_ITEM_LEVEL_PATTERNS:
+        if pattern.match(normalized):
+            return level
+    return 0
+
+
+def scope_parent_lead_in(value: Any) -> bool:
+    normalized = _normalize_text(value)
+    return bool(
+        re.search(
+            r"(?:如下|以下|下列)\s*[:：]?\s*$|[:：]\s*$",
+            normalized,
+        )
+    )
 
 
 def _scope_prefix(value: str) -> str:
@@ -287,10 +337,17 @@ def classify_source_unit_v1_scope(
     text: Any,
     *,
     policy_version: str = V1_ADMISSION_SCOPE_POLICY_VERSION_V1,
+    context_text: Any = "",
 ) -> V1AdmissionScopeDecision:
     if policy_version != V1_ADMISSION_SCOPE_POLICY_VERSION_V2:
         return V1AdmissionScopeDecision(decision=V1_SCOPE_IN_SCOPE)
-    normalized = _normalize_text(text)
+    raw_text = _normalize_text(text)
+    raw_context = _normalize_text(context_text)
+    normalized = (
+        f"{raw_context}\n{raw_text}"
+        if raw_context and raw_text
+        else raw_text or raw_context
+    )
     if not normalized:
         return V1AdmissionScopeDecision(decision=V1_SCOPE_IN_SCOPE)
     ordinary_guard = bool(
