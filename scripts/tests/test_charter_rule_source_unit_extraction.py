@@ -542,6 +542,269 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(result.candidates, ())
 
+    def test_conventional_serious_disease_group_reconciles_model_unsupported(
+        self,
+    ) -> None:
+        intro = (
+            "录取考生体检要求要符合教育部《普通高等学校招生体检工作"
+            "指导意见》及相关补充规定。"
+        )
+        heading = "（一）患有下列疾病者，学校不予录取"
+        items = (
+            "1.严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。",
+            "2.重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。",
+            "3.严重的血液、内分泌及代谢系统疾病、风湿性疾病。",
+            "4.重症或难治性癫痫或其他神经系统疾病;严重精神病未治愈、"
+            "精神活性物质滥用和依赖。",
+            "5.慢性肝炎病人并且肝功能不正常者"
+            "（肝炎病原携带者但肝功能正常者除外）。",
+            "6.结核病除下列情况外不予录取。",
+        )
+        exceptions = (
+            "（1）原发型肺结核、浸润性肺结核已硬结稳定；"
+            "结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；",
+            "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、"
+            "血行播散型肺结核治愈后一年以上未复发，经二级以上医院"
+            "（或结核病防治所）专科检查无变化者；",
+            "（3）淋巴腺结核已临床治愈无症状者。",
+        )
+        top = "十、考生体检要求"
+        text = "\n".join((top, intro, heading, *items, *exceptions))
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            section: list[str],
+            *,
+            role: str = "BODY",
+            article: str = "",
+        ) -> dict:
+            start = text.index(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": role,
+                "section_path": section,
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        blocks = [
+            block(
+                "pblk_top",
+                0,
+                top,
+                ["十、考生体检要求"],
+                role="CONTEXT",
+            ),
+            block(
+                "pblk_intro",
+                1,
+                intro,
+                ["十、考生体检要求"],
+            ),
+            block(
+                "pblk_disease_heading",
+                2,
+                heading,
+                [
+                    "十、考生体检要求",
+                    "（一）患有下列疾病者，学校不予录取",
+                ],
+                role="CONTEXT",
+            ),
+        ]
+        for index, item in enumerate(items, start=1):
+            blocks.append(
+                block(
+                    f"pblk_disease_{index}",
+                    len(blocks),
+                    item,
+                    [
+                        "十、考生体检要求",
+                        "（一）患有下列疾病者，学校不予录取",
+                        f"{index}.",
+                    ],
+                    article=f"{index}.",
+                )
+            )
+        for index, exception in enumerate(exceptions, start=1):
+            blocks.append(
+                block(
+                    f"pblk_exception_{index}",
+                    len(blocks),
+                    exception,
+                    [
+                        "十、考生体检要求",
+                        "（一）患有下列疾病者，学校不予录取",
+                        "6.",
+                    ],
+                    article="6.",
+                )
+            )
+        parse_structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "8"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": blocks,
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        def respond(request):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": (
+                            "UNSUPPORTED"
+                            if unit.text in items
+                            else "NOT_RELEVANT"
+                        ),
+                        "rules": [],
+                        "review_note": (
+                            "原文属于硬性健康资格限制，但受控画像字段"
+                            "无法表达疾病情况。"
+                            if unit.text in items
+                            else "不形成普通规则。"
+                        ),
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        request = replace(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v4",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V13,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+                parse_structure=parse_structure,
+                parse_structure_sha256="f" * 64,
+            ),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertTrue(model.requests)
+        self.assertEqual(result.candidates, ())
+        self.assertFalse(
+            any(
+                outcome.disposition == "UNSUPPORTED"
+                for outcome in result.unit_outcomes
+            )
+        )
+        grouped = [
+            (unit, outcome)
+            for unit, outcome in zip(
+                result.source_units.units,
+                result.unit_outcomes,
+                strict=True,
+            )
+            if unit.text in items or unit.text in exceptions
+        ]
+        self.assertEqual(len(grouped), len(items) + len(exceptions))
+        self.assertTrue(
+            all(
+                outcome.disposition == "GLOBAL_HEALTH_PREREQUISITE"
+                for _, outcome in grouped
+            )
+        )
+        prerequisites = [
+            outcome.global_health_prerequisites[0]
+            for _, outcome in grouped
+        ]
+        self.assertEqual(
+            {item["prerequisite_key"] for item in prerequisites},
+            {prerequisites[0]["prerequisite_key"]},
+        )
+        self.assertEqual(
+            prerequisites[0]["review_status"],
+            "PENDING_REVIEW",
+        )
+        self.assertEqual(
+            prerequisites[0]["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_TEXT_MISMATCH",
+        )
+        not_relevant_model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型判断不属于规则。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+        not_relevant_result = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(
+            replace(request, rule_model=not_relevant_model)
+        )
+        self.assertTrue(
+            not_relevant_result.succeeded,
+            not_relevant_result.failure,
+        )
+        self.assertFalse(
+            any(
+                outcome.disposition
+                == "GLOBAL_HEALTH_PREREQUISITE"
+                for outcome in not_relevant_result.unit_outcomes
+            )
+        )
+
+    def test_professional_health_section_does_not_trigger_global_gate(
+        self,
+    ) -> None:
+        catalog = MODULE.load_shared_policy_catalog_from_asset(
+            Path(__file__).resolve().parents[2]
+            / "data"
+            / "policies"
+            / "national-physical-exam-guidance-2003.json"
+        )
+        match = MODULE.match_global_health_prerequisite_group(
+            (
+                "录取考生体检要求要符合教育部《普通高等学校招生体检"
+                "工作指导意见》及相关补充规定。",
+                "（二）患有下列疾病者，学校有关专业不予录取",
+                "1.轻度色觉异常（俗称色弱）不能录取的专业："
+                "化学类、生物科学类。",
+                "2.色觉异常II度（俗称色盲）不能录取的专业："
+                "美术学、绘画。",
+            ),
+            catalog,
+        )
+        self.assertFalse(match.detected)
+
     def test_incomplete_policy_name_keeps_whole_clause_group_pending_review(
         self,
     ) -> None:

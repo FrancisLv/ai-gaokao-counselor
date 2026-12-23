@@ -406,3 +406,4 @@
 | [0108](docs/adr/0108-v1-admission-scope-art-sports-directed.md) | V1 排除艺术类、体育类和定向类招生，使用版本化确定性门禁并保护混合条款中的普通专业 |
 | [0109](docs/adr/0109-admission-stage-versus-post-admission-notices.md) | 只有录取前资格条件形成硬规则；录取后分流、培养和公共基础外语安排保留为语言/健康提醒 |
 | [0110](docs/adr/0110-complete-clause-context-for-rule-extraction.md) | 完整条款上下文作为模型调度单位，保留来源单元的覆盖、证据与子项重抽语义 |
+| [0111](docs/adr/0111-model-semantic-global-health-scope-reconciliation.md) | 模型的结构化语义信号与解析作用域对账全局健康条款，确定性代码负责政策、证据和执行 |

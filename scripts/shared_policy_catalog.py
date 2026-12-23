@@ -50,7 +50,9 @@ _PROFESSIONAL_HEALTH_RESTRICTION_RE = re.compile(
     r"(?:有关专业|相关专业).{0,24}(?:不予录取|不得录取|不能录取|不得报考|不能报考|"
     r"不宜就读)|色弱|色盲|色觉|视力|听力|身高|单色识别"
 )
-_POLICY_REFERENCE_VERB_RE = re.compile(r"参照|按照|依照|依据|根据|遵照")
+_POLICY_REFERENCE_VERB_RE = re.compile(
+    r"参照|按照|依照|依据|根据|遵照|符合|满足"
+)
 _POLICY_REFERENCE_PURPOSE_RE = re.compile(r"执行|规定|要求")
 _LIST_NUMBER_PREFIX_RE = re.compile(
     r"^[ \t]*(?:[0-9]{1,3}[.、．]|[（(][0-9]{1,3}[）)])[ \t]*$"
@@ -388,6 +390,36 @@ def match_global_health_prerequisite_group(
         )
 
     match = match_global_health_prerequisite(combined_text, catalog)
+    if not match.detected:
+        return GlobalHealthGroupPolicyMatch(detected=False)
+    if (
+        match.error_code == "GLOBAL_HEALTH_POLICY_AMBIGUOUS"
+        and len(explicit_identities) == 1
+    ):
+        identity = explicit_identities[0]
+        normalized_source = _normalize_policy_text(combined_text)
+        matched_subclauses = sum(
+            1
+            for item in catalog
+            if item.policy_identity_id == identity
+            and (
+                item.clause_path == "article-1"
+                or item.clause_path.startswith("article-1/")
+            )
+            and _normalize_policy_text(item.clause_text)
+            in normalized_source
+        )
+        if matched_subclauses >= 2:
+            match = GlobalHealthPolicyMatch(
+                detected=True,
+                review_status="PENDING_REVIEW",
+                match_method=GLOBAL_HEALTH_POLICY_MATCH_UNRESOLVED,
+                error_code="GLOBAL_HEALTH_POLICY_TEXT_MISMATCH",
+                error_message=(
+                    "条款组对应同一共享政策的严重疾病清单，但学校原文"
+                    "与政策条款未完全一致，需要人工复核。"
+                ),
+            )
     if match.review_status == "VERIFIED":
         match = GlobalHealthPolicyMatch(
             detected=True,
