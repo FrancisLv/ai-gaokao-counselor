@@ -802,6 +802,35 @@ function clauseSectionPathVisible(clause: CharterClause): boolean {
   );
 }
 
+function compactClauseHeading(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replace(/[\s、，,。；;：:.．()（）\[\]{}【】《》]/g, "");
+}
+
+function isChineseOrdinalClauseLabel(value: string): boolean {
+  return /^[一二三四五六七八九十百千零〇两]+[、.．]/.test(
+    value.trim(),
+  );
+}
+
+function isPureChineseOrdinalLabel(value: string): boolean {
+  return /^[一二三四五六七八九十百千零〇两]+[、.．]$/.test(
+    value.trim(),
+  );
+}
+
+function clauseHeadingVisible(clause: CharterClause): boolean {
+  const label = clause.label.trim();
+  if (!label || isPureChineseOrdinalLabel(label)) return false;
+  if (!isChineseOrdinalClauseLabel(label)) return true;
+  const normalizedLabel = compactClauseHeading(label);
+  if (!normalizedLabel) return false;
+  return !compactClauseHeading(clause.text).startsWith(
+    normalizedLabel,
+  );
+}
+
 async function run(
   action: () => Promise<void>,
   title = "操作失败",
@@ -4236,8 +4265,18 @@ function parseDiagnosticLocation(
             @click="focusClause(clause)"
           >
             <header>
-              <div>
-                <span class="clause-label">{{ clause.label }}</span>
+              <div
+                v-if="
+                  clauseHeadingVisible(clause) ||
+                  clauseSectionPathVisible(clause)
+                "
+              >
+                <span
+                  v-if="clauseHeadingVisible(clause)"
+                  class="clause-label"
+                >
+                  {{ clause.label }}
+                </span>
                 <small v-if="clauseSectionPathVisible(clause)">
                   {{ clause.sectionPath }}
                 </small>

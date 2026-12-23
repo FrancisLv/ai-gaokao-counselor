@@ -4879,49 +4879,81 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
-  it("renders flat Chinese-numbered charter items once in the source panel", async () => {
+  it("hides redundant clause headings while preserving contextual section titles", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
     payload.review_validity = "VALID";
     payload.review_blockers = [];
     payload.candidates = [];
+    const department = "六、主管部门：河北省教育厅";
     const seventh =
       "七、学历证书：学生在学校规定期限内达到所在专业毕业要求的，由保定学院具印颁发本科毕业证书。";
     const eighth =
       "八、学校基本情况保定学院是经教育部批准设立的公办全日制普通高等学校。";
-    payload.full_text = [seventh, eighth].join("\n\n");
-    payload.source_units = [
+    const intro =
+      "保定学院是经教育部批准设立的公办全日制普通高等学校。";
+    const numbered = "1.学校严格执行教育部规定。";
+    const definitions = [
       {
-        unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
-        clause_group_id: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
-        source_section: seventh,
-        start: 0,
-        end: seventh.length,
-        text: seventh,
-        text_sha256: "a".repeat(64),
-        unit_type: "PARAGRAPH",
-        unit_role: "BODY",
-        hard_cue: false,
-        hard_cue_kinds: [],
-        disposition: "NOT_RELEVANT",
-        candidate_ids: [],
+        unitId: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+        groupId: "rsg_aaaaaaaaaaaaaaaaaaaaaaaa",
+        section: "六、主管部门",
+        text: department,
+        hash: "a",
       },
       {
-        unit_id: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
-        clause_group_id: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
-        source_section: eighth,
-        start: seventh.length + 2,
-        end: seventh.length + 2 + eighth.length,
+        unitId: "rsu_bbbbbbbbbbbbbbbbbbbbbbbb",
+        groupId: "rsg_bbbbbbbbbbbbbbbbbbbbbbbb",
+        section: seventh,
+        text: seventh,
+        hash: "b",
+      },
+      {
+        unitId: "rsu_cccccccccccccccccccccccc",
+        groupId: "rsg_cccccccccccccccccccccccc",
+        section: eighth,
         text: eighth,
-        text_sha256: "b".repeat(64),
-        unit_type: "PARAGRAPH",
-        unit_role: "BODY",
-        hard_cue: false,
-        hard_cue_kinds: [],
-        disposition: "NOT_RELEVANT",
-        candidate_ids: [],
+        hash: "c",
+      },
+      {
+        unitId: "rsu_dddddddddddddddddddddddd",
+        groupId: "rsg_dddddddddddddddddddddddd",
+        section: "八、学校基本情况",
+        text: intro,
+        hash: "d",
+      },
+      {
+        unitId: "rsu_eeeeeeeeeeeeeeeeeeeeeeee",
+        groupId: "rsg_eeeeeeeeeeeeeeeeeeeeeeee",
+        section: "九、录取原则、规则及要求 > 1.",
+        text: numbered,
+        hash: "e",
       },
     ];
+    const fullTextParts: string[] = [];
+    let cursor = 0;
+    payload.source_units = definitions.map((definition) => {
+      const start = cursor;
+      const end = start + definition.text.length;
+      fullTextParts.push(definition.text);
+      cursor = end + 2;
+      return {
+        unit_id: definition.unitId,
+        clause_group_id: definition.groupId,
+        source_section: definition.section,
+        start,
+        end,
+        text: definition.text,
+        text_sha256: definition.hash.repeat(64),
+        unit_type: "PARAGRAPH",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      };
+    });
+    payload.full_text = fullTextParts.join("\n\n");
     payload.coverage = {
       extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
       unitization_version: "source-units-v5",
@@ -4929,14 +4961,14 @@ describe("charter rule review page", () => {
       source_snapshot_sha256: "c".repeat(64),
       unit_snapshot_sha256: "d".repeat(64),
       ledger_sha256: "e".repeat(64),
-      total_units: 2,
+      total_units: definitions.length,
       hard_cue_units: 0,
-      disposed_units: 2,
+      disposed_units: definitions.length,
       unresolved_units: 0,
       unresolved_zero_candidate_units: 0,
       rule_units: 0,
       advisory_units: 0,
-      not_relevant_units: 2,
+      not_relevant_units: definitions.length,
       unsupported_units: 0,
       no_rule_explained_units: 0,
       candidate_count: 0,
@@ -4975,13 +5007,19 @@ describe("charter rule review page", () => {
     await flushPromises();
 
     const sourceClauses = wrapper.findAll(".charter-clause.source-unit");
-    expect(sourceClauses).toHaveLength(2);
-    expect(
-      sourceClauses[0].text().split(seventh).length - 1,
-    ).toBe(1);
-    expect(
-      sourceClauses[1].text().split(eighth).length - 1,
-    ).toBe(1);
+    expect(sourceClauses).toHaveLength(definitions.length);
+    sourceClauses.forEach((clause, index) => {
+      expect(
+        clause.text().split(definitions[index].text).length - 1,
+      ).toBe(1);
+    });
+    expect(sourceClauses[0].find(".clause-label").exists()).toBe(false);
+    expect(sourceClauses[1].find(".clause-label").exists()).toBe(false);
+    expect(sourceClauses[2].find(".clause-label").exists()).toBe(false);
+    expect(sourceClauses[3].get(".clause-label").text()).toBe(
+      "八、学校基本情况",
+    );
+    expect(sourceClauses[4].get(".clause-label").text()).toBe("1.");
     wrapper.unmount();
   });
 
