@@ -5023,6 +5023,132 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("groups unnumbered leaf section paragraphs into one source card", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    const lines = [
+      "通讯地址：河北省保定市莲池区七一东路3027号",
+      "邮政编码：071000",
+      "咨询电话：0312-5972065（招生办）",
+    ];
+    payload.full_text = lines.join("\n");
+    let cursor = 0;
+    payload.source_units = lines.map((line, index) => {
+      const start = cursor;
+      const end = start + line.length;
+      cursor = end + 1;
+      return {
+        unit_id: `rsu_${String(index + 1).repeat(24 - 1)}`,
+        clause_group_id: `rsg_${String(index + 1).repeat(24 - 1)}`,
+        source_section: "十三、联系方式",
+        start,
+        end,
+        text: line,
+        text_sha256: `${index + 1}`.repeat(64).slice(0, 64),
+        unit_type: "PARAGRAPH",
+        unit_role: "BODY",
+        hard_cue: false,
+        hard_cue_kinds: [],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      };
+    });
+    let memberCursor = 0;
+    payload.clause_contexts = [
+      {
+        context_id: "rcc_cccccccccccccccccccccccc",
+        grouping_version: "complete-clause-context-v2",
+        grouping_basis: "SECTION_GROUP",
+        doc_id: payload.selected_document.doc_id,
+        source_section: "十三、联系方式",
+        start: 0,
+        end: payload.full_text.length,
+        text: payload.full_text,
+        text_sha256: "f".repeat(64),
+        lead_unit_id: payload.source_units[0].unit_id,
+        members: payload.source_units.map((unit: any) => {
+          const relativeStart = memberCursor;
+          const relativeEnd = relativeStart + unit.text.length;
+          memberCursor = relativeEnd + 1;
+          return {
+            unit_id: unit.unit_id,
+            start: unit.start,
+            end: unit.end,
+            relative_start: relativeStart,
+            relative_end: relativeEnd,
+            unit_type: "PARAGRAPH",
+            unit_role: "BODY",
+            text_sha256: unit.text_sha256,
+          };
+        }),
+      },
+    ];
+    payload.coverage = {
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v5",
+      hard_cue_inventory_version: "hard-cues-v5",
+      source_snapshot_sha256: "c".repeat(64),
+      unit_snapshot_sha256: "d".repeat(64),
+      ledger_sha256: "e".repeat(64),
+      total_units: 3,
+      hard_cue_units: 0,
+      disposed_units: 3,
+      unresolved_units: 0,
+      unresolved_zero_candidate_units: 0,
+      rule_units: 0,
+      advisory_units: 0,
+      not_relevant_units: 3,
+      unsupported_units: 0,
+      no_rule_explained_units: 0,
+      candidate_count: 0,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const sourceClauses = wrapper.findAll(".charter-clause.source-unit");
+    expect(sourceClauses).toHaveLength(1);
+    expect(sourceClauses[0].get(".clause-label").text()).toBe(
+      "十三、联系方式",
+    );
+    for (const line of lines) {
+      expect(sourceClauses[0].text()).toContain(line);
+    }
+    wrapper.unmount();
+  });
+
   it("labels a standalone major table and shows its aggregated subject rule", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
@@ -5311,7 +5437,7 @@ describe("charter rule review page", () => {
     payload.clause_contexts = [
       {
         context_id: "rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
-        grouping_version: "complete-clause-context-v1",
+        grouping_version: "complete-clause-context-v2",
         grouping_basis: "CLAUSE_GROUP",
         doc_id: payload.selected_document.doc_id,
         source_section:
@@ -5382,7 +5508,7 @@ describe("charter rule review page", () => {
     );
     expect(panel.text()).toContain("完整条款上下文");
     expect(panel.text()).toContain("1 个上下文");
-    expect(panel.text()).toContain("complete-clause-context-v1");
+    expect(panel.text()).toContain("complete-clause-context-v2");
     expect(panel.text()).toContain("只读");
     expect(panel.findAll("button")).toHaveLength(0);
 

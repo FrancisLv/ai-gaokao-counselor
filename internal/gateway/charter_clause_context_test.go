@@ -653,7 +653,106 @@ func TestBuildCharterClauseContextsMatchesPythonContextIdentityParity(
 		t.Fatal(err)
 	}
 	if len(contexts) != 1 ||
-		contexts[0].ContextID != "rcc_a50ff5626a698655e2a6cfa5" {
+		contexts[0].ContextID != "rcc_c04257059528abaf0d82376f" {
 		t.Fatalf("contexts = %#v", contexts)
 	}
+}
+
+func TestBuildCharterClauseContextsGroupsLeafSectionParagraphs(
+	t *testing.T,
+) {
+	t.Run("leaf section paragraphs", func(t *testing.T) {
+		lines := []string{
+			"通讯地址：河北省保定市莲池区七一东路3027号",
+			"邮政编码：071000",
+			"咨询电话：0312-5972065（招生办）",
+		}
+		fullText := strings.Join(lines, "\n")
+		specs := make([]charterClauseContextFixtureUnit, 0, len(lines))
+		for index, line := range lines {
+			specs = append(specs, charterClauseContextFixtureUnit{
+				unitID:        fmt.Sprintf("rsu_contact_%d", index+1),
+				clauseGroupID: fmt.Sprintf("rsg_contact_%d", index+1),
+				sourceSection: "十三、联系方式",
+				unitType:      "PARAGRAPH",
+				text:          line,
+			})
+		}
+		units := charterClauseContextFixtureUnits(t, fullText, specs)
+		contexts, err := buildCharterClauseContexts(
+			"revision-contact",
+			fullText,
+			units,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(contexts) != 1 {
+			t.Fatalf("contexts = %#v", contexts)
+		}
+		context := contexts[0]
+		if context.GroupingVersion !=
+			CharterClauseContextGroupingVersion ||
+			context.GroupingBasis !=
+				CharterClauseContextBasisSectionGroup ||
+			context.SourceSection != "十三、联系方式" ||
+			context.Text != fullText ||
+			len(context.Members) != len(lines) {
+			t.Fatalf("context = %#v", context)
+		}
+	})
+
+	t.Run("parent with child sections stays separate", func(t *testing.T) {
+		lines := []string{
+			"十、考生体检要求",
+			"录取考生体检要求要符合有关补充规定。",
+			"补充说明。",
+			"1.严重心脏病。",
+		}
+		fullText := strings.Join(lines, "\n")
+		units := charterClauseContextFixtureUnits(
+			t,
+			fullText,
+			[]charterClauseContextFixtureUnit{
+				{
+					unitID:        "rsu_parent_1",
+					clauseGroupID: "rsg_parent_1",
+					sourceSection: "十、考生体检要求",
+					unitType:      "PARAGRAPH",
+					text:          lines[1],
+				},
+				{
+					unitID:        "rsu_parent_2",
+					clauseGroupID: "rsg_parent_2",
+					sourceSection: "十、考生体检要求",
+					unitType:      "PARAGRAPH",
+					text:          lines[2],
+				},
+				{
+					unitID:        "rsu_child",
+					clauseGroupID: "rsg_child",
+					sourceSection: "十、考生体检要求 > 1.",
+					unitType:      "ARTICLE",
+					text:          lines[3],
+				},
+			},
+		)
+		contexts, err := buildCharterClauseContexts(
+			"revision-parent-with-children",
+			fullText,
+			units,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(contexts) != 3 {
+			t.Fatalf("contexts = %#v", contexts)
+		}
+		for _, context := range contexts {
+			if context.GroupingBasis ==
+				CharterClauseContextBasisSectionGroup {
+				t.Fatalf("unexpected section group = %#v", context)
+			}
+		}
+	})
 }

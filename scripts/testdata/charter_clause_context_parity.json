@@ -29,7 +29,7 @@
       ],
       "contexts": [
         {
-          "context_id": "rcc_a50ff5626a698655e2a6cfa5",
+          "context_id": "rcc_c04257059528abaf0d82376f",
           "grouping_basis": "LEAD_IN_ITEMS",
           "lead_unit_id": "rsu_u1",
           "start": 0,
@@ -95,7 +95,7 @@
       ],
       "contexts": [
         {
-          "context_id": "rcc_3e19115a977682a08d4769ee",
+          "context_id": "rcc_e66ac5d1768b9891829dfb97",
           "grouping_basis": "LEAD_IN_ITEMS",
           "lead_unit_id": "rsu_13_lead",
           "start": 0,
@@ -141,7 +141,7 @@
       ],
       "contexts": [
         {
-          "context_id": "rcc_f5aa7834d63e5c72f96d51f2",
+          "context_id": "rcc_f4759a4c00879ccdd8c38a9e",
           "grouping_basis": "LEAD_IN_ITEMS",
           "lead_unit_id": "rsu_lead",
           "start": 0,
@@ -172,7 +172,7 @@
       ],
       "contexts": [
         {
-          "context_id": "rcc_1f2b69d8ebb192533892ceea",
+          "context_id": "rcc_e777916fe93b221df6697412",
           "grouping_basis": "LEAD_IN_ITEMS",
           "lead_unit_id": "rsu_lead",
           "start": 0,
@@ -203,7 +203,7 @@
       ],
       "contexts": [
         {
-          "context_id": "rcc_6e1dc80dfa7d9b5fd654c8a5",
+          "context_id": "rcc_745823133b0e82ab716dc4f7",
           "grouping_basis": "SINGLETON",
           "lead_unit_id": "rsu_first",
           "start": 5,
@@ -211,12 +211,54 @@
           "member_ids": ["rsu_first"]
         },
         {
-          "context_id": "rcc_3f45aabdb7ff3e3d0c71a765",
+          "context_id": "rcc_7f1709c0b6f14a6a63817056",
           "grouping_basis": "SINGLETON",
           "lead_unit_id": "rsu_second",
           "start": 18,
           "end": 25,
           "member_ids": ["rsu_second"]
+        }
+      ]
+    },
+    {
+      "name": "leaf_section_paragraphs",
+      "revision_id": "revision-contact",
+      "full_text": "通讯地址：河北省保定市莲池区七一东路3027号\n邮政编码：071000\n咨询电话：0312-5972065（招生办）",
+      "units": [
+        {
+          "unit_id": "rsu_contact_1",
+          "clause_group_id": "rsg_contact_1",
+          "source_section": "十三、联系方式",
+          "unit_type": "PARAGRAPH",
+          "text": "通讯地址：河北省保定市莲池区七一东路3027号"
+        },
+        {
+          "unit_id": "rsu_contact_2",
+          "clause_group_id": "rsg_contact_2",
+          "source_section": "十三、联系方式",
+          "unit_type": "PARAGRAPH",
+          "text": "邮政编码：071000"
+        },
+        {
+          "unit_id": "rsu_contact_3",
+          "clause_group_id": "rsg_contact_3",
+          "source_section": "十三、联系方式",
+          "unit_type": "PARAGRAPH",
+          "text": "咨询电话：0312-5972065（招生办）"
+        }
+      ],
+      "contexts": [
+        {
+          "context_id": "rcc_91faf87535400c5c8390cb30",
+          "grouping_basis": "SECTION_GROUP",
+          "lead_unit_id": "rsu_contact_1",
+          "start": 0,
+          "end": 58,
+          "member_ids": [
+            "rsu_contact_1",
+            "rsu_contact_2",
+            "rsu_contact_3"
+          ]
         }
       ]
     }

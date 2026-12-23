@@ -1166,7 +1166,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         context = model_request.clause_contexts[0]
         self.assertEqual(
             context.grouping_version,
-            "complete-clause-context-v1",
+            "complete-clause-context-v2",
         )
         self.assertEqual(context.text, text)
         self.assertEqual(
@@ -1449,7 +1449,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         )
         self.assertEqual(
             saved_context["grouping_version"],
-            "complete-clause-context-v1",
+            "complete-clause-context-v2",
         )
         self.assertEqual(
             [

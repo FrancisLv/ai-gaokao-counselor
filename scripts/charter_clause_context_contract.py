@@ -7,6 +7,7 @@ from typing import Any
 
 SOURCE_UNIT_EXTRACTION_VERSION_V5 = "source-unit-v5"
 BASELINE_EXTRACTION_VERSION_V4 = "source-unit-v4"
+CLAUSE_CONTEXT_GROUPING_VERSION = "complete-clause-context-v2"
 BASELINE_PROMPT_VERSION = "v13"
 BASELINE_SCHEMA_KEY = "m8_rule_extract_units_v8"
 BASELINE_SCHEMA_VERSION = "v1"

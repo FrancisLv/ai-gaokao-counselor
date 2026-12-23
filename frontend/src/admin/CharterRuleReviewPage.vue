@@ -295,6 +295,7 @@ const clauses = computed<CharterClause[]>(() => {
       current.full_text,
       current.source_units,
       candidates.value,
+      current.clause_contexts ?? [],
     );
   }
   return groupRuleSourceUnits(
@@ -303,16 +304,41 @@ const clauses = computed<CharterClause[]>(() => {
       unitFilter.value,
       current.review_blockers,
     ),
+    current.clause_contexts ?? [],
   ).map(sourceUnitClause);
 });
 
+function sectionContextUnitKeys(
+  contexts: CharterClauseContext[],
+): Map<string, string> {
+  const keys = new Map<string, string>();
+  for (const context of contexts) {
+    if (
+      context.grouping_basis !== "SECTION_GROUP" ||
+      context.members.length <= 1
+    ) {
+      continue;
+    }
+    const key = `section-context:${context.context_id}`;
+    for (const member of context.members) {
+      keys.set(member.unit_id, key);
+    }
+  }
+  return keys;
+}
+
 function groupRuleSourceUnits(
   units: CharterRuleReviewSourceUnit[],
+  contexts: CharterClauseContext[] = [],
 ): CharterRuleReviewSourceUnit[][] {
+  const contextKeys = sectionContextUnitKeys(contexts);
   return Array.from(
     units.reduce<Map<string, CharterRuleReviewSourceUnit[]>>(
     (items, unit) => {
-      const key = unit.clause_group_id || unit.unit_id;
+      const key =
+        contextKeys.get(unit.unit_id) ||
+        unit.clause_group_id ||
+        unit.unit_id;
       items.set(key, [...(items.get(key) ?? []), unit]);
       return items;
     },
@@ -325,6 +351,7 @@ function mergeSourceUnitsWithFullCharter(
   fullText: string,
   units: CharterRuleReviewSourceUnit[],
   ruleCandidates: CharterRuleReviewCandidate[],
+  contexts: CharterClauseContext[] = [],
 ): CharterClause[] {
   const clauses = mapCandidatesToClauses(
     splitCharterClauses(fullText),
@@ -335,7 +362,7 @@ function mergeSourceUnitsWithFullCharter(
     clauses[0].label === "完整章程" &&
     units.length > 0
   ) {
-    return groupRuleSourceUnits(units)
+    return groupRuleSourceUnits(units, contexts)
       .map((group, index) => sourceUnitClause(group, index))
       .sort(
         (left, right) =>
@@ -344,7 +371,10 @@ function mergeSourceUnitsWithFullCharter(
       .map((clause, index) => ({ ...clause, index }));
   }
   const unmatched: CharterClause[] = [];
-  for (const [index, group] of groupRuleSourceUnits(units).entries()) {
+  for (const [index, group] of groupRuleSourceUnits(
+    units,
+    contexts,
+  ).entries()) {
     const sourceClause = sourceUnitClause(group, index);
     const article = articleLabelFromSection(sourceClause.sectionPath);
     const target = article
@@ -3205,6 +3235,7 @@ function clauseContextBasisLabel(basis: string): string {
     {
       CLAUSE_GROUP: "显式条款结构",
       LEAD_IN_ITEMS: "引导语与编号子项",
+      SECTION_GROUP: "同章节无编号段落",
       SINGLETON: "单一段落",
       TABLE_ROW: "表格行",
     }[basis] ?? "上下文结构"

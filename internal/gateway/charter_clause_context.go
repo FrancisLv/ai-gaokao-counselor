@@ -8,11 +8,12 @@ import (
 )
 
 const (
-	CharterClauseContextGroupingVersion  = "complete-clause-context-v1"
-	CharterClauseContextBasisClauseGroup = "CLAUSE_GROUP"
-	CharterClauseContextBasisLeadInItems = "LEAD_IN_ITEMS"
-	CharterClauseContextBasisSingleton   = "SINGLETON"
-	CharterClauseContextBasisTableRow    = "TABLE_ROW"
+	CharterClauseContextGroupingVersion   = "complete-clause-context-v2"
+	CharterClauseContextBasisClauseGroup  = "CLAUSE_GROUP"
+	CharterClauseContextBasisLeadInItems  = "LEAD_IN_ITEMS"
+	CharterClauseContextBasisSectionGroup = "SECTION_GROUP"
+	CharterClauseContextBasisSingleton    = "SINGLETON"
+	CharterClauseContextBasisTableRow     = "TABLE_ROW"
 )
 
 // CharterClauseContext is a deterministic, read-only view of one complete
@@ -74,6 +75,7 @@ func buildCharterClauseContexts(
 	fullRunes := []rune(fullText)
 	groups := groupCharterClauseContextUnits(orderedUnits)
 	groups = mergeCharterClauseLeadInGroups(groups)
+	groups = mergeCharterClauseSectionParagraphGroups(groups, orderedUnits)
 	contexts := make([]CharterClauseContext, 0, len(groups))
 	for _, group := range groups {
 		context, err := buildCharterClauseContext(
@@ -192,6 +194,69 @@ func mergeCharterClauseLeadInGroups(
 			units: contextUnits,
 			basis: basis,
 		})
+		index = nextIndex
+	}
+	return merged
+}
+
+func mergeCharterClauseSectionParagraphGroups(
+	groups []charterClauseContextGroup,
+	orderedUnits []CharterRuleReviewSourceUnit,
+) []charterClauseContextGroup {
+	parentSections := map[string]bool{}
+	for _, unit := range orderedUnits {
+		parts := make([]string, 0, 3)
+		for _, part := range strings.Split(unit.SourceSection, " > ") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				parts = append(parts, part)
+			}
+		}
+		for end := 1; end < len(parts); end++ {
+			parentSections[strings.Join(parts[:end], " > ")] = true
+		}
+	}
+	eligible := func(group charterClauseContextGroup) bool {
+		if len(group.units) != 1 ||
+			group.basis != CharterClauseContextBasisSingleton {
+			return false
+		}
+		unit := group.units[0]
+		if unit.UnitType != "PARAGRAPH" {
+			return false
+		}
+		if _, _, numbered := charterClauseNumberedItem(unit.Text); numbered {
+			return false
+		}
+		section := strings.TrimSpace(unit.SourceSection)
+		return section != "" && section != "招生章程" &&
+			!parentSections[section]
+	}
+	merged := make([]charterClauseContextGroup, 0, len(groups))
+	for index := 0; index < len(groups); {
+		current := groups[index]
+		if !eligible(current) {
+			merged = append(merged, current)
+			index++
+			continue
+		}
+		section := strings.TrimSpace(current.units[0].SourceSection)
+		combined := append([]CharterRuleReviewSourceUnit(nil), current.units...)
+		nextIndex := index + 1
+		for nextIndex < len(groups) &&
+			eligible(groups[nextIndex]) &&
+			strings.TrimSpace(groups[nextIndex].units[0].SourceSection) == section {
+			combined = append(combined, groups[nextIndex].units...)
+			nextIndex++
+		}
+		if len(combined) > 1 {
+			merged = append(merged, charterClauseContextGroup{
+				units: combined,
+				basis: CharterClauseContextBasisSectionGroup,
+			})
+		} else {
+			merged = append(merged, current)
+		}
 		index = nextIndex
 	}
 	return merged

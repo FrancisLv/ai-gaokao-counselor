@@ -101,7 +101,7 @@ def _snapshot(
         [
             {
                 "context_id": "rcc_" + str(index) * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [{"unit_id": unit["unit_id"]}],
             }
             for index, unit in enumerate(units, start=1)

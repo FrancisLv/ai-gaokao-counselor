@@ -6,12 +6,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from charter_clause_context_contract import (
+    CLAUSE_CONTEXT_GROUPING_VERSION,
+)
 from charter_rule_source_units import RuleSourceUnit, sha256_text
 
 
-CLAUSE_CONTEXT_GROUPING_VERSION = "complete-clause-context-v1"
 CLAUSE_CONTEXT_BASIS_CLAUSE_GROUP = "CLAUSE_GROUP"
 CLAUSE_CONTEXT_BASIS_LEAD_IN_ITEMS = "LEAD_IN_ITEMS"
+CLAUSE_CONTEXT_BASIS_SECTION_GROUP = "SECTION_GROUP"
 CLAUSE_CONTEXT_BASIS_SINGLETON = "SINGLETON"
 CLAUSE_CONTEXT_BASIS_TABLE_ROW = "TABLE_ROW"
 
@@ -87,6 +90,7 @@ def build_clause_contexts(
     )
     groups = _group_context_units(ordered_units)
     groups = _merge_lead_in_groups(groups)
+    groups = _merge_section_paragraph_groups(groups, ordered_units)
     return tuple(
         _build_context(
             revision_id=revision_id.strip(),
@@ -268,6 +272,70 @@ def _merge_lead_in_groups(
                 basis=basis,
             )
         )
+        index = next_index
+    return tuple(merged)
+
+
+def _merge_section_paragraph_groups(
+    groups: tuple[_ClauseContextGroup, ...],
+    ordered_units: tuple[RuleSourceUnit, ...],
+) -> tuple[_ClauseContextGroup, ...]:
+    parent_sections: set[str] = set()
+    for unit in ordered_units:
+        parts = [
+            part.strip()
+            for part in unit.source_section.split(" > ")
+            if part.strip()
+        ]
+        for end in range(1, len(parts)):
+            parent_sections.add(" > ".join(parts[:end]))
+
+    def eligible(group: _ClauseContextGroup) -> bool:
+        if (
+            len(group.units) != 1
+            or group.basis != CLAUSE_CONTEXT_BASIS_SINGLETON
+        ):
+            return False
+        unit = group.units[0]
+        if unit.unit_type != "PARAGRAPH":
+            return False
+        if _numbered_item(unit.text) is not None:
+            return False
+        section = unit.source_section.strip()
+        return bool(
+            section
+            and section != "招生章程"
+            and section not in parent_sections
+        )
+
+    merged: list[_ClauseContextGroup] = []
+    index = 0
+    while index < len(groups):
+        current = groups[index]
+        if not eligible(current):
+            merged.append(current)
+            index += 1
+            continue
+        section = current.units[0].source_section.strip()
+        combined = list(current.units)
+        next_index = index + 1
+        while (
+            next_index < len(groups)
+            and eligible(groups[next_index])
+            and groups[next_index].units[0].source_section.strip()
+            == section
+        ):
+            combined.extend(groups[next_index].units)
+            next_index += 1
+        if len(combined) > 1:
+            merged.append(
+                _ClauseContextGroup(
+                    units=tuple(combined),
+                    basis=CLAUSE_CONTEXT_BASIS_SECTION_GROUP,
+                )
+            )
+        else:
+            merged.append(current)
         index = next_index
     return tuple(merged)
 

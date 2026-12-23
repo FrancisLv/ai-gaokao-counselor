@@ -123,7 +123,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         )
         context_row = {
             "context_id": "rcc_frozen_context",
-            "grouping_version": "complete-clause-context-v1",
+            "grouping_version": "complete-clause-context-v2",
             "grouping_basis": "CLAUSE_GROUP",
             "section_path": "九、录取原则",
             "start": 0,
@@ -226,7 +226,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         segment_text = f"{title}\n{item}"
         segment_row = {
             "context_id": "rcc_fallback_context",
-            "grouping_version": "complete-clause-context-v1",
+            "grouping_version": "complete-clause-context-v2",
             "grouping_basis": "LEAD_IN_ITEMS",
             "section_path": "九、录取原则",
             "start": 0,
@@ -267,7 +267,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         }
         parent_row = {
             "context_id": "rcc_fallback_context",
-            "grouping_version": "complete-clause-context-v1",
+            "grouping_version": "complete-clause-context-v2",
             "grouping_basis": "LEAD_IN_ITEMS",
             "section_path": "九、录取原则",
             "start": 0,

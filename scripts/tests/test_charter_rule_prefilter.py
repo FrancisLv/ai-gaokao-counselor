@@ -43,7 +43,7 @@ def prefilter_input(
 def prefilter_context_input():
     return MODULE.RulePrefilterClauseContextInput(
         context_id="rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
-        grouping_version="complete-clause-context-v1",
+        grouping_version="complete-clause-context-v2",
         section_path="九、录取原则、规则及要求 > 第十三条 专业要求",
         start=0,
         end=42,
@@ -194,7 +194,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
             all(
                 item["clause_context_id"] == context.context_id
                 and item["clause_context_grouping_version"]
-                == "complete-clause-context-v1"
+                == "complete-clause-context-v2"
                 and item["clause_context_text_sha256"]
                 == context.text_sha256
                 and item["effective_route"] == "EXTRACT"

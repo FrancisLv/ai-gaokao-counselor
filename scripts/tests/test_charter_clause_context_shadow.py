@@ -291,7 +291,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         contexts = [
             {
                 "context_id": "rcc_" + "1" * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [{"unit_id": "rsu_a"}],
             }
         ]
@@ -451,7 +451,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         clause_contexts = [
             {
                 "context_id": "rcc_" + "1" * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [
                     {"unit_id": "rsu_a"},
                     {"unit_id": "rsu_b"},
@@ -459,12 +459,12 @@ class CharterClauseContextShadowTests(unittest.TestCase):
             },
             {
                 "context_id": "rcc_" + "2" * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [{"unit_id": "rsu_c"}],
             },
             {
                 "context_id": "rcc_" + "3" * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [{"unit_id": "rsu_d"}],
             },
         ]
@@ -532,7 +532,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
             clause_contexts=[
                 {
                     "context_id": "rcc_" + "1" * 24,
-                    "grouping_version": "complete-clause-context-v1",
+                    "grouping_version": "complete-clause-context-v2",
                     "members": [{"unit_id": "rsu_a"}],
                 }
             ],
@@ -603,7 +603,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         clause_contexts = [
             {
                 "context_id": "rcc_" + str(index) * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [{"unit_id": unit["unit_id"]}],
             }
             for index, unit in enumerate(source_units, start=1)

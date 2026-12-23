@@ -1738,6 +1738,7 @@ export interface CharterClauseContext {
   grouping_basis:
     | "CLAUSE_GROUP"
     | "LEAD_IN_ITEMS"
+    | "SECTION_GROUP"
     | "SINGLETON"
     | "TABLE_ROW"
     | string;

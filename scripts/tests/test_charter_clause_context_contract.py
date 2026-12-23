@@ -29,6 +29,10 @@ class ClauseContextContractFixtureTests(unittest.TestCase):
             contract.SOURCE_UNIT_EXTRACTION_VERSION_V5,
         )
         self.assertEqual(
+            fixture["grouping_version"],
+            contract.CLAUSE_CONTEXT_GROUPING_VERSION,
+        )
+        self.assertEqual(
             fixture["prompt_version"],
             contract.CLAUSE_CONTEXT_PROMPT_VERSION,
         )

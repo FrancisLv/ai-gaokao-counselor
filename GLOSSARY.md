@@ -407,3 +407,4 @@
 | [0109](docs/adr/0109-admission-stage-versus-post-admission-notices.md) | 只有录取前资格条件形成硬规则；录取后分流、培养和公共基础外语安排保留为语言/健康提醒 |
 | [0110](docs/adr/0110-complete-clause-context-for-rule-extraction.md) | 完整条款上下文作为模型调度单位，保留来源单元的覆盖、证据与子项重抽语义 |
 | [0111](docs/adr/0111-model-semantic-global-health-scope-reconciliation.md) | 模型的结构化语义信号与解析作用域对账全局健康条款，确定性代码负责政策、证据和执行 |
+| [0112](docs/adr/0112-leaf-section-paragraph-context-v2.md) | 叶节点章节的无编号段落形成 `SECTION_GROUP` 上下文 v2，来源单元和覆盖账本保持不变 |

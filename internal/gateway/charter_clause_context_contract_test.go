@@ -17,6 +17,7 @@ func TestCharterClauseContextContractMatchesSharedFixture(
 	}
 	var fixture struct {
 		ExtractionVersion    string `json:"extraction_version"`
+		GroupingVersion      string `json:"grouping_version"`
 		PromptVersion        string `json:"prompt_version"`
 		SchemaKey            string `json:"schema_key"`
 		SchemaVersion        string `json:"schema_version"`
@@ -29,6 +30,7 @@ func TestCharterClauseContextContractMatchesSharedFixture(
 	}
 	if fixture.ExtractionVersion !=
 		charterClauseContextExtractionVersion ||
+		fixture.GroupingVersion != CharterClauseContextGroupingVersion ||
 		fixture.PromptVersion != charterClauseContextPromptVersion ||
 		fixture.SchemaKey != charterClauseContextSchemaKey ||
 		fixture.SchemaVersion != charterClauseContextSchemaVersion ||
