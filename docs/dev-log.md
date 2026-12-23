@@ -14946,3 +14946,33 @@ rollout policy。
   仍有 4 条单元级失败，契约阻塞为 `SHADOW_EXTRACTION_FAILED`，报告保持
   `PENDING_HUMAN_REVIEW`，未签核且 ACTIVE 仍为 v4。核对记录见
   [`charter-clause-context-shadow-review-20261223.md`](charter-clause-context-shadow-review-20261223.md)。
+
+## 465. 修复 v5 影子抽取边界并完成三轮复验
+
+**日期与范围**：2026-12-23。继续处理首轮 v5 影子报告中的 4 条单元级失败。新增行为
+严格限定在 `source-unit-v5`，现行 `source-unit-v4` 和历史批次保持不变，不修改
+ACTIVE policy。
+
+### 修复
+
+- 扩展 v5 全校语言提醒识别：支持“我校公共外语为英语”和“我校各专业（类）……
+  只开设英语公共课”等明确全校表述，并可从原文确定性补齐 `MAJOR_SCOPE` 证据。
+- 将“各专业（类）只开设英语公共课”纳入 v5 确定性后录取语言提醒，不再交给主模型。
+- 对“结尾冒号 + 后续成员全部为连续括号编号项”的结构性引导语，若模型输出失败，
+  确定性对账为 `NOT_RELEVANT`；该对账同时接入串行与并发批次收尾路径。
+- 补充语言提醒、全校范围证据、结构引导语串行/并发双路径回归测试。
+
+### 验证与数据
+
+- Python 全量 690 项通过，35 项真实库测试按离线模式跳过；代码提交 `a4d5ae6`、
+  `5bb0d37` 已同步到验收目录。
+- 复用 v4 批次 `6eb816c0-60a4-4142-a4f2-bd2894c2796c` 重跑 v5 候选，最新批次为
+  `110f26bc-80d9-4c91-bdf2-ec73b8ba2842`，报告位于
+  `/private/tmp/charter-clause-context-shadow-20261223-v3.json`。
+- 候选失败数由 4 降为 1；主模型调用由 21 降为 15，耗时由 44.69 秒降为 37.07 秒，
+  实际费用由 96,765 microUSD 降为 81,745 microUSD。
+- `rsu_308d…` 恢复为 `RULE`，`rsu_a30f…` 确定性识别为 `ADVISORY`，
+  `rsu_7f657…` 确定性识别为引导语 `NOT_RELEVANT`。
+- 唯一剩余失败为 `rsu_b7ef…`：外语口试要求缺少受控画像字段，模型返回
+  `RULE_MODEL_UNSUPPORTED`。该结果不是 v5 上下文缺陷；当前报告仍为
+  `PENDING_HUMAN_REVIEW / SHADOW_EXTRACTION_FAILED`，未签核，ACTIVE 仍为 v4。
