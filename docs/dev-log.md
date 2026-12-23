@@ -14400,3 +14400,15 @@ rollout policy。
 - 新增前端“常规编号来源单元不重复完整章程”测试；前端 255 项测试全部通过，`npm run build`
   通过。
 - `make build check` 与完整 `make test` 通过；`git diff --check` 通过。
+
+### 部署
+
+- 修复提交为 `31cb4c9`，已快进同步到持久验收目录
+  `/Users/francis/Code/ai-gaokao-counselor-acceptance`。
+- 已在该目录重新编译 `bin/gateway`，并重启 gateway、frontend 和
+  `charter-extract-worker`；三者 launchd 状态均为 running，管理员材料页返回 HTTP 200，
+  worker 日志持续正常轮询且无失败。
+- 本次未修改数据库、当前 ACTIVE rollout policy 或保定学院数据。库内现有保定学院修订版
+  `4a8b76ae-fbde-421a-bd87-04803783639e` 仍绑定旧 `charter-txt` 解析器版本 `5`：
+  部署后页面会立即停止“完整章程 + 来源单元”的重复展示，但要获得 `一、/1./（1）` 的
+  章节与主条款分组，需要重新上传或重新解析该章程。
