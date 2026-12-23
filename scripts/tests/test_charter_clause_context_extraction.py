@@ -383,29 +383,41 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                     ]
                 }
 
-        model = OmitLeadInModel()
-        result = resolve_extraction_version("source-unit-v5").extractor.extract(
-            _request_for_units(text, units, model)
-        )
+        for concurrency in (1, 4):
+            with self.subTest(concurrency=concurrency):
+                model = OmitLeadInModel()
+                result = resolve_extraction_version(
+                    "source-unit-v5"
+                ).extractor.extract(
+                    _request_for_units(
+                        text,
+                        units,
+                        model,
+                        batch_concurrency=concurrency,
+                    )
+                )
 
-        self.assertTrue(result.succeeded, result.failure)
-        lead_in = next(
-            outcome
-            for outcome in result.unit_outcomes
-            if outcome.unit_id == "rsu_1"
-        )
-        self.assertEqual(lead_in.disposition, "NOT_RELEVANT")
-        self.assertEqual(
-            lead_in.disposition_source,
-            DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE,
-        )
-        self.assertEqual(lead_in.failure_code, "")
-        self.assertTrue(
-            any(
-                event.get("kind") == "CLAUSE_CONTEXT_LEAD_IN"
-                for event in lead_in.normalization_events
-            )
-        )
+                self.assertTrue(result.succeeded, result.failure)
+                lead_in = next(
+                    outcome
+                    for outcome in result.unit_outcomes
+                    if outcome.unit_id == "rsu_1"
+                )
+                self.assertEqual(
+                    lead_in.disposition,
+                    "NOT_RELEVANT",
+                )
+                self.assertEqual(
+                    lead_in.disposition_source,
+                    DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE,
+                )
+                self.assertEqual(lead_in.failure_code, "")
+                self.assertTrue(
+                    any(
+                        event.get("kind") == "CLAUSE_CONTEXT_LEAD_IN"
+                        for event in lead_in.normalization_events
+                    )
+                )
 
     def test_v5_size_fallback_keeps_parent_read_only_in_child_fragments(
         self,

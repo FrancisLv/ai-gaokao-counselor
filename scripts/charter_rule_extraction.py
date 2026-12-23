@@ -5400,6 +5400,16 @@ class SourceUnitCharterRuleExtraction:
                     dict(candidate)
                     for candidate in item_candidates
                 )
+            (
+                outcomes,
+                candidates,
+            ) = self._reconcile_clause_context_lead_in_outcomes(
+                request,
+                original_batch.units,
+                outcomes,
+                candidates,
+                scoped_outcomes=scoped_outcomes,
+            )
             self._save_original_batch_checkpoint(
                 request,
                 original_batch,
