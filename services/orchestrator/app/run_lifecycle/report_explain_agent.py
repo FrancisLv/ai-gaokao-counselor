@@ -1,7 +1,7 @@
 """报告概览受控解释 Agent：白名单工具、有限轮次和事实槽位渲染。"""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 import re
@@ -23,6 +23,7 @@ from app.run_lifecycle.report_explain_contract import (
     ANSWER_SCHEMA_KEY,
     ANSWER_SCHEMA_VERSION,
     AVAILABLE_TOOLS_JSON,
+    CANDIDATE_TOOL_NAME,
     MAX_TOOL_CALLS,
     MAX_TOOL_CALLS_PER_ROUND,
     MAX_TOOL_ROUNDS,
@@ -30,6 +31,7 @@ from app.run_lifecycle.report_explain_contract import (
     PLAN_PROMPT_VERSION,
     PLAN_SCHEMA_KEY,
     PLAN_SCHEMA_VERSION,
+    OVERVIEW_TOOL_NAME,
     REPORT_EXPLAIN_ROLE,
     answer_schema,
     plan_schema,
@@ -65,6 +67,10 @@ _ELIGIBILITY_ASSERTION_PATTERNS = (
     "资格通过",
     "资格合格",
     "资格不合格",
+    "PASS_PARTIAL",
+    "PASS",
+    "FAIL",
+    "UNKNOWN",
 )
 _MODEL_BLOCK_KINDS = frozenset({"SUMMARY", "REASON", "FACT"})
 _MODEL_STATUSES = frozenset({
@@ -132,6 +138,7 @@ class ReportPlanRequest:
     round_no: int
     previous_tool_calls_json: str
     tool_results_json: str
+    candidate_context_json: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +172,7 @@ class ReportOverviewFact:
 
 
 @dataclass(frozen=True, slots=True)
-class ReportOverviewResult:
+class ReportFactBundle:
     facts: tuple[ReportOverviewFact, ...]
     citations: tuple[ReportExplanationCitationView, ...]
     forbidden_names: tuple[str, ...]
@@ -192,6 +199,71 @@ class ReportOverviewResult:
             sort_keys=True,
         )
 
+    def merged_with(self, other: "ReportFactBundle") -> "ReportFactBundle":
+        facts: list[ReportOverviewFact] = []
+        seen_fact_ids: set[str] = set()
+        for fact in (*self.facts, *other.facts):
+            if fact.fact_id in seen_fact_ids:
+                continue
+            seen_fact_ids.add(fact.fact_id)
+            facts.append(fact)
+        citations: list[ReportExplanationCitationView] = []
+        seen_evidence: set[str] = set()
+        for citation in (*self.citations, *other.citations):
+            if citation.evidence_id in seen_evidence:
+                continue
+            seen_evidence.add(citation.evidence_id)
+            citations.append(citation)
+        return ReportFactBundle(
+            facts=tuple(facts),
+            citations=tuple(citations),
+            forbidden_names=tuple(
+                _unique((*self.forbidden_names, *other.forbidden_names))
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateResolution:
+    status: str
+    candidate_ref: str = ""
+    candidate_refs: tuple[str, ...] = ()
+    candidate_labels: tuple[str, ...] = ()
+
+    def context_json(self) -> str:
+        if self.status == "RESOLVED":
+            payload = {
+                "status": self.status,
+                "candidate_ref": self.candidate_ref,
+                "candidate_label": (
+                    self.candidate_labels[0]
+                    if self.candidate_labels
+                    else ""
+                ),
+            }
+        elif self.status == "AMBIGUOUS":
+            payload = {
+                "status": self.status,
+                "candidates": [
+                    {
+                        "candidate_ref": candidate_ref,
+                        "label": label,
+                    }
+                    for candidate_ref, label in zip(
+                        self.candidate_refs,
+                        self.candidate_labels,
+                    )
+                ],
+            }
+        else:
+            payload = {"status": self.status}
+        return json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+
 
 class ReportOverviewTool:
     """绑定当前正式报告的只读概览工具。"""
@@ -204,10 +276,10 @@ class ReportOverviewTool:
     ) -> None:
         self._result = _build_report_overview(payload, scope)
 
-    def execute(self, call: ReportToolCall) -> ReportOverviewResult:
+    def execute(self, call: ReportToolCall) -> ReportFactBundle:
         if call.name not in ALLOWED_TOOL_NAMES:
             raise ReportExplainRejected("TOOL_NOT_ALLOWED")
-        if call.name != "get_report_overview":
+        if call.name != OVERVIEW_TOOL_NAME:
             raise ReportExplainRejected("TOOL_NOT_ALLOWED")
         if not isinstance(call.arguments, Mapping):
             raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
@@ -220,6 +292,42 @@ class ReportOverviewTool:
         ):
             raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
         return self._result
+
+
+class ReportCandidateTool:
+    """绑定当前正式报告的指定候选只读事实工具。"""
+
+    def __init__(
+        self,
+        *,
+        payload: Mapping[str, Any],
+        eligibility_artifact: Mapping[str, Any] | None,
+    ) -> None:
+        self._payload = payload
+        self._eligibility_artifact = (
+            dict(eligibility_artifact)
+            if eligibility_artifact is not None
+            else None
+        )
+
+    def execute(self, call: ReportToolCall) -> ReportFactBundle:
+        if call.name != CANDIDATE_TOOL_NAME:
+            raise ReportExplainRejected("TOOL_NOT_ALLOWED")
+        if not isinstance(call.arguments, Mapping):
+            raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        if set(call.arguments) != {"candidate_ref"}:
+            raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        candidate_ref = call.arguments.get("candidate_ref")
+        if not isinstance(candidate_ref, str) or not candidate_ref.strip():
+            raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+        bundle = _build_candidate_bundle(
+            payload=self._payload,
+            eligibility_artifact=self._eligibility_artifact,
+            candidate_ref=candidate_ref.strip(),
+        )
+        if bundle is None:
+            raise ReportExplainRejected("CANDIDATE_REF_MISMATCH")
+        return bundle
 
 
 class GrpcReportExplanationModel:
@@ -290,6 +398,9 @@ class GrpcReportExplanationModel:
                     ),
                     "tool_results_json": request.tool_results_json,
                     "available_tools_json": AVAILABLE_TOOLS_JSON,
+                    "candidate_context_json": (
+                        request.candidate_context_json
+                    ),
                 },
             ),
             metadata=(("x-principal-id", request.principal_id),),
@@ -373,7 +484,8 @@ class _GraphState(TypedDict, total=False):
     seen_tool_calls: tuple[str, ...]
     pending_calls: tuple[ReportToolCall, ...]
     previous_tool_calls: tuple[dict[str, Any], ...]
-    overview: ReportOverviewResult | None
+    fact_bundle: ReportFactBundle | None
+    candidate_bundle_used: bool
     failure_reason: str
     result_payload: dict[str, Any]
 
@@ -399,6 +511,7 @@ class ReportExplanationAgent:
         question: str,
         parent_payload: Mapping[str, Any],
         scope: Mapping[str, str],
+        eligibility_artifact: Mapping[str, Any] | None = None,
     ) -> ReportExplanationOutcome:
         fallback = lambda reason: build_deterministic_report_explanation(
             result_version=result_version,
@@ -408,6 +521,18 @@ class ReportExplanationAgent:
             degraded=True,
             degradation_reason=reason,
         )
+        candidate_resolution = _resolve_candidate_question(
+            question,
+            parent_payload,
+        )
+        if candidate_resolution.status in {"AMBIGUOUS", "NOT_FOUND"}:
+            return ReportExplanationOutcome(
+                payload=_candidate_clarification_payload(
+                    result_version=result_version,
+                    parent_result_version=parent_result_version,
+                    resolution=candidate_resolution,
+                )
+            )
         if self._model is None:
             return ReportExplanationOutcome(
                 payload=fallback("REPORT_EXPLAIN_MODEL_DISABLED"),
@@ -417,6 +542,11 @@ class ReportExplanationAgent:
             payload=parent_payload,
             scope=scope,
         )
+        candidate_tool = ReportCandidateTool(
+            payload=parent_payload,
+            eligibility_artifact=eligibility_artifact,
+        )
+        candidate_context_json = candidate_resolution.context_json()
         model = self._model
         base_identity = {
             "principal_id": principal_id,
@@ -436,7 +566,7 @@ class ReportExplanationAgent:
                     "failure_reason": "TOOL_ROUND_LIMIT_EXCEEDED",
                     "pending_calls": (),
                 }
-            overview = state.get("overview")
+            fact_bundle = state.get("fact_bundle")
             try:
                 plan = await model.plan(
                     ReportPlanRequest(
@@ -449,10 +579,11 @@ class ReportExplanationAgent:
                             sort_keys=True,
                         ),
                         tool_results_json=(
-                            overview.facts_json()
-                            if overview is not None
+                            fact_bundle.facts_json()
+                            if fact_bundle is not None
                             else "[]"
                         ),
+                        candidate_context_json=candidate_context_json,
                     )
                 )
                 calls = _validate_plan(
@@ -461,6 +592,7 @@ class ReportExplanationAgent:
                     seen_calls=tuple(
                         state.get("seen_tool_calls", ())
                     ),
+                    resolution=candidate_resolution,
                 )
             except ReportExplainUnavailable as exc:
                 return {
@@ -499,12 +631,28 @@ class ReportExplanationAgent:
             if state.get("failure_reason"):
                 return {}
             calls = tuple(state.get("pending_calls", ()))
-            overview = state.get("overview")
+            fact_bundle = state.get("fact_bundle")
+            candidate_bundle_used = bool(
+                state.get("candidate_bundle_used", False)
+            )
             previous = list(state.get("previous_tool_calls", ()))
             seen = list(state.get("seen_tool_calls", ()))
             try:
                 for call in calls:
-                    overview = overview_tool.execute(call)
+                    if call.name == OVERVIEW_TOOL_NAME:
+                        result = overview_tool.execute(call)
+                    elif call.name == CANDIDATE_TOOL_NAME:
+                        result = candidate_tool.execute(call)
+                        candidate_bundle_used = True
+                    else:
+                        raise ReportExplainRejected(
+                            "TOOL_NOT_ALLOWED"
+                        )
+                    fact_bundle = (
+                        result
+                        if fact_bundle is None
+                        else fact_bundle.merged_with(result)
+                    )
                     previous.append(
                         {
                             "name": call.name,
@@ -518,7 +666,8 @@ class ReportExplanationAgent:
                     "pending_calls": (),
                 }
             return {
-                "overview": overview,
+                "fact_bundle": fact_bundle,
+                "candidate_bundle_used": candidate_bundle_used,
                 "tool_calls_used": int(
                     state.get("tool_calls_used", 0)
                 ) + len(calls),
@@ -535,23 +684,39 @@ class ReportExplanationAgent:
             ).strip()
             if failure_reason:
                 return {"result_payload": fallback(failure_reason)}
-            overview = state.get("overview")
+            if (
+                candidate_resolution.status == "RESOLVED"
+                and not state.get("candidate_bundle_used")
+            ):
+                return {
+                    "result_payload": fallback(
+                        "CANDIDATE_BUNDLE_REQUIRED"
+                    )
+                }
+            fact_bundle = state.get("fact_bundle")
             try:
                 draft = await model.answer(
                     ReportAnswerRequest(
                         **base_identity,
                         facts_json=(
-                            overview.facts_json()
-                            if overview is not None
+                            fact_bundle.facts_json()
+                            if fact_bundle is not None
                             else "[]"
                         ),
                     )
                 )
                 payload = _render_model_answer(
                     draft=draft,
-                    overview=overview,
+                    fact_bundle=fact_bundle,
                     result_version=result_version,
                     parent_result_version=parent_result_version,
+                    required_fact_prefix=(
+                        _candidate_fact_prefix(
+                            candidate_resolution.candidate_ref
+                        )
+                        if candidate_resolution.status == "RESOLVED"
+                        else None
+                    ),
                 )
             except ReportExplainUnavailable as exc:
                 payload = fallback(exc.reason)
@@ -607,7 +772,8 @@ class ReportExplanationAgent:
                 "seen_tool_calls": (),
                 "pending_calls": (),
                 "previous_tool_calls": (),
-                "overview": None,
+                "fact_bundle": None,
+                "candidate_bundle_used": False,
                 "failure_reason": "",
             },
             {"recursion_limit": 10},
@@ -629,7 +795,7 @@ class ReportExplanationAgent:
 def _build_report_overview(
     payload: Mapping[str, Any],
     scope: Mapping[str, str],
-) -> ReportOverviewResult:
+) -> ReportFactBundle:
     report = _mapping(payload.get("report"))
     sections = _mapping_sequence(report.get("sections"))
     sections_by_key = {
@@ -857,11 +1023,706 @@ def _build_report_overview(
         for evidence_id in _unique(used_evidence_ids)
         if evidence_id in citations
     )
-    return ReportOverviewResult(
+    return ReportFactBundle(
         facts=tuple(facts),
         citations=ordered_citations,
         forbidden_names=tuple(candidate_names),
     )
+
+
+def _candidate_entries(
+    payload: Mapping[str, Any],
+) -> list[dict[str, str]]:
+    report = _mapping(payload.get("report"))
+    entries: list[dict[str, str]] = []
+    for section in _mapping_sequence(report.get("sections")):
+        section_key = str(section.get("section_key") or "").strip()
+        if not section_key.startswith("candidate:"):
+            continue
+        entries.append(
+            {
+                "candidate_ref": section_key,
+                "university_code": str(
+                    section.get("university_code") or ""
+                ).strip(),
+                "university_name": _candidate_university_name(section),
+                "major_group": _clean_major_group(
+                    section.get("major_group")
+                ),
+                "label": _candidate_label(section),
+            }
+        )
+    return entries
+
+
+def _resolve_candidate_question(
+    question: str,
+    payload: Mapping[str, Any],
+) -> CandidateResolution:
+    entries = _candidate_entries(payload)
+    report_names = {
+        entry["university_name"]
+        for entry in entries
+        if entry["university_name"]
+    }
+    report_codes = {
+        entry["university_code"]
+        for entry in entries
+        if entry["university_code"]
+    }
+    name_matches = [
+        entry
+        for entry in entries
+        if entry["university_name"]
+        and entry["university_name"] in question
+    ]
+    code_matches = [
+        entry
+        for entry in entries
+        if entry["university_code"]
+        and re.search(
+            rf"(?<![0-9A-Za-z]){re.escape(entry['university_code'])}"
+            rf"(?![0-9A-Za-z])",
+            question,
+        )
+    ]
+    explicit_code_tokens = set(
+        re.findall(
+            r"(?:院校|学校)?代码[：:\s]*([0-9A-Za-z]{3,12})",
+            question,
+        )
+    )
+    unknown_universities = _unknown_university_mentions(
+        question,
+        report_names,
+    )
+    unknown_codes = explicit_code_tokens - report_codes
+    group_matches = [
+        entry
+        for entry in entries
+        if _mentions_major_group(question, entry["major_group"])
+    ]
+    school_matches = _unique_entries(name_matches + code_matches)
+    explicit_school = bool(
+        school_matches
+        or unknown_universities
+        or explicit_code_tokens
+    )
+    explicit_group = bool(group_matches)
+    if not explicit_school and not explicit_group:
+        return CandidateResolution(status="NOT_REQUIRED")
+    if unknown_universities or unknown_codes:
+        if school_matches:
+            return CandidateResolution(
+                status="AMBIGUOUS",
+                candidate_refs=tuple(
+                    entry["candidate_ref"]
+                    for entry in school_matches
+                ),
+                candidate_labels=tuple(
+                    entry["label"] for entry in school_matches
+                ),
+            )
+        return CandidateResolution(status="NOT_FOUND")
+
+    matches = list(entries)
+    if explicit_school:
+        if not school_matches:
+            return CandidateResolution(status="NOT_FOUND")
+        school_refs = {
+            entry["candidate_ref"] for entry in school_matches
+        }
+        matches = [
+            entry
+            for entry in matches
+            if entry["candidate_ref"] in school_refs
+        ]
+    if explicit_group:
+        group_refs = {
+            entry["candidate_ref"] for entry in group_matches
+        }
+        matches = [
+            entry
+            for entry in matches
+            if entry["candidate_ref"] in group_refs
+        ]
+    if not matches:
+        return CandidateResolution(status="NOT_FOUND")
+    if len(matches) == 1:
+        item = matches[0]
+        return CandidateResolution(
+            status="RESOLVED",
+            candidate_ref=item["candidate_ref"],
+            candidate_refs=(item["candidate_ref"],),
+            candidate_labels=(item["label"],),
+        )
+    return CandidateResolution(
+        status="AMBIGUOUS",
+        candidate_refs=tuple(
+            entry["candidate_ref"] for entry in matches
+        ),
+        candidate_labels=tuple(
+            entry["label"] for entry in matches
+        ),
+    )
+
+
+def _candidate_clarification_payload(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+    resolution: CandidateResolution,
+) -> dict[str, Any]:
+    if resolution.status == "AMBIGUOUS":
+        summary = (
+            "当前报告中有多个匹配的院校专业组，请明确学校、"
+            "院校代码或专业组。"
+        )
+        blocks = [
+            {
+                "kind": "SUMMARY",
+                "text": summary,
+                "fact_refs": [],
+                "evidence_ids": [],
+            },
+            {
+                "kind": "REASON",
+                "text": "；".join(
+                    f"{index}. {label}"
+                    for index, label in enumerate(
+                        resolution.candidate_labels,
+                        start=1,
+                    )
+                ),
+                "fact_refs": [],
+                "evidence_ids": [],
+            },
+        ]
+    else:
+        summary = (
+            "当前正式报告中没有找到你提到的院校或专业组，"
+            "请确认学校全称、院校代码或专业组。"
+        )
+        blocks = [
+            {
+                "kind": "SUMMARY",
+                "text": summary,
+                "fact_refs": [],
+                "evidence_ids": [],
+            }
+        ]
+    return {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": "\n".join(block["text"] for block in blocks),
+        "status": "CLARIFICATION_REQUIRED",
+        "blocks": blocks,
+        "candidate_refs": [],
+        "fact_refs": [],
+        "citations": [],
+        "limitations": [],
+        "suggested_followups": [],
+        "suggested_actions": [],
+        "degraded": False,
+        "degradation_reason": "",
+    }
+
+
+def _build_candidate_bundle(
+    *,
+    payload: Mapping[str, Any],
+    eligibility_artifact: Mapping[str, Any] | None,
+    candidate_ref: str,
+) -> ReportFactBundle | None:
+    report = _mapping(payload.get("report"))
+    sections = _mapping_sequence(report.get("sections"))
+    candidate_sections = [
+        section
+        for section in sections
+        if str(section.get("section_key") or "").startswith(
+            "candidate:"
+        )
+    ]
+    section = next(
+        (
+            item
+            for item in candidate_sections
+            if str(item.get("section_key") or "").strip()
+            == candidate_ref
+        ),
+        None,
+    )
+    if section is None:
+        return None
+    section_key = str(section.get("section_key") or "").strip()
+    candidate_index = (
+        next(
+            index
+            for index, item in enumerate(candidate_sections, start=1)
+            if item is section
+        )
+    )
+    citations: dict[str, ReportExplanationCitationView] = {}
+    candidate_evidence = _collect_section_evidence(
+        section,
+        citations,
+        limit=10,
+    )
+    risk_section = next(
+        (
+            item
+            for item in sections
+            if str(item.get("section_key") or "") == "risk"
+        ),
+        None,
+    )
+    risk_evidence = (
+        _collect_section_evidence(risk_section, citations, limit=3)
+        if risk_section is not None
+        else ()
+    )
+    prefix = _candidate_fact_prefix(section_key)
+    candidate_refs = (section_key,)
+    facts: list[ReportOverviewFact] = []
+
+    def add_fact(
+        suffix: str,
+        text: str,
+        *,
+        evidence_ids: Sequence[str] = (),
+        refs: Sequence[str] = (),
+    ) -> None:
+        if not text:
+            return
+        facts.append(
+            ReportOverviewFact(
+                fact_id=f"{prefix}.{suffix}",
+                text=text,
+                evidence_ids=tuple(evidence_ids),
+                candidate_refs=tuple(refs),
+            )
+        )
+
+    name = _candidate_university_name(section)
+    group = _clean_major_group(section.get("major_group"))
+    university_code = str(
+        section.get("university_code") or ""
+    ).strip()
+    identity = _candidate_label(section)
+    if university_code:
+        identity += f"（院校代码 {university_code}）"
+    add_fact(
+        "identity",
+        identity,
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    add_fact(
+        "probability",
+        _candidate_probability_text(section),
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    tier = _candidate_tier(section)
+    add_fact(
+        "tier",
+        f"策略分档：{tier}" if tier else "当前报告未提供策略分档。",
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    rank_value = section.get("final_rank")
+    rank = (
+        rank_value
+        if isinstance(rank_value, int)
+        and not isinstance(rank_value, bool)
+        and rank_value > 0
+        else candidate_index
+    )
+    add_fact(
+        "rank",
+        f"当前志愿顺序：第 {rank} 位",
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    add_fact(
+        "plan_count",
+        _candidate_plan_count_text(section),
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    add_fact(
+        "history",
+        _candidate_history_text(section),
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    add_fact(
+        "majors",
+        _candidate_majors_text(section),
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    add_fact(
+        "eligibility",
+        _candidate_eligibility_text(
+            eligibility_artifact=eligibility_artifact,
+            university_code=university_code,
+            major_group=group,
+        ),
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    add_fact(
+        "risk",
+        _candidate_risk_text(section),
+        evidence_ids=candidate_evidence,
+        refs=candidate_refs,
+    )
+    for key in (
+        "risk_notice",
+        "no_admission_guarantee",
+        "disclaimer",
+    ):
+        text = str(
+            payload.get(key) or report.get(key) or ""
+        ).strip()
+        if text:
+            facts.append(
+                ReportOverviewFact(
+                    fact_id=f"report.{key}",
+                    text=text,
+                    evidence_ids=risk_evidence,
+                )
+            )
+    used_evidence_ids = [
+        evidence_id
+        for fact in facts
+        for evidence_id in fact.evidence_ids
+    ]
+    ordered_citations = tuple(
+        citations[evidence_id]
+        for evidence_id in _unique(used_evidence_ids)
+        if evidence_id in citations
+    )
+    forbidden_names = tuple(
+        _unique(
+            name
+            for item in candidate_sections
+            if (name := _candidate_university_name(item))
+        )
+    )
+    return ReportFactBundle(
+        facts=tuple(facts),
+        citations=ordered_citations,
+        forbidden_names=forbidden_names,
+    )
+
+
+def _collect_section_evidence(
+    section: Mapping[str, Any],
+    citations: dict[str, ReportExplanationCitationView],
+    *,
+    limit: int,
+) -> tuple[str, ...]:
+    evidence_ids: list[str] = []
+    for raw in _mapping_sequence(section.get("citations")):
+        citation = citation_view_from_payload(raw)
+        if citation is None:
+            continue
+        citations.setdefault(citation.evidence_id, citation)
+        if (
+            citation.evidence_id not in evidence_ids
+            and len(evidence_ids) < limit
+        ):
+            evidence_ids.append(citation.evidence_id)
+    return tuple(evidence_ids)
+
+
+def _candidate_probability_text(section: Mapping[str, Any]) -> str:
+    value = section.get("probability")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (
+            f"录取概率约 {round(float(value) * 100)}%"
+            "（历史估计，不构成录取保证）"
+        )
+    match = re.search(
+        r"录取概率约\s*(\d+)%",
+        str(section.get("body") or ""),
+    )
+    if match is not None:
+        return (
+            f"录取概率约 {match.group(1)}%"
+            "（历史估计，不构成录取保证）"
+        )
+    return "当前报告未提供可靠录取概率。"
+
+
+def _candidate_plan_count_text(section: Mapping[str, Any]) -> str:
+    value = section.get("plan_count")
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 0
+    ):
+        return f"院校专业组招生计划数：{value}"
+    match = re.search(
+        r"招生计划数[：:]\s*(\d+)",
+        str(section.get("body") or ""),
+    )
+    if match is not None:
+        return f"院校专业组招生计划数：{match.group(1)}"
+    return "当前报告未提供招生计划数。"
+
+
+def _candidate_history_text(section: Mapping[str, Any]) -> str:
+    records = _mapping_sequence(section.get("history"))
+    parts: list[str] = []
+    for record in sorted(
+        records,
+        key=lambda item: int(item.get("year") or 0),
+    ):
+        year = record.get("year")
+        if not isinstance(year, int) or isinstance(year, bool):
+            continue
+        score = record.get("min_score")
+        rank = record.get("min_rank")
+        if (
+            isinstance(score, int)
+            and not isinstance(score, bool)
+            and score > 0
+            and isinstance(rank, int)
+            and not isinstance(rank, bool)
+            and rank > 0
+        ):
+            part = f"{year}年最低分 {score}、最低位次 {rank}"
+            total = record.get("total_count")
+            if (
+                isinstance(total, int)
+                and not isinstance(total, bool)
+                and total > 0
+            ):
+                part += f"、参考人数 {total}"
+        else:
+            part = f"{year}年暂无数据"
+        parts.append(part)
+    return "；".join(parts) if parts else "暂无可用历史样本。"
+
+
+def _candidate_majors_text(section: Mapping[str, Any]) -> str:
+    majors = _mapping_sequence(section.get("majors"))
+    if not majors:
+        return "当前报告未列出组内专业。"
+    parts: list[str] = []
+    for major in majors[:8]:
+        code = str(major.get("major_code") or "").strip()
+        name = str(major.get("major_name") or code).strip()
+        label = f"{name}（{code}）" if name and code else name or code
+        details: list[str] = []
+        subject_req = str(major.get("subject_req") or "").strip()
+        if subject_req:
+            details.append(f"选科要求 {subject_req}")
+        plan_count = major.get("plan_count")
+        if (
+            isinstance(plan_count, int)
+            and not isinstance(plan_count, bool)
+            and plan_count >= 0
+        ):
+            details.append(f"计划 {plan_count}")
+        probability = major.get("admission_probability")
+        if (
+            isinstance(probability, (int, float))
+            and not isinstance(probability, bool)
+        ):
+            years = major.get("probability_data_years")
+            suffix = (
+                f"，样本 {int(years)} 年"
+                if isinstance(years, int) and not isinstance(years, bool)
+                else ""
+            )
+            details.append(
+                f"专业参考概率约 {round(float(probability) * 100)}%"
+                f"{suffix}"
+            )
+        if major.get("selectable") is False:
+            reason = str(
+                major.get("unavailable_reason") or "未提供原因"
+            ).strip()
+            details.append(f"当前不可选：{reason}")
+        parts.append(
+            label + (f"（{'；'.join(details)}）" if details else "")
+        )
+    if len(majors) > 8:
+        parts.append(f"另有 {len(majors) - 8} 个专业未展开")
+    return "；".join(parts)
+
+
+def _candidate_eligibility_text(
+    *,
+    eligibility_artifact: Mapping[str, Any] | None,
+    university_code: str,
+    major_group: str,
+) -> str:
+    qualification = _mapping(
+        (eligibility_artifact or {}).get("qualification")
+    )
+    group_key = f"{university_code}|{major_group}"
+    group = next(
+        (
+            item
+            for item in _mapping_sequence(qualification.get("groups"))
+            if str(item.get("group_key") or "").strip() == group_key
+        ),
+        None,
+    )
+    if group is None:
+        return (
+            "当前正式结果未提供该院校专业组的权威资格摘要，"
+            "不能确认资格限制。"
+        )
+    status = str(group.get("status") or "").strip() or "UNKNOWN"
+    restrictions = list(_string_tuple(group.get("restrictions")))
+    if not restrictions:
+        restricted_codes = [
+            str(major.get("major_code") or "").strip()
+            for major in _mapping_sequence(group.get("majors"))
+            if str(major.get("status") or "").strip()
+            not in {"PASS", ""}
+            and str(major.get("major_code") or "").strip()
+        ]
+        if restricted_codes:
+            restrictions.append(
+                "受限专业：" + "、".join(_unique(restricted_codes))
+            )
+    if status == "PASS":
+        return "资格核验：PASS；组内专业均通过正式资格核验。"
+    text = f"资格核验：{status}"
+    if restrictions:
+        text += "；" + "；".join(restrictions)
+    elif status == "PASS_PARTIAL":
+        text += "；存在受限专业"
+    return text + "。"
+
+
+def _candidate_risk_text(section: Mapping[str, Any]) -> str:
+    messages: list[str] = []
+    for major in _mapping_sequence(section.get("majors")):
+        for advisory in _mapping_sequence(
+            major.get("advisories")
+        ):
+            message = str(
+                advisory.get("message")
+                or advisory.get("label")
+                or ""
+            ).strip()
+            if message and message not in messages:
+                messages.append(message)
+    if not messages:
+        return "当前报告未标记该候选的专项资格提醒。"
+    rendered = "；".join(messages[:6])
+    if len(messages) > 6:
+        rendered += f"；另有 {len(messages) - 6} 条提醒未展开"
+    return rendered
+
+
+def _candidate_fact_prefix(section_key: str) -> str:
+    identity = section_key.removeprefix("candidate:")
+    parts = [
+        re.sub(r"[^0-9A-Za-z_-]+", "_", part).strip("_")
+        for part in identity.split("|")
+    ]
+    parts = [part for part in parts if part]
+    return "candidate." + ".".join(parts) if parts else "candidate"
+
+
+def _candidate_label(section: Mapping[str, Any]) -> str:
+    name = _candidate_university_name(section)
+    group = _clean_major_group(section.get("major_group"))
+    if name and group:
+        return f"{name} {group}专业组"
+    if name:
+        return name
+    return str(section.get("title") or "当前候选").strip()
+
+
+def _clean_major_group(value: Any) -> str:
+    group = str(value or "").strip()
+    if not group:
+        return ""
+    for left, right in (("（", "）"), ("(", ")")):
+        if group.startswith(left) and group.endswith(right):
+            group = group[1:-1].strip()
+            break
+    return group
+
+
+def _mentions_major_group(question: str, group: str) -> bool:
+    clean = _clean_major_group(group)
+    if not clean:
+        return False
+    escaped = re.escape(clean)
+    return (
+        re.search(
+            rf"(?<![0-9A-Za-z]){escaped}\s*(?:专业)?组",
+            question,
+            re.IGNORECASE,
+        )
+        is not None
+        or re.search(
+            rf"专业组\s*{escaped}(?![0-9A-Za-z])",
+            question,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _unknown_university_mentions(
+    question: str,
+    known_names: set[str],
+) -> set[str]:
+    text = question
+    for name in sorted(known_names, key=len, reverse=True):
+        text = text.replace(name, " ")
+    text = re.sub(
+        r"^(?:请问|请|我想知道|想知道|想了解|为什么|怎么|"
+        r"如何|我该|应该|能不能|可以|关于|对于|说说|"
+        r"解释一下|分析一下)+",
+        "",
+        text.strip(),
+    )
+    text = re.sub(r"^[和与及、，,\s]+", "", text)
+    for generic in (
+        "这所大学",
+        "该大学",
+        "哪所大学",
+        "什么大学",
+        "一所大学",
+        "选大学",
+        "读大学",
+        "上大学",
+        "考大学",
+        "这所学院",
+        "该学院",
+        "哪所学院",
+        "什么学院",
+    ):
+        text = text.replace(generic, " ")
+    return set(_UNIVERSITY_PATTERN.findall(text))
+
+
+def _unique_entries(
+    entries: Sequence[dict[str, str]],
+) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    result: list[dict[str, str]] = []
+    for entry in entries:
+        candidate_ref = entry["candidate_ref"]
+        if candidate_ref in seen:
+            continue
+        seen.add(candidate_ref)
+        result.append(entry)
+    return result
 
 
 def _parse_plan_payload(payload: Any) -> ReportToolPlan:
@@ -989,6 +1850,7 @@ def _validate_plan(
     *,
     used_calls: int,
     seen_calls: tuple[str, ...],
+    resolution: CandidateResolution,
 ) -> tuple[ReportToolCall, ...]:
     if not isinstance(plan.action, str) or plan.action not in {
         "CALL_TOOL",
@@ -1013,18 +1875,33 @@ def _validate_plan(
     for call in calls:
         if not isinstance(call, ReportToolCall):
             raise ReportExplainRejected("TOOL_PLAN_INVALID")
-        if call.name not in ALLOWED_TOOL_NAMES:
-            raise ReportExplainRejected("TOOL_NOT_ALLOWED")
         if not isinstance(call.arguments, Mapping):
             raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
-        if set(call.arguments) - {"focus"}:
-            raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
-        if call.name == "get_report_overview":
+        if call.name == OVERVIEW_TOOL_NAME:
+            if set(call.arguments) - {"focus"}:
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
             focus = call.arguments.get("focus", "GENERAL")
-            if focus not in ALLOWED_TOOL_FOCUSES:
+            if (
+                not isinstance(focus, str)
+                or focus not in ALLOWED_TOOL_FOCUSES
+            ):
                 raise ReportExplainRejected(
                     "TOOL_ARGUMENTS_INVALID"
                 )
+        elif call.name == CANDIDATE_TOOL_NAME:
+            if resolution.status != "RESOLVED":
+                raise ReportExplainRejected(
+                    "CANDIDATE_NOT_RESOLVED"
+                )
+            if set(call.arguments) != {"candidate_ref"}:
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+            candidate_ref = call.arguments.get("candidate_ref")
+            if not isinstance(candidate_ref, str) or not candidate_ref.strip():
+                raise ReportExplainRejected("TOOL_ARGUMENTS_INVALID")
+            if candidate_ref.strip() != resolution.candidate_ref:
+                raise ReportExplainRejected("CANDIDATE_REF_MISMATCH")
+        else:
+            raise ReportExplainRejected("TOOL_NOT_ALLOWED")
         canonical = _canonical_tool_call(call)
         if canonical in seen:
             raise ReportExplainRejected("DUPLICATE_TOOL_CALL")
@@ -1034,7 +1911,7 @@ def _validate_plan(
 
 def _canonical_tool_call(call: ReportToolCall) -> str:
     arguments = dict(call.arguments)
-    if call.name == "get_report_overview":
+    if call.name == OVERVIEW_TOOL_NAME:
         arguments["focus"] = arguments.get("focus", "GENERAL")
     try:
         return json.dumps(
@@ -1050,20 +1927,23 @@ def _canonical_tool_call(call: ReportToolCall) -> str:
 def _render_model_answer(
     *,
     draft: ReportAnswerDraft,
-    overview: ReportOverviewResult | None,
+    fact_bundle: ReportFactBundle | None,
     result_version: UUID,
     parent_result_version: UUID,
+    required_fact_prefix: str | None = None,
 ) -> dict[str, Any]:
     if draft.status not in _MODEL_STATUSES:
         raise ReportExplainRejected("MODEL_STATUS_INVALID")
     if not draft.blocks or len(draft.blocks) > 6:
         raise ReportExplainRejected("MODEL_SCHEMA_FAILED")
-    fact_map = overview.fact_map if overview is not None else {}
+    fact_map = (
+        fact_bundle.fact_map if fact_bundle is not None else {}
+    )
     citation_map = (
-        overview.citation_map if overview is not None else {}
+        fact_bundle.citation_map if fact_bundle is not None else {}
     )
     forbidden_names = (
-        overview.forbidden_names if overview is not None else ()
+        fact_bundle.forbidden_names if fact_bundle is not None else ()
     )
     used_facts: list[str] = []
     used_in_blocks: list[str] = []
@@ -1072,7 +1952,7 @@ def _render_model_answer(
         text = raw.strip()
         if not text or len(text) > max_length:
             raise ReportExplainRejected("MODEL_SCHEMA_FAILED")
-        if _DIGIT.search(text):
+        if _DIGIT.search(_FACT_PLACEHOLDER.sub("", text)):
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_CONTAINS_DIGITS"
             )
@@ -1160,10 +2040,15 @@ def _render_model_answer(
             suggested_followups.append(rendered)
 
     if draft.status == "ANSWERED":
-        if overview is None or not used_in_blocks:
+        if fact_bundle is None or not used_in_blocks:
             raise ReportExplainRejected("MODEL_WITHOUT_FACTS")
+        if required_fact_prefix and not any(
+            fact_id.startswith(f"{required_fact_prefix}.")
+            for fact_id in used_in_blocks
+        ):
+            raise ReportExplainRejected("CANDIDATE_BUNDLE_REQUIRED")
 
-    if overview is not None:
+    if fact_bundle is not None:
         for fact_id in _MANDATORY_LIMITATION_FACTS:
             fact = fact_map.get(fact_id)
             if fact is None:
@@ -1304,7 +2189,7 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
     )
 
 
-def _unique(values: Sequence[str]) -> list[str]:
+def _unique(values: Iterable[str]) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
     for value in values:

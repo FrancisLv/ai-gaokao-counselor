@@ -74,6 +74,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
             round_no=1,
             previous_tool_calls_json="[]",
             tool_results_json="[]",
+            candidate_context_json='{"status":"NOT_REQUIRED"}',
         )))
         answer = asyncio.run(model.answer(ReportAnswerRequest(
             principal_id="principal-1",
@@ -98,7 +99,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         )
         self.assertEqual(
             plan_request.prompt_template_version,
-            "v1",
+            "v2",
         )
         self.assertEqual(
             plan_request.response_schema_key,
@@ -106,7 +107,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         )
         self.assertEqual(
             plan_request.response_schema_version,
-            "v1",
+            "v2",
         )
         self.assertEqual(
             plan_request.logical_call_id,
@@ -123,6 +124,10 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         self.assertIn(
             "get_report_overview",
             plan_request.prompt_variables["available_tools_json"],
+        )
+        self.assertEqual(
+            plan_request.prompt_variables["candidate_context_json"],
+            '{"status":"NOT_REQUIRED"}',
         )
 
         answer_request = channel.chat.requests[1][0]
@@ -159,6 +164,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
                 round_no=1,
                 previous_tool_calls_json="[]",
                 tool_results_json="[]",
+                candidate_context_json='{"status":"NOT_REQUIRED"}',
             )))
         self.assertEqual(raised.exception.reason, "MODEL_SCHEMA_FAILED")
 

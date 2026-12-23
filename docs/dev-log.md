@@ -14799,3 +14799,44 @@ LangGraph 子图。只解释当前正式报告的范围、冲稳保结构、候�
   Prompt/Schema 和 `report_explain` 路由定义。
 - 前端 263 项测试与 Vite 生产构建通过；Go `make build`、`make check test` 通过；
   `git diff --check` 通过。
+
+## 461. Ticket #116：候选级排序、概率、资格与风险解释
+
+**日期与范围**：2026-12-23。实现 Ticket #116，在报告解释 Agent 中增加
+`get_candidate_explanation_bundle` 只读工具与确定性候选解析；说明具体院校专业组的
+排序、概率依据、冲稳保档位、计划数、历史样本、专业、权威资格摘要和风险。本票不做
+章程检索、跨轮追问或方案修订。
+
+### 实现
+
+- 新增确定性候选解析，支持学校名、院校代码和院校专业组代码；唯一匹配时绑定当前报告
+  的 `candidate_ref`，多个匹配、匹配到不在当前报告的学校/代码或问题同时指向多个对象
+  时，直接返回 `CLARIFICATION_REQUIRED`，不调用模型猜测候选。
+- 新增 `get_candidate_explanation_bundle` 只读工具。工具从当前 `result_version`
+  的候选 section 读取概率、档位、排序、计划数、历史样本、组内专业、专项提醒和
+  section citations，并从父 run 的不可变 `run_formal_gate_artifact` 读取权威资格摘要；
+  只允许当前报告内已被确定性解析绑定的候选引用。
+- 候选事实使用 `candidate.<院校代码>.<专业组>.*` 稳定 fact_id，关键数字、候选身份和
+  PASS/PASS_PARTIAL/受限专业结论均由服务端渲染。模型回答问题时必须使用至少一个该
+  候选的事实槽位，不能用概览事实替代候选级解释。
+- 过滤/校验继续拒绝模型在正文直接写阿拉伯或全角数字、学校/专业组身份、PASS/FAIL
+  资格结论、录取保证或未知 fact；跨报告候选引用、与解析结果不一致的候选引用、
+  未解析就调用候选工具时失败关闭并记录稳定降级原因。
+- 规划 Prompt/Schema 升级到 v2，增加 `candidate_context_json` 和白名单候选工具；
+  LLM Gateway 仍以 `report_explain` 角色、release 绑定 Prompt/Schema、预算与账本执行。
+- `RunLifecycle` 继续持有 run/lease 与最终结果，并校验父 gate artifact 的 release
+  与 profile 身份；模型未配置时仍先做确定性候选解析，歧义和无匹配可返回澄清。
+- 复用 #114 的回答卡和 Proto，不新增数据库表、迁移或 Proto 字段；前端补充候选级
+  解释、证据和澄清状态展示测试。
+
+### 验证
+
+- `make py-check py-test`：677 项通过，35 项真实库用例按离线模式跳过。
+- 独立测试库 `ai_gaokao_ticket116_test`：报告后对话、gRPC 传输、结构化解释契约和
+  LLM adapter 共 46 项通过，覆盖命名学校+专业组、院校代码+专业组、同名多组歧义、
+  不存在学校、未解析候选猜测、跨报告候选、候选工具必需、数字/身份/资格/保证/未知
+  fact 篡改、权威资格摘要和两轮工具预算。
+- `scripts/tests/test_seed_llm_release_report_explain.py`：4 项通过，验证 v2 规划
+  契约同时包含概览与候选工具。
+- 前端 264 项测试与 Vite 生产构建通过；Go `make build`、`make check test` 通过；
+  `git diff --check` 通过。
