@@ -15848,3 +15848,38 @@ v6 ACTIVE policy。
 - 新增真实库集成回归：先批准一个无法精确匹配当前计划的宽泛提醒并创建计划范围核对
   案件，再改为忽略；结果为提醒 `IGNORED`、案件 `RESOLVED`、最新案件事件为
   `RESOLVED / RULE_REVIEWER`，且不再计为开放案件。
+
+## 489. 修复已发布规则集携带导致安徽医科大学省份启用失败
+
+**日期与范围**：2026-12-25。安徽医科大学 2025 年规则集
+`fe8e4f70-34c4-4f87-b387-7c97bae1f0f1` 已发布，自身在湖南的 readiness 全部通过，
+但点击启用省份时返回 `ADMIN_CONFLICT`。
+
+### 根因
+
+- 该规则集所在 release
+  `rel_rule_set_752812ae5136ae9a61bc` 同时携带另外 3 所学校的已发布湖南规则集。
+- 启用计划要求 release 内全部规则集 `ReadyForActivation`。旧规则集因无关依赖变化，
+  当前代码重算的审批快照不再与历史审批快照相同，于是 `ApprovalValid=false`。
+- `charterRuleSetReadiness` 原实现只在 `ApprovalValid=true` 时读取执行快照和高风险
+  复核，导致旧规则集虽然已有与当前高风险绑定哈希精确匹配的 `PASSED` 记录，仍被统计为
+  `HighRiskPassedCount=0` 并报 `HIGH_RISK_REVIEW_REQUIRED`。
+- 安徽医科大学自身没有失败；被同 release 的历史规则集连带阻断。
+
+### 修复
+
+- 对 `PUBLISHED` 规则集，readiness 始终读取当前执行快照并计算匹配的高风险复核通过数，
+  不再因 `ApprovalValid=false` 丢弃真实存在的 `PASSED` 记录。
+- `ApprovalValid` 仍按原逻辑真实计算，不伪造审批状态；新规则集首次发布仍必须通过完整
+  审批快照校验。
+- 高风险绑定哈希仍覆盖招生计划、专业组、专业映射和类别投影版本；任一真实内容变化仍会
+  让旧复核失效并阻断启用。
+- 不调整 release 组成、不重写历史复核记录，不新增数据库迁移。
+
+### 验证
+
+- 既有真实库回归 `TestPublishedBeijingTechRuleSetCanBuildActivationPlan` 修复前稳定
+  失败；修复后通过，证明同 release 的旧规则集恢复为可参与启用计划。
+- 只读回放安徽医科大学湖南启用：4 个同 release 规则集全部
+  `ReadyForActivation=true`，启用计划包含 12 个规则版本和 4 个执行快照，最终事务保护
+  校验返回成功；未在验证阶段提交激活记录。
