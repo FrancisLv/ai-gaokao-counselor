@@ -15509,3 +15509,41 @@ v6/v3。只实现 #131，不执行真实模型评测、不签署黄金集、不�
   色盲继承键指向 `charter_color_weak_2668_2025`，颜色识别异常分别指向
   `charter_color_weak_2668_2025` 与 `charter_color_blind_2668_2025`；全部检查点使用
   `complete-clause-context-v3`。
+
+## 480. 定向清理保定学院 2025 年章程与抽取规则（v6 验收后）
+
+**日期与范围**：2026-12-24。按 Francis 要求清理验收库
+`ai_gaokao_migration_2025` 中 `university_id=2668` 保定学院 2025 年招生章程及其抽取
+结果，便于重新上传验收。保留 6 条湖南招生计划、其他学校数据、v5/v6 不可变证明和当前
+v6 ACTIVE policy。
+
+### 清理前保护
+
+- 暂停 `charter-extract-worker`，确认保定学院 3 个批次均无在途抽取，且均未被
+  shadow attestation 或 rollout policy 引用。
+- 完整备份：
+  `/private/tmp/ai-gaokao-baoding-cleanup-20261224/pre-cleanup.dump`（39 MB），SHA-256
+  `a83c314346d29b9a8d579f4806885f2e4bde8f31fa5b71f4a8d15bd6f6bcc878`，已通过
+  `pg_restore -l` 可读性校验。
+- 在旧定向脚本基础上补充类别发现任务、投影版本等新表依赖，移除禁用外键的
+  `session_replication_role` 设置；先完整执行后 `ROLLBACK`，全部保护断言与外键检查通过。
+
+### 清理结果
+
+- 删除 1 个章程身份、1 个修订版、1 个导入批次、1 条导入项、7 条导入事件和 5 个处理工件。
+- 删除 3 个抽取批次、3 条批次计划、9 个检查点、3 条进度、207 个来源单元、156 条预筛选
+  观察、207 条来源单元处置及修订、25 条来源单元候选关系、21 条规则候选、61 条证据、
+  18 条范围编译、15 条语义规则及 16 条成员关系、3 条抽取覆盖、3 条资格提醒、
+  6 个全局健康前置对象及其 30 条来源关系和 30 条证据，以及 7 个规则模板。
+- 清理后保定学院 2025 年章程身份、修订版、导入、抽取批次、候选、模板和资格提醒均为 0；
+  6 条湖南招生计划、20 个其他章程身份、6 条影子证明、7 条评测证明、7 条预筛证明及
+  ACTIVE policy `rule_extract_2025_c4_clause_context_v6_enabled_20261224` 保持不变。
+- 原始章程文件已移出活动存储并保留到
+  `/private/tmp/ai-gaokao-baoding-cleanup-20261224/removed/0b99534557cfe6ba0aa30b3e7bd788d5cf2b7ca9342d5fdcc88cc93ad3990cc8.txt`。
+
+### 恢复运行
+
+- `charter-extract-worker` 已重新加载并恢复运行，使用
+  `rel_charter_extract_2025_v32 / source-unit-v6`，日志持续返回空队列且无失败。
+- 材料管理页 `http://127.0.0.1:5173/admin/materials.html` 返回 200，可重新上传保定学院
+  2025 年招生章程验收。
