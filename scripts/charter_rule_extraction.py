@@ -12,6 +12,7 @@ import time
 from collections import deque
 from collections.abc import Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -168,6 +169,9 @@ from charter_rule_v1_scope import (
     scope_item_level,
     scope_parent_lead_in,
 )
+from charter_scope_inheritance import (
+    close_context_scope_inheritance,
+)
 from extract_rule_candidates import candidate_rows
 from import_rule_extraction_candidates import (
     normalize_integral_numbers,
@@ -273,6 +277,12 @@ DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_DISPOSITION_SOURCE = (
 )
 DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE = (
     "DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_V1"
+)
+DETERMINISTIC_PHYSICAL_RULE_DISPOSITION_SOURCE = (
+    "deterministic-physical-rule-v1"
+)
+DETERMINISTIC_PHYSICAL_RULE_RECOVERY = (
+    "DETERMINISTIC_PHYSICAL_RULE_RECOVERY"
 )
 MODEL_SEMANTIC_GLOBAL_HEALTH_RECONCILED_DISPOSITION_SOURCE = (
     "MODEL_SEMANTIC_GLOBAL_HEALTH_RECONCILED_V1"
@@ -1395,6 +1405,9 @@ class CharterRuleExtractionRequest:
     unit_ids: tuple[str, ...] = ()
     frozen_clause_contexts: tuple[
         RuleModelClauseContextInput, ...
+    ] = ()
+    frozen_clause_context_candidates: tuple[
+        Mapping[str, Any], ...
     ] = ()
     execution: CharterRuleExtractionExecutionContext | None = None
     shared_policy_catalog: tuple[
@@ -3302,6 +3315,9 @@ class SourceUnitCharterRuleExtraction:
             scoped_outcomes={},
             outcomes=outcomes,
             candidates=candidates,
+            clause_contexts=tuple(
+                request.frozen_clause_contexts or ()
+            ),
         )
 
     def _derive_rule_templates(
@@ -3852,6 +3868,16 @@ class SourceUnitCharterRuleExtraction:
             self.complete_clause_contexts
             and not request.unit_ids
         )
+        complete_clause_contexts: tuple[ClauseContext, ...] = ()
+        if contextual:
+            complete_clause_contexts = build_clause_contexts(
+                revision_id=request.charter.source_revision_id,
+                full_text=request.charter.text,
+                units=tuple(units),
+                grouping_version=(
+                    self.clause_context_grouping_version
+                ),
+            )
         defer_batch_plan = repack_enabled or contextual
         original_batches: tuple[_OriginalRuleUnitBatch, ...] = ()
         if not defer_batch_plan:
@@ -3974,6 +4000,7 @@ class SourceUnitCharterRuleExtraction:
                     existing_observations=(
                         existing_prefilter_observations
                     ),
+                    contexts=complete_clause_contexts,
                 )
             )
         else:
@@ -4014,6 +4041,7 @@ class SourceUnitCharterRuleExtraction:
                     grouping_version=(
                         self.clause_context_grouping_version
                     ),
+                    contexts=complete_clause_contexts,
                 )
             )
             if size_failures:
@@ -4304,6 +4332,7 @@ class SourceUnitCharterRuleExtraction:
             scoped_outcomes=scoped_outcomes,
             outcomes=outcomes,
             candidates=candidates,
+            clause_contexts=complete_clause_contexts,
         )
         return (
             outcomes,
@@ -4596,6 +4625,7 @@ class SourceUnitCharterRuleExtraction:
         existing_observations: Mapping[
             str, Mapping[str, Any]
         ] | None = None,
+        contexts: Sequence[ClauseContext] | None = None,
     ) -> list[dict[str, Any]]:
         mode = validate_prefilter_mode(
             request.policy.prefilter_mode
@@ -4639,14 +4669,15 @@ class SourceUnitCharterRuleExtraction:
             raise ValueError(
                 "RULE_MODEL_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
             )
-        contexts = build_clause_contexts(
-            revision_id=request.charter.source_revision_id,
-            full_text=request.charter.text,
-            units=units,
-            grouping_version=(
-                self.clause_context_grouping_version
-            ),
-        )
+        if contexts is None:
+            contexts = build_clause_contexts(
+                revision_id=request.charter.source_revision_id,
+                full_text=request.charter.text,
+                units=units,
+                grouping_version=(
+                    self.clause_context_grouping_version
+                ),
+            )
         units_by_id = {unit.unit_id: unit for unit in units}
         open_unit_ids = {unit.unit_id for unit in open_units}
         open_units_by_id = {
@@ -6674,6 +6705,7 @@ class SourceUnitCharterRuleExtraction:
         max_units: int,
         max_input_chars: int,
         grouping_version: str = CLAUSE_CONTEXT_GROUPING_VERSION_V2,
+        contexts: Sequence[ClauseContext] | None = None,
     ) -> tuple[
         tuple[_OriginalRuleUnitBatch, ...],
         tuple[ClauseContextSizeFailure, ...],
@@ -6684,12 +6716,13 @@ class SourceUnitCharterRuleExtraction:
             raise ValueError(
                 "RULE_MODEL_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
             )
-        contexts = build_clause_contexts(
-            revision_id=revision_id,
-            full_text=full_text,
-            units=units,
-            grouping_version=grouping_version,
-        )
+        if contexts is None:
+            contexts = build_clause_contexts(
+                revision_id=revision_id,
+                full_text=full_text,
+                units=units,
+                grouping_version=grouping_version,
+            )
         units_by_id = {unit.unit_id: unit for unit in units}
         open_ids = {unit.unit_id for unit in model_units}
         batch_plan = plan_clause_context_batches(
@@ -6807,6 +6840,7 @@ class SourceUnitCharterRuleExtraction:
         scoped_outcomes: dict[str, RuleUnitOutcome],
         outcomes: list[RuleUnitOutcome],
         candidates: list[dict[str, Any]],
+        clause_contexts: Sequence[Any] = (),
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         original_outcomes = {
             outcome.unit_id: outcome for outcome in outcomes
@@ -6824,6 +6858,12 @@ class SourceUnitCharterRuleExtraction:
             model_units,
             outcomes,
             candidates,
+            clause_contexts=clause_contexts,
+            frozen_clause_context_candidates=(
+                request.frozen_clause_context_candidates
+                if request.unit_ids
+                else ()
+            ),
         )
         outcomes, candidates = (
             self._merge_deterministic_drawing_foundation_rules(
@@ -7678,21 +7718,83 @@ class SourceUnitCharterRuleExtraction:
         units: tuple[RuleSourceUnit, ...],
         outcomes: list[RuleUnitOutcome],
         candidates: list[dict[str, Any]],
+        *,
+        clause_contexts: Sequence[Any] = (),
+        frozen_clause_context_candidates: Sequence[
+            Mapping[str, Any]
+        ] = (),
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
         outcome_by_unit = {
             outcome.unit_id: outcome for outcome in outcomes
         }
+        contexts_by_unit: dict[str, Any] = {}
+        contexts_by_id: dict[str, Any] = {}
+        context_member_ids: dict[str, set[str]] = {}
+        for context in clause_contexts:
+            if (
+                str(
+                    getattr(context, "grouping_version", "") or ""
+                )
+                != CLAUSE_CONTEXT_GROUPING_VERSION_V3
+            ):
+                continue
+            context_id = str(
+                getattr(context, "context_id", "") or ""
+            )
+            contexts_by_id[context_id] = context
+            members = {
+                str(member.unit_id)
+                for member in getattr(context, "members", ()) or ()
+                if str(getattr(member, "unit_id", "") or "")
+            }
+            context_member_ids[context_id] = members
+            for unit_id in members:
+                existing = contexts_by_unit.get(unit_id)
+                if (
+                    existing is not None
+                    and str(existing.context_id) != context_id
+                ):
+                    raise ValueError(
+                        "CLAUSE_CONTEXT_UNIT_ASSIGNMENT_DUPLICATE:"
+                        + unit_id
+                    )
+                if (
+                    existing is None
+                    or len(str(context.text))
+                    > len(str(existing.text))
+                ):
+                    contexts_by_unit[unit_id] = context
         candidates_by_unit: dict[str, list[dict[str, Any]]] = {}
         for candidate in candidates:
             candidates_by_unit.setdefault(
                 str(candidate.get("source_unit_id") or ""),
                 [],
             ).append(candidate)
+        requested_unit_ids = {
+            unit.unit_id for unit in units
+        }
+        frozen_context_candidates = [
+            deepcopy(dict(candidate))
+            for candidate in frozen_clause_context_candidates
+            if isinstance(candidate, Mapping)
+            and str(candidate.get("source_unit_id") or "")
+            and str(candidate.get("source_unit_id") or "")
+            not in requested_unit_ids
+            and isinstance(
+                candidate.get("normalized_rule"),
+                Mapping,
+            )
+        ]
         deterministic_by_unit = {
             unit.unit_id: self._deterministic_physical_candidates(
                 request,
                 unit,
                 units,
+                frozen_context_text=(
+                    str(contexts_by_unit[unit.unit_id].text)
+                    if unit.unit_id in contexts_by_unit
+                    else ""
+                ),
             )
             for unit in units
         }
@@ -7708,6 +7810,31 @@ class SourceUnitCharterRuleExtraction:
             if not deterministic:
                 merged.extend(model_candidates)
                 continue
+            context = contexts_by_unit.get(unit.unit_id)
+            context_members = (
+                context_member_ids.get(
+                    str(getattr(context, "context_id", "") or ""),
+                    set(),
+                )
+                if context is not None
+                else set()
+            )
+            inheritance_targets = (
+                [
+                    candidate
+                    for candidate in (
+                        *all_deterministic,
+                        *candidates,
+                        *frozen_context_candidates,
+                    )
+                    if str(
+                        candidate.get("source_unit_id") or ""
+                    )
+                    in context_members
+                ]
+                if context is not None
+                else all_deterministic
+            )
             unit_candidates = physical.hybridize_physical_scope_candidates(
                 model_candidates,
                 deterministic,
@@ -7715,7 +7842,7 @@ class SourceUnitCharterRuleExtraction:
                     dict(row) for row in request.plan.rows
                 ],
                 province_adapter=request.plan.province_adapter,
-                inheritance_targets=all_deterministic,
+                inheritance_targets=inheritance_targets,
                 defer_plan_binding=(
                     self.semantic_identity_version
                     in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
@@ -7809,6 +7936,32 @@ class SourceUnitCharterRuleExtraction:
                 for item in rule.get("evidence") or ()
                 if isinstance(item, Mapping)
             )
+            recovery_events = list(outcome.normalization_events)
+            disposition_source = outcome.disposition_source
+            if rules and outcome.disposition != "RULE":
+                disposition_source = (
+                    DETERMINISTIC_PHYSICAL_RULE_DISPOSITION_SOURCE
+                )
+                recovery_events.append(
+                    {
+                        "kind": (
+                            DETERMINISTIC_PHYSICAL_RULE_RECOVERY
+                        ),
+                        "model_disposition": outcome.disposition,
+                        "failure_code": outcome.failure_code,
+                        "rule_keys": sorted(
+                            {
+                                str(
+                                    rule.get("rule_key") or ""
+                                )
+                                for rule in rules
+                                if str(
+                                    rule.get("rule_key") or ""
+                                )
+                            }
+                        ),
+                    }
+                )
             outcome_by_unit[unit.unit_id] = RuleUnitOutcome(
                 unit_id=outcome.unit_id,
                 disposition="RULE" if rules else outcome.disposition,
@@ -7823,10 +7976,124 @@ class SourceUnitCharterRuleExtraction:
                 attempt_count=outcome.attempt_count,
                 split_depth=outcome.split_depth,
                 advisories=outcome.advisories,
-                disposition_source=outcome.disposition_source,
-                normalization_events=outcome.normalization_events,
+                disposition_source=disposition_source,
+                normalization_events=tuple(recovery_events),
             )
         order = {unit.unit_id: index for index, unit in enumerate(units)}
+        if contexts_by_id:
+            units_by_id = {
+                unit.unit_id: unit
+                for unit in (
+                    request.source_units.units
+                    if request.source_units is not None
+                    else units
+                )
+            }
+            scope_candidates = [
+                *merged,
+                *frozen_context_candidates,
+            ]
+            for context_id, context in contexts_by_id.items():
+                member_ids = tuple(
+                    str(member.unit_id)
+                    for member in getattr(context, "members", ()) or ()
+                )
+                closure_events = close_context_scope_inheritance(
+                    scope_candidates,
+                    context_id=context_id,
+                    member_ids=member_ids,
+                    units_by_id=units_by_id,
+                )
+                for unit_id, events in closure_events.items():
+                    if unit_id not in outcome_by_unit:
+                        continue
+                    outcome = outcome_by_unit[unit_id]
+                    unit_candidates = [
+                        candidate
+                        for candidate in merged
+                        if str(
+                            candidate.get("source_unit_id") or ""
+                        )
+                        == unit_id
+                    ]
+                    for candidate in unit_candidates:
+                        normalized_rule = candidate.get(
+                            "normalized_rule"
+                        )
+                        if not isinstance(normalized_rule, dict):
+                            continue
+                        if "major_scope_status" in normalized_rule:
+                            candidate["scope_compilation"] = (
+                                self._deterministic_scope_compilation(
+                                    request,
+                                    normalized_rule,
+                                )
+                            )
+                        else:
+                            candidate["scope_compilation"] = (
+                                self._compile_scope(
+                                    request,
+                                    normalized_rule,
+                                )
+                            )
+                        unit = units_by_id[unit_id]
+                        semantic_template = (
+                            derive_candidate_rule_template(
+                                {
+                                    "university_id": (
+                                        request.charter.university_id
+                                    ),
+                                    "application_year": (
+                                        request.charter.application_year
+                                    ),
+                                    "source_revision_id": (
+                                        request.charter.source_revision_id
+                                    ),
+                                    "source_unit_id": unit.unit_id,
+                                    "text_sha256": unit.text_sha256,
+                                },
+                                normalized_rule,
+                                [
+                                    dict(row)
+                                    for row in request.plan.rows
+                                ],
+                                compiled_offers=list(
+                                    candidate[
+                                        "scope_compilation"
+                                    ].get("offers")
+                                    or ()
+                                ),
+                            )
+                        )
+                        if semantic_template is not None:
+                            candidate["rule_template_semantic"] = (
+                                semantic_template
+                            )
+                    rules = tuple(
+                        dict(candidate["normalized_rule"])
+                        for candidate in unit_candidates
+                        if isinstance(
+                            candidate.get("normalized_rule"), dict
+                        )
+                    )
+                    evidence = tuple(
+                        dict(item)
+                        for rule in rules
+                        for item in rule.get("evidence") or ()
+                        if isinstance(item, Mapping)
+                    )
+                    outcome_by_unit[unit_id] = replace(
+                        outcome,
+                        disposition=(
+                            "RULE" if rules else outcome.disposition
+                        ),
+                        rules=rules,
+                        evidence=evidence,
+                        normalization_events=(
+                            *outcome.normalization_events,
+                            *events,
+                        ),
+                    )
         merged.sort(
             key=lambda candidate: (
                 order[str(candidate.get("source_unit_id") or "")],
@@ -7844,6 +8111,8 @@ class SourceUnitCharterRuleExtraction:
         request: CharterRuleExtractionRequest,
         unit: RuleSourceUnit,
         all_units: tuple[RuleSourceUnit, ...] = (),
+        *,
+        frozen_context_text: str = "",
     ) -> list[dict[str, Any]]:
         province = (
             request.charter.provinces[0]
@@ -7907,9 +8176,13 @@ class SourceUnitCharterRuleExtraction:
                 and re.match(numbered_leaf, previous_parts[-1])
             )
 
-        if unit_index > 0 and re.search(
+        if (
+            not frozen_context_text
+            and unit_index > 0
+            and re.search(
             r"色弱|色盲|色觉|不能准确识别|显示器",
             unit.text,
+            )
         ):
             current_section = unit.source_section.strip()
             for previous in reversed(units[:unit_index]):
@@ -7936,66 +8209,114 @@ class SourceUnitCharterRuleExtraction:
             "application_year": request.charter.application_year,
             "university_id": request.charter.university_id,
         }
+        analysis_text = (
+            frozen_context_text
+            or "\n".join(physical_context)
+        )
         candidates = derive_physical_restriction_candidates(
             chunk=chunk,
             plan_rows=[dict(row) for row in request.plan.rows],
             province_adapter=request.plan.province_adapter,
-            analysis_text="\n".join(physical_context),
+            analysis_text=analysis_text,
         )
         physical_templates = derive_physical_rule_templates(
             {
                 **chunk,
                 "chunk_id": unit.unit_id,
-                "text": "\n".join(physical_context),
+                "text": analysis_text,
             }
         )
         current_text = unit.text
-        has_weak = bool(re.search(r"色弱|轻度色觉异常", current_text))
-        has_blind = bool(
-            re.search(r"色盲|色觉异常II度|色觉异常Ⅱ度", current_text)
-        )
-        has_discrimination = bool(
-            re.search(r"不能准确识别|显示器", current_text)
-        )
-        multiple_conditions = (
-            sum(
-                (
-                    has_weak,
-                    has_blind,
-                    has_discrimination,
-                )
-            )
-            > 1
-            or len(
-                [
-                    line
-                    for line in current_text.splitlines()
-                    if line.strip()
-                ]
-            )
-            > 1
-            or len(re.findall(r"(?m)^\s*[0-9]{1,3}[.、]", current_text))
-            > 1
-        )
-        if multiple_conditions:
+        if frozen_context_text:
             allowed_reasons = [
-                prefix
-                for enabled, prefix in (
-                    (has_weak, "COLOR_WEAK_"),
-                    (has_blind, "COLOR_BLIND_"),
-                    (has_discrimination, "COLOR_DISCRIMINATION_"),
+                {
+                    "COLOR_WEAK": "COLOR_WEAK_",
+                    "COLOR_BLIND": "COLOR_BLIND_",
+                    "IMPAIRED": "COLOR_DISCRIMINATION_",
+                }[value]
+                for value in physical.primary_color_condition_values(
+                    current_text
                 )
-                if enabled
             ]
-        elif has_discrimination:
-            allowed_reasons = ["COLOR_DISCRIMINATION_"]
-        elif has_blind:
-            allowed_reasons = ["COLOR_BLIND_"]
-        elif has_weak:
-            allowed_reasons = ["COLOR_WEAK_"]
         else:
-            allowed_reasons = []
-        if allowed_reasons:
+            has_weak = bool(
+                re.search(r"色弱|轻度色觉异常", current_text)
+            )
+            has_blind = bool(
+                re.search(
+                    r"色盲|色觉异常II度|色觉异常Ⅱ度",
+                    current_text,
+                )
+            )
+            has_discrimination = bool(
+                re.search(r"不能准确识别|显示器", current_text)
+            )
+            multiple_conditions = (
+                sum(
+                    (
+                        has_weak,
+                        has_blind,
+                        has_discrimination,
+                    )
+                )
+                > 1
+                or len(
+                    [
+                        line
+                        for line in current_text.splitlines()
+                        if line.strip()
+                    ]
+                )
+                > 1
+                or len(
+                    re.findall(
+                        r"(?m)^\s*[0-9]{1,3}[.、]",
+                        current_text,
+                    )
+                )
+                > 1
+            )
+            if multiple_conditions:
+                allowed_reasons = [
+                    prefix
+                    for enabled, prefix in (
+                        (has_weak, "COLOR_WEAK_"),
+                        (has_blind, "COLOR_BLIND_"),
+                        (
+                            has_discrimination,
+                            "COLOR_DISCRIMINATION_",
+                        ),
+                    )
+                    if enabled
+                ]
+            elif has_discrimination:
+                allowed_reasons = ["COLOR_DISCRIMINATION_"]
+            elif has_blind:
+                allowed_reasons = ["COLOR_BLIND_"]
+            elif has_weak:
+                allowed_reasons = ["COLOR_WEAK_"]
+            else:
+                allowed_reasons = []
+        if frozen_context_text:
+            candidates = [
+                candidate
+                for candidate in candidates
+                if any(
+                    str(
+                        (
+                            candidate.get("normalized_rule")
+                            if isinstance(
+                                candidate.get("normalized_rule"),
+                                Mapping,
+                            )
+                            else {}
+                        ).get("reason_code")
+                        or ""
+                    ).startswith(reason)
+                    for reason in allowed_reasons
+                )
+            ]
+        elif allowed_reasons:
             candidates = [
                 candidate
                 for candidate in candidates

@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v2 / v3 |
-| 状态 | v2（`source-unit-v5`）已实现并启用；v3（`source-unit-v6`）抽取链路已实现，#129–#133 待完成（2026-12-24） |
+| 状态 | v2（`source-unit-v5`）已实现并启用；v3（`source-unit-v6`）抽取链路与上下文继承闭合已实现，#130–#133 待完成（2026-12-24） |
 | 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md)、[ADR-0113](../adr/0113-parent-child-clause-context-v3.md) |
 | 术语来源 | [GLOSSARY.md](../../GLOSSARY.md) |
 | 关联 | [章程规则抽取效率与恢复契约](./charter-rule-extraction-efficiency.md)、[章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[章程导入契约](./charter-import-contract.md) |
@@ -216,6 +216,42 @@ MUST NOT：
 完整条款上下文不得成为第四个覆盖单位，也不得改变覆盖账本、候选证据组和语义身份的哈希
 输入。
 
+### 4.5 上下文级确定性体检恢复与继承闭合
+
+`source-unit-v6` 中，模型与确定性体检解析 MUST 共用同一份冻结
+`complete-clause-context-v3` 上下文，不得再按单个来源单元或完全相同的
+`source_section` 重建另一套上下文：
+
+1. 确定性体检解析从完整上下文识别体检条件，但只保留归属当前来源单元的条件；
+   父标题、兄弟单元或继承引用中的颜色词不得重复生成本条规则。
+2. 模型与确定性结果先按原有范围编译逻辑合并，再以本上下文内各来源单元的最终规则执行
+   一次上下文级继承闭合。
+3. 继承只接受当前来源单元原文中的显式引用，包括“同色弱／同色盲”等颜色条件引用、
+   `第 N 条`、`上述`、`前述`、`前条`，以及模型返回且确在本条原文出现的显式
+   `inherits_from`。不得按相邻顺序、颜色类型常识或专业名称相似度推断继承。
+4. 闭合结果按目标规则的实际最终范围展开。新增或模型已提出的继承项保留
+   `relation=INHERITED`、`inherits_from` 和逐目标 `resolved_rule_keys`；模型已提出且
+   确定性也确认时 `proposer` 记为 `HYBRID`，仅确定性补出的记为 `DETERMINISTIC`。
+   直接项、排除项及既有提出方和证据保持不变，排除专业不进入最终 `major_names`。
+5. `major_names` MUST 与 `major_scope_items` 中的 `DIRECT` / `INHERITED` 项减去
+   `EXCLUDED` 项后的集合一致。规则证据保留当前单元的引用原文及精确偏移。
+6. 引用目标缺失、目标歧义、目标尚未解析、目标范围证据缺失、循环引用、跨上下文引用
+   无法解析，或模型的直接／继承关系与确定性闭合结果冲突时，规则 MUST 进入
+   `NEEDS_REVIEW`，不得自动批准或发布部分范围。对应阻断码为
+   `INHERITED_TARGET_MISSING`、`INHERITED_TARGET_AMBIGUOUS`、
+   `INHERITED_TARGET_UNRESOLVED`、`INHERITED_SCOPE_EVIDENCE_MISSING`、
+   `SCOPE_RELATION_CONFLICT` 与 `INHERITANCE_CYCLE`。
+7. 模型返回 `UNSUPPORTED` 但确定性体检解析可证明规则时，最终处置仍为 `RULE`，
+   `disposition_source` 标记为 `deterministic-physical-rule-v1`，并记录
+   `DETERMINISTIC_PHYSICAL_RULE_RECOVERY` 事件；模型原始 `UNSUPPORTED` 和失败码继续
+   保留在检查点。
+8. 单子项重抽仍只更新目标单元。重抽路径从同批次有效候选读取未选中兄弟规则的只读范围
+   副本参与闭合，不把兄弟候选放入返回值、不覆盖兄弟处置、候选或审核状态；兄弟范围证据
+   缺失或与引用关系不一致时同样失败关闭。
+9. 超长上下文按成员边界降级后，继承闭合仍使用拆分前的完整成员集合和规则。
+
+本节不新增数据库表结构，不修改 v5/v2 行为、历史批次、证明或 ACTIVE policy。
+
 ## 5. 批次、检查点与超长降级
 
 ### 5.1 正常批次打包
@@ -391,6 +427,12 @@ MUST NOT：
 17. v6 预筛、主模型、检查点、预筛观察与重抽共享同一 `context_id` 和
     `complete-clause-context-v3`；超长降级仍保留原上下文身份与父级只读成员。
 18. 旧 v5/v2 的上下文身份、Prompt v14 和历史批次不因 v6 代码上线而变化。
+19. v6 同一上下文内的色弱、色盲、颜色识别异常规则由模型和同一份确定性上下文共同
+    恢复；颜色识别异常规则继承前两类最终专业并分别关联规则身份。
+20. 显式 `上述第 N 条` 与颜色条件引用可按上下文最终规则闭合；循环、歧义、冲突和
+    证据缺失均进入 `NEEDS_REVIEW`。
+21. 单子项重抽读取只读兄弟最终范围完成目标闭合，不返回或覆盖兄弟候选。
+22. 超长上下文拆分后，继承闭合仍基于拆分前的完整上下文成员集合。
 
 ## 10. 不在本规格范围内
 

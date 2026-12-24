@@ -181,6 +181,128 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         )
         self.assertEqual(contexts[0].text, text)
 
+    def test_reextraction_loads_read_only_context_sibling_candidates(
+        self,
+    ) -> None:
+        title = "（二）外语语种要求"
+        base = "1.英语专业限招英语语种考生。"
+        dependent = "2.商务英语专业执行上述第 1 条要求。"
+        text = f"{title}\n{base}\n{dependent}"
+        units = tuple(
+            MODULE.RuleSourceUnit(
+                unit_id=unit_id,
+                clause_group_id=f"rsg_{unit_id}",
+                source_section="十、录取要求",
+                start=offset,
+                end=offset + len(value),
+                text=value,
+                text_sha256=MODULE.sha256_text(value),
+                unit_type="ARTICLE",
+                unit_role="BODY",
+            )
+            for unit_id, value, offset in (
+                ("rsu_title", title, 0),
+                ("rsu_base", base, len(title) + 1),
+                (
+                    "rsu_dependent",
+                    dependent,
+                    len(title) + 1 + len(base) + 1,
+                ),
+            )
+        )
+        contexts = (
+            SimpleNamespace(
+                grouping_version="complete-clause-context-v3",
+                members=tuple(
+                    SimpleNamespace(unit_id=unit.unit_id)
+                    for unit in units
+                )
+            ),
+        )
+        normalized_rule = {
+            "rule_key": "base-english",
+            "major_names": ["英语"],
+            "major_scope_items": [],
+        }
+        rows = [
+            {
+                "mapped_unit_id": "rsu_dependent",
+                "candidate_id": "candidate-target",
+                "source_text": dependent,
+                "source_sha256": MODULE.sha256_text(dependent),
+                "normalized_rule": {"rule_key": "target"},
+            },
+            {
+                "mapped_unit_id": "rsu_base",
+                "candidate_id": "candidate-base",
+                "doc_id": "charter:revision",
+                "chunk_id": None,
+                "source_section": "十、录取要求 > 1.",
+                "source_text": base,
+                "source_sha256": MODULE.sha256_text(base),
+                "clause_classification": "HARD_REQUIREMENT",
+                "normalized_rule": normalized_rule,
+                "compile_status": "VALID",
+                "compile_reason": "",
+                "requires_manual_review": False,
+            },
+            {
+                "mapped_unit_id": "rsu_base",
+                "candidate_id": "candidate-base",
+                "source_text": base,
+                "source_sha256": MODULE.sha256_text(base),
+                "normalized_rule": normalized_rule,
+            },
+            {
+                "mapped_unit_id": "rsu_title",
+                "candidate_id": "candidate-evidence-mapping",
+                "source_text": base,
+                "source_sha256": MODULE.sha256_text(base),
+                "normalized_rule": {"rule_key": "evidence-mapping"},
+            },
+        ]
+
+        class FakeConnection:
+            def __init__(self) -> None:
+                self.params = None
+
+            def execute(self, _query, params):
+                self.params = params
+                return SimpleNamespace(
+                    fetchall=lambda: rows
+                )
+
+        conn = FakeConnection()
+        candidates = MODULE.load_reextraction_context_candidates(
+            conn,
+            job={"batch_id": "batch-reextract"},
+            unit_set=MODULE.RuleSourceUnitSet(
+                revision_id="revision",
+                unitization_version="source-units-v5",
+                units=units,
+            ),
+            frozen_contexts=contexts,
+            excluded_unit_ids=("rsu_dependent",),
+        )
+
+        self.assertEqual(
+            conn.params[1],
+            ["rsu_base", "rsu_title"],
+        )
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(
+            candidates[0]["source_unit_id"],
+            "rsu_base",
+        )
+        self.assertEqual(
+            candidates[0]["normalized_rule"]["rule_key"],
+            "base-english",
+        )
+        candidates[0]["normalized_rule"]["major_names"].append(
+            "翻译"
+        )
+        self.assertEqual(normalized_rule["major_names"], ["英语"])
+
     def test_reextraction_selects_frozen_fallback_segment_by_owner(
         self,
     ) -> None:

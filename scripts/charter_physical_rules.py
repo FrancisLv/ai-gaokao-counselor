@@ -285,6 +285,26 @@ def _color_scope_inheritance(
     )
 
 
+def primary_color_condition_values(text: str) -> tuple[str, ...]:
+    """Return color conditions owned by this unit, excluding references."""
+    without_inheritance = re.sub(
+        r"除[^。；;]{1,180}?外",
+        "",
+        str(text or ""),
+    )
+    values = []
+    if re.search(r"色弱|轻度色觉异常", without_inheritance):
+        values.append("COLOR_WEAK")
+    if re.search(
+        r"色盲|色觉异常II度|色觉异常Ⅱ度",
+        without_inheritance,
+    ):
+        values.append("COLOR_BLIND")
+    if re.search(r"不能准确识别|显示器", without_inheritance):
+        values.append("IMPAIRED")
+    return tuple(values)
+
+
 def _plan_aliases(row: dict[str, Any]) -> set[str]:
     name = _normalized_name(str(row.get("major_name") or ""))
     note = _normalized_name(str(row.get("major_note") or ""))

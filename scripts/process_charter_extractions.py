@@ -72,6 +72,7 @@ from charter_rule_checkpoint import (
 from charter_clause_context import validate_clause_context_input
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V3,
     clause_context_prompt_version_for,
     clause_context_contract_matches,
     normalize_clause_context_max_input_chars,
@@ -4506,6 +4507,122 @@ def load_reextraction_clause_contexts(
     )
 
 
+def reextraction_context_candidates_from_rows(
+    rows: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
+    *,
+    units: tuple[RuleSourceUnit, ...],
+    member_unit_ids: set[str],
+) -> tuple[dict[str, Any], ...]:
+    units_by_id = {unit.unit_id: unit for unit in units}
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        unit_id = str(row.get("mapped_unit_id") or "")
+        unit = units_by_id.get(unit_id)
+        normalized_rule = row.get("normalized_rule")
+        if (
+            unit is None
+            or unit_id not in member_unit_ids
+            or not isinstance(normalized_rule, Mapping)
+            or str(row.get("source_text") or "") != unit.text
+            or str(row.get("source_sha256") or "").strip()
+            != unit.text_sha256
+        ):
+            continue
+        candidate_id = str(row.get("candidate_id") or "")
+        identity = (unit_id, candidate_id)
+        if not candidate_id or identity in seen:
+            continue
+        seen.add(identity)
+        candidates.append(
+            {
+                "candidate_id": candidate_id,
+                "doc_id": row.get("doc_id"),
+                "chunk_id": row.get("chunk_id"),
+                "source_unit_id": unit_id,
+                "source_section": (
+                    str(row.get("source_section") or "")
+                    or unit.source_section
+                ),
+                "source_text": unit.text,
+                "source_sha256": unit.text_sha256,
+                "clause_classification": str(
+                    row.get("clause_classification") or ""
+                ),
+                "normalized_rule": copy.deepcopy(
+                    dict(normalized_rule)
+                ),
+                "compile_status": str(
+                    row.get("compile_status") or ""
+                ),
+                "compile_reason": str(
+                    row.get("compile_reason") or ""
+                ),
+                "requires_manual_review": bool(
+                    row.get("requires_manual_review")
+                ),
+            }
+        )
+    return tuple(candidates)
+
+
+def load_reextraction_context_candidates(
+    conn,
+    *,
+    job: Mapping[str, Any],
+    unit_set: RuleSourceUnitSet,
+    frozen_contexts: tuple[RuleModelClauseContextInput, ...],
+    excluded_unit_ids: tuple[str, ...] = (),
+) -> tuple[dict[str, Any], ...]:
+    excluded = set(excluded_unit_ids)
+    member_unit_ids = {
+        str(member.unit_id)
+        for context in frozen_contexts
+        if str(
+            getattr(context, "grouping_version", "") or ""
+        )
+        == CLAUSE_CONTEXT_GROUPING_VERSION_V3
+        for member in context.members
+        if str(member.unit_id) not in excluded
+    }
+    if not member_unit_ids:
+        return ()
+    rows = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT mapped.unit_id AS mapped_unit_id,
+                   candidate.candidate_id::text AS candidate_id,
+                   candidate.doc_id, candidate.chunk_id,
+                   candidate.source_section, candidate.source_text,
+                   candidate.source_sha256,
+                   candidate.clause_classification,
+                   candidate.normalized_rule,
+                   candidate.compile_status,
+                   candidate.compile_reason,
+                   candidate.requires_manual_review
+            FROM rule_source_unit_candidate mapped
+            JOIN rule_extraction_candidate candidate
+              ON candidate.candidate_id = mapped.candidate_id
+            WHERE mapped.batch_id = %s::uuid
+              AND mapped.active
+              AND mapped.unit_id = ANY(%s::text[])
+              AND candidate.normalized_rule IS NOT NULL
+            ORDER BY mapped.unit_id, candidate.candidate_id
+            """,
+            (
+                str(job["batch_id"]),
+                sorted(member_unit_ids),
+            ),
+        ).fetchall()
+    ]
+    return reextraction_context_candidates_from_rows(
+        rows,
+        units=unit_set.units,
+        member_unit_ids=member_unit_ids,
+    )
+
+
 def resolve_source_unit_reextraction(extraction_version: str):
     selected = resolve_extraction_version(
         str(extraction_version or SOURCE_UNIT_EXTRACTION_VERSION_V3)
@@ -4698,7 +4815,17 @@ def process_source_unit_reextraction(
 
     province_adapter = None
     binding_deferred_reason = ""
+    frozen_context_candidates: tuple[dict[str, Any], ...] = ()
     with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
+        frozen_context_candidates = (
+            load_reextraction_context_candidates(
+                conn,
+                job=job,
+                unit_set=unit_set,
+                frozen_contexts=frozen_clause_contexts,
+                excluded_unit_ids=mutable_requested_unit_ids,
+            )
+        )
         shared_policy_catalog = load_active_shared_policy_catalog(conn)
         profile_fields = load_profile_fields(
             conn,
@@ -4796,6 +4923,9 @@ def process_source_unit_reextraction(
             hard_cue_inventory=cue_inventory,
             unit_ids=mutable_requested_unit_ids,
             frozen_clause_contexts=frozen_clause_contexts,
+            frozen_clause_context_candidates=(
+                frozen_context_candidates
+            ),
             shared_policy_catalog=shared_policy_catalog,
         )
     )
