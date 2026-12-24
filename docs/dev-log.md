@@ -15088,3 +15088,42 @@ ACTIVE policy。
 - 当前没有在途抽取批次，也未额外触发新的付费抽取；下一次页面或导入创建的批次将使用 v5。
 - 完整启用记录见
   [`charter-clause-context-v5-activation-20261224.md`](charter-clause-context-v5-activation-20261224.md)。
+
+## 469. 定向清理保定学院 2025 年章程与抽取规则
+
+**日期与范围**：2026-12-24。按 Francis 要求清理验收库
+`ai_gaokao_migration_2025` 中 `university_id=2668` 保定学院 2025 年招生章程及其抽取
+结果，便于重新上传验收。保留该校 6 条招生计划、其他学校数据和当前 ACTIVE v5 policy。
+
+### 清理前保护
+
+- 暂停 `charter-extract-worker`，确认没有处理中的章程导入或抽取批次。
+- 完整备份：
+  `/private/tmp/ai-gaokao-baoding-cleanup-20261224/pre-cleanup.dump`（38 MB），SHA-256
+  `2181c8958570e6a673813efe92e49018845695e51bb59392ff172f8564f461ce`，已通过
+  `pg_restore --list` 可读性校验。
+- 使用既有定向脚本
+  `/private/tmp/ai-gaokao-baoding-cleanup-20261223/cleanup_baoding.sql` 先完整执行并
+  `ROLLBACK` 演练；共享 release、跨校批次、证明引用和章程对象共享保护均通过。
+
+### 清理结果
+
+- 删除 1 个章程身份、1 个修订版、1 个导入批次、1 条导入项、5 条导入事件和
+  3 个处理工件。
+- 删除 1 个抽取批次、1 条批次计划、2 个检查点、1 条进度、69 个来源单元、
+  52 条预筛选观察、69 条来源单元处置及修订、5 条来源单元候选关系、5 条规则候选、
+  12 条证据、5 条范围编译、5 条语义规则及 5 条成员关系、1 条抽取覆盖、
+  1 条资格提醒、2 个全局健康前置对象及其 10 条来源关系和 10 条证据，以及
+  4 个规则模板。
+- 清理后保定学院 2025 年的章程身份、修订版、导入、抽取批次、来源单元、候选、模板和
+  资格提醒均为 0；6 条招生计划、其他 20 个章程身份和 76 个规则模板保持不变。
+- 无数据库引用后，章程原文件已移出活动存储并保留到
+  `/private/tmp/ai-gaokao-baoding-cleanup-20261224/removed/0b99534557cfe6ba0aa30b3e7bd788d5cf2b7ca9342d5fdcc88cc93ad3990cc8.txt`。
+
+### 恢复运行
+
+- `charter-extract-worker` 已重新加载并恢复运行，仍使用 `source-unit-v5`；launchd
+  状态正常，日志持续返回空队列且无错误。
+- 当前 ACTIVE policy 保持
+  `rule_extract_2025_c4_clause_context_v5_enabled_20261224`，可在材料管理页重新上传
+  保定学院 2025 年招生章程进行验收。
