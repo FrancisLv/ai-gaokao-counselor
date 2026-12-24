@@ -159,7 +159,7 @@ source-units-v5 / hard-cues-v5 / 预筛 v5 / Schema v2 / 上下文上限 12000`�
 [`charter-rule-extraction-hunan-2025-v0.9.0-review.md`](charter-rule-extraction-hunan-2025-v0.9.0-review.md)；
 原 `charter-rule-extraction-hunan-2025-v0.9.0-draft/` 保留为不可变草稿。
 
-当前父子条款上下文正式签核数据集：
+父子条款上下文 v0.10.0 历史签核数据集：
 
 ```text
 charter-rule-extraction-hunan-2025-v0.10.0/
@@ -183,7 +183,29 @@ fixture 评测 51/51 通过。签核说明见
 [`charter-rule-extraction-hunan-2025-v0.10.0-review.md`](charter-rule-extraction-hunan-2025-v0.10.0-review.md)；
 原 `charter-rule-extraction-hunan-2025-v0.10.0-draft/` 保留为不可变草稿。
 
-当前待签核修订草稿：
+当前父子条款上下文正式签核数据集：
+
+```text
+charter-rule-extraction-hunan-2025-v0.10.1/
+  cases.jsonl
+  manifest.json
+```
+
+v0.10.1 不修改已签署的 v0.10.0，而是将 `context-052-inheritance-conflict`
+保留为 fixture-only 契约用例，并新增 `context-053-condition-reference` 验证
+“执行上述条款要求”只继承条件、不继承目标专业范围。正式版本共 52 条
+（`DEBUG=33`、`HOLDOUT=19`），真实模型评测排除 1 条 fixture-only 用例后为
+51 条（`DEBUG=32`、`HOLDOUT=19`）。
+
+正式版本 `owner_status=SIGNED_OFF`、`immutable=true`，Francis 于
+2026-12-24T15:26:56+08:00 确认签署：
+
+`cases_sha256=289fa3e106526d44129c6027d44cd839fc1182d01d1867042f7d80ffd10bc576`，
+`dataset_sha256=c8dcedd5f7205636d803b07298a8ad25135d843dea4abb24b0dc6c7303ce2b57`。
+签核说明见
+[`charter-rule-extraction-hunan-2025-v0.10.1-review.md`](charter-rule-extraction-hunan-2025-v0.10.1-review.md)。
+
+原草稿保持不变：
 
 ```text
 charter-rule-extraction-hunan-2025-v0.10.1-draft/
@@ -191,13 +213,9 @@ charter-rule-extraction-hunan-2025-v0.10.1-draft/
   manifest.json
 ```
 
-v0.10.1 不修改已签署的 v0.10.0，而是将 `context-052-inheritance-conflict`
-保留为 fixture-only 契约用例，并新增 `context-053-condition-reference` 验证
-“执行上述条款要求”只继承条件、不继承目标专业范围。草稿共 52 条
-（`DEBUG=33`、`HOLDOUT=19`），真实模型评测排除 1 条 fixture-only 用例后为
-51 条（`DEBUG=32`、`HOLDOUT=19`）。当前 `owner_status=PENDING_SIGNOFF`。
-逐条说明见
-[`charter-rule-extraction-hunan-2025-v0.10.1-draft-review.md`](charter-rule-extraction-hunan-2025-v0.10.1-draft-review.md)。
+- `owner_status=PENDING_SIGNOFF`
+- `dataset_sha256=00ab1d1bfe6c6093373de2645cb1096da345b0c6e27958e70e70a8822bf87e2e`
+- `cases_sha256` 与正式版本一致
 
 配套省份规则集映射草稿：
 

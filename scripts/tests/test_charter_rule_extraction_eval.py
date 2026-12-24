@@ -112,6 +112,12 @@ DATASET_V0101_DRAFT = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.10.1-draft"
 )
+DATASET_V0101 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.10.1"
+)
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
     ROOT
@@ -1682,6 +1688,55 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
                 for result in real_report["case_results"]
             },
         )
+
+    def test_v0101_signed_dataset_passes_fixture_and_real_modes(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V0101)
+        manifest = dataset.manifest
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.10.1",
+        )
+        self.assertEqual(manifest["owner_status"], "SIGNED_OFF")
+        self.assertTrue(manifest["immutable"])
+        self.assertEqual(manifest["case_count"], 52)
+        self.assertEqual(
+            dataset.cases_sha256,
+            "289fa3e106526d44129c6027d44cd839fc1182d01d1867042f7d80ffd10bc576",
+        )
+        self.assertEqual(
+            dataset.dataset_sha256,
+            "c8dcedd5f7205636d803b07298a8ad25135d843dea4abb24b0dc6c7303ce2b57",
+        )
+
+        fixture_report = MODULE.evaluate_dataset(dataset)
+        self.assertEqual(fixture_report["gate_status"], "PASS")
+        self.assertEqual(fixture_report["failed_case_ids"], [])
+        self.assertEqual(fixture_report["evaluated_case_count"], 52)
+        self.assertEqual(
+            fixture_report["partition_case_counts"],
+            {"DEBUG": 33, "HOLDOUT": 19},
+        )
+
+        real_report = MODULE.evaluate_dataset(
+            dataset,
+            evaluation_mode="REAL_MODEL",
+        )
+        self.assertEqual(real_report["gate_status"], "PASS")
+        self.assertEqual(real_report["failed_case_ids"], [])
+        self.assertEqual(real_report["evaluated_case_count"], 51)
+        self.assertEqual(
+            real_report["excluded_case_ids"],
+            ["context-052-inheritance-conflict"],
+        )
+        self.assertEqual(
+            real_report["partition_case_counts"],
+            {"DEBUG": 32, "HOLDOUT": 19},
+        )
+        self.assertEqual(real_report["metrics"]["hard_recall"], 1.0)
+        self.assertEqual(real_report["metrics"]["unit_closure_rate"], 1.0)
 
     def test_evaluation_mode_filters_scripted_only_cases(self) -> None:
         dataset = MODULE.load_dataset(DATASET_V010_DRAFT)

@@ -1,8 +1,24 @@
-# 规则抽取 v0.10.1 草稿说明：条件继承与专业范围继承分离
+# 规则抽取 v0.10.1 正式签核记录：条件继承与专业范围继承分离
 
 日期：2026-12-24
 
-草稿数据集：
+已签核数据集：
+
+```text
+data/golden/charter-rule-extraction-hunan-2025-v0.10.1/
+  cases.jsonl
+  manifest.json
+```
+
+当前 `owner_status=SIGNED_OFF`、`immutable=true`。Francis 已于
+2026-12-24T15:26:56+08:00 确认签署，并授权继续执行 v0.10.1 真实评测和 v6 启用门禁。
+
+- `cases_sha256 = 289fa3e106526d44129c6027d44cd839fc1182d01d1867042f7d80ffd10bc576`
+- `dataset_sha256 = c8dcedd5f7205636d803b07298a8ad25135d843dea4abb24b0dc6c7303ce2b57`
+- 共 52 条用例：`DEBUG=33`、`HOLDOUT=19`
+- 真实模型评测适用 51 条：`DEBUG=32`、`HOLDOUT=19`
+
+原草稿保持不变：
 
 ```text
 data/golden/charter-rule-extraction-hunan-2025-v0.10.1-draft/
@@ -10,12 +26,9 @@ data/golden/charter-rule-extraction-hunan-2025-v0.10.1-draft/
   manifest.json
 ```
 
-当前 `owner_status=PENDING_SIGNOFF`、`immutable=true`，尚未签署。
-
-- `cases_sha256 = 289fa3e106526d44129c6027d44cd839fc1182d01d1867042f7d80ffd10bc576`
+- `owner_status=PENDING_SIGNOFF`
 - `dataset_sha256 = 00ab1d1bfe6c6093373de2645cb1096da345b0c6e27958e70e70a8822bf87e2e`
-- 共 52 条用例：`DEBUG=33`、`HOLDOUT=19`
-- 真实模型评测适用 51 条：`DEBUG=32`、`HOLDOUT=19`
+- `cases_sha256` 与正式版本一致
 
 ## 为什么需要 v0.10.1
 
@@ -27,7 +40,7 @@ v0.10.0 真实评测暴露了 `context-052-inheritance-conflict` 的标注问题
 - 同时，真实模型在“商务英语专业继续执行上述第 1 条要求”上会把“英语专业”
   写入 `INHERITED` 专业范围，暴露出系统没有区分“继承要求”与“继承专业范围”。
 
-v0.10.0 已签署且不可变，因此创建独立的 v0.10.1 草稿，不修改历史版本。
+v0.10.0 已签署且不可变，因此创建独立的 v0.10.1，不修改历史版本。
 
 ## v0.10.1 调整
 
@@ -57,9 +70,11 @@ v0.10.0 已签署且不可变，因此创建独立的 v0.10.1 草稿，不修改
 - 硬召回、硬精确率、高风险召回、范围、证据、单元闭合均为 1.0；
 - 越界扩围、不可定位证据、未闭合单元均为 0。
 
-## 待 Francis 签核
+## Francis 签核确认项
 
-- [ ] 确认将关系冲突保留为 fixture-only 契约用例，不计入真实模型质量指标
-- [ ] 确认新增 `context-053-condition-reference`，真实语义只继承要求、不继承专业范围
-- [ ] 确认 `v0.10.1-draft` 双哈希、52 条用例及 `DEBUG=33 / HOLDOUT=19` 分区
-- [ ] 授权生成正式 `v0.10.1` 并重跑真实评测
+- [x] 确认将关系冲突保留为 fixture-only 契约用例，不计入真实模型质量指标
+- [x] 确认新增 `context-053-condition-reference`，真实语义只继承要求、不继承专业范围
+- [x] 确认 `v0.10.1-draft` 双哈希、52 条用例及 `DEBUG=33 / HOLDOUT=19` 分区
+- [x] 授权生成正式 `v0.10.1` 并重跑真实评测
+
+正式版本已生成并签核，可以继续 Ticket #133 的 v0.10.1 真实评测和后续启用门禁。

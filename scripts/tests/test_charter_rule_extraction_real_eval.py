@@ -71,6 +71,12 @@ DATASET_V0101_DRAFT = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.10.1-draft"
 )
+DATASET_V0101 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.10.1"
+)
 
 
 def load_script(name: str, path: Path):
@@ -620,10 +626,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             "charter_rule_extraction_eval_for_v0101_contract",
             ROOT / "scripts" / "charter_rule_extraction_eval.py",
         )
-        dataset = eval_module.load_dataset(DATASET_V0101_DRAFT)
-        signed_manifest = dict(dataset.manifest)
-        signed_manifest["owner_status"] = "SIGNED_OFF"
-        signed = replace(dataset, manifest=signed_manifest)
+        signed = eval_module.load_dataset(DATASET_V0101)
 
         module.validate_real_eval_dataset(signed)
 
