@@ -15625,3 +15625,40 @@ v6 ACTIVE policy。
 - `test_charter_rule_source_unit_extraction` 全部 126 项通过；同步更新
   `docs/algorithms.md` 和 ADR-0111。不新增 Prompt、Schema、migration 或 rollout policy
   版本。
+
+## 483. 定向清理保定学院 2025 年章程与抽取规则（本轮修复验收前）
+
+**日期与范围**：2026-12-24。修复全局健康结构单元问题并部署提交 `fe30644` 后，按 Francis
+要求清理验收库 `ai_gaokao_migration_2025` 中 `university_id=2668` 保定学院 2025 年招生
+章程及其抽取结果，便于重新上传验收。清理保留 6 条湖南招生计划、其他 20 份章程身份、
+当前 v6 ACTIVE policy 和不可变历史证明。
+
+### 清理前保护
+
+- 暂停 `charter-extract-worker`，确认目标仅有 1 个章程身份、1 个修订版和 1 个
+  `REVIEW_READY` 批次 `e3d57f22-0e64-41ae-876e-88bb03884ce6`；目标批次没有被影子证明、
+  rollout policy 或重抽任务引用。
+- 使用新备份：
+  `/private/tmp/ai-gaokao-baoding-cleanup-20261224-v6.g0pAmf/pre-cleanup.dump`，SHA-256
+  `cf8a3f5b4d3c1a3016d37b883e054ad9fa9c2136cc728b6a6d873aaf66a68eca`，`pg_restore -l`
+  读取校验通过。
+- 在事务中先完整执行定向脚本并 `ROLLBACK`；所有保护断言、外键检查和删除汇总均通过。
+
+### 清理结果
+
+- 删除 1 个章程身份、1 个修订版、1 个导入批次、1 条导入项、5 条导入事件和 3 个处理
+  工件；删除 1 个抽取批次、1 条批次计划、3 个检查点和 1 条进度。
+- 删除 69 个来源单元、69 条处置及修订、8 条来源候选关系、52 条预筛选观察、7 个规则
+  候选、19 条证据、5 条范围编译、5 条语义规则及成员关系、1 条覆盖、4 个规则模板、
+  1 条资格提醒，以及 2 个全局健康前置对象及其 20 条来源/证据关系。
+- 清理后保定学院 2025 年上述对象均为 0；6 条招生计划、其他 20 份章程身份和当前
+  `rule_extract_2025_c4_clause_context_v6_enabled_20261224` ACTIVE policy 保持不变。
+- 原文对象 `0b99534557cfe6ba0aa30b3e7bd788d5cf2b7ca9342d5fdcc88cc93ad3990cc8`
+  在校验哈希后移入
+  `/private/tmp/ai-gaokao-baoding-cleanup-20261224-v6.g0pAmf/removed/`，活动存储中的
+  孤立文件已删除。
+
+### 恢复运行
+
+- `charter-extract-worker` 已按 `source-unit-v6 / rel_charter_extract_2025_v32` 恢复运行，
+  日志持续返回空队列且无失败；可在材料管理页重新上传保定学院 2025 年招生章程验收。
