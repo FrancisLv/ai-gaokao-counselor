@@ -204,6 +204,70 @@ class CharterRuleTemplateTests(unittest.TestCase):
             ["交通运输类", "会计学", "计算机类", "化学"],
         )
 
+    def test_candidate_rule_template_preserves_v1_scope_exclusions(
+        self,
+    ) -> None:
+        base_rule = {
+            "rule_key": "color-blind",
+            "rule_type": "PHYSICAL_RESTRICTION",
+            "scope_basis": "NAMED_MAJORS",
+            "major_names": ["地理科学"],
+            "scope": {},
+            "required_profile_fields": [
+                "physical_exam.color_vision"
+            ],
+            "expression": {
+                "op": "EQ",
+                "field": "physical_exam.color_vision",
+                "value": "COLOR_BLIND",
+            },
+            "reason_code": "COLOR_BLIND_RESTRICTED_MAJOR",
+        }
+        exclusions = [
+            {
+                "major_names": ["美术学", "绘画"],
+                "reason_code": (
+                    "ART_SPECIAL_ADMISSION_OUT_OF_V1"
+                ),
+                "policy_version": "v1-admission-scope-v2",
+                "art_special_major_roster_version": (
+                    "art-special-majors-2025-12-v2"
+                ),
+            }
+        ]
+        chunk = {
+            "university_id": 2668,
+            "application_year": 2025,
+            "source_revision_id": (
+                "00000000-0000-0000-0000-000000000001"
+            ),
+            "chunk_id": "chunk-1",
+            "text_sha256": "a" * 64,
+        }
+        base = MODULE.derive_candidate_rule_template(
+            chunk,
+            base_rule,
+            [],
+        )
+        excluded = MODULE.derive_candidate_rule_template(
+            chunk,
+            {**base_rule, "v1_scope_exclusions": exclusions},
+            [],
+        )
+
+        self.assertIsNotNone(base)
+        self.assertIsNotNone(excluded)
+        assert base is not None and excluded is not None
+        self.assertNotIn("v1_scope_exclusions", base)
+        self.assertEqual(
+            excluded["v1_scope_exclusions"],
+            exclusions,
+        )
+        self.assertNotEqual(
+            base["template_id"],
+            excluded["template_id"],
+        )
+
     def test_empty_major_selector_never_expands_to_all_majors(self) -> None:
         binding = MODULE.bind_rule_template(
             {

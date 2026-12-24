@@ -296,6 +296,55 @@ class CharterRuleV1ScopeTests(unittest.TestCase):
             result.removed_scope_names,
             ("视觉传达设计",),
         )
+        self.assertEqual(
+            result.exclusion_reason_code,
+            scope.OUT_OF_V1_ART_SPECIAL,
+        )
+
+    def test_filter_rule_builds_structured_v1_scope_exclusions(
+        self,
+    ) -> None:
+        result = scope.filter_rule_v1_scope(
+            {
+                "scope_basis": "NAMED_MAJORS",
+                "major_names": ["地理科学", "美术学", "绘画"],
+                "major_scope_items": [
+                    {
+                        "relation": "DIRECT",
+                        "source_name": "地理科学",
+                        "evidence": [],
+                    },
+                    {
+                        "relation": "DIRECT",
+                        "source_name": "美术学",
+                        "evidence": [],
+                    },
+                    {
+                        "relation": "DIRECT",
+                        "source_name": "绘画",
+                        "evidence": [],
+                    },
+                ],
+            },
+            policy_version=scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
+        )
+
+        self.assertIsNotNone(result.rule)
+        self.assertEqual(
+            scope.v1_scope_exclusion_records(result),
+            [
+                {
+                    "major_names": ["美术学", "绘画"],
+                    "reason_code": scope.OUT_OF_V1_ART_SPECIAL,
+                    "policy_version": (
+                        scope.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                    ),
+                    "art_special_major_roster_version": (
+                        scope.ART_SPECIAL_MAJOR_ROSTER_VERSION
+                    ),
+                }
+            ],
+        )
 
     def test_filter_rule_drops_art_only_rule(self) -> None:
         result = scope.filter_rule_v1_scope(

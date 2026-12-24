@@ -10160,11 +10160,43 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         rule = result.candidates[0]["normalized_rule"]
         self.assertEqual(rule["major_names"], ["软件工程"])
         self.assertEqual(
+            rule["v1_scope_exclusions"],
+            [
+                {
+                    "major_names": ["视觉传达设计"],
+                    "reason_code": (
+                        MODULE.OUT_OF_V1_ART_SPECIAL
+                    ),
+                    "policy_version": (
+                        MODULE.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                    ),
+                    "art_special_major_roster_version": (
+                        MODULE.ART_SPECIAL_MAJOR_ROSTER_VERSION
+                    ),
+                }
+            ],
+        )
+        self.assertEqual(rule["excluded_major_names"], [])
+        self.assertEqual(
             [
                 item["source_name"]
                 for item in rule["major_scope_items"]
             ],
             ["软件工程"],
+        )
+        template = next(
+            item
+            for item in result.rule_templates
+            if item["template_id"]
+            == result.candidates[0]["rule_template_id"]
+        )
+        self.assertEqual(
+            template["v1_scope_exclusions"],
+            rule["v1_scope_exclusions"],
+        )
+        self.assertEqual(
+            template["excluded_major_selectors"],
+            [],
         )
         rule_outcome = next(
             outcome
@@ -10183,6 +10215,12 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 "removed_scope_names"
             ],
             ["视觉传达设计"],
+        )
+        self.assertEqual(
+            rule_outcome.normalization_events[-1][
+                "reason_code"
+            ],
+            MODULE.OUT_OF_V1_ART_SPECIAL,
         )
 
     def test_v4_post_admission_language_notices_skip_model(

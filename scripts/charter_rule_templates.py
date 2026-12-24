@@ -14,6 +14,10 @@ from charter_rule_scope_contract import (
     normalize_special_plan_names,
     row_matches_special_plan_names,
 )
+from charter_rule_v1_scope import (
+    canonical_v1_scope_exclusions,
+    normalize_v1_scope_exclusions,
+)
 from province_adapter import ProvinceAdapter
 
 
@@ -44,12 +48,16 @@ def _template_id(
     academic_unit_names: list[str] | None = None,
     special_plan_names: list[str] | None = None,
     excluded_major_selectors: list[str] | None = None,
+    v1_scope_exclusions: list[dict[str, Any]] | None = None,
     source_scope_basis: str = "",
     semantic_identity_sha256: str = "",
 ) -> str:
     academic_unit_names = academic_unit_names or []
     special_plan_names = special_plan_names or []
     excluded_major_selectors = excluded_major_selectors or []
+    canonical_v1_exclusions = canonical_v1_scope_exclusions(
+        v1_scope_exclusions or []
+    )
     if semantic_identity_sha256:
         identity = {
             "version": "rule-template-semantic-v1",
@@ -65,6 +73,10 @@ def _template_id(
             "applicable_provinces": sorted(set(applicable_provinces)),
             "excluded_provinces": sorted(set(excluded_provinces)),
         }
+        if canonical_v1_exclusions:
+            identity["v1_scope_exclusions"] = (
+                canonical_v1_exclusions
+            )
         return "rule_template_" + hashlib.sha256(
             json.dumps(
                 identity,
@@ -72,23 +84,28 @@ def _template_id(
                 sort_keys=True,
             ).encode("utf-8")
         ).hexdigest()[:24]
+    identity = {
+        "university_id": university_id,
+        "application_year": application_year,
+        "condition": condition,
+        "source_sha256": source_sha256,
+        "rule_key": rule_key,
+        "expression": expression,
+        "major_names": major_names,
+        "academic_unit_names": academic_unit_names,
+        "special_plan_names": special_plan_names,
+        "excluded_major_selectors": excluded_major_selectors,
+        "source_scope_basis": source_scope_basis,
+        "applicability_mode": applicability_mode,
+        "applicable_provinces": applicable_provinces,
+        "excluded_provinces": excluded_provinces,
+    }
+    if canonical_v1_exclusions:
+        identity["v1_scope_exclusions"] = (
+            canonical_v1_exclusions
+        )
     raw = json.dumps(
-        {
-            "university_id": university_id,
-            "application_year": application_year,
-            "condition": condition,
-            "source_sha256": source_sha256,
-            "rule_key": rule_key,
-            "expression": expression,
-            "major_names": major_names,
-            "academic_unit_names": academic_unit_names,
-            "special_plan_names": special_plan_names,
-            "excluded_major_selectors": excluded_major_selectors,
-            "source_scope_basis": source_scope_basis,
-            "applicability_mode": applicability_mode,
-            "applicable_provinces": applicable_provinces,
-            "excluded_provinces": excluded_provinces,
-        },
+        identity,
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -432,6 +449,9 @@ def derive_candidate_rule_template(
     excluded_major_selectors = _exception_major_selectors(
         normalized_rule.get("evidence")
     )
+    v1_scope_exclusions = normalize_v1_scope_exclusions(
+        normalized_rule.get("v1_scope_exclusions")
+    )
     compiled_major_names = sorted(
         {
             physical._normalized_name(
@@ -532,6 +552,7 @@ def derive_candidate_rule_template(
         applicable_provinces=applicable_provinces,
         excluded_provinces=excluded_provinces,
         excluded_major_selectors=excluded_major_selectors,
+        v1_scope_exclusions=v1_scope_exclusions,
         source_scope_basis=scope_basis,
         semantic_identity_sha256=semantic_identity_sha256,
     )
@@ -573,6 +594,8 @@ def derive_candidate_rule_template(
         "applicable_provinces": applicable_provinces,
         "excluded_provinces": excluded_provinces,
     }
+    if v1_scope_exclusions:
+        template["v1_scope_exclusions"] = v1_scope_exclusions
     if semantic_identity_sha256:
         template.update(
             {

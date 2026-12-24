@@ -43,6 +43,7 @@ import type {
   CharterRuleReviewEvidence,
   CharterRuleReviewFeedback,
   CharterRuleReviewSourceUnit,
+  CharterV1ScopeExclusion,
 } from "../api/types";
 import OperationErrorDialog from "../components/OperationErrorDialog.vue";
 import {
@@ -71,6 +72,7 @@ import {
   ruleSetStatusLabel,
   splitCharterClauses,
   summarizeFeedbackThread,
+  v1ScopeExclusionReasonLabel,
   visibleRuleCandidates,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
@@ -3040,6 +3042,26 @@ function candidateMajorNames(
   ];
 }
 
+function candidateV1ScopeExclusions(
+  candidate: CharterRuleReviewCandidate,
+): CharterV1ScopeExclusion[] {
+  const templateExclusions =
+    candidate.rule_template_semantic?.v1_scope_exclusions;
+  if (Array.isArray(templateExclusions)) {
+    return templateExclusions;
+  }
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      v1_scope_exclusions?: unknown;
+    };
+    return Array.isArray(rule.v1_scope_exclusions)
+      ? (rule.v1_scope_exclusions as CharterV1ScopeExclusion[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 function candidateMajorScopeStatus(
   candidate: CharterRuleReviewCandidate,
 ): string {
@@ -5106,6 +5128,28 @@ function parseDiagnosticLocation(
                 <p v-else>
                   {{ candidateRulePresentation(candidate).scope }}
                 </p>
+                <div
+                  v-if="candidateV1ScopeExclusions(candidate).length"
+                  class="charter-rule-v1-exclusions"
+                >
+                  <div
+                    v-for="(exclusion, exclusionIndex) in candidateV1ScopeExclusions(
+                      candidate,
+                    )"
+                    :key="`${candidate.candidate_id}-v1-${exclusionIndex}`"
+                    class="charter-rule-scope-group v1-unsupported"
+                  >
+                    <span>V1 暂不支持</span>
+                    <p>{{ exclusion.major_names.join("、") }}</p>
+                    <small>
+                      {{
+                        v1ScopeExclusionReasonLabel(
+                          exclusion.reason_code,
+                        )
+                      }}
+                    </small>
+                  </div>
+                </div>
                 <small
                   v-if="
                     candidateMajorScopeStatus(candidate) ===

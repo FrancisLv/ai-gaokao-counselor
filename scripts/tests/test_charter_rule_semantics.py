@@ -179,6 +179,34 @@ class CharterRuleSemanticsTests(unittest.TestCase):
             ),
         )
 
+    def test_v1_scope_exclusions_enter_canonical_scope(self) -> None:
+        candidate = {
+            "normalized_rule": {
+                "scope_basis": "NAMED_MAJORS",
+                "major_names": ["地理科学"],
+                "v1_scope_exclusions": [
+                    {
+                        "major_names": ["绘画", "美术学"],
+                        "reason_code": (
+                            "ART_SPECIAL_ADMISSION_OUT_OF_V1"
+                        ),
+                        "policy_version": "v1-admission-scope-v2",
+                    }
+                ],
+                "scope": {},
+            }
+        }
+
+        scope = canonical_major_scope(
+            candidate,
+            identity_version=SEMANTIC_RULES_VERSION_V2,
+        )
+
+        self.assertEqual(
+            scope["v1_scope_exclusions"][0]["major_names"],
+            ["绘画", "美术学"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

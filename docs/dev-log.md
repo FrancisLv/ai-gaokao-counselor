@@ -15662,3 +15662,37 @@ v6 ACTIVE policy。
 
 - `charter-extract-worker` 已按 `source-unit-v6 / rel_charter_extract_2025_v32` 恢复运行，
   日志持续返回空队列且无失败；可在材料管理页重新上传保定学院 2025 年招生章程验收。
+
+## 484. V1 范围外专业保留可审计排除记录并在页面展示
+
+**日期与范围**：2026-12-24。保定学院 2025 年色盲规则原文明示“美术学、绘画、地理科学”，
+但规则最终适用范围只有地理科学等普通专业。定位确认模型已识别美术学、绘画，实际是
+`v1-admission-scope-v2` 因艺术类特殊招生不支持而从混合规则中移除了它们；原实现只在
+临时归一化事件中记录 `removed_scope_names`，候选、规则模板和页面均看不到原因。
+
+### 实现
+
+- 新增结构化且版本化的 `v1_scope_exclusions`，包含 `major_names`、`reason_code`、
+  `policy_version` 和艺术类时的 `art_special_major_roster_version`。
+- 混合规则经 V1 过滤后，把该记录写入 `normalized_rule`，并随规则模板持久化；不改写
+  `excluded_major_names` / `excluded_major_selectors`，也不把范围外专业重新放回可执行
+  `major_names`。
+- 新增迁移 `153_rule_template_v1_scope_exclusions.sql`，为 `rule_template` 增加
+  `v1_scope_exclusions JSONB NOT NULL DEFAULT '[]'` 及数组约束。
+- 模板身份、语义身份和投影模板快照仅在记录非空时纳入它，既有无排除规则的 ID/哈希
+  保持不变。
+- 规则审核接口返回 `rule_template_semantic.v1_scope_exclusions`；规则审核页在适用范围
+  后单独显示“V1 暂不支持”专业及原因。规则集省份视图在可执行/不可执行规则中返回同字段，
+  规则集页面把可执行范围和 V1 不支持专业分区展示，并在抽取状态摘要中列出。
+- 原文证据和规则原文保持完整，不截断、不替换。
+
+### 验证
+
+- 新增保定混合规则回归：`视觉传达设计` 从执行范围移除，同时写入 V1 排除记录；
+  模板保留该记录，`excluded_major_names` 与 `excluded_major_selectors` 保持为空。
+- 新增模板身份、语义身份、投影快照、Go 解码及前后端页面展示测试。
+- `make py-check py-test` 通过：脚本测试 753 项通过、37 项因未配置专用测试库跳过。
+- `make build && make check test` 通过。
+- `npm test && npm run build` 通过：前端 264 项测试通过，生产构建成功。
+- 不新增 Prompt、Schema 或 rollout policy 版本；历史批次不自动回填，重新抽取后生成
+  结构化记录。

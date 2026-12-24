@@ -105,6 +105,16 @@ describe("rule set view page", () => {
                 source_text:
                   "轻度色觉异常(俗称色弱)不能录取的专业：农学、园林等专业。",
                 major_selectors: ["农学", "园林"],
+                v1_scope_exclusions: [
+                  {
+                    major_names: ["美术学", "绘画"],
+                    reason_code:
+                      "ART_SPECIAL_ADMISSION_OUT_OF_V1",
+                    policy_version: "v1-admission-scope-v2",
+                    art_special_major_roster_version:
+                      "art-special-majors-2025-12-v2",
+                  },
+                ],
                 major_codes: ["16", "27"],
                 matched_offers: [
                   {
@@ -520,6 +530,18 @@ describe("rule set view page", () => {
     );
     expect(wrapper.get(".rule-set-plan-query-link").text()).toContain(
       "核对全部匹配专业组",
+    );
+    expect(wrapper.get(".rule-set-v1-exclusions").text()).toContain(
+      "V1 暂不支持（未生成执行规则）",
+    );
+    expect(wrapper.get(".rule-set-v1-exclusions").text()).toContain(
+      "美术学",
+    );
+    expect(wrapper.get(".rule-set-v1-exclusions").text()).toContain(
+      "艺术类特殊招生",
+    );
+    expect(wrapper.text()).toContain(
+      "V1 暂不支持：美术学、绘画",
     );
     const allPlanQueryURL = new URL(
       wrapper.get(".rule-set-plan-query-link").attributes("href")!,

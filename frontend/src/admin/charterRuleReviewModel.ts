@@ -5,6 +5,7 @@ import type {
   CharterRuleReviewCandidate,
   CharterRuleReviewFeedback,
   CharterRuleReviewSourceUnit,
+  CharterV1ScopeExclusion,
 } from "../api/types";
 
 export interface CharterClause {
@@ -261,6 +262,36 @@ export function advisoryScopeLabel(
     return "适用范围：全部专业";
   }
   return `适用范围：${majorNames.join("、")}`;
+}
+
+export function v1ScopeExclusionReasonLabel(
+  reasonCode: string,
+): string {
+  if (reasonCode === "ART_SPECIAL_ADMISSION_OUT_OF_V1") {
+    return "艺术类特殊招生，V1 暂不支持，不生成执行规则";
+  }
+  if (reasonCode === "SPORTS_SPECIAL_ADMISSION_OUT_OF_V1") {
+    return "体育类特殊招生，V1 暂不支持，不生成执行规则";
+  }
+  if (reasonCode === "DIRECTED_ADMISSION_OUT_OF_V1") {
+    return "定向类招生，V1 暂不支持，不生成执行规则";
+  }
+  return "超出 V1 普通本科支持范围，不生成执行规则";
+}
+
+export function v1ScopeExcludedMajorNames(
+  exclusions:
+    | readonly CharterV1ScopeExclusion[]
+    | null
+    | undefined,
+): string[] {
+  const names: string[] = [];
+  for (const exclusion of exclusions ?? []) {
+    for (const name of exclusion.major_names ?? []) {
+      if (name && !names.includes(name)) names.push(name);
+    }
+  }
+  return names;
 }
 
 export function activationStatusLabel(status: string): string {

@@ -1274,7 +1274,8 @@ def persist_rule_template(
                 source_revision_id, source_chunk_id, source_sha256,
                 rule_key, rule_type, expression,
                 required_profile_fields, reason_code, major_selectors,
-                special_plan_names, academic_unit_names,
+                special_plan_names, v1_scope_exclusions,
+                academic_unit_names,
                 source_scope_basis, source_major_names,
                 excluded_major_selectors, all_majors_explicit,
                 source_scope_evidence,
@@ -1283,7 +1284,7 @@ def persist_rule_template(
                 created_by
             ) VALUES (
                 %s, %s, %s, %s::uuid, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                 %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (template_id) DO NOTHING
@@ -1302,6 +1303,7 @@ def persist_rule_template(
                 template["reason_code"],
                 template["major_names"],
                 template.get("special_plan_names") or [],
+                Jsonb(template.get("v1_scope_exclusions") or []),
                 template.get("academic_unit_names") or [],
                 template.get(
                     "source_scope_basis",
@@ -3074,6 +3076,7 @@ def load_rule_set_templates(
                template.required_profile_fields, template.reason_code,
                template.major_selectors, template.special_plan_names,
                template.academic_unit_names,
+               template.v1_scope_exclusions,
                template.source_scope_basis, template.source_major_names,
                template.excluded_major_selectors,
                template.all_majors_explicit,
@@ -3105,6 +3108,9 @@ def load_rule_set_templates(
             ),
             "academic_unit_names": list(
                 row["academic_unit_names"]
+            ),
+            "v1_scope_exclusions": list(
+                row["v1_scope_exclusions"] or []
             ),
             "source_scope_basis": str(row["source_scope_basis"] or ""),
             "source_major_names": list(row["source_major_names"]),

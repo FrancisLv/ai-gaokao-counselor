@@ -76,66 +76,75 @@ type CharterRuleSetViewMajorGroup struct {
 	Majors     []CharterRuleSetViewOffer `json:"majors"`
 }
 
+type CharterRuleSetV1ScopeExclusion struct {
+	MajorNames                   []string `json:"major_names"`
+	ReasonCode                   string   `json:"reason_code"`
+	PolicyVersion                string   `json:"policy_version"`
+	ArtSpecialMajorRosterVersion string   `json:"art_special_major_roster_version"`
+}
+
 type CharterRuleSetRuleView struct {
-	RuleID                    string                         `json:"rule_id"`
-	TemplateID                string                         `json:"template_id"`
-	RuleKey                   string                         `json:"rule_key"`
-	RuleType                  string                         `json:"rule_type"`
-	Category                  string                         `json:"category"`
-	Batch                     string                         `json:"batch"`
-	QualityStatus             string                         `json:"quality_status"`
-	SourceSection             string                         `json:"source_section"`
-	SourceText                string                         `json:"source_text"`
-	MajorSelectors            []string                       `json:"major_selectors"`
-	AcademicUnitNames         []string                       `json:"academic_unit_names"`
-	SpecialPlanNames          []string                       `json:"special_plan_names"`
-	ApplicabilityMode         string                         `json:"applicability_mode"`
-	ApplicableProvinces       []string                       `json:"applicable_provinces"`
-	MajorCodes                []string                       `json:"major_codes"`
-	MatchedOffers             []CharterRuleSetViewOffer      `json:"matched_offers"`
-	MajorGroups               []CharterRuleSetViewMajorGroup `json:"major_groups"`
-	DirectOfferCount          int                            `json:"direct_offer_count"`
-	ContainedOfferCount       int                            `json:"contained_offer_count"`
-	MissingMajorNames         []string                       `json:"missing_major_names"`
-	AmbiguousMajorNames       []string                       `json:"ambiguous_major_names"`
-	UnresolvedMajorClassNames []string                       `json:"unresolved_major_class_names"`
-	MajorClassDiagnostics     json.RawMessage                `json:"major_class_diagnostics"`
-	ScopeJSON                 string                         `json:"scope_json"`
-	RequiredProfileFieldsJSON string                         `json:"required_profile_fields_json"`
-	ExpressionJSON            string                         `json:"expression_json"`
-	ReasonCode                string                         `json:"reason_code"`
-	SourceChunkID             string                         `json:"source_chunk_id"`
-	SourceSHA256              string                         `json:"source_sha256"`
-	EvidenceID                string                         `json:"evidence_id"`
-	ReviewStatus              string                         `json:"review_status"`
+	RuleID                    string                           `json:"rule_id"`
+	TemplateID                string                           `json:"template_id"`
+	RuleKey                   string                           `json:"rule_key"`
+	RuleType                  string                           `json:"rule_type"`
+	Category                  string                           `json:"category"`
+	Batch                     string                           `json:"batch"`
+	QualityStatus             string                           `json:"quality_status"`
+	SourceSection             string                           `json:"source_section"`
+	SourceText                string                           `json:"source_text"`
+	MajorSelectors            []string                         `json:"major_selectors"`
+	AcademicUnitNames         []string                         `json:"academic_unit_names"`
+	SpecialPlanNames          []string                         `json:"special_plan_names"`
+	V1ScopeExclusions         []CharterRuleSetV1ScopeExclusion `json:"v1_scope_exclusions"`
+	ApplicabilityMode         string                           `json:"applicability_mode"`
+	ApplicableProvinces       []string                         `json:"applicable_provinces"`
+	MajorCodes                []string                         `json:"major_codes"`
+	MatchedOffers             []CharterRuleSetViewOffer        `json:"matched_offers"`
+	MajorGroups               []CharterRuleSetViewMajorGroup   `json:"major_groups"`
+	DirectOfferCount          int                              `json:"direct_offer_count"`
+	ContainedOfferCount       int                              `json:"contained_offer_count"`
+	MissingMajorNames         []string                         `json:"missing_major_names"`
+	AmbiguousMajorNames       []string                         `json:"ambiguous_major_names"`
+	UnresolvedMajorClassNames []string                         `json:"unresolved_major_class_names"`
+	MajorClassDiagnostics     json.RawMessage                  `json:"major_class_diagnostics"`
+	ScopeJSON                 string                           `json:"scope_json"`
+	RequiredProfileFieldsJSON string                           `json:"required_profile_fields_json"`
+	ExpressionJSON            string                           `json:"expression_json"`
+	ReasonCode                string                           `json:"reason_code"`
+	SourceChunkID             string                           `json:"source_chunk_id"`
+	SourceSHA256              string                           `json:"source_sha256"`
+	EvidenceID                string                           `json:"evidence_id"`
+	ReviewStatus              string                           `json:"review_status"`
 }
 
 type CharterRuleSetNonExecutableView struct {
-	TemplateID                  string          `json:"template_id"`
-	RuleKey                     string          `json:"rule_key"`
-	RuleType                    string          `json:"rule_type"`
-	ReasonCode                  string          `json:"reason_code"`
-	ExpressionJSON              string          `json:"expression_json"`
-	ScopeBasis                  string          `json:"scope_basis"`
-	Category                    string          `json:"category"`
-	Batch                       string          `json:"batch"`
-	QualityStatus               string          `json:"quality_status"`
-	Reason                      string          `json:"reason"`
-	MajorSelectors              []string        `json:"major_selectors"`
-	AcademicUnitNames           []string        `json:"academic_unit_names"`
-	UnresolvedAcademicUnitNames []string        `json:"unresolved_academic_unit_names"`
-	SpecialPlanNames            []string        `json:"special_plan_names"`
-	ApplicabilityMode           string          `json:"applicability_mode"`
-	ApplicableProvinces         []string        `json:"applicable_provinces"`
-	SpecialPlanMatchStatus      string          `json:"special_plan_match_status"`
-	CanConfirmNotOffered        bool            `json:"can_confirm_special_plan_not_offered"`
-	NotOfferedConfirmed         bool            `json:"special_plan_not_offered_confirmed"`
-	MissingMajorNames           []string        `json:"missing_major_names"`
-	AmbiguousMajorNames         []string        `json:"ambiguous_major_names"`
-	UnresolvedMajorClasses      []string        `json:"unresolved_major_class_names"`
-	MajorClassDiagnostics       json.RawMessage `json:"major_class_diagnostics"`
-	SourceSection               string          `json:"source_section"`
-	SourceText                  string          `json:"source_text"`
+	TemplateID                  string                           `json:"template_id"`
+	RuleKey                     string                           `json:"rule_key"`
+	RuleType                    string                           `json:"rule_type"`
+	ReasonCode                  string                           `json:"reason_code"`
+	ExpressionJSON              string                           `json:"expression_json"`
+	ScopeBasis                  string                           `json:"scope_basis"`
+	Category                    string                           `json:"category"`
+	Batch                       string                           `json:"batch"`
+	QualityStatus               string                           `json:"quality_status"`
+	Reason                      string                           `json:"reason"`
+	MajorSelectors              []string                         `json:"major_selectors"`
+	AcademicUnitNames           []string                         `json:"academic_unit_names"`
+	UnresolvedAcademicUnitNames []string                         `json:"unresolved_academic_unit_names"`
+	SpecialPlanNames            []string                         `json:"special_plan_names"`
+	V1ScopeExclusions           []CharterRuleSetV1ScopeExclusion `json:"v1_scope_exclusions"`
+	ApplicabilityMode           string                           `json:"applicability_mode"`
+	ApplicableProvinces         []string                         `json:"applicable_provinces"`
+	SpecialPlanMatchStatus      string                           `json:"special_plan_match_status"`
+	CanConfirmNotOffered        bool                             `json:"can_confirm_special_plan_not_offered"`
+	NotOfferedConfirmed         bool                             `json:"special_plan_not_offered_confirmed"`
+	MissingMajorNames           []string                         `json:"missing_major_names"`
+	AmbiguousMajorNames         []string                         `json:"ambiguous_major_names"`
+	UnresolvedMajorClasses      []string                         `json:"unresolved_major_class_names"`
+	MajorClassDiagnostics       json.RawMessage                  `json:"major_class_diagnostics"`
+	SourceSection               string                           `json:"source_section"`
+	SourceText                  string                           `json:"source_text"`
 }
 
 type CharterRuleSetProvinceDetail struct {
@@ -227,6 +236,7 @@ type charterRuleViewBindingRow struct {
 	MajorSelectors                 []string
 	AcademicUnitNames              []string
 	SpecialPlanNames               []string
+	V1ScopeExclusions              []byte
 	ApplicabilityMode              string
 	ApplicableProvinces            []string
 	Expression                     []byte
@@ -246,6 +256,25 @@ type charterRuleViewBindingRow struct {
 	Notes                          []byte
 	SourceSection                  string
 	SourceText                     string
+}
+
+func decodeCharterRuleSetV1ScopeExclusions(
+	raw []byte,
+) ([]CharterRuleSetV1ScopeExclusion, error) {
+	result := []CharterRuleSetV1ScopeExclusion{}
+	if len(raw) == 0 {
+		return result, nil
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf(
+			"decode v1_scope_exclusions: %w",
+			err,
+		)
+	}
+	if result == nil {
+		result = []CharterRuleSetV1ScopeExclusion{}
+	}
+	return result, nil
 }
 
 func (p *PostgresAdmin) ListCharterRuleSetViews(
@@ -595,6 +624,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		       template.major_selectors,
 		       template.academic_unit_names,
 		       template.special_plan_names,
+		       template.v1_scope_exclusions,
 		       template.applicability_mode,
 		       template.applicable_provinces,
 		       template.expression, template.required_profile_fields,
@@ -684,6 +714,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			&row.MajorSelectors,
 			&row.AcademicUnitNames,
 			&row.SpecialPlanNames,
+			&row.V1ScopeExclusions,
 			&row.ApplicabilityMode,
 			&row.ApplicableProvinces,
 			&row.Expression,
@@ -704,6 +735,13 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			&row.SourceSection,
 			&row.SourceText,
 		); err != nil {
+			return CharterRuleSetProvinceDetail{}, err
+		}
+		v1ScopeExclusions, err :=
+			decodeCharterRuleSetV1ScopeExclusions(
+				row.V1ScopeExclusions,
+			)
+		if err != nil {
 			return CharterRuleSetProvinceDetail{}, err
 		}
 		if row.QualityStatus != "CLEAN" &&
@@ -786,6 +824,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 					[]string(nil),
 					row.SpecialPlanNames...,
 				),
+				V1ScopeExclusions: v1ScopeExclusions,
 				ApplicabilityMode: row.ApplicabilityMode,
 				ApplicableProvinces: append(
 					[]string(nil),
@@ -893,6 +932,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 					[]string(nil),
 					row.SpecialPlanNames...,
 				),
+				V1ScopeExclusions: v1ScopeExclusions,
 				ApplicabilityMode: row.ApplicabilityMode,
 				ApplicableProvinces: append(
 					[]string(nil),
@@ -929,6 +969,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 		       template.major_selectors,
 		       template.academic_unit_names,
 		       template.special_plan_names,
+		       template.v1_scope_exclusions,
 		       template.applicability_mode,
 		       template.applicable_provinces,
 		       template.excluded_provinces,
@@ -995,6 +1036,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			expressionJSON, reasonCode, sourceSection,
 			sourceText string
 		var majorSelectors, academicUnitNames, specialPlanNames []string
+		var v1ScopeExclusionsRaw []byte
 		var applicabilityMode string
 		var applicableProvinces, excludedProvinces []string
 		if err := notApplicableRows.Scan(
@@ -1005,6 +1047,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			&majorSelectors,
 			&academicUnitNames,
 			&specialPlanNames,
+			&v1ScopeExclusionsRaw,
 			&applicabilityMode,
 			&applicableProvinces,
 			&excludedProvinces,
@@ -1013,6 +1056,14 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 			&sourceSection,
 			&sourceText,
 		); err != nil {
+			notApplicableRows.Close()
+			return CharterRuleSetProvinceDetail{}, err
+		}
+		v1ScopeExclusions, err :=
+			decodeCharterRuleSetV1ScopeExclusions(
+				v1ScopeExclusionsRaw,
+			)
+		if err != nil {
 			notApplicableRows.Close()
 			return CharterRuleSetProvinceDetail{}, err
 		}
@@ -1036,6 +1087,7 @@ func (p *PostgresAdmin) GetCharterRuleSetProvinceView(
 				MajorSelectors:      append([]string(nil), majorSelectors...),
 				AcademicUnitNames:   append([]string(nil), academicUnitNames...),
 				SpecialPlanNames:    append([]string(nil), specialPlanNames...),
+				V1ScopeExclusions:   v1ScopeExclusions,
 				ApplicabilityMode:   applicabilityMode,
 				ApplicableProvinces: append([]string(nil), applicableProvinces...),
 				MissingMajorNames:   []string{},

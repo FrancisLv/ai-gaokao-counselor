@@ -1054,6 +1054,94 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("marks majors outside V1 support separately from executable scope", async () => {
+    const payload = reviewPayload() as any;
+    payload.candidates[0].rule_template_semantic = {
+      template_id: "rule_template_color_blind",
+      applicability_mode: "ALL_PLAN_PROVINCES",
+      applicable_provinces: [],
+      excluded_provinces: [],
+      source_scope_basis: "NAMED_MAJORS",
+      source_major_names: ["地理科学"],
+      v1_scope_exclusions: [
+        {
+          major_names: ["美术学", "绘画"],
+          reason_code: "ART_SPECIAL_ADMISSION_OUT_OF_V1",
+          policy_version: "v1-admission-scope-v2",
+          art_special_major_roster_version:
+            "art-special-majors-2025-12-v2",
+        },
+      ],
+      all_majors_explicit: false,
+    };
+    payload.candidates[0].normalized_rule_json = JSON.stringify({
+      rule_key: "color-blind",
+      rule_type: "PHYSICAL_RESTRICTION",
+      scope_basis: "NAMED_MAJORS",
+      major_names: ["地理科学"],
+      excluded_major_names: [],
+      v1_scope_exclusions: [
+        {
+          major_names: ["美术学", "绘画"],
+          reason_code: "ART_SPECIAL_ADMISSION_OUT_OF_V1",
+          policy_version: "v1-admission-scope-v2",
+          art_special_major_roster_version:
+            "art-special-majors-2025-12-v2",
+        },
+      ],
+      required_profile_fields: ["physical_exam.color_vision"],
+      expression: {
+        op: "EQ",
+        field: "physical_exam.color_vision",
+        value: "COLOR_BLIND",
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.startsWith("/v1/admin/rule-extraction-batches?")) {
+          return jsonResponse({
+            batches: [
+              batchPayload({
+                batchId: "batch-1",
+                status: "REVIEW_READY",
+              }),
+            ],
+          });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/available-provinces?")) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.startsWith("/v1/admin/charter-rule-sets/latest?")) {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const exclusion = wrapper.get(
+      ".charter-rule-v1-exclusions",
+    );
+    expect(exclusion.text()).toContain("V1 暂不支持");
+    expect(exclusion.text()).toContain("美术学、绘画");
+    expect(exclusion.text()).toContain("艺术类特殊招生");
+    expect(
+      wrapper.get('[data-kind="scope"]').text(),
+    ).toContain("V1 暂不支持");
+    wrapper.unmount();
+  });
+
   it("shows the academic unit scope instead of unconstrained majors", async () => {
     const payload = reviewPayload() as any;
     payload.candidates[0].rule_template_semantic = {

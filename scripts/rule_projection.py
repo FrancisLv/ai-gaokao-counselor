@@ -18,6 +18,7 @@ from charter_rule_scope_contract import (
     normalize_special_plan_names,
     row_matches_special_plan_names,
 )
+from charter_rule_v1_scope import canonical_v1_scope_exclusions
 from charter_rule_templates import (
     bind_rule_template,
     row_matches_exception_selector,
@@ -227,6 +228,11 @@ def template_snapshot_sha256(template: dict[str, Any]) -> str:
             template.get("source_scope_evidence") or []
         ),
     }
+    v1_exclusions = canonical_v1_scope_exclusions(
+        template.get("v1_scope_exclusions")
+    )
+    if v1_exclusions:
+        source_scope["v1_scope_exclusions"] = v1_exclusions
     if template.get("semantic_identity_sha256"):
         return _sha256_json(
             {

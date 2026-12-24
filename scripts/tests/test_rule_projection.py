@@ -750,6 +750,30 @@ class RuleProjectionTests(unittest.TestCase):
             rule_projection.template_snapshot_sha256(second),
         )
 
+    def test_template_snapshot_records_v1_scope_exclusions(
+        self,
+    ) -> None:
+        base = template()
+        excluded = template(
+            v1_scope_exclusions=[
+                {
+                    "major_names": ["美术学", "绘画"],
+                    "reason_code": (
+                        "ART_SPECIAL_ADMISSION_OUT_OF_V1"
+                    ),
+                    "policy_version": "v1-admission-scope-v2",
+                    "art_special_major_roster_version": (
+                        "art-special-majors-2025-12-v2"
+                    ),
+                }
+            ]
+        )
+
+        self.assertNotEqual(
+            rule_projection.template_snapshot_sha256(base),
+            rule_projection.template_snapshot_sha256(excluded),
+        )
+
     def test_confirmed_no_plan_match_becomes_not_applicable(self) -> None:
         quality, sample = rule_projection.projection_quality(
             binding={

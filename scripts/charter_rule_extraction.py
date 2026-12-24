@@ -159,6 +159,7 @@ from charter_rule_templates import (
 )
 from charter_rule_v1_scope import (
     ART_SPECIAL_MAJOR_ROSTER_VERSION,
+    OUT_OF_V1_ART_SPECIAL,
     V1_ADMISSION_SCOPE_POLICY_VERSION_V1,
     V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
     V1_SCOPE_EXCLUSION_NORMALIZATION_EVENT,
@@ -170,6 +171,7 @@ from charter_rule_v1_scope import (
     filter_rule_v1_scope,
     scope_item_level,
     scope_parent_lead_in,
+    v1_scope_exclusion_records,
 )
 from charter_scope_inheritance import (
     close_context_scope_inheritance,
@@ -7288,6 +7290,7 @@ class SourceUnitCharterRuleExtraction:
                 )
         filtered_candidates: list[dict[str, Any]] = []
         removed_by_unit: dict[str, list[str]] = {}
+        removed_reason_by_unit: dict[str, str] = {}
         affected_units: set[str] = set()
         for candidate in candidates:
             source_unit_id = str(
@@ -7313,6 +7316,11 @@ class SourceUnitCharterRuleExtraction:
                 for name in result.removed_scope_names:
                     if name and name not in removed:
                         removed.append(name)
+                if result.exclusion_reason_code:
+                    removed_reason_by_unit.setdefault(
+                        source_unit_id,
+                        result.exclusion_reason_code,
+                    )
             if result.rule is None:
                 continue
             if not result.removed_scope_names:
@@ -7320,6 +7328,13 @@ class SourceUnitCharterRuleExtraction:
                 continue
             rebuilt_rule = dict(result.rule)
             rebuilt_rule.pop("scope", None)
+            rebuilt_rule.pop("v1_scope_exclusions", None)
+            exclusions = v1_scope_exclusion_records(
+                result,
+                policy_version=policy_version,
+            )
+            if exclusions:
+                rebuilt_rule["v1_scope_exclusions"] = exclusions
             rebuilt = self._candidate_for_rule(
                 request,
                 unit,
@@ -7463,6 +7478,10 @@ class SourceUnitCharterRuleExtraction:
                         ART_SPECIAL_MAJOR_ROSTER_VERSION
                     ),
                     "removed_scope_names": list(removed_names),
+                    "reason_code": removed_reason_by_unit.get(
+                        outcome.unit_id,
+                        "",
+                    ),
                 },
             )
             filtered_outcomes.append(

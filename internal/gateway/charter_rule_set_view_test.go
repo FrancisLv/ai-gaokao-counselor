@@ -80,3 +80,34 @@ func TestCharterRuleProvinceApplicabilityReason(t *testing.T) {
 		t.Fatal("香港 is outside the mainland province whitelist")
 	}
 }
+
+func TestDecodeCharterRuleSetV1ScopeExclusions(t *testing.T) {
+	got, err := decodeCharterRuleSetV1ScopeExclusions([]byte(
+		`[{"major_names":["美术学","绘画"],` +
+			`"reason_code":"ART_SPECIAL_ADMISSION_OUT_OF_V1",` +
+			`"policy_version":"v1-admission-scope-v2",` +
+			`"art_special_major_roster_version":"art-special-majors-2025-12-v2"}]`,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 ||
+		len(got[0].MajorNames) != 2 ||
+		got[0].MajorNames[0] != "美术学" ||
+		got[0].MajorNames[1] != "绘画" ||
+		got[0].ReasonCode != "ART_SPECIAL_ADMISSION_OUT_OF_V1" {
+		t.Fatalf("v1 scope exclusions = %#v", got)
+	}
+
+	empty, err := decodeCharterRuleSetV1ScopeExclusions(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("empty v1 scope exclusions = %#v", empty)
+	}
+
+	if _, err := decodeCharterRuleSetV1ScopeExclusions([]byte("{")); err == nil {
+		t.Fatal("invalid v1_scope_exclusions JSON must fail")
+	}
+}

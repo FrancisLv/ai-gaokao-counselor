@@ -1417,6 +1417,26 @@ button:disabled {
   color: #6b7c90;
 }
 
+.rule-set-v1-exclusions {
+  display: grid;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid #e4bd75;
+  border-radius: 8px;
+  background: #fff8e9;
+}
+
+.rule-set-v1-exclusions > div {
+  display: grid;
+  gap: 6px;
+}
+
+.rule-set-v1-exclusions p {
+  margin: 0;
+  color: #79551c;
+  font-size: 11px;
+}
+
 .rule-major-chips {
   display: flex;
   flex-wrap: wrap;
@@ -5602,6 +5622,12 @@ details[open] > .charter-details-summary::after {
   gap: 8px;
 }
 
+.charter-rule-v1-exclusions {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .charter-rule-scope-group {
   display: grid;
   gap: 3px;
@@ -5609,6 +5635,21 @@ details[open] > .charter-details-summary::after {
   border: 1px solid #dde6f0;
   border-radius: 7px;
   background: #fff;
+}
+
+.charter-rule-scope-group.v1-unsupported {
+  border-color: #e4bd75;
+  background: #fff8e9;
+}
+
+.charter-rule-scope-group.v1-unsupported > span {
+  color: #79551c;
+}
+
+.charter-rule-scope-group.v1-unsupported > small {
+  color: #8a6428;
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 .charter-rule-scope-group > span {
