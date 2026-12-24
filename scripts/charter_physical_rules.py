@@ -517,6 +517,7 @@ def hybridize_physical_scope_candidates(
     inheritance_targets: list[dict[str, Any]] | None = None,
     defer_plan_binding: bool = False,
     defer_inherited_scope_resolution: bool = False,
+    suppress_plan_category_variants: bool = False,
 ) -> list[dict[str, Any]]:
     def expression_key(candidate: Mapping[str, Any]) -> str:
         rule = candidate.get("normalized_rule")
@@ -930,20 +931,23 @@ def hybridize_physical_scope_candidates(
         }
         for candidate in deterministic_candidates:
             final_candidates.append(candidate)
-        for category in sorted(set(codes_by_category) - existing_categories):
-            clone = json.loads(json.dumps(canonical))
-            rule = clone.get("normalized_rule")
-            if not isinstance(rule, dict):
-                continue
-            scope = rule.setdefault("scope", {})
-            scope["category"] = category
-            rule["rule_key"] = (
-                "physical_hybrid_"
-                + hashlib.sha256(
-                    f"{key}\0{category}".encode("utf-8")
-                ).hexdigest()[:24]
-            )
-            final_candidates.append(clone)
+        if not suppress_plan_category_variants:
+            for category in sorted(
+                set(codes_by_category) - existing_categories
+            ):
+                clone = json.loads(json.dumps(canonical))
+                rule = clone.get("normalized_rule")
+                if not isinstance(rule, dict):
+                    continue
+                scope = rule.setdefault("scope", {})
+                scope["category"] = category
+                rule["rule_key"] = (
+                    "physical_hybrid_"
+                    + hashlib.sha256(
+                        f"{key}\0{category}".encode("utf-8")
+                    ).hexdigest()[:24]
+                )
+                final_candidates.append(clone)
 
         for candidate in final_candidates:
             rule = candidate.get("normalized_rule")
@@ -957,7 +961,11 @@ def hybridize_physical_scope_candidates(
             )
             if plan_rows is not None:
                 codes = codes_by_category.get(category, [])
-                if codes and isinstance(scope, dict):
+                if (
+                    not suppress_plan_category_variants
+                    and codes
+                    and isinstance(scope, dict)
+                ):
                     scope["major_codes"] = codes
             elif not invalid_llm_items:
                 existing_codes = [

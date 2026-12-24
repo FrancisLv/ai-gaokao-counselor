@@ -7852,6 +7852,10 @@ class SourceUnitCharterRuleExtraction:
                 defer_inherited_scope_resolution=bool(
                     contexts_by_id
                 ),
+                suppress_plan_category_variants=(
+                    self.clause_context_grouping_version
+                    == CLAUSE_CONTEXT_GROUPING_VERSION_V3
+                ),
             )
             unit_candidates = (
                 physical.suppress_conflicting_llm_physical_candidates(
@@ -8218,10 +8222,23 @@ class SourceUnitCharterRuleExtraction:
             frozen_context_text
             or "\n".join(physical_context)
         )
+        school_level_plan_independent = (
+            self.complete_clause_contexts
+            and self.clause_context_grouping_version
+            == CLAUSE_CONTEXT_GROUPING_VERSION_V3
+        )
         candidates = derive_physical_restriction_candidates(
             chunk=chunk,
-            plan_rows=[dict(row) for row in request.plan.rows],
-            province_adapter=request.plan.province_adapter,
+            plan_rows=(
+                []
+                if school_level_plan_independent
+                else [dict(row) for row in request.plan.rows]
+            ),
+            province_adapter=(
+                None
+                if school_level_plan_independent
+                else request.plan.province_adapter
+            ),
             analysis_text=analysis_text,
         )
         physical_templates = derive_physical_rule_templates(
@@ -8469,13 +8486,36 @@ class SourceUnitCharterRuleExtraction:
         }
         category = str(scope.get("category") or "")
         batch = str(scope.get("batch") or "")
-        rows = [
-            row
-            for row in request.plan.rows
-            if str(row.get("major_code") or "") in codes
-            and (not category or str(row.get("category") or "") == category)
-            and (not batch or str(row.get("batch") or "") == batch)
-        ]
+        if codes:
+            rows = [
+                row
+                for row in request.plan.rows
+                if str(row.get("major_code") or "") in codes
+                and (
+                    not category
+                    or str(row.get("category") or "") == category
+                )
+                and (
+                    not batch
+                    or str(row.get("batch") or "") == batch
+                )
+            ]
+        elif (
+            self.complete_clause_contexts
+            and self.clause_context_grouping_version
+            == CLAUSE_CONTEXT_GROUPING_VERSION_V3
+        ):
+            rows = physical._matched_plan_rows(
+                [
+                    str(name)
+                    for name in normalized_rule.get("major_names")
+                    or ()
+                ],
+                [dict(row) for row in request.plan.rows],
+                request.plan.province_adapter,
+            )
+        else:
+            rows = []
         offers = sorted(
             (
                 {
@@ -8501,7 +8541,10 @@ class SourceUnitCharterRuleExtraction:
         }
         status = (
             "COMPILED"
-            if codes and matched_codes == codes
+            if (
+                (codes and matched_codes == codes)
+                or (not codes and bool(offers))
+            )
             else "NEEDS_REVIEW"
         )
         return {

@@ -1353,6 +1353,166 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             )
         )
 
+    def test_v6_color_inheritance_stays_unique_with_plan_rows(
+        self,
+    ) -> None:
+        lines = (
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类；应用心理学、学前教育、"
+            "特殊教育、体育教育等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括美术学、绘画、"
+            "地理科学等专业。",
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种"
+            "颜色的导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括投资学等专业。",
+        )
+        parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_color_plan_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_color_plan_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        units = tuple(units)
+
+        class UnsupportedColorModel:
+            def extract_units(self, request):
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": (
+                                "NOT_RELEVANT"
+                                if unit.unit_id
+                                == "rsu_color_plan_0"
+                                else "UNSUPPORTED"
+                            ),
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "由确定性体检规则恢复。",
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        plan_rows = []
+        for category, rows in (
+            (
+                "历史类",
+                (
+                    ("1", "化学类"),
+                    ("3", "地理科学"),
+                    ("5", "投资学"),
+                ),
+            ),
+            (
+                "物理类",
+                (
+                    ("2", "化学类"),
+                    ("4", "地理科学"),
+                    ("6", "投资学"),
+                ),
+            ),
+        ):
+            for code, name in rows:
+                plan_rows.append(
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": category,
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": code,
+                        "major_name": name,
+                        "major_note": "",
+                    }
+                )
+        request = _request_for_units(
+            "\n".join(lines),
+            units,
+            UnsupportedColorModel(),
+            extraction_version="source-unit-v6",
+            prompt_version="v15",
+        )
+        request = replace(
+            request,
+            plan=EnrollmentPlanSnapshot(
+                rows=tuple(plan_rows),
+                province_adapter=None,
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        by_value = {}
+        for candidate in result.candidates:
+            rule = candidate["normalized_rule"]
+            expression = rule.get("expression") or {}
+            value = str(expression.get("value") or "")
+            if value:
+                by_value.setdefault(value, []).append(candidate)
+        self.assertEqual(
+            {key: len(value) for key, value in by_value.items()},
+            {
+                "COLOR_WEAK": 1,
+                "COLOR_BLIND": 1,
+                "IMPAIRED": 1,
+            },
+            {
+                key: [
+                    candidate["normalized_rule"]["rule_key"]
+                    for candidate in value
+                ]
+                for key, value in by_value.items()
+            },
+        )
+        for candidates in by_value.values():
+            self.assertEqual(candidates[0]["compile_status"], "VALID")
+        weak_key = by_value["COLOR_WEAK"][0]["normalized_rule"][
+            "rule_key"
+        ]
+        blind_key = by_value["COLOR_BLIND"][0]["normalized_rule"][
+            "rule_key"
+        ]
+        self.assertEqual(weak_key, "charter_color_weak_1001_2025")
+        self.assertEqual(blind_key, "charter_color_blind_1001_2025")
+        impaired = by_value["IMPAIRED"][0]["normalized_rule"]
+        by_name = {
+            item["source_name"]: item
+            for item in impaired["major_scope_items"]
+        }
+        self.assertEqual(
+            set(by_name["化学类"]["resolved_rule_keys"]),
+            {weak_key},
+        )
+        self.assertEqual(
+            set(by_name["地理科学"]["resolved_rule_keys"]),
+            {blind_key},
+        )
+
     def test_v6_closes_explicit_reference_to_final_sibling_scope(
         self,
     ) -> None:
