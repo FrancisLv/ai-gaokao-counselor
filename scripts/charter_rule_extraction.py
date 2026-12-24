@@ -181,6 +181,8 @@ from import_rule_extraction_candidates import (
 )
 from shared_policy_catalog import (
     SharedPolicyClauseCatalogItem,
+    global_health_policy_reference_identity,
+    is_global_health_serious_disease_heading,
     load_shared_policy_catalog_from_asset,
     match_global_health_prerequisite,
     match_global_health_prerequisite_group,
@@ -277,6 +279,9 @@ DETERMINISTIC_UNSCOPED_HEALTH_ENFORCEMENT_DISPOSITION_SOURCE = (
 DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_DISPOSITION_SOURCE = (
     "DETERMINISTIC_GLOBAL_HEALTH_PREREQUISITE_V1"
 )
+DETERMINISTIC_GLOBAL_HEALTH_STRUCTURE_DISPOSITION_SOURCE = (
+    "DETERMINISTIC_GLOBAL_HEALTH_STRUCTURE_V1"
+)
 DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE = (
     "DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_V1"
 )
@@ -288,6 +293,9 @@ DETERMINISTIC_PHYSICAL_RULE_RECOVERY = (
 )
 MODEL_SEMANTIC_GLOBAL_HEALTH_RECONCILED_DISPOSITION_SOURCE = (
     "MODEL_SEMANTIC_GLOBAL_HEALTH_RECONCILED_V1"
+)
+MODEL_UNSUPPORTED_GLOBAL_HEALTH_STRUCTURE_RECONCILED_DISPOSITION_SOURCE = (
+    "MODEL_UNSUPPORTED_GLOBAL_HEALTH_STRUCTURE_RECONCILED_V1"
 )
 MODEL_DISPOSITIONS = ("RULE", "ADVISORY", "NOT_RELEVANT", "UNSUPPORTED")
 TERMINAL_EVIDENCE_PUNCTUATION = frozenset("。！？；.!?;")
@@ -357,6 +365,143 @@ def _section_is_ancestor(
             normalized_section + " > "
         )
     )
+
+
+@dataclass(frozen=True)
+class _GlobalHealthStructuralGroup:
+    group_id: str
+    heading_unit: RuleSourceUnit
+    structural_units: tuple[RuleSourceUnit, ...]
+    content_units: tuple[RuleSourceUnit, ...]
+    match: Any
+
+
+def _section_parent_path(source_section: str) -> str:
+    parts = [
+        part.strip()
+        for part in source_section.split(" > ")
+        if part.strip()
+    ]
+    if len(parts) < 2:
+        return ""
+    return " > ".join(parts[:-1])
+
+
+def _global_health_structural_groups(
+    units: Sequence[RuleSourceUnit],
+    catalog: tuple[SharedPolicyClauseCatalogItem, ...],
+) -> tuple[_GlobalHealthStructuralGroup, ...]:
+    """Resolve complete global-health groups split across source units."""
+    if not units or not catalog:
+        return ()
+    ordered = tuple(
+        sorted(
+            units,
+            key=lambda unit: (unit.start, unit.end, unit.unit_id),
+        )
+    )
+    groups: list[_GlobalHealthStructuralGroup] = []
+    seen_sections: set[str] = set()
+    for heading_index, heading in enumerate(ordered):
+        if not is_global_health_serious_disease_heading(
+            heading.text
+        ):
+            continue
+        subsection_section = heading.source_section.strip()
+        if (
+            not subsection_section
+            or subsection_section in seen_sections
+        ):
+            continue
+        block = [heading]
+        cursor = heading_index + 1
+        while cursor < len(ordered):
+            candidate = ordered[cursor]
+            section = candidate.source_section.strip()
+            if not (
+                section == subsection_section
+                or section.startswith(subsection_section + " > ")
+            ):
+                break
+            block.append(candidate)
+            cursor += 1
+        if len(block) < 2:
+            continue
+
+        ancestor_section = _section_parent_path(subsection_section)
+        policy_references: list[RuleSourceUnit] = []
+        cursor = heading_index - 1
+        while cursor >= 0:
+            candidate = ordered[cursor]
+            if candidate.source_section.strip() != ancestor_section:
+                break
+            if not global_health_policy_reference_identity(
+                candidate.text,
+                catalog,
+            ):
+                break
+            policy_references.append(candidate)
+            cursor -= 1
+        policy_references.reverse()
+        combined_units = (
+            *policy_references,
+            *block,
+        )
+        group_match = match_global_health_prerequisite_group(
+            tuple(unit.text for unit in combined_units),
+            catalog,
+        )
+        if (
+            not group_match.detected
+            or group_match.match is None
+            or group_match.match.review_status
+            not in {"VERIFIED", "PENDING_REVIEW"}
+        ):
+            continue
+        participating = tuple(
+            combined_units[index]
+            for index in group_match.unit_indexes
+            if 0 <= index < len(combined_units)
+        )
+        participating_ids = {
+            unit.unit_id for unit in participating
+        }
+        if heading.unit_id not in participating_ids:
+            continue
+        structural_units = tuple(
+            unit
+            for unit in participating
+            if (
+                unit.unit_id == heading.unit_id
+                or bool(
+                    global_health_policy_reference_identity(
+                        unit.text,
+                        catalog,
+                    )
+                )
+            )
+        )
+        structural_ids = {
+            unit.unit_id for unit in structural_units
+        }
+        content_units = tuple(
+            unit
+            for unit in participating
+            if unit.unit_id not in structural_ids
+        )
+        if not content_units:
+            continue
+        groups.append(
+            _GlobalHealthStructuralGroup(
+                group_id=f"scope:{subsection_section}",
+                heading_unit=heading,
+                structural_units=structural_units,
+                content_units=content_units,
+                match=group_match.match,
+            )
+        )
+        seen_sections.add(subsection_section)
+    return tuple(groups)
 
 
 def sha256_text(text: str) -> str:
@@ -3622,7 +3767,22 @@ class SourceUnitCharterRuleExtraction:
                 units,
             )
         )
-        scoped_outcomes.update(group_global_health_outcomes)
+        structure_global_health_outcomes = (
+            self._deterministic_global_health_structure_outcomes(
+                request,
+                units,
+                excluded_unit_ids=frozenset(
+                    group_global_health_outcomes
+                ),
+            )
+        )
+        deterministic_global_health_outcomes = {
+            **group_global_health_outcomes,
+            **structure_global_health_outcomes,
+        }
+        scoped_outcomes.update(
+            deterministic_global_health_outcomes
+        )
         cue_kinds_by_unit: dict[str, list[str]] = {}
         blocking_cue_kinds_by_unit: dict[str, list[str]] = {}
         for hit in cue_inventory.hits:
@@ -3635,7 +3795,7 @@ class SourceUnitCharterRuleExtraction:
                     [],
                 ).append(hit.cue_kind)
         for unit in units:
-            if unit.unit_id in group_global_health_outcomes:
+            if unit.unit_id in deterministic_global_health_outcomes:
                 continue
             scope_decision: V1AdmissionScopeDecision | None = None
             if (
@@ -6939,6 +7099,69 @@ class SourceUnitCharterRuleExtraction:
             unit.unit_id: index
             for index, unit in enumerate(units)
         }
+        replacements: dict[str, RuleUnitOutcome] = {}
+        handled_parent_scopes: set[str] = set()
+        for structural_group in _global_health_structural_groups(
+            units,
+            catalog,
+        ):
+            structural_ids = {
+                unit.unit_id
+                for unit in structural_group.structural_units
+            }
+            content_ids = {
+                unit.unit_id
+                for unit in structural_group.content_units
+            }
+            structural_unsupported = (
+                structural_ids & model_unsupported_unit_ids
+            )
+            content_unsupported = (
+                content_ids & model_unsupported_unit_ids
+            )
+            if not structural_unsupported and not content_unsupported:
+                continue
+            parent_scope = structural_group.group_id.removeprefix(
+                "scope:"
+            )
+            prerequisite = self._global_health_group_prerequisite(
+                structural_group.content_units,
+                structural_group.match,
+                group_id=structural_group.group_id,
+                source_heading=structural_group.heading_unit.text,
+            )
+            evidence_by_unit = {
+                str(item["source_unit_id"]): item
+                for item in prerequisite.get("evidence") or ()
+                if isinstance(item, Mapping)
+            }
+            if content_unsupported:
+                handled_parent_scopes.add(parent_scope)
+                for unit in structural_group.content_units:
+                    replacements[unit.unit_id] = (
+                        self._global_health_reconciled_outcome(
+                            unit=unit,
+                            prerequisite=prerequisite,
+                            match=structural_group.match,
+                            scope=structural_group.group_id,
+                            evidence=evidence_by_unit[unit.unit_id],
+                            previous=original_outcomes.get(
+                                unit.unit_id
+                            ),
+                        )
+                    )
+            for unit in structural_group.structural_units:
+                if unit.unit_id not in structural_unsupported:
+                    continue
+                replacements[unit.unit_id] = (
+                    self._global_health_structure_outcome(
+                        unit=unit,
+                        group=structural_group,
+                        prerequisite=prerequisite,
+                        previous=original_outcomes.get(unit.unit_id),
+                        reconciled=True,
+                    )
+                )
         groups: dict[str, list[RuleSourceUnit]] = {}
         group_meta: dict[str, tuple[str, str]] = {}
         for unit in units:
@@ -6953,9 +7176,10 @@ class SourceUnitCharterRuleExtraction:
                 ancestor_scope,
                 subsection,
             )
-        replacements: dict[str, RuleUnitOutcome] = {}
         for parent_scope, group_units in groups.items():
             if len(group_units) < 2:
+                continue
+            if parent_scope in handled_parent_scopes:
                 continue
             if not any(
                 unit.unit_id in model_unsupported_unit_ids
@@ -7002,58 +7226,16 @@ class SourceUnitCharterRuleExtraction:
                 for item in prerequisite.get("evidence") or ()
                 if isinstance(item, Mapping)
             }
-            policy_note = (
-                "已按已审核共享政策条款核验学校原文和例外，"
-                "合并为全局健康前置。"
-                if group_match.match.review_status == "VERIFIED"
-                else (
-                    group_match.match.error_message
-                    or "共享政策文本未完全一致，已进入人工复核。"
-                )
-            )
             for unit in group_units:
-                previous = original_outcomes.get(unit.unit_id)
-                replacements[unit.unit_id] = RuleUnitOutcome(
-                    unit_id=unit.unit_id,
-                    disposition="GLOBAL_HEALTH_PREREQUISITE",
-                    rules=(),
-                    evidence=(
-                        evidence_by_unit[unit.unit_id],
-                    ),
-                    review_note=(
-                        "模型判定该条款属于受控画像字段无法准确表达的"
-                        "硬性健康限制；确定性代码依据章节作用域和共享"
-                        f"政策核验后归入全局健康前置。{policy_note}"
-                    ),
-                    attempt_count=(
-                        previous.attempt_count
-                        if previous is not None
-                        else 0
-                    ),
-                    split_depth=(
-                        previous.split_depth
-                        if previous is not None
-                        else 0
-                    ),
-                    global_health_prerequisites=(prerequisite,),
-                    disposition_source=(
-                        MODEL_SEMANTIC_GLOBAL_HEALTH_RECONCILED_DISPOSITION_SOURCE
-                    ),
-                    normalization_events=(
-                        {
-                            "kind": (
-                                "MODEL_UNSUPPORTED_RECONCILED_TO_"
-                                "GLOBAL_HEALTH_PREREQUISITE"
-                            ),
-                            "scope": parent_scope,
-                            "policy_match_status": (
-                                group_match.match.review_status
-                            ),
-                            "policy_match_error_code": (
-                                group_match.match.error_code
-                            ),
-                        },
-                    ),
+                replacements[unit.unit_id] = (
+                    self._global_health_reconciled_outcome(
+                        unit=unit,
+                        prerequisite=prerequisite,
+                        match=group_match.match,
+                        scope=parent_scope,
+                        evidence=evidence_by_unit[unit.unit_id],
+                        previous=original_outcomes.get(unit.unit_id),
+                    )
                 )
         if not replacements:
             return outcomes, candidates
@@ -10587,6 +10769,178 @@ class SourceUnitCharterRuleExtraction:
                     ),
                 )
         return outcomes
+
+    def _deterministic_global_health_structure_outcomes(
+        self,
+        request: CharterRuleExtractionRequest,
+        units: tuple[RuleSourceUnit, ...],
+        *,
+        excluded_unit_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, RuleUnitOutcome]:
+        catalog = request.shared_policy_catalog or ()
+        outcomes: dict[str, RuleUnitOutcome] = {}
+        for group in _global_health_structural_groups(
+            units,
+            catalog,
+        ):
+            structural_units = tuple(
+                unit
+                for unit in group.structural_units
+                if unit.unit_id not in excluded_unit_ids
+            )
+            if not structural_units:
+                continue
+            prerequisite = self._global_health_group_prerequisite(
+                group.content_units,
+                group.match,
+                group_id=group.group_id,
+                source_heading=group.heading_unit.text,
+            )
+            for unit in structural_units:
+                outcomes[unit.unit_id] = self._global_health_structure_outcome(
+                    unit=unit,
+                    group=group,
+                    prerequisite=prerequisite,
+                )
+        return outcomes
+
+    def _global_health_structure_outcome(
+        self,
+        *,
+        unit: RuleSourceUnit,
+        group: _GlobalHealthStructuralGroup,
+        prerequisite: Mapping[str, Any],
+        previous: RuleUnitOutcome | None = None,
+        reconciled: bool = False,
+    ) -> RuleUnitOutcome:
+        role = (
+            "PARENT_HEADING"
+            if unit.unit_id == group.heading_unit.unit_id
+            else "POLICY_REFERENCE"
+        )
+        if reconciled:
+            review_note = (
+                "模型将严重疾病父级标题返回为不支持；同一章节"
+                "已确定性匹配完整全局健康疾病组，具体限制由"
+                "疾病子项承载，该标题不单独形成规则。"
+                if role == "PARENT_HEADING"
+                else (
+                    "模型将纯体检政策引用返回为不支持；同一章节"
+                    "已确定性匹配完整全局健康疾病组，该引用不"
+                    "单独形成规则。"
+                )
+            )
+            disposition_source = (
+                MODEL_UNSUPPORTED_GLOBAL_HEALTH_STRUCTURE_RECONCILED_DISPOSITION_SOURCE
+            )
+            normalization_prefix = "MODEL_UNSUPPORTED_RECONCILED"
+        else:
+            review_note = (
+                "该来源单元是严重疾病清单的父级标题，具体疾病"
+                "及例外由同一全局健康前置组承载，不单独形成规则。"
+                if role == "PARENT_HEADING"
+                else (
+                    "该来源单元仅转引体检政策，具体严重疾病及"
+                    "例外由同一全局健康前置组承载，不单独形成规则。"
+                )
+            )
+            disposition_source = (
+                DETERMINISTIC_GLOBAL_HEALTH_STRUCTURE_DISPOSITION_SOURCE
+            )
+            normalization_prefix = "GLOBAL_HEALTH_STRUCTURE"
+        return RuleUnitOutcome(
+            unit_id=unit.unit_id,
+            disposition="NOT_RELEVANT",
+            rules=(),
+            evidence=(),
+            review_note=review_note,
+            attempt_count=(
+                previous.attempt_count
+                if previous is not None
+                else 0
+            ),
+            split_depth=(
+                previous.split_depth
+                if previous is not None
+                else 0
+            ),
+            disposition_source=disposition_source,
+            normalization_events=(
+                {
+                    "kind": (
+                        f"{normalization_prefix}_TO_NOT_RELEVANT"
+                        if reconciled
+                        else "GLOBAL_HEALTH_STRUCTURE_REFERENCE"
+                    ),
+                    "role": role,
+                    "scope": group.group_id,
+                    "prerequisite_key": prerequisite[
+                        "prerequisite_key"
+                    ],
+                    "policy_identity_id": prerequisite[
+                        "policy_identity_id"
+                    ],
+                    "policy_match_status": group.match.review_status,
+                    "policy_match_error_code": group.match.error_code,
+                },
+            ),
+        )
+
+    def _global_health_reconciled_outcome(
+        self,
+        *,
+        unit: RuleSourceUnit,
+        prerequisite: Mapping[str, Any],
+        match: Any,
+        scope: str,
+        evidence: Mapping[str, Any],
+        previous: RuleUnitOutcome | None,
+    ) -> RuleUnitOutcome:
+        policy_note = (
+            "已按已审核共享政策条款核验学校原文和例外，"
+            "合并为全局健康前置。"
+            if match.review_status == "VERIFIED"
+            else (
+                match.error_message
+                or "共享政策文本未完全一致，已进入人工复核。"
+            )
+        )
+        return RuleUnitOutcome(
+            unit_id=unit.unit_id,
+            disposition="GLOBAL_HEALTH_PREREQUISITE",
+            rules=(),
+            evidence=(evidence,),
+            review_note=(
+                "模型判定该条款属于受控画像字段无法准确表达的"
+                "硬性健康限制；确定性代码依据章节作用域和共享"
+                f"政策核验后归入全局健康前置。{policy_note}"
+            ),
+            attempt_count=(
+                previous.attempt_count
+                if previous is not None
+                else 0
+            ),
+            split_depth=(
+                previous.split_depth
+                if previous is not None
+                else 0
+            ),
+            global_health_prerequisites=(dict(prerequisite),),
+            disposition_source=(
+                MODEL_SEMANTIC_GLOBAL_HEALTH_RECONCILED_DISPOSITION_SOURCE
+            ),
+            normalization_events=(
+                {
+                    "kind": (
+                        "MODEL_UNSUPPORTED_RECONCILED_TO_"
+                        "GLOBAL_HEALTH_PREREQUISITE"
+                    ),
+                    "scope": scope,
+                    "policy_match_status": match.review_status,
+                    "policy_match_error_code": match.error_code,
+                },
+            ),
+        )
 
     def _global_health_group_prerequisite(
         self,

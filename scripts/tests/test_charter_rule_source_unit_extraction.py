@@ -664,6 +664,13 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             "quality_status": "PASS",
         }
 
+        unsupported_texts = {
+            intro,
+            heading,
+            *items,
+            *exceptions,
+        }
+
         def respond(request):
             return {
                 "units": [
@@ -671,14 +678,14 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                         "unit_id": unit.unit_id,
                         "disposition": (
                             "UNSUPPORTED"
-                            if unit.text in items
+                            if unit.text in unsupported_texts
                             else "NOT_RELEVANT"
                         ),
                         "rules": [],
                         "review_note": (
                             "原文属于硬性健康资格限制，但受控画像字段"
                             "无法表达疾病情况。"
-                            if unit.text in items
+                            if unit.text in unsupported_texts
                             else "不形成普通规则。"
                         ),
                     }
@@ -714,11 +721,37 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertTrue(result.succeeded, result.failure)
         self.assertTrue(model.requests)
         self.assertEqual(result.candidates, ())
+        sent_texts = {
+            unit.text
+            for model_request in model.requests
+            for unit in model_request.units
+        }
+        self.assertNotIn(intro, sent_texts)
+        self.assertNotIn(heading, sent_texts)
         self.assertFalse(
             any(
                 outcome.disposition == "UNSUPPORTED"
                 for outcome in result.unit_outcomes
             )
+        )
+        structural_outcomes = {
+            unit.text: outcome
+            for unit, outcome in zip(
+                result.source_units.units,
+                result.unit_outcomes,
+                strict=True,
+            )
+            if unit.text in {intro, heading}
+        }
+        self.assertEqual(
+            {
+                text: outcome.disposition
+                for text, outcome in structural_outcomes.items()
+            },
+            {
+                intro: "NOT_RELEVANT",
+                heading: "NOT_RELEVANT",
+            },
         )
         grouped = [
             (unit, outcome)
@@ -780,6 +813,160 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 == "GLOBAL_HEALTH_PREREQUISITE"
                 for outcome in not_relevant_result.unit_outcomes
             )
+        )
+
+    def test_standalone_global_health_policy_reference_is_not_closed(
+        self,
+    ) -> None:
+        intro = (
+            "录取考生体检要求要符合教育部《普通高等学校招生体检工作"
+            "指导意见》及相关补充规定。"
+        )
+        text = f"十、考生体检要求\n{intro}"
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "UNSUPPORTED",
+                        "rules": [],
+                        "review_note": "缺少具体疾病清单，需人工确认。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        sent_texts = {
+            unit.text
+            for model_request in model.requests
+            for unit in model_request.units
+        }
+        self.assertIn(intro, sent_texts)
+        intro_outcome = next(
+            outcome
+            for unit, outcome in zip(
+                result.source_units.units,
+                result.unit_outcomes,
+                strict=True,
+            )
+            if unit.text == intro
+        )
+        self.assertEqual(
+            intro_outcome.disposition,
+            "UNSUPPORTED",
+        )
+
+    def test_model_unsupported_health_structure_is_reconciled(
+        self,
+    ) -> None:
+        top = "十、考生体检要求"
+        intro = (
+            "录取考生体检要求要符合教育部《普通高等学校招生体检工作"
+            "指导意见》及相关补充规定。"
+        )
+        heading = "（一）患有下列疾病者，学校不予录取"
+        items = (
+            "1.严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。",
+            "2.重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。",
+        )
+        text = "\n".join((top, intro, heading, *items))
+
+        def unit(unit_id: str, section: str, value: str):
+            start = text.index(value)
+            return MODULE.RuleSourceUnit(
+                unit_id=unit_id,
+                clause_group_id=f"group_{unit_id}",
+                source_section=section,
+                start=start,
+                end=start + len(value),
+                text=value,
+                text_sha256=MODULE.sha256_text(value),
+                unit_type="ARTICLE",
+            )
+
+        subsection = f"{top} > {heading}"
+        units = (
+            unit("unit_intro", top, intro),
+            unit("unit_heading", subsection, heading),
+            unit("unit_item_1", f"{subsection} > 1.", items[0]),
+            unit("unit_item_2", f"{subsection} > 2.", items[1]),
+        )
+        request = replace(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(lambda request: self.fail("不应调用模型")),
+            ),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+        extractor = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor
+
+        outcomes, candidates = (
+            extractor._reconcile_model_global_health_scope_outcomes(
+                request=request,
+                units=units,
+                outcomes=[],
+                candidates=[],
+                scoped_outcomes={},
+                original_outcomes={},
+                model_unsupported_unit_ids={
+                    item.unit_id for item in units
+                },
+            )
+        )
+
+        by_id = {outcome.unit_id: outcome for outcome in outcomes}
+        self.assertEqual(candidates, [])
+        self.assertEqual(
+            by_id["unit_intro"].disposition,
+            "NOT_RELEVANT",
+        )
+        self.assertEqual(
+            by_id["unit_heading"].disposition,
+            "NOT_RELEVANT",
+        )
+        self.assertEqual(
+            by_id["unit_item_1"].disposition,
+            "GLOBAL_HEALTH_PREREQUISITE",
+        )
+        self.assertEqual(
+            by_id["unit_item_2"].disposition,
+            "GLOBAL_HEALTH_PREREQUISITE",
+        )
+        self.assertEqual(
+            by_id["unit_item_1"].global_health_prerequisites[0][
+                "prerequisite_key"
+            ],
+            by_id["unit_item_2"].global_health_prerequisites[0][
+                "prerequisite_key"
+            ],
         )
 
     def test_professional_health_section_does_not_trigger_global_gate(

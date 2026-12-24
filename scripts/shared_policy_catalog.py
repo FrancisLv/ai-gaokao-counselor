@@ -438,6 +438,39 @@ def match_global_health_prerequisite_group(
     )
 
 
+def is_global_health_serious_disease_heading(text: str) -> bool:
+    """Return whether text is a non-major-specific serious-disease heading."""
+    heading = _GLOBAL_SERIOUS_DISEASE_HEADING_RE.search(text)
+    return bool(
+        heading is not None
+        and not _PROFESSIONAL_HEALTH_RESTRICTION_RE.search(
+            heading.group(0)
+        )
+    )
+
+
+def global_health_policy_reference_identity(
+    text: str,
+    catalog: tuple[SharedPolicyClauseCatalogItem, ...],
+) -> str:
+    """Return the unique complete policy identity for a pure reference unit."""
+    if not catalog:
+        return ""
+    anchor_index, identities = _explicit_complete_policy_reference_anchor(
+        (text,),
+        catalog,
+    )
+    if anchor_index is None or len(identities) != 1:
+        return ""
+    if (
+        _HARD_HEALTH_WORDING_RE.search(text)
+        or _SEVERE_DISEASE_CUE_RE.search(text)
+        or _PROFESSIONAL_HEALTH_RESTRICTION_RE.search(text)
+    ):
+        return ""
+    return identities[0]
+
+
 def _explicit_complete_policy_reference_anchor(
     texts: Sequence[str],
     catalog: tuple[SharedPolicyClauseCatalogItem, ...],
