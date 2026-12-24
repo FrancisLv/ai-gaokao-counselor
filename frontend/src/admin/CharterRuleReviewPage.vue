@@ -823,19 +823,25 @@ function sourceUnitClause(
   };
 }
 
-function clauseSectionPathVisible(clause: CharterClause): boolean {
-  const sectionPath = clause.sectionPath.trim();
-  return Boolean(
-    sectionPath &&
-      sectionPath !== clause.label.trim() &&
-      sectionPath !== clause.text.trim(),
-  );
-}
-
 function compactClauseHeading(value: string): string {
   return value
     .normalize("NFKC")
     .replace(/[\s、，,。；;：:.．()（）\[\]{}【】《》]/g, "");
+}
+
+function isOrdinalOnlyClauseLabel(value: string): boolean {
+  const normalized = value
+    .trim()
+    .normalize("NFKC")
+    .replace(/\s+/g, "");
+  return (
+    /^(?:\d+|[一二三四五六七八九十百千零〇两]+)[、.．]$/.test(
+      normalized,
+    ) ||
+    /^[（(](?:\d+|[一二三四五六七八九十百千零〇两]+)[）)]$/.test(
+      normalized,
+    )
+  );
 }
 
 function isChineseOrdinalClauseLabel(value: string): boolean {
@@ -844,15 +850,39 @@ function isChineseOrdinalClauseLabel(value: string): boolean {
   );
 }
 
-function isPureChineseOrdinalLabel(value: string): boolean {
-  return /^[一二三四五六七八九十百千零〇两]+[、.．]$/.test(
-    value.trim(),
+function clauseDisplayLabel(clause: CharterClause): string {
+  const label = clause.label.trim();
+  const sectionPath = clause.sectionPath.trim();
+  if (
+    isOrdinalOnlyClauseLabel(label) &&
+    sectionPath.includes(">") &&
+    sectionPath !== label &&
+    sectionPath !== clause.text.trim()
+  ) {
+    return sectionPath;
+  }
+  return label;
+}
+
+function clauseSectionPathVisible(clause: CharterClause): boolean {
+  const sectionPath = clause.sectionPath.trim();
+  return Boolean(
+    sectionPath &&
+      sectionPath !== clauseDisplayLabel(clause).trim() &&
+      sectionPath !== clause.text.trim(),
   );
 }
 
 function clauseHeadingVisible(clause: CharterClause): boolean {
-  const label = clause.label.trim();
-  if (!label || isPureChineseOrdinalLabel(label)) return false;
+  const rawLabel = clause.label.trim();
+  const label = clauseDisplayLabel(clause).trim();
+  if (!label) return false;
+  if (
+    isOrdinalOnlyClauseLabel(rawLabel) &&
+    label === rawLabel
+  ) {
+    return false;
+  }
   if (!isChineseOrdinalClauseLabel(label)) return true;
   const normalizedLabel = compactClauseHeading(label);
   if (!normalizedLabel) return false;
@@ -4306,7 +4336,7 @@ function parseDiagnosticLocation(
                   v-if="clauseHeadingVisible(clause)"
                   class="clause-label"
                 >
-                  {{ clause.label }}
+                  {{ clauseDisplayLabel(clause) }}
                 </span>
                 <small v-if="clauseSectionPathVisible(clause)">
                   {{ clause.sectionPath }}

@@ -4866,9 +4866,21 @@ describe("charter rule review page", () => {
     const clauseLabels = wrapper
       .findAll(".charter-clause .clause-label")
       .map((label) => label.text());
-    expect(clauseLabels).toEqual(["1.", "4. 普通类专业录取规则"]);
+    expect(clauseLabels).toEqual([
+      "九、录取原则、规则及要求 > 1.",
+      "4. 普通类专业录取规则",
+    ]);
     expect(clauseLabels).not.toContain("完整章程");
     expect(wrapper.findAll(".charter-clause")).toHaveLength(2);
+    const firstClause = wrapper
+      .findAll(".charter-clause")
+      .find((clause) => clause.text().includes(clauseOne))!;
+    expect(firstClause.find(".clause-label").text()).toBe(
+      "九、录取原则、规则及要求 > 1.",
+    );
+    expect(firstClause.find(".charter-clause > header small").exists()).toBe(
+      false,
+    );
     const groupedClause = wrapper
       .findAll(".charter-clause")
       .find((clause) =>
@@ -5019,7 +5031,12 @@ describe("charter rule review page", () => {
     expect(sourceClauses[3].get(".clause-label").text()).toBe(
       "八、学校基本情况",
     );
-    expect(sourceClauses[4].get(".clause-label").text()).toBe("1.");
+    expect(sourceClauses[4].get(".clause-label").text()).toBe(
+      "九、录取原则、规则及要求 > 1.",
+    );
+    expect(
+      sourceClauses[4].find(".charter-clause > header small").exists(),
+    ).toBe(false);
     wrapper.unmount();
   });
 
