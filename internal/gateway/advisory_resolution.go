@@ -584,6 +584,161 @@ func hasOpenAdvisoryResolutionCase(
 	return exists, err
 }
 
+func canIgnoreApprovedUnboundBroadAdvisory(
+	ctx context.Context,
+	querier charterReadinessQuerier,
+	batchID, docID string,
+	advisory CharterEligibilityAdvisory,
+) (bool, error) {
+	if advisory.ReviewStatus != "APPROVED" ||
+		!eligibilityAdvisoryRequiresPlanBinding(advisory.ScopeBasis) {
+		return false, nil
+	}
+	hasBroadName := false
+	for _, name := range advisory.MajorNames {
+		if isBroadMajorCategoryName(name) {
+			hasBroadName = true
+			break
+		}
+	}
+	if !hasBroadName || len(advisory.MajorNames) == 0 {
+		return false, nil
+	}
+	var exactMatches int
+	if err := querier.QueryRow(ctx, `
+		SELECT count(*)
+		FROM rule_extraction_batch_plan batch_plan
+		JOIN charter_revision revision
+		  ON revision.revision_id = batch_plan.source_revision_id
+		JOIN enrollment_plan plan
+		  ON plan.university_id = revision.university_id
+		 AND plan.year = revision.application_year
+		WHERE batch_plan.batch_id = $1::uuid
+		  AND 'charter:' || revision.revision_id::text = $2
+		  AND plan.plan_program_type = 'NORMAL'
+		  AND plan.major_name = ANY($3::text[])`,
+		batchID,
+		docID,
+		advisory.MajorNames,
+	).Scan(&exactMatches); err != nil {
+		return false, err
+	}
+	return exactMatches == 0, nil
+}
+
+func closePlanBindingResolutionCasesAfterAdvisoryIgnored(
+	ctx context.Context,
+	tx pgx.Tx,
+	accountID, batchID, docID, advisoryID, note, idempotencyKey string,
+) error {
+	rows, err := tx.Query(ctx, `
+		SELECT resolution.case_id::text, resolution.status
+		FROM eligibility_advisory_resolution_case resolution
+		JOIN eligibility_advisory_resolution_case_link link
+		  ON link.case_id = resolution.case_id
+		WHERE link.advisory_id = $1::uuid
+		  AND resolution.batch_id = $2::uuid
+		  AND resolution.doc_id = $3
+		  AND resolution.case_kind = $4
+		  AND resolution.status <> 'RESOLVED'
+		ORDER BY resolution.case_id
+		FOR UPDATE OF resolution`,
+		advisoryID,
+		batchID,
+		docID,
+		advisoryResolutionPlanBinding,
+	)
+	if err != nil {
+		return err
+	}
+	type linkedCase struct {
+		caseID string
+		status string
+	}
+	cases := []linkedCase{}
+	for rows.Next() {
+		var item linkedCase
+		if err := rows.Scan(&item.caseID, &item.status); err != nil {
+			rows.Close()
+			return err
+		}
+		cases = append(cases, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, item := range cases {
+		var remaining int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*)
+			FROM eligibility_advisory_resolution_case_link link
+			JOIN eligibility_advisory advisory USING (advisory_id)
+			WHERE link.case_id = $1::uuid
+			  AND advisory.review_status IN ('PENDING', 'APPROVED')
+			  AND advisory.scope_basis NOT IN (
+			      'ALL_MAJORS_EXPLICIT',
+			      'POLICY_SCOPED'
+			  )`,
+			item.caseID,
+		).Scan(&remaining); err != nil {
+			return err
+		}
+		if remaining > 0 {
+			continue
+		}
+		dependencySHA256, err := resolutionCaseCurrentDependencySHA256(
+			ctx,
+			tx,
+			item.caseID,
+			batchID,
+			docID,
+		)
+		if err != nil {
+			return err
+		}
+		eventID := uuid.NewString()
+		closeNote := "审核员将宽泛资格提醒改为忽略，自动关闭计划范围核对。"
+		if trimmed := strings.TrimSpace(note); trimmed != "" {
+			closeNote += " 审核说明：" + trimmed
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO eligibility_advisory_resolution_event (
+				event_id, case_id, event_type, from_status, to_status,
+				actor_id, actor_role, note, dependency_sha256,
+				idempotency_key
+			) VALUES (
+				$1::uuid, $2::uuid, 'RESOLVED', $3, 'RESOLVED',
+				$4, 'RULE_REVIEWER', $5, $6, $7
+			)`,
+			eventID,
+			item.caseID,
+			item.status,
+			accountID,
+			closeNote,
+			dependencySHA256,
+			idempotencyKey,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE eligibility_advisory_resolution_case
+			SET status = 'RESOLVED',
+			    dependency_sha256 = $2,
+			    current_event_id = $3::uuid,
+			    updated_at = clock_timestamp()
+			WHERE case_id = $1::uuid`,
+			item.caseID,
+			dependencySHA256,
+			eventID,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func advisoryResolutionAggregationKey(
 	input CharterAdvisoryResolutionCaseInput,
 	advisory CharterEligibilityAdvisory,

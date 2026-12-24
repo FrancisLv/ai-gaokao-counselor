@@ -1209,6 +1209,21 @@ function activeResolutionCaseForAdvisory(
   );
 }
 
+function isBroadMajorCategoryName(value: string): boolean {
+  return value.trim().replace(/专业$/u, "").endsWith("类");
+}
+
+function canReclassifyApprovedAdvisoryAsIgnored(
+  advisory: CharterEligibilityAdvisory,
+): boolean {
+  return (
+    advisory.review_status === "APPROVED" &&
+    advisory.scope_basis !== "ALL_MAJORS_EXPLICIT" &&
+    advisory.scope_basis !== "POLICY_SCOPED" &&
+    advisory.major_names.some(isBroadMajorCategoryName)
+  );
+}
+
 function advisoryForBlocker(
   blocker: CharterRuleReviewBlocker,
 ): CharterEligibilityAdvisory | null {
@@ -5777,14 +5792,24 @@ function parseDiagnosticLocation(
                     class="advisory-action-button advisory-ignore-button"
                     :disabled="
                       busy ||
-                      advisory.review_status !== 'PENDING' ||
-                      Boolean(
-                        activeResolutionCaseForAdvisory(advisory.advisory_id),
-                      )
+                      !(
+                        advisory.review_status === 'PENDING' ||
+                        canReclassifyApprovedAdvisoryAsIgnored(advisory)
+                      ) ||
+                      (advisory.review_status === 'PENDING' &&
+                        Boolean(
+                          activeResolutionCaseForAdvisory(
+                            advisory.advisory_id,
+                          ),
+                        ))
                     "
                     @click="openAdvisoryReview(advisory, 'IGNORED')"
                   >
-                    忽略提醒
+                    {{
+                      advisory.review_status === "APPROVED"
+                        ? "改为忽略提醒"
+                        : "忽略提醒"
+                    }}
                   </button>
                   <button
                     type="button"
@@ -6022,7 +6047,9 @@ function parseDiagnosticLocation(
                 advisoryDecision === "APPROVED"
                   ? "确认这条提醒？"
                   : advisoryDecision === "IGNORED"
-                    ? "忽略这条提醒？"
+                    ? advisoryUnderReview.review_status === "APPROVED"
+                      ? "改为忽略这条提醒？"
+                      : "忽略这条提醒？"
                     : "标记这条提醒为错误？"
               }}
             </h2>
@@ -6072,7 +6099,9 @@ function parseDiagnosticLocation(
             <small>
               {{
                 advisoryDecision === "IGNORED"
-                  ? "必填，请说明为什么本次选择不发布这条提醒"
+                  ? advisoryUnderReview.review_status === "APPROVED"
+                    ? "必填，请说明为什么无法绑定计划并改为忽略；关联的计划范围核对会同步关闭"
+                    : "必填，请说明为什么本次选择不发布这条提醒"
                   : "必填，请说明为什么这条提醒不应保留"
               }}
             </small>
@@ -6084,7 +6113,9 @@ function parseDiagnosticLocation(
             aria-describedby="advisory-review-note-help"
             :placeholder="
               advisoryDecision === 'IGNORED'
-                ? '请说明忽略原因；之后仍可在审核记录中追溯。'
+                ? advisoryUnderReview.review_status === 'APPROVED'
+                  ? '请说明为什么无法绑定计划并改为忽略；相关计划和案件变化会保留审计记录。'
+                  : '请说明忽略原因；之后仍可在审核记录中追溯。'
                 : '请说明提醒条件、专业范围或政策依据哪里不准确。'
             "
           />
@@ -6129,7 +6160,9 @@ function parseDiagnosticLocation(
                 : advisoryDecision === "APPROVED"
                   ? "确认提醒"
                   : advisoryDecision === "IGNORED"
-                    ? "确认忽略提醒"
+                    ? advisoryUnderReview.review_status === "APPROVED"
+                      ? "确认改为忽略"
+                      : "确认忽略提醒"
                     : "确认标记错误"
             }}
           </button>

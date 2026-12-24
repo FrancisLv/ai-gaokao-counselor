@@ -439,9 +439,6 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
-	if status != "PENDING" {
-		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
-	}
 	advisory, err := loadCharterAdvisoryForResolution(
 		ctx,
 		tx,
@@ -452,6 +449,26 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 	if err != nil {
 		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
+	reclassifyingApproved := false
+	if status != "PENDING" {
+		if status != "APPROVED" || input.Decision != "IGNORED" {
+			return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
+		}
+		allowed, err := canIgnoreApprovedUnboundBroadAdvisory(
+			ctx,
+			tx,
+			input.BatchID,
+			input.DocID,
+			advisory,
+		)
+		if err != nil {
+			return CharterEligibilityAdvisoryReviewResult{}, err
+		}
+		if !allowed {
+			return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
+		}
+		reclassifyingApproved = true
+	}
 	hasOpenCase, err := hasOpenAdvisoryResolutionCase(
 		ctx,
 		tx,
@@ -460,7 +477,7 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 	if err != nil {
 		return CharterEligibilityAdvisoryReviewResult{}, err
 	}
-	if hasOpenCase {
+	if hasOpenCase && !reclassifyingApproved {
 		return CharterEligibilityAdvisoryReviewResult{}, ErrAdminConflict
 	}
 	if advisory.PolicyReferenceError != "" &&
@@ -539,6 +556,20 @@ func (p *PostgresAdmin) ReviewCharterEligibilityAdvisory(
 		input.ReviewNote,
 	).Scan(&reviewedAt); err != nil {
 		return CharterEligibilityAdvisoryReviewResult{}, err
+	}
+	if reclassifyingApproved {
+		if err := closePlanBindingResolutionCasesAfterAdvisoryIgnored(
+			ctx,
+			tx,
+			accountID,
+			input.BatchID,
+			input.DocID,
+			input.AdvisoryID,
+			input.ReviewNote,
+			input.IdempotencyKey,
+		); err != nil {
+			return CharterEligibilityAdvisoryReviewResult{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return CharterEligibilityAdvisoryReviewResult{}, err

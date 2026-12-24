@@ -2544,6 +2544,139 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("reclassifies an approved unbound broad advisory as ignored", async () => {
+    const payload = eligibilityAdvisoryReviewPayload() as any;
+    payload.advisories[0].review_status = "APPROVED";
+    payload.advisories[0].major_names = ["医学类专业"];
+    payload.advisories[0].reviewed_by = "reviewer";
+    payload.advisories[0].reviewed_at = "2026-12-24T23:38:00+08:00";
+    payload.advisories[0].review_note =
+      "审核员已确认提醒条件、专业范围及政策依据与当前审核快照一致。";
+    payload.resolution_cases = [
+      {
+        case_id: "case-plan-binding",
+        batch_id: "batch-1",
+        doc_id: "charter:00000000-0000-0000-0000-000000000001",
+        case_kind: "PLAN_BINDING_RESOLUTION",
+        status: "OPEN",
+        reason_code: "PLAN_BINDING_UNRESOLVED",
+        rationale: "医学类目前没有办法映射，需要补充映射关系",
+        advisory_ids: ["advisory-1"],
+        source_unit_ids: ["rsu_aaaaaaaaaaaaaaaaaaaaaaaa"],
+        dependency_sha256: "a".repeat(64),
+        created_by: "reviewer",
+        created_at: "2026-12-24T23:39:59+08:00",
+        updated_at: "2026-12-24T23:39:59+08:00",
+        events: [],
+      },
+    ];
+    payload.readiness.can_complete_review = false;
+    payload.readiness.blockers = [
+      {
+        code: "ADVISORY_BINDING_UNRESOLVED",
+        message:
+          "资格风险提醒“医学类专业”是宽泛专业类别，无法唯一绑定当前招生计划专业，请确认适用范围或忽略该提醒。",
+        stage: "REVIEW_COMPLETION",
+        severity: "BLOCKER",
+        candidate_id: "",
+        source_unit_id: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+      },
+      {
+        code: "ADVISORY_RESOLUTION_INCOMPLETE",
+        message: "仍有资格提醒处置事项未完成或尚未复核。",
+        stage: "REVIEW_COMPLETION",
+        severity: "BLOCKER",
+        candidate_id: "",
+        source_unit_id: "",
+      },
+    ];
+    let reviewed: Record<string, unknown> = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-reviews/batch-1/advisories/advisory-1:review"
+        ) {
+          reviewed = JSON.parse(String(init?.body ?? "{}"));
+          payload.advisories[0].review_status = "IGNORED";
+          payload.advisories[0].review_note =
+            reviewed.review_note ?? "";
+          payload.resolution_cases = [];
+          payload.readiness.can_complete_review = true;
+          payload.readiness.blockers = [];
+          return jsonResponse({
+            advisory_id: "advisory-1",
+            review_status: "IGNORED",
+            reviewed_by: "reviewer",
+            reviewed_at: "2026-12-24T23:42:00+08:00",
+            review_note: reviewed.review_note,
+          });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const panel = wrapper.get(".charter-advisory-panel");
+    const reclassify = panel
+      .findAll("button")
+      .find((button) => button.text() === "改为忽略提醒");
+    expect(reclassify).toBeTruthy();
+    expect(reclassify!.attributes("disabled")).toBeUndefined();
+    await reclassify!.trigger("click");
+
+    const dialog = wrapper.get(".advisory-review-dialog");
+    expect(dialog.get("h2").text()).toBe("改为忽略这条提醒？");
+    await dialog.get("textarea").setValue(
+      "医学类是大类表述，无法精确映射当前招生计划，按非阻断提醒忽略。",
+    );
+    const submit = dialog
+      .findAll("button")
+      .find((button) => button.text() === "确认改为忽略")!;
+    expect(submit).toBeTruthy();
+    await submit.trigger("click");
+    await flushPromises();
+
+    expect(reviewed).toMatchObject({
+      decision: "IGNORED",
+      review_note:
+        "医学类是大类表述，无法精确映射当前招生计划，按非阻断提醒忽略。",
+    });
+    expect(wrapper.get(".advisory-result-dialog h2").text()).toBe(
+      "资格风险提醒已忽略",
+    );
+    expect(wrapper.find(".advisory-resolution-card").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("opens the batch and document requested by the materials page", async () => {
     history.replaceState(
       {},
