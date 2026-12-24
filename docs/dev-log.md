@@ -15042,3 +15042,49 @@ ACTIVE policy。
 - 未把草稿自动签为 `SIGNED_OFF`，未执行真实评测、回退演练、证据落库或策略激活。
   审阅说明与待确认项见
   [`charter-rule-extraction-hunan-2025-v0.9.0-draft-review.md`](../data/golden/charter-rule-extraction-hunan-2025-v0.9.0-draft-review.md)。
+
+## 468. 完成 v0.9 真实评测并正式启用完整条款上下文 v5
+
+**日期与范围**：2026-12-24。Francis 签署 v0.9.0 后，按规定顺序完成真实模型评测、
+隔离回退演练、不可变证据落库、ACTIVE policy 切换和 worker 重启。没有修改历史策略、
+历史批次或已签核证明，也没有执行新的数据库迁移。
+
+### 签核与真实评测
+
+- 新建正式签核版本 `charter-rule-extraction-hunan-2025-v0.9.0`，保留原草稿不变；
+  `cases_sha256=75675e15c1e4615b0702c85a6d747c81adec48286acac453799f82bab4e63c94`，
+  `dataset_sha256=b90f75e5520688e11ee939ae3a7e2c5af8b9624a3ea372f1fe5f5b7e628e4779`。
+- 在 `rel_charter_extract_2025_v31` 上使用真实 `deepseek-flash` 执行 v0.9 评测：
+  43/43 通过，`gate_status=PASS`、`quality_mode=REAL_MODEL`、
+  `authoritative_quality=true`，DEBUG/HOLDOUT 为 28/15。
+- 硬规则、高风险召回、范围、证据和单元闭合指标均为 1.0；越界、不可定位证据、
+  未闭合单元和关键失败均为 0。预筛 `SAFE_SKIP=45`、`EXTRACT=42`，假安全跳过、
+  漏规则和漏证据均为 0。
+- 本次共 90 次 provider attempt，实际费用 136,684 microUSD（1.0525 元），未知费用 0。
+  原始报告 SHA-256 为
+  `426de6f5b1f91271a527948d3bc3f6d8704ba04a95748b3ab0f4f88088dd4b23`。
+
+### 回退演练与证明链
+
+- 在一次性隔离数据库中执行“创建 v4 policy → 切换 v5 policy → 新建 v4 回退 policy”，
+  验证唯一 ACTIVE、历史 v4/v5 行不变、批次数量不变；临时数据库随后删除。
+- 将 `rollback_drill_status=PASS` 写入最终评测报告并持久化：
+  - 评测证明 `chre_eval_2b4ba7a951c4b0244627ebb2`，报告哈希
+    `2b4ba7a951c4b0244627ebb2dafb5db44d5237d06ba2d9cd04beaada52efc65a`；
+  - 上下文预筛证明 `chre_prefilter_5489bcb69209a2cf0546cd31`，绑定本次真实评测和
+    影子证明 `chre_shadow_da9476a94ce67d6334e51363`。
+
+### 激活与运行状态
+
+- 启用前备份验收库到
+  `/private/tmp/ai_gaokao_migration_2025-pre-v5-20261224.dump`（38 MB），SHA-256
+  `306d704d5f610c1d7ce38a9d2b861590bc9438232a994427965e6d87386e6ce8`，并通过
+  `pg_restore --list` 校验。
+- 激活 `rule_extract_2025_c4_clause_context_v5_enabled_20261224`，配置绑定
+  `source-unit-v5 / Prompt v14 / Schema v9@v1 / 预筛 v5 / Schema v2 / 上下文上限
+  12000 / deepseek-flash / 并发 4 / 预筛批量 32`；旧 v4 policy 为 `SUPERSEDED`。
+- launchd worker 原配置仍显式写 `source-unit-v4`，已更新为 `source-unit-v5` 并
+  reload；新进程运行正常，日志为空队列且无错误。
+- 当前没有在途抽取批次，也未额外触发新的付费抽取；下一次页面或导入创建的批次将使用 v5。
+- 完整启用记录见
+  [`charter-clause-context-v5-activation-20261224.md`](charter-clause-context-v5-activation-20261224.md)。
