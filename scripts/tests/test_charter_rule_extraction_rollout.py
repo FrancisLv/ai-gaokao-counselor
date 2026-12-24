@@ -173,7 +173,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         evidence.update(
             {
                 "dataset_version": (
-                    "charter-rule-extraction-hunan-2025-v0.10.0"
+                    "charter-rule-extraction-hunan-2025-v0.10.1"
                 ),
                 "dataset_identity": {
                     "extraction_versions": ["source-unit-v6"],
@@ -613,7 +613,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                 evidence={},
                 eval_run_identity={"kind": "TEST"},
                 eval_dataset_version=(
-                    "charter-rule-extraction-hunan-2025-v0.10.0"
+                    "charter-rule-extraction-hunan-2025-v0.10.1"
                 ),
                 eval_dataset_sha256="a" * 64,
                 prompt_version="v15",
@@ -686,7 +686,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                         "config_release_id": "rel-test",
                     },
                     eval_dataset_version=(
-                        "charter-rule-extraction-hunan-2025-v0.10.0"
+                        "charter-rule-extraction-hunan-2025-v0.10.1"
                     ),
                     eval_dataset_sha256="a" * 64,
                     shadow_batch_id=(
@@ -829,7 +829,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
         evidence.update(
             {
                 "dataset_version": (
-                    "charter-rule-extraction-hunan-2025-v0.10.0"
+                    "charter-rule-extraction-hunan-2025-v0.10.1"
                 ),
                 "dataset_sha256": "a" * 64,
             }
@@ -913,7 +913,7 @@ class CharterRuleExtractionRolloutTests(unittest.TestCase):
                     "config_release_id": "rel-test",
                 },
                 eval_dataset_version=(
-                    "charter-rule-extraction-hunan-2025-v0.10.0"
+                    "charter-rule-extraction-hunan-2025-v0.10.1"
                 ),
                 eval_dataset_sha256="a" * 64,
                 shadow_batch_id=(

@@ -41,8 +41,10 @@ from charter_clause_context_contract import (  # noqa: E402
     normalize_clause_context_max_input_chars,
 )
 from charter_rule_extraction_eval import (  # noqa: E402
+    EVALUATION_MODE_REAL_MODEL,
     SCHOOL_LEVEL_RULE_EXTRACTION,
     CharterRuleExtractionDataset,
+    case_supports_evaluation_mode,
     evaluate_dataset,
 )
 from charter_rule_prefilter import (  # noqa: E402
@@ -420,6 +422,10 @@ def validate_real_eval_dataset(
                 manifest.get("case_partitions") or {}
             ).get(case["case_id"]) == partition
             for case in dataset.cases
+            if case_supports_evaluation_mode(
+                case,
+                EVALUATION_MODE_REAL_MODEL,
+            )
         )
         for partition in ("DEBUG", "HOLDOUT")
     }
@@ -1033,6 +1039,7 @@ def run_real_evaluation(
             rule_model_factory=lambda _case: adapter,
             prefilter_model_factory=lambda _case: adapter,
             prefilter_policy=prefilter_shadow_policy(dataset),
+            evaluation_mode=EVALUATION_MODE_REAL_MODEL,
         )
         budget = runtime.budget_report()
         identity = runtime.model_identity()

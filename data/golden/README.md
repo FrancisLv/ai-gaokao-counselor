@@ -183,6 +183,22 @@ fixture 评测 51/51 通过。签核说明见
 [`charter-rule-extraction-hunan-2025-v0.10.0-review.md`](charter-rule-extraction-hunan-2025-v0.10.0-review.md)；
 原 `charter-rule-extraction-hunan-2025-v0.10.0-draft/` 保留为不可变草稿。
 
+当前待签核修订草稿：
+
+```text
+charter-rule-extraction-hunan-2025-v0.10.1-draft/
+  cases.jsonl
+  manifest.json
+```
+
+v0.10.1 不修改已签署的 v0.10.0，而是将 `context-052-inheritance-conflict`
+保留为 fixture-only 契约用例，并新增 `context-053-condition-reference` 验证
+“执行上述条款要求”只继承条件、不继承目标专业范围。草稿共 52 条
+（`DEBUG=33`、`HOLDOUT=19`），真实模型评测排除 1 条 fixture-only 用例后为
+51 条（`DEBUG=32`、`HOLDOUT=19`）。当前 `owner_status=PENDING_SIGNOFF`。
+逐条说明见
+[`charter-rule-extraction-hunan-2025-v0.10.1-draft-review.md`](charter-rule-extraction-hunan-2025-v0.10.1-draft-review.md)。
+
 配套省份规则集映射草稿：
 
 ```text

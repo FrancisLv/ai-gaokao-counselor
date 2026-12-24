@@ -65,6 +65,12 @@ DATASET_V010_DRAFT = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.10.0-draft"
 )
+DATASET_V0101_DRAFT = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.10.1-draft"
+)
 
 
 def load_script(name: str, path: Path):
@@ -605,6 +611,52 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
                 )
             )
 
+    def test_v0101_real_contract_ignores_fixture_only_case(self) -> None:
+        module = load_script(
+            "charter_rule_extraction_real_eval_v0101_contract",
+            REAL_MODULE_PATH,
+        )
+        eval_module = load_script(
+            "charter_rule_extraction_eval_for_v0101_contract",
+            ROOT / "scripts" / "charter_rule_extraction_eval.py",
+        )
+        dataset = eval_module.load_dataset(DATASET_V0101_DRAFT)
+        signed_manifest = dict(dataset.manifest)
+        signed_manifest["owner_status"] = "SIGNED_OFF"
+        signed = replace(dataset, manifest=signed_manifest)
+
+        module.validate_real_eval_dataset(signed)
+
+        contract = module._observed_limit_contract(signed)
+        self.assertEqual(contract["extraction_version"], "source-unit-v6")
+        self.assertEqual(contract["prompt_version"], "v15")
+        self.assertEqual(
+            contract["clause_context_grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertFalse(
+            eval_module.case_supports_evaluation_mode(
+                next(
+                    case
+                    for case in signed.cases
+                    if case["case_id"]
+                    == "context-052-inheritance-conflict"
+                ),
+                "REAL_MODEL",
+            )
+        )
+        self.assertTrue(
+            eval_module.case_supports_evaluation_mode(
+                next(
+                    case
+                    for case in signed.cases
+                    if case["case_id"]
+                    == "context-053-condition-reference"
+                ),
+                "REAL_MODEL",
+            )
+        )
+
     def test_budget_guard_fails_closed_on_attempt_cost_and_unknown(self) -> None:
         module = load_script(
             "charter_rule_extraction_real_eval_budget",
@@ -839,7 +891,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
                 "v13",
             )
 
-    def test_fixture_cli_runs_v010_draft_without_failed_cases(
+    def test_fixture_cli_runs_v0101_draft_without_failed_cases(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -850,7 +902,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
                     str(CLI_PATH),
                     "--fixture",
                     "--dataset",
-                    str(DATASET_V010_DRAFT),
+                    str(DATASET_V0101_DRAFT),
                     "--output",
                     str(output),
                 ],
@@ -866,7 +918,7 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             report = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(
                 report["dataset_version"],
-                "charter-rule-extraction-hunan-2025-v0.10.0-draft",
+                "charter-rule-extraction-hunan-2025-v0.10.1-draft",
             )
             self.assertEqual(
                 report["owner_status"],
@@ -880,8 +932,10 @@ class CharterRuleExtractionRealEvalTests(unittest.TestCase):
             self.assertEqual(report["failed_case_ids"], [])
             self.assertEqual(
                 report["partition_case_counts"],
-                {"DEBUG": 32, "HOLDOUT": 19},
+                {"DEBUG": 33, "HOLDOUT": 19},
             )
+            self.assertEqual(report["evaluated_case_count"], 52)
+            self.assertEqual(report["excluded_case_ids"], [])
             self.assertEqual(
                 report["extraction_version"],
                 "source-unit-v6",

@@ -88,7 +88,7 @@ class CharterRuleExtractionRolloutIntegrationTests(unittest.TestCase):
                     "config_release_id": "rel-gate-drill",
                 },
                 eval_dataset_version=(
-                    "charter-rule-extraction-hunan-2025-v0.10.0"
+                    "charter-rule-extraction-hunan-2025-v0.10.1"
                 ),
                 eval_dataset_sha256="a" * 64,
                 shadow_batch_id=(
@@ -305,7 +305,7 @@ class CharterRuleExtractionRolloutIntegrationTests(unittest.TestCase):
             activated_by="rollback-drill",
             predecessor_policy_version=source_version,
             eval_run_identity={"kind": "ISOLATED_ROLLBACK_DRILL"},
-            eval_dataset_version="charter-rule-extraction-v0.10.0",
+            eval_dataset_version="charter-rule-extraction-v0.10.1",
             eval_dataset_sha256="c" * 64,
             shadow_batch_id="",
             shadow_review_sha256="0" * 64,

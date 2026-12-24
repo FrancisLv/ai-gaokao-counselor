@@ -390,7 +390,7 @@ def _eval_dataset_clause_blockers(
         )
         if (
             str(evidence.get("dataset_version") or "")
-            != "charter-rule-extraction-hunan-2025-v0.10.0"
+            != "charter-rule-extraction-hunan-2025-v0.10.1"
         ):
             blockers.append(
                 "COMPLETE_CONTEXT_EVAL_DATASET_VERSION_INVALID"

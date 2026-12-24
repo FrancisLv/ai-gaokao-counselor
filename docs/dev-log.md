@@ -15428,3 +15428,47 @@ v6/v3。只实现 #131，不执行真实模型评测、不签署黄金集、不�
   降级指标均为 0。
 - `git diff --check` 通过；未部署、未执行真实模型评测、未修改 ACTIVE policy，未关闭
   GitHub issue。
+
+## 478. Ticket #133：v0.10.1 草稿与条件继承修复（待签核）
+
+**日期与范围**：2026-12-24。v0.10.0 真实评测有 4 条失败；修复 3 条后，剩余
+`context-052-inheritance-conflict` 暴露出黄金集与真实模型预期不一致，以及 v6 未区分
+“继承规则要求”和“继承专业范围”。本步骤只生成待签核 v0.10.1 草稿并修正对应语义，
+不修改 v0.10.0、不持久化真实评测证明，也不激活 v6。
+
+### 根因
+
+- `context-052` 依赖脚本化模型错误地把“翻译”写成继承专业，从而触发
+  `SCOPE_RELATION_CONFLICT`；真实模型不会稳定产生该错误响应，因此它不能作为真实模型
+  正确率的固定预期。
+- 真实模型在“商务英语专业继续执行上述第 1 条要求”中，会把“英语专业”写成
+  `INHERITED` 专业范围；系统此前将任意显式条款引用都当作专业范围继承，导致要求继承
+  污染当前规则的专业范围。
+
+### v0.10.1 与实现修复
+
+- 新建不可变 `charter-rule-extraction-hunan-2025-v0.10.1-draft`，共 52 条
+  （`DEBUG=33`、`HOLDOUT=19`）：
+  - `context-052-inheritance-conflict` 改为明确的“所列专业”引用并标记
+    `evaluation_modes=["FIXTURE"]`，仅保留为失败关闭契约；
+  - 新增 `context-053-condition-reference`，验证“继续执行上述第 1 条要求”只继承
+    要求、不继承英语专业范围，预期为英语、商务英语、翻译三条有效规则。
+- 评测器支持 `evaluation_modes`：fixture 执行全部 52 条；真实模型评测只执行
+  `REAL_MODEL` 适用用例并在报告中记录 `evaluation_mode`、`evaluated_case_count` 和
+  `excluded_case_ids`。v0.10.1 真实模式为 51 条（`DEBUG=32`、`HOLDOUT=19`）。
+- 新增条件引用与范围引用判定：只有“所列专业／列出专业”及颜色范围等显式范围引用才
+  展开目标专业；“要求／条件／规定／规则”仅保留直接专业。模型误写的条件继承专业项
+  被移除并记录 `INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED`。
+- v6 激活门禁改为绑定正式 v0.10.1，不能再由存在标注问题的 v0.10.0 解锁。
+- 新增 ADR-0114，并同步完整条款规格与 rollout runbook。
+
+### 验证
+
+- v0.10.1 fixture：52/52 通过，`failed_case_ids=[]`，68 个 v3 上下文。
+- v0.10.1 真实模式脚本评测：51/51 通过，明确排除
+  `context-052-inheritance-conflict`，分区为 `DEBUG=32 / HOLDOUT=19`。
+- `make py-check py-test` 通过：scripts 745 项通过，37 项依赖专用测试库跳过。
+- 草稿身份：
+  `cases_sha256=289fa3e106526d44129c6027d44cd839fc1182d01d1867042f7d80ffd10bc576`，
+  `dataset_sha256=00ab1d1bfe6c6093373de2645cb1096da345b0c6e27958e70e70a8822bf87e2e`。
+- 当前等待 Francis 签核 v0.10.1 草稿；签核前不得执行正式真实评测或激活 v6。

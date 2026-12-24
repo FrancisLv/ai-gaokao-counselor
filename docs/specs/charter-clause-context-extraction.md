@@ -229,6 +229,10 @@ MUST NOT：
 3. 继承只接受当前来源单元原文中的显式引用，包括“同色弱／同色盲”等颜色条件引用、
    `第 N 条`、`上述`、`前述`、`前条`，以及模型返回且确在本条原文出现的显式
    `inherits_from`。不得按相邻顺序、颜色类型常识或专业名称相似度推断继承。
+   “执行上述第 N 条要求／条件／规定”只表示继承规则要求，不得把目标规则的专业范围
+   并入当前规则；只有“所列专业／列出专业”或颜色范围等明确范围引用才展开目标专业。
+   模型误写的条件继承范围项记录
+   `INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED` 后被移除，不丢弃整条规则。
 4. 闭合结果按目标规则的实际最终范围展开。新增或模型已提出的继承项保留
    `relation=INHERITED`、`inherits_from` 和逐目标 `resolved_rule_keys`；模型已提出且
    确定性也确认时 `proposer` 记为 `HYBRID`，仅确定性补出的记为 `DETERMINISTIC`。
@@ -395,10 +399,14 @@ MUST NOT：
   `source-unit-v5 / Prompt v14 / Schema v9 / source-units-v5 / hard-cues-v5`、
   预筛 Prompt v5 / Schema v2，以及正整数
   `clause_context_max_input_chars`。真实评测脚本在调用模型前校验完整契约。
-- v0.10 草稿数据集固定 `source-unit-v6 / Prompt v15 / Schema v9 /
+- `v0.10.1-draft` 数据集固定 `source-unit-v6 / Prompt v15 / Schema v9 /
   complete-clause-context-v3 / source-units-v5 / hard-cues-v5`、预筛 Prompt v5 /
   Schema v2 和 12000 字符上限，保持 `PENDING_SIGNOFF`。真实评测仍要求先产生并签署
   正式数据版本，不能用 fixture 或脚本化响应冒充真实证据。
+- 评测用例可通过 `evaluation_modes` 声明适用模式。fixture 可执行全部用例；真实模型
+  评测只统计声明支持 `REAL_MODEL` 的用例，并记录 `evaluation_mode`、
+  `evaluated_case_count` 与 `excluded_case_ids`。关系冲突等依赖脚本化错误响应的契约
+  用例只归 fixture，不得计入真实模型质量指标。
 - `scripts/run_charter_clause_context_shadow.py` 允许复用同来源快照的既有基线批次，
   或成对运行隔离 `v4 → v5/v2`、`v5/v2 → v6/v3` 批次；两种模式都核对运行前后当前
   ACTIVE policy 快照不变。隔离 policy 必须是非 ACTIVE 的 `SOURCE_UNIT` 策略。
@@ -419,7 +427,7 @@ MUST NOT：
   - 回退演练为 `PASS`，且最终 policy 显式配置 `prefilter_mode=ENABLED`、Prompt v5 /
     Schema v2 和正整数上下文上限。
 - `source-unit-v6` 只有同时存在以下不可变证据时才可激活：
-  - `SIGNED_OFF` 的正式 v0.10 真实评测 `PASS`，且固定
+  - `SIGNED_OFF` 的正式 v0.10.1 真实评测 `PASS`，且固定
     `source-unit-v6 / Prompt v15 / Schema v9 / complete-clause-context-v3`、
     预筛 Prompt v5 / Schema v2 和 12000 字符上限；
   - 已签核的 `complete-clause-context-shadow-v2` 覆盖 `v5/v2 → v6/v3`，基线与候选

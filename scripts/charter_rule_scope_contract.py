@@ -65,6 +65,9 @@ INHERITED_SCOPE_REFERENCE_RE = re.compile(
 INHERITED_SCOPE_REFERENCE_CUE_EXPANSION = (
     "INHERITED_SCOPE_REFERENCE_CUE_EXPANSION"
 )
+INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED = (
+    "INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED"
+)
 _INHERITED_SCOPE_SOURCE_REFERENCE_RE = re.compile(
     r"(?:"
     r"第\s*[一二三四五六七八九十百千零〇两0-9]+\s*条"
@@ -177,6 +180,43 @@ def explicit_inherited_scope_reference_spans(
         seen.add(identity)
         result.append(span)
     return tuple(result)
+
+
+def inherited_scope_reference_transfers_scope(
+    value: Any,
+    source_texts: Sequence[Any],
+) -> bool:
+    reference = str(value or "").strip()
+    if not reference:
+        return False
+    normalized_reference = normalize_scope_text(reference)
+    if any(
+        marker in normalized_reference
+        for marker in ("专业", "色弱", "色盲", "色觉")
+    ):
+        return True
+    if re.search(r"(?:要求|条件|规定|规则)$", normalized_reference):
+        return False
+    for source_text in source_texts:
+        text = str(source_text or "")
+        position = text.find(reference)
+        if position < 0:
+            continue
+        tail = normalize_scope_text(
+            text[position + len(reference) : position + len(reference) + 40]
+        )
+        if re.match(
+            r"^(?:所列|列出|上述|同类|该类|以下)?专业",
+            tail,
+        ):
+            return True
+        if re.match(
+            r"^(?:的)?(?:语种|外语|语言|体检|身体|单科|选科|录取|报考)?"
+            r"(?:要求|条件|规定|规则)",
+            tail,
+        ):
+            return False
+    return True
 
 
 def inherited_scope_reference_matches_source(

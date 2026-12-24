@@ -124,12 +124,14 @@ from charter_clause_context_fallback import (
     plan_clause_context_batches,
 )
 from charter_rule_scope_contract import (
+    INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED,
     INHERITED_SCOPE_REFERENCE_CUE_EXPANSION,
     academic_unit_name_supported_by_quote,
     canonical_province_name,
     explicit_inherited_scope_reference_spans,
     inherited_scope_reference_is_explicit,
     inherited_scope_reference_matches_source,
+    inherited_scope_reference_transfers_scope,
     normalize_academic_unit_names,
     normalize_applicable_provinces_strict,
     normalize_inherited_scope_reference,
@@ -10139,10 +10141,24 @@ class SourceUnitCharterRuleExtraction:
                     "RULE_MODEL_OUTPUT_MALFORMED: academic_unit_names "
                     "require scope_basis=NAMED_ACADEMIC_UNITS"
                 )
+            dropped_condition_scope_names = {
+                physical._normalized_name(
+                    str(event.get("source_name") or "")
+                )
+                for event in normalization_events or ()
+                if event.get("kind")
+                == INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED
+            }
             if (
                 scope_basis
                 not in {"SPECIAL_PLAN", "NAMED_ACADEMIC_UNITS"}
-                and set(major_names) != set(proposed_names)
+                and set(
+                    name
+                    for name in major_names
+                    if physical._normalized_name(name)
+                    not in dropped_condition_scope_names
+                )
+                != set(proposed_names)
             ):
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: major_names must equal "
@@ -11130,6 +11146,26 @@ class SourceUnitCharterRuleExtraction:
                             "normalized": inherits_from,
                         }
                     )
+                if (
+                    strict_inherited_reference
+                    and not inherited_scope_reference_transfers_scope(
+                        inherits_from,
+                        source_texts,
+                    )
+                ):
+                    if normalization_events is not None:
+                        normalization_events.append(
+                            {
+                                "kind": (
+                                    INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED
+                                ),
+                                "field": field_path,
+                                "source_unit_ids": source_unit_ids,
+                                "source_name": source_name,
+                                "reference": inherits_from,
+                            }
+                        )
+                    continue
             elif inherits_from:
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: inherits_from is only "

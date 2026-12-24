@@ -16,6 +16,7 @@ from charter_physical_rules import (
 from charter_rule_semantics import canonical_expression
 from charter_rule_scope_contract import (
     explicit_inherited_scope_reference_spans,
+    inherited_scope_reference_transfers_scope,
     inherited_scope_reference_is_explicit,
 )
 from charter_rule_source_units import RuleSourceUnit, sha256_text
@@ -323,6 +324,11 @@ def _scope_references(
 ) -> tuple[_ScopeReference, ...]:
     spans: list[str] = []
     for span in explicit_inherited_scope_reference_spans(unit_text):
+        if not inherited_scope_reference_transfers_scope(
+            span,
+            (unit_text,),
+        ):
+            continue
         if span not in spans:
             spans.append(span)
     for item in existing_items:
@@ -332,6 +338,10 @@ def _scope_references(
         if (
             reference
             and inherited_scope_reference_is_explicit(reference)
+            and inherited_scope_reference_transfers_scope(
+                reference,
+                (unit_text,),
+            )
             and reference not in spans
             and reference in unit_text
         ):

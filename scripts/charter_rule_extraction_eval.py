@@ -12,6 +12,11 @@ from typing import Any
 DATASET_VERSION = "charter-rule-extraction-v1"
 SCHOOL_LEVEL_RULE_EXTRACTION = "SCHOOL_LEVEL_RULE_EXTRACTION"
 LEGACY_FULL_RULE_CANDIDATE = "FULL_RULE_CANDIDATE"
+EVALUATION_MODE_FIXTURE = "FIXTURE"
+EVALUATION_MODE_REAL_MODEL = "REAL_MODEL"
+EVALUATION_MODES = frozenset(
+    {EVALUATION_MODE_FIXTURE, EVALUATION_MODE_REAL_MODEL}
+)
 MAPPING_INPUT_FIELDS = frozenset(
     {"categories", "provinces", "batches", "plan_rows"}
 )
@@ -296,6 +301,12 @@ def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
         raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_MISSING")
     if len(set(case_ids)) != len(case_ids):
         raise ValueError("CHARTER_RULE_GOLDEN_CASE_ID_DUPLICATE")
+    for case in cases:
+        if case.get("evaluation_modes") is not None:
+            case_supports_evaluation_mode(
+                case,
+                EVALUATION_MODE_FIXTURE,
+            )
     _validate_evaluation_stage(manifest, cases)
     manifest_versions = {
         str(version)
@@ -425,6 +436,36 @@ def _default_extraction_version(manifest: dict[str, Any]) -> str:
     if len(versions) == 1:
         return versions[0]
     return "source-unit-v1"
+
+
+def case_supports_evaluation_mode(
+    case: dict[str, Any],
+    mode: str,
+) -> bool:
+    normalized_mode = str(mode or "").strip().upper()
+    if normalized_mode not in EVALUATION_MODES:
+        raise ValueError("CHARTER_RULE_GOLDEN_EVALUATION_MODE_INVALID")
+    raw_modes = case.get("evaluation_modes")
+    if raw_modes is None:
+        return True
+    if not isinstance(raw_modes, list) or not raw_modes:
+        raise ValueError(
+            "CHARTER_RULE_GOLDEN_EVALUATION_MODES_INVALID:"
+            f"{case.get('case_id')}"
+        )
+    normalized_modes = {
+        str(value or "").strip().upper() for value in raw_modes
+    }
+    if (
+        "" in normalized_modes
+        or any(value not in EVALUATION_MODES for value in normalized_modes)
+        or len(normalized_modes) != len(raw_modes)
+    ):
+        raise ValueError(
+            "CHARTER_RULE_GOLDEN_EVALUATION_MODES_INVALID:"
+            f"{case.get('case_id')}"
+        )
+    return normalized_mode in normalized_modes
 
 
 def _build_request(
@@ -1661,7 +1702,35 @@ def evaluate_dataset(
     rule_model_factory=None,
     prefilter_model_factory=None,
     prefilter_policy: dict[str, Any] | None = None,
+    evaluation_mode: str | None = None,
 ) -> dict[str, Any]:
+    normalized_evaluation_mode = (
+        str(evaluation_mode or "").strip().upper()
+        if evaluation_mode is not None
+        else ""
+    )
+    if (
+        normalized_evaluation_mode
+        and normalized_evaluation_mode not in EVALUATION_MODES
+    ):
+        raise ValueError("CHARTER_RULE_GOLDEN_EVALUATION_MODE_INVALID")
+    evaluated_cases = tuple(
+        case
+        for case in dataset.cases
+        if not normalized_evaluation_mode
+        or case_supports_evaluation_mode(
+            case,
+            normalized_evaluation_mode,
+        )
+    )
+    evaluated_case_identities = {
+        id(case) for case in evaluated_cases
+    }
+    excluded_case_ids = [
+        str(case.get("case_id") or "")
+        for case in dataset.cases
+        if id(case) not in evaluated_case_identities
+    ]
     case_results = [
         _evaluate_case(
             case,
@@ -1670,7 +1739,7 @@ def evaluate_dataset(
             prefilter_model_factory=prefilter_model_factory,
             prefilter_policy=prefilter_policy,
         )
-        for case in dataset.cases
+        for case in evaluated_cases
     ]
     expected_hard = sum(
         result["expected_hard_count"] for result in case_results
@@ -1835,6 +1904,11 @@ def evaluate_dataset(
         "dataset_sha256": dataset.dataset_sha256,
         "cases_sha256": dataset.cases_sha256,
         "dataset_identity": dataset_identity(dataset.manifest),
+        "evaluation_mode": (
+            normalized_evaluation_mode or "ALL"
+        ),
+        "evaluated_case_count": len(evaluated_cases),
+        "excluded_case_ids": excluded_case_ids,
         "clause_context_grouping_version": (
             clause_context_grouping_version
         ),

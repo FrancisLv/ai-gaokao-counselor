@@ -340,7 +340,7 @@ policy，所有历史数据保持不变。
 - 抽取：`source-unit-v6 / Prompt v15 / Schema m8_rule_extract_units_v9@v1`；
 - 上下文：`complete-clause-context-v3`、12000 字符上限；
 - 预筛：Prompt v5 / Schema v2 / `rule-prefilter-deepseek-flash-v1`；
-- 真实评测：正式 `charter-rule-extraction-hunan-2025-v0.10.0`，不得使用
+- 真实评测：正式 `charter-rule-extraction-hunan-2025-v0.10.1`，不得使用
   `-draft`、v0.9 或 fixture 报告；
 - 影子：`complete-clause-context-shadow-v2`，固定基线 `v5/v2`、候选 `v6/v3`；
 - Skill：`extraction_skill_sha256` 必须与数据库当前唯一 `PUBLISHED` 抽取 Skill
@@ -350,7 +350,7 @@ policy，所有历史数据保持不变。
 
 `activate_rollout_policy` 对 v6 会从数据库重新读取并校验：
 
-1. 正式 v0.10 真实评测 `SIGNED_OFF`、`PASS`，且 DEBUG/HOLDOUT、高风险召回、证据、
+1. 正式 v0.10.1 真实评测 `SIGNED_OFF`、`PASS`，且 DEBUG/HOLDOUT、高风险召回、证据、
    范围与单元闭合均满足门禁；
 2. v5/v6 影子报告为 v2，v2/v3 分组版本、基线与候选上下文映射审计、模型身份、配置
    release 均一致，`failure_count=0`，所有关键差异已逐项签核；

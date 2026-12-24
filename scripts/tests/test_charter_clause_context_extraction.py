@@ -363,7 +363,7 @@ def _subject_reference_fixture():
     lines = (
         "（二）外语语种要求",
         "1.英语专业限招英语语种考生。",
-        "2.商务英语专业执行上述第 1 条语种要求；"
+        "2.商务英语专业执行上述第 1 条所列专业语种要求；"
         "除翻译专业外。",
     )
     parent = "十、录取要求 > （二）外语语种要求"
@@ -1359,7 +1359,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         lines = (
             "（二）外语语种要求",
             "1.英语专业限招英语语种考生。",
-            "2.商务英语专业也执行上述第 1 条语种要求。",
+            "2.商务英语专业也执行上述第 1 条所列专业语种要求。",
         )
         parent = "十、录取要求 > （二）外语语种要求"
         units = []
@@ -1515,7 +1515,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         )
         self.assertIn(
             inherited["inherits_from"],
-            {"上述第 1 条", "前述"},
+            {"上述第 1 条所列专业", "前述"},
         )
         self.assertTrue(
             any(
@@ -1571,7 +1571,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                                     {
                                         "relation": "INHERITED",
                                         "source_name": "英语",
-                                        "inherits_from": "上述第 1 条",
+                                        "inherits_from": "上述第 1 条所列专业",
                                     },
                                     {
                                         "relation": "DIRECT",
@@ -1634,7 +1634,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             any(
                 evidence.get("source_unit_id")
                 == dependent["source_unit_id"]
-                and evidence.get("quote") == "上述第 1 条"
+                and evidence.get("quote") == "上述第 1 条所列专业"
                 for evidence in inherited["evidence"]
             )
         )
@@ -1642,7 +1642,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             any(
                 evidence.get("source_unit_id")
                 == dependent["source_unit_id"]
-                and evidence.get("quote") == "上述第 1 条"
+                and evidence.get("quote") == "上述第 1 条所列专业"
                 for evidence in dependent_rule["evidence"]
             )
         )
@@ -1657,7 +1657,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         lines = (
             "（二）外语语种要求",
             "1.英语专业限招英语语种考生。",
-            "2.商务英语专业执行上述第 1 条语种要求。",
+            "2.商务英语专业执行上述第 1 条所列专业语种要求。",
             "3.翻译专业限招英语语种考生。",
         )
         parent = "十、录取要求 > （二）外语语种要求"
@@ -1727,7 +1727,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                                     {
                                         "relation": "INHERITED",
                                         "source_name": "翻译",
-                                        "inherits_from": "上述第 1 条",
+                                        "inherits_from": "上述第 1 条所列专业",
                                     },
                                 ],
                                 review_note="错误地把翻译标为继承。",
@@ -1778,6 +1778,172 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         self.assertEqual(
             dependent["normalized_rule"]["major_names"],
             ["商务英语", "翻译"],
+        )
+
+    def test_v6_condition_reference_does_not_inherit_target_scope(
+        self,
+    ) -> None:
+        lines = (
+            "（二）外语语种要求",
+            "1.英语专业限招英语语种考生。",
+            "2.商务英语专业继续执行上述第 1 条要求。",
+            "3.翻译专业限招英语语种考生。",
+        )
+        parent = "十、录取要求 > （二）外语语种要求"
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_condition_ref_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_condition_ref_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        units = tuple(units)
+
+        class ConditionOnlyReferenceModel:
+            def extract_units(self, request):
+                results = []
+                for unit in request.units:
+                    index = int(unit.unit_id.rsplit("_", 1)[-1])
+                    if index == 0:
+                        results.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "父标题。",
+                            }
+                        )
+                    elif index == 1:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="condition-base-english",
+                                major_names=["英语专业"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "英语专业",
+                                    }
+                                ],
+                                review_note="英语语种规则。",
+                            )
+                        )
+                    elif index == 2:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="condition-business-english",
+                                major_names=["商务英语专业"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "商务英语专业",
+                                    },
+                                    {
+                                        "relation": "INHERITED",
+                                        "source_name": "英语专业",
+                                        "inherits_from": (
+                                            "继续执行上述第 1 条要求"
+                                        ),
+                                    },
+                                ],
+                                review_note=(
+                                    "模型误把条件继承写成专业范围继承。"
+                                ),
+                            )
+                        )
+                    else:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="condition-translation",
+                                major_names=["翻译专业"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "翻译专业",
+                                    }
+                                ],
+                                review_note="翻译语种规则。",
+                            )
+                        )
+                return {"units": results}
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(lines),
+                units,
+                ConditionOnlyReferenceModel(),
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        outcome = next(
+            item
+            for item in result.unit_outcomes
+            if item.unit_id == "rsu_condition_ref_2"
+        )
+        self.assertEqual(
+            outcome.disposition,
+            "RULE",
+            outcome.failure_message,
+        )
+        self.assertEqual(len(outcome.rules), 1, outcome)
+        self.assertEqual(
+            outcome.rules[0]["rule_key"],
+            "condition-business-english",
+            outcome.rules,
+        )
+        dependent = next(
+            (
+                candidate
+                for candidate in result.candidates
+                if candidate["normalized_rule"]["rule_key"]
+                == "condition-business-english"
+            ),
+            None,
+        )
+        self.assertIsNotNone(
+            dependent,
+            [
+                candidate["normalized_rule"]
+                for candidate in result.candidates
+            ],
+        )
+        rule = dependent["normalized_rule"]
+        self.assertEqual(dependent["compile_status"], "VALID")
+        self.assertEqual(rule["major_names"], ["商务英语"])
+        self.assertEqual(
+            [
+                item["relation"]
+                for item in rule["major_scope_items"]
+            ],
+            ["DIRECT"],
+        )
+        self.assertTrue(
+            any(
+                event.get("kind")
+                == "INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED"
+                for event in outcome.normalization_events
+            )
         )
 
     def test_v6_unresolved_and_cyclic_inheritance_need_review(
@@ -1915,7 +2081,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         missing = extract_with_direct_rules(
             (
                 "（二）外语语种要求",
-                "1.英语专业限招英语语种考生，并执行上述第 9 条要求。",
+                "1.英语专业限招英语语种考生，并执行上述第 9 条所列专业要求。",
                 "2.商务英语专业限招英语语种考生。",
             ),
             (
@@ -1938,8 +2104,8 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         cyclic = extract_with_direct_rules(
             (
                 "（二）外语语种要求",
-                "1.英语专业限招英语语种考生，并执行上述第 2 条要求。",
-                "2.商务英语专业限招英语语种考生，并执行上述第 1 条要求。",
+                "1.英语专业限招英语语种考生，并执行上述第 2 条所列专业要求。",
+                "2.商务英语专业限招英语语种考生，并执行上述第 1 条所列专业要求。",
             ),
             (
                 ("cycle-one", "英语"),
@@ -2102,7 +2268,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             (
                 "（二）外语语种要求",
                 "1.英语、翻译专业限招英语语种考生。",
-                "2.商务英语专业限招英语语种考生，并执行上述第 1 条要求。",
+                "2.商务英语专业限招英语语种考生，并执行上述第 1 条所列专业要求。",
             ),
             {
                 1: [
@@ -2132,7 +2298,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
             (
                 "（二）外语语种要求",
                 "1.英语专业限招英语语种考生。",
-                "2.英语、商务英语专业执行上述第 1 条语种要求。",
+                "2.英语、商务英语专业执行上述第 1 条所列专业语种要求。",
             ),
             {
                 1: [("conflict-base", "英语", "DIRECT")],
@@ -2152,7 +2318,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         cross_context = extract_case(
             (
                 "（二）外语语种要求",
-                "1.商务英语专业限招英语语种考生，并执行前述要求。",
+                "1.商务英语专业限招英语语种考生，并执行前述所列专业要求。",
             ),
             {
                 1: [
@@ -2602,7 +2768,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         lines = (
             "（二）外语语种要求",
             "1.英语专业限招英语语种考生。",
-            "2.商务英语专业执行上述第 1 条语种要求。",
+            "2.商务英语专业执行上述第 1 条所列专业语种要求。",
         )
         parent = "十、录取要求 > （二）外语语种要求"
         units = []

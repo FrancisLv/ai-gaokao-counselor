@@ -599,7 +599,7 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
         }
         eval_report = {
             "dataset_version": (
-                "charter-rule-extraction-hunan-2025-v0.10.0"
+                "charter-rule-extraction-hunan-2025-v0.10.1"
             ),
             "dataset_sha256": "d" * 64,
             "owner_status": "SIGNED_OFF",

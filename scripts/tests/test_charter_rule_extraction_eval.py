@@ -106,6 +106,12 @@ DATASET_V010_DRAFT = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.10.0-draft"
 )
+DATASET_V0101_DRAFT = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.10.1-draft"
+)
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
     ROOT
@@ -1484,7 +1490,7 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
             "data/golden/baselines/retrieval-hunan-2025-v0.4.0-draft.vector.real-pending-signoff.json",
         )
 
-    def test_v010_draft_inherits_v09_and_passes_fixture_contract(
+    def test_v010_draft_inherits_v09_and_remains_immutable(
         self,
     ) -> None:
         signed_v09 = MODULE.load_dataset(DATASET_V09)
@@ -1585,32 +1591,135 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
             original.pop("prompt_version")
             self.assertEqual(inherited, original, msg=case_id)
 
-        report = MODULE.evaluate_dataset(draft_v010)
-        self.assertEqual(report["failed_case_ids"], [])
-        self.assertEqual(report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
-        self.assertFalse(
-            report.get("authoritative_quality", False)
-        )
-        self.assertEqual(report["metrics"]["hard_recall"], 1.0)
-        self.assertEqual(report["metrics"]["high_risk_recall"], 1.0)
-        self.assertEqual(report["metrics"]["scope_accuracy"], 1.0)
+    def test_v0101_draft_separates_fixture_conflict_from_real_case(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V0101_DRAFT)
+        manifest = dataset.manifest
+
         self.assertEqual(
-            report["metrics"]["evidence_span_accuracy"],
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.10.1-draft",
+        )
+        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertTrue(manifest["immutable"])
+        self.assertEqual(manifest["case_count"], 52)
+        self.assertEqual(manifest["document_count"], 52)
+        self.assertEqual(
+            {
+                partition: sum(
+                    value == partition
+                    for value in manifest[
+                        "case_partitions"
+                    ].values()
+                )
+                for partition in ("DEBUG", "HOLDOUT")
+            },
+            {"DEBUG": 33, "HOLDOUT": 19},
+        )
+        by_id = {
+            case["case_id"]: case for case in dataset.cases
+        }
+        conflict = by_id["context-052-inheritance-conflict"]
+        condition = by_id["context-053-condition-reference"]
+        self.assertEqual(
+            conflict["evaluation_modes"],
+            ["FIXTURE"],
+        )
+        self.assertIn(
+            "上述第 1 条所列专业",
+            conflict["source_text"],
+        )
+        self.assertEqual(
+            condition["evaluation_modes"],
+            ["FIXTURE", "REAL_MODEL"],
+        )
+        self.assertEqual(
+            [
+                rule["major_names"]
+                for rule in condition["expected_rules"]
+            ],
+            [["英语"], ["商务英语"], ["翻译"]],
+        )
+
+        fixture_report = MODULE.evaluate_dataset(dataset)
+        self.assertEqual(fixture_report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
+        self.assertEqual(fixture_report["failed_case_ids"], [])
+        self.assertEqual(
+            fixture_report["evaluated_case_count"],
+            52,
+        )
+        self.assertEqual(
+            fixture_report["metrics"]["unit_closure_rate"],
             1.0,
         )
-        self.assertEqual(
-            report["clause_context_grouping_version"],
-            "complete-clause-context-v3",
+
+        real_report = MODULE.evaluate_dataset(
+            dataset,
+            evaluation_mode="REAL_MODEL",
         )
         self.assertEqual(
-            report["clause_context_summary"],
+            real_report["gate_status"],
+            "BLOCKED_PENDING_SIGNOFF",
+        )
+        self.assertEqual(real_report["failed_case_ids"], [])
+        self.assertEqual(
+            real_report["excluded_case_ids"],
+            ["context-052-inheritance-conflict"],
+        )
+        self.assertEqual(
+            real_report["evaluated_case_count"],
+            51,
+        )
+        self.assertEqual(
+            real_report["partition_case_counts"],
+            {"DEBUG": 32, "HOLDOUT": 19},
+        )
+        self.assertIn(
+            "context-053-condition-reference",
             {
-                "grouping_version": "complete-clause-context-v3",
-                "context_count": 67,
-                "size_fallback_count": 0,
-                "fallback_request_count": 0,
-                "fallback_failure_count": 0,
-                "oversized_context_count": 0,
+                result["case_id"]
+                for result in real_report["case_results"]
+            },
+        )
+
+    def test_evaluation_mode_filters_scripted_only_cases(self) -> None:
+        dataset = MODULE.load_dataset(DATASET_V010_DRAFT)
+        cases = [dict(case) for case in dataset.cases]
+        fixture_only_id = str(cases[0]["case_id"])
+        real_model_id = str(cases[1]["case_id"])
+        cases[0]["evaluation_modes"] = ["FIXTURE"]
+        cases[1]["evaluation_modes"] = [
+            "FIXTURE",
+            "REAL_MODEL",
+        ]
+
+        report = MODULE.evaluate_dataset(
+            replace(dataset, cases=tuple(cases)),
+            evaluation_mode="REAL_MODEL",
+        )
+
+        self.assertEqual(
+            report["evaluation_mode"],
+            "REAL_MODEL",
+        )
+        self.assertEqual(
+            report["excluded_case_ids"],
+            [fixture_only_id],
+        )
+        self.assertEqual(
+            report["evaluated_case_count"],
+            len(cases) - 1,
+        )
+        self.assertEqual(
+            report["case_results"][0]["case_id"],
+            real_model_id,
+        )
+        self.assertNotIn(
+            fixture_only_id,
+            {
+                result["case_id"]
+                for result in report["case_results"]
             },
         )
 
