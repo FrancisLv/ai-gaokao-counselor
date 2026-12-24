@@ -6867,4 +6867,104 @@ describe("charter rule review page", () => {
     });
     wrapper.unmount();
   });
+
+  it("shows exclusions for an explicit all-major rule", async () => {
+    const payload = reviewPayload() as any;
+    const candidate = payload.candidates[0];
+    const excludedNames = [
+      "公共事业管理",
+      "健康服务与管理",
+      "健康服务与管理(中外合作办学)",
+      "法学",
+      "养老服务管理",
+      "大数据管理与应用",
+      "知识产权",
+      "运动康复",
+      "医疗保险",
+    ];
+    payload.batch.candidate_count = 1;
+    payload.candidates = [candidate];
+    candidate.source_section = "第四章 录取规则 > 第十六条";
+    candidate.source_text =
+      "学校2025年招生专业中除公共事业管理、健康服务与管理等专业外，" +
+      "其余专业均不接收色盲色弱考生就读。";
+    candidate.rule_template_semantic = {
+      template_id: "rule_template_all_majors_except",
+      applicability_mode: "ALL_PLAN_PROVINCES",
+      applicable_provinces: [],
+      excluded_provinces: [],
+      source_scope_basis: "ALL_MAJORS_EXPLICIT",
+      source_major_names: [],
+      all_majors_explicit: true,
+    };
+    candidate.normalized_rule_json = JSON.stringify({
+      rule_key: "AHMU_2025_COLOR_VISION_RESTRICTION_color_weak",
+      rule_type: "PHYSICAL_RESTRICTION",
+      scope_basis: "ALL_MAJORS_EXPLICIT",
+      major_names: [],
+      major_scope_items: [
+        {
+          relation: "ALL_MAJORS",
+          source_name: "学校2025年招生",
+        },
+        ...excludedNames.map((sourceName) => ({
+          relation: "EXCLUDED",
+          source_name: sourceName,
+        })),
+      ],
+      expression: {
+        op: "EQ",
+        field: "physical_exam.color_vision",
+        value: "COLOR_WEAK",
+      },
+      reason_code: "COLOR_WEAK_RESTRICTED_MAJOR",
+    });
+    candidate.scope_compilation.scope_basis = "ALL_MAJORS_EXPLICIT";
+    candidate.scope_compilation.source_major_names = [];
+    candidate.scope_compilation.compiled_scope_status = "ALL_MAJORS";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const scope = wrapper.get(
+      '.charter-rule-statement [data-kind="scope"]',
+    );
+    expect(scope.text()).toContain("除以下专业外的全部招生专业");
+    expect(scope.text()).toContain("排除专业");
+    for (const name of excludedNames) {
+      expect(scope.text()).toContain(name);
+    }
+    expect(scope.text()).not.toContain("学校2025年招生");
+    wrapper.unmount();
+  });
 });

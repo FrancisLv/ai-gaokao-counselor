@@ -2867,6 +2867,7 @@ function candidateRulePresentation(
   const academicUnitNames = candidateAcademicUnitNames(candidate);
   const specialPlanNames = candidateSpecialPlanNames(candidate);
   const applicableProvinces = candidateApplicableProvinces(candidate);
+  const excludedNames = candidateStructuredScope(candidate).excluded;
   const scopeBasis =
     candidate.rule_template_semantic?.source_scope_basis ?? "";
   let scope = "当前规则未限定具体专业";
@@ -2880,7 +2881,9 @@ function candidateRulePresentation(
   } else if (specialPlanNames.length) {
     scope = `仅限${provinceScope}${specialPlanNames.join("、")}专业`;
   } else if (scopeBasis === "ALL_MAJORS_EXPLICIT") {
-    scope = "全部招生专业";
+    scope = excludedNames.length
+      ? "除以下专业外的全部招生专业"
+      : "全部招生专业";
   } else if (scopeBasis === "SPECIAL_PLAN") {
     scope = "特殊计划专业（计划名称待核对）";
   }
@@ -3257,7 +3260,7 @@ function candidateStructuredScope(
       continue;
     }
     if (relation === "ALL_MAJORS") {
-      appendUniqueName(direct, sourceName || "全部专业");
+      appendUniqueName(direct, "全部招生专业");
       continue;
     }
     if (relation === "EXCLUDED") {
@@ -5124,6 +5127,26 @@ function parseDiagnosticLocation(
                       ).inheritsFrom.join("；")
                     }}
                   </small>
+                </div>
+                <div
+                  v-else-if="
+                    candidateStructuredScope(candidate).excluded.length
+                  "
+                  class="charter-rule-scope-groups"
+                >
+                  <p>
+                    {{ candidateRulePresentation(candidate).scope }}
+                  </p>
+                  <div class="charter-rule-scope-group">
+                    <span>排除专业</span>
+                    <p>
+                      {{
+                        candidateStructuredScope(candidate).excluded.join(
+                          "、",
+                        )
+                      }}
+                    </p>
+                  </div>
                 </div>
                 <p v-else>
                   {{ candidateRulePresentation(candidate).scope }}

@@ -43,7 +43,11 @@ def merge_canonical_scope_items(
             continue
         relation = str(raw_item.get("relation") or "").strip()
         observed_name = str(raw_item.get("source_name") or "").strip()
-        source_name = canonical_major_name(observed_name)
+        source_name = (
+            "所有专业"
+            if relation == "ALL_MAJORS"
+            else canonical_major_name(observed_name)
+        )
         if not relation or not source_name:
             continue
         inherits_from = str(raw_item.get("inherits_from") or "").strip()

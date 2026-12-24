@@ -98,6 +98,32 @@ class CharterMajorNameTests(unittest.TestCase):
 
         self.assertEqual(len(items), 2)
 
+    def test_all_majors_scope_uses_stable_source_name(self) -> None:
+        items = merge_canonical_scope_items(
+            [
+                {
+                    "relation": "ALL_MAJORS",
+                    "source_name": "学校2025年招生专业",
+                    "proposer": "LLM",
+                    "evidence": [],
+                },
+                {
+                    "relation": "ALL_MAJORS",
+                    "source_name": "所有专业",
+                    "proposer": "DETERMINISTIC",
+                    "evidence": [],
+                },
+            ]
+        )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source_name"], "所有专业")
+        self.assertEqual(items[0]["proposer"], "HYBRID")
+        self.assertEqual(
+            items[0]["observed_names"],
+            ["学校2025年招生专业", "所有专业"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
