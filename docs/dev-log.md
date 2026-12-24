@@ -15210,5 +15210,10 @@ Prompt v14` 不变，不改历史批次、检查点、证明或 ACTIVE policy，
   条件、预筛与主模型共享上下文、检查点恢复、超长降级和重抽冻结上下文。
 - Python 全量 706 项通过（35 项真实库测试因未配置测试 DSN 跳过）；Go
   `make build check test` 全部通过；`git diff --check` 通过。
-- 本票未执行数据库迁移、配置 release 发布或 v6 策略激活；v15 已进入配置 seed 路径，
-  实际新 release、影子评测和启用按 #131–#133 的证明门禁执行。
+- 从 `rel_charter_extract_2025_v31` 无损复制并发布
+  `rel_charter_extract_2025_v32`：Prompt 27、Schema 14、角色路由 6、模型白名单 2、
+  地区目录 1、画像字段 32；主抽取和重抽 Prompt v15 均为 `ACTIVE`。
+- v31 继续保持 `PUBLISHED` 且未被修改；当前 ACTIVE 策略仍为
+  `rule_extract_2025_c4_clause_context_v5_enabled_20261224`，未因本票激活 v6。
+- 本票未执行数据库表结构迁移；影子评测、真实评测和 v6 启用按 #131–#133 的证明门禁
+  执行。
