@@ -1645,6 +1645,14 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                 for evidence in inherited["evidence"]
             )
         )
+        self.assertTrue(
+            any(
+                evidence.get("source_unit_id")
+                == dependent["source_unit_id"]
+                and evidence.get("quote") == "上述第 1 条"
+                for evidence in dependent_rule["evidence"]
+            )
+        )
         self.assertEqual(excluded["relation"], "EXCLUDED")
         self.assertEqual(excluded["proposer"], "LLM")
         self.assertTrue(excluded["evidence"])

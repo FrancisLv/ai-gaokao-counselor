@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import psycopg
@@ -48,6 +48,7 @@ from charter_rule_policy_store import (
     supersede_active_policy,
 )
 from charter_rule_rollout_evidence import (
+    valid_clause_context_audit,
     verify_persisted_eval_attestation,
     verify_persisted_shadow_attestation,
 )
@@ -72,6 +73,80 @@ SOURCE_UNIT_V5_ROLLBACK_PROMPT_VERSION = (
     CLAUSE_CONTEXT_PROMPT_VERSION_V14
 )
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+@dataclass(frozen=True)
+class _PolicyConfig:
+    extraction_version: str = "legacy-v1"
+    prompt_version: str = "v1"
+    schema_version: str = "v1"
+    unitization_version: str = UNITIZATION_VERSION
+    hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION
+    batch_concurrency: int = 1
+    clause_context_max_input_chars: int = (
+        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+    )
+    model_id: str = ""
+    extraction_skill_sha256: str = "0" * 64
+    prefilter_mode: str = PREFILTER_MODE_DISABLED
+    prefilter_prompt_version: str = ""
+    prefilter_schema_version: str = ""
+    prefilter_route_version: str = ""
+    prefilter_attestation_id: str = ""
+    prefilter_max_units_per_request: int = 12
+    prefilter_repack_enabled: bool = False
+
+    @classmethod
+    def from_policy(
+        cls,
+        policy: Mapping[str, Any],
+    ) -> "_PolicyConfig":
+        return cls(
+            extraction_version=str(
+                policy.get("extraction_version") or "legacy-v1"
+            ),
+            prompt_version=str(policy.get("prompt_version") or "v1"),
+            schema_version=str(policy.get("schema_version") or "v1"),
+            unitization_version=str(
+                policy.get("unitization_version") or UNITIZATION_VERSION
+            ),
+            hard_cue_inventory_version=str(
+                policy.get("hard_cue_inventory_version")
+                or HARD_CUE_INVENTORY_VERSION
+            ),
+            batch_concurrency=int(
+                policy.get("batch_concurrency") or 1
+            ),
+            clause_context_max_input_chars=int(
+                policy.get("clause_context_max_input_chars")
+                or CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+            ),
+            model_id=str(policy.get("model_id") or ""),
+            extraction_skill_sha256=str(
+                policy.get("extraction_skill_sha256") or "0" * 64
+            ),
+            prefilter_mode=str(
+                policy.get("prefilter_mode") or PREFILTER_MODE_DISABLED
+            ),
+            prefilter_prompt_version=str(
+                policy.get("prefilter_prompt_version") or ""
+            ),
+            prefilter_schema_version=str(
+                policy.get("prefilter_schema_version") or ""
+            ),
+            prefilter_route_version=str(
+                policy.get("prefilter_route_version") or ""
+            ),
+            prefilter_attestation_id=str(
+                policy.get("prefilter_attestation_id") or ""
+            ),
+            prefilter_max_units_per_request=int(
+                policy.get("prefilter_max_units_per_request") or 12
+            ),
+            prefilter_repack_enabled=bool(
+                policy.get("prefilter_repack_enabled", False)
+            ),
+        )
 
 
 def _sha256_json(value: Any) -> str:
@@ -692,24 +767,6 @@ def _shadow_model_evidence_blockers(
     return blockers
 
 
-def _valid_clause_context_audit(value: Any) -> bool:
-    audit = value if isinstance(value, Mapping) else {}
-    context_count = int(audit.get("context_count") or 0)
-    source_unit_count = int(audit.get("source_unit_count") or 0)
-    covered_unit_count = int(
-        audit.get("covered_unit_count") or 0
-    )
-    return (
-        audit.get("mapping_available") is True
-        and audit.get("valid") is True
-        and context_count > 0
-        and source_unit_count > 0
-        and covered_unit_count == source_unit_count
-        and not audit.get("uncovered_unit_ids")
-        and not audit.get("duplicate_assignment_unit_ids")
-    )
-
-
 def _shadow_quality_clause_blockers(
     evidence: Mapping[str, Any],
     extraction_version: str,
@@ -746,13 +803,13 @@ def _shadow_quality_clause_blockers(
         or evidence.get("shadow_batch_status") != "REVIEW_READY"
     ):
         blockers.append("COMPLETE_CONTEXT_SHADOW_BATCH_NOT_READY")
-    if not _valid_clause_context_audit(
+    if not valid_clause_context_audit(
         evidence.get("shadow_clause_context_audit")
     ):
         blockers.append("COMPLETE_CONTEXT_SHADOW_CONTEXT_AUDIT_INVALID")
     if (
         extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6
-        and not _valid_clause_context_audit(
+        and not valid_clause_context_audit(
             evidence.get("shadow_baseline_clause_context_audit")
         )
     ):
@@ -1187,7 +1244,7 @@ def _policy_payload(
     *,
     policy_version: str,
     mode: str,
-    extraction_version: str,
+    policy_config: _PolicyConfig,
     activated_by: str,
     predecessor_policy_version: str,
     eval_run_identity: Mapping[str, Any],
@@ -1195,23 +1252,6 @@ def _policy_payload(
     eval_dataset_sha256: str,
     shadow_batch_id: str,
     shadow_review_sha256: str,
-    prompt_version: str = "v1",
-    schema_version: str = "v1",
-    unitization_version: str = UNITIZATION_VERSION,
-    hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
-    batch_concurrency: int = 1,
-    clause_context_max_input_chars: int = (
-        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
-    ),
-    model_id: str = "",
-    extraction_skill_sha256: str = "0" * 64,
-    prefilter_mode: str = PREFILTER_MODE_DISABLED,
-    prefilter_prompt_version: str = "",
-    prefilter_schema_version: str = "",
-    prefilter_route_version: str = "",
-    prefilter_attestation_id: str = "",
-    prefilter_max_units_per_request: int = 12,
-    prefilter_repack_enabled: bool = False,
 ) -> dict[str, Any]:
     if mode not in ROLLOUT_MODES:
         raise ValueError(
@@ -1220,34 +1260,34 @@ def _policy_payload(
     if not policy_version.strip() or not activated_by.strip():
         raise ValueError("CHARTER_RULE_ROLLOUT_IDENTITY_MISSING")
     validated_concurrency = validate_batch_concurrency(
-        batch_concurrency
+        policy_config.batch_concurrency
     )
     normalized_prefilter_mode = validate_prefilter_mode(
-        prefilter_mode
+        policy_config.prefilter_mode
     )
-    if not 1 <= prefilter_max_units_per_request <= 64:
+    if not 1 <= policy_config.prefilter_max_units_per_request <= 64:
         raise ValueError(
             "CHARTER_RULE_PREFILTER_MAX_UNITS_INVALID"
         )
     normalized_clause_context_max_input_chars = (
         normalize_clause_context_max_input_chars(
-            clause_context_max_input_chars,
+            policy_config.clause_context_max_input_chars,
             error_code=(
                 "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
             ),
         )
     )
     if normalized_prefilter_mode != PREFILTER_MODE_DISABLED and not (
-        prefilter_prompt_version
-        and prefilter_schema_version
-        and prefilter_route_version
+        policy_config.prefilter_prompt_version
+        and policy_config.prefilter_schema_version
+        and policy_config.prefilter_route_version
     ):
         raise ValueError(
             "CHARTER_RULE_PREFILTER_POLICY_VERSION_MISSING"
         )
     if (
         normalized_prefilter_mode == PREFILTER_MODE_ENABLED
-        and not prefilter_attestation_id.strip()
+        and not policy_config.prefilter_attestation_id.strip()
     ):
         raise ValueError(
             "CHARTER_RULE_PREFILTER_ATTESTATION_ID_MISSING"
@@ -1255,31 +1295,41 @@ def _policy_payload(
     return {
         "policy_version": policy_version,
         "mode": mode,
-        "extraction_version": extraction_version,
-        "prompt_version": prompt_version,
-        "schema_version": schema_version,
-        "unitization_version": unitization_version,
-        "hard_cue_inventory_version": hard_cue_inventory_version,
+        "extraction_version": policy_config.extraction_version,
+        "prompt_version": policy_config.prompt_version,
+        "schema_version": policy_config.schema_version,
+        "unitization_version": policy_config.unitization_version,
+        "hard_cue_inventory_version": (
+            policy_config.hard_cue_inventory_version
+        ),
         "batch_concurrency": validated_concurrency,
         "clause_context_max_input_chars": (
             normalized_clause_context_max_input_chars
         ),
-        "model_id": model_id,
-        "extraction_skill_sha256": extraction_skill_sha256,
+        "model_id": policy_config.model_id,
+        "extraction_skill_sha256": (
+            policy_config.extraction_skill_sha256
+        ),
         "prefilter_mode": normalized_prefilter_mode,
-        "prefilter_prompt_version": prefilter_prompt_version,
-        "prefilter_schema_version": prefilter_schema_version,
-        "prefilter_route_version": prefilter_route_version,
+        "prefilter_prompt_version": (
+            policy_config.prefilter_prompt_version
+        ),
+        "prefilter_schema_version": (
+            policy_config.prefilter_schema_version
+        ),
+        "prefilter_route_version": (
+            policy_config.prefilter_route_version
+        ),
         "prefilter_attestation_id": (
-            prefilter_attestation_id.strip()
+            policy_config.prefilter_attestation_id.strip()
             if normalized_prefilter_mode == PREFILTER_MODE_ENABLED
             else None
         ),
         "prefilter_max_units_per_request": int(
-            prefilter_max_units_per_request
+            policy_config.prefilter_max_units_per_request
         ),
         "prefilter_repack_enabled": bool(
-            prefilter_repack_enabled
+            policy_config.prefilter_repack_enabled
         ),
         "activated_by": activated_by,
         "eval_run_identity": dict(eval_run_identity),
@@ -1297,19 +1347,9 @@ def _policy_payload(
 def _validate_complete_clause_context_policy_request(
     *,
     mode: str,
-    extraction_version: str,
-    prompt_version: str,
-    schema_version: str,
-    unitization_version: str,
-    hard_cue_inventory_version: str,
-    model_id: str,
-    extraction_skill_sha256: str,
-    prefilter_mode: str,
-    prefilter_prompt_version: str,
-    prefilter_schema_version: str,
-    prefilter_route_version: str,
-    prefilter_attestation_id: str,
+    config: _PolicyConfig,
 ) -> None:
+    extraction_version = config.extraction_version
     if (
         mode != "SOURCE_UNIT"
         or extraction_version
@@ -1319,45 +1359,45 @@ def _validate_complete_clause_context_policy_request(
             "CHARTER_RULE_COMPLETE_CONTEXT_POLICY_VERSION_INVALID"
         )
     if (
-        prompt_version
+        config.prompt_version
         != clause_context_prompt_version_for(extraction_version)
-        or schema_version != CLAUSE_CONTEXT_SCHEMA_VERSION
-        or unitization_version != UNITIZATION_VERSION
-        or hard_cue_inventory_version
+        or config.schema_version != CLAUSE_CONTEXT_SCHEMA_VERSION
+        or config.unitization_version != UNITIZATION_VERSION
+        or config.hard_cue_inventory_version
         != HARD_CUE_INVENTORY_VERSION
     ):
         raise ValueError(
             "CHARTER_RULE_COMPLETE_CONTEXT_POLICY_CONTRACT_INVALID"
         )
-    if not str(model_id or "").strip():
+    if not str(config.model_id or "").strip():
         raise ValueError(
             "CHARTER_RULE_COMPLETE_CONTEXT_MODEL_ID_MISSING"
         )
     if (
         extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6
         and not _valid_extraction_skill_sha256(
-            extraction_skill_sha256
+            config.extraction_skill_sha256
         )
     ):
         raise ValueError(
             "CHARTER_RULE_COMPLETE_CONTEXT_SKILL_IDENTITY_INVALID"
         )
-    if prefilter_mode != PREFILTER_MODE_ENABLED:
+    if config.prefilter_mode != PREFILTER_MODE_ENABLED:
         raise ValueError(
             "CHARTER_RULE_COMPLETE_CONTEXT_PREFILTER_NOT_ENABLED"
         )
     if (
-        prefilter_prompt_version
+        config.prefilter_prompt_version
         != RULE_PREFILTER_PROMPT_VERSION_V5
-        or prefilter_schema_version
+        or config.prefilter_schema_version
         != RULE_PREFILTER_SCHEMA_VERSION_V2
-        or prefilter_route_version
+        or config.prefilter_route_version
         != RULE_PREFILTER_ROUTE_VERSION
     ):
         raise ValueError(
             "CHARTER_RULE_COMPLETE_CONTEXT_PREFILTER_CONTRACT_INVALID"
         )
-    if not str(prefilter_attestation_id or "").strip():
+    if not str(config.prefilter_attestation_id or "").strip():
         raise ValueError(
             "CHARTER_RULE_COMPLETE_CONTEXT_PREFILTER_PROOF_MISSING"
         )
@@ -1365,23 +1405,23 @@ def _validate_complete_clause_context_policy_request(
 
 def _prefilter_gate_evidence(
     *,
-    prefilter_mode: str,
-    prefilter_prompt_version: str,
-    prefilter_schema_version: str,
-    prefilter_route_version: str,
-    prefilter_attestation_id: str,
+    config: _PolicyConfig,
     prefilter_activation_status: str,
 ) -> dict[str, Any]:
     return {
-        "policy_prefilter_mode": prefilter_mode,
+        "policy_prefilter_mode": config.prefilter_mode,
         "policy_prefilter_prompt_version": (
-            prefilter_prompt_version
+            config.prefilter_prompt_version
         ),
         "policy_prefilter_schema_version": (
-            prefilter_schema_version
+            config.prefilter_schema_version
         ),
-        "policy_prefilter_route_version": prefilter_route_version,
-        "prefilter_attestation_id": prefilter_attestation_id,
+        "policy_prefilter_route_version": (
+            config.prefilter_route_version
+        ),
+        "prefilter_attestation_id": (
+            config.prefilter_attestation_id
+        ),
         "prefilter_activation_status": (
             prefilter_activation_status
         ),
@@ -1390,60 +1430,53 @@ def _prefilter_gate_evidence(
 
 def _candidate_clause_context_evidence(
     *,
-    extraction_version: str,
-    prompt_version: str,
-    schema_version: str,
-    unitization_version: str,
-    hard_cue_inventory_version: str,
-    clause_context_max_input_chars: int,
-    model_id: str,
-    extraction_skill_sha256: str,
-    prefilter_mode: str,
-    prefilter_prompt_version: str,
-    prefilter_schema_version: str,
-    prefilter_route_version: str,
-    prefilter_attestation_id: str,
+    config: _PolicyConfig,
     config_release_id: str = "",
 ) -> dict[str, Any]:
+    extraction_version = config.extraction_version
     candidate = {
         "candidate_extraction_version": extraction_version,
-        "candidate_prompt_version": prompt_version,
+        "candidate_prompt_version": config.prompt_version,
         "candidate_schema_key": (
             CLAUSE_CONTEXT_SCHEMA_KEY
             if extraction_version
             in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
             else ""
         ),
-        "candidate_schema_version": schema_version,
+        "candidate_schema_version": config.schema_version,
         "candidate_clause_context_grouping_version": (
             clause_context_grouping_version_for(extraction_version)
             if extraction_version
             in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
             else ""
         ),
-        "candidate_unitization_version": unitization_version,
+        "candidate_unitization_version": (
+            config.unitization_version
+        ),
         "candidate_hard_cue_inventory_version": (
-            hard_cue_inventory_version
+            config.hard_cue_inventory_version
         ),
         "candidate_clause_context_max_input_chars": int(
-            clause_context_max_input_chars
+            config.clause_context_max_input_chars
         ),
-        "candidate_model_id": str(model_id or "").strip(),
-        "candidate_extraction_skill_sha256": str(
-            extraction_skill_sha256 or ""
+        "candidate_model_id": str(
+            config.model_id or ""
         ).strip(),
-        "candidate_prefilter_mode": prefilter_mode,
+        "candidate_extraction_skill_sha256": str(
+            config.extraction_skill_sha256 or ""
+        ).strip(),
+        "candidate_prefilter_mode": config.prefilter_mode,
         "candidate_prefilter_prompt_version": (
-            prefilter_prompt_version
+            config.prefilter_prompt_version
         ),
         "candidate_prefilter_schema_version": (
-            prefilter_schema_version
+            config.prefilter_schema_version
         ),
         "candidate_prefilter_route_version": (
-            prefilter_route_version
+            config.prefilter_route_version
         ),
         "candidate_prefilter_attestation_id": (
-            prefilter_attestation_id
+            config.prefilter_attestation_id
         ),
     }
     if str(config_release_id or "").strip():
@@ -1457,42 +1490,41 @@ def _prepare_activation_policy_context(
     dsn: str,
     *,
     mode: str,
-    extraction_version: str = "",
+    config: _PolicyConfig,
     evidence: Mapping[str, Any],
     eval_run_identity: Mapping[str, Any],
-    prompt_version: str = "v1",
-    schema_version: str = "v1",
-    unitization_version: str = UNITIZATION_VERSION,
-    hard_cue_inventory_version: str = HARD_CUE_INVENTORY_VERSION,
-    clause_context_max_input_chars: int = (
-        CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
-    ),
-    model_id: str = "",
-    extraction_skill_sha256: str = "0" * 64,
-    prefilter_mode: str = PREFILTER_MODE_DISABLED,
-    prefilter_prompt_version: str = "",
-    prefilter_schema_version: str = "",
-    prefilter_route_version: str = "",
-    prefilter_attestation_id: str = "",
 ) -> dict[str, Any]:
     normalized_mode = str(mode or "").strip().upper()
     normalized_prefilter_mode = validate_prefilter_mode(
-        prefilter_mode
+        config.prefilter_mode
     )
     normalized_clause_context_max_input_chars = (
         normalize_clause_context_max_input_chars(
-            clause_context_max_input_chars,
+            config.clause_context_max_input_chars,
             error_code=(
                 "CHARTER_RULE_CLAUSE_CONTEXT_MAX_INPUT_INVALID"
             ),
         )
     )
     requested_extraction_version = str(
-        extraction_version or ""
+        config.extraction_version or ""
     ).strip()
     resolved_extraction_version = (
         requested_extraction_version
         or new_batch_versions(normalized_mode)["formal"]
+    )
+    normalized_config = replace(
+        config,
+        extraction_version=resolved_extraction_version,
+        clause_context_max_input_chars=(
+            normalized_clause_context_max_input_chars
+        ),
+        prefilter_mode=normalized_prefilter_mode,
+        prefilter_attestation_id=(
+            config.prefilter_attestation_id.strip()
+            if normalized_prefilter_mode != PREFILTER_MODE_DISABLED
+            else ""
+        ),
     )
     if normalized_mode == "SOURCE_UNIT":
         if (
@@ -1514,18 +1546,7 @@ def _prepare_activation_policy_context(
     if is_complete_clause_context:
         _validate_complete_clause_context_policy_request(
             mode=normalized_mode,
-            extraction_version=resolved_extraction_version,
-            prompt_version=prompt_version,
-            schema_version=schema_version,
-            unitization_version=unitization_version,
-            hard_cue_inventory_version=hard_cue_inventory_version,
-            model_id=model_id,
-            extraction_skill_sha256=extraction_skill_sha256,
-            prefilter_mode=normalized_prefilter_mode,
-            prefilter_prompt_version=prefilter_prompt_version,
-            prefilter_schema_version=prefilter_schema_version,
-            prefilter_route_version=prefilter_route_version,
-            prefilter_attestation_id=prefilter_attestation_id,
+            config=normalized_config,
         )
     prefilter_activation_status = "NOT_REQUIRED"
     if normalized_prefilter_mode == PREFILTER_MODE_ENABLED:
@@ -1533,17 +1554,25 @@ def _prepare_activation_policy_context(
         if is_complete_clause_context:
             validation_kwargs[
                 "hard_cue_inventory_version"
-            ] = hard_cue_inventory_version
+            ] = normalized_config.hard_cue_inventory_version
             validation_kwargs["extraction_version"] = (
-                resolved_extraction_version
+                normalized_config.extraction_version
             )
         gate = validate_prefilter_policy_activation(
             dsn,
             prefilter_mode=normalized_prefilter_mode,
-            attestation_id=prefilter_attestation_id,
-            prompt_version=prefilter_prompt_version,
-            schema_version=prefilter_schema_version,
-            route_version=prefilter_route_version,
+            attestation_id=(
+                normalized_config.prefilter_attestation_id
+            ),
+            prompt_version=(
+                normalized_config.prefilter_prompt_version
+            ),
+            schema_version=(
+                normalized_config.prefilter_schema_version
+            ),
+            route_version=(
+                normalized_config.prefilter_route_version
+            ),
             **validation_kwargs,
         )
         if gate["status"] != "PASS":
@@ -1553,32 +1582,14 @@ def _prepare_activation_policy_context(
             )
         prefilter_activation_status = str(gate["status"])
     candidate_evidence = _candidate_clause_context_evidence(
-        extraction_version=resolved_extraction_version,
-        prompt_version=prompt_version,
-        schema_version=schema_version,
-        unitization_version=unitization_version,
-        hard_cue_inventory_version=hard_cue_inventory_version,
-        clause_context_max_input_chars=(
-            normalized_clause_context_max_input_chars
-        ),
-        model_id=model_id,
-        extraction_skill_sha256=extraction_skill_sha256,
-        prefilter_mode=normalized_prefilter_mode,
-        prefilter_prompt_version=prefilter_prompt_version,
-        prefilter_schema_version=prefilter_schema_version,
-        prefilter_route_version=prefilter_route_version,
-        prefilter_attestation_id=prefilter_attestation_id,
+        config=normalized_config,
         config_release_id=str(
             eval_run_identity.get("config_release_id") or ""
         ),
     )
     candidate_evidence.update(
         _prefilter_gate_evidence(
-            prefilter_mode=normalized_prefilter_mode,
-            prefilter_prompt_version=prefilter_prompt_version,
-            prefilter_schema_version=prefilter_schema_version,
-            prefilter_route_version=prefilter_route_version,
-            prefilter_attestation_id=prefilter_attestation_id,
+            config=normalized_config,
             prefilter_activation_status=(
                 prefilter_activation_status
             ),
@@ -1602,6 +1613,7 @@ def _prepare_activation_policy_context(
         "normalized_mode": normalized_mode,
         "normalized_prefilter_mode": normalized_prefilter_mode,
         "resolved_extraction_version": resolved_extraction_version,
+        "policy_config": normalized_config,
         "candidate_evidence": candidate_evidence,
     }
 
@@ -1679,28 +1691,13 @@ def _insert_activated_policy(
     *,
     policy_version: str,
     mode: str,
-    extraction_version: str,
+    policy_config: _PolicyConfig,
     activated_by: str,
     eval_run_identity: Mapping[str, Any],
     eval_dataset_version: str,
     eval_dataset_sha256: str,
     shadow_batch_id: str,
     shadow_review_sha256: str,
-    prompt_version: str,
-    schema_version: str,
-    unitization_version: str,
-    hard_cue_inventory_version: str,
-    batch_concurrency: int,
-    clause_context_max_input_chars: int,
-    model_id: str,
-    extraction_skill_sha256: str,
-    prefilter_mode: str,
-    prefilter_prompt_version: str,
-    prefilter_schema_version: str,
-    prefilter_route_version: str,
-    prefilter_attestation_id: str,
-    prefilter_max_units_per_request: int,
-    prefilter_repack_enabled: bool,
 ) -> dict[str, Any]:
     current = load_active_policy_row(conn, for_update=True)
     predecessor = str(current["policy_version"]) if current else ""
@@ -1709,7 +1706,7 @@ def _insert_activated_policy(
     payload = _policy_payload(
         policy_version=policy_version,
         mode=mode,
-        extraction_version=extraction_version,
+        policy_config=policy_config,
         activated_by=activated_by,
         predecessor_policy_version=predecessor,
         eval_run_identity=eval_run_identity,
@@ -1717,23 +1714,6 @@ def _insert_activated_policy(
         eval_dataset_sha256=eval_dataset_sha256,
         shadow_batch_id=shadow_batch_id,
         shadow_review_sha256=shadow_review_sha256,
-        prompt_version=prompt_version,
-        schema_version=schema_version,
-        unitization_version=unitization_version,
-        hard_cue_inventory_version=hard_cue_inventory_version,
-        batch_concurrency=batch_concurrency,
-        clause_context_max_input_chars=clause_context_max_input_chars,
-        model_id=model_id,
-        extraction_skill_sha256=extraction_skill_sha256,
-        prefilter_mode=prefilter_mode,
-        prefilter_prompt_version=prefilter_prompt_version,
-        prefilter_schema_version=prefilter_schema_version,
-        prefilter_route_version=prefilter_route_version,
-        prefilter_attestation_id=prefilter_attestation_id,
-        prefilter_max_units_per_request=(
-            prefilter_max_units_per_request
-        ),
-        prefilter_repack_enabled=prefilter_repack_enabled,
     )
     insert_policy_row(conn, payload)
     conn.commit()
@@ -1771,16 +1751,13 @@ def activate_rollout_policy(
     prefilter_max_units_per_request: int = 12,
     prefilter_repack_enabled: bool = False,
 ) -> dict[str, Any]:
-    context = _prepare_activation_policy_context(
-        dsn,
-        mode=mode,
+    policy_config = _PolicyConfig(
         extraction_version=extraction_version,
-        evidence=evidence,
-        eval_run_identity=eval_run_identity,
         prompt_version=prompt_version,
         schema_version=schema_version,
         unitization_version=unitization_version,
         hard_cue_inventory_version=hard_cue_inventory_version,
+        batch_concurrency=batch_concurrency,
         clause_context_max_input_chars=(
             clause_context_max_input_chars
         ),
@@ -1791,11 +1768,23 @@ def activate_rollout_policy(
         prefilter_schema_version=prefilter_schema_version,
         prefilter_route_version=prefilter_route_version,
         prefilter_attestation_id=prefilter_attestation_id,
+        prefilter_max_units_per_request=(
+            prefilter_max_units_per_request
+        ),
+        prefilter_repack_enabled=prefilter_repack_enabled,
+    )
+    context = _prepare_activation_policy_context(
+        dsn,
+        mode=mode,
+        config=policy_config,
+        evidence=evidence,
+        eval_run_identity=eval_run_identity,
     )
     normalized_mode = str(context["normalized_mode"])
     resolved_extraction_version = str(
         context["resolved_extraction_version"]
     )
+    policy_config = context["policy_config"]
     candidate_evidence = dict(context["candidate_evidence"])
     with psycopg.connect(
         dsn,
@@ -1817,33 +1806,14 @@ def activate_rollout_policy(
         return _insert_activated_policy(
             conn,
             policy_version=policy_version,
-            mode=mode,
-            extraction_version=resolved_extraction_version,
+            mode=normalized_mode,
+            policy_config=policy_config,
             activated_by=activated_by,
             eval_run_identity=eval_run_identity,
             eval_dataset_version=eval_dataset_version,
             eval_dataset_sha256=eval_dataset_sha256,
             shadow_batch_id=shadow_batch_id,
             shadow_review_sha256=shadow_review_sha256,
-            prompt_version=prompt_version,
-            schema_version=schema_version,
-            unitization_version=unitization_version,
-            hard_cue_inventory_version=hard_cue_inventory_version,
-            batch_concurrency=batch_concurrency,
-            clause_context_max_input_chars=(
-                clause_context_max_input_chars
-            ),
-            model_id=model_id,
-            extraction_skill_sha256=extraction_skill_sha256,
-            prefilter_mode=prefilter_mode,
-            prefilter_prompt_version=prefilter_prompt_version,
-            prefilter_schema_version=prefilter_schema_version,
-            prefilter_route_version=prefilter_route_version,
-            prefilter_attestation_id=prefilter_attestation_id,
-            prefilter_max_units_per_request=(
-                prefilter_max_units_per_request
-            ),
-            prefilter_repack_enabled=prefilter_repack_enabled,
         )
 
 
@@ -1856,10 +1826,11 @@ def rollback_policy(
 ) -> dict[str, Any]:
     if not reason.strip():
         raise ValueError("CHARTER_RULE_ROLLOUT_ROLLBACK_REASON_REQUIRED")
+    policy_config = _PolicyConfig(extraction_version="legacy-v1")
     return _policy_payload(
         policy_version=policy_version,
         mode="LEGACY",
-        extraction_version="legacy-v1",
+        policy_config=policy_config,
         activated_by=activated_by,
         predecessor_policy_version=previous_policy_version,
         eval_run_identity={
@@ -1883,7 +1854,6 @@ def rollback_to_source_unit_v4_policy(
 ) -> dict[str, Any]:
     if not reason.strip():
         raise ValueError("CHARTER_RULE_ROLLOUT_ROLLBACK_REASON_REQUIRED")
-    overrides: dict[str, Any] = {}
     if source_policy is not None:
         source = dict(source_policy)
         if (
@@ -1894,57 +1864,24 @@ def rollback_to_source_unit_v4_policy(
             raise ValueError(
                 "CHARTER_RULE_ROLLOUT_V4_ROLLBACK_SOURCE_INVALID"
             )
-        for key in (
-            "prompt_version",
-            "schema_version",
-            "unitization_version",
-            "hard_cue_inventory_version",
-            "batch_concurrency",
-            "clause_context_max_input_chars",
-            "model_id",
-            "extraction_skill_sha256",
-            "prefilter_mode",
-            "prefilter_prompt_version",
-            "prefilter_schema_version",
-            "prefilter_route_version",
-            "prefilter_attestation_id",
-            "prefilter_max_units_per_request",
-            "prefilter_repack_enabled",
-        ):
-            if key in source:
-                overrides[key] = source[key]
+        policy_config = replace(
+            _PolicyConfig.from_policy(source),
+            extraction_version=(
+                SOURCE_UNIT_V4_ROLLBACK_EXTRACTION_VERSION
+            ),
+        )
     else:
-        overrides.update(
-            {
-                "prompt_version": (
-                    SOURCE_UNIT_V4_PROMPT_VERSION
-                ),
-                "schema_version": "v1",
-                "unitization_version": UNITIZATION_VERSION,
-                "hard_cue_inventory_version": (
-                    HARD_CUE_INVENTORY_VERSION
-                ),
-                "batch_concurrency": 1,
-                "clause_context_max_input_chars": (
-                    CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
-                ),
-                "model_id": "",
-                "extraction_skill_sha256": "0" * 64,
-                "prefilter_mode": PREFILTER_MODE_DISABLED,
-                "prefilter_prompt_version": "",
-                "prefilter_schema_version": "",
-                "prefilter_route_version": "",
-                "prefilter_attestation_id": "",
-                "prefilter_max_units_per_request": 12,
-                "prefilter_repack_enabled": False,
-            }
+        policy_config = _PolicyConfig(
+            extraction_version=(
+                SOURCE_UNIT_V4_ROLLBACK_EXTRACTION_VERSION
+            ),
+            prompt_version=SOURCE_UNIT_V4_PROMPT_VERSION,
+            schema_version="v1",
         )
     return _policy_payload(
         policy_version=policy_version,
         mode="SOURCE_UNIT",
-        extraction_version=(
-            SOURCE_UNIT_V4_ROLLBACK_EXTRACTION_VERSION
-        ),
+        policy_config=policy_config,
         activated_by=activated_by,
         predecessor_policy_version=previous_policy_version,
         eval_run_identity={
@@ -1963,7 +1900,6 @@ def rollback_to_source_unit_v4_policy(
         eval_dataset_sha256="0" * 64,
         shadow_batch_id="",
         shadow_review_sha256="",
-        **overrides,
     )
 
 
@@ -1977,7 +1913,6 @@ def rollback_to_source_unit_v5_policy(
 ) -> dict[str, Any]:
     if not reason.strip():
         raise ValueError("CHARTER_RULE_ROLLOUT_ROLLBACK_REASON_REQUIRED")
-    overrides: dict[str, Any] = {}
     if source_policy is not None:
         source = dict(source_policy)
         if (
@@ -1988,57 +1923,26 @@ def rollback_to_source_unit_v5_policy(
             raise ValueError(
                 "CHARTER_RULE_ROLLOUT_V5_ROLLBACK_SOURCE_INVALID"
             )
-        for key in (
-            "prompt_version",
-            "schema_version",
-            "unitization_version",
-            "hard_cue_inventory_version",
-            "batch_concurrency",
-            "clause_context_max_input_chars",
-            "model_id",
-            "extraction_skill_sha256",
-            "prefilter_mode",
-            "prefilter_prompt_version",
-            "prefilter_schema_version",
-            "prefilter_route_version",
-            "prefilter_attestation_id",
-            "prefilter_max_units_per_request",
-            "prefilter_repack_enabled",
-        ):
-            if key in source:
-                overrides[key] = source[key]
+        policy_config = replace(
+            _PolicyConfig.from_policy(source),
+            extraction_version=(
+                SOURCE_UNIT_V5_ROLLBACK_EXTRACTION_VERSION
+            ),
+        )
     else:
-        overrides.update(
-            {
-                "prompt_version": (
-                    SOURCE_UNIT_V5_ROLLBACK_PROMPT_VERSION
-                ),
-                "schema_version": CLAUSE_CONTEXT_SCHEMA_VERSION,
-                "unitization_version": UNITIZATION_VERSION,
-                "hard_cue_inventory_version": (
-                    HARD_CUE_INVENTORY_VERSION
-                ),
-                "batch_concurrency": 1,
-                "clause_context_max_input_chars": (
-                    CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
-                ),
-                "model_id": "",
-                "extraction_skill_sha256": "0" * 64,
-                "prefilter_mode": PREFILTER_MODE_DISABLED,
-                "prefilter_prompt_version": "",
-                "prefilter_schema_version": "",
-                "prefilter_route_version": "",
-                "prefilter_attestation_id": "",
-                "prefilter_max_units_per_request": 12,
-                "prefilter_repack_enabled": False,
-            }
+        policy_config = _PolicyConfig(
+            extraction_version=(
+                SOURCE_UNIT_V5_ROLLBACK_EXTRACTION_VERSION
+            ),
+            prompt_version=(
+                SOURCE_UNIT_V5_ROLLBACK_PROMPT_VERSION
+            ),
+            schema_version=CLAUSE_CONTEXT_SCHEMA_VERSION,
         )
     return _policy_payload(
         policy_version=policy_version,
         mode="SOURCE_UNIT",
-        extraction_version=(
-            SOURCE_UNIT_V5_ROLLBACK_EXTRACTION_VERSION
-        ),
+        policy_config=policy_config,
         activated_by=activated_by,
         predecessor_policy_version=previous_policy_version,
         eval_run_identity={
@@ -2057,7 +1961,6 @@ def rollback_to_source_unit_v5_policy(
         eval_dataset_sha256="0" * 64,
         shadow_batch_id="",
         shadow_review_sha256="",
-        **overrides,
     )
 
 

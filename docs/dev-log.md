@@ -15393,3 +15393,38 @@ v6/v3。只实现 #131，不执行真实模型评测、不签署黄金集、不�
   历史行内容不变、`rule_extraction_batch` 数量不变。
 - `git diff --check` 通过；本票未部署、未执行目标环境迁移、未修改 ACTIVE policy，
   未关闭 GitHub issue #132。
+
+## 477. Ticket #133：完整条款上下文 v3/v6 审查修复
+
+**日期与范围**：2026-12-24。在启用 `source-unit-v6 / complete-clause-context-v3`
+前修复实现审查发现的问题。保持公开入口、历史 policy、v5/v2 批次和既有 JSON 契约不变；
+不部署、不运行真实模型、不修改 ACTIVE policy。
+
+### 修复
+
+- 继承闭合成功消费模型返回的合法 `INHERITED` 项时，同步把显式引用证据写入规则顶层
+  `evidence`，避免专业范围项与规则证据脱节。
+- 评测报告和 `clause_context_summary` 区分按原文长度计算的超长上下文数、实际发送到
+  主模型的降级上下文数、按 `context_id + split_index` 去重的降级请求片段数，以及安全
+  拆分失败而阻断的来源单元数；父级或来源单元过大失败关闭时不再伪装成成功降级。
+- 修正完整条款规格中的版本说明：主抽取/重抽 Prompt 升级为 v15，Schema v9 与预筛
+  Prompt v5 / Schema v2 继续复用；补充四项超长上下文与降级指标口径。
+- 上下文审计有效性校验收敛到 `charter_rule_rollout_evidence.valid_clause_context_audit`，
+  消除策略门禁与预筛证明中的重复实现。
+- 继承作用域合并收口到 `_EffectiveScopeItem`、`_ScopeContribution` 和
+  `_RuleEntry.apply_inherited_scope`，减少对位置元组和散落辅助函数的依赖，外部结果
+  结构保持不变。
+- 将 rollout policy 的抽取、上下文、模型、Skill 与预筛配置统一到 `_PolicyConfig`，
+  策略激活、候选证据、预筛门禁和 v4/v5 回退共用同一值对象；公开函数签名不变。
+
+### 验证
+
+- 定向测试通过：完整条款上下文抽取 60 项、评测 27 项、策略 rollout 31 项、预筛
+  契约 15 项。
+- `make py-check py-test` 通过：scripts 739 项通过、37 项依赖专用测试库而跳过；未修改
+  Go 文件。
+- v0.10 独立 fixture CLI 执行通过：51/51 用例通过，`failed_case_ids=[]`，形成 67 个
+  `complete-clause-context-v3` 上下文；门禁保持 `BLOCKED_PENDING_SIGNOFF`，四项超长
+  降级指标均为 0。
+- `git diff --check` 通过；未部署、未执行真实模型评测、未修改 ACTIVE policy，未关闭
+  GitHub issue。

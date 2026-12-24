@@ -44,6 +44,12 @@ from charter_clause_context_contract import (  # noqa: E402
     requires_complete_clause_contexts,
 )
 from charter_clause_context import build_clause_contexts  # noqa: E402
+from charter_clause_context_fallback import (  # noqa: E402
+    CONTEXT_SIZE_FALLBACK,
+    CONTEXT_SIZE_PARENT_TOO_LARGE,
+    CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE,
+    CONTEXT_SIZE_UNSPLITTABLE,
+)
 from charter_rule_semantics import rule_identity_signature  # noqa: E402
 from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_DISABLED,
@@ -215,6 +221,19 @@ class ScriptedSourceUnitModel:
             item.setdefault("review_note", "")
             units.append(item)
         return {"units": units}
+
+
+class _RecordingRuleModel:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.requests: list[Any] = []
+
+    def extract_units(self, request: Any) -> Mapping[str, Any]:
+        self.requests.append(request)
+        return self._inner.extract_units(request)
+
+    def extract(self, request: Any) -> Mapping[str, Any]:
+        return self._inner.extract(request)
 
 
 def _replace_unit_placeholder(
@@ -808,13 +827,14 @@ def _evaluate_case(
     prefilter_model_factory=None,
     prefilter_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    model = (
+    raw_model = (
         rule_model_factory(case)
         if rule_model_factory is not None
         else ScriptedSourceUnitModel(
             case.get("scripted_model_responses") or {}
         )
     )
+    model = _RecordingRuleModel(raw_model)
     prefilter_model = (
         prefilter_model_factory(case)
         if prefilter_model_factory is not None
@@ -834,6 +854,40 @@ def _evaluate_case(
     result = resolve_extraction_version(
         extraction_version
     ).extractor.extract(request)
+    fallback_context_ids: set[str] = set()
+    fallback_request_identities: set[tuple[str, int | None]] = set()
+    for model_request in model.requests:
+        for context in getattr(
+            model_request,
+            "clause_contexts",
+            (),
+        ) or ():
+            if (
+                str(getattr(context, "fallback_reason", "") or "")
+                != CONTEXT_SIZE_FALLBACK
+            ):
+                continue
+            context_id = str(
+                getattr(context, "context_id", "") or ""
+            ).strip()
+            if not context_id:
+                continue
+            fallback_context_ids.add(context_id)
+            fallback_request_identities.add(
+                (
+                    context_id,
+                    getattr(context, "split_index", None),
+                )
+            )
+    size_fallback_failure_codes = {
+        CONTEXT_SIZE_PARENT_TOO_LARGE,
+        CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE,
+        CONTEXT_SIZE_UNSPLITTABLE,
+    }
+    clause_context_size_fallback_failure_count = sum(
+        str(outcome.failure_code or "") in size_fallback_failure_codes
+        for outcome in result.unit_outcomes
+    )
     source_unit_by_id = {
         unit.unit_id: unit.text for unit in result.source_units.units
     }
@@ -1384,10 +1438,19 @@ def _evaluate_case(
         "prefilter": prefilter_summary,
         "clause_context_grouping_version": grouping_version,
         "clause_context_count": len(clause_context_reports),
-        "clause_context_size_fallback_count": sum(
+        "clause_context_oversized_count": sum(
             len(context.text)
             > request.policy.clause_context_max_input_chars
             for context in built_clause_contexts
+        ),
+        "clause_context_size_fallback_count": len(
+            fallback_context_ids
+        ),
+        "clause_context_size_fallback_request_count": len(
+            fallback_request_identities
+        ),
+        "clause_context_size_fallback_failure_count": (
+            clause_context_size_fallback_failure_count
         ),
         "clause_contexts": clause_context_reports,
         "source_unit_coverage": source_unit_coverage,
@@ -1647,6 +1710,28 @@ def evaluate_dataset(
         )
         for result in case_results
     )
+    clause_context_size_fallback_request_count = sum(
+        int(
+            result.get(
+                "clause_context_size_fallback_request_count"
+            )
+            or 0
+        )
+        for result in case_results
+    )
+    clause_context_size_fallback_failure_count = sum(
+        int(
+            result.get(
+                "clause_context_size_fallback_failure_count"
+            )
+            or 0
+        )
+        for result in case_results
+    )
+    clause_context_oversized_count = sum(
+        int(result.get("clause_context_oversized_count") or 0)
+        for result in case_results
+    )
     clause_context_grouping_versions = sorted(
         {
             str(
@@ -1703,6 +1788,15 @@ def evaluate_dataset(
         "clause_context_size_fallback_count": (
             clause_context_size_fallback_count
         ),
+        "clause_context_size_fallback_request_count": (
+            clause_context_size_fallback_request_count
+        ),
+        "clause_context_size_fallback_failure_count": (
+            clause_context_size_fallback_failure_count
+        ),
+        "clause_context_oversized_count": (
+            clause_context_oversized_count
+        ),
     }
     failed_case_ids = [
         result["case_id"]
@@ -1752,6 +1846,15 @@ def evaluate_dataset(
             "context_count": clause_context_count,
             "size_fallback_count": (
                 clause_context_size_fallback_count
+            ),
+            "fallback_request_count": (
+                clause_context_size_fallback_request_count
+            ),
+            "fallback_failure_count": (
+                clause_context_size_fallback_failure_count
+            ),
+            "oversized_context_count": (
+                clause_context_oversized_count
             ),
         },
         "owner_status": dataset.manifest.get("owner_status"),

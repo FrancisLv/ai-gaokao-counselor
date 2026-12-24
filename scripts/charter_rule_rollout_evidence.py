@@ -27,7 +27,7 @@ def _sha256_json(value: Any) -> str:
     return sha256_json(jsonable(value))
 
 
-def _valid_clause_context_audit(value: Any) -> bool:
+def valid_clause_context_audit(value: Any) -> bool:
     audit = value if isinstance(value, Mapping) else {}
     context_count = int(audit.get("context_count") or 0)
     source_unit_count = int(audit.get("source_unit_count") or 0)
@@ -605,7 +605,7 @@ def verify_persisted_prefilter_evidence(
             if (
                 expected_shadow_version
                 == SOURCE_UNIT_EXTRACTION_VERSION_V6
-                and not _valid_clause_context_audit(
+                and not valid_clause_context_audit(
                     shadow_evidence.get(
                         "shadow_baseline_clause_context_audit"
                     )

@@ -1608,6 +1608,9 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
                 "grouping_version": "complete-clause-context-v3",
                 "context_count": 67,
                 "size_fallback_count": 0,
+                "fallback_request_count": 0,
+                "fallback_failure_count": 0,
+                "oversized_context_count": 0,
             },
         )
 
@@ -1753,6 +1756,196 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
                 failure["kind"]
                 for failure in mismatch_result["failures"]
             },
+        )
+
+    def test_v010_reports_actual_context_size_fallback_routing(
+        self,
+    ) -> None:
+        parent = "（二）患有下列疾病者，学校有关专业不予录取"
+        lines = (
+            parent,
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括地理科学。",
+        )
+        source_text = "\n".join(lines)
+        cursor = 0
+        blocks = []
+        sections = (
+            ("十、考生体检要求", parent),
+            ("十、考生体检要求", parent, "1."),
+            ("十、考生体检要求", parent, "2."),
+        )
+        for index, (line, section_path) in enumerate(
+            zip(lines, sections, strict=True)
+        ):
+            start = cursor
+            end = start + len(line)
+            cursor = end + 1
+            block = {
+                "block_id": f"fallback-block-{index}",
+                "ordinal": index,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "text": line,
+                "start_utf8": len(source_text[:start].encode("utf-8")),
+                "end_utf8": len(source_text[:end].encode("utf-8")),
+                "section_path": list(section_path),
+            }
+            if index > 0:
+                block["article_label"] = f"{index}."
+            blocks.append(block)
+        case = {
+            "case_id": "context-fallback-failure",
+            "document_id": "context-fallback-failure-document",
+            "source_text": source_text,
+            "parse_structure": {
+                "quality_policy_version": "parsed-structure-v1",
+                "diagnostics": [],
+                "blocks": blocks,
+            },
+            "expected_unit_count": 3,
+            "expected_units": [],
+            "expected_rules": [],
+            "scripted_model_responses": {
+                "default": {
+                    "disposition": "NOT_RELEVANT",
+                    "rules": [],
+                    "review_note": "测试 fallback 报告。",
+                }
+            },
+            "criticality": "NORMAL",
+            "extraction_version": "source-unit-v6",
+            "prompt_version": "v15",
+            "schema_version": "v1",
+        }
+        manifest = {
+            "dataset_version": (
+                "charter-rule-extraction-hunan-2025-v0.10.0-draft"
+            ),
+            "evaluation_stage": "SCHOOL_LEVEL_RULE_EXTRACTION",
+            "extraction_versions": ["source-unit-v6"],
+            "prompt_version": "v15",
+            "schema_key": "m8_rule_extract_units_v9",
+            "schema_version": "v1",
+            "unitization_version": "source-units-v5",
+            "hard_cue_inventory_version": "hard-cues-v5",
+            "clause_context_grouping_version": (
+                "complete-clause-context-v3"
+            ),
+            "clause_context_max_input_chars": 20,
+        }
+
+        result = MODULE._evaluate_case(case, manifest)
+
+        self.assertEqual(result["clause_context_count"], 1)
+        self.assertEqual(
+            result["clause_context_size_fallback_count"],
+            0,
+        )
+        self.assertEqual(
+            result["clause_context_size_fallback_request_count"],
+            0,
+        )
+        self.assertEqual(
+            result["clause_context_size_fallback_failure_count"],
+            3,
+        )
+
+    def test_v010_counts_actual_fallback_segments_and_requests(
+        self,
+    ) -> None:
+        parent = "（二）患有下列疾病者，学校有关专业不予录取"
+        lines = (
+            parent,
+            "1.英语专业限招英语语种考生，并且须完成学校组织的英语口试。",
+            "2.商务英语专业限招英语语种考生，并且须完成学校组织的英语口试。",
+        )
+        source_text = "\n".join(lines)
+        cursor = 0
+        blocks = []
+        sections = (
+            ("十、考生体检要求", parent),
+            ("十、考生体检要求", parent, "1."),
+            ("十、考生体检要求", parent, "2."),
+        )
+        for index, (line, section_path) in enumerate(
+            zip(lines, sections, strict=True)
+        ):
+            start = cursor
+            end = start + len(line)
+            cursor = end + 1
+            block = {
+                "block_id": f"fallback-split-block-{index}",
+                "ordinal": index,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "text": line,
+                "start_utf8": len(source_text[:start].encode("utf-8")),
+                "end_utf8": len(source_text[:end].encode("utf-8")),
+                "section_path": list(section_path),
+            }
+            if index > 0:
+                block["article_label"] = f"{index}."
+            blocks.append(block)
+        case = {
+            "case_id": "context-fallback-split",
+            "document_id": "context-fallback-split-document",
+            "source_text": source_text,
+            "parse_structure": {
+                "quality_policy_version": "parsed-structure-v1",
+                "diagnostics": [],
+                "blocks": blocks,
+            },
+            "expected_unit_count": 3,
+            "expected_units": [],
+            "expected_rules": [],
+            "scripted_model_responses": {
+                "default": {
+                    "disposition": "NOT_RELEVANT",
+                    "rules": [],
+                    "review_note": "测试实际 fallback 片段。",
+                }
+            },
+            "criticality": "NORMAL",
+            "extraction_version": "source-unit-v6",
+            "prompt_version": "v15",
+            "schema_version": "v1",
+        }
+        manifest = {
+            "dataset_version": (
+                "charter-rule-extraction-hunan-2025-v0.10.0-draft"
+            ),
+            "evaluation_stage": "SCHOOL_LEVEL_RULE_EXTRACTION",
+            "extraction_versions": ["source-unit-v6"],
+            "prompt_version": "v15",
+            "schema_key": "m8_rule_extract_units_v9",
+            "schema_version": "v1",
+            "unitization_version": "source-units-v5",
+            "hard_cue_inventory_version": "hard-cues-v5",
+            "clause_context_grouping_version": (
+                "complete-clause-context-v3"
+            ),
+            "clause_context_max_input_chars": 60,
+        }
+
+        result = MODULE._evaluate_case(case, manifest)
+
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(result["clause_context_count"], 1)
+        self.assertEqual(result["clause_context_oversized_count"], 1)
+        self.assertEqual(
+            result["clause_context_size_fallback_count"],
+            1,
+        )
+        self.assertEqual(
+            result["clause_context_size_fallback_request_count"],
+            3,
+        )
+        self.assertEqual(
+            result["clause_context_size_fallback_failure_count"],
+            0,
         )
 
 

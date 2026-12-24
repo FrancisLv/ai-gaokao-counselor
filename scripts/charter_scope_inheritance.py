@@ -44,6 +44,46 @@ class _ScopeReference:
     positional: bool
 
 
+@dataclass(frozen=True)
+class _EffectiveScopeItem:
+    name: str
+    rule_keys: tuple[str, ...]
+    evidence: tuple[dict[str, Any], ...]
+
+
+@dataclass(frozen=True)
+class _ScopeContribution:
+    name: str
+    rule_keys: tuple[str, ...]
+    references: tuple[str, ...]
+
+    @classmethod
+    def from_target(
+        cls,
+        target: _EffectiveScopeItem,
+        reference: str,
+    ) -> "_ScopeContribution":
+        return cls(
+            name=target.name,
+            rule_keys=target.rule_keys,
+            references=(reference,),
+        )
+
+    def merge(
+        self,
+        other: "_ScopeContribution",
+    ) -> "_ScopeContribution":
+        return _ScopeContribution(
+            name=self.name,
+            rule_keys=tuple(
+                dict.fromkeys((*self.rule_keys, *other.rule_keys))
+            ),
+            references=tuple(
+                dict.fromkeys((*self.references, *other.references))
+            ),
+        )
+
+
 @dataclass
 class _RuleEntry:
     candidate: dict[str, Any]
@@ -62,6 +102,181 @@ class _RuleEntry:
     @property
     def rule_key(self) -> str:
         return str(self.rule.get("rule_key") or "").strip()
+
+    def apply_inherited_scope(
+        self,
+    ) -> list[str]:
+        contributions: OrderedDict[
+            str,
+            _ScopeContribution,
+        ] = OrderedDict()
+        for reference, target in self.dependencies:
+            target_scope, target_blockers = _effective_target_scope(
+                target
+            )
+            if target_blockers:
+                self.blockers.extend(target_blockers)
+                continue
+            for normalized, target_item in target_scope.items():
+                incoming = _ScopeContribution.from_target(
+                    target_item,
+                    reference.text,
+                )
+                existing = contributions.get(normalized)
+                contributions[normalized] = (
+                    incoming
+                    if existing is None
+                    else existing.merge(incoming)
+                )
+        if self.blockers:
+            _needs_review(self, self.blockers)
+            return []
+
+        current_items = [
+            dict(item)
+            for item in self.rule.get("major_scope_items") or ()
+            if isinstance(item, Mapping)
+        ]
+        current_by_name = {
+            _normalized_name(str(item.get("source_name") or "")): item
+            for item in current_items
+        }
+        excluded = {
+            normalized
+            for normalized, item in current_by_name.items()
+            if str(item.get("relation") or "") == "EXCLUDED"
+        }
+        conflict_blockers: list[str] = []
+        for normalized, contribution in contributions.items():
+            existing = current_by_name.get(normalized)
+            if existing is None:
+                continue
+            relation = str(existing.get("relation") or "")
+            if relation in {"DIRECT", "ALL_MAJORS"}:
+                conflict_blockers.append(
+                    "SCOPE_RELATION_CONFLICT:" + contribution.name
+                )
+        for normalized, item in current_by_name.items():
+            if str(item.get("relation") or "") != "INHERITED":
+                continue
+            contribution = contributions.get(normalized)
+            name = str(item.get("source_name") or normalized)
+            if contribution is None:
+                conflict_blockers.append(
+                    "SCOPE_RELATION_CONFLICT:" + name
+                )
+                continue
+            current_keys = {
+                str(key)
+                for key in item.get("resolved_rule_keys") or ()
+                if str(key).strip()
+            }
+            if (
+                current_keys
+                and current_keys != set(contribution.rule_keys)
+            ):
+                conflict_blockers.append(
+                    "SCOPE_RELATION_CONFLICT:" + name
+                )
+        if conflict_blockers:
+            self.blockers.extend(conflict_blockers)
+            _needs_review(self, self.blockers)
+            return []
+
+        evidence_by_name: dict[str, list[dict[str, Any]]] = {}
+        for normalized, contribution in contributions.items():
+            if normalized in excluded:
+                continue
+            reference_evidence = []
+            for reference in contribution.references:
+                evidence = _reference_evidence(self.unit, reference)
+                if evidence is None:
+                    self.blockers.append(
+                        "INHERITED_SCOPE_EVIDENCE_MISSING:"
+                        + contribution.name
+                    )
+                    _needs_review(self, self.blockers)
+                    return []
+                reference_evidence.append(evidence)
+            evidence_by_name[normalized] = reference_evidence
+
+        added_names: list[str] = []
+        rule_reference_evidence: list[dict[str, Any]] = []
+        for normalized, contribution in contributions.items():
+            if normalized in excluded:
+                continue
+            reference_evidence = evidence_by_name[normalized]
+            rule_reference_evidence.extend(reference_evidence)
+            existing = current_by_name.get(normalized)
+            reference_text = contribution.references[0]
+            if existing is None:
+                item = {
+                    "relation": "INHERITED",
+                    "source_name": contribution.name,
+                    "proposer": "DETERMINISTIC",
+                    "inherits_from": reference_text,
+                    "resolved_rule_keys": list(
+                        contribution.rule_keys
+                    ),
+                    "evidence": [
+                        dict(evidence)
+                        for evidence in reference_evidence
+                    ],
+                }
+                current_items.append(item)
+                current_by_name[normalized] = item
+                added_names.append(contribution.name)
+                continue
+            existing["inherits_from"] = (
+                str(existing.get("inherits_from") or "").strip()
+                or reference_text
+            )
+            existing["resolved_rule_keys"] = list(
+                contribution.rule_keys
+            )
+            item_evidence = [
+                dict(value)
+                for value in existing.get("evidence") or ()
+                if isinstance(value, Mapping)
+            ]
+            for evidence in reference_evidence:
+                _append_unique_evidence(item_evidence, evidence)
+            existing["evidence"] = item_evidence
+            if str(existing.get("proposer") or "") == "LLM":
+                existing["proposer"] = "HYBRID"
+
+        all_excluded = {
+            _normalized_name(str(item.get("source_name") or ""))
+            for item in current_items
+            if str(item.get("relation") or "") == "EXCLUDED"
+        }
+        ordered_names: list[str] = []
+        for item in current_items:
+            relation = str(item.get("relation") or "")
+            if relation not in {"DIRECT", "INHERITED"}:
+                continue
+            name = str(item.get("source_name") or "").strip()
+            normalized = _normalized_name(name)
+            if (
+                name
+                and normalized not in all_excluded
+                and name not in ordered_names
+            ):
+                ordered_names.append(name)
+        self.rule["major_names"] = ordered_names
+        self.rule["major_scope_items"] = current_items
+        rule_evidence = [
+            dict(value)
+            for value in self.rule.get("evidence") or ()
+            if isinstance(value, Mapping)
+        ]
+        for evidence in rule_reference_evidence:
+            _append_unique_evidence(rule_evidence, evidence)
+        self.rule["evidence"] = rule_evidence
+        self.added_major_names = sorted(
+            dict.fromkeys(added_names)
+        )
+        return list(self.added_major_names)
 
 
 def _unit_ordinal(unit: RuleSourceUnit) -> int | None:
@@ -279,12 +494,12 @@ def _unique_entries(
 def _effective_target_scope(
     target: _RuleEntry,
 ) -> tuple[
-    OrderedDict[str, tuple[str, list[str], list[dict[str, Any]]]],
+    OrderedDict[str, _EffectiveScopeItem],
     list[str],
 ]:
     scope: OrderedDict[
         str,
-        tuple[str, list[str], list[dict[str, Any]]],
+        _EffectiveScopeItem,
     ] = OrderedDict()
     blockers: list[str] = []
     final_names = {
@@ -337,7 +552,11 @@ def _effective_target_scope(
                 + (target.rule_key or target.unit_id)
             )
             continue
-        scope[normalized] = (name, keys, evidence)
+        scope[normalized] = _EffectiveScopeItem(
+            name=name,
+            rule_keys=tuple(keys),
+            evidence=tuple(evidence),
+        )
     for normalized in sorted(final_names - covered_names):
         blockers.append(
             "INHERITED_SCOPE_EVIDENCE_MISSING:" + normalized
@@ -405,167 +624,6 @@ def _needs_review(
         candidate["compile_reason"] = "; ".join(
             value for value in (existing, *additions) if value
         )[:2000]
-
-
-def _apply_inherited_scope(
-    entry: _RuleEntry,
-    entries: Sequence[_RuleEntry],
-) -> list[dict[str, Any]]:
-    contributions: OrderedDict[
-        str,
-        tuple[str, list[str], list[str]],
-    ] = OrderedDict()
-    for reference, target in entry.dependencies:
-        target_scope, target_blockers = _effective_target_scope(target)
-        if target_blockers:
-            entry.blockers.extend(target_blockers)
-            continue
-        for normalized, (name, keys, _evidence) in target_scope.items():
-            existing = contributions.get(normalized)
-            if existing is None:
-                contributions[normalized] = (
-                    name,
-                    list(keys),
-                    [reference.text],
-                )
-                continue
-            existing_name, existing_keys, existing_refs = existing
-            merged_keys = list(
-                dict.fromkeys([*existing_keys, *keys])
-            )
-            merged_refs = list(
-                dict.fromkeys([*existing_refs, reference.text])
-            )
-            contributions[normalized] = (
-                existing_name,
-                merged_keys,
-                merged_refs,
-            )
-
-    current_items = [
-        dict(item)
-        for item in entry.rule.get("major_scope_items") or ()
-        if isinstance(item, Mapping)
-    ]
-    current_by_name = {
-        _normalized_name(str(item.get("source_name") or "")): item
-        for item in current_items
-    }
-    excluded = {
-        normalized
-        for normalized, item in current_by_name.items()
-        if str(item.get("relation") or "") == "EXCLUDED"
-    }
-    for normalized, (name, _keys, _refs) in contributions.items():
-        existing = current_by_name.get(normalized)
-        if existing is None:
-            continue
-        relation = str(existing.get("relation") or "")
-        if relation in {"DIRECT", "ALL_MAJORS"}:
-            entry.blockers.append(
-                "SCOPE_RELATION_CONFLICT:" + name
-            )
-
-    for normalized, item in current_by_name.items():
-        if str(item.get("relation") or "") != "INHERITED":
-            continue
-        if normalized not in contributions:
-            entry.blockers.append(
-                "SCOPE_RELATION_CONFLICT:"
-                + str(item.get("source_name") or normalized)
-            )
-            continue
-        expected_keys = contributions[normalized][1]
-        current_keys = [
-            str(key)
-            for key in item.get("resolved_rule_keys") or ()
-            if str(key).strip()
-        ]
-        if current_keys and set(current_keys) != set(expected_keys):
-            entry.blockers.append(
-                "SCOPE_RELATION_CONFLICT:"
-                + str(item.get("source_name") or normalized)
-            )
-
-    if entry.blockers:
-        _needs_review(entry, entry.blockers)
-        return []
-
-    added_names: list[str] = []
-    applied_references: list[str] = []
-    for normalized, (name, keys, references) in contributions.items():
-        if normalized in excluded:
-            continue
-        reference_text = references[0]
-        evidence = _reference_evidence(entry.unit, reference_text)
-        if evidence is None:
-            _needs_review(
-                entry,
-                ["INHERITED_SCOPE_EVIDENCE_MISSING:" + name],
-            )
-            return []
-        existing = current_by_name.get(normalized)
-        if existing is None:
-            item = {
-                "relation": "INHERITED",
-                "source_name": name,
-                "proposer": "DETERMINISTIC",
-                "inherits_from": reference_text,
-                "resolved_rule_keys": keys,
-                "evidence": [evidence],
-            }
-            current_items.append(item)
-            current_by_name[normalized] = item
-            added_names.append(name)
-            applied_references.append(reference_text)
-        else:
-            existing["inherits_from"] = (
-                str(existing.get("inherits_from") or "").strip()
-                or reference_text
-            )
-            existing["resolved_rule_keys"] = keys
-            item_evidence = [
-                dict(value)
-                for value in existing.get("evidence") or ()
-                if isinstance(value, Mapping)
-            ]
-            _append_unique_evidence(item_evidence, evidence)
-            existing["evidence"] = item_evidence
-            if str(existing.get("proposer") or "") == "LLM":
-                existing["proposer"] = "HYBRID"
-
-    all_excluded = {
-        _normalized_name(str(item.get("source_name") or ""))
-        for item in current_items
-        if str(item.get("relation") or "") == "EXCLUDED"
-    }
-    ordered_names: list[str] = []
-    for item in current_items:
-        relation = str(item.get("relation") or "")
-        if relation not in {"DIRECT", "INHERITED"}:
-            continue
-        name = str(item.get("source_name") or "").strip()
-        normalized = _normalized_name(name)
-        if (
-            name
-            and normalized not in all_excluded
-            and name not in ordered_names
-        ):
-            ordered_names.append(name)
-    entry.rule["major_names"] = ordered_names
-    entry.rule["major_scope_items"] = current_items
-    rule_evidence = [
-        dict(value)
-        for value in entry.rule.get("evidence") or ()
-        if isinstance(value, Mapping)
-    ]
-    for reference in dict.fromkeys(applied_references):
-        evidence = _reference_evidence(entry.unit, reference)
-        if evidence is not None:
-            _append_unique_evidence(rule_evidence, evidence)
-    entry.rule["evidence"] = rule_evidence
-    entry.added_major_names = sorted(dict.fromkeys(added_names))
-    return list(entry.added_major_names)
 
 
 def close_context_scope_inheritance(
@@ -664,7 +722,7 @@ def close_context_scope_inheritance(
                     for target in blocked_targets
                 )
             if not entry.blockers:
-                _apply_inherited_scope(entry, entries)
+                entry.apply_inherited_scope()
             elif entry.blockers:
                 _needs_review(entry, entry.blockers)
             pending.pop(id(entry), None)

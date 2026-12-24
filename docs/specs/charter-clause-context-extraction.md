@@ -342,6 +342,21 @@ MUST NOT：
 
 不得仅按来源单元数推算预筛上下文数，也不得把上下文数直接当成来源单元数。
 
+### 7.3 超长上下文与降级口径
+
+评测和影子报告 MUST 区分以下四项，不得把“原文超过上限”直接计为成功降级：
+
+- `clause_context_oversized_count`：分组后原文长度超过输入上限的上下文数；
+- `clause_context_size_fallback_count`：实际产生 `CONTEXT_SIZE_FALLBACK` 片段并发送给
+  主模型的不同上下文数；
+- `clause_context_size_fallback_request_count`：按 `context_id + split_index` 去重后的
+  实际降级片段数，父级单独请求计为 `split_index=null`；
+- `clause_context_size_fallback_failure_count`：因
+  `CONTEXT_SIZE_PARENT_TOO_LARGE`、`CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE` 或
+  `CONTEXT_SIZE_UNSPLITTABLE` 失败关闭的来源单元数。
+
+父级或来源单元无法安全放入上限时，只能增加失败数，不得增加实际降级上下文数或片段数。
+
 ## 8. 版本与上线
 
 ### 8.1 版本边界
@@ -353,8 +368,8 @@ MUST NOT：
   `complete-clause-context-v3 / Prompt v15 / 重抽 Prompt v15`；两者继续复用
   Schema `m8_rule_extract_units_v9@v1`、`source-units-v5`、`hard-cues-v5`、
   预筛 Prompt v5 / Schema v2 和 12000 字符上限。
-- 预筛 Prompt/Schema 和主模型 Prompt/Schema 均创建新版本，语义上显式区分完整条款、
-  成员单元、开放/锁定状态和只读上下文。
+- 主抽取和重抽 Prompt 创建 v15，语义上显式区分完整条款、成员单元、开放/锁定状态和
+  只读上下文；Schema v9 与预筛 Prompt v5 / Schema v2 继续复用。
 - Schema v8 保持最多 32 个来源单元的历史契约；Schema v9 不设 `units.maxItems` 硬上限，
   使完整条款上下文超过历史批大小时仍能整条请求并覆盖全部 `requested` 成员。
 - 新行为只能通过新的 rollout policy 选择；不得修改 `source-unit-v4`、当前历史批次或
