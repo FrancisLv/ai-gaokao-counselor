@@ -1,4 +1,5 @@
 import type {
+  CharterClauseContext,
   CharterMajorScopeCompilation,
   CharterRuleReviewBlocker,
   CharterRuleReviewCandidate,
@@ -18,6 +19,7 @@ export interface CharterClause {
   sourceUnitIDs?: string[];
   sourceUnit?: CharterRuleReviewSourceUnit;
   sourceUnits?: CharterRuleReviewSourceUnit[];
+  context?: CharterClauseContext;
 }
 
 export interface FeedbackThread {

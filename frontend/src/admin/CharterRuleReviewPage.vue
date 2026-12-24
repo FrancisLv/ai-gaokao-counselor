@@ -305,21 +305,29 @@ const clauses = computed<CharterClause[]>(() => {
       current.review_blockers,
     ),
     current.clause_contexts ?? [],
-  ).map(sourceUnitClause);
+  ).map((group, index) =>
+    sourceUnitClause(
+      group,
+      index,
+      current.clause_contexts ?? [],
+    ),
+  );
 });
 
-function sectionContextUnitKeys(
+function displayedContextUnitKeys(
   contexts: CharterClauseContext[],
 ): Map<string, string> {
   const keys = new Map<string, string>();
   for (const context of contexts) {
     if (
-      context.grouping_basis !== "SECTION_GROUP" ||
-      context.members.length <= 1
+      context.members.length <= 1 ||
+      (context.grouping_basis !== "SECTION_GROUP" &&
+        context.grouping_version !==
+          "complete-clause-context-v3")
     ) {
       continue;
     }
-    const key = `section-context:${context.context_id}`;
+    const key = `clause-context:${context.context_id}`;
     for (const member of context.members) {
       keys.set(member.unit_id, key);
     }
@@ -331,7 +339,7 @@ function groupRuleSourceUnits(
   units: CharterRuleReviewSourceUnit[],
   contexts: CharterClauseContext[] = [],
 ): CharterRuleReviewSourceUnit[][] {
-  const contextKeys = sectionContextUnitKeys(contexts);
+  const contextKeys = displayedContextUnitKeys(contexts);
   return Array.from(
     units.reduce<Map<string, CharterRuleReviewSourceUnit[]>>(
     (items, unit) => {
@@ -363,7 +371,9 @@ function mergeSourceUnitsWithFullCharter(
     units.length > 0
   ) {
     return groupRuleSourceUnits(units, contexts)
-      .map((group, index) => sourceUnitClause(group, index))
+      .map((group, index) =>
+        sourceUnitClause(group, index, contexts),
+      )
       .sort(
         (left, right) =>
           left.start - right.start || left.end - right.end,
@@ -375,7 +385,7 @@ function mergeSourceUnitsWithFullCharter(
     units,
     contexts,
   ).entries()) {
-    const sourceClause = sourceUnitClause(group, index);
+    const sourceClause = sourceUnitClause(group, index, contexts);
     const article = articleLabelFromSection(sourceClause.sectionPath);
     const target = article
       ? clauses.find((clause) => clause.label === article)
@@ -406,6 +416,9 @@ function mergeSourceUnitsWithFullCharter(
         ...sourceClause.candidateIDs,
       ]),
     ];
+    if (sourceClause.context) {
+      target.context = sourceClause.context;
+    }
   }
   const attachmentClauses = unmatched.filter((clause) =>
     Boolean(attachmentLabelAt(fullText, clause.start)),
@@ -747,7 +760,9 @@ async function closeSampling(): Promise<void> {
 function sourceUnitClause(
   units: CharterRuleReviewSourceUnit[],
   index: number,
+  contexts: CharterClauseContext[] = [],
 ): CharterClause {
+  const context = clauseContextForUnits(units, contexts);
   const unit = units[0];
   const candidateIDs = [
     ...new Set(units.flatMap((item) => item.candidate_ids)),
@@ -777,7 +792,10 @@ function sourceUnitClause(
       ...units.map((item) => item.split_depth ?? 0),
     ),
   };
-  const sectionPath = unit.source_section.trim() || "招生章程";
+  const sectionPath =
+    context?.source_section.trim() ||
+    unit.source_section.trim() ||
+    "招生章程";
   const section = sectionPath.split(" > ").at(-1)?.trim() ?? "";
   const article = section.match(
     /第[一二三四五六七八九十百千零〇两0-9]+条/,
@@ -809,18 +827,51 @@ function sourceUnitClause(
         ? `${firstLine.slice(0, 32)}…`
         : firstLine);
   return {
-    clauseId: units.length > 1 ? unit.clause_group_id : unit.unit_id,
+    clauseId: context
+      ? `context-${context.context_id}`
+      : units.length > 1
+        ? unit.clause_group_id
+        : unit.unit_id,
     index,
     label: article || semanticSection || textLabel || `条款 ${index + 1}`,
     sectionPath,
-    start: Math.min(...units.map((item) => item.start)),
-    end: Math.max(...units.map((item) => item.end)),
-    text: sourceUnit.text,
+    start:
+      context?.start ??
+      Math.min(...units.map((item) => item.start)),
+    end:
+      context?.end ??
+      Math.max(...units.map((item) => item.end)),
+    text: context?.text ?? sourceUnit.text,
     candidateIDs,
     sourceUnitIDs: units.map((item) => item.unit_id),
     sourceUnit,
     sourceUnits: units,
+    context,
   };
+}
+
+function clauseContextForUnits(
+  units: CharterRuleReviewSourceUnit[],
+  contexts: CharterClauseContext[],
+): CharterClauseContext | undefined {
+  const unitIDs = new Set(units.map((unit) => unit.unit_id));
+  return contexts.find(
+    (context) =>
+      context.members.length > 1 &&
+      context.members.length === units.length &&
+      context.members.every((member) =>
+        unitIDs.has(member.unit_id),
+      ),
+  );
+}
+
+function isParentChildContext(clause: CharterClause): boolean {
+  return (
+    clause.context?.grouping_version ===
+      "complete-clause-context-v3" &&
+    clause.context.grouping_basis === "PARENT_CHILD_ITEMS" &&
+    (clause.sourceUnits?.length ?? 0) > 1
+  );
 }
 
 function compactClauseHeading(value: string): string {
@@ -2195,6 +2246,125 @@ function clauseSourceUnits(
     clause.sourceUnits ??
     (clause.sourceUnit ? [clause.sourceUnit] : [])
   );
+}
+
+function clauseHasUnresolvedSourceUnits(
+  clause: CharterClause,
+): boolean {
+  return clauseSourceUnits(clause).some(
+    (unit) => !unit.disposition,
+  );
+}
+
+function contextMemberUnits(
+  clause: CharterClause,
+): CharterRuleReviewSourceUnit[] {
+  const units = clauseSourceUnits(clause);
+  const order = new Map(
+    (clause.context?.members ?? []).map((member, index) => [
+      member.unit_id,
+      index,
+    ]),
+  );
+  return units
+    .map((unit, index) => ({ unit, index }))
+    .sort((left, right) => {
+      const leftOrder =
+        order.get(left.unit.unit_id) ?? units.length + left.index;
+      const rightOrder =
+        order.get(right.unit.unit_id) ?? units.length + right.index;
+      return leftOrder - rightOrder;
+    })
+    .map((item) => item.unit);
+}
+
+function contextMemberTitle(
+  unit: CharterRuleReviewSourceUnit,
+): string {
+  const firstLine =
+    unit.text.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
+  return firstLine.length > 72
+    ? `${firstLine.slice(0, 72)}…`
+    : firstLine || `来源单元 ${unit.unit_id}`;
+}
+
+function contextMemberCandidateIDs(
+  clause: CharterClause,
+  unit: CharterRuleReviewSourceUnit,
+): string[] {
+  const clauseCandidateIDs = new Set(clause.candidateIDs);
+  const candidatesByEvidence = clause.candidateIDs.filter(
+    (candidateID) => {
+      const candidate = candidateByID.value.get(candidateID);
+      if (!candidate) return false;
+      return [
+        ...(candidate.evidence ?? []),
+        ...(candidate.primary_evidence ?? []),
+      ].some(
+        (evidence) => evidence.source_unit_id === unit.unit_id,
+      );
+    },
+  );
+  return [
+    ...new Set([
+      ...candidatesByEvidence,
+      ...(unit.candidate_ids ?? []).filter((candidateID) =>
+        clauseCandidateIDs.has(candidateID),
+      ),
+    ]),
+  ].filter((candidateID) => candidateByID.value.has(candidateID));
+}
+
+function contextMemberDispositionLabel(
+  unit: CharterRuleReviewSourceUnit,
+): string {
+  return (
+    {
+      RULE: "已形成规则",
+      ADVISORY: "资格风险提醒",
+      NOT_RELEVANT: "无需规则",
+      NO_RULE_EXPLAINED: "无需规则（已说明）",
+      OUT_OF_V1_SCOPE: "超出当前支持范围",
+      UNSUPPORTED: "自动抽取失败",
+      GLOBAL_HEALTH_PREREQUISITE: "全局健康前置",
+      MANUAL_EXCLUSION: "已人工排除",
+    }[unit.disposition] ?? "待处理"
+  );
+}
+
+function contextMemberDispositionTone(
+  unit: CharterRuleReviewSourceUnit,
+): "success" | "info" | "warning" | "danger" {
+  if (unit.disposition === "UNSUPPORTED") return "danger";
+  if (!unit.disposition) return "warning";
+  if (
+    unit.disposition === "RULE" ||
+    unit.disposition === "GLOBAL_HEALTH_PREREQUISITE"
+  ) {
+    return "success";
+  }
+  return "info";
+}
+
+function contextMemberEvidenceSegments(
+  clause: CharterClause,
+  unit: CharterRuleReviewSourceUnit,
+) {
+  const memberClause: CharterClause = {
+    ...clause,
+    clauseId: `${clause.clauseId}-${unit.unit_id}`,
+    label: contextMemberTitle(unit),
+    sectionPath: unit.source_section,
+    start: unit.start,
+    end: unit.end,
+    text: unit.text,
+    candidateIDs: contextMemberCandidateIDs(clause, unit),
+    sourceUnitIDs: [unit.unit_id],
+    sourceUnit: unit,
+    sourceUnits: [unit],
+    context: undefined,
+  };
+  return clauseEvidenceSegments(memberClause);
 }
 
 function looksLikeAdvisoryUnit(
@@ -4317,10 +4487,11 @@ function parseDiagnosticLocation(
               active: selectedClauseID === clause.clauseId,
               'has-rules': clause.candidateIDs.length,
               'source-unit': Boolean(clause.sourceUnit),
+              'parent-child-context': isParentChildContext(clause),
               'advisory-target': selectedAdvisoryClauseIDs.includes(
                 clause.clauseId,
               ),
-              unresolved: clause.sourceUnit?.disposition === '',
+              unresolved: clauseHasUnresolvedSourceUnits(clause),
               'hard-cue': clause.sourceUnit?.hard_cue,
             }"
             @click="focusClause(clause)"
@@ -4342,7 +4513,10 @@ function parseDiagnosticLocation(
                   {{ clause.sectionPath }}
                 </small>
               </div>
-              <div class="clause-markers">
+              <div
+                v-if="!isParentChildContext(clause)"
+                class="clause-markers"
+              >
                 <button
                   v-for="candidateID in clause.candidateIDs.filter(
                     (candidateID) => candidateByID.has(candidateID),
@@ -4361,7 +4535,120 @@ function parseDiagnosticLocation(
                 </button>
               </div>
             </header>
-            <p class="charter-clause-text">
+            <details
+              v-if="isParentChildContext(clause)"
+              class="charter-context-members"
+              open
+              @click.stop
+            >
+              <summary>
+                完整条款成员（{{ contextMemberUnits(clause).length }} 个来源单元）
+              </summary>
+              <div class="charter-context-member-list">
+                <article
+                  v-for="unit in contextMemberUnits(clause)"
+                  :key="unit.unit_id"
+                  class="charter-context-member"
+                  :data-unit-id="unit.unit_id"
+                >
+                  <header>
+                    <div>
+                      <span class="clause-label">
+                        {{ contextMemberTitle(unit) }}
+                      </span>
+                      <small class="charter-context-member-path">
+                        {{ unit.source_section }}
+                      </small>
+                    </div>
+                    <div
+                      v-if="
+                        contextMemberCandidateIDs(clause, unit).length
+                      "
+                      class="clause-markers"
+                    >
+                      <button
+                        v-for="candidateID in contextMemberCandidateIDs(
+                          clause,
+                          unit,
+                        )"
+                        :key="candidateID"
+                        type="button"
+                        class="rule-marker"
+                        :class="{
+                          rejected:
+                            candidateByID.get(candidateID)
+                              ?.review_status === 'REJECTED',
+                        }"
+                        @click.stop="focusRuleCard(candidateID)"
+                      >
+                        R{{ candidateNumber(candidateID) }}
+                      </button>
+                    </div>
+                  </header>
+                  <div class="charter-context-member-meta">
+                    <span
+                      class="admin-status charter-context-member-disposition"
+                      :data-tone="
+                        contextMemberDispositionTone(unit)
+                      "
+                    >
+                      {{ contextMemberDispositionLabel(unit) }}
+                    </span>
+                    <button
+                      v-if="reextractableSourceUnits([unit]).length"
+                      type="button"
+                      class="secondary compact-button"
+                      :disabled="busy"
+                      @click.stop="openRuleReextract(clause, unit)"
+                    >
+                      {{ ruleReextractionActionLabel(clause, unit) }}
+                    </button>
+                    <button
+                      v-else-if="unit.disposition === 'UNSUPPORTED'"
+                      type="button"
+                      class="secondary compact-button"
+                      :disabled="busy"
+                      @click.stop="openExceptionResolution(unit)"
+                    >
+                      处理本项异常
+                    </button>
+                  </div>
+                  <p
+                    v-if="unit.failure_code"
+                    class="charter-context-member-failure"
+                  >
+                    {{ extractionFailureSummary(unit) }}
+                  </p>
+                  <details class="charter-context-member-evidence">
+                    <summary>查看原文证据</summary>
+                    <p class="charter-clause-text">
+                      <template
+                        v-for="(segment, segmentIndex) in contextMemberEvidenceSegments(
+                          clause,
+                          unit,
+                        )"
+                        :key="`${unit.unit_id}-evidence-${segmentIndex}`"
+                      >
+                        <mark v-if="segment.highlighted">
+                          {{ segment.text }}
+                        </mark>
+                        <template v-else>
+                          {{ segment.text }}
+                        </template>
+                      </template>
+                    </p>
+                  </details>
+                  <details
+                    v-if="extractionFailureTechnical(unit)"
+                    class="technical-details compact-details"
+                  >
+                    <summary>查看技术原因</summary>
+                    <p>{{ extractionFailureTechnical(unit) }}</p>
+                  </details>
+                </article>
+              </div>
+            </details>
+            <p v-else class="charter-clause-text">
               <template
                 v-for="(segment, index) in clauseEvidenceSegments(clause)"
                 :key="`${clause.clauseId}-${index}`"
@@ -4371,7 +4658,10 @@ function parseDiagnosticLocation(
               </template>
             </p>
             <div
-              v-if="failedSourceUnits(clause).length"
+              v-if="
+                !isParentChildContext(clause) &&
+                failedSourceUnits(clause).length
+              "
               class="charter-source-unit-failure"
             >
               <template
@@ -4443,7 +4733,10 @@ function parseDiagnosticLocation(
             </div>
             <div class="charter-clause-actions">
               <button
-                v-if="exceptionResolutionUnit(clause)"
+                v-if="
+                  !isParentChildContext(clause) &&
+                  exceptionResolutionUnit(clause)
+                "
                 type="button"
                 class="secondary compact-button"
                 :disabled="busy"
@@ -4451,18 +4744,23 @@ function parseDiagnosticLocation(
               >
                 {{ exceptionResolutionActionLabel(clause) }}
               </button>
+              <template v-if="!isParentChildContext(clause)">
+                <button
+                  v-for="unit in ruleReextractionUnits(clause)"
+                  :key="`rule-reextract-${unit.unit_id}`"
+                  type="button"
+                  class="secondary compact-button"
+                  :disabled="busy"
+                  @click.stop="openRuleReextract(clause, unit)"
+                >
+                  {{ ruleReextractionActionLabel(clause, unit) }}
+                </button>
+              </template>
               <button
-                v-for="unit in ruleReextractionUnits(clause)"
-                :key="`rule-reextract-${unit.unit_id}`"
-                type="button"
-                class="secondary compact-button"
-                :disabled="busy"
-                @click.stop="openRuleReextract(clause, unit)"
-              >
-                {{ ruleReextractionActionLabel(clause, unit) }}
-              </button>
-              <button
-                v-if="advisoryReextractionUnits(clause).length"
+                v-if="
+                  !isParentChildContext(clause) &&
+                  advisoryReextractionUnits(clause).length
+                "
                 type="button"
                 class="secondary compact-button"
                 :disabled="busy"

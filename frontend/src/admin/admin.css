@@ -5326,6 +5326,92 @@ details[open] > .charter-details-summary::after {
   box-decoration-break: clone;
 }
 
+.charter-context-members {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e4eaf2;
+}
+
+.charter-context-members > summary {
+  cursor: pointer;
+  color: #4d6889;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.charter-context-member-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.charter-context-member {
+  padding: 9px 10px;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #7798c1;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.charter-context-member > header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.charter-context-member > header > div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.charter-context-member-path {
+  color: #8a96a7;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.charter-context-member-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.charter-context-member-failure {
+  margin: 7px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fff3f3;
+  color: #913535;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.charter-context-member-evidence {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed #e1e7ef;
+}
+
+.charter-context-member-evidence > summary {
+  cursor: pointer;
+  color: #526d91;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.charter-context-member-evidence > p {
+  margin: 6px 0 0;
+  color: #344258;
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
 .charter-source-unit-failure {
   padding: 8px 10px;
   border: 1px solid #efcaca;

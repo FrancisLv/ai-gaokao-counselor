@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v2 / v3 |
-| 状态 | v2（`source-unit-v5`）已实现并启用；v3（`source-unit-v6`）抽取链路与上下文继承闭合已实现，#130–#133 待完成（2026-12-24） |
+| 状态 | v2（`source-unit-v5`）已实现并启用；v3（`source-unit-v6`）抽取链路、上下文继承闭合与审核展示已实现，#131–#133 待完成（2026-12-24） |
 | 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md)、[ADR-0113](../adr/0113-parent-child-clause-context-v3.md) |
 | 术语来源 | [GLOSSARY.md](../../GLOSSARY.md) |
 | 关联 | [章程规则抽取效率与恢复契约](./charter-rule-extraction-efficiency.md)、[章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[章程导入契约](./charter-import-contract.md) |

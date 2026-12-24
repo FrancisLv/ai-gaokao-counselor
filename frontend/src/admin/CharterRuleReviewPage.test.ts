@@ -5040,6 +5040,575 @@ describe("charter rule review page", () => {
     wrapper.unmount();
   });
 
+  it("shows a v3 parent-child context as one expandable complete-clause card", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    const parentHeading =
+      "（二）患有下列疾病者，学校有关专业不予录取";
+    const parentSection = `十、考生体检要求 > ${parentHeading}`;
+    const texts = [
+      parentHeading,
+      "1.轻度色觉异常（俗称色弱）不能录取的专业：化学类、生物科学类；应用心理学、学前教育、特殊教育、体育教育等专业。",
+      "2.色觉异常II度（俗称色盲）不能录取的专业：除同轻度色觉异常列出专业外，还包括美术学、绘画、地理科学等专业。",
+      "3.不能准确识别红、黄、绿、蓝、紫各种颜色中任何一种颜色的导线、按键、信号灯、几何图形者不能录取的专业：除同轻度色觉异常、色觉异常II度两类列出专业外，还包括投资学等专业。",
+      "4.不能准确在显示器上识别红、黄、绿、蓝、紫各颜色中任何一种颜色的数码、字母者不能录取到计算机科学与技术等专业。",
+    ];
+    const sections = [
+      parentSection,
+      `${parentSection} > 1.`,
+      `${parentSection} > 2.`,
+      `${parentSection} > 3.`,
+      `${parentSection} > 4.`,
+    ];
+    const unitIDs = [
+      "rsu_v3_parent",
+      "rsu_v3_1",
+      "rsu_v3_2",
+      "rsu_v3_3",
+      "rsu_v3_4",
+    ];
+    const dispositions = [
+      "NOT_RELEVANT",
+      "RULE",
+      "RULE",
+      "RULE",
+      "UNSUPPORTED",
+    ];
+    const candidateIDs = [
+      [],
+      ["candidate-v3-1"],
+      ["candidate-v3-2"],
+      ["candidate-v3-3"],
+      [],
+    ];
+    const fullText = texts.join("\n");
+    let cursor = 0;
+    const members = texts.map((text, index) => {
+      const start = cursor;
+      const end = start + text.length;
+      cursor = end + 1;
+      return {
+        unit_id: unitIDs[index],
+        start,
+        end,
+        relative_start: start,
+        relative_end: end,
+        unit_type: index === 0 ? "PARAGRAPH" : "ARTICLE",
+        unit_role: "BODY",
+        text_sha256: `${index + 1}`.repeat(64),
+      };
+    });
+    payload.full_text = fullText;
+    payload.source_units = members.map((member, index) => ({
+      unit_id: member.unit_id,
+      clause_group_id: `rsg_v3_${index}`,
+      source_section: sections[index],
+      start: member.start,
+      end: member.end,
+      text: texts[index],
+      text_sha256: member.text_sha256,
+      unit_type: member.unit_type,
+      unit_role: "BODY",
+      hard_cue: index > 0,
+      hard_cue_kinds: index > 0 ? ["PHYSICAL"] : [],
+      disposition: dispositions[index],
+      failure_code:
+        index === 4 ? "RULE_MODEL_UNSUPPORTED" : "",
+      failure_message:
+        index === 4
+          ? "模型未能抽出颜色识别限制。"
+          : "",
+      candidate_ids: candidateIDs[index],
+    }));
+    payload.clause_contexts = [
+      {
+        context_id: "rcc_v3_parent_child",
+        grouping_version: "complete-clause-context-v3",
+        grouping_basis: "PARENT_CHILD_ITEMS",
+        doc_id: payload.selected_document.doc_id,
+        source_section: parentSection,
+        start: 0,
+        end: fullText.length,
+        text: fullText,
+        text_sha256: "a".repeat(64),
+        lead_unit_id: unitIDs[0],
+        members,
+      },
+    ];
+    const evidence = (
+      candidateID: string,
+      unitID: string,
+      quote: string,
+    ) => ({
+      evidence_id: `${candidateID}-evidence`,
+      source_unit_id: unitID,
+      quote,
+      start: 0,
+      end: quote.length,
+      quote_sha256: "b".repeat(64),
+      source_unit_sha256: "c".repeat(64),
+      role: "CONDITION" as const,
+    });
+    const candidate = (
+      candidateID: string,
+      unitIndex: number,
+      createdAt: string,
+      ruleKey: string,
+      reasonCode: string,
+      majorScopeItems: unknown[],
+    ) => ({
+      ...payload.candidates[0],
+      candidate_id: candidateID,
+      source_section: sections[unitIndex],
+      source_text: texts[unitIndex],
+      normalized_rule_json: JSON.stringify({
+        rule_key: ruleKey,
+        rule_type: "PHYSICAL_RESTRICTION",
+        reason_code: reasonCode,
+        major_scope_items: majorScopeItems,
+        major_names: majorScopeItems
+          .filter(
+            (item: any) =>
+              item.relation === "DIRECT" ||
+              item.relation === "INHERITED",
+          )
+          .map((item: any) => item.source_name),
+      }),
+      created_at: createdAt,
+      review_status: "PENDING",
+      evidence: [
+        evidence(
+          candidateID,
+          unitIDs[unitIndex],
+          texts[unitIndex],
+        ),
+      ],
+      primary_evidence: [
+        evidence(
+          candidateID,
+          unitIDs[unitIndex],
+          texts[unitIndex],
+        ),
+      ],
+    });
+    payload.candidates = [
+      candidate(
+        "candidate-v3-1",
+        1,
+        "2026-12-03T10:00:00Z",
+        "v3-color-weak",
+        "COLOR_WEAK_RESTRICTED_MAJOR",
+        [
+          { relation: "DIRECT", source_name: "化学类" },
+          { relation: "DIRECT", source_name: "生物科学类" },
+        ],
+      ),
+      candidate(
+        "candidate-v3-2",
+        2,
+        "2026-12-03T10:01:00Z",
+        "v3-color-blind",
+        "COLOR_BLIND_RESTRICTED_MAJOR",
+        [
+          {
+            relation: "INHERITED",
+            source_name: "化学类",
+            inherits_from: "同轻度色觉异常列出专业",
+            resolved_rule_keys: ["v3-color-weak"],
+          },
+          { relation: "DIRECT", source_name: "地理科学" },
+        ],
+      ),
+      candidate(
+        "candidate-v3-3",
+        3,
+        "2026-12-03T10:02:00Z",
+        "v3-color-discrimination",
+        "COLOR_DISCRIMINATION_RESTRICTED_MAJOR",
+        [
+          {
+            relation: "INHERITED",
+            source_name: "化学类",
+            inherits_from: "同轻度色觉异常、色觉异常II度两类列出专业",
+            resolved_rule_keys: ["v3-color-weak"],
+          },
+          {
+            relation: "INHERITED",
+            source_name: "地理科学",
+            inherits_from: "同轻度色觉异常、色觉异常II度两类列出专业",
+            resolved_rule_keys: ["v3-color-blind"],
+          },
+          { relation: "DIRECT", source_name: "投资学" },
+        ],
+      ),
+    ];
+    payload.coverage = {
+      extraction_contract_version: "SOURCE_UNIT_COVERAGE_V1",
+      unitization_version: "source-units-v5",
+      hard_cue_inventory_version: "hard-cues-v5",
+      source_snapshot_sha256: "a".repeat(64),
+      unit_snapshot_sha256: "b".repeat(64),
+      ledger_sha256: "c".repeat(64),
+      total_units: 5,
+      hard_cue_units: 4,
+      disposed_units: 5,
+      unresolved_units: 0,
+      unresolved_zero_candidate_units: 0,
+      rule_units: 3,
+      advisory_units: 0,
+      not_relevant_units: 1,
+      unsupported_units: 1,
+      no_rule_explained_units: 0,
+      manual_exclusion_units: 0,
+      candidate_count: 3,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage, {
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const contextCards = wrapper.findAll(
+      ".charter-clause.parent-child-context",
+    );
+    expect(contextCards).toHaveLength(1);
+    const card = contextCards[0];
+    expect(card.get(".clause-label").text()).toBe(parentHeading);
+    expect(card.get(".charter-clause > header small").text()).toContain(
+      "十、考生体检要求",
+    );
+    const details = card.get("details.charter-context-members");
+    expect(details.attributes("open")).toBeDefined();
+    expect(details.get("summary").text()).toContain(
+      "5 个来源单元",
+    );
+    const memberRows = details.findAll(".charter-context-member");
+    expect(memberRows).toHaveLength(5);
+
+    const parentMember = details.find(
+      '[data-unit-id="rsu_v3_parent"]',
+    );
+    expect(parentMember.text()).toContain(parentHeading);
+    expect(
+      parentMember.get(".charter-context-member-disposition").text(),
+    ).toContain("无需规则");
+
+    const firstChild = details.find('[data-unit-id="rsu_v3_1"]');
+    expect(firstChild.text()).toContain("1.轻度色觉异常");
+    expect(firstChild.text()).toContain(`${parentSection} > 1.`);
+    expect(firstChild.get(".rule-marker").text()).toBe("R1");
+    expect(
+      firstChild.get(".charter-context-member-disposition").text(),
+    ).toContain("已形成规则");
+    const evidenceEntry = firstChild.get(
+      ".charter-context-member-evidence",
+    );
+    expect(evidenceEntry.element.tagName).toBe("DETAILS");
+    expect(evidenceEntry.text()).toContain("查看原文证据");
+    expect(evidenceEntry.text()).toContain("轻度色觉异常");
+
+    const failedChild = details.find('[data-unit-id="rsu_v3_4"]');
+    expect(
+      failedChild
+        .findAll("button")
+        .some((button) =>
+          button.text().includes("重新抽取第 4 点规则"),
+        ),
+    ).toBe(true);
+
+    const discriminationRule = wrapper
+      .findAll(".charter-rule-card")
+      .find((rule) => rule.text().includes("投资学"))!;
+    expect(
+      discriminationRule.get(".charter-rule-scope-groups").text(),
+    ).toContain("继承自 R1（色弱规则）");
+    expect(
+      discriminationRule.get(".charter-rule-scope-groups").text(),
+    ).toContain("继承自 R2（色盲规则）");
+    wrapper.unmount();
+  });
+
+  it("keeps different v3 parent-child contexts isolated", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    const contextSpecs = [
+      {
+        id: "rcc_v3_parent_a",
+        parent: "（二）患有下列疾病者，学校有关专业不予录取",
+        section: "十、考生体检要求 > （二）患有下列疾病者，学校有关专业不予录取",
+        child: "1.不能准确识别颜色者不能录取投资学专业。",
+      },
+      {
+        id: "rcc_v3_parent_b",
+        parent: "（三）患有下列疾病者，其他专业不予录取",
+        section: "十、考生体检要求 > （三）患有下列疾病者，其他专业不予录取",
+        child: "1.不能准确识别颜色者不能录取软件工程专业。",
+      },
+    ];
+    const rows: Array<{
+      unitID: string;
+      text: string;
+      section: string;
+      start: number;
+      end: number;
+      contextID: string;
+      lead: boolean;
+    }> = [];
+    let cursor = 0;
+    for (const spec of contextSpecs) {
+      for (const [lead, text, section] of [
+        [true, spec.parent, spec.section],
+        [false, spec.child, `${spec.section} > 1.`],
+      ] as const) {
+        const start = cursor;
+        const end = start + text.length;
+        cursor = end + 1;
+        rows.push({
+          unitID: `${spec.id}-${lead ? "parent" : "child"}`,
+          text,
+          section,
+          start,
+          end,
+          contextID: spec.id,
+          lead,
+        });
+      }
+    }
+    payload.full_text = rows.map((row) => row.text).join("\n");
+    payload.source_units = rows.map((row, index) => ({
+      unit_id: row.unitID,
+      clause_group_id: `rsg_v3_isolated_${index}`,
+      source_section: row.section,
+      start: row.start,
+      end: row.end,
+      text: row.text,
+      text_sha256: `${index + 1}`.repeat(64),
+      unit_type: row.lead ? "PARAGRAPH" : "ARTICLE",
+      unit_role: "BODY",
+      hard_cue: false,
+      hard_cue_kinds: [],
+      disposition: "NOT_RELEVANT",
+      candidate_ids: [],
+    }));
+    payload.clause_contexts = contextSpecs.map((spec) => {
+      const contextRows = rows.filter(
+        (row) => row.contextID === spec.id,
+      );
+      const start = contextRows[0].start;
+      return {
+        context_id: spec.id,
+        grouping_version: "complete-clause-context-v3",
+        grouping_basis: "PARENT_CHILD_ITEMS",
+        doc_id: payload.selected_document.doc_id,
+        source_section: spec.section,
+        start,
+        end: contextRows.at(-1)!.end,
+        text: payload.full_text.slice(
+          start,
+          contextRows.at(-1)!.end,
+        ),
+        text_sha256: "a".repeat(64),
+        lead_unit_id: contextRows[0].unitID,
+        members: contextRows.map((row) => ({
+          unit_id: row.unitID,
+          start: row.start,
+          end: row.end,
+          relative_start: row.start - start,
+          relative_end: row.end - start,
+          unit_type: row.lead ? "PARAGRAPH" : "ARTICLE",
+          unit_role: "BODY",
+          text_sha256: `${row.start + 1}`.repeat(64),
+        })),
+      };
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const cards = wrapper.findAll(
+      ".charter-clause.parent-child-context",
+    );
+    expect(cards).toHaveLength(2);
+    expect(cards[0].text()).toContain(contextSpecs[0].parent);
+    expect(cards[0].text()).not.toContain(contextSpecs[1].parent);
+    expect(cards[1].text()).toContain(contextSpecs[1].parent);
+    expect(cards[1].text()).not.toContain(contextSpecs[0].parent);
+    expect(
+      cards.map(
+        (card) =>
+          card.findAll(".charter-context-member").length,
+      ),
+    ).toEqual([2, 2]);
+    wrapper.unmount();
+  });
+
+  it("keeps v2 contexts in their original non-expandable card presentation", async () => {
+    const payload = reviewPayload() as any;
+    payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
+    payload.review_validity = "VALID";
+    payload.review_blockers = [];
+    payload.candidates = [];
+    const texts = [
+      "1.轻度色觉异常（俗称色弱）不能录取化学专业。",
+      "2.色觉异常II度（俗称色盲）不能录取化学专业。",
+    ];
+    const fullText = texts.join("\n");
+    let cursor = 0;
+    payload.source_units = texts.map((text, index) => {
+      const start = cursor;
+      const end = start + text.length;
+      cursor = end + 1;
+      return {
+        unit_id: `rsu_v2_${index + 1}`,
+        clause_group_id: `rsg_v2_${index + 1}`,
+        source_section: `十、考生体检要求 > ${index + 1}.`,
+        start,
+        end,
+        text,
+        text_sha256: `${index + 1}`.repeat(64),
+        unit_type: "ARTICLE",
+        unit_role: "BODY",
+        hard_cue: true,
+        hard_cue_kinds: ["PHYSICAL"],
+        disposition: "NOT_RELEVANT",
+        candidate_ids: [],
+      };
+    });
+    payload.full_text = fullText;
+    payload.clause_contexts = payload.source_units.map(
+      (unit: any) => ({
+        context_id: `rcc_v2_${unit.unit_id}`,
+        grouping_version: "complete-clause-context-v2",
+        grouping_basis: "SINGLETON",
+        doc_id: payload.selected_document.doc_id,
+        source_section: unit.source_section,
+        start: unit.start,
+        end: unit.end,
+        text: unit.text,
+        text_sha256: unit.text_sha256,
+        lead_unit_id: unit.unit_id,
+        members: [
+          {
+            unit_id: unit.unit_id,
+            start: unit.start,
+            end: unit.end,
+            relative_start: 0,
+            relative_end: unit.text.length,
+            unit_type: "ARTICLE",
+            unit_role: "BODY",
+            text_sha256: unit.text_sha256,
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/v1/admin/auth/session") {
+          return jsonResponse({ roles: ["RULE_REVIEWER"] });
+        }
+        if (url.pathname === "/v1/admin/rule-extraction-batches") {
+          return jsonResponse({
+            batches: [
+              batchPayload({ batchId: "batch-1", status: "REVIEW_READY" }),
+            ],
+          });
+        }
+        if (
+          url.pathname ===
+          "/v1/admin/charter-rule-sets/available-provinces"
+        ) {
+          return jsonResponse({ provinces: ["湖南"] });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-sets/latest") {
+          return jsonResponse({ rule_set: null });
+        }
+        if (url.pathname === "/v1/admin/charter-rule-reviews/batch-1") {
+          return jsonResponse(payload);
+        }
+        throw new Error(`unexpected request: ${url.toString()}`);
+      }),
+    );
+
+    const wrapper = mount(CharterRuleReviewPage);
+    await flushPromises();
+
+    const cards = wrapper.findAll(".charter-clause.source-unit");
+    expect(cards).toHaveLength(2);
+    expect(
+      wrapper.find(".charter-clause.parent-child-context").exists(),
+    ).toBe(false);
+    expect(
+      wrapper.find("details.charter-context-members").exists(),
+    ).toBe(false);
+    expect(cards[0].find("p.charter-clause-text").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("groups unnumbered leaf section paragraphs into one source card", async () => {
     const payload = reviewPayload() as any;
     payload.batch.extraction_contract_version = "SOURCE_UNIT_COVERAGE_V1";
