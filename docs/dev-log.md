@@ -15012,3 +15012,33 @@ ACTIVE policy。
   `f052b78e-46dc-426e-a73b-e5252688dbb4`、`real_batch=true` 和 `REAL_MODEL`。
 - `source-unit-v5` 仍未正式启用；后续仍需完成 v0.9 真实评测、回退演练和上下文预筛
   质量证明。本轮没有执行数据库迁移，ACTIVE policy 仍为 v4。
+
+## 467. 准备 v0.9 完整条款上下文规则抽取黄金集草稿
+
+**日期与范围**：2026-12-24。继续推进 `source-unit-v5` 启用，只准备真实评测所需的
+黄金集草稿，不修改已签核 v0.8.0、历史证明或当前 ACTIVE policy，也不调用真实模型。
+
+### 草稿与固定契约
+
+- 新建不可变草稿
+  `data/golden/charter-rule-extraction-hunan-2025-v0.9.0-draft/`，保留
+  `owner_status=PENDING_SIGNOFF`。
+- 继承已签核 v0.8.0 的 43 条用例与全部预期结果，不新增未经确认的语义标注；
+  用例版本统一切换为 `source-unit-v5 / Prompt v14 / Schema v9@v1`。
+- manifest 固定 `source-units-v5`、`hard-cues-v5`、预筛 Prompt v5、Schema v2、
+  路由 `rule-prefilter-deepseek-flash-v1` 和
+  `clause_context_max_input_chars=12000`。
+- `rule-019-color-discrimination-vs-color-blind` 原先显式固定旧 Schema v4；草稿统一为
+  v9，防止该用例绕开 v0.9 主抽取契约。
+- `cases_sha256=75675e15c1e4615b0702c85a6d747c81adec48286acac453799f82bab4e63c94`，
+  `dataset_sha256=9b6d0ba48402fbf6db74f629befb107746b350fb715a0fd08fc7ba7abee69fdc`。
+
+### 离线验证与门禁
+
+- golden loader 校验通过；fixture 43/43 通过，`failed_case_ids=[]`，分区保持
+  `DEBUG=28 / HOLDOUT=15`，核心质量指标均为 1.0，安全失败计数均为 0。
+- 草稿保持 `BLOCKED_PENDING_SIGNOFF`；在临时副本中模拟签署后，v0.9 真实评测契约
+  校验通过。
+- 未把草稿自动签为 `SIGNED_OFF`，未执行真实评测、回退演练、证据落库或策略激活。
+  审阅说明与待确认项见
+  [`charter-rule-extraction-hunan-2025-v0.9.0-draft-review.md`](../data/golden/charter-rule-extraction-hunan-2025-v0.9.0-draft-review.md)。

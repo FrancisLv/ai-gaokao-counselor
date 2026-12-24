@@ -138,6 +138,21 @@ hard-cues-v5 / 预筛 Prompt v4`。正式版本
 [`charter-rule-extraction-hunan-2025-v0.8.0-review.md`](charter-rule-extraction-hunan-2025-v0.8.0-review.md)。
 原 `charter-rule-extraction-hunan-2025-v0.8.0-draft/` 保留为不可变未签核草稿。
 
+当前完整条款上下文草稿：
+
+```text
+charter-rule-extraction-hunan-2025-v0.9.0-draft/
+  cases.jsonl
+  manifest.json
+```
+
+该草稿继承 v0.8.0 的 43 条用例与预期结果，切换为
+`source-unit-v5 / Prompt v14 / m8_rule_extract_units_v9@v1 /
+source-units-v5 / hard-cues-v5 / 预筛 v5 / Schema v2 / 上下文上限 12000`。
+当前 `owner_status=PENDING_SIGNOFF`、`immutable=true`，只完成离线 fixture 校验，
+尚待 Francis 签核；不得用于真实评测证明或启用 v5。审阅说明见
+[`charter-rule-extraction-hunan-2025-v0.9.0-draft-review.md`](charter-rule-extraction-hunan-2025-v0.9.0-draft-review.md)。
+
 配套省份规则集映射草稿：
 
 ```text
