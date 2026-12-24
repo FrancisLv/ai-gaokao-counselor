@@ -585,6 +585,265 @@ class CharterRulePrefilterContractTests(unittest.TestCase):
             incomplete["blockers"],
         )
 
+    def test_v6_prefilter_evidence_requires_v3_shadow_and_audits(
+        self,
+    ) -> None:
+        audit = {
+            "mapping_available": True,
+            "valid": True,
+            "context_count": 5,
+            "source_unit_count": 12,
+            "covered_unit_count": 12,
+            "uncovered_unit_ids": [],
+            "duplicate_assignment_unit_ids": [],
+        }
+        eval_report = {
+            "dataset_version": (
+                "charter-rule-extraction-hunan-2025-v0.10.0"
+            ),
+            "dataset_sha256": "d" * 64,
+            "owner_status": "SIGNED_OFF",
+            "gate_status": "PASS",
+            "quality_mode": "REAL_MODEL",
+            "authoritative_quality": True,
+            "model_identity": {
+                "config_release_id": "rel-test",
+                "configured_model": "deepseek-flash",
+            },
+            "partition_case_counts": {
+                "DEBUG": 30,
+                "HOLDOUT": 20,
+            },
+            "metrics": {
+                "high_risk_recall": 1.0,
+                "unsafe_scope_expansion_count": 0,
+                "unlocatable_evidence_count": 0,
+                "unresolved_unit_count": 0,
+            },
+            "critical_failed_case_ids": [],
+            "rollback_drill_status": "PASS",
+            "dataset_identity": {
+                "extraction_versions": ["source-unit-v6"],
+                "prompt_version": "v15",
+                "schema_key": "m8_rule_extract_units_v9",
+                "schema_version": "v1",
+                "unitization_version": "source-units-v5",
+                "hard_cue_inventory_version": "hard-cues-v5",
+                "prefilter_prompt_version": "v5",
+                "prefilter_schema_version": "v2",
+                "clause_context_grouping_version": (
+                    "complete-clause-context-v3"
+                ),
+                "clause_context_max_input_chars": 12000,
+            },
+            "prefilter_identity": {
+                "prompt_version": "v5",
+                "schema_version": "v2",
+                "route_version": MODULE.RULE_PREFILTER_ROUTE_VERSION,
+            },
+            "prefilter": {
+                "proposed_safe_skip_count": 8,
+                "false_safe_skip_count": 0,
+                "missed_rule_count": 0,
+                "missed_evidence_count": 0,
+                "zero_miss": True,
+                "shadow_consistent": True,
+            },
+        }
+        shadow_report = {
+            "report_version": "complete-clause-context-shadow-v2",
+            "baseline_version": "source-unit-v5",
+            "shadow_version": "source-unit-v6",
+            "baseline_prompt_version": "v14",
+            "baseline_schema_key": "m8_rule_extract_units_v9",
+            "baseline_schema_version": "v1",
+            "shadow_prompt_version": "v15",
+            "shadow_schema_key": "m8_rule_extract_units_v9",
+            "shadow_schema_version": "v1",
+            "baseline_clause_context_grouping_version": (
+                "complete-clause-context-v2"
+            ),
+            "shadow_clause_context_grouping_version": (
+                "complete-clause-context-v3"
+            ),
+            "baseline_config_release_id": "rel-test",
+            "shadow_config_release_id": "rel-test",
+            "baseline_main_model_ids": ["deepseek-flash"],
+            "shadow_main_model_ids": ["deepseek-flash"],
+            "baseline_prefilter_model_ids": ["deepseek-flash"],
+            "shadow_prefilter_model_ids": ["deepseek-flash"],
+            "shadow_clause_context_max_input_chars": 12000,
+            "source_snapshot_sha256": "e" * 64,
+            "baseline_model_mode": "REAL_MODEL",
+            "baseline_quality_mode": "REAL_MODEL",
+            "model_mode": "REAL_MODEL",
+            "quality_mode": "REAL_MODEL",
+            "baseline_status": "REVIEW_READY",
+            "shadow_status": "REVIEW_READY",
+            "coverage_complete": True,
+            "coverage_categories": [
+                "NO_ARTICLE_NUMBER",
+                "ARTICLE_NUMBERED",
+                "TABLE_OR_ATTACHMENT",
+            ],
+            "baseline_clause_context_audit": audit,
+            "clause_context_audit": audit,
+            "metrics": {"failure_count": 0},
+            "diff": {"context_mapping_changes": []},
+            "critical_diffs": [
+                {
+                    "diff_id": "f" * 64,
+                    "kind": "CONTEXT_MEMBERSHIP_CHANGED",
+                }
+            ],
+            "critical_diff_count": 1,
+            "critical_diff_dispositions": [
+                {
+                    "diff_id": "f" * 64,
+                    "decision": "ACCEPTED",
+                    "note": "人工确认父子上下文差异",
+                    "reviewed_by": "Francis",
+                }
+            ],
+            "review_status": "PASS",
+            "reviewed_by": "Francis",
+        }
+        shadow_report["diff_sha256"] = MODULE.sha256_json(
+            shadow_report["diff"]
+        )
+        eval_sha = MODULE.sha256_json(eval_report)
+        shadow_sha = MODULE.sha256_json(shadow_report)
+        eval_row = {
+            "eval_attestation_id": "eval-v6",
+            "report_sha256": eval_sha,
+            "dataset_version": eval_report["dataset_version"],
+            "dataset_sha256": "d" * 64,
+            "owner_status": "SIGNED_OFF",
+            "gate_status": "PASS",
+            "report": eval_report,
+        }
+        shadow_row = {
+            "shadow_review_id": "shadow-v6",
+            "batch_id": "batch-v6",
+            "report_sha256": shadow_sha,
+            "diff_sha256": shadow_report["diff_sha256"],
+            "source_snapshot_sha256": "e" * 64,
+            "model_mode": "REAL_MODEL",
+            "real_batch": True,
+            "review_status": "PASS",
+            "critical_diff_dispositions": (
+                shadow_report["critical_diff_dispositions"]
+            ),
+            "report": shadow_report,
+        }
+
+        class Cursor:
+            def __init__(self, row):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class Connection:
+            def __init__(self, current_shadow_row):
+                self.current_shadow_row = current_shadow_row
+
+            def execute(self, query, _params=None):
+                if "charter_rule_extraction_eval_attestation" in query:
+                    return Cursor(eval_row)
+                return Cursor(self.current_shadow_row)
+
+        valid = MODULE.verify_persisted_prefilter_evidence(
+            Connection(shadow_row),
+            eval_attestation_id="eval-v6",
+            shadow_review_id="shadow-v6",
+            prompt_version="v5",
+            schema_version="v2",
+            route_version=MODULE.RULE_PREFILTER_ROUTE_VERSION,
+        )
+        self.assertEqual(valid["status"], "PASS")
+        self.assertEqual(valid["blockers"], [])
+
+        missing_v6_identity = MODULE.verify_persisted_prefilter_evidence(
+            Connection(shadow_row),
+            eval_attestation_id="eval-v6",
+            shadow_review_id="shadow-v6",
+            prompt_version="v5",
+            schema_version="v2",
+            route_version=MODULE.RULE_PREFILTER_ROUTE_VERSION,
+            extraction_version="source-unit-v5",
+        )
+        self.assertEqual(
+            missing_v6_identity["status"],
+            "BLOCKED",
+        )
+        self.assertIn(
+            "PREFILTER_EVAL_EXTRACTION_VERSION_MISMATCH",
+            missing_v6_identity["blockers"],
+        )
+
+        invalid_baseline_report = dict(
+            shadow_report,
+            baseline_clause_context_audit={
+                **audit,
+                "covered_unit_count": 11,
+            },
+        )
+        invalid_baseline_sha = MODULE.sha256_json(
+            invalid_baseline_report
+        )
+        invalid_baseline_row = {
+            **shadow_row,
+            "report_sha256": invalid_baseline_sha,
+            "report": invalid_baseline_report,
+        }
+        invalid_baseline = (
+            MODULE.verify_persisted_prefilter_evidence(
+                Connection(invalid_baseline_row),
+                eval_attestation_id="eval-v6",
+                shadow_review_id="shadow-v6",
+                prompt_version="v5",
+                schema_version="v2",
+                route_version=(
+                    MODULE.RULE_PREFILTER_ROUTE_VERSION
+                ),
+            )
+        )
+        self.assertEqual(
+            invalid_baseline["status"],
+            "BLOCKED",
+        )
+        self.assertIn(
+            "PREFILTER_SHADOW_BASELINE_AUDIT_INVALID",
+            invalid_baseline["blockers"],
+        )
+
+        old_shadow_report = dict(
+            shadow_report,
+            report_version="complete-clause-context-shadow-v1",
+        )
+        old_shadow_sha = MODULE.sha256_json(old_shadow_report)
+        old_shadow_row = {
+            **shadow_row,
+            "report_sha256": old_shadow_sha,
+            "report": old_shadow_report,
+        }
+        blocked = MODULE.verify_persisted_prefilter_evidence(
+            Connection(old_shadow_row),
+            eval_attestation_id="eval-v6",
+            shadow_review_id="shadow-v6",
+            prompt_version="v5",
+            schema_version="v2",
+            route_version=MODULE.RULE_PREFILTER_ROUTE_VERSION,
+        )
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertTrue(
+            any(
+                "SHADOW_REPORT_VERSION_INVALID" in item
+                for item in blocked["blockers"]
+            )
+        )
+
     def test_response_requires_exactly_one_route_per_request_unit(
         self,
     ) -> None:

@@ -13,15 +13,22 @@ from psycopg.types.json import Jsonb
 from canonical_json import jsonable, sha256_json
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
-    CLAUSE_CONTEXT_PROMPT_VERSION,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V2,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V3,
+    CLAUSE_CONTEXT_PROMPT_VERSION_V14,
     CLAUSE_CONTEXT_SCHEMA_KEY,
     CLAUSE_CONTEXT_SCHEMA_VERSION,
+    COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    SOURCE_UNIT_EXTRACTION_VERSION_V6,
+    clause_context_grouping_version_for,
+    clause_context_prompt_version_for,
     normalize_clause_context_max_input_chars,
 )
 from charter_clause_context_shadow_contract import (
     SHADOW_COVERAGE_CATEGORIES,
-    SHADOW_REPORT_VERSION,
+    SHADOW_REPORT_VERSIONS,
+    shadow_report_version_for,
     shadow_identity_contract_blockers,
     validate_shadow_report_contract,
 )
@@ -60,11 +67,23 @@ from charter_rule_prefilter import (
 ROLLOUT_MODES = ("LEGACY", "SHADOW", "SOURCE_UNIT")
 SOURCE_UNIT_V4_ROLLBACK_EXTRACTION_VERSION = "source-unit-v4"
 SOURCE_UNIT_V4_PROMPT_VERSION = SOURCE_UNIT_PROMPT_VERSION_V13
+SOURCE_UNIT_V5_ROLLBACK_EXTRACTION_VERSION = "source-unit-v5"
+SOURCE_UNIT_V5_ROLLBACK_PROMPT_VERSION = (
+    CLAUSE_CONTEXT_PROMPT_VERSION_V14
+)
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _sha256_json(value: Any) -> str:
     return sha256_json(jsonable(value))
+
+
+def _valid_extraction_skill_sha256(value: Any) -> bool:
+    normalized = str(value or "").strip()
+    return (
+        bool(_HEX_64.fullmatch(normalized))
+        and normalized != "0" * 64
+    )
 
 
 def new_batch_versions(mode: str) -> dict[str, str]:
@@ -145,7 +164,7 @@ def persist_shadow_attestation(
     real_batch: bool,
 ) -> dict[str, Any]:
     report_value = dict(report)
-    if report_value.get("report_version") == SHADOW_REPORT_VERSION:
+    if report_value.get("report_version") in SHADOW_REPORT_VERSIONS:
         if str(review_status or "").upper() == "PASS":
             if (
                 real_batch is not True
@@ -261,6 +280,7 @@ def _explicit_clause_context_input_limit(
 
 def _eval_dataset_clause_blockers(
     evidence: Mapping[str, Any],
+    extraction_version: str,
 ) -> tuple[list[str], int | None]:
     blockers: list[str] = []
     if evidence.get("eval_gate_status") != "PASS":
@@ -274,12 +294,14 @@ def _eval_dataset_clause_blockers(
         or ()
         if str(value).strip()
     ]
-    if extraction_versions != [SOURCE_UNIT_EXTRACTION_VERSION_V5]:
+    if extraction_versions != [extraction_version]:
         blockers.append(
             "COMPLETE_CONTEXT_EVAL_EXTRACTION_VERSION_INVALID"
         )
     expected_identity = {
-        "prompt_version": CLAUSE_CONTEXT_PROMPT_VERSION,
+        "prompt_version": clause_context_prompt_version_for(
+            extraction_version
+        ),
         "schema_key": CLAUSE_CONTEXT_SCHEMA_KEY,
         "schema_version": CLAUSE_CONTEXT_SCHEMA_VERSION,
         "unitization_version": UNITIZATION_VERSION,
@@ -287,6 +309,17 @@ def _eval_dataset_clause_blockers(
         "prefilter_prompt_version": RULE_PREFILTER_PROMPT_VERSION_V5,
         "prefilter_schema_version": RULE_PREFILTER_SCHEMA_VERSION_V2,
     }
+    if extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6:
+        expected_identity["clause_context_grouping_version"] = (
+            clause_context_grouping_version_for(extraction_version)
+        )
+        if (
+            str(evidence.get("dataset_version") or "")
+            != "charter-rule-extraction-hunan-2025-v0.10.0"
+        ):
+            blockers.append(
+                "COMPLETE_CONTEXT_EVAL_DATASET_VERSION_INVALID"
+            )
     for key, expected in expected_identity.items():
         if str(dataset_identity.get(key) or "") != expected:
             blockers.append(
@@ -311,6 +344,7 @@ def _eval_dataset_clause_blockers(
 
 def _candidate_policy_clause_blockers(
     evidence: Mapping[str, Any],
+    extraction_version: str,
 ) -> tuple[list[str], int | None, dict[str, str]]:
     blockers: list[str] = []
     candidate_input_limit: int | None = None
@@ -349,9 +383,9 @@ def _candidate_policy_clause_blockers(
     }
     if (
         candidate_contract["extraction_version"]
-        != SOURCE_UNIT_EXTRACTION_VERSION_V5
+        != extraction_version
         or candidate_contract["prompt_version"]
-        != CLAUSE_CONTEXT_PROMPT_VERSION
+        != clause_context_prompt_version_for(extraction_version)
         or candidate_contract["schema_key"]
         != CLAUSE_CONTEXT_SCHEMA_KEY
         or candidate_contract["schema_version"]
@@ -363,6 +397,28 @@ def _candidate_policy_clause_blockers(
     ):
         blockers.append(
             "COMPLETE_CONTEXT_SHADOW_PROMPT_SCHEMA_MISMATCH"
+        )
+    if (
+        extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6
+        and str(
+            evidence.get(
+                "candidate_clause_context_grouping_version"
+            )
+            or ""
+        )
+        != clause_context_grouping_version_for(extraction_version)
+    ):
+        blockers.append(
+            "COMPLETE_CONTEXT_SHADOW_GROUPING_VERSION_MISMATCH"
+        )
+    if (
+        extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6
+        and not _valid_extraction_skill_sha256(
+            evidence.get("candidate_extraction_skill_sha256")
+        )
+    ):
+        blockers.append(
+            "COMPLETE_CONTEXT_SKILL_IDENTITY_INVALID"
         )
 
     candidate_prefilter_mode = evidence.get(
@@ -418,13 +474,31 @@ def _candidate_policy_clause_blockers(
 
 def _shadow_identity_clause_blockers(
     evidence: Mapping[str, Any],
+    extraction_version: str,
 ) -> list[str]:
     blockers: list[str] = []
     if (
         evidence.get("shadow_report_version")
-        != SHADOW_REPORT_VERSION
+        != shadow_report_version_for(extraction_version)
     ):
         blockers.append("COMPLETE_CONTEXT_SHADOW_REPORT_VERSION_INVALID")
+
+    expected_pair = (
+        (
+            SOURCE_UNIT_EXTRACTION_VERSION_V5,
+            SOURCE_UNIT_EXTRACTION_VERSION_V6,
+        )
+        if extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6
+        else (
+            SOURCE_UNIT_V4_ROLLBACK_EXTRACTION_VERSION,
+            SOURCE_UNIT_EXTRACTION_VERSION_V5,
+        )
+    )
+    if (
+        str(evidence.get("shadow_baseline_version") or ""),
+        str(evidence.get("shadow_extraction_version") or ""),
+    ) != expected_pair:
+        blockers.append("COMPLETE_CONTEXT_SHADOW_VERSION_PAIR_INVALID")
 
     shadow_identity_blockers = shadow_identity_contract_blockers(
         baseline_version=evidence.get("shadow_baseline_version"),
@@ -480,6 +554,7 @@ def _shadow_identity_clause_blockers(
     if (
         "BASELINE_VERSION_INVALID" in shadow_identity_blockers
         or "SHADOW_VERSION_INVALID" in shadow_identity_blockers
+        or "SHADOW_VERSION_PAIR_INVALID" in shadow_identity_blockers
     ):
         blockers.append("COMPLETE_CONTEXT_SHADOW_VERSION_PAIR_INVALID")
     if "PROMPT_SCHEMA_MISMATCH" in shadow_identity_blockers:
@@ -495,6 +570,28 @@ def _shadow_identity_clause_blockers(
         or "MODEL_MISMATCH" in shadow_identity_blockers
     ):
         blockers.append("COMPLETE_CONTEXT_SHADOW_MODEL_MISMATCH")
+    if (
+        extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6
+        and (
+            str(
+                evidence.get(
+                    "shadow_baseline_clause_context_grouping_version"
+                )
+                or ""
+            )
+            != CLAUSE_CONTEXT_GROUPING_VERSION_V2
+            or str(
+                evidence.get(
+                    "shadow_clause_context_grouping_version"
+                )
+                or ""
+            )
+            != CLAUSE_CONTEXT_GROUPING_VERSION_V3
+        )
+    ):
+        blockers.append(
+            "COMPLETE_CONTEXT_SHADOW_GROUPING_VERSION_MISMATCH"
+        )
     return blockers
 
 
@@ -595,8 +692,27 @@ def _shadow_model_evidence_blockers(
     return blockers
 
 
+def _valid_clause_context_audit(value: Any) -> bool:
+    audit = value if isinstance(value, Mapping) else {}
+    context_count = int(audit.get("context_count") or 0)
+    source_unit_count = int(audit.get("source_unit_count") or 0)
+    covered_unit_count = int(
+        audit.get("covered_unit_count") or 0
+    )
+    return (
+        audit.get("mapping_available") is True
+        and audit.get("valid") is True
+        and context_count > 0
+        and source_unit_count > 0
+        and covered_unit_count == source_unit_count
+        and not audit.get("uncovered_unit_ids")
+        and not audit.get("duplicate_assignment_unit_ids")
+    )
+
+
 def _shadow_quality_clause_blockers(
     evidence: Mapping[str, Any],
+    extraction_version: str,
 ) -> list[str]:
     blockers: list[str] = []
     if (
@@ -630,24 +746,19 @@ def _shadow_quality_clause_blockers(
         or evidence.get("shadow_batch_status") != "REVIEW_READY"
     ):
         blockers.append("COMPLETE_CONTEXT_SHADOW_BATCH_NOT_READY")
-    audit = evidence.get("shadow_clause_context_audit")
-    if not isinstance(audit, Mapping):
-        audit = {}
-    context_count = int(audit.get("context_count") or 0)
-    source_unit_count = int(audit.get("source_unit_count") or 0)
-    covered_unit_count = int(
-        audit.get("covered_unit_count") or 0
-    )
-    if (
-        audit.get("mapping_available") is not True
-        or audit.get("valid") is not True
-        or context_count <= 0
-        or source_unit_count <= 0
-        or covered_unit_count != source_unit_count
-        or audit.get("uncovered_unit_ids")
-        or audit.get("duplicate_assignment_unit_ids")
+    if not _valid_clause_context_audit(
+        evidence.get("shadow_clause_context_audit")
     ):
         blockers.append("COMPLETE_CONTEXT_SHADOW_CONTEXT_AUDIT_INVALID")
+    if (
+        extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6
+        and not _valid_clause_context_audit(
+            evidence.get("shadow_baseline_clause_context_audit")
+        )
+    ):
+        blockers.append(
+            "COMPLETE_CONTEXT_SHADOW_BASELINE_AUDIT_INVALID"
+        )
     shadow_failure_count = evidence.get("shadow_failure_count")
     if (
         isinstance(shadow_failure_count, bool)
@@ -692,17 +803,21 @@ def _shadow_quality_clause_blockers(
 
 def _complete_clause_context_activation_blockers(
     evidence: Mapping[str, Any],
+    extraction_version: str,
 ) -> list[str]:
     blockers: list[str] = []
     eval_blockers, dataset_input_limit = (
-        _eval_dataset_clause_blockers(evidence)
+        _eval_dataset_clause_blockers(evidence, extraction_version)
     )
     blockers.extend(eval_blockers)
     (
         candidate_blockers,
         candidate_input_limit,
         candidate_contract,
-    ) = _candidate_policy_clause_blockers(evidence)
+    ) = _candidate_policy_clause_blockers(
+        evidence,
+        extraction_version,
+    )
     blockers.extend(candidate_blockers)
 
     shadow_input_limit: int | None = None
@@ -731,14 +846,24 @@ def _complete_clause_context_activation_blockers(
             "COMPLETE_CONTEXT_POLICY_INPUT_LIMIT_MISMATCH"
         )
 
-    blockers.extend(_shadow_identity_clause_blockers(evidence))
+    blockers.extend(
+        _shadow_identity_clause_blockers(
+            evidence,
+            extraction_version,
+        )
+    )
     blockers.extend(
         _shadow_model_evidence_blockers(
             evidence,
             candidate_contract,
         )
     )
-    blockers.extend(_shadow_quality_clause_blockers(evidence))
+    blockers.extend(
+        _shadow_quality_clause_blockers(
+            evidence,
+            extraction_version,
+        )
+    )
     return blockers
 
 
@@ -803,11 +928,12 @@ def evaluate_activation(
         if (
             normalized_mode == "SOURCE_UNIT"
             and str(extraction_version or "").strip()
-            == SOURCE_UNIT_EXTRACTION_VERSION_V5
+            in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
         ):
             blockers.extend(
                 _complete_clause_context_activation_blockers(
-                    evidence
+                    evidence,
+                    str(extraction_version).strip(),
                 )
             )
     return {
@@ -1177,6 +1303,7 @@ def _validate_complete_clause_context_policy_request(
     unitization_version: str,
     hard_cue_inventory_version: str,
     model_id: str,
+    extraction_skill_sha256: str,
     prefilter_mode: str,
     prefilter_prompt_version: str,
     prefilter_schema_version: str,
@@ -1186,13 +1313,14 @@ def _validate_complete_clause_context_policy_request(
     if (
         mode != "SOURCE_UNIT"
         or extraction_version
-        != SOURCE_UNIT_EXTRACTION_VERSION_V5
+        not in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
     ):
         raise ValueError(
             "CHARTER_RULE_COMPLETE_CONTEXT_POLICY_VERSION_INVALID"
         )
     if (
-        prompt_version != CLAUSE_CONTEXT_PROMPT_VERSION
+        prompt_version
+        != clause_context_prompt_version_for(extraction_version)
         or schema_version != CLAUSE_CONTEXT_SCHEMA_VERSION
         or unitization_version != UNITIZATION_VERSION
         or hard_cue_inventory_version
@@ -1204,6 +1332,15 @@ def _validate_complete_clause_context_policy_request(
     if not str(model_id or "").strip():
         raise ValueError(
             "CHARTER_RULE_COMPLETE_CONTEXT_MODEL_ID_MISSING"
+        )
+    if (
+        extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6
+        and not _valid_extraction_skill_sha256(
+            extraction_skill_sha256
+        )
+    ):
+        raise ValueError(
+            "CHARTER_RULE_COMPLETE_CONTEXT_SKILL_IDENTITY_INVALID"
         )
     if prefilter_mode != PREFILTER_MODE_ENABLED:
         raise ValueError(
@@ -1260,6 +1397,7 @@ def _candidate_clause_context_evidence(
     hard_cue_inventory_version: str,
     clause_context_max_input_chars: int,
     model_id: str,
+    extraction_skill_sha256: str,
     prefilter_mode: str,
     prefilter_prompt_version: str,
     prefilter_schema_version: str,
@@ -1273,10 +1411,16 @@ def _candidate_clause_context_evidence(
         "candidate_schema_key": (
             CLAUSE_CONTEXT_SCHEMA_KEY
             if extraction_version
-            == SOURCE_UNIT_EXTRACTION_VERSION_V5
+            in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
             else ""
         ),
         "candidate_schema_version": schema_version,
+        "candidate_clause_context_grouping_version": (
+            clause_context_grouping_version_for(extraction_version)
+            if extraction_version
+            in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
+            else ""
+        ),
         "candidate_unitization_version": unitization_version,
         "candidate_hard_cue_inventory_version": (
             hard_cue_inventory_version
@@ -1285,6 +1429,9 @@ def _candidate_clause_context_evidence(
             clause_context_max_input_chars
         ),
         "candidate_model_id": str(model_id or "").strip(),
+        "candidate_extraction_skill_sha256": str(
+            extraction_skill_sha256 or ""
+        ).strip(),
         "candidate_prefilter_mode": prefilter_mode,
         "candidate_prefilter_prompt_version": (
             prefilter_prompt_version
@@ -1321,6 +1468,7 @@ def _prepare_activation_policy_context(
         CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
     ),
     model_id: str = "",
+    extraction_skill_sha256: str = "0" * 64,
     prefilter_mode: str = PREFILTER_MODE_DISABLED,
     prefilter_prompt_version: str = "",
     prefilter_schema_version: str = "",
@@ -1361,7 +1509,7 @@ def _prepare_activation_policy_context(
     is_complete_clause_context = (
         normalized_mode == "SOURCE_UNIT"
         and resolved_extraction_version
-        == SOURCE_UNIT_EXTRACTION_VERSION_V5
+        in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
     )
     if is_complete_clause_context:
         _validate_complete_clause_context_policy_request(
@@ -1372,6 +1520,7 @@ def _prepare_activation_policy_context(
             unitization_version=unitization_version,
             hard_cue_inventory_version=hard_cue_inventory_version,
             model_id=model_id,
+            extraction_skill_sha256=extraction_skill_sha256,
             prefilter_mode=normalized_prefilter_mode,
             prefilter_prompt_version=prefilter_prompt_version,
             prefilter_schema_version=prefilter_schema_version,
@@ -1385,6 +1534,9 @@ def _prepare_activation_policy_context(
             validation_kwargs[
                 "hard_cue_inventory_version"
             ] = hard_cue_inventory_version
+            validation_kwargs["extraction_version"] = (
+                resolved_extraction_version
+            )
         gate = validate_prefilter_policy_activation(
             dsn,
             prefilter_mode=normalized_prefilter_mode,
@@ -1410,6 +1562,7 @@ def _prepare_activation_policy_context(
             normalized_clause_context_max_input_chars
         ),
         model_id=model_id,
+        extraction_skill_sha256=extraction_skill_sha256,
         prefilter_mode=normalized_prefilter_mode,
         prefilter_prompt_version=prefilter_prompt_version,
         prefilter_schema_version=prefilter_schema_version,
@@ -1465,6 +1618,31 @@ def _verify_persisted_activation(
     shadow_batch_id: str,
     shadow_review_sha256: str,
 ) -> None:
+    if extraction_version == SOURCE_UNIT_EXTRACTION_VERSION_V6:
+        expected_skill_sha256 = str(
+            candidate_evidence.get(
+                "candidate_extraction_skill_sha256"
+            )
+            or ""
+        ).strip()
+        skill_rows = conn.execute(
+            """
+            SELECT content_sha256
+            FROM rule_extraction_skill_version
+            WHERE status = 'PUBLISHED'
+            """
+        ).fetchall()
+        published_skill_hashes = [
+            str(row.get("content_sha256") or "").strip()
+            for row in skill_rows
+        ]
+        if (
+            len(published_skill_hashes) != 1
+            or published_skill_hashes[0] != expected_skill_sha256
+        ):
+            raise ValueError(
+                "CHARTER_RULE_COMPLETE_CONTEXT_SKILL_IDENTITY_MISMATCH"
+            )
     persisted_evidence = load_persisted_activation_evidence(
         conn,
         eval_run_identity=eval_run_identity,
@@ -1607,6 +1785,7 @@ def activate_rollout_policy(
             clause_context_max_input_chars
         ),
         model_id=model_id,
+        extraction_skill_sha256=extraction_skill_sha256,
         prefilter_mode=prefilter_mode,
         prefilter_prompt_version=prefilter_prompt_version,
         prefilter_schema_version=prefilter_schema_version,
@@ -1788,6 +1967,100 @@ def rollback_to_source_unit_v4_policy(
     )
 
 
+def rollback_to_source_unit_v5_policy(
+    *,
+    previous_policy_version: str,
+    policy_version: str,
+    activated_by: str,
+    reason: str,
+    source_policy: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not reason.strip():
+        raise ValueError("CHARTER_RULE_ROLLOUT_ROLLBACK_REASON_REQUIRED")
+    overrides: dict[str, Any] = {}
+    if source_policy is not None:
+        source = dict(source_policy)
+        if (
+            str(source.get("mode") or "") != "SOURCE_UNIT"
+            or str(source.get("extraction_version") or "")
+            != SOURCE_UNIT_V5_ROLLBACK_EXTRACTION_VERSION
+        ):
+            raise ValueError(
+                "CHARTER_RULE_ROLLOUT_V5_ROLLBACK_SOURCE_INVALID"
+            )
+        for key in (
+            "prompt_version",
+            "schema_version",
+            "unitization_version",
+            "hard_cue_inventory_version",
+            "batch_concurrency",
+            "clause_context_max_input_chars",
+            "model_id",
+            "extraction_skill_sha256",
+            "prefilter_mode",
+            "prefilter_prompt_version",
+            "prefilter_schema_version",
+            "prefilter_route_version",
+            "prefilter_attestation_id",
+            "prefilter_max_units_per_request",
+            "prefilter_repack_enabled",
+        ):
+            if key in source:
+                overrides[key] = source[key]
+    else:
+        overrides.update(
+            {
+                "prompt_version": (
+                    SOURCE_UNIT_V5_ROLLBACK_PROMPT_VERSION
+                ),
+                "schema_version": CLAUSE_CONTEXT_SCHEMA_VERSION,
+                "unitization_version": UNITIZATION_VERSION,
+                "hard_cue_inventory_version": (
+                    HARD_CUE_INVENTORY_VERSION
+                ),
+                "batch_concurrency": 1,
+                "clause_context_max_input_chars": (
+                    CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT
+                ),
+                "model_id": "",
+                "extraction_skill_sha256": "0" * 64,
+                "prefilter_mode": PREFILTER_MODE_DISABLED,
+                "prefilter_prompt_version": "",
+                "prefilter_schema_version": "",
+                "prefilter_route_version": "",
+                "prefilter_attestation_id": "",
+                "prefilter_max_units_per_request": 12,
+                "prefilter_repack_enabled": False,
+            }
+        )
+    return _policy_payload(
+        policy_version=policy_version,
+        mode="SOURCE_UNIT",
+        extraction_version=(
+            SOURCE_UNIT_V5_ROLLBACK_EXTRACTION_VERSION
+        ),
+        activated_by=activated_by,
+        predecessor_policy_version=previous_policy_version,
+        eval_run_identity={
+            "kind": "ROLLBACK_TO_SOURCE_UNIT_V5",
+            "reason": reason,
+            "target_extraction_version": (
+                SOURCE_UNIT_V5_ROLLBACK_EXTRACTION_VERSION
+            ),
+            "source_policy_version": (
+                str(source_policy.get("policy_version") or "")
+                if source_policy is not None
+                else ""
+            ),
+        },
+        eval_dataset_version="rollback",
+        eval_dataset_sha256="0" * 64,
+        shadow_batch_id="",
+        shadow_review_sha256="",
+        **overrides,
+    )
+
+
 def activate_rollback_to_source_unit_v4_policy(
     dsn: str,
     *,
@@ -1822,6 +2095,57 @@ def activate_rollback_to_source_unit_v4_policy(
                 "CHARTER_RULE_ROLLOUT_POLICY_ALREADY_EXISTS"
             )
         payload = rollback_to_source_unit_v4_policy(
+            previous_policy_version=str(
+                current["policy_version"]
+            ),
+            policy_version=policy_version,
+            activated_by=activated_by,
+            reason=reason,
+            source_policy=source_policy,
+        )
+        supersede_active_policy(
+            conn,
+            str(current["policy_version"]),
+        )
+        insert_policy_row(conn, payload)
+        conn.commit()
+        return payload
+
+
+def activate_rollback_to_source_unit_v5_policy(
+    dsn: str,
+    *,
+    policy_version: str,
+    activated_by: str,
+    reason: str,
+    source_policy_version: str = "",
+) -> dict[str, Any]:
+    with psycopg.connect(
+        dsn,
+        row_factory=dict_row,
+        autocommit=False,
+    ) as conn:
+        current = load_active_policy_row(conn, for_update=True)
+        if current is None:
+            raise ValueError(
+                "CHARTER_RULE_ROLLOUT_ACTIVE_POLICY_MISSING"
+            )
+        source_policy = None
+        if str(source_policy_version or "").strip():
+            source_policy = load_policy_row(
+                conn,
+                str(source_policy_version).strip(),
+            )
+            if source_policy is None:
+                raise ValueError(
+                    "CHARTER_RULE_ROLLOUT_V5_ROLLBACK_SOURCE_MISSING"
+                )
+        existing = load_policy_row(conn, policy_version)
+        if existing is not None:
+            raise ValueError(
+                "CHARTER_RULE_ROLLOUT_POLICY_ALREADY_EXISTS"
+            )
+        payload = rollback_to_source_unit_v5_policy(
             previous_policy_version=str(
                 current["policy_version"]
             ),

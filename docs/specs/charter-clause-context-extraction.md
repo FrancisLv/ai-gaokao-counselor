@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v2 / v3 |
-| 状态 | v2（`source-unit-v5`）已实现并启用；v3（`source-unit-v6`）抽取链路、上下文继承闭合、审核展示、v0.10 黄金集与影子契约已实现，#132–#133 待完成（2026-12-24） |
+| 状态 | v2（`source-unit-v5`）已实现并启用；v3（`source-unit-v6`）抽取链路、上下文继承闭合、审核展示、v0.10 黄金集、影子契约与 rollout/回退门禁已实现，真实证据签核与启用 #133 待完成（2026-12-24） |
 | 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md)、[ADR-0113](../adr/0113-parent-child-clause-context-v3.md) |
 | 术语来源 | [GLOSSARY.md](../../GLOSSARY.md) |
 | 关联 | [章程规则抽取效率与恢复契约](./charter-rule-extraction-efficiency.md)、[章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[章程导入契约](./charter-import-contract.md) |
@@ -370,8 +370,9 @@ MUST NOT：
    “十三、联系方式”下的连续无编号段落必须形成一个 `SECTION_GROUP` 上下文而非多个
    `SINGLETON`。
 4. 完成真实评测、影子核对、预筛质量证明和签字流程后，才能创建 `ENABLED` policy。
-5. 回退通过创建指向 `source-unit-v4` 的新 policy 完成，不重写历史批次和证明；不提供按学校
-   单独启用的特例开关。
+5. 回退通过创建新 policy 完成：v6 可回退到新的 `source-unit-v5`，并保留新的
+   `source-unit-v4` 作为紧急降级；不重写历史批次和证明，也不提供按学校单独启用的
+   特例开关。
 
 实现约束：
 
@@ -402,10 +403,21 @@ MUST NOT：
     上下文审计一致；
   - 回退演练为 `PASS`，且最终 policy 显式配置 `prefilter_mode=ENABLED`、Prompt v5 /
     Schema v2 和正整数上下文上限。
-- 回退函数只创建新的 `SOURCE_UNIT / source-unit-v4` policy，不更新历史 policy、批次或
-  attestation；可复制指定旧 v4 policy 的已证明配置，或使用预筛关闭的安全默认配置。
-- `source-unit-v6` 的黄金集与影子评测契约已由 #131 完成；策略门禁和正式启用分别由
-  #132–#133 完成。在对应真实证据与人工签核完成前，不得切进 ACTIVE policy。
+- `source-unit-v6` 只有同时存在以下不可变证据时才可激活：
+  - `SIGNED_OFF` 的正式 v0.10 真实评测 `PASS`，且固定
+    `source-unit-v6 / Prompt v15 / Schema v9 / complete-clause-context-v3`、
+    预筛 Prompt v5 / Schema v2 和 12000 字符上限；
+  - 已签核的 `complete-clause-context-shadow-v2` 覆盖 `v5/v2 → v6/v3`，基线与候选
+    上下文审计均完整、映射唯一、无失败单元且所有关键差异已处置；
+  - 与 v6/v3 绑定的上下文预筛质量证明为 `PASS`，证明链同时绑定真实评测、v2/v3
+    影子版本和双上下文审计；
+  - 回退演练为 `PASS`，最终 policy 显式登记已发布的抽取 Skill 哈希，且
+    `model_id`、预筛 v5/v2、路由和上下文上限与证明一致。
+- 回退函数只创建新的 policy，不更新历史 policy、批次或 attestation。v6 回退创建新的
+  `SOURCE_UNIT / source-unit-v5` policy，可复制指定旧 v5 policy 的已证明配置，或使用
+  预筛关闭的安全默认配置；`source-unit-v4` 紧急回退能力继续保留。
+- `source-unit-v6` 的黄金集与影子评测契约由 #131 完成，策略门禁与 v5 回退由 #132
+  完成；真实证据、人工签核和正式启用由 #133 完成。在完成前不得切进 ACTIVE policy。
 
 ## 9. 验收用例
 

@@ -15344,3 +15344,52 @@ v6/v3。只实现 #131，不执行真实模型评测、不签署黄金集、不�
   测试库跳过）、scripts 728 项（35 项真实库测试跳过）。
 - `git diff --check` 通过；本票未部署、未执行数据库迁移、未修改历史批次和 ACTIVE
   policy。
+
+## 476. Ticket #132：v6 策略门禁与 v5 回退能力
+
+**日期与范围**：2026-12-24。为 `source-unit-v6 / complete-clause-context-v3`
+补齐 rollout policy 激活门禁、Skill 身份校验和 `v6 → 新 v5` 回退能力，并保留原有
+`v4` 紧急回退。只实现 #132，不激活 v6、不修改历史 policy、批次或证明，也不新增迁移。
+
+### 门禁
+
+- rollout policy 的合法抽取版本加入 `source-unit-v6`；v6 固定要求
+  Prompt v15、Schema `m8_rule_extract_units_v9@v1`、预筛 Prompt v5 / Schema v2、
+  `complete-clause-context-v3`、12000 字符上限及非全零合法 SHA-256 Skill 身份。
+- 完整上下文激活门禁按 v5/v6 分别校验真实评测身份：v6 必须绑定正式
+  `charter-rule-extraction-hunan-2025-v0.10.0`，不得使用 v0.9、草稿或 fixture。
+- v6 影子门禁只接受 `complete-clause-context-shadow-v2` 与
+  `v5/v2 → v6/v3` 版本对，同时要求基线和候选上下文覆盖审计有效、失败数为 0、
+  所有关键差异已签核，并比对模型、配置 release 与候选 policy 契约。
+- 预筛证明验证新增抽取版本绑定：v6 证明必须引用 v6 真实评测、v2 影子报告和
+  v6/v3 分组版本，不能由旧 shadow v1 或 v5 证据解锁。
+- 激活写入前会读取数据库当前唯一 `PUBLISHED` 抽取 Skill 的内容哈希并与
+  policy 的 `extraction_skill_sha256` 比对；缺失、全零、格式错误或与已发布 Skill
+  不一致时失败关闭，且不创建 policy。
+
+### 回退
+
+- 新增 `rollback_to_source_unit_v5_policy` 与
+  `activate_rollback_to_source_unit_v5_policy`：从 ACTIVE v6 创建新的
+  `SOURCE_UNIT / source-unit-v5` policy，在同一事务内将当前 ACTIVE v6 标记为
+  `SUPERSEDED`，保证唯一 ACTIVE。
+- 回退可复制指定历史已证明 v5 policy 的 Prompt/Schema、模型、Skill、并发、上下文
+  上限和预筛配置；省略来源时使用 `source-unit-v5 / Prompt v14 / Schema v1` 且关闭
+  预筛的安全默认配置。
+- 原 `v5 → v4` 紧急回退函数保持不变；所有回退只插入新 policy，不更新历史 policy、
+  历史批次或 attestation。
+
+### 验证
+
+- 新增策略 seam 测试覆盖 v6 真实评测、影子 v2、双上下文审计、预筛证明、回退演练、
+  模型/版本/上限一致性、Skill 缺失与未发布不匹配、v6 激活落库以及 v6 → 新 v5 回退。
+- 新增预筛证明测试确认 v6 必须绑定 v3 影子、双上下文审计和 v6 真实评测，旧 v5
+  或 shadow v1 证据不能解锁。
+- 定向测试通过：策略 rollout 31 项、预筛契约 15 项。
+- `make py-check py-test` 通过：orchestrator 528 项（252 项因未配置测试库跳过）；
+  scripts 737 项（37 项因未配置专用测试库跳过）。
+- 使用 `/private/tmp` 下的一次性 PostgreSQL 16 集群应用全部迁移并运行隔离集成测试：
+  3 项通过，实际验证 v6 门禁失败不写库、v6 → 新 v5 回退后唯一 ACTIVE、原 v6 与旧 v5
+  历史行内容不变、`rule_extraction_batch` 数量不变。
+- `git diff --check` 通过；本票未部署、未执行目标环境迁移、未修改 ACTIVE policy，
+  未关闭 GitHub issue #132。

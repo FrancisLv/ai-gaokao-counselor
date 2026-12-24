@@ -1,9 +1,10 @@
-# 完整条款上下文 v5 影子验证与启用运行手册
+# 完整条款上下文 v5/v6 影子验证、启用与回退运行手册
 
-日期：2026-12-23
+日期：2026-12-24
 
-本手册对应 Ticket #126。它只规定部署后由人工执行的取证、签核、启用和回退步骤；当前
-代码提交没有运行真实影子批次、真实模型评测、数据库迁移或任何 ACTIVE policy 切换。
+本手册对应 Ticket #126（v5）与 Ticket #132（v6 门禁及 v6 → v5 回退）。它只规定部署后
+由人工执行的取证、签核、启用和回退步骤；代码提交不代替真实影子批次、真实模型评测、
+人工签核或 ACTIVE policy 切换。
 
 ## 1. 固定版本与边界
 
@@ -11,6 +12,7 @@
 | --- | --- |
 | 基线抽取 | `source-unit-v4`、`m8_rule_extract_units@v13`、Schema `m8_rule_extract_units_v8@v1` |
 | 候选抽取 | `source-unit-v5`、`m8_rule_extract_units@v14`、Schema `m8_rule_extract_units_v9@v1` |
+| v6 候选抽取 | `source-unit-v6`、`m8_rule_extract_units@v15`、Schema `m8_rule_extract_units_v9@v1` |
 | 来源单元 | `source-units-v5`、`hard-cues-v5` |
 | 候选预筛 | `m8_rule_prefilter_units@v5`、Schema `m8_rule_prefilter_units_v2@v2` |
 | 上下文上限 | `clause_context_max_input_chars=12000`（可按 policy 配置调整，必须为正整数） |
@@ -21,8 +23,9 @@
 - 不原地修改历史 policy、历史批次、历史检查点或已签核证明。
 - 影子运行前后必须保持当前 ACTIVE policy 完全不变。
 - 不为保定学院或其他学校增加特例开关；三类章程覆盖由通用报告门禁校验。
-- 仅凭脚本化 fixture、调用方传入的 `PASS` 字典或未签署报告不能启用 v5。
-- 回退只创建新的 `SOURCE_UNIT / source-unit-v4` policy。
+- 仅凭脚本化 fixture、调用方传入的 `PASS` 字典或未签署报告不能启用 v5 或 v6。
+- v6 回退只创建新的 `SOURCE_UNIT / source-unit-v5` policy；原有
+  `SOURCE_UNIT / source-unit-v4` 紧急回退继续保留。
 
 ## 2. 部署前准备
 
@@ -327,3 +330,58 @@ policy，所有历史数据保持不变。
 - 历史 v4 批次的结果、检查点、规则和证据未被修改；
 - 材料页与规则审核诊断同时显示“完整条款上下文”和“来源单元”两种口径；
 - worker 日志显示空队列运行且无新的契约错误或预算异常。
+
+## 8. `source-unit-v6` 门禁与回退（Ticket #132）
+
+本节只启用门禁和回退能力，不执行 v6 激活。正式切换仍需 #133 的真实证据和人工签核。
+
+### 8.1 v6 固定契约
+
+- 抽取：`source-unit-v6 / Prompt v15 / Schema m8_rule_extract_units_v9@v1`；
+- 上下文：`complete-clause-context-v3`、12000 字符上限；
+- 预筛：Prompt v5 / Schema v2 / `rule-prefilter-deepseek-flash-v1`；
+- 真实评测：正式 `charter-rule-extraction-hunan-2025-v0.10.0`，不得使用
+  `-draft`、v0.9 或 fixture 报告；
+- 影子：`complete-clause-context-shadow-v2`，固定基线 `v5/v2`、候选 `v6/v3`；
+- Skill：`extraction_skill_sha256` 必须与数据库当前唯一 `PUBLISHED` 抽取 Skill
+  的内容哈希完全一致。
+
+### 8.2 激活门禁
+
+`activate_rollout_policy` 对 v6 会从数据库重新读取并校验：
+
+1. 正式 v0.10 真实评测 `SIGNED_OFF`、`PASS`，且 DEBUG/HOLDOUT、高风险召回、证据、
+   范围与单元闭合均满足门禁；
+2. v5/v6 影子报告为 v2，v2/v3 分组版本、基线与候选上下文映射审计、模型身份、配置
+   release 均一致，`failure_count=0`，所有关键差异已逐项签核；
+3. 预筛证明为 `PASS`，同时绑定该 v6 真实评测、v6 影子报告和 v2/v3 双上下文审计；
+4. 回退演练结论为 `PASS`，且候选 policy 的抽取版本、Prompt v15、Schema v9、预筛
+   v5/v2、12000 字符上限、模型和已发布 Skill 身份全部一致。
+
+缺少任一证明时，激活在写入前失败关闭：不会创建 policy，也不会修改当前 ACTIVE policy。
+
+### 8.3 v6 → 新 v5 回退
+
+发现 v6 异常时，不修改 ACTIVE v6，也不回滚代码，而是创建新的 v5 policy：
+
+```python
+from charter_rule_extraction_rollout import (
+    activate_rollback_to_source_unit_v5_policy,
+)
+
+rollback = activate_rollback_to_source_unit_v5_policy(
+    dsn,
+    policy_version="<NEW_V5_ROLLBACK_POLICY_VERSION>",
+    activated_by="<REVIEWER>",
+    reason="<可审计的回退原因>",
+    source_policy_version="<历史已证明 v5 policy_version>",
+)
+```
+
+指定 `source_policy_version` 时，新 policy 复制上一份已证明 v5 policy 的 Prompt/Schema、
+模型、Skill、并发、上下文上限和预筛配置；省略时使用 `source-unit-v5 / Prompt v14 /
+Schema v1 / prefilter_mode=DISABLED` 的安全默认配置。
+
+回退在同一事务中把当前 ACTIVE v6 标记为 `SUPERSEDED` 并插入新的 ACTIVE v5，保证唯一
+ACTIVE；原 v6、旧 v5 policy、历史批次与证明均不被改写。若需更底层紧急降级，继续使用
+第 6 节的 `activate_rollback_to_source_unit_v4_policy`。

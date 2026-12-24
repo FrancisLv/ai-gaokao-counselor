@@ -15,13 +15,120 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from charter_rule_extraction_rollout import (  # noqa: E402
+    _policy_payload,
+    activate_rollout_policy,
+    activate_rollback_to_source_unit_v5_policy,
     load_persisted_activation_evidence,
     persist_eval_attestation,
     persist_shadow_attestation,
 )
+from charter_rule_policy_store import (  # noqa: E402
+    insert_policy_row,
+    load_active_policy_row,
+    load_policy_row,
+)
 
 
 class CharterRuleExtractionRolloutIntegrationTests(unittest.TestCase):
+    def test_v6_blocked_gate_preserves_active_policy_and_history(
+        self,
+    ) -> None:
+        dsn = os.environ.get(
+            "RULE_EXTRACTION_ATTESTATION_TEST_DSN",
+            "",
+        ).strip()
+        if not dsn:
+            self.skipTest("RULE_EXTRACTION_ATTESTATION_TEST_DSN 未设置")
+        blocked_version = f"drill-v6-blocked-{uuid4().hex[:12]}"
+
+        def policy_snapshot():
+            with psycopg.connect(
+                dsn,
+                row_factory=dict_row,
+            ) as conn:
+                rows = conn.execute(
+                    """
+                    SELECT policy_version, mode, extraction_version,
+                           prompt_version, schema_version,
+                           extraction_skill_sha256, prefilter_mode,
+                           status
+                    FROM charter_rule_extraction_rollout_policy
+                    ORDER BY policy_version
+                    """
+                ).fetchall()
+                active = conn.execute(
+                    """
+                    SELECT policy_version
+                    FROM charter_rule_extraction_rollout_policy
+                    WHERE status = 'ACTIVE'
+                    """
+                ).fetchall()
+            return [dict(row) for row in rows], [
+                dict(row) for row in active
+            ]
+
+        before = policy_snapshot()
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_PREFILTER_ACTIVATION_BLOCKED:"
+            "PREFILTER_ATTESTATION_NOT_FOUND",
+        ):
+            activate_rollout_policy(
+                dsn,
+                policy_version=blocked_version,
+                mode="SOURCE_UNIT",
+                extraction_version="source-unit-v6",
+                activated_by="rollback-drill",
+                evidence={},
+                eval_run_identity={
+                    "eval_attestation_id": (
+                        "chre_eval_missing_for_gate_drill"
+                    ),
+                    "report_sha256": "b" * 64,
+                    "config_release_id": "rel-gate-drill",
+                },
+                eval_dataset_version=(
+                    "charter-rule-extraction-hunan-2025-v0.10.0"
+                ),
+                eval_dataset_sha256="a" * 64,
+                shadow_batch_id=(
+                    "00000000-0000-0000-0000-000000000001"
+                ),
+                shadow_review_sha256="c" * 64,
+                prompt_version="v15",
+                schema_version="v1",
+                unitization_version="source-units-v5",
+                hard_cue_inventory_version="hard-cues-v5",
+                clause_context_max_input_chars=12000,
+                model_id="deepseek-flash",
+                extraction_skill_sha256="d" * 64,
+                prefilter_mode="ENABLED",
+                prefilter_prompt_version="v5",
+                prefilter_schema_version="v2",
+                prefilter_route_version=(
+                    "rule-prefilter-deepseek-flash-v1"
+                ),
+                prefilter_attestation_id=(
+                    "chre_prefilter_missing_for_gate_drill"
+                ),
+            )
+        after = policy_snapshot()
+
+        self.assertEqual(after, before)
+        with psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+        ) as conn:
+            inserted = conn.execute(
+                """
+                SELECT count(*) AS count
+                FROM charter_rule_extraction_rollout_policy
+                WHERE policy_version = %s
+                """,
+                (blocked_version,),
+            ).fetchone()["count"]
+        self.assertEqual(inserted, 0)
+
     def test_scripted_shadow_evidence_cannot_unlock_activation(
         self,
     ) -> None:
@@ -153,6 +260,177 @@ class CharterRuleExtractionRolloutIntegrationTests(unittest.TestCase):
             # Attestations are intentionally immutable and remain in the
             # disposable integration database for audit-style verification.
             pass
+
+    def test_v6_to_v5_rollback_preserves_history_and_batches(
+        self,
+    ) -> None:
+        dsn = os.environ.get(
+            "RULE_EXTRACTION_ATTESTATION_TEST_DSN",
+            "",
+        ).strip()
+        if not dsn:
+            self.skipTest("RULE_EXTRACTION_ATTESTATION_TEST_DSN 未设置")
+        suffix = uuid4().hex[:12]
+        source_version = f"drill-v5-source-{suffix}"
+        active_v6_version = f"drill-v6-active-{suffix}"
+        rollback_version = f"drill-v5-rollback-{suffix}"
+
+        source_payload = _policy_payload(
+            policy_version=source_version,
+            mode="SOURCE_UNIT",
+            extraction_version="source-unit-v5",
+            activated_by="rollback-drill",
+            predecessor_policy_version="",
+            eval_run_identity={"kind": "ISOLATED_ROLLBACK_DRILL"},
+            eval_dataset_version="charter-rule-extraction-v0.9.0",
+            eval_dataset_sha256="a" * 64,
+            shadow_batch_id="",
+            shadow_review_sha256="0" * 64,
+            prompt_version="v14",
+            schema_version="v1",
+            unitization_version="source-units-v5",
+            hard_cue_inventory_version="hard-cues-v5",
+            batch_concurrency=4,
+            clause_context_max_input_chars=12000,
+            model_id="deepseek-flash",
+            extraction_skill_sha256="b" * 64,
+            prefilter_mode="DISABLED",
+            prefilter_max_units_per_request=32,
+            prefilter_repack_enabled=True,
+        )
+        v6_payload = _policy_payload(
+            policy_version=active_v6_version,
+            mode="SOURCE_UNIT",
+            extraction_version="source-unit-v6",
+            activated_by="rollback-drill",
+            predecessor_policy_version=source_version,
+            eval_run_identity={"kind": "ISOLATED_ROLLBACK_DRILL"},
+            eval_dataset_version="charter-rule-extraction-v0.10.0",
+            eval_dataset_sha256="c" * 64,
+            shadow_batch_id="",
+            shadow_review_sha256="0" * 64,
+            prompt_version="v15",
+            schema_version="v1",
+            unitization_version="source-units-v5",
+            hard_cue_inventory_version="hard-cues-v5",
+            batch_concurrency=4,
+            clause_context_max_input_chars=12000,
+            model_id="deepseek-flash",
+            extraction_skill_sha256="b" * 64,
+            prefilter_mode="DISABLED",
+            prefilter_max_units_per_request=32,
+            prefilter_repack_enabled=True,
+        )
+
+        try:
+            with psycopg.connect(
+                dsn,
+                row_factory=dict_row,
+                autocommit=False,
+            ) as conn:
+                insert_policy_row(conn, source_payload)
+                conn.execute(
+                    """
+                    UPDATE charter_rule_extraction_rollout_policy
+                    SET status = 'SUPERSEDED'
+                    WHERE policy_version = %s
+                    """,
+                    (source_version,),
+                )
+                insert_policy_row(conn, v6_payload)
+                conn.commit()
+
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                source_before = load_policy_row(conn, source_version)
+                v6_before = load_policy_row(conn, active_v6_version)
+                policy_count_before = conn.execute(
+                    """
+                    SELECT count(*) AS count
+                    FROM charter_rule_extraction_rollout_policy
+                    """
+                ).fetchone()["count"]
+                batch_count_before = conn.execute(
+                    "SELECT count(*) AS count FROM rule_extraction_batch"
+                ).fetchone()["count"]
+
+            rollback = activate_rollback_to_source_unit_v5_policy(
+                dsn,
+                policy_version=rollback_version,
+                activated_by="rollback-drill",
+                reason="验证 v6 可回退到新 v5 policy",
+                source_policy_version=source_version,
+            )
+
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                active = load_active_policy_row(conn)
+                source_after = load_policy_row(conn, source_version)
+                v6_after = load_policy_row(conn, active_v6_version)
+                rollback_after = load_policy_row(
+                    conn,
+                    rollback_version,
+                )
+                policy_count_after = conn.execute(
+                    """
+                    SELECT count(*) AS count
+                    FROM charter_rule_extraction_rollout_policy
+                    """
+                ).fetchone()["count"]
+                batch_count_after = conn.execute(
+                    "SELECT count(*) AS count FROM rule_extraction_batch"
+                ).fetchone()["count"]
+                active_count = conn.execute(
+                    """
+                    SELECT count(*) AS count
+                    FROM charter_rule_extraction_rollout_policy
+                    WHERE status = 'ACTIVE'
+                    """
+                ).fetchone()["count"]
+
+            self.assertEqual(
+                rollback["predecessor_policy_version"],
+                active_v6_version,
+            )
+            self.assertEqual(active_count, 1)
+            self.assertEqual(active["policy_version"], rollback_version)
+            self.assertEqual(
+                rollback_after["extraction_version"],
+                "source-unit-v5",
+            )
+            self.assertEqual(rollback_after["prompt_version"], "v14")
+            self.assertEqual(rollback_after["batch_concurrency"], 4)
+            self.assertEqual(source_after, source_before)
+            self.assertEqual(
+                {
+                    key: value
+                    for key, value in v6_after.items()
+                    if key != "status"
+                },
+                {
+                    key: value
+                    for key, value in v6_before.items()
+                    if key != "status"
+                },
+            )
+            self.assertEqual(v6_after["status"], "SUPERSEDED")
+            self.assertEqual(
+                policy_count_after,
+                policy_count_before + 1,
+            )
+            self.assertEqual(batch_count_after, batch_count_before)
+        finally:
+            with psycopg.connect(dsn, autocommit=True) as conn:
+                for policy_version in (
+                    rollback_version,
+                    active_v6_version,
+                    source_version,
+                ):
+                    conn.execute(
+                        """
+                        DELETE FROM charter_rule_extraction_rollout_policy
+                        WHERE policy_version = %s
+                        """,
+                        (policy_version,),
+                    )
 
 
 if __name__ == "__main__":
