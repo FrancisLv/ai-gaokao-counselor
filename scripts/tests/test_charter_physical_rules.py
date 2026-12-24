@@ -653,6 +653,41 @@ class CharterPhysicalRuleTests(unittest.TestCase):
             ["工商管理", "会计学", "大数据管理与应用"],
         )
 
+    def test_explicit_all_major_complement_is_parenthesis_aware(
+        self,
+    ) -> None:
+        text = (
+            "学校2025年招生专业中除公共事业管理、健康服务与管理、"
+            "健康服务与管理（中外合作办学）、法学、养老服务管理、"
+            "大数据管理与应用、知识产权、运动康复、医疗保险等专业外，"
+            "其余专业均不接收色盲色弱考生就读。"
+        )
+
+        groups = MODULE.explicit_all_major_complement_groups(text)
+
+        self.assertEqual(
+            groups,
+            (
+                (
+                    "公共事业管理",
+                    "健康服务与管理",
+                    "健康服务与管理(中外合作办学)",
+                    "法学",
+                    "养老服务管理",
+                    "大数据管理与应用",
+                    "知识产权",
+                    "运动康复",
+                    "医疗保险",
+                ),
+            ),
+        )
+        self.assertEqual(
+            MODULE.explicit_all_major_complement_groups(
+                "除此以外，其他专业不作限制。"
+            ),
+            (),
+        )
+
     def test_extracts_color_restrictions_with_exact_plan_major_codes(self) -> None:
         text = (
             "1.轻度色觉异常(俗称色弱)不能录取的专业："

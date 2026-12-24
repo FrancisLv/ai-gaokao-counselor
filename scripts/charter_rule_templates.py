@@ -122,10 +122,33 @@ _STATIC_EXCEPTION_MARKERS = (
 )
 
 
-def _exception_major_selectors(evidence: Any) -> list[str]:
+def _exception_major_selectors(
+    normalized_rule: Mapping[str, Any],
+) -> list[str]:
+    selectors: set[str] = set()
+    raw_items = normalized_rule.get("major_scope_items")
+    if isinstance(raw_items, list):
+        for item in raw_items:
+            if not isinstance(item, Mapping):
+                continue
+            if str(item.get("relation") or "") != "EXCLUDED":
+                continue
+            source_name = physical._normalized_name(
+                str(item.get("source_name") or "")
+            )
+            if not source_name:
+                continue
+            if source_name in _STATIC_EXCEPTION_MARKERS:
+                selectors.add(
+                    f"EXCEPTION_MARKER:{source_name}"
+                )
+            else:
+                selectors.add(f"EXCEPTION_MAJOR:{source_name}")
+    if selectors:
+        return sorted(selectors)
+    evidence = normalized_rule.get("evidence")
     if not isinstance(evidence, list):
         return []
-    selectors: set[str] = set()
     for item in evidence:
         if not isinstance(item, dict):
             continue
@@ -134,29 +157,47 @@ def _exception_major_selectors(evidence: Any) -> list[str]:
         quote = physical._normalized_name(str(item.get("quote") or ""))
         if not quote:
             continue
+        complement_groups = (
+            physical.explicit_all_major_complement_groups(quote)
+        )
+        if complement_groups:
+            for group in complement_groups:
+                for name in group:
+                    if name in _STATIC_EXCEPTION_MARKERS:
+                        selectors.add(f"EXCEPTION_MARKER:{name}")
+                    else:
+                        selectors.add(f"EXCEPTION_MAJOR:{name}")
+            continue
+        named_quote = re.sub(r"^(?:除|除了)", "", quote)
+        named_quote = re.sub(
+            r"(?:等)?专业(?:除外|不适用|不含|排除|外)[。；;]?$",
+            "",
+            named_quote,
+        )
+        parsed_names = physical._split_major_names(named_quote)
+        specific_names = [
+            name
+            for name in parsed_names
+            if name not in _STATIC_EXCEPTION_MARKERS
+        ]
+        if specific_names:
+            for name in specific_names:
+                selectors.add(f"EXCEPTION_MAJOR:{name}")
+            continue
         matching_markers = [
             marker
-            for marker in _STATIC_EXCEPTION_MARKERS
-            if marker in quote
+            for marker in parsed_names
+            if marker in _STATIC_EXCEPTION_MARKERS
         ]
+        if not matching_markers:
+            matching_markers = [
+                marker
+                for marker in _STATIC_EXCEPTION_MARKERS
+                if marker in quote
+            ]
         if matching_markers:
             marker = max(matching_markers, key=len)
             selectors.add(f"EXCEPTION_MARKER:{marker}")
-        named = re.sub(
-            r"(?:等)?专业?(?:除外|不适用|不含).*$|^除",
-            "",
-            quote,
-        )
-        named = re.sub(r"专业?外$", "", named)
-        for name in re.split(r"[、，,和及]", named):
-            normalized = physical._normalized_name(name)
-            if (
-                not normalized
-                or normalized in _STATIC_EXCEPTION_MARKERS
-                or len(normalized) > 128
-            ):
-                continue
-            selectors.add(f"EXCEPTION_MAJOR:{normalized}")
     return sorted(selectors)
 
 
@@ -447,7 +488,7 @@ def derive_candidate_rule_template(
             ]
         )
     excluded_major_selectors = _exception_major_selectors(
-        normalized_rule.get("evidence")
+        normalized_rule
     )
     v1_scope_exclusions = normalize_v1_scope_exclusions(
         normalized_rule.get("v1_scope_exclusions")

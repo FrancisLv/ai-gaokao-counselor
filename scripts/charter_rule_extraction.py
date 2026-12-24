@@ -178,6 +178,7 @@ from charter_scope_inheritance import (
 )
 from extract_rule_candidates import candidate_rows
 from import_rule_extraction_candidates import (
+    FIELD_SOURCE_PATTERNS,
     normalize_integral_numbers,
     validate_candidate,
 )
@@ -2491,6 +2492,351 @@ _POLICY_REFERENCE_MENTION = re.compile(
     r"《[^》]{0,100}(?:指导意见|通知|规定|办法)[^》]{0,100}》"
     r"|[^，。；\s]{0,20}〔\d{4}〕\d+号"
 )
+_EXPLICIT_ALL_MAJOR_SCOPE_RE = re.compile(
+    r"(?:所有|全部)(?:当年)?(?:招生)?专业"
+)
+_ADVISORY_BROAD_MAJOR_AFTER_RE = re.compile(
+    r"(?:慎报|谨慎报考|慎重报考|不宜就读|不宜报考)"
+    r"(?P<scope>[^，。；;]{1,50}?(?:类专业|类))"
+)
+_COLOR_VISION_VALUE_SOURCE_MARKERS = {
+    "COLOR_WEAK": ("色弱", "轻度色觉异常"),
+    "COLOR_BLIND": ("色盲", "色觉异常II度", "色觉异常Ⅱ度"),
+}
+PHYSICAL_COLOR_REQUIREMENT_NORMALIZATION_EVENT = (
+    "PHYSICAL_COLOR_REQUIREMENT_NORMALIZED"
+)
+EXPLICIT_ALL_MAJORS_COMPLEMENT_NORMALIZATION_EVENT = (
+    "EXPLICIT_ALL_MAJORS_COMPLEMENT_NORMALIZED"
+)
+
+
+def _explicit_all_major_scope_evidence(text: str) -> bool:
+    normalized = physical._normalized_name(text)
+    return bool(_EXPLICIT_ALL_MAJOR_SCOPE_RE.search(normalized)) or bool(
+        physical.explicit_all_major_complement_groups(text)
+    )
+
+
+def _complement_scope_evidence(
+    evidence: Sequence[Mapping[str, Any]],
+) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
+    groups: list[tuple[str, ...]] = []
+    scope_evidence: list[dict[str, Any]] = []
+    seen_evidence: set[tuple[str, str, str]] = set()
+    for item in evidence:
+        quote = str(item.get("quote") or "")
+        found = physical.explicit_all_major_complement_groups(quote)
+        if not found:
+            continue
+        for group in found:
+            if group not in groups:
+                groups.append(group)
+        scoped = {
+            **dict(item),
+            "role": "MAJOR_SCOPE",
+        }
+        identity = (
+            str(scoped.get("source_unit_id") or ""),
+            str(scoped.get("quote") or ""),
+            str(scoped.get("role") or ""),
+        )
+        if identity in seen_evidence:
+            continue
+        seen_evidence.add(identity)
+        scope_evidence.append(scoped)
+    if len(groups) != 1 or not scope_evidence:
+        return (), []
+    return groups[0], scope_evidence
+
+
+def _normalized_explicit_all_major_scope(
+    *,
+    scope_basis: str,
+    major_names: list[str],
+    scope_items: tuple[dict[str, Any], ...],
+    evidence: tuple[dict[str, Any], ...],
+    normalization_events: list[dict[str, Any]],
+) -> tuple[str, list[str], tuple[dict[str, Any], ...]]:
+    all_major_items = [
+        item
+        for item in scope_items
+        if item.get("relation") == "ALL_MAJORS"
+    ]
+    excluded_items = [
+        item
+        for item in scope_items
+        if item.get("relation") == "EXCLUDED"
+    ]
+    if scope_basis == "ALL_MAJORS_EXPLICIT":
+        if (
+            len(all_major_items) == 1
+            and len(all_major_items) + len(excluded_items)
+            == len(scope_items)
+        ):
+            ordered = (
+                *all_major_items,
+                *excluded_items,
+            )
+            if major_names:
+                normalization_events.append(
+                    {
+                        "kind": (
+                            EXPLICIT_ALL_MAJORS_COMPLEMENT_NORMALIZATION_EVENT
+                        ),
+                        "action": "CLEAR_MAJOR_NAMES",
+                        "original_major_names": list(major_names),
+                    }
+                )
+            return scope_basis, [], ordered
+        return scope_basis, major_names, scope_items
+    if (
+        scope_basis not in {
+            "NAMED_MAJORS",
+            "MAJOR_GROUP",
+            "UNKNOWN",
+        }
+        or not excluded_items
+        or len(excluded_items) != len(scope_items)
+    ):
+        return scope_basis, major_names, scope_items
+    source_exclusions, all_major_evidence = (
+        _complement_scope_evidence(evidence)
+    )
+    if not source_exclusions or not all_major_evidence:
+        return scope_basis, major_names, scope_items
+    model_exclusions = {
+        physical._normalized_name(str(item.get("source_name") or ""))
+        for item in excluded_items
+    }
+    expected_exclusions = {
+        physical._normalized_name(name)
+        for name in source_exclusions
+    }
+    if model_exclusions != expected_exclusions:
+        return scope_basis, major_names, scope_items
+    all_major_item = {
+        "relation": "ALL_MAJORS",
+        "source_name": "所有专业",
+        "proposer": "DETERMINISTIC",
+        "evidence": all_major_evidence,
+    }
+    normalization_events.append(
+        {
+            "kind": (
+                EXPLICIT_ALL_MAJORS_COMPLEMENT_NORMALIZATION_EVENT
+            ),
+            "action": "INFER_ALL_MAJORS_WITH_EXCLUSIONS",
+            "original_scope_basis": scope_basis,
+            "original_major_names": list(major_names),
+            "excluded_major_names": list(source_exclusions),
+        }
+    )
+    return (
+        "ALL_MAJORS_EXPLICIT",
+        [],
+        (all_major_item, *excluded_items),
+    )
+
+
+def _normalize_advisory_broad_major_scope(
+    *,
+    condition_text: str,
+    scope_basis: str,
+    major_names: list[str],
+    evidence: Sequence[Mapping[str, Any]],
+    normalization_events: list[dict[str, Any]] | None,
+) -> tuple[str, list[str]]:
+    if scope_basis != "POLICY_SCOPED" or major_names:
+        return scope_basis, major_names
+    match = _ADVISORY_BROAD_MAJOR_AFTER_RE.search(condition_text)
+    if match is None:
+        return scope_basis, major_names
+    scope_name = match.group("scope").strip()
+    evidence_text = "\n".join(
+        str(item.get("quote") or "")
+        for item in evidence
+        if isinstance(item, Mapping)
+    )
+    combined_text = f"{condition_text}\n{evidence_text}".strip()
+    if (
+        not scope_name
+        or scope_name not in evidence_text
+        or _POLICY_REFERENCE_MENTION.search(combined_text)
+    ):
+        return scope_basis, major_names
+    if normalization_events is not None:
+        normalization_events.append(
+            {
+                "kind": "BROAD_MAJOR_ADVISORY_SCOPE_NORMALIZED",
+                "action": "POLICY_SCOPED_TO_NAMED_BROAD_CATEGORY",
+                "scope_name": scope_name,
+            }
+        )
+    return "NAMED_MAJORS", [scope_name]
+
+
+def _flatten_color_forbidden_requirement(
+    requirement: Any,
+) -> dict[str, list[str]] | None:
+    if not isinstance(requirement, Mapping):
+        return None
+    allowed_fields = {
+        "physical_exam.color_vision",
+        "physical_exam.color_discrimination",
+    }
+    result: dict[str, list[str]] = {}
+
+    def visit(node: Any) -> bool:
+        if not isinstance(node, Mapping):
+            return False
+        kind = str(node.get("kind") or "")
+        if kind == "ANY":
+            children = node.get("requirements")
+            if not isinstance(children, list) or not children:
+                return False
+            return all(visit(child) for child in children)
+        if kind != "FORBIDDEN_VALUES":
+            return False
+        field = str(node.get("field") or "")
+        values = node.get("values")
+        if (
+            field not in allowed_fields
+            or not isinstance(values, list)
+            or not values
+            or any(not isinstance(value, str) for value in values)
+        ):
+            return False
+        bucket = result.setdefault(field, [])
+        for value in values:
+            if value not in bucket:
+                bucket.append(value)
+        return True
+
+    return result if visit(requirement) else None
+
+
+def _normalized_color_requirement_rules(
+    *,
+    rule: dict[str, Any],
+    unit: RuleSourceUnit,
+    normalization_events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if str(rule.get("rule_type") or "") != "PHYSICAL_RESTRICTION":
+        return [rule]
+    leaves = _flatten_color_forbidden_requirement(
+        rule.get("requirement")
+    )
+    if not leaves:
+        return [rule]
+    if not FIELD_SOURCE_PATTERNS["physical_exam.color_vision"].search(
+        unit.text
+    ):
+        return [rule]
+    supports_discrimination = bool(
+        FIELD_SOURCE_PATTERNS[
+            "physical_exam.color_discrimination"
+        ].search(unit.text)
+    )
+    remaining_fields: dict[str, list[str]] = {}
+    removed_fields: list[str] = []
+    removed_values: list[str] = []
+    for field, values in leaves.items():
+        if field == "physical_exam.color_discrimination":
+            if supports_discrimination:
+                remaining_fields[field] = list(values)
+            else:
+                removed_fields.append(field)
+            continue
+        if field == "physical_exam.color_vision":
+            kept = [
+                value
+                for value in values
+                if any(
+                    marker in unit.text
+                    for marker in _COLOR_VISION_VALUE_SOURCE_MARKERS.get(
+                        value,
+                        (),
+                    )
+                )
+            ]
+            removed_values.extend(
+                value for value in values if value not in kept
+            )
+            if kept:
+                remaining_fields[field] = kept
+    if set(remaining_fields) != {"physical_exam.color_vision"}:
+        return [rule]
+    values = remaining_fields["physical_exam.color_vision"]
+    if (
+        not values
+        or any(
+            value not in {"COLOR_WEAK", "COLOR_BLIND"}
+            for value in values
+        )
+    ):
+        return [rule]
+    ordered_values = [
+        value
+        for value in ("COLOR_WEAK", "COLOR_BLIND")
+        if value in values
+    ]
+    original_requirement = rule.get("requirement")
+    changed = bool(
+        removed_fields
+        or removed_values
+        or len(ordered_values) > 1
+        or not (
+            isinstance(original_requirement, Mapping)
+            and original_requirement.get("kind") == "FORBIDDEN_VALUES"
+        )
+    )
+    if not changed:
+        return [rule]
+    rules: list[dict[str, Any]] = []
+    base_rule_key = str(rule.get("rule_key") or "").strip()
+    if not base_rule_key:
+        base_rule_key = "physical_color_restriction"
+    for value in ordered_values:
+        normalized = deepcopy(rule)
+        normalized["requirement"] = {
+            "kind": "FORBIDDEN_VALUES",
+            "field": "physical_exam.color_vision",
+            "values": [value],
+        }
+        normalized["required_profile_fields"] = [
+            "physical_exam.color_vision"
+        ]
+        if len(ordered_values) > 1:
+            suffix = (
+                "_color_weak"
+                if value == "COLOR_WEAK"
+                else "_color_blind"
+            )
+            normalized["rule_key"] = (
+                base_rule_key[: 128 - len(suffix)] + suffix
+            )
+        normalized["reason_code"] = (
+            "COLOR_WEAK_RESTRICTED_MAJOR"
+            if value == "COLOR_WEAK"
+            else "COLOR_BLIND_RESTRICTED_MAJOR"
+        )
+        rules.append(normalized)
+    normalization_events.append(
+        {
+            "kind": PHYSICAL_COLOR_REQUIREMENT_NORMALIZATION_EVENT,
+            "source_unit_id": unit.unit_id,
+            "original_rule_key": str(rule.get("rule_key") or ""),
+            "removed_fields": removed_fields,
+            "removed_values": removed_values,
+            "split_values": ordered_values,
+            "result_rule_keys": [
+                str(item.get("rule_key") or "")
+                for item in rules
+            ],
+        }
+    )
+    return rules
 
 
 def _advisory_key(unit_id: str, advisory: Mapping[str, Any]) -> str:
@@ -10201,6 +10547,18 @@ class SourceUnitCharterRuleExtraction:
                 ),
                 normalization_events=normalization_events,
             )
+            (
+                scope_basis,
+                major_names,
+                scope_items,
+            ) = _normalized_explicit_all_major_scope(
+                scope_basis=scope_basis,
+                major_names=major_names,
+                scope_items=scope_items,
+                evidence=evidence,
+                normalization_events=normalization_events,
+            )
+            rule["scope_basis"] = scope_basis
             scope_evidence = tuple(
                 item
                 for scope_item in scope_items
@@ -10228,7 +10586,6 @@ class SourceUnitCharterRuleExtraction:
                     "RULE_MODEL_OUTPUT_MALFORMED: rule requires "
                     "CONDITION or SUPPORT evidence"
                 )
-            scope_basis = str(rule.get("scope_basis") or "UNKNOWN")
             proposed_names = list(
                 dict.fromkeys(
                     str(item["source_name"])
@@ -10242,6 +10599,25 @@ class SourceUnitCharterRuleExtraction:
             proposed_academic_unit_names = (
                 normalize_academic_unit_names(proposed_names)
             )
+            complement_groups = (
+                physical.explicit_all_major_complement_groups(
+                    unit.text
+                )
+            )
+            if (
+                has_structured_scope
+                and not proposed_names
+                and complement_groups
+                and scope_basis
+                in {"NAMED_MAJORS", "MAJOR_GROUP", "UNKNOWN"}
+            ):
+                raise RuleModelOutputMalformed(
+                    "RULE_MODEL_OUTPUT_MALFORMED: source uses an "
+                    "explicit all-major complement; use "
+                    "scope_basis=ALL_MAJORS_EXPLICIT, one "
+                    "ALL_MAJORS scope item, and every excluded "
+                    "major as an EXCLUDED scope item"
+                )
             if has_structured_scope and scope_basis in {
                 "NAMED_MAJORS",
                 "MAJOR_GROUP",
@@ -10469,29 +10845,43 @@ class SourceUnitCharterRuleExtraction:
                 if item["relation"] == "EXCLUDED"
             ]
             if _uses_semantic_requirement_contract(request.policy):
-                _compile_semantic_requirement(
-                    rule,
-                    request.policy.profile_fields,
-                    "\n".join(
-                        str(item.get("quote") or "")
-                        for item in evidence
-                        if item.get("role") in {
-                            "CONDITION",
-                            "SUPPORT",
-                        }
-                    ),
+                normalized_rules = (
+                    _normalized_color_requirement_rules(
+                        rule=rule,
+                        unit=unit,
+                        normalization_events=normalization_events,
+                    )
                 )
             else:
-                _compile_controlled_rule_expression(rule, evidence)
-            rules.append(rule)
+                normalized_rules = [rule]
             evidence_items.extend(evidence)
-            candidates.append(
-                self._candidate_for_rule(
-                    request,
-                    unit,
-                    rule,
+            for normalized_rule in normalized_rules:
+                if _uses_semantic_requirement_contract(request.policy):
+                    _compile_semantic_requirement(
+                        normalized_rule,
+                        request.policy.profile_fields,
+                        "\n".join(
+                            str(item.get("quote") or "")
+                            for item in evidence
+                            if item.get("role") in {
+                                "CONDITION",
+                                "SUPPORT",
+                            }
+                        ),
+                    )
+                else:
+                    _compile_controlled_rule_expression(
+                        normalized_rule,
+                        evidence,
+                    )
+                rules.append(normalized_rule)
+                candidates.append(
+                    self._candidate_for_rule(
+                        request,
+                        unit,
+                        normalized_rule,
+                    )
                 )
-            )
         failure_code = ""
         failure_message = ""
         if disposition == "UNSUPPORTED":
@@ -10514,6 +10904,7 @@ class SourceUnitCharterRuleExtraction:
                     unit,
                     advisory,
                     evidence_units_by_id,
+                    normalization_events=normalization_events,
                 )
                 for advisory in raw_advisories
             ]
@@ -11053,6 +11444,8 @@ class SourceUnitCharterRuleExtraction:
         unit: RuleSourceUnit,
         raw: Any,
         units_by_id: Mapping[str, RuleSourceUnit],
+        *,
+        normalization_events: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         if not isinstance(raw, Mapping):
             raise RuleModelOutputMalformed(
@@ -11095,6 +11488,18 @@ class SourceUnitCharterRuleExtraction:
         major_names = list(dict.fromkeys(
             name.strip() for name in raw_major_names
         ))
+        evidence = list(
+            self._validated_evidence(raw.get("evidence"), units_by_id)
+        )
+        scope_basis, major_names = (
+            _normalize_advisory_broad_major_scope(
+                condition_text=condition_text,
+                scope_basis=scope_basis,
+                major_names=major_names,
+                evidence=evidence,
+                normalization_events=normalization_events,
+            )
+        )
         normalized_policy_scope = bool(
             scope_basis == "ALL_MAJORS_EXPLICIT"
             and not major_names
@@ -11116,9 +11521,6 @@ class SourceUnitCharterRuleExtraction:
                 "RULE_MODEL_OUTPUT_MALFORMED: "
                 "non-major advisory cannot name majors"
             )
-        evidence = list(
-            self._validated_evidence(raw.get("evidence"), units_by_id)
-        )
         if normalized_policy_scope:
             evidence = [
                 {
@@ -11599,9 +12001,8 @@ class SourceUnitCharterRuleExtraction:
                         "does not contain its source name"
                     )
             if relation == "ALL_MAJORS" and not any(
-                re.search(
-                    r"(?:所有|全部)(?:当年)?(?:招生)?专业",
-                    physical._normalized_name(item["quote"]),
+                _explicit_all_major_scope_evidence(
+                    str(item["quote"] or "")
                 )
                 for item in scope_evidence
             ):
@@ -11633,14 +12034,23 @@ class SourceUnitCharterRuleExtraction:
                     "evidence": list(scope_evidence),
                 }
             )
-        if any(item["relation"] == "ALL_MAJORS" for item in scope_items):
+        all_major_items = [
+            item
+            for item in scope_items
+            if item["relation"] == "ALL_MAJORS"
+        ]
+        if all_major_items:
             if (
-                len(scope_items) != 1
-                or scope_items[0]["relation"] != "ALL_MAJORS"
+                len(all_major_items) != 1
+                or any(
+                    item["relation"]
+                    not in {"ALL_MAJORS", "EXCLUDED"}
+                    for item in scope_items
+                )
             ):
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: ALL_MAJORS cannot be "
-                    "combined with named scope items"
+                    "combined with DIRECT or INHERITED scope items"
                 )
         return tuple(scope_items)
 
@@ -11685,10 +12095,7 @@ class SourceUnitCharterRuleExtraction:
                 )
             return tuple(items)
         if scope_evidence and any(
-            re.search(
-                r"(?:所有|全部)(?:当年)?(?:招生)?专业",
-                physical._normalized_name(item["quote"]),
-            )
+            _explicit_all_major_scope_evidence(item["quote"])
             for item in scope_evidence
         ):
             return (
@@ -11854,6 +12261,9 @@ class SourceUnitCharterRuleExtraction:
             ),
             applicable_provinces=tuple(
                 rule.get("applicable_provinces") or ()
+            ),
+            excluded_major_names=tuple(
+                rule.get("excluded_major_names") or ()
             ),
             evidence=tuple(rule.get("evidence") or ()),
             allowed_contexts=tuple(contexts),

@@ -10418,6 +10418,256 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             [["师范专业"], ["师范类专业"], []],
         )
 
+    def test_anhui_medical_explicit_all_major_complement_is_normalized(
+        self,
+    ) -> None:
+        article = (
+            "第十六条 学校2025年招生专业中除公共事业管理、"
+            "健康服务与管理、健康服务与管理（中外合作办学）、"
+            "法学、养老服务管理、大数据管理与应用、知识产权、"
+            "运动康复、医疗保险等专业外，其余专业均不接收"
+            "色盲色弱考生就读。听力受限、斜视、嗅觉迟钝、"
+            "口吃等需慎报医学类专业，其它体检项目参照"
+            "《普通高等学校招生体检工作指导意见》"
+            "（教学〔2003〕3号）及有关补充规定执行。"
+            "新生入学后，将进行体检复查。"
+        )
+        text = f"{article}\n"
+        model_excluded_major_names = [
+            "公共事业管理",
+            "健康服务与管理",
+            "健康服务与管理（中外合作办学）",
+            "法学",
+            "养老服务管理",
+            "大数据管理与应用",
+            "知识产权",
+            "运动康复",
+            "医疗保险",
+        ]
+        excluded_major_names = [
+            "公共事业管理",
+            "健康服务与管理",
+            "健康服务与管理(中外合作办学)",
+            "法学",
+            "养老服务管理",
+            "大数据管理与应用",
+            "知识产权",
+            "运动康复",
+            "医疗保险",
+        ]
+        condition_quote = (
+            "除公共事业管理、健康服务与管理、"
+            "健康服务与管理（中外合作办学）、法学、养老服务管理、"
+            "大数据管理与应用、知识产权、运动康复、医疗保险等"
+            "专业外，其余专业均不接收色盲色弱考生就读。"
+        )
+        advisory_quote = (
+            "听力受限、斜视、嗅觉迟钝、口吃等需慎报医学类专业"
+        )
+
+        def respond(request):
+            source_unit = next(
+                unit
+                for unit in request.units
+                if "色盲色弱" in unit.text
+            )
+            self.assertIn(condition_quote, source_unit.text)
+            self.assertIn(advisory_quote, source_unit.text)
+            outputs = []
+            for unit in request.units:
+                if unit.unit_id != source_unit.unit_id:
+                    outputs.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "非体检规则正文。",
+                        }
+                    )
+                    continue
+                outputs.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "anhui-color-restriction",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": model_excluded_major_names,
+                                "major_scope_items": [
+                                    {
+                                        "relation": "EXCLUDED",
+                                        "source_name": major_name,
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    source_unit.unit_id
+                                                ),
+                                                "quote": condition_quote,
+                                            }
+                                        ],
+                                    }
+                                    for major_name in (
+                                        model_excluded_major_names
+                                    )
+                                ],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision",
+                                    "physical_exam.color_discrimination",
+                                ],
+                                "requirement": {
+                                    "kind": "ANY",
+                                    "requirements": [
+                                        {
+                                            "kind": "FORBIDDEN_VALUES",
+                                            "field": (
+                                                "physical_exam."
+                                                "color_vision"
+                                            ),
+                                            "values": [
+                                                "COLOR_WEAK",
+                                                "COLOR_BLIND",
+                                            ],
+                                        },
+                                        {
+                                            "kind": "FORBIDDEN_VALUES",
+                                            "field": (
+                                                "physical_exam."
+                                                "color_discrimination"
+                                            ),
+                                            "values": ["IMPAIRED"],
+                                        },
+                                    ],
+                                },
+                                "reason_code": "COLOR_VISION_RESTRICTED",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": (
+                                            source_unit.unit_id
+                                        ),
+                                        "quote": condition_quote,
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": advisory_quote,
+                                "scope_basis": "POLICY_SCOPED",
+                                "major_names": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": (
+                                            source_unit.unit_id
+                                        ),
+                                        "quote": advisory_quote,
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "色盲色弱硬限制与慎报医学提醒。",
+                    }
+                )
+            return {"units": outputs}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v6",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V15,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY_V9,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertNotIn(
+            "UNSUPPORTED",
+            {outcome.disposition for outcome in result.unit_outcomes},
+        )
+        candidates = [
+            candidate
+            for candidate in result.candidates
+            if candidate["normalized_rule"]["rule_type"]
+            == "PHYSICAL_RESTRICTION"
+        ]
+        self.assertEqual(len(candidates), 2)
+        self.assertEqual(
+            {
+                candidate["normalized_rule"]["requirement"]["values"][0]
+                for candidate in candidates
+            },
+            {"COLOR_WEAK", "COLOR_BLIND"},
+        )
+        for candidate in candidates:
+            self.assertEqual(
+                candidate["compile_status"],
+                "VALID",
+                msg=json.dumps(candidate, ensure_ascii=False, indent=2),
+            )
+            rule = candidate["normalized_rule"]
+            self.assertEqual(rule["scope_basis"], "ALL_MAJORS_EXPLICIT")
+            self.assertEqual(rule["major_names"], [])
+            self.assertEqual(
+                rule["excluded_major_names"],
+                excluded_major_names,
+            )
+            self.assertEqual(
+                [
+                    item["relation"]
+                    for item in rule["major_scope_items"]
+                ],
+                ["ALL_MAJORS", *(["EXCLUDED"] * 9)],
+            )
+            self.assertEqual(
+                rule["required_profile_fields"],
+                ["physical_exam.color_vision"],
+            )
+            self.assertNotIn(
+                "physical_exam.color_discrimination",
+                json.dumps(rule["requirement"], ensure_ascii=False),
+            )
+            template = next(
+                item
+                for item in result.rule_templates
+                if item["template_id"]
+                == candidate["rule_template_id"]
+            )
+            self.assertEqual(
+                template["excluded_major_selectors"],
+                sorted(
+                    {
+                        "EXCEPTION_MAJOR:"
+                        + MODULE.physical._normalized_name(name)
+                        for name in excluded_major_names
+                    }
+                ),
+            )
+            self.assertNotIn(
+                "EXCEPTION_MARKER:中外合作办学",
+                template["excluded_major_selectors"],
+            )
+            self.assertNotIn(
+                "EXCEPTION_MAJOR:医疗保险等",
+                template["excluded_major_selectors"],
+            )
+
+        advisories = [
+            advisory
+            for outcome in result.unit_outcomes
+            for advisory in outcome.advisories
+            if advisory["kind"] == "HEALTH"
+        ]
+        self.assertEqual(len(advisories), 1)
+        self.assertEqual(advisories[0]["scope_basis"], "NAMED_MAJORS")
+        self.assertEqual(advisories[0]["major_names"], ["医学类专业"])
+
     def test_v3_preserves_previous_directed_scope_behavior(self) -> None:
         text = (
             "第六条 小学教育（全科教师）专业纳入重庆市农村小学"

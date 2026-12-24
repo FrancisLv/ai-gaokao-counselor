@@ -323,7 +323,15 @@ def _scope_references(
     existing_items: Sequence[Mapping[str, Any]],
 ) -> tuple[_ScopeReference, ...]:
     spans: list[str] = []
+    stripped_unit_text = unit_text.lstrip()
     for span in explicit_inherited_scope_reference_spans(unit_text):
+        # An article label at the beginning of a source unit identifies the
+        # current clause; it does not ask this clause to inherit from itself.
+        if (
+            stripped_unit_text.startswith(span)
+            and _ORDINAL_LABEL_RE.fullmatch(span.strip())
+        ):
+            continue
         if not inherited_scope_reference_transfers_scope(
             span,
             (unit_text,),

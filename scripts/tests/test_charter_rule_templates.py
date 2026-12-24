@@ -268,6 +268,167 @@ class CharterRuleTemplateTests(unittest.TestCase):
             excluded["template_id"],
         )
 
+    def test_candidate_template_keeps_exact_structured_exclusions(
+        self,
+    ) -> None:
+        excluded_names = (
+            "公共事业管理",
+            "健康服务与管理",
+            "健康服务与管理（中外合作办学）",
+            "法学",
+            "养老服务管理",
+            "大数据管理与应用",
+            "知识产权",
+            "运动康复",
+            "医疗保险",
+        )
+        exclusion_quote = (
+            "除公共事业管理、健康服务与管理、健康服务与管理"
+            "（中外合作办学）、法学、养老服务管理、大数据管理与应用、"
+            "知识产权、运动康复、医疗保险等专业外"
+        )
+        template = MODULE.derive_candidate_rule_template(
+            {
+                "university_id": 2730,
+                "application_year": 2025,
+                "source_revision_id": (
+                    "00000000-0000-0000-0000-000000000001"
+                ),
+                "chunk_id": "chunk-anhui-16",
+                "text_sha256": "a" * 64,
+            },
+            {
+                "rule_key": "ahmu-color-vision",
+                "rule_type": "PHYSICAL_RESTRICTION",
+                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                "major_names": [],
+                "major_scope_items": [
+                    {
+                        "relation": "ALL_MAJORS",
+                        "source_name": "所有专业",
+                        "proposer": "LLM",
+                        "evidence": [
+                            {
+                                "role": "MAJOR_SCOPE",
+                                "quote": (
+                                    "其余专业均不接收色盲色弱考生就读。"
+                                ),
+                            }
+                        ],
+                    },
+                    *(
+                        {
+                            "relation": "EXCLUDED",
+                            "source_name": name,
+                            "proposer": "LLM",
+                            "evidence": [
+                                {
+                                    "role": "EXCEPTION",
+                                    "quote": exclusion_quote,
+                                }
+                            ],
+                        }
+                        for name in excluded_names
+                    ),
+                ],
+                "scope": {},
+                "required_profile_fields": [
+                    "physical_exam.color_vision"
+                ],
+                "expression": {
+                    "op": "EQ",
+                    "field": "physical_exam.color_vision",
+                    "value": "COLOR_BLIND",
+                },
+                "reason_code": "COLOR_BLIND_RESTRICTED_MAJOR",
+                "evidence": [
+                    {
+                        "role": "EXCEPTION",
+                        "quote": exclusion_quote,
+                    }
+                ],
+            },
+            [],
+        )
+
+        self.assertIsNotNone(template)
+        assert template is not None
+        self.assertEqual(
+            template["excluded_major_selectors"],
+            sorted(
+                "EXCEPTION_MAJOR:"
+                + MODULE.physical._normalized_name(name)
+                for name in excluded_names
+            ),
+        )
+        self.assertNotIn(
+            "EXCEPTION_MARKER:中外合作办学",
+            template["excluded_major_selectors"],
+        )
+        self.assertNotIn(
+            "EXCEPTION_MAJOR:医疗保险等",
+            template["excluded_major_selectors"],
+        )
+
+    def test_candidate_template_parses_complement_fallback_exactly(
+        self,
+    ) -> None:
+        quote = (
+            "除公共事业管理、健康服务与管理、健康服务与管理"
+            "（中外合作办学）、法学、养老服务管理、大数据管理与应用、"
+            "知识产权、运动康复、医疗保险等专业外，其余专业均不接收"
+            "色盲色弱考生就读。"
+        )
+        template = MODULE.derive_candidate_rule_template(
+            {
+                "university_id": 2730,
+                "application_year": 2025,
+                "source_revision_id": (
+                    "00000000-0000-0000-0000-000000000001"
+                ),
+                "chunk_id": "chunk-anhui-16-fallback",
+                "text_sha256": "b" * 64,
+            },
+            {
+                "rule_key": "ahmu-color-vision-fallback",
+                "rule_type": "PHYSICAL_RESTRICTION",
+                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                "major_names": [],
+                "scope": {},
+                "required_profile_fields": [
+                    "physical_exam.color_vision"
+                ],
+                "expression": {
+                    "op": "EQ",
+                    "field": "physical_exam.color_vision",
+                    "value": "COLOR_BLIND",
+                },
+                "reason_code": "COLOR_BLIND_RESTRICTED_MAJOR",
+                "evidence": [
+                    {
+                        "role": "MAJOR_SCOPE",
+                        "quote": quote,
+                    },
+                    {
+                        "role": "EXCEPTION",
+                        "quote": quote,
+                    },
+                ],
+            },
+            [],
+        )
+
+        self.assertIsNotNone(template)
+        assert template is not None
+        selectors = template["excluded_major_selectors"]
+        self.assertEqual(len(selectors), 9)
+        self.assertIn(
+            "EXCEPTION_MAJOR:健康服务与管理(中外合作办学)",
+            selectors,
+        )
+        self.assertNotIn("EXCEPTION_MARKER:中外合作办学", selectors)
+        self.assertNotIn("EXCEPTION_MAJOR:医疗保险等", selectors)
+
     def test_empty_major_selector_never_expands_to_all_majors(self) -> None:
         binding = MODULE.bind_rule_template(
             {

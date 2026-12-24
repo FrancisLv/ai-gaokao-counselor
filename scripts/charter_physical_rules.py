@@ -246,6 +246,103 @@ def _major_selector_is_well_formed(value: str) -> bool:
     return len(_split_top_level_major_items(name)) == 1
 
 
+def _parse_explicit_all_major_complement(
+    text: str,
+    start: int,
+) -> tuple[tuple[str, ...], int] | None:
+    round_depth = 0
+    square_depth = 0
+    cursor = start + 1
+    while cursor < len(text):
+        character = text[cursor]
+        if character == "(":
+            round_depth += 1
+        elif character == ")":
+            if round_depth > 0:
+                round_depth -= 1
+        elif character == "[":
+            square_depth += 1
+        elif character == "]":
+            if square_depth > 0:
+                square_depth -= 1
+        if (
+            character in "。；;"
+            and round_depth == 0
+            and square_depth == 0
+        ):
+            return None
+        if (
+            character == "外"
+            and round_depth == 0
+            and square_depth == 0
+        ):
+            excluded_text = text[start + 1 : cursor]
+            if "专业" not in excluded_text:
+                return None
+            after = cursor + 1
+            while (
+                after < len(text)
+                and text[after] in "，, \t"
+            ):
+                after += 1
+            universal = re.match(
+                r"(?:其余|其他|其它)(?:各|所有|全部)?"
+                r"(?:招生)?专业",
+                text[after:],
+            )
+            if universal is None:
+                return None
+            if excluded_text.endswith("以"):
+                excluded_text = excluded_text[:-1]
+            exclusions = tuple(_split_major_names(excluded_text))
+            if not exclusions:
+                return None
+            return exclusions, after + universal.end()
+        cursor += 1
+    return None
+
+
+def explicit_all_major_complement_groups(
+    text: str,
+) -> tuple[tuple[str, ...], ...]:
+    normalized = _normalized_name(str(text or ""))
+    if "除" not in normalized:
+        return ()
+    groups: list[tuple[str, ...]] = []
+    round_depth = 0
+    square_depth = 0
+    index = 0
+    while index < len(normalized):
+        character = normalized[index]
+        if character == "(":
+            round_depth += 1
+        elif character == ")":
+            if round_depth > 0:
+                round_depth -= 1
+        elif character == "[":
+            square_depth += 1
+        elif character == "]":
+            if square_depth > 0:
+                square_depth -= 1
+        if (
+            character == "除"
+            and round_depth == 0
+            and square_depth == 0
+        ):
+            parsed = _parse_explicit_all_major_complement(
+                normalized,
+                index,
+            )
+            if parsed is not None:
+                exclusions, end = parsed
+                if exclusions not in groups:
+                    groups.append(exclusions)
+                index = end
+                continue
+        index += 1
+    return tuple(groups)
+
+
 def _line_major_names(
     text: str,
     keywords: tuple[str, ...],

@@ -71,6 +71,13 @@ class CharterRuleHealthAdvisoryTests(unittest.TestCase):
             ),
             (),
         )
+        self.assertEqual(
+            MODULE.detect_soft_health_advisories(
+                "除法学、医疗保险专业外，其余专业均不接收色盲色弱考生；"
+                "听力受限、口吃等需慎报医学类专业。"
+            ),
+            (),
+        )
 
     def test_language_teaching_caution_is_not_health_advisory(
         self,
