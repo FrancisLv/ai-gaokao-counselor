@@ -15005,4 +15005,10 @@ ACTIVE policy。
   SHA-256 `ca0a34c4bf9502cc69160420d06e4302b340da089ae26d405d4dfb6d730f6d71`。
 - 核对记录见
   [`charter-clause-context-shadow-review-20261224.md`](charter-clause-context-shadow-review-20261224.md)。
-- 本轮未签核、未写入影子证明、未启用 v5，ACTIVE 仍为 v4。
+- Francis 已确认 12 项关键差异全部 `ACCEPTED`。签核报告位于
+  `/private/tmp/charter-clause-context-shadow-clean-20261224-signed.json`，
+  `review_status=PASS`；不可变影子证明
+  `chre_shadow_da9476a94ce67d6334e51363` 已写入并回读确认，绑定候选批次
+  `f052b78e-46dc-426e-a73b-e5252688dbb4`、`real_batch=true` 和 `REAL_MODEL`。
+- `source-unit-v5` 仍未正式启用；后续仍需完成 v0.9 真实评测、回退演练和上下文预筛
+  质量证明。本轮没有执行数据库迁移，ACTIVE policy 仍为 v4。

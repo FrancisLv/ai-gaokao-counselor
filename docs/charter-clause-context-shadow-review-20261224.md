@@ -4,10 +4,11 @@
 
 ## 结论
 
-本轮使用不含画像不可表达条件的三校真实章程完成配对影子测评，**所有自动门禁已通过，
-当前仅等待人工逐项签核**，尚未启用 `source-unit-v5`。
+本轮使用不含画像不可表达条件的三校真实章程完成配对影子测评，**所有自动门禁与人工
+影子签核均已通过**；`source-unit-v5` 尚未正式启用，仍待后续真实评测、回退演练和
+预筛质量证明。
 
-- 报告状态：`PENDING_HUMAN_REVIEW`
+- 签核报告状态：`PASS`
 - 契约阻塞：`[]`
 - 候选失败单元：`0`
 - 三类章程覆盖：`NO_ARTICLE_NUMBER`、`ARTICLE_NUMBERED`、`TABLE_OR_ATTACHMENT`
@@ -28,6 +29,10 @@
 | v5 候选批次 | `f052b78e-46dc-426e-a73b-e5252688dbb4` |
 | 原始报告 | `/private/tmp/charter-clause-context-shadow-clean-20261224-v3.json` |
 | 报告文件 SHA-256 | `ca0a34c4bf9502cc69160420d06e4302b340da089ae26d405d4dfb6d730f6d71` |
+| 签核报告 | `/private/tmp/charter-clause-context-shadow-clean-20261224-signed.json` |
+| 签核文件 SHA-256 | `f83528cf8e5e3d5379f10f1b5f1b2265f05179efdc5d502be037ff432886a12c` |
+| 持久化报告哈希 | `da9476a94ce67d6334e513639babaae478eafc19e16977fac2ac823a6c32c09e` |
+| 影子证明 ID | `chre_shadow_da9476a94ce67d6334e51363` |
 
 ## 样本与覆盖
 
@@ -108,9 +113,17 @@
 （如“管理科学与工程类(工程管理”等），该问题在 v4 与 v5 中相同，不是上下文 v5 回归，
 应作为独立抽取质量问题另行处理。
 
-## 签核边界
+## 签核结果
 
-当前报告只达到 `PENDING_HUMAN_REVIEW`，没有任何人工结论或影子证明落库。人工审阅完
-12 项差异并确认全部 `ACCEPTED` / `RESOLVED` 后，才能调用签名脚本和
-`persist_shadow_attestation`。本轮新增了三校导入批次和 v4/v5 影子批次，但没有执行
-数据库迁移，也未修改 ACTIVE policy、历史批次或已签核证明。
+Francis 已确认 12 项关键差异全部按 `ACCEPTED` 处理。已生成 `review_status=PASS` 的
+签核报告，并将不可变影子证明
+`chre_shadow_da9476a94ce67d6334e51363` 写入验收数据库。回读结果：
+
+- `review_status=PASS`
+- `real_batch=true`
+- `model_mode=REAL_MODEL`
+- `critical_diff_dispositions` 数量为 12
+
+本轮新增了三校导入批次和 v4/v5 影子批次，但没有执行数据库迁移，也未修改 ACTIVE
+policy、历史批次或已签核证明。`source-unit-v5` 仍处于待完成真实评测、回退演练与
+上下文预筛质量证明的阶段，尚未启用。
