@@ -15504,3 +15504,8 @@ v6/v3。只实现 #131，不执行真实模型评测、不签署黄金集、不�
 
 - 定向测试通过：完整条款上下文 62 项、来源单元抽取 124 项、体检规则 8 项。
 - `make py-check py-test` 通过：scripts 747 项通过，37 项依赖专用测试库跳过。
+- 修复提交 `0e5cae9` 已部署到验收目录并重启 v6 worker；新建保定学院真实批次
+  `1e6d507e-ee8e-405a-8fc4-ae6420253639` 为 `REVIEW_READY`，每个颜色条件仅一条候选，
+  色盲继承键指向 `charter_color_weak_2668_2025`，颜色识别异常分别指向
+  `charter_color_weak_2668_2025` 与 `charter_color_blind_2668_2025`；全部检查点使用
+  `complete-clause-context-v3`。
