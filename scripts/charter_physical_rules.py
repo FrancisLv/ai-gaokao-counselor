@@ -49,9 +49,9 @@ def _split_major_names(value: str) -> list[str]:
         value.strip(),
         count=1,
     )
-    value = re.split(r"[。；;]", value, maxsplit=1)[0].strip()
+    value = re.split(r"。", value, maxsplit=1)[0].strip()
     names: list[str] = []
-    for item in re.split(r"[、，,]", value):
+    for item in re.split(r"[、，,；;]", value):
         name = _normalized_name(item).strip("。；;，,：: ")
         name = re.sub(r"^(?:[0-9]+[.、]|[（(][0-9一二三四五六七八九十]+[）)])", "", name)
         name = re.sub(
@@ -114,13 +114,13 @@ def _line_major_names(
         patterns = (
             r"(?:不能录取的专业|不予录取的专业)"
             r"[：:，,]\s*(?:包含|还包括|还包含)?\s*"
-            r"(?!除)([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"(?!除)([^。]+?)(?:等专业)?(?=[。]|$)",
             r"(?:不能录取|不予录取)(?!的专业|到)"
             r"[：:，,]?\s*(?:包含|还包括|还包含)?\s*"
-            r"(?!除)([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"(?!除)([^。]+?)(?:等专业)?(?=[。]|$)",
             r"(?:还包括|还包含|包含)[：:]?\s*"
-            r"([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
-            r"不能录取到([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"([^。]+?)(?:等专业)?(?=[。]|$)",
+            r"不能录取到([^。]+?)(?:等专业)?(?=[。]|$)",
         )
         for pattern in patterns:
             for marker in re.finditer(pattern, line):
@@ -153,12 +153,25 @@ def _logical_rule_lines(text: str) -> list[str]:
             if segment.strip()
         ]
         for segment in segments:
+            previous = lines[-1] if lines else ""
+            continues_named_scope = bool(
+                re.search(
+                    r"(?:不能录取的专业|不予录取的专业)\s*[：:]",
+                    previous,
+                )
+                and not _starts_separate_clause(segment)
+            )
             if (
                 lines
-                and lines[-1].endswith(("专业；", "专业;"))
-                and re.match(
-                    r"^(?:除|还包括|还包含)",
-                    segment,
+                and (
+                    (
+                        lines[-1].endswith(("专业；", "专业;"))
+                        and re.match(
+                            r"^(?:除|还包括|还包含)",
+                            segment,
+                        )
+                    )
+                    or continues_named_scope
                 )
             ):
                 lines[-1] += segment

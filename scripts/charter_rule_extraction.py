@@ -7807,18 +7807,56 @@ class SourceUnitCharterRuleExtraction:
             -1,
         )
         physical_context = [unit.text]
+
+        def physical_context_sibling(
+            previous: RuleSourceUnit,
+        ) -> bool:
+            current_section = unit.source_section.strip()
+            previous_section = previous.source_section.strip()
+            if current_section == previous_section:
+                return True
+            current_parts = [
+                part.strip()
+                for part in current_section.split(">")
+                if part.strip()
+            ]
+            previous_parts = [
+                part.strip()
+                for part in previous_section.split(">")
+                if part.strip()
+            ]
+            if (
+                len(current_parts) < 2
+                or len(previous_parts) < 2
+                or current_parts[:-1] != previous_parts[:-1]
+            ):
+                return False
+            numbered_leaf = (
+                r"^(?:\d+|[一二三四五六七八九十百千零〇两]+)"
+                r"[、.．](?:\s*\S.*)?$|"
+                r"^[（(](?:\d+|[一二三四五六七八九十百千零〇两]+)"
+                r"[）)](?:\s*\S.*)?$"
+            )
+            return bool(
+                re.match(numbered_leaf, current_parts[-1])
+                and re.match(numbered_leaf, previous_parts[-1])
+            )
+
         if unit_index > 0 and re.search(
             r"色弱|色盲|色觉|不能准确识别|显示器",
             unit.text,
         ):
+            current_section = unit.source_section.strip()
             for previous in reversed(units[:unit_index]):
-                if previous.source_section != unit.source_section:
+                if not physical_context_sibling(previous):
                     break
                 if not re.search(
                     r"色弱|色盲|色觉|不能准确识别|显示器",
                     previous.text,
                 ):
-                    break
+                    if previous.source_section.strip() == current_section:
+                        break
+                    continue
                 physical_context.insert(0, previous.text)
         chunk = {
             "doc_id": request.charter.document_id,

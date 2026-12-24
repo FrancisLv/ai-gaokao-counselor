@@ -7321,6 +7321,137 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             ["71", "72", "73"],
         )
 
+    def test_numbered_color_siblings_inherit_complete_prior_scopes(
+        self,
+    ) -> None:
+        texts = (
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类；应用心理学、学前教育、特殊教育、"
+            "体育教育等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括美术学、绘画、"
+            "地理科学等专业。",
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种"
+            "颜色的导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括投资学等专业。不能准确在显示器上识别红、黄、绿、"
+            "兰、紫各颜色中任何一种颜色的数码、字母者不能录取到"
+            "计算机科学与技术等专业。",
+        )
+        parent = "十、考生体检要求 > （二）患有下列疾病者，学校有关专业不予录取"
+        units = []
+        cursor = 0
+        for index, text in enumerate(texts, start=1):
+            start = cursor
+            end = start + len(text)
+            cursor = end + 1
+            units.append(
+                MODULE.RuleSourceUnit(
+                    unit_id=f"rsu_color_{index}",
+                    clause_group_id=f"rsg_color_{index}",
+                    source_section=f"{parent} > {index}.",
+                    start=start,
+                    end=end,
+                    text=text,
+                    text_sha256=MODULE.sha256_text(text),
+                    unit_type="PARAGRAPH",
+                )
+            )
+        request = source_unit_request(
+            "\n".join(texts),
+            ScriptedUnitModel(
+                lambda _request: self.fail("model must not be called")
+            ),
+            extraction_version="source-unit-v5",
+            prompt_version="v14",
+            schema_key="m8_rule_extract_units_v9",
+        )
+        request = replace(
+            request,
+            plan=MODULE.EnrollmentPlanSnapshot(
+                rows=(),
+                province_adapter=None,
+            ),
+        )
+        extractor = MODULE.resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor
+        deterministic = [
+            candidate
+            for unit in units
+            for candidate in extractor._deterministic_physical_candidates(
+                request,
+                unit,
+                tuple(units),
+            )
+        ]
+        by_value = {
+            candidate["normalized_rule"]["expression"][
+                "value"
+            ]: candidate["normalized_rule"]
+            for candidate in deterministic
+        }
+        self.assertEqual(
+            by_value["COLOR_WEAK"]["major_names"],
+            [
+                "化学类",
+                "生物科学类",
+                "应用心理学",
+                "学前教育",
+                "特殊教育",
+                "体育教育",
+            ],
+        )
+        discriminated = next(
+            candidate
+            for candidate in deterministic
+            if candidate["normalized_rule"]["expression"]["value"]
+            == "IMPAIRED"
+        )
+        merged = MODULE.physical.hybridize_physical_scope_candidates(
+            [],
+            [discriminated],
+            plan_rows=None,
+            province_adapter=None,
+            inheritance_targets=deterministic,
+            defer_plan_binding=True,
+        )
+        self.assertEqual(len(merged), 1)
+        scope_items = merged[0]["normalized_rule"]["major_scope_items"]
+        direct = {
+            item["source_name"]
+            for item in scope_items
+            if item["relation"] == "DIRECT"
+        }
+        inherited = {
+            item["source_name"]: item
+            for item in scope_items
+            if item["relation"] == "INHERITED"
+        }
+        self.assertEqual(
+            direct,
+            {"投资学", "计算机科学与技术"},
+        )
+        self.assertTrue(
+            {
+                "化学类",
+                "生物科学类",
+                "应用心理学",
+                "学前教育",
+                "特殊教育",
+                "体育教育",
+                "地理科学",
+            }.issubset(inherited)
+        )
+        self.assertEqual(
+            inherited["化学类"]["resolved_rule_keys"],
+            [by_value["COLOR_WEAK"]["rule_key"]],
+        )
+        self.assertEqual(
+            inherited["地理科学"]["resolved_rule_keys"],
+            [by_value["COLOR_BLIND"]["rule_key"]],
+        )
+
     def test_hybrid_scope_validates_llm_proposal_and_resolves_inheritance(
         self,
     ) -> None:
