@@ -310,13 +310,40 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 	); err != nil {
 		t.Fatal(err)
 	}
+	contentFailureBatches, err := admin.ListBatches(
+		ctx,
+		"REVIEW_READY",
+		100,
+		0,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contentFailureListed *AdminBatch
+	for index := range contentFailureBatches {
+		if contentFailureBatches[index].BatchID == batchID {
+			contentFailureListed = &contentFailureBatches[index]
+			break
+		}
+	}
+	if contentFailureListed == nil ||
+		contentFailureListed.ProgressState != "CONTENT_FAILURE" ||
+		contentFailureListed.ProcessedUnitCount != 24 ||
+		contentFailureListed.TotalUnitCount != 24 {
+		t.Fatalf(
+			"content failure listed progress = %#v",
+			contentFailureListed,
+		)
+	}
 	contentFailure, _, err := admin.GetBatch(ctx, batchID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if contentFailure.ProgressState != "CONTENT_FAILURE" ||
 		contentFailure.Retryable ||
-		contentFailure.ContentFailureCount != 1 {
+		contentFailure.ContentFailureCount != 1 ||
+		contentFailure.ProcessedUnitCount != 24 ||
+		contentFailure.TotalUnitCount != 24 {
 		t.Fatalf("content failure progress = %#v", contentFailure)
 	}
 
@@ -337,7 +364,9 @@ func TestPostgresAdminReportsCheckpointBackedExtractionProgress(
 		t.Fatal(err)
 	}
 	if recovered.ProgressState != "COMPLETED" ||
-		recovered.ContentFailureCount != 0 {
+		recovered.ContentFailureCount != 0 ||
+		recovered.ProcessedUnitCount != 24 ||
+		recovered.TotalUnitCount != 24 {
 		t.Fatalf("recovered batch progress = %#v", recovered)
 	}
 	recoveredBatches, err := admin.ListBatches(

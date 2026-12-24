@@ -444,9 +444,17 @@ func (p *PostgresAdmin) ListBatches(
 		        COALESCE(scopes.school_names, ARRAY[]::text[]),
 		        COALESCE(scopes.application_years, ARRAY[]::integer[]),
 		        COALESCE(plan.status, ''),
-		        COALESCE(checkpoint.completed_batch_count, 0),
+		        CASE
+		            WHEN batch.status IN ('REVIEW_READY', 'IMPORTED') THEN
+		                COALESCE(progress_plan.total_batch_count, 0)
+		            ELSE COALESCE(checkpoint.completed_batch_count, 0)
+		        END,
 		        COALESCE(progress_plan.total_batch_count, 0),
-		        COALESCE(checkpoint.processed_unit_count, 0),
+		        CASE
+		            WHEN batch.status IN ('REVIEW_READY', 'IMPORTED') THEN
+		                COALESCE(progress_plan.total_unit_count, 0)
+		            ELSE COALESCE(checkpoint.processed_unit_count, 0)
+		        END,
 		        COALESCE(progress_plan.total_unit_count, 0),
 		        CASE
 		            WHEN batch.completed_at IS NOT NULL THEN
@@ -674,9 +682,17 @@ func (p *PostgresAdmin) GetBatch(
 		        COALESCE(scopes.school_names, ARRAY[]::text[]),
 		        COALESCE(scopes.application_years, ARRAY[]::integer[]),
 		        COALESCE(plan.status, ''),
-		        COALESCE(checkpoint.completed_batch_count, 0),
+		        CASE
+		            WHEN batch.status IN ('REVIEW_READY', 'IMPORTED') THEN
+		                COALESCE(progress_plan.total_batch_count, 0)
+		            ELSE COALESCE(checkpoint.completed_batch_count, 0)
+		        END,
 		        COALESCE(progress_plan.total_batch_count, 0),
-		        COALESCE(checkpoint.processed_unit_count, 0),
+		        CASE
+		            WHEN batch.status IN ('REVIEW_READY', 'IMPORTED') THEN
+		                COALESCE(progress_plan.total_unit_count, 0)
+		            ELSE COALESCE(checkpoint.processed_unit_count, 0)
+		        END,
 		        COALESCE(progress_plan.total_unit_count, 0),
 		        CASE
 		            WHEN batch.completed_at IS NOT NULL THEN
