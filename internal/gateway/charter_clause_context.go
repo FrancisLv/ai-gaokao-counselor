@@ -9,6 +9,7 @@ import (
 
 const (
 	CharterClauseContextGroupingVersion   = "complete-clause-context-v2"
+	CharterClauseContextGroupingVersionV3 = "complete-clause-context-v3"
 	CharterClauseContextBasisClauseGroup  = "CLAUSE_GROUP"
 	CharterClauseContextBasisLeadInItems  = "LEAD_IN_ITEMS"
 	CharterClauseContextBasisSectionGroup = "SECTION_GROUP"

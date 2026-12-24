@@ -15174,3 +15174,41 @@ ACTIVE policy。
   颜色识别异常规则的直接范围为投资学、计算机科学与技术，并继承色弱与色盲两类专业，
   且分别解析到正确规则键。
 - 定向抽取测试 124 项通过；Python 全量 694 项通过，35 项真实库测试按离线模式跳过。
+
+## 472. Ticket #128：父子条款上下文 v3 进入 source-unit-v6 抽取链路
+
+**日期与范围**：2026-12-24。实现完整条款上下文 v3 的确定性分组、抽取版本路由、
+Prompt v15 注册和子项重抽契约。保留 `source-unit-v5 / complete-clause-context-v2 /
+Prompt v14` 不变，不改历史批次、检查点、证明或 ACTIVE policy，不实现 #129–#133。
+
+### 版本与分组
+
+- 新增 `source-unit-v6 / complete-clause-context-v3 / Prompt v15` 映射；继续复用
+  Schema `m8_rule_extract_units_v9@v1`、预筛 Prompt v5 / Schema v2、
+  `source-units-v5`、`hard-cues-v5` 和 12000 字符上下文上限。
+- v3 在 v2 分组后新增 `PARENT_CHILD_ITEMS`：同一直接父级中的父标题、连续编号直属
+  子项、独立分组嵌套子项和无编号续行合并为一个上下文；无父标题的连续编号子项保持
+  可合并，父标题下只有一个编号子项时也可与直属父标题形成完整上下文。
+- 不同父标题、上层父章节、编号中断、编号样式变化和表格边界不会被强行合并。上下文
+  ID 纳入分组版本，同一成员在 v2/v3 下身份隔离；父标题仍为普通来源单元，不会被
+  自动改成 `LOCKED`。
+
+### 抽取、恢复与配置
+
+- 主抽取、预筛、检查点、超长降级和重抽统一消费实例上的 v3 分组版本；重抽冻结上下文
+  还会显式校验 `complete-clause-context-v3`。预筛观察及其复用同时校验上下文 ID 与
+  分组版本，避免旧身份被误复用。
+- 新增 `m8_rule_extract_units@v15` 与 `m8_rule_reextract_units@v15`，明确父标题、
+  编号子项和嵌套子项属于同一 `context_id`，并要求模型结合完整上下文判断继承与例外，
+  同时逐成员返回且只更新 `state=OPEN && requested=true` 的目标。
+- Go 网关把 `source-unit-v6` 的新建与失败重试重抽路由到重抽 Prompt v15；新增共享契约
+  夹具 `configs/charter-clause-context-contract-v3.json`，与 Python/Go 双向校验。
+
+### 验证
+
+- 定向 Python 测试 150 项通过，覆盖父子上下文、独立嵌套分组、续行、父章节隔离、停止
+  条件、预筛与主模型共享上下文、检查点恢复、超长降级和重抽冻结上下文。
+- Python 全量 706 项通过（35 项真实库测试因未配置测试 DSN 跳过）；Go
+  `make build check test` 全部通过；`git diff --check` 通过。
+- 本票未执行数据库迁移、配置 release 发布或 v6 策略激活；v15 已进入配置 seed 路径，
+  实际新 release、影子评测和启用按 #131–#133 的证明门禁执行。

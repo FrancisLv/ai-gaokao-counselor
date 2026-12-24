@@ -97,13 +97,23 @@ from charter_rule_requirements import (
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
     CLAUSE_CONTEXT_GROUPING_VERSION,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V2,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V3,
     CLAUSE_CONTEXT_PROMPT_VERSION as SOURCE_UNIT_PROMPT_VERSION_V14,
+    CLAUSE_CONTEXT_PROMPT_VERSION_V15 as SOURCE_UNIT_PROMPT_VERSION_V15,
+    CLAUSE_CONTEXT_REEXTRACT_PROMPT_VERSION_V14
+    as SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V14,
+    CLAUSE_CONTEXT_REEXTRACT_PROMPT_VERSION_V15
+    as SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V15,
     CLAUSE_CONTEXT_SCHEMA_KEY as SOURCE_UNIT_SCHEMA_KEY_V9,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    SOURCE_UNIT_EXTRACTION_VERSION_V6,
     ClauseContextMemberInput,
+    clause_context_grouping_version_for,
     clause_context_contract_matches,
     clause_context_fallback_metadata,
     normalize_clause_context_max_input_chars,
+    requires_complete_clause_contexts,
 )
 from charter_clause_context_fallback import (
     CONTEXT_SIZE_FALLBACK,
@@ -181,6 +191,7 @@ SOURCE_UNIT_EXTRACTION_VERSIONS = {
     SOURCE_UNIT_EXTRACTION_VERSION_V3,
     SOURCE_UNIT_EXTRACTION_VERSION_V4,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    SOURCE_UNIT_EXTRACTION_VERSION_V6,
 }
 SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS = {
     SEMANTIC_RULES_VERSION_V2,
@@ -210,8 +221,11 @@ SOURCE_UNIT_SCHOOL_SCOPE_PROMPT_VERSIONS = {
     SOURCE_UNIT_PROMPT_VERSION_V12,
     SOURCE_UNIT_PROMPT_VERSION_V13,
     SOURCE_UNIT_PROMPT_VERSION_V14,
+    SOURCE_UNIT_PROMPT_VERSION_V15,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V13,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V14,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V15,
 }
 SOURCE_UNIT_SEMANTIC_SCHEMA_KEYS = {
     "m8_rule_extract_units_v4",
@@ -231,8 +245,11 @@ SOURCE_UNIT_SEMANTIC_PROMPT_VERSIONS = {
     SOURCE_UNIT_PROMPT_VERSION_V12,
     SOURCE_UNIT_PROMPT_VERSION_V13,
     SOURCE_UNIT_PROMPT_VERSION_V14,
+    SOURCE_UNIT_PROMPT_VERSION_V15,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V13,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V14,
+    SOURCE_UNIT_REEXTRACT_PROMPT_VERSION_V15,
 }
 RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS = 8192
 RULE_EXTRACT_TRUNCATION_MAX_OUTPUT_TOKENS = 16384
@@ -1448,6 +1465,23 @@ def resolve_extraction_version(
                     V1_ADMISSION_SCOPE_POLICY_VERSION_V2
                 ),
                 complete_clause_contexts=True,
+                clause_context_grouping_version=(
+                    CLAUSE_CONTEXT_GROUPING_VERSION_V2
+                ),
+            ),
+        )
+    if version == SOURCE_UNIT_EXTRACTION_VERSION_V6:
+        return SelectedCharterRuleExtraction(
+            extraction_version=version,
+            extractor=SourceUnitCharterRuleExtraction(
+                semantic_identity_version=SEMANTIC_RULES_VERSION_V3,
+                v1_admission_scope_policy_version=(
+                    V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                ),
+                complete_clause_contexts=True,
+                clause_context_grouping_version=(
+                    CLAUSE_CONTEXT_GROUPING_VERSION_V3
+                ),
             ),
         )
     raise ValueError(
@@ -2914,21 +2948,32 @@ class SourceUnitCharterRuleExtraction:
             V1_ADMISSION_SCOPE_POLICY_VERSION_V1
         ),
         complete_clause_contexts: bool = False,
+        clause_context_grouping_version: str = (
+            CLAUSE_CONTEXT_GROUPING_VERSION_V2
+        ),
     ) -> None:
         self.semantic_identity_version = semantic_identity_version
         self.v1_admission_scope_policy_version = (
             v1_admission_scope_policy_version
         )
         self.complete_clause_contexts = complete_clause_contexts
+        self.clause_context_grouping_version = (
+            clause_context_grouping_version
+        )
 
     def extract(
         self,
         request: CharterRuleExtractionRequest,
     ) -> CharterRuleExtractionResult:
-        if self.complete_clause_contexts and not (
-            clause_context_contract_matches(
+        if self.complete_clause_contexts and (
+            not clause_context_contract_matches(
                 prompt_version=request.policy.prompt_version,
                 schema_key=request.policy.schema_key,
+                extraction_version=request.policy.version,
+            )
+            or self.clause_context_grouping_version
+            != clause_context_grouping_version_for(
+                request.policy.version
             )
         ):
             raise ValueError(
@@ -3148,6 +3193,9 @@ class SourceUnitCharterRuleExtraction:
                     units_by_id=units_by_id,
                     max_input_chars=max_input_chars,
                     error_prefix="REEXTRACTION_CONTEXT",
+                    expected_grouping_version=(
+                        self.clause_context_grouping_version
+                    ),
                 )
             except ValueError as exc:
                 raise RuleReextractionContextError(
@@ -3963,6 +4011,9 @@ class SourceUnitCharterRuleExtraction:
                     max_input_chars=(
                         request.policy.clause_context_max_input_chars
                     ),
+                    grouping_version=(
+                        self.clause_context_grouping_version
+                    ),
                 )
             )
             if size_failures:
@@ -4592,6 +4643,9 @@ class SourceUnitCharterRuleExtraction:
             revision_id=request.charter.source_revision_id,
             full_text=request.charter.text,
             units=units,
+            grouping_version=(
+                self.clause_context_grouping_version
+            ),
         )
         units_by_id = {unit.unit_id: unit for unit in units}
         open_unit_ids = {unit.unit_id for unit in open_units}
@@ -4659,6 +4713,7 @@ class SourceUnitCharterRuleExtraction:
             open_ids = open_ids_by_context[context_id]
             reused = self._reuse_context_prefilter_observations(
                 context_id=context_id,
+                grouping_version=context_input.grouping_version,
                 open_ids=open_ids,
                 existing_by_id=existing_by_id,
                 prefilter_mode=mode,
@@ -4975,6 +5030,7 @@ class SourceUnitCharterRuleExtraction:
     def _reuse_context_prefilter_observations(
         *,
         context_id: str,
+        grouping_version: str,
         open_ids: tuple[str, ...],
         existing_by_id: Mapping[str, Mapping[str, Any]],
         prefilter_mode: str,
@@ -4991,6 +5047,13 @@ class SourceUnitCharterRuleExtraction:
                     observation.get("clause_context_id") or ""
                 )
                 != context_id
+                or str(
+                    observation.get(
+                        "clause_context_grouping_version"
+                    )
+                    or ""
+                )
+                != grouping_version
                 or str(
                     observation.get("prefilter_version") or ""
                 )
@@ -5233,8 +5296,8 @@ class SourceUnitCharterRuleExtraction:
             ),
         )
 
-    @staticmethod
     def _reconcile_clause_context_lead_in_outcomes(
+        self,
         request: CharterRuleExtractionRequest,
         units: Sequence[RuleSourceUnit],
         outcomes: Sequence[RuleUnitOutcome],
@@ -5242,7 +5305,7 @@ class SourceUnitCharterRuleExtraction:
         *,
         scoped_outcomes: Mapping[str, RuleUnitOutcome],
     ) -> tuple[list[RuleUnitOutcome], list[dict[str, Any]]]:
-        if request.policy.version != SOURCE_UNIT_EXTRACTION_VERSION_V5:
+        if not self.complete_clause_contexts:
             return list(outcomes), list(candidates)
         lead_in_ids = (
             _structural_clause_context_lead_in_unit_ids(units)
@@ -5278,7 +5341,7 @@ class SourceUnitCharterRuleExtraction:
                             {
                                 "kind": "CLAUSE_CONTEXT_LEAD_IN",
                                 "policy_version": (
-                                    CLAUSE_CONTEXT_GROUPING_VERSION
+                                    self.clause_context_grouping_version
                                 ),
                             },
                         ),
@@ -6610,6 +6673,7 @@ class SourceUnitCharterRuleExtraction:
         model_units: tuple[RuleSourceUnit, ...],
         max_units: int,
         max_input_chars: int,
+        grouping_version: str = CLAUSE_CONTEXT_GROUPING_VERSION_V2,
     ) -> tuple[
         tuple[_OriginalRuleUnitBatch, ...],
         tuple[ClauseContextSizeFailure, ...],
@@ -6624,6 +6688,7 @@ class SourceUnitCharterRuleExtraction:
             revision_id=revision_id,
             full_text=full_text,
             units=units,
+            grouping_version=grouping_version,
         )
         units_by_id = {unit.unit_id: unit for unit in units}
         open_ids = {unit.unit_id for unit in model_units}
@@ -10360,8 +10425,9 @@ class SourceUnitCharterRuleExtraction:
         elif scope_basis == "ALL_MAJORS_EXPLICIT":
             all_major_scope_pattern = (
                 _ALL_MAJOR_ADVISORY_SCOPE_V5
-                if request.policy.version
-                == SOURCE_UNIT_EXTRACTION_VERSION_V5
+                if requires_complete_clause_contexts(
+                    request.policy.version
+                )
                 else _ALL_MAJOR_ADVISORY_SCOPE
             )
             explicit_scope = any(

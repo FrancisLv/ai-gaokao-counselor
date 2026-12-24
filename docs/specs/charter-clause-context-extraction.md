@@ -2,9 +2,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v2 |
-| 状态 | 代码实现：#121–#126 已完成；真实影子、签核与正式启用待部署后人工执行（2026-12-23） |
-| 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md) |
+| 版本 | v2 / v3 |
+| 状态 | v2（`source-unit-v5`）已实现并启用；v3（`source-unit-v6`）抽取链路已实现，#129–#133 待完成（2026-12-24） |
+| 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md)、[ADR-0113](../adr/0113-parent-child-clause-context-v3.md) |
 | 术语来源 | [GLOSSARY.md](../../GLOSSARY.md) |
 | 关联 | [章程规则抽取效率与恢复契约](./charter-rule-extraction-efficiency.md)、[章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[章程导入契约](./charter-import-contract.md) |
 
@@ -47,7 +47,9 @@ MUST NOT：
 完整条款上下文是一个有序来源单元集合及其原始正文范围，至少包含：
 
 - 稳定、确定性的 `context_id`；
-- `complete-clause-context-v2` 分组版本；
+- 与抽取版本绑定的分组版本：`source-unit-v5` 使用
+  `complete-clause-context-v2`，`source-unit-v6` 使用
+  `complete-clause-context-v3`；
 - `source_section` 与原文字符范围；
 - 完整条款原文；
 - 按原文顺序排列的成员来源单元及其在条款内的相对偏移；
@@ -93,9 +95,26 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 `SECTION_GROUP` 只改变模型输入与审核页面的分组单位，来源单元仍逐行保留、逐行返回处置
 并进入覆盖账本。不满足上述条件的无编号段落保持独立上下文，不跨章节大范围合并。
 
+### 3.2.1 父子条款编号子树分组（v3）
+
+`complete-clause-context-v3` 在 v2 规则之后，额外把同一直接父级容器中的父标题、
+连续编号直属子项、嵌套子项和无编号续行合并为一个 `PARENT_CHILD_ITEMS` 上下文。
+没有父标题来源单元时，共享同一父级路径且连续编号、样式一致的子项仍合并。
+
+MUST NOT：
+
+- 把更上层的父章节标题并入已经以下级父标题为边界的上下文；
+- 合并不同父标题、不同章节、不同编号样式、编号中断或表格两侧的成员；
+- 因滚动页码、失败重试或检查点续跑而重新计算不同的 v3 上下文身份。
+
+父标题仍是普通来源单元，继续进入逐成员模型返回、覆盖账本和证据定位；只有确定性门禁
+可以产生 `LOCKED` 成员。完整算法边界见 ADR-0113。
+
 ### 3.3 上下文身份与顺序
 
-- 分组算法版本固定为 `complete-clause-context-v2`。
+- 分组算法版本由抽取版本确定：`source-unit-v5` 固定为
+  `complete-clause-context-v2`，`source-unit-v6` 固定为
+  `complete-clause-context-v3`。
 - `context_id` 必须由章程修订版、分组版本、有序成员 `unit_id` 及 Unicode code point
   偏移确定性计算，同一快照重复计算结果一致。
 - 预筛、主模型、检查点、重抽和进度都必须使用同一上下文身份；不得在不同阶段重新按不同
@@ -239,7 +258,8 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 
 检查点除现有来源单元身份和策略身份外，MUST 保存：
 
-- 分组版本 `complete-clause-context-v2`；
+- 与批次抽取版本一致的分组版本：v5 为 `complete-clause-context-v2`，v6 为
+  `complete-clause-context-v3`；
 - 每个完整条款上下文的 `context_id`、有序成员 `unit_id` 和原文字符范围；
 - 上下文级预筛路由结果、重试，以及完整超长降级记录（父级、片段、成员映射和失败项）；
 - 每个开放成员的最终模型处置和候选结果。
@@ -291,8 +311,12 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 ### 8.1 版本边界
 
 - 规则来源单元文本、身份和 `source-units-v5` 枚举结果不改变。
-- 新增抽取版本 `source-unit-v5`，启用
-  `complete-clause-context-v2`。
+- 已有抽取版本 `source-unit-v5` 保持
+  `complete-clause-context-v2 / Prompt v14 / 重抽 Prompt v14`。
+- 新增抽取版本 `source-unit-v6`，使用
+  `complete-clause-context-v3 / Prompt v15 / 重抽 Prompt v15`；两者继续复用
+  Schema `m8_rule_extract_units_v9@v1`、`source-units-v5`、`hard-cues-v5`、
+  预筛 Prompt v5 / Schema v2 和 12000 字符上限。
 - 预筛 Prompt/Schema 和主模型 Prompt/Schema 均创建新版本，语义上显式区分完整条款、
   成员单元、开放/锁定状态和只读上下文。
 - Schema v8 保持最多 32 个来源单元的历史契约；Schema v9 不设 `units.maxItems` 硬上限，
@@ -337,6 +361,8 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
     Schema v2 和正整数上下文上限。
 - 回退函数只创建新的 `SOURCE_UNIT / source-unit-v4` policy，不更新历史 policy、批次或
   attestation；可复制指定旧 v4 policy 的已证明配置，或使用预筛关闭的安全默认配置。
+- `source-unit-v6` 的 v0.10 黄金集、影子对比、策略门禁和正式启用分别由 #131–#133
+  完成；在对应证据与人工签核完成前，不得切进 ACTIVE policy。
 
 ## 9. 验收用例
 
@@ -360,6 +386,11 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 13. 每个来源单元在覆盖账本中仍恰有一个最终处置。
 14. 材料页和规则审核诊断同时返回上下文与来源单元双口径；预筛效率按真实调用边界展示。
 15. 旧 `source-unit-v4` 批次继续按原行为重放，不因新版本上线改变结果。
+16. v6 父标题、连续编号子项、独立分组嵌套子项和续行形成一个上下文；不同父标题、
+    编号中断、编号样式变化和表格边界保持拆开，每个来源单元恰好出现一次。
+17. v6 预筛、主模型、检查点、预筛观察与重抽共享同一 `context_id` 和
+    `complete-clause-context-v3`；超长降级仍保留原上下文身份与父级只读成员。
+18. 旧 v5/v2 的上下文身份、Prompt v14 和历史批次不因 v6 代码上线而变化。
 
 ## 10. 不在本规格范围内
 

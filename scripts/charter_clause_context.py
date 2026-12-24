@@ -8,12 +8,15 @@ from typing import Any
 
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_GROUPING_VERSION,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V3,
+    CLAUSE_CONTEXT_GROUPING_VERSIONS,
 )
 from charter_rule_source_units import RuleSourceUnit, sha256_text
 
 
 CLAUSE_CONTEXT_BASIS_CLAUSE_GROUP = "CLAUSE_GROUP"
 CLAUSE_CONTEXT_BASIS_LEAD_IN_ITEMS = "LEAD_IN_ITEMS"
+CLAUSE_CONTEXT_BASIS_PARENT_CHILD_ITEMS = "PARENT_CHILD_ITEMS"
 CLAUSE_CONTEXT_BASIS_SECTION_GROUP = "SECTION_GROUP"
 CLAUSE_CONTEXT_BASIS_SINGLETON = "SINGLETON"
 CLAUSE_CONTEXT_BASIS_TABLE_ROW = "TABLE_ROW"
@@ -79,9 +82,19 @@ def build_clause_contexts(
     revision_id: str,
     full_text: str,
     units: Sequence[RuleSourceUnit],
+    grouping_version: str = CLAUSE_CONTEXT_GROUPING_VERSION,
 ) -> tuple[ClauseContext, ...]:
     if not units:
         return ()
+    normalized_grouping_version = str(grouping_version or "").strip()
+    if (
+        normalized_grouping_version
+        not in CLAUSE_CONTEXT_GROUPING_VERSIONS
+    ):
+        raise ValueError(
+            "CLAUSE_CONTEXT_GROUPING_VERSION_UNSUPPORTED:"
+            + normalized_grouping_version
+        )
     ordered_units = tuple(
         sorted(
             units,
@@ -91,11 +104,17 @@ def build_clause_contexts(
     groups = _group_context_units(ordered_units)
     groups = _merge_lead_in_groups(groups)
     groups = _merge_section_paragraph_groups(groups, ordered_units)
+    if (
+        normalized_grouping_version
+        == CLAUSE_CONTEXT_GROUPING_VERSION_V3
+    ):
+        groups = _merge_parent_child_numbered_groups(groups)
     return tuple(
         _build_context(
             revision_id=revision_id.strip(),
             full_text=full_text,
             group=group,
+            grouping_version=normalized_grouping_version,
         )
         for group in groups
     )
@@ -107,11 +126,18 @@ def validate_clause_context_input(
     units_by_id: Mapping[str, RuleSourceUnit],
     max_input_chars: int | None = None,
     error_prefix: str = "CLAUSE_CONTEXT",
+    expected_grouping_version: str | None = None,
 ) -> None:
     prefix = str(error_prefix or "CLAUSE_CONTEXT").strip()
+    grouping_version = str(
+        getattr(context, "grouping_version", "") or ""
+    ).strip()
+    if grouping_version not in CLAUSE_CONTEXT_GROUPING_VERSIONS:
+        raise ValueError(prefix + "_GROUPING_VERSION_MISMATCH")
     if (
-        str(getattr(context, "grouping_version", "") or "")
-        != CLAUSE_CONTEXT_GROUPING_VERSION
+        expected_grouping_version
+        and grouping_version
+        != str(expected_grouping_version).strip()
     ):
         raise ValueError(prefix + "_GROUPING_VERSION_MISMATCH")
     context_id = str(getattr(context, "context_id", "") or "")
@@ -340,6 +366,204 @@ def _merge_section_paragraph_groups(
     return tuple(merged)
 
 
+def _section_parent_path(section: str) -> str:
+    parts = _section_path_parts(section)
+    if len(parts) < 2:
+        return ""
+    return " > ".join(parts[:-1])
+
+
+def _section_path_parts(section: str) -> tuple[str, ...]:
+    return tuple(
+        part.strip()
+        for part in section.split(">")
+        if part.strip()
+    )
+
+
+def _compact_section_heading(value: str) -> str:
+    return re.sub(r"\s+", "", value.strip())
+
+
+def _numbered_child_parent(
+    group: _ClauseContextGroup,
+) -> tuple[str, str, int] | None:
+    if not group.units or any(
+        unit.unit_type == "TABLE_ROW" for unit in group.units
+    ):
+        return None
+    sections = {
+        unit.source_section.strip() for unit in group.units
+    }
+    if len(sections) != 1:
+        return None
+    section = next(iter(sections))
+    parent = _section_parent_path(section)
+    if not parent:
+        return None
+    marker = _numbered_item(group.units[0].text)
+    if marker is None:
+        return None
+    style, ordinal = marker
+    return parent, style, ordinal
+
+
+def _is_parent_section_heading(
+    group: _ClauseContextGroup,
+    parent_section: str,
+) -> bool:
+    if not group.units or any(
+        unit.unit_type == "TABLE_ROW" for unit in group.units
+    ):
+        return False
+    if any(
+        unit.source_section.strip() != parent_section
+        for unit in group.units
+    ):
+        return False
+    parts = _section_path_parts(parent_section)
+    if not parts:
+        return False
+    expected = _compact_section_heading(parts[-1])
+    return bool(expected) and any(
+        _compact_section_heading(unit.text) == expected
+        for unit in group.units
+    )
+
+
+def _group_within_section_path(
+    group: _ClauseContextGroup,
+    section_path: tuple[str, ...],
+) -> bool:
+    if (
+        not section_path
+        or not group.units
+        or any(
+            unit.unit_type == "TABLE_ROW"
+            for unit in group.units
+        )
+    ):
+        return False
+    for unit in group.units:
+        unit_path = _section_path_parts(unit.source_section)
+        if (
+            len(unit_path) < len(section_path)
+            or unit_path[: len(section_path)] != section_path
+        ):
+            return False
+    return True
+
+
+def _merge_parent_child_numbered_groups(
+    groups: tuple[_ClauseContextGroup, ...],
+) -> tuple[_ClauseContextGroup, ...]:
+    working = list(groups)
+    parent_positions: dict[str, tuple[int, int]] = {}
+    for index, group in enumerate(working):
+        child = _numbered_child_parent(group)
+        if child is None:
+            continue
+        parent = child[0]
+        depth = len(_section_path_parts(parent))
+        parent_positions.setdefault(parent, (depth, index))
+    parents = sorted(
+        parent_positions,
+        key=lambda parent: (
+            -parent_positions[parent][0],
+            parent_positions[parent][1],
+            parent,
+        ),
+    )
+    for parent in parents:
+        index = 0
+        while index < len(working):
+            child = _numbered_child_parent(working[index])
+            if child is None or child[0] != parent:
+                index += 1
+                continue
+            expected_style = child[1]
+            expected_ordinal = child[2]
+            sequence_start = index
+            sequence_end = index
+            direct_child_count = 0
+            subordinate_count = 0
+            while sequence_end < len(working):
+                next_child = _numbered_child_parent(
+                    working[sequence_end]
+                )
+                if (
+                    next_child is None
+                    or next_child[0] != parent
+                    or next_child[1] != expected_style
+                    or next_child[2] != expected_ordinal
+                ):
+                    break
+                child_group = working[sequence_end]
+                child_section_path = _section_path_parts(
+                    child_group.units[0].source_section
+                )
+                expected_ordinal += 1
+                sequence_end += 1
+                direct_child_count += 1
+                while sequence_end < len(working):
+                    following = working[sequence_end]
+                    following_child = _numbered_child_parent(
+                        following
+                    )
+                    if (
+                        following_child is not None
+                        and following_child[0] == parent
+                        and following_child[1] == expected_style
+                        and following_child[2]
+                        == expected_ordinal
+                    ):
+                        break
+                    if not _group_within_section_path(
+                        following,
+                        child_section_path,
+                    ):
+                        break
+                    sequence_end += 1
+                    subordinate_count += 1
+            heading_index: int | None = None
+            if sequence_start > 0 and _is_parent_section_heading(
+                working[sequence_start - 1],
+                parent,
+            ):
+                heading_index = sequence_start - 1
+            if (
+                direct_child_count < 2
+                and subordinate_count == 0
+                and heading_index is None
+            ):
+                index = sequence_end
+                continue
+            merged_units = tuple(
+                unit
+                for group in working[
+                    (
+                        heading_index
+                        if heading_index is not None
+                        else sequence_start
+                    ):sequence_end
+                ]
+                for unit in group.units
+            )
+            replacement_start = (
+                heading_index
+                if heading_index is not None
+                else sequence_start
+            )
+            working[replacement_start:sequence_end] = [
+                _ClauseContextGroup(
+                    units=merged_units,
+                    basis=CLAUSE_CONTEXT_BASIS_PARENT_CHILD_ITEMS,
+                )
+            ]
+            index = replacement_start + 1
+    return tuple(working)
+
+
 def _is_lead_in_group(group: _ClauseContextGroup) -> bool:
     if (
         len(group.units) != 1
@@ -475,6 +699,7 @@ def _build_context(
     revision_id: str,
     full_text: str,
     group: _ClauseContextGroup,
+    grouping_version: str = CLAUSE_CONTEXT_GROUPING_VERSION,
 ) -> ClauseContext:
     if not group.units:
         raise ValueError(
@@ -529,7 +754,7 @@ def _build_context(
         )
     context_id_seed = "\x00".join(
         (
-            CLAUSE_CONTEXT_GROUPING_VERSION,
+            grouping_version,
             revision_id,
             *identity_parts,
         )
@@ -538,7 +763,7 @@ def _build_context(
         context_id=(
             "rcc_" + sha256_text(context_id_seed)[:24]
         ),
-        grouping_version=CLAUSE_CONTEXT_GROUPING_VERSION,
+        grouping_version=grouping_version,
         grouping_basis=group.basis,
         source_section=group.units[0].source_section,
         start=start,

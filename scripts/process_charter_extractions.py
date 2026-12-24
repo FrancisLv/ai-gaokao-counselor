@@ -35,7 +35,6 @@ from charter_rule_extraction import (
     SOURCE_UNIT_EXTRACTION_VERSIONS,
     SOURCE_UNIT_PROMPT_KEY,
     SOURCE_UNIT_PROMPT_VERSION,
-    SOURCE_UNIT_PROMPT_VERSION_V14,
     RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS,
     SOURCE_UNIT_REEXTRACT_PROMPT_KEY,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
@@ -73,6 +72,7 @@ from charter_rule_checkpoint import (
 from charter_clause_context import validate_clause_context_input
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+    clause_context_prompt_version_for,
     clause_context_contract_matches,
     normalize_clause_context_max_input_chars,
     requires_complete_clause_contexts,
@@ -2295,7 +2295,9 @@ def process_charter_batch(
         (
             prompt_version
             or (
-                SOURCE_UNIT_PROMPT_VERSION_V14
+                clause_context_prompt_version_for(
+                    selected_extraction.extraction_version
+                )
                 if uses_complete_clause_contexts
                 else SOURCE_UNIT_PROMPT_VERSION
             )
@@ -2321,6 +2323,7 @@ def process_charter_batch(
         clause_context_contract_matches(
             prompt_version=resolved_prompt_version,
             schema_key=resolved_schema_key,
+            extraction_version=selected_extraction.extraction_version,
         )
     ):
         raise ValueError(

@@ -262,11 +262,14 @@ def _request_for_units(
 def _frozen_clause_context(
     text: str,
     units: tuple[RuleSourceUnit, ...],
+    *,
+    grouping_version: str = "complete-clause-context-v2",
 ) -> RuleModelClauseContextInput:
     context = build_clause_contexts(
         revision_id="revision-clause-context",
         full_text=text,
         units=units,
+        grouping_version=grouping_version,
     )[0]
     units_by_id = {unit.unit_id: unit for unit in units}
     return RuleModelClauseContextInput(
@@ -345,6 +348,867 @@ class InMemoryCheckpointStore:
 
 
 class CompleteClauseContextExtractionTests(unittest.TestCase):
+    def test_v6_groups_parent_heading_with_continuous_numbered_items(
+        self,
+    ) -> None:
+        lines = (
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.轻度色觉异常（俗称色弱）不能录取的专业：化学类、"
+            "生物科学类；应用心理学、学前教育、特殊教育、体育教育等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括美术学、绘画、"
+            "地理科学等专业。",
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种"
+            "颜色的导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括投资学等专业。",
+        )
+        parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_parent_child_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_parent_child_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                max_units_per_request=2,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        request = model.requests[0]
+        self.assertEqual(len(request.clause_contexts), 1)
+        context = request.clause_contexts[0]
+        self.assertEqual(
+            context.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(context.grouping_basis, "PARENT_CHILD_ITEMS")
+        self.assertEqual(
+            [member.unit_id for member in context.members],
+            [unit.unit_id for unit in units],
+        )
+        self.assertEqual(
+            [unit.unit_id for unit in request.units],
+            [unit.unit_id for unit in units],
+        )
+        self.assertTrue(
+            all(
+                member.state == "OPEN"
+                for member in context.members
+            )
+        )
+        replay_model = ScriptedClauseContextModel()
+        replay = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                replay_model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                max_units_per_request=2,
+            )
+        )
+        self.assertTrue(replay.succeeded, replay.failure)
+        self.assertEqual(
+            replay_model.requests[0].clause_contexts[0].context_id,
+            context.context_id,
+        )
+
+    def test_v6_keeps_sibling_parent_contexts_separate_under_chapter(
+        self,
+    ) -> None:
+        chapter = "十、考生体检要求"
+        first_parent = (
+            "十、考生体检要求 > "
+            "（一）患有下列疾病者，学校不予录取"
+        )
+        second_parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        specs = (
+            (
+                "rsu_chapter",
+                chapter,
+                chapter,
+                "rsg_chapter",
+                "PARAGRAPH",
+            ),
+            (
+                "rsu_first_parent",
+                "（一）患有下列疾病者，学校不予录取",
+                first_parent,
+                "rsg_first_parent",
+                "PARAGRAPH",
+            ),
+            (
+                "rsu_first_one",
+                "1.严重心脏病。",
+                f"{first_parent} > 1.",
+                "rsg_first_one",
+                "ARTICLE",
+            ),
+            (
+                "rsu_first_two",
+                "2.结核病除下列情况外不予录取。",
+                f"{first_parent} > 2.",
+                "rsg_first_two",
+                "ARTICLE",
+            ),
+            (
+                "rsu_first_two_nested",
+                "（1）淋巴腺结核已临床治愈无症状者。",
+                f"{first_parent} > 2.",
+                "rsg_first_two",
+                "ARTICLE",
+            ),
+            (
+                "rsu_second_parent",
+                "（二）患有下列疾病者，学校有关专业不予录取",
+                second_parent,
+                "rsg_second_parent",
+                "PARAGRAPH",
+            ),
+            (
+                "rsu_second_one",
+                "1.轻度色觉异常不能录取化学类。",
+                f"{second_parent} > 1.",
+                "rsg_second_one",
+                "ARTICLE",
+            ),
+            (
+                "rsu_second_two",
+                "2.色盲不能录取化学类。",
+                f"{second_parent} > 2.",
+                "rsg_second_two",
+                "ARTICLE",
+            ),
+        )
+        units = []
+        cursor = 0
+        for unit_id, text, section, group_id, unit_type in specs:
+            units.append(
+                _unit(
+                    unit_id,
+                    text,
+                    start=cursor,
+                    clause_group_id=group_id,
+                    section=section,
+                    unit_type=unit_type,
+                )
+            )
+            cursor += len(text) + 1
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(spec[1] for spec in specs),
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        contexts_by_lead = {
+            context.lead_unit_id: context
+            for context in model.requests[0].clause_contexts
+        }
+        self.assertEqual(
+            [
+                member.unit_id
+                for member in contexts_by_lead[
+                    "rsu_first_parent"
+                ].members
+            ],
+            [
+                "rsu_first_parent",
+                "rsu_first_one",
+                "rsu_first_two",
+                "rsu_first_two_nested",
+            ],
+        )
+        self.assertEqual(
+            [
+                member.unit_id
+                for member in contexts_by_lead[
+                    "rsu_second_parent"
+                ].members
+            ],
+            [
+                "rsu_second_parent",
+                "rsu_second_one",
+                "rsu_second_two",
+            ],
+        )
+        self.assertNotIn(
+            "rsu_chapter",
+            {
+                member.unit_id
+                for context in contexts_by_lead.values()
+                if context.grouping_basis
+                == "PARENT_CHILD_ITEMS"
+                for member in context.members
+            },
+        )
+        self.assertCountEqual(
+            [
+                member.unit_id
+                for context in model.requests[0].clause_contexts
+                for member in context.members
+            ],
+            [unit.unit_id for unit in units],
+        )
+
+    def test_v6_includes_independent_nested_items_and_continuations(
+        self,
+    ) -> None:
+        parent = "十、考生体检要求 > （二）患有下列疾病者"
+        specifications = (
+            (
+                "rsu_nested_item_one",
+                "1.色弱不能录取化学类。",
+                f"{parent} > 1.",
+                "rsg_nested_item_one",
+                "ARTICLE",
+            ),
+            (
+                "rsu_nested_item_two",
+                "2.色盲不能录取化学类。",
+                f"{parent} > 2.",
+                "rsg_nested_item_two",
+                "ARTICLE",
+            ),
+            (
+                "rsu_nested_child_one",
+                "（1）美术学专业不予录取。",
+                f"{parent} > 2. > （1）",
+                "rsg_nested_child_one",
+                "ITEM",
+            ),
+            (
+                "rsu_nested_child_two",
+                "（2）绘画专业不予录取。",
+                f"{parent} > 2. > （2）",
+                "rsg_nested_child_two",
+                "ITEM",
+            ),
+            (
+                "rsu_nested_continuation",
+                "相关专业以当年招生计划为准。",
+                f"{parent} > 2.",
+                "rsg_nested_continuation",
+                "PARAGRAPH",
+            ),
+            (
+                "rsu_nested_item_three",
+                "3.颜色识别异常不能录取投资学。",
+                f"{parent} > 3.",
+                "rsg_nested_item_three",
+                "ARTICLE",
+            ),
+        )
+        units = []
+        cursor = 0
+        for unit_id, text, section, group_id, unit_type in specifications:
+            units.append(
+                _unit(
+                    unit_id,
+                    text,
+                    start=cursor,
+                    clause_group_id=group_id,
+                    section=section,
+                    unit_type=unit_type,
+                )
+            )
+            cursor += len(text) + 1
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(item[1] for item in specifications),
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        contexts = model.requests[0].clause_contexts
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0].grouping_basis, "PARENT_CHILD_ITEMS")
+        self.assertEqual(
+            [member.unit_id for member in contexts[0].members],
+            [unit.unit_id for unit in units],
+        )
+
+    def test_v6_groups_parent_heading_with_single_numbered_child(
+        self,
+    ) -> None:
+        parent = "十、考生体检要求 > （二）患有下列疾病者"
+        text = "（二）患有下列疾病者\n1.色弱不能录取化学类。"
+        units = (
+            _unit(
+                "rsu_single_parent",
+                "（二）患有下列疾病者",
+                start=0,
+                clause_group_id="rsg_single_parent",
+                section=parent,
+                unit_type="PARAGRAPH",
+            ),
+            _unit(
+                "rsu_single_child",
+                "1.色弱不能录取化学类。",
+                start=len("（二）患有下列疾病者\n"),
+                clause_group_id="rsg_single_child",
+                section=f"{parent} > 1.",
+                unit_type="ARTICLE",
+            ),
+        )
+
+        contexts = build_clause_contexts(
+            revision_id="revision-single-child",
+            full_text=text,
+            units=units,
+            grouping_version="complete-clause-context-v3",
+        )
+
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0].grouping_basis, "PARENT_CHILD_ITEMS")
+        self.assertEqual(
+            [member.unit_id for member in contexts[0].members],
+            ["rsu_single_parent", "rsu_single_child"],
+        )
+
+    def test_v6_parent_child_stop_conditions_and_missing_heading(
+        self,
+    ) -> None:
+        def extract_contexts(
+            specs: tuple[
+                tuple[str, str, str, str],
+                ...,
+            ],
+        ):
+            units = []
+            cursor = 0
+            for unit_id, text, section, unit_type in specs:
+                units.append(
+                    _unit(
+                        unit_id,
+                        text,
+                        start=cursor,
+                        clause_group_id=f"rsg_{unit_id}",
+                        section=section,
+                        unit_type=unit_type,
+                    )
+                )
+                cursor += len(text) + 1
+            model = ScriptedClauseContextModel()
+            result = resolve_extraction_version(
+                "source-unit-v6"
+            ).extractor.extract(
+                _request_for_units(
+                    "\n".join(spec[1] for spec in specs),
+                    tuple(units),
+                    model,
+                    extraction_version="source-unit-v6",
+                    prompt_version="v15",
+                )
+            )
+            self.assertTrue(result.succeeded, result.failure)
+            self.assertEqual(len(model.requests), 1)
+            return model.requests[0].clause_contexts
+
+        without_heading = extract_contexts(
+            (
+                ("rsu_1", "1.甲条件。", "十、要求 > （二） > 1.", "ARTICLE"),
+                ("rsu_2", "2.乙条件。", "十、要求 > （二） > 2.", "ARTICLE"),
+            )
+        )
+        self.assertEqual(len(without_heading), 1)
+        self.assertEqual(
+            without_heading[0].grouping_basis,
+            "PARENT_CHILD_ITEMS",
+        )
+        self.assertEqual(
+            [member.unit_id for member in without_heading[0].members],
+            ["rsu_1", "rsu_2"],
+        )
+
+        gap = extract_contexts(
+            (
+                ("rsu_gap_1", "1.甲条件。", "十、要求 > （三） > 1.", "ARTICLE"),
+                ("rsu_gap_2", "2.乙条件。", "十、要求 > （三） > 2.", "ARTICLE"),
+                ("rsu_gap_4", "4.乙条件。", "十、要求 > （三） > 4.", "ARTICLE"),
+            )
+        )
+        self.assertEqual(
+            [
+                [member.unit_id for member in context.members]
+                for context in gap
+            ],
+            [["rsu_gap_1", "rsu_gap_2"], ["rsu_gap_4"]],
+        )
+        self.assertEqual(
+            [context.grouping_basis for context in gap],
+            ["PARENT_CHILD_ITEMS", "SINGLETON"],
+        )
+
+        mixed_style = extract_contexts(
+            (
+                ("rsu_style_1", "1.甲条件。", "十、要求 > （四） > 1.", "ARTICLE"),
+                ("rsu_style_2", "（2）乙条件。", "十、要求 > （四） > （2）", "ARTICLE"),
+            )
+        )
+        self.assertEqual(
+            [context.grouping_basis for context in mixed_style],
+            ["SINGLETON", "SINGLETON"],
+        )
+
+        table_boundary = extract_contexts(
+            (
+                ("rsu_table_1", "1.甲条件。", "十、要求 > （五） > 1.", "ARTICLE"),
+                ("rsu_table_row", "专业 | 条件", "十、要求 > （五）", "TABLE_ROW"),
+                ("rsu_table_2", "2.乙条件。", "十、要求 > （五） > 2.", "ARTICLE"),
+            )
+        )
+        self.assertNotIn(
+            "PARENT_CHILD_ITEMS",
+            {context.grouping_basis for context in table_boundary},
+        )
+        self.assertEqual(
+            [
+                member.unit_id
+                for context in table_boundary
+                for member in context.members
+                if member.unit_id == "rsu_table_row"
+            ],
+            ["rsu_table_row"],
+        )
+
+    def test_v6_prefilter_and_main_model_share_frozen_context(
+        self,
+    ) -> None:
+        lines = (
+            "（二）学校有关专业要求",
+            "1.甲条件。",
+            "2.乙条件。",
+            "3.丙条件。",
+        )
+        parent = "十、考生要求 > （二）学校有关专业要求"
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_v6_context_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_v6_context_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        main_model = ScriptedClauseContextModel()
+        prefilter_model = ScriptedContextPrefilterModel(
+            context_route_response("EXTRACT")
+        )
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-v6-prefilter-context",
+            model_id="deepseek-flash",
+            checkpoint_store=store,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                main_model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                prefilter_mode="ENABLED",
+                prefilter_model=prefilter_model,
+                prefilter_attestation_id="prefilter-proof",
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter_model.requests), 1)
+        self.assertEqual(len(main_model.requests), 1)
+        prefilter_context = (
+            prefilter_model.requests[0].clause_contexts[0]
+        )
+        main_context = main_model.requests[0].clause_contexts[0]
+        self.assertEqual(
+            prefilter_context.context_id,
+            main_context.context_id,
+        )
+        self.assertEqual(
+            prefilter_context.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            main_context.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            [member.unit_id for member in prefilter_context.members],
+            [member.unit_id for member in main_context.members],
+        )
+        self.assertEqual(len(result.prefilter_observations), 4)
+        self.assertTrue(
+            all(
+                observation["clause_context_id"]
+                == main_context.context_id
+                and observation["clause_context_grouping_version"]
+                == "complete-clause-context-v3"
+                for observation in result.prefilter_observations
+            )
+        )
+        checkpoints = store.load_batch("batch-v6-prefilter-context")
+        self.assertEqual(len(checkpoints), 1)
+        saved_context = checkpoints[0].clause_contexts[0]
+        self.assertEqual(
+            saved_context["context_id"],
+            main_context.context_id,
+        )
+        self.assertEqual(
+            saved_context["grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertTrue(
+            all(
+                observation["clause_context_id"]
+                == main_context.context_id
+                and observation[
+                    "clause_context_grouping_version"
+                ]
+                == "complete-clause-context-v3"
+                for observation in checkpoints[0]
+                .prefilter_observations
+            )
+        )
+
+        resumed_prefilter = FailingContextPrefilterModel()
+        resumed_main = ScriptedClauseContextModel()
+        resumed = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                resumed_main,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                prefilter_mode="ENABLED",
+                prefilter_model=resumed_prefilter,
+                prefilter_attestation_id="prefilter-proof",
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(resumed.succeeded, resumed.failure)
+        self.assertEqual(resumed_prefilter.requests, [])
+        self.assertEqual(resumed_main.requests, [])
+        self.assertEqual(
+            {
+                observation["clause_context_grouping_version"]
+                for observation in resumed.prefilter_observations
+            },
+            {"complete-clause-context-v3"},
+        )
+
+    def test_v6_checkpoint_preserves_parent_child_context_identity(
+        self,
+    ) -> None:
+        lines = (
+            "（二）学校有关专业要求",
+            "1.甲条件。",
+            "2.乙条件。",
+        )
+        parent = "十、考生要求 > （二）学校有关专业要求"
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_v6_checkpoint_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_v6_checkpoint_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        store = InMemoryCheckpointStore()
+        model = ScriptedClauseContextModel()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-v6-parent-child",
+            model_id="deepseek-flash",
+            checkpoint_store=store,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        model_context = model.requests[0].clause_contexts[0]
+        checkpoints = store.load_batch("batch-v6-parent-child")
+        self.assertEqual(len(checkpoints), 1)
+        saved_context = checkpoints[0].clause_contexts[0]
+        self.assertEqual(
+            saved_context["grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            saved_context["grouping_basis"],
+            "PARENT_CHILD_ITEMS",
+        )
+        self.assertEqual(
+            saved_context["context_id"],
+            model_context.context_id,
+        )
+        self.assertEqual(
+            [
+                member["unit_id"]
+                for member in saved_context["members"]
+            ],
+            [unit.unit_id for unit in units],
+        )
+
+    def test_v6_size_fallback_preserves_parent_child_context(
+        self,
+    ) -> None:
+        lines = (
+            "（二）学校有关专业要求",
+            "1.第一项要求需要核对身体健康情况。",
+            "2.第二项要求需要核对身体健康情况。",
+            "3.第三项要求需要核对身体健康情况。",
+        )
+        parent = "十、考生要求 > （二）学校有关专业要求"
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_v6_fallback_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_v6_fallback_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[1])
+        )
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                clause_context_max_input_chars=max_input_chars,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        contexts = [
+            request.clause_contexts[0]
+            for request in model.requests
+        ]
+        self.assertEqual(len(contexts), 4)
+        self.assertEqual(
+            {context.grouping_version for context in contexts},
+            {"complete-clause-context-v3"},
+        )
+        self.assertEqual(
+            {context.context_id for context in contexts},
+            {contexts[0].context_id},
+        )
+        parent_request = model.requests[0]
+        self.assertIsNone(contexts[0].split_index)
+        self.assertEqual(
+            contexts[0].owned_member_ids,
+            ("rsu_v6_fallback_0",),
+        )
+        self.assertEqual(
+            [unit.unit_id for unit in parent_request.units],
+            ["rsu_v6_fallback_0"],
+        )
+        child_requests = model.requests[1:]
+        for request, context in zip(
+            child_requests,
+            contexts[1:],
+            strict=True,
+        ):
+            self.assertEqual(
+                context.fallback_reason,
+                "CONTEXT_SIZE_FALLBACK",
+            )
+            self.assertIn(
+                "rsu_v6_fallback_0",
+                context.parent_member_ids,
+            )
+            self.assertNotIn(
+                "rsu_v6_fallback_0",
+                [unit.unit_id for unit in request.units],
+            )
+
+    def test_v6_reextraction_uses_frozen_parent_child_context(
+        self,
+    ) -> None:
+        lines = (
+            "（二）学校有关专业要求",
+            "1.甲条件。",
+            "2.乙条件。",
+        )
+        parent = "十、考生要求 > （二）学校有关专业要求"
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_v6_reextract_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_v6_reextract_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        frozen = _frozen_clause_context(
+            text,
+            tuple(units),
+            grouping_version="complete-clause-context-v3",
+        )
+        model = ScriptedClauseContextModel()
+        request = replace(
+            _request_for_units(
+                text,
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            ),
+            unit_ids=("rsu_v6_reextract_2",),
+            frozen_clause_contexts=(frozen,),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        captured = model.requests[0].clause_contexts[0]
+        self.assertEqual(
+            captured.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            [member.unit_id for member in captured.members],
+            [unit.unit_id for unit in units],
+        )
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[0].units],
+            ["rsu_v6_reextract_2"],
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            ["rsu_v6_reextract_2"],
+        )
+
     def test_v5_structural_lead_in_failure_becomes_context_only(
         self,
     ) -> None:

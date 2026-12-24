@@ -372,6 +372,40 @@ class RuleUnitsSchemaTests(unittest.TestCase):
             MODULE.RULE_REEXTRACT_UNITS_SYSTEM_V13,
         )
 
+    def test_v15_prompts_describe_parent_child_context_v3(self) -> None:
+        self.assertEqual(
+            MODULE.RULE_EXTRACT_UNITS_PROMPT_VERSION_V15,
+            "v15",
+        )
+        self.assertEqual(
+            MODULE.RULE_REEXTRACT_UNITS_PROMPT_VERSION_V15,
+            "v15",
+        )
+        self.assertIn(
+            "父标题、连续编号子项和嵌套子项",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V15,
+        )
+        self.assertIn(
+            "同一个 context_id",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V15,
+        )
+        self.assertIn(
+            "不得只依据当前 unit 的文本",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V15,
+        )
+        self.assertIn(
+            "requested=true",
+            MODULE.RULE_EXTRACT_UNITS_SYSTEM_V15,
+        )
+        self.assertIn(
+            "父标题、连续编号子项和嵌套子项",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM_V15,
+        )
+        self.assertIn(
+            "不得返回或修改",
+            MODULE.RULE_REEXTRACT_UNITS_SYSTEM_V15,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

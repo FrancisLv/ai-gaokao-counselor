@@ -3020,6 +3020,12 @@ func reextractionRetryVersions(
 func sourceUnitReextractionVersions(
 	extractionVersion string,
 ) (promptKey, promptVersion, schemaKey, schemaVersion string) {
+	if extractionVersion == charterClauseContextExtractionVersionV6 {
+		return charterClauseContextReextractPromptKey,
+			charterClauseContextReextractPromptVersionV15,
+			charterClauseContextSchemaKey,
+			charterClauseContextSchemaVersion
+	}
 	if extractionVersion == charterClauseContextExtractionVersion {
 		return charterClauseContextReextractPromptKey,
 			charterClauseContextReextractPromptVer,
