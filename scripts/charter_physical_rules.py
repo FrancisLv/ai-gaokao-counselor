@@ -516,6 +516,7 @@ def hybridize_physical_scope_candidates(
     province_adapter: ProvinceAdapter | None = None,
     inheritance_targets: list[dict[str, Any]] | None = None,
     defer_plan_binding: bool = False,
+    defer_inherited_scope_resolution: bool = False,
 ) -> list[dict[str, Any]]:
     def expression_key(candidate: Mapping[str, Any]) -> str:
         rule = candidate.get("normalized_rule")
@@ -731,29 +732,30 @@ def hybridize_physical_scope_candidates(
             *llm_by_identity,
         }
         unresolved_inherited: list[str] = []
-        for item in [
-            *deterministic_items,
-            *valid_llm_items,
-        ]:
-            if item["relation"] != "INHERITED":
-                continue
-            normalized_name = _normalized_name(
-                str(item["source_name"])
-            )
-            direct_keys = direct_rule_keys_by_name.get(
-                normalized_name,
-                set(),
-            )
-            direct_key_count = sum(
-                1
-                for identity in all_names_by_identity
-                if identity[0] == "DIRECT"
-                and identity[1] == normalized_name
-            )
-            if len(direct_keys) != 1 and direct_key_count != 1:
-                unresolved_inherited.append(
+        if not defer_inherited_scope_resolution:
+            for item in [
+                *deterministic_items,
+                *valid_llm_items,
+            ]:
+                if item["relation"] != "INHERITED":
+                    continue
+                normalized_name = _normalized_name(
                     str(item["source_name"])
                 )
+                direct_keys = direct_rule_keys_by_name.get(
+                    normalized_name,
+                    set(),
+                )
+                direct_key_count = sum(
+                    1
+                    for identity in all_names_by_identity
+                    if identity[0] == "DIRECT"
+                    and identity[1] == normalized_name
+                )
+                if len(direct_keys) != 1 and direct_key_count != 1:
+                    unresolved_inherited.append(
+                        str(item["source_name"])
+                    )
 
         if invalid_llm_items or relation_conflicts or unresolved_inherited:
             status = "NEEDS_REVIEW"
@@ -808,7 +810,10 @@ def hybridize_physical_scope_candidates(
                     if isinstance(item, Mapping)
                 }.values()
             ]
-            if item["relation"] == "INHERITED":
+            if (
+                item["relation"] == "INHERITED"
+                and not defer_inherited_scope_resolution
+            ):
                 resolved_keys = sorted(
                     direct_rule_keys_by_name.get(
                         _normalized_name(str(item["source_name"])),
@@ -1076,6 +1081,27 @@ def _physical_condition_signature(
 ) -> tuple[str, tuple[str, ...]] | None:
     if "kind" in value:
         kind = str(value.get("kind") or "")
+        if kind in {"ALL", "ANY"}:
+            requirements = value.get("requirements")
+            if not isinstance(requirements, list) or not requirements:
+                return None
+            children: list[str] = []
+            for requirement in requirements:
+                if not isinstance(requirement, Mapping):
+                    return None
+                child = _physical_condition_signature(requirement)
+                if child is None:
+                    return None
+                field, values = child
+                children.append(
+                    field + "=" + ",".join(values)
+                )
+            if kind == "ANY":
+                children.sort()
+            return (
+                kind + "(" + "&".join(children) + ")",
+                (),
+            )
         if kind in {"ALLOWED_VALUES", "FORBIDDEN_VALUES"}:
             field = str(value.get("field") or "")
             raw_values = value.get("values")

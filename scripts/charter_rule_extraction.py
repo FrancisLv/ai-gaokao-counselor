@@ -7847,6 +7847,9 @@ class SourceUnitCharterRuleExtraction:
                     self.semantic_identity_version
                     in SCHOOL_LEVEL_RULE_SEMANTIC_VERSIONS
                 ),
+                defer_inherited_scope_resolution=bool(
+                    contexts_by_id
+                ),
             )
             unit_candidates = (
                 physical.suppress_conflicting_llm_physical_candidates(
@@ -10139,12 +10142,21 @@ class SourceUnitCharterRuleExtraction:
             if (
                 scope_basis
                 not in {"SPECIAL_PLAN", "NAMED_ACADEMIC_UNITS"}
-                and major_names != proposed_names
+                and set(major_names) != set(proposed_names)
             ):
                 raise RuleModelOutputMalformed(
                     "RULE_MODEL_OUTPUT_MALFORMED: major_names must equal "
                     "DIRECT and INHERITED scope items"
                 )
+            if (
+                has_structured_scope
+                and scope_basis
+                not in {"SPECIAL_PLAN", "NAMED_ACADEMIC_UNITS"}
+            ):
+                # Scope items carry the source order; a set-equivalent
+                # model major_names list must not fail validation just
+                # because it serialized the same names in another order.
+                major_names = list(proposed_names)
             if applicable_provinces and not any(
                 item["role"] == "APPLICABILITY"
                 for item in evidence

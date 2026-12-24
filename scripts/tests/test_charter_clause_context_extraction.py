@@ -1218,9 +1218,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                         results.append(
                             physical_rule(
                                 unit,
-                                rule_key=(
-                                    "charter_color_weak_1001_2025"
-                                ),
+                                rule_key="model-color-weak",
                                 value="COLOR_WEAK",
                                 reason_code=(
                                     "COLOR_WEAK_RESTRICTED_MAJOR"
@@ -1235,9 +1233,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                         results.append(
                             physical_rule(
                                 unit,
-                                rule_key=(
-                                    "charter_color_blind_1001_2025"
-                                ),
+                                rule_key="model-color-blind",
                                 value="COLOR_BLIND",
                                 reason_code=(
                                     "COLOR_BLIND_RESTRICTED_MAJOR"
@@ -1280,10 +1276,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                         results.append(
                             physical_rule(
                                 unit,
-                                rule_key=(
-                                    "charter_color_discrimination_"
-                                    "1001_2025"
-                                ),
+                                rule_key="model-color-discrimination",
                                 value="IMPAIRED",
                                 reason_code=(
                                     "COLOR_DISCRIMINATION_"
@@ -1725,7 +1718,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
                             _subject_rule_unit_result(
                                 unit,
                                 rule_key="wrong-reference-dependent",
-                                major_names=["商务英语", "翻译"],
+                                major_names=["翻译", "商务英语"],
                                 scope_items=[
                                     {
                                         "relation": "DIRECT",
@@ -1781,6 +1774,10 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         self.assertIn(
             "SCOPE_RELATION_CONFLICT",
             dependent["compile_reason"],
+        )
+        self.assertEqual(
+            dependent["normalized_rule"]["major_names"],
+            ["商务英语", "翻译"],
         )
 
     def test_v6_unresolved_and_cyclic_inheritance_need_review(

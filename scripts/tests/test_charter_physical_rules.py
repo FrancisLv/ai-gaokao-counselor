@@ -35,6 +35,116 @@ def plan_row(
 
 
 class CharterPhysicalRuleTests(unittest.TestCase):
+    def test_suppresses_compound_model_rule_covering_deterministic_conditions(
+        self,
+    ) -> None:
+        quote = (
+            "化学、材料类、生物科学、生物技术专业"
+            "不招收色弱、色盲考生。"
+        )
+
+        def deterministic_rule(
+            rule_key: str,
+            value: str,
+        ) -> dict:
+            return {
+                "normalized_rule": {
+                    "rule_key": rule_key,
+                    "rule_type": "PHYSICAL_RESTRICTION",
+                    "expression": {
+                        "op": "EQ",
+                        "field": "physical_exam.color_vision",
+                        "value": value,
+                    },
+                    "major_names": [
+                        "化学",
+                        "材料类",
+                        "生物科学",
+                        "生物技术",
+                    ],
+                    "evidence": [
+                        {
+                            "role": "CONDITION",
+                            "quote": quote,
+                        }
+                    ],
+                },
+                "compile_status": "VALID",
+                "source_priority": 0,
+            }
+
+        deterministic = [
+            deterministic_rule(
+                "charter_color_weak_1001_2025",
+                "COLOR_WEAK",
+            ),
+            deterministic_rule(
+                "charter_color_blind_1001_2025",
+                "COLOR_BLIND",
+            ),
+        ]
+        compound = {
+            "normalized_rule": {
+                "rule_key": "model-compound-color",
+                "rule_type": "PHYSICAL_RESTRICTION",
+                "major_names": [
+                    "化学",
+                    "材料类",
+                    "生物科学",
+                    "生物技术",
+                ],
+                "requirement": {
+                    "kind": "ALL",
+                    "requirements": [
+                        {
+                            "kind": "FORBIDDEN_VALUES",
+                            "field": "physical_exam.color_vision",
+                            "values": [
+                                "COLOR_WEAK",
+                                "COLOR_BLIND",
+                            ],
+                        },
+                        {
+                            "kind": "FORBIDDEN_VALUES",
+                            "field": (
+                                "physical_exam.color_discrimination"
+                            ),
+                            "values": ["IMPAIRED"],
+                        },
+                    ],
+                },
+                "evidence": [
+                    {
+                        "role": "CONDITION",
+                        "quote": quote,
+                    }
+                ],
+            },
+            "compile_status": "NEEDS_REVIEW",
+            "source_priority": 10,
+        }
+
+        merged = MODULE.hybridize_physical_scope_candidates(
+            [compound],
+            deterministic,
+            defer_plan_binding=True,
+        )
+        result = MODULE.suppress_conflicting_llm_physical_candidates(
+            merged,
+            deterministic,
+        )
+
+        self.assertEqual(
+            {
+                candidate["normalized_rule"]["rule_key"]
+                for candidate in result
+            },
+            {
+                "charter_color_weak_1001_2025",
+                "charter_color_blind_1001_2025",
+            },
+        )
+
     def test_hybrid_scope_merges_only_source_supported_llm_names(self) -> None:
         expression = {
             "op": "EQ",
