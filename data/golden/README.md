@@ -138,20 +138,23 @@ hard-cues-v5 / 预筛 Prompt v4`。正式版本
 [`charter-rule-extraction-hunan-2025-v0.8.0-review.md`](charter-rule-extraction-hunan-2025-v0.8.0-review.md)。
 原 `charter-rule-extraction-hunan-2025-v0.8.0-draft/` 保留为不可变未签核草稿。
 
-当前完整条款上下文草稿：
+当前完整条款上下文正式签核数据集：
 
 ```text
-charter-rule-extraction-hunan-2025-v0.9.0-draft/
+charter-rule-extraction-hunan-2025-v0.9.0/
   cases.jsonl
   manifest.json
 ```
 
-该草稿继承 v0.8.0 的 43 条用例与预期结果，切换为
+该版本继承 v0.8.0 的 43 条用例与预期结果，切换为
 `source-unit-v5 / Prompt v14 / m8_rule_extract_units_v9@v1 /
 source-units-v5 / hard-cues-v5 / 预筛 v5 / Schema v2 / 上下文上限 12000`。
-当前 `owner_status=PENDING_SIGNOFF`、`immutable=true`，只完成离线 fixture 校验，
-尚待 Francis 签核；不得用于真实评测证明或启用 v5。审阅说明见
-[`charter-rule-extraction-hunan-2025-v0.9.0-draft-review.md`](charter-rule-extraction-hunan-2025-v0.9.0-draft-review.md)。
+正式版本 `owner_status=SIGNED_OFF`、`immutable=true`，Francis 于 2026-12-24
+完成签署；`cases_sha256=75675e15c1e4615b0702c85a6d747c81adec48286acac453799f82bab4e63c94`，
+`dataset_sha256=b90f75e5520688e11ee939ae3a7e2c5af8b9624a3ea372f1fe5f5b7e628e4779`。
+已通过离线 fixture 与真实评测契约校验，可继续执行真实模型评测。签核说明见
+[`charter-rule-extraction-hunan-2025-v0.9.0-review.md`](charter-rule-extraction-hunan-2025-v0.9.0-review.md)；
+原 `charter-rule-extraction-hunan-2025-v0.9.0-draft/` 保留为不可变草稿。
 
 配套省份规则集映射草稿：
 
