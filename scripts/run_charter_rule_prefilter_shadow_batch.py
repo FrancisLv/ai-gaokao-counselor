@@ -22,7 +22,9 @@ if str(SCRIPT_DIR) not in sys.path:
 from api.llmgw.v1 import llmgw_pb2_grpc  # noqa: E402
 from charter_clause_context_contract import (  # noqa: E402
     CLAUSE_CONTEXT_PROMPT_VERSION,
+    CLAUSE_CONTEXT_PROMPT_VERSION_V15,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    SOURCE_UNIT_EXTRACTION_VERSION_V6,
 )
 from charter_rule_extraction import (  # noqa: E402
     SOURCE_UNIT_EXTRACTION_VERSION_V3,
@@ -89,6 +91,12 @@ ISOLATED_SHADOW_VERSION_CONTRACTS = frozenset(
             RULE_PREFILTER_PROMPT_VERSION_V5,
             RULE_PREFILTER_SCHEMA_VERSION_V2,
         ),
+        (
+            SOURCE_UNIT_EXTRACTION_VERSION_V6,
+            CLAUSE_CONTEXT_PROMPT_VERSION_V15,
+            RULE_PREFILTER_PROMPT_VERSION_V5,
+            RULE_PREFILTER_SCHEMA_VERSION_V2,
+        ),
     }
 )
 
@@ -117,6 +125,7 @@ def validate_isolated_shadow_policy(
         SOURCE_UNIT_EXTRACTION_VERSION_V3,
         SOURCE_UNIT_EXTRACTION_VERSION_V4,
         SOURCE_UNIT_EXTRACTION_VERSION_V5,
+        SOURCE_UNIT_EXTRACTION_VERSION_V6,
     }:
         raise ValueError(
             "CHARTER_RULE_SHADOW_EXTRACTION_VERSION_INVALID"
@@ -126,6 +135,7 @@ def validate_isolated_shadow_policy(
         SOURCE_UNIT_PROMPT_VERSION_V12,
         SOURCE_UNIT_PROMPT_VERSION_V13,
         CLAUSE_CONTEXT_PROMPT_VERSION,
+        CLAUSE_CONTEXT_PROMPT_VERSION_V15,
     }:
         raise ValueError(
             "CHARTER_RULE_SHADOW_PROMPT_VERSION_INVALID"

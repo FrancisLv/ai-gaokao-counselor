@@ -37,8 +37,13 @@ from charter_rule_extraction import (  # noqa: E402
     resolve_extraction_version,
 )
 from charter_clause_context_contract import (  # noqa: E402
+    CLAUSE_CONTEXT_GROUPING_VERSION_V3,
+    CLAUSE_CONTEXT_GROUPING_VERSIONS,
+    clause_context_grouping_version_for,
     normalize_clause_context_max_input_chars,
+    requires_complete_clause_contexts,
 )
+from charter_clause_context import build_clause_contexts  # noqa: E402
 from charter_rule_semantics import rule_identity_signature  # noqa: E402
 from charter_rule_prefilter import (  # noqa: E402
     PREFILTER_MODE_DISABLED,
@@ -94,6 +99,10 @@ def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
     for key in DATASET_IDENTITY_OPTIONAL_KEYS:
         if key in manifest:
             identity[key] = manifest.get(key)
+    if "clause_context_grouping_version" in manifest:
+        identity["clause_context_grouping_version"] = manifest.get(
+            "clause_context_grouping_version"
+        )
     if "clause_context_max_input_chars" in manifest:
         identity["clause_context_max_input_chars"] = manifest.get(
             "clause_context_max_input_chars"
@@ -104,6 +113,29 @@ def dataset_identity(manifest: dict[str, Any]) -> dict[str, Any]:
 
 def expected_dataset_sha256(manifest: dict[str, Any]) -> str:
     return sha256_json(dataset_identity(manifest))
+
+
+def _clause_context_grouping_version(
+    manifest: dict[str, Any],
+    extraction_version: str,
+) -> str:
+    configured = str(
+        manifest.get("clause_context_grouping_version") or ""
+    ).strip()
+    if (
+        configured
+        and configured not in CLAUSE_CONTEXT_GROUPING_VERSIONS
+    ):
+        raise ValueError(
+            "CHARTER_RULE_GOLDEN_GROUPING_VERSION_INVALID"
+        )
+    if configured:
+        return configured
+    if requires_complete_clause_contexts(extraction_version):
+        return clause_context_grouping_version_for(
+            extraction_version
+        )
+    return ""
 
 
 @dataclass(frozen=True)
@@ -251,6 +283,17 @@ def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
         for version in manifest.get("extraction_versions") or ()
         if str(version).strip()
     }
+    configured_grouping_version = str(
+        manifest.get("clause_context_grouping_version") or ""
+    ).strip()
+    if (
+        configured_grouping_version
+        and configured_grouping_version
+        not in CLAUSE_CONTEXT_GROUPING_VERSIONS
+    ):
+        raise ValueError(
+            "CHARTER_RULE_GOLDEN_GROUPING_VERSION_INVALID"
+        )
     if manifest_versions:
         for case in cases:
             version = str(
@@ -260,6 +303,26 @@ def load_dataset(path: Path | str) -> CharterRuleExtractionDataset:
             if version not in manifest_versions:
                 raise ValueError(
                     "CHARTER_RULE_GOLDEN_EXTRACTION_VERSION_MISMATCH"
+                )
+        if len(manifest_versions) == 1:
+            only_version = next(iter(manifest_versions))
+            expected_grouping_version = (
+                clause_context_grouping_version_for(only_version)
+                if requires_complete_clause_contexts(only_version)
+                else ""
+            )
+            if (
+                expected_grouping_version
+                == CLAUSE_CONTEXT_GROUPING_VERSION_V3
+                and configured_grouping_version
+                != expected_grouping_version
+            ) or (
+                configured_grouping_version
+                and configured_grouping_version
+                != expected_grouping_version
+            ):
+                raise ValueError(
+                    "CHARTER_RULE_GOLDEN_GROUPING_VERSION_MISMATCH"
                 )
     partitions = {
         case_id: _case_partition(case, manifest)
@@ -577,6 +640,166 @@ def _evidence_matches(
     return True
 
 
+def _clause_context_report(
+    context: Any,
+    source_unit_by_id: dict[str, str],
+) -> dict[str, Any]:
+    return {
+        "context_id": context.context_id,
+        "grouping_version": context.grouping_version,
+        "grouping_basis": context.grouping_basis,
+        "source_section": context.source_section,
+        "start": context.start,
+        "end": context.end,
+        "text_sha256": context.text_sha256,
+        "members": [
+            {
+                "unit_id": member.unit_id,
+                "ordinal": index,
+                "text": source_unit_by_id.get(member.unit_id, ""),
+                "text_sha256": member.text_sha256,
+                "unit_type": member.unit_type,
+                "unit_role": member.unit_role,
+            }
+            for index, member in enumerate(context.members)
+        ],
+    }
+
+
+def _expected_clause_context_matches(
+    expected: dict[str, Any],
+    actual: dict[str, Any],
+) -> bool:
+    for key in (
+        "grouping_version",
+        "grouping_basis",
+        "source_section",
+    ):
+        if key in expected and str(expected.get(key) or "") != str(
+            actual.get(key) or ""
+        ):
+            return False
+    members = list(actual.get("members") or ())
+    if (
+        "member_count" in expected
+        and len(members) != int(expected.get("member_count") or 0)
+    ):
+        return False
+    markers = expected.get("member_text_contains")
+    if markers is not None:
+        if not isinstance(markers, list) or len(markers) != len(members):
+            return False
+        for marker, member in zip(markers, members, strict=True):
+            if str(marker) not in str(member.get("text") or ""):
+                return False
+    return True
+
+
+def _normalized_scope_item(
+    item: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "relation": str(item.get("relation") or ""),
+        "source_name": str(item.get("source_name") or ""),
+        "inherits_from": str(item.get("inherits_from") or ""),
+        "proposer": str(item.get("proposer") or ""),
+        "resolved_rule_keys": sorted(
+            str(value)
+            for value in item.get("resolved_rule_keys") or ()
+        ),
+    }
+
+
+def _expected_scope_items_match(
+    expected_items: list[dict[str, Any]],
+    actual_items: list[dict[str, Any]],
+) -> bool:
+    if len(expected_items) != len(actual_items):
+        return False
+    remaining = [
+        _normalized_scope_item(item)
+        for item in actual_items
+        if isinstance(item, dict)
+    ]
+    for expected in expected_items:
+        if not isinstance(expected, dict):
+            return False
+        match_index = next(
+            (
+                index
+                for index, actual in enumerate(remaining)
+                if all(
+                    actual.get(key)
+                    == (
+                        sorted(
+                            str(value)
+                            for value in expected.get(key) or ()
+                        )
+                        if key == "resolved_rule_keys"
+                        else str(expected.get(key) or "")
+                    )
+                    for key in expected
+                    if key
+                    in {
+                        "relation",
+                        "source_name",
+                        "inherits_from",
+                        "proposer",
+                        "resolved_rule_keys",
+                    }
+                )
+            ),
+            None,
+        )
+        if match_index is None:
+            return False
+        remaining.pop(match_index)
+    return not remaining
+
+
+def _rule_report_summary(
+    candidate: dict[str, Any],
+) -> dict[str, Any]:
+    rule = candidate.get("normalized_rule")
+    rule = rule if isinstance(rule, dict) else {}
+    return {
+        "rule_key": str(rule.get("rule_key") or ""),
+        "rule_type": str(rule.get("rule_type") or ""),
+        "scope_basis": str(rule.get("scope_basis") or ""),
+        "major_names": sorted(
+            str(value) for value in rule.get("major_names") or ()
+        ),
+        "excluded_major_names": sorted(
+            str(value)
+            for value in rule.get("excluded_major_names") or ()
+        ),
+        "major_scope_items": [
+            _normalized_scope_item(dict(item))
+            for item in rule.get("major_scope_items") or ()
+            if isinstance(item, dict)
+        ],
+        "evidence": [
+            {
+                "source_unit_id": str(
+                    item.get("source_unit_id") or ""
+                ),
+                "role": str(item.get("role") or ""),
+                "quote": str(item.get("quote") or ""),
+                "start_offset": item.get("start_offset"),
+                "end_offset": item.get("end_offset"),
+            }
+            for item in rule.get("evidence") or ()
+            if isinstance(item, dict)
+        ],
+        "compile_status": str(
+            candidate.get("compile_status") or ""
+        ),
+        "compile_reason": str(
+            candidate.get("compile_reason") or ""
+        ),
+    }
+
+
 def _evaluate_case(
     case: dict[str, Any],
     manifest: dict[str, Any],
@@ -597,6 +820,10 @@ def _evaluate_case(
         if prefilter_model_factory is not None
         else None
     )
+    extraction_version = str(
+        case.get("extraction_version")
+        or _default_extraction_version(manifest)
+    )
     request = _build_request(
         case,
         manifest,
@@ -605,10 +832,7 @@ def _evaluate_case(
         prefilter_policy=prefilter_policy,
     )
     result = resolve_extraction_version(
-        str(
-            case.get("extraction_version")
-            or _default_extraction_version(manifest)
-        )
+        extraction_version
     ).extractor.extract(request)
     source_unit_by_id = {
         unit.unit_id: unit.text for unit in result.source_units.units
@@ -620,7 +844,35 @@ def _evaluate_case(
     outcome_by_id = {
         outcome.unit_id: outcome for outcome in result.unit_outcomes
     }
+    grouping_version = _clause_context_grouping_version(
+        manifest,
+        extraction_version,
+    )
+    built_clause_contexts = ()
+    clause_context_reports: list[dict[str, Any]] = []
+    clause_context_build_error = ""
+    if requires_complete_clause_contexts(extraction_version):
+        try:
+            built_clause_contexts = build_clause_contexts(
+                revision_id=result.source_revision_id,
+                full_text=str(case.get("source_text") or ""),
+                units=result.source_units.units,
+                grouping_version=grouping_version,
+            )
+            clause_context_reports = [
+                _clause_context_report(context, source_unit_by_id)
+                for context in built_clause_contexts
+            ]
+        except ValueError as error:
+            clause_context_build_error = str(error)
     failures = []
+    if clause_context_build_error:
+        failures.append(
+            {
+                "kind": "CLAUSE_CONTEXT_BUILD_FAILED",
+                "message": clause_context_build_error,
+            }
+        )
     if result.failure is not None:
         failures.append(
             {
@@ -688,6 +940,49 @@ def _evaluate_case(
                     ],
                 }
             )
+    expected_contexts = list(
+        case.get("expected_clause_contexts") or ()
+    )
+    unmatched_contexts = list(clause_context_reports)
+    for expected_context in expected_contexts:
+        match_index = next(
+            (
+                index
+                for index, actual_context in enumerate(
+                    unmatched_contexts
+                )
+                if _expected_clause_context_matches(
+                    expected_context,
+                    actual_context,
+                )
+            ),
+            None,
+        )
+        if match_index is None:
+            failures.append(
+                {
+                    "kind": "CLAUSE_CONTEXT_MISMATCH",
+                    "expected": expected_context,
+                    "actual": clause_context_reports,
+                }
+            )
+            continue
+        unmatched_contexts.pop(match_index)
+    expected_context_count = case.get(
+        "expected_clause_context_count"
+    )
+    if (
+        expected_context_count is not None
+        and int(expected_context_count)
+        != len(clause_context_reports)
+    ):
+        failures.append(
+            {
+                "kind": "CLAUSE_CONTEXT_COUNT_MISMATCH",
+                "expected": int(expected_context_count),
+                "actual": len(clause_context_reports),
+            }
+        )
 
     predicted = [
         candidate
@@ -825,6 +1120,62 @@ def _evaluate_case(
             evidence_by_type[rule_type] = (
                 evidence_by_type.get(rule_type, 0) + 1
             )
+        expected_compile_status = str(
+            expected_rule.get("expected_compile_status") or ""
+        )
+        if (
+            expected_compile_status
+            and str(candidate.get("compile_status") or "")
+            != expected_compile_status
+        ):
+            failures.append(
+                {
+                    "kind": "COMPILE_STATUS_MISMATCH",
+                    "expected": expected_compile_status,
+                    "actual": str(
+                        candidate.get("compile_status") or ""
+                    ),
+                }
+            )
+        expected_compile_reasons = list(
+            expected_rule.get(
+                "expected_compile_reason_contains"
+            )
+            or ()
+        )
+        compile_reason = str(
+            candidate.get("compile_reason") or ""
+        )
+        for required_reason in expected_compile_reasons:
+            if str(required_reason) not in compile_reason:
+                failures.append(
+                    {
+                        "kind": "COMPILE_REASON_MISMATCH",
+                        "expected_contains": str(required_reason),
+                        "actual": compile_reason,
+                    }
+                )
+        if "expected_scope_items" in expected_rule:
+            if not _expected_scope_items_match(
+                list(expected_rule.get("expected_scope_items") or ()),
+                list(
+                    candidate["normalized_rule"].get(
+                        "major_scope_items"
+                    )
+                    or ()
+                ),
+            ):
+                failures.append(
+                    {
+                        "kind": "SCOPE_ITEMS_MISMATCH",
+                        "expected": expected_rule.get(
+                            "expected_scope_items"
+                        ),
+                        "actual": candidate[
+                            "normalized_rule"
+                        ].get("major_scope_items"),
+                    }
+                )
         rule_type = str(expected_rule.get("rule_type") or "")
         matched_by_type[rule_type] = matched_by_type.get(rule_type, 0) + 1
         if (
@@ -944,6 +1295,54 @@ def _evaluate_case(
             "zero_miss": not false_skips,
             "shadow_consistent": not false_skips,
         }
+    candidate_counts_by_unit: dict[str, int] = {}
+    for candidate in result.candidates:
+        unit_id = str(candidate.get("source_unit_id") or "")
+        if not unit_id:
+            normalized = candidate.get("normalized_rule")
+            if isinstance(normalized, dict):
+                unit_id = str(
+                    normalized.get("source_unit_id") or ""
+                )
+        if unit_id:
+            candidate_counts_by_unit[unit_id] = (
+                candidate_counts_by_unit.get(unit_id, 0) + 1
+            )
+    source_unit_coverage = []
+    for ordinal, unit in enumerate(result.source_units.units):
+        outcome = outcome_by_id.get(unit.unit_id)
+        source_unit_coverage.append(
+            {
+                "ordinal": ordinal,
+                "unit_id": unit.unit_id,
+                "unit_type": unit.unit_type,
+                "unit_role": unit.unit_role,
+                "source_section": unit.source_section,
+                "text_sha256": unit.text_sha256,
+                "disposition": (
+                    outcome.disposition if outcome else ""
+                ),
+                "failure_code": (
+                    outcome.failure_code if outcome else ""
+                ),
+                "failure_message": (
+                    outcome.failure_message if outcome else ""
+                ),
+                "disposition_source": (
+                    outcome.disposition_source if outcome else ""
+                ),
+                "candidate_count": candidate_counts_by_unit.get(
+                    unit.unit_id,
+                    0,
+                ),
+            }
+        )
+    failure_units = [
+        item
+        for item in source_unit_coverage
+        if item["disposition"] == "UNSUPPORTED"
+        or item["failure_code"]
+    ]
     return {
         "case_id": str(case["case_id"]),
         "partition": _case_partition(case, manifest),
@@ -983,6 +1382,20 @@ def _evaluate_case(
         "failures": failures,
         "criticality": str(case.get("criticality") or "NORMAL"),
         "prefilter": prefilter_summary,
+        "clause_context_grouping_version": grouping_version,
+        "clause_context_count": len(clause_context_reports),
+        "clause_context_size_fallback_count": sum(
+            len(context.text)
+            > request.policy.clause_context_max_input_chars
+            for context in built_clause_contexts
+        ),
+        "clause_contexts": clause_context_reports,
+        "source_unit_coverage": source_unit_coverage,
+        "failure_units": failure_units,
+        "rules": [
+            _rule_report_summary(candidate)
+            for candidate in predicted
+        ],
     }
 
 
@@ -1221,6 +1634,46 @@ def evaluate_dataset(
     high_risk_matched = sum(
         result["high_risk_matched_count"] for result in case_results
     )
+    clause_context_count = sum(
+        int(result.get("clause_context_count") or 0)
+        for result in case_results
+    )
+    clause_context_size_fallback_count = sum(
+        int(
+            result.get(
+                "clause_context_size_fallback_count"
+            )
+            or 0
+        )
+        for result in case_results
+    )
+    clause_context_grouping_versions = sorted(
+        {
+            str(
+                result.get(
+                    "clause_context_grouping_version"
+                )
+                or ""
+            )
+            for result in case_results
+            if str(
+                result.get(
+                    "clause_context_grouping_version"
+                )
+                or ""
+            )
+        }
+    )
+    clause_context_grouping_version = str(
+        dataset.manifest.get(
+            "clause_context_grouping_version"
+        )
+        or (
+            clause_context_grouping_versions[0]
+            if len(clause_context_grouping_versions) == 1
+            else ""
+        )
+    )
     metrics = {
         "hard_recall": _ratio(matched, expected_hard),
         "hard_precision": _ratio(matched, predicted),
@@ -1246,6 +1699,10 @@ def evaluate_dataset(
             for failure in result["failures"]
         ),
         "unresolved_unit_count": unit_count - closed_units,
+        "clause_context_count": clause_context_count,
+        "clause_context_size_fallback_count": (
+            clause_context_size_fallback_count
+        ),
     }
     failed_case_ids = [
         result["case_id"]
@@ -1284,6 +1741,19 @@ def evaluate_dataset(
         "dataset_sha256": dataset.dataset_sha256,
         "cases_sha256": dataset.cases_sha256,
         "dataset_identity": dataset_identity(dataset.manifest),
+        "clause_context_grouping_version": (
+            clause_context_grouping_version
+        ),
+        "clause_context_grouping_versions": (
+            clause_context_grouping_versions
+        ),
+        "clause_context_summary": {
+            "grouping_version": clause_context_grouping_version,
+            "context_count": clause_context_count,
+            "size_fallback_count": (
+                clause_context_size_fallback_count
+            ),
+        },
         "owner_status": dataset.manifest.get("owner_status"),
         "evaluation_stage": str(
             dataset.manifest.get("evaluation_stage")

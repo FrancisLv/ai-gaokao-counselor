@@ -15292,3 +15292,55 @@ policy 不变，不新增数据库表结构。
   scripts 718 项（35 项真实库测试跳过）；`make check test` 全仓 Go 构建、vet、
   sqlc 差异检查和默认单测全部通过；`git diff --check` 通过。
 - 本票未部署、未执行数据库迁移、未修改历史批次或 ACTIVE policy。
+
+## 475. Ticket #131：v0.10 黄金集与 v5/v6 影子评测契约
+
+**日期与范围**：2026-12-24。建立 `source-unit-v6 / complete-clause-context-v3`
+的 v0.10 黄金集草稿，并让评测器、隔离影子运行器和签核契约同时理解 v5/v2 与
+v6/v3。只实现 #131，不执行真实模型评测、不签署黄金集、不修改 ACTIVE policy，
+也不实现 #132–#133 的策略门禁与启用。
+
+### 黄金集
+
+- 新建不可变
+  `charter-rule-extraction-hunan-2025-v0.10.0-draft`，保留已签核 v0.9.0 的 43 条
+  基础用例、原文、模拟响应和预期，统一切换到
+  `source-unit-v6 / Prompt v15 / m8_rule_extract_units_v9@v1 /
+  complete-clause-context-v3`。
+- 新增 8 条用例，覆盖父标题与连续编号子项、独立嵌套子项、不同父级隔离、编号中断、
+  表格边界、颜色规则显式继承、模型 `UNSUPPORTED` 确定性恢复和关系冲突
+  `NEEDS_REVIEW`。数据集共 51 条，`DEBUG=32`、`HOLDOUT=19`。
+- manifest 固定预筛 Prompt v5 / Schema v2、`source-units-v5`、`hard-cues-v5`、
+  12000 字符上限和 `complete-clause-context-v3`，保持
+  `owner_status=PENDING_SIGNOFF`、`immutable=true`。
+- 已签核 v0.9.0 的 `cases_sha256`、
+  `dataset_sha256=b90f75e5520688e11ee939ae3a7e2c5af8b9624a3ea372f1fe5f5b7e628e4779`
+  未改变；v0.10 草稿使用独立身份：
+  `cases_sha256=30a8c94aedbdd9f32ae81ed73e2f698a5b7309dad0e7888f2df1a2ca9c5822c2`，
+  `dataset_sha256=6bbd9985707a10c0780fc6f8c97ee5b612d66e4fa081096b0412e0c9b11cd23b`。
+
+### 评测与影子契约
+
+- 评测器按用例抽取版本确定性构造 v2 或 v3 上下文，报告上下文分组版本、数量、成员
+  顺序与文本哈希、超长降级计数、逐来源单元覆盖、失败项、规则最终范围和证据。
+- 影子运行器支持隔离 `v4 → v5/v2` 与 `v5/v2 → v6/v3` 配对；v6 使用
+  `complete-clause-context-shadow-v2`，并同时审计基线与候选上下文覆盖。
+- v6 影子对比按成员交集构造 v2/v3 上下文映射簇。即使基线多个单成员上下文合并后成员
+  并集不变，也会因上下文数量映射变化输出 `CONTEXT_MEMBERSHIP_CHANGED` 关键差异，
+  而不是只看成员集合是否相同。
+- 影子报告新增规则库存、逐来源单元覆盖、失败单元和降级计数；规则库存保留专业范围与
+  证据，失败项同时记录处置与失败码，供人工逐项签核。
+- 数据库快照在 v5 下重建 `complete-clause-context-v2`，在 v6 下重建
+  `complete-clause-context-v3`；隔离预筛影子策略新增
+  `(source-unit-v6, Prompt v15, prefilter v5, schema v2)` 合法组合。
+
+### 验证
+
+- v0.10 fixture CLI：51/51 通过，`failed_case_ids=[]`，形成 67 个 v3 上下文，
+  超长降级为 0；门禁保持 `BLOCKED_PENDING_SIGNOFF`，不产生权威质量结论。
+- 定向测试 92 项通过，覆盖 v0.10 黄金集、上下文成员映射、v5/v6 影子对比、数据库
+  快照重建、隔离策略校验与旧 v4/v5 路径回归。
+- `make py-check` 通过；`make py-test` 通过：orchestrator 528 项（252 项因未配置
+  测试库跳过）、scripts 728 项（35 项真实库测试跳过）。
+- `git diff --check` 通过；本票未部署、未执行数据库迁移、未修改历史批次和 ACTIVE
+  policy。

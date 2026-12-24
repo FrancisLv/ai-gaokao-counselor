@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from charter_clause_context_shadow_contract import (
-    SHADOW_REPORT_VERSION,
     shadow_report_contract_blockers,
+    shadow_report_version_for,
 )
 
 
@@ -28,7 +28,11 @@ def finalize_clause_context_shadow_review(
     reviewer = str(reviewed_by or "").strip()
     if not reviewer:
         raise ValueError("CHARTER_RULE_SHADOW_REVIEWER_REQUIRED")
-    if str(report.get("report_version") or "") != SHADOW_REPORT_VERSION:
+    if str(report.get("report_version") or "") != (
+        shadow_report_version_for(
+            report.get("shadow_version")
+        )
+    ):
         raise ValueError(
             "CHARTER_RULE_SHADOW_REPORT_VERSION_INVALID"
         )

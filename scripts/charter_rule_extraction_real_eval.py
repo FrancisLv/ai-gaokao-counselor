@@ -29,10 +29,15 @@ from charter_rule_extraction import (  # noqa: E402
     SOURCE_UNIT_SCHEMA_VERSION,
 )
 from charter_clause_context_contract import (  # noqa: E402
+    CLAUSE_CONTEXT_GROUPING_VERSION_V2,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V3,
+    CLAUSE_CONTEXT_PROMPT_VERSION_V15,
     CLAUSE_CONTEXT_PROMPT_VERSION,
     CLAUSE_CONTEXT_SCHEMA_KEY,
     CLAUSE_CONTEXT_SCHEMA_VERSION,
+    SOURCE_UNIT_EXTRACTION_VERSION_V6,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    clause_context_grouping_version_for,
     normalize_clause_context_max_input_chars,
 )
 from charter_rule_extraction_eval import (  # noqa: E402
@@ -119,6 +124,27 @@ _DATASET_PROMPT_CONTRACTS = (
         RULE_PREFILTER_PROMPT_VERSION_V5,
         RULE_PREFILTER_SCHEMA_VERSION_V2,
         True,
+    ),
+    (
+        "charter-rule-extraction-hunan-2025-v0.10",
+        SOURCE_UNIT_EXTRACTION_VERSION_V6,
+        CLAUSE_CONTEXT_PROMPT_VERSION_V15,
+        CLAUSE_CONTEXT_SCHEMA_KEY,
+        "hard-cues-v5",
+        RULE_PREFILTER_PROMPT_VERSION_V5,
+        RULE_PREFILTER_SCHEMA_VERSION_V2,
+        True,
+    ),
+)
+
+_DATASET_GROUPING_CONTRACTS = (
+    (
+        "charter-rule-extraction-hunan-2025-v0.9",
+        CLAUSE_CONTEXT_GROUPING_VERSION_V2,
+    ),
+    (
+        "charter-rule-extraction-hunan-2025-v0.10",
+        CLAUSE_CONTEXT_GROUPING_VERSION_V3,
     ),
 )
 
@@ -251,6 +277,16 @@ def _dataset_prompt_contract(
     )
 
 
+def _dataset_grouping_contract(
+    manifest: Mapping[str, Any],
+) -> str:
+    dataset_version = str(manifest.get("dataset_version") or "")
+    for prefix, grouping_version in _DATASET_GROUPING_CONTRACTS:
+        if dataset_version.startswith(prefix):
+            return grouping_version
+    return ""
+
+
 def prefilter_shadow_policy(
     dataset: CharterRuleExtractionDataset | None = None,
 ) -> dict[str, str]:
@@ -360,6 +396,24 @@ def validate_real_eval_dataset(
                 "clause_context_max_input_chars"
             ),
         )
+    expected_grouping_version = _dataset_grouping_contract(manifest)
+    actual_grouping_version = str(
+        manifest.get("clause_context_grouping_version") or ""
+    ).strip()
+    if expected_grouping_version == CLAUSE_CONTEXT_GROUPING_VERSION_V3:
+        if actual_grouping_version != expected_grouping_version:
+            raise ValueError(
+                "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
+                "clause_context_grouping_version"
+            )
+    elif (
+        actual_grouping_version
+        and actual_grouping_version != expected_grouping_version
+    ):
+        raise ValueError(
+            "CHARTER_RULE_EVAL_REAL_CONTRACT_MISMATCH:"
+            "clause_context_grouping_version"
+        )
     partition_counts = {
         str(partition): sum(
             (
@@ -389,6 +443,20 @@ def _observed_limit_contract(
         if len(extraction_versions) == 1
         else SOURCE_UNIT_EXTRACTION_VERSION_V3
     )
+    grouping_version = str(
+        manifest.get("clause_context_grouping_version") or ""
+    ).strip()
+    if (
+        not grouping_version
+        and extraction_version
+        in {
+            SOURCE_UNIT_EXTRACTION_VERSION_V5,
+            SOURCE_UNIT_EXTRACTION_VERSION_V6,
+        }
+    ):
+        grouping_version = clause_context_grouping_version_for(
+            extraction_version
+        )
     return {
         "extraction_version": extraction_version,
         "prompt_key": SOURCE_UNIT_PROMPT_KEY,
@@ -426,6 +494,7 @@ def _observed_limit_contract(
                 manifest.get("clause_context_max_input_chars")
             )
         ),
+        "clause_context_grouping_version": grouping_version,
     }
 
 

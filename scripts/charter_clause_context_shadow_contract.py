@@ -11,16 +11,41 @@ from charter_clause_context_contract import (
     BASELINE_PROMPT_VERSION,
     BASELINE_SCHEMA_KEY,
     BASELINE_SCHEMA_VERSION,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V2,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V3,
     CLAUSE_CONTEXT_PROMPT_VERSION,
+    CLAUSE_CONTEXT_PROMPT_VERSION_V14,
+    CLAUSE_CONTEXT_PROMPT_VERSION_V15,
     CLAUSE_CONTEXT_SCHEMA_KEY,
     CLAUSE_CONTEXT_SCHEMA_VERSION,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    SOURCE_UNIT_EXTRACTION_VERSION_V6,
     normalize_clause_context_max_input_chars,
 )
 
 
-SHADOW_REPORT_VERSION = "complete-clause-context-shadow-v1"
+SHADOW_REPORT_VERSION_V1 = "complete-clause-context-shadow-v1"
+SHADOW_REPORT_VERSION_V2 = "complete-clause-context-shadow-v2"
+SHADOW_REPORT_VERSION = SHADOW_REPORT_VERSION_V1
+SHADOW_REPORT_VERSIONS = frozenset(
+    {
+        SHADOW_REPORT_VERSION_V1,
+        SHADOW_REPORT_VERSION_V2,
+    }
+)
 BASELINE_EXTRACTION_VERSION = BASELINE_EXTRACTION_VERSION_V4
+SHADOW_VERSION_PAIRS = frozenset(
+    {
+        (
+            BASELINE_EXTRACTION_VERSION_V4,
+            SOURCE_UNIT_EXTRACTION_VERSION_V5,
+        ),
+        (
+            SOURCE_UNIT_EXTRACTION_VERSION_V5,
+            SOURCE_UNIT_EXTRACTION_VERSION_V6,
+        ),
+    }
+)
 COST_ESTIMATE_METHOD = "llm-ledger-token-price-v1"
 SHADOW_COVERAGE_CATEGORIES = (
     "NO_ARTICLE_NUMBER",
@@ -28,6 +53,96 @@ SHADOW_COVERAGE_CATEGORIES = (
     "TABLE_OR_ATTACHMENT",
 )
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def shadow_report_version_for(
+    shadow_extraction_version: Any,
+) -> str:
+    return (
+        SHADOW_REPORT_VERSION_V2
+        if str(shadow_extraction_version or "")
+        == SOURCE_UNIT_EXTRACTION_VERSION_V6
+        else SHADOW_REPORT_VERSION_V1
+    )
+
+
+def shadow_version_pair_blockers(
+    *,
+    baseline_version: Any,
+    shadow_version: Any,
+) -> list[str]:
+    baseline = str(baseline_version or "").strip()
+    shadow = str(shadow_version or "").strip()
+    blockers: list[str] = []
+    if baseline not in {
+        BASELINE_EXTRACTION_VERSION_V4,
+        SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    }:
+        blockers.append("BASELINE_VERSION_INVALID")
+    if shadow not in {
+        SOURCE_UNIT_EXTRACTION_VERSION_V5,
+        SOURCE_UNIT_EXTRACTION_VERSION_V6,
+    }:
+        blockers.append("SHADOW_VERSION_INVALID")
+    if (
+        not blockers
+        and (baseline, shadow) not in SHADOW_VERSION_PAIRS
+    ):
+        blockers.append("SHADOW_VERSION_PAIR_INVALID")
+    return blockers
+
+
+def shadow_prompt_schema_blockers(
+    *,
+    baseline_version: Any,
+    shadow_version: Any,
+    baseline_prompt_version: Any,
+    shadow_prompt_version: Any,
+    baseline_schema_key: Any,
+    shadow_schema_key: Any,
+    baseline_schema_version: Any,
+    shadow_schema_version: Any,
+) -> list[str]:
+    contracts = {
+        BASELINE_EXTRACTION_VERSION_V4: (
+            BASELINE_PROMPT_VERSION,
+            BASELINE_SCHEMA_KEY,
+            BASELINE_SCHEMA_VERSION,
+        ),
+        SOURCE_UNIT_EXTRACTION_VERSION_V5: (
+            CLAUSE_CONTEXT_PROMPT_VERSION_V14,
+            CLAUSE_CONTEXT_SCHEMA_KEY,
+            CLAUSE_CONTEXT_SCHEMA_VERSION,
+        ),
+        SOURCE_UNIT_EXTRACTION_VERSION_V6: (
+            CLAUSE_CONTEXT_PROMPT_VERSION_V15,
+            CLAUSE_CONTEXT_SCHEMA_KEY,
+            CLAUSE_CONTEXT_SCHEMA_VERSION,
+        ),
+    }
+    baseline_contract = contracts.get(str(baseline_version or ""))
+    shadow_contract = contracts.get(str(shadow_version or ""))
+    actual_baseline = (
+        str(baseline_prompt_version or ""),
+        str(baseline_schema_key or ""),
+        str(baseline_schema_version or ""),
+    )
+    actual_shadow = (
+        str(shadow_prompt_version or ""),
+        str(shadow_schema_key or ""),
+        str(shadow_schema_version or ""),
+    )
+    if (
+        baseline_contract is not None
+        and actual_baseline != baseline_contract
+    ):
+        return ["PROMPT_SCHEMA_MISMATCH"]
+    if (
+        shadow_contract is not None
+        and actual_shadow != shadow_contract
+    ):
+        return ["PROMPT_SCHEMA_MISMATCH"]
+    return []
 
 
 def _normalized_model_ids(values: Sequence[Any] | None) -> list[str]:
@@ -76,26 +191,24 @@ def shadow_identity_contract_blockers(
 ) -> list[str]:
     """Return canonical blockers shared by report, attestation, and rollout."""
     blockers: list[str] = []
-    if (
-        str(baseline_version or "")
-        != BASELINE_EXTRACTION_VERSION_V4
-    ):
-        blockers.append("BASELINE_VERSION_INVALID")
-    if str(shadow_version or "") != SOURCE_UNIT_EXTRACTION_VERSION_V5:
-        blockers.append("SHADOW_VERSION_INVALID")
-    if (
-        str(baseline_prompt_version or "")
-        != BASELINE_PROMPT_VERSION
-        or str(baseline_schema_key or "") != BASELINE_SCHEMA_KEY
-        or str(baseline_schema_version or "")
-        != BASELINE_SCHEMA_VERSION
-        or str(shadow_prompt_version or "")
-        != CLAUSE_CONTEXT_PROMPT_VERSION
-        or str(shadow_schema_key or "") != CLAUSE_CONTEXT_SCHEMA_KEY
-        or str(shadow_schema_version or "")
-        != CLAUSE_CONTEXT_SCHEMA_VERSION
-    ):
-        blockers.append("PROMPT_SCHEMA_MISMATCH")
+    blockers.extend(
+        shadow_version_pair_blockers(
+            baseline_version=baseline_version,
+            shadow_version=shadow_version,
+        )
+    )
+    blockers.extend(
+        shadow_prompt_schema_blockers(
+            baseline_version=baseline_version,
+            shadow_version=shadow_version,
+            baseline_prompt_version=baseline_prompt_version,
+            shadow_prompt_version=shadow_prompt_version,
+            baseline_schema_key=baseline_schema_key,
+            shadow_schema_key=shadow_schema_key,
+            baseline_schema_version=baseline_schema_version,
+            shadow_schema_version=shadow_schema_version,
+        )
+    )
 
     baseline_release = str(baseline_config_release_id or "").strip()
     shadow_release = str(shadow_config_release_id or "").strip()
@@ -144,9 +257,12 @@ def shadow_report_contract_blockers(
 ) -> list[str]:
     """Validate an unsigned or signed shadow report as an immutable contract."""
     blockers: list[str] = []
+    shadow_version = str(
+        report.get("shadow_version") or ""
+    ).strip()
     if (
         str(report.get("report_version") or "")
-        != SHADOW_REPORT_VERSION
+        != shadow_report_version_for(shadow_version)
     ):
         blockers.append("SHADOW_REPORT_VERSION_INVALID")
     blockers.extend(
@@ -201,6 +317,32 @@ def shadow_report_contract_blockers(
     model_blockers = set(blockers)
     if "MODEL_IDENTITY_MISSING" in model_blockers:
         blockers.append("SHADOW_MODEL_NOT_REAL")
+    baseline_grouping = str(
+        report.get(
+            "baseline_clause_context_grouping_version"
+        )
+        or ""
+    ).strip()
+    shadow_grouping = str(
+        report.get(
+            "shadow_clause_context_grouping_version"
+        )
+        or ""
+    ).strip()
+    if shadow_version == SOURCE_UNIT_EXTRACTION_VERSION_V6:
+        if (
+            baseline_grouping
+            != CLAUSE_CONTEXT_GROUPING_VERSION_V2
+            or shadow_grouping
+            != CLAUSE_CONTEXT_GROUPING_VERSION_V3
+        ):
+            blockers.append("SHADOW_GROUPING_VERSION_INVALID")
+    elif (
+        shadow_grouping
+        and shadow_grouping
+        != CLAUSE_CONTEXT_GROUPING_VERSION_V2
+    ):
+        blockers.append("SHADOW_GROUPING_VERSION_INVALID")
     if enforce_quality_gates:
         if (
             bool(report.get("coverage_complete")) is not True
@@ -234,14 +376,34 @@ def shadow_report_contract_blockers(
         blockers.append("SHADOW_DIFF_HASH_INVALID")
 
     if enforce_quality_gates:
-        audit = report.get("clause_context_audit")
-        if not isinstance(audit, Mapping):
-            blockers.append("CLAUSE_CONTEXT_AUDIT_MISSING")
-        else:
+        audits = [
+            (
+                "clause_context_audit",
+                "CLAUSE_CONTEXT_AUDIT_MISSING",
+                "CLAUSE_CONTEXT_COVERAGE_INVALID",
+            )
+        ]
+        if shadow_version == SOURCE_UNIT_EXTRACTION_VERSION_V6:
+            audits.append(
+                (
+                    "baseline_clause_context_audit",
+                    "BASELINE_CLAUSE_CONTEXT_AUDIT_MISSING",
+                    "BASELINE_CLAUSE_CONTEXT_COVERAGE_INVALID",
+                )
+            )
+        for audit_key, missing_code, coverage_code in audits:
+            audit = report.get(audit_key)
+            if not isinstance(audit, Mapping):
+                blockers.append(missing_code)
+                continue
             if audit.get("mapping_available") is not True:
                 blockers.append("CLAUSE_CONTEXT_MAPPING_MISSING")
-            source_count = int(audit.get("source_unit_count") or 0)
-            context_count = int(audit.get("context_count") or 0)
+            source_count = int(
+                audit.get("source_unit_count") or 0
+            )
+            context_count = int(
+                audit.get("context_count") or 0
+            )
             covered_count = int(
                 audit.get("covered_unit_count") or 0
             )
@@ -253,8 +415,18 @@ def shadow_report_contract_blockers(
                 or audit.get("uncovered_unit_ids")
                 or audit.get("duplicate_assignment_unit_ids")
             ):
+                blockers.append(coverage_code)
+
+        if shadow_version == SOURCE_UNIT_EXTRACTION_VERSION_V6:
+            diff = report.get("diff")
+            if (
+                not isinstance(diff, Mapping)
+                or not isinstance(
+                    diff.get("context_mapping_changes"), list
+                )
+            ):
                 blockers.append(
-                    "CLAUSE_CONTEXT_COVERAGE_INVALID"
+                    "SHADOW_CONTEXT_MAPPING_DIFF_MISSING"
                 )
 
         metrics = report.get("metrics")

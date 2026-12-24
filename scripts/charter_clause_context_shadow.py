@@ -1,4 +1,4 @@
-"""Build auditable v4-versus-v5 complete-clause context shadow reports."""
+"""Build auditable complete-clause context shadow reports."""
 from __future__ import annotations
 
 import re
@@ -9,19 +9,18 @@ import psycopg
 from psycopg.rows import dict_row
 
 from canonical_json import compact_json, jsonable, sha256_json
-from charter_clause_context import (
-    CLAUSE_CONTEXT_GROUPING_VERSION,
-    build_clause_contexts,
-)
+from charter_clause_context import build_clause_contexts
 from charter_clause_context_contract import (
-    SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V2,
+    COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS,
+    clause_context_grouping_version_for,
 )
 from charter_clause_context_shadow_contract import (
-    BASELINE_EXTRACTION_VERSION,
     COST_ESTIMATE_METHOD,
     SHADOW_COVERAGE_CATEGORIES,
-    SHADOW_REPORT_VERSION,
     shadow_identity_contract_blockers,
+    shadow_report_version_for,
+    shadow_version_pair_blockers,
 )
 from charter_clause_context_shadow_cost import (
     estimate_prefilter_baseline_cost as _prefilter_cost_estimate,
@@ -55,13 +54,18 @@ def build_clause_context_shadow_report(
         != shadow_snapshot["source_snapshot_sha256"]
     ):
         raise ValueError("CHARTER_RULE_SHADOW_SOURCE_MISMATCH")
-    if baseline_snapshot["extraction_version"] != BASELINE_EXTRACTION_VERSION:
-        raise ValueError("CHARTER_RULE_SHADOW_BASELINE_VERSION_INVALID")
-    if (
-        shadow_snapshot["extraction_version"]
-        != SOURCE_UNIT_EXTRACTION_VERSION_V5
-    ):
-        raise ValueError("CHARTER_RULE_SHADOW_VERSION_PAIR_INVALID")
+    version_blockers = shadow_version_pair_blockers(
+        baseline_version=baseline_snapshot["extraction_version"],
+        shadow_version=shadow_snapshot["extraction_version"],
+    )
+    if "BASELINE_VERSION_INVALID" in version_blockers:
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_BASELINE_VERSION_INVALID"
+        )
+    if version_blockers:
+        raise ValueError(
+            "CHARTER_RULE_SHADOW_VERSION_PAIR_INVALID"
+        )
     _validate_shadow_identity_contract(
         baseline_snapshot,
         shadow_snapshot,
@@ -94,6 +98,20 @@ def build_clause_context_shadow_report(
     document_coverage = _document_coverage(
         shadow_snapshot["source_units"]
     )
+    baseline_source_unit_coverage = _source_unit_coverage(
+        baseline_snapshot["source_units"],
+        baseline_snapshot["coverage"],
+    )
+    shadow_source_unit_coverage = _source_unit_coverage(
+        shadow_snapshot["source_units"],
+        shadow_snapshot["coverage"],
+    )
+    baseline_failure_units = _failure_units(
+        baseline_source_unit_coverage
+    )
+    shadow_failure_units = _failure_units(
+        shadow_source_unit_coverage
+    )
     clause_context_audit = _clause_context_audit(
         shadow_snapshot["source_units"],
         shadow_snapshot["checkpoints"].get("clause_contexts") or (),
@@ -119,14 +137,82 @@ def build_clause_context_shadow_report(
             )
             or ()
         ),
+        expected_grouping_version=str(
+            shadow_snapshot.get(
+                "clause_context_grouping_version"
+            )
+            or clause_context_grouping_version_for(
+                shadow_snapshot["extraction_version"]
+            )
+        ),
     )
-    context_issues = list(clause_context_audit["issues"])
+    baseline_clause_context_audit: dict[str, Any] = {}
+    if (
+        baseline_snapshot["extraction_version"]
+        in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
+    ):
+        baseline_clause_context_audit = _clause_context_audit(
+            baseline_snapshot["source_units"],
+            baseline_snapshot["checkpoints"].get(
+                "clause_contexts"
+            )
+            or (),
+            baseline_snapshot["checkpoints"].get(
+                "fallback_contexts"
+            )
+            or (),
+            persisted_contexts=(
+                baseline_snapshot["checkpoints"].get(
+                    "persisted_clause_contexts"
+                )
+                or ()
+            ),
+            build_error=str(
+                baseline_snapshot["checkpoints"].get(
+                    "clause_context_build_error"
+                )
+                or ""
+            ),
+            checkpoint_context_ids=(
+                baseline_snapshot["checkpoints"].get(
+                    "clause_context_ids"
+                )
+                or ()
+            ),
+            expected_grouping_version=str(
+                baseline_snapshot.get(
+                    "clause_context_grouping_version"
+                )
+                or clause_context_grouping_version_for(
+                    baseline_snapshot["extraction_version"]
+                )
+            ),
+        )
+    context_issues = [
+        *(
+            {"scope": "baseline", **dict(issue)}
+            for issue in baseline_clause_context_audit.get(
+                "issues"
+            )
+            or ()
+        ),
+        *list(clause_context_audit["issues"]),
+    ]
+    context_mapping_changes = (
+        _context_mapping_changes(
+            baseline_clause_context_audit.get("contexts") or (),
+            clause_context_audit.get("contexts") or (),
+        )
+        if baseline_clause_context_audit
+        else []
+    )
     critical_diffs = _with_diff_ids(
         _critical_diffs(
             rule_diff=rule_diff,
             advisory_diff=advisory_diff,
             coverage_changes=coverage_changes,
             context_issues=context_issues,
+            context_mapping_changes=context_mapping_changes,
         )
     )
     critical_diffs.sort(
@@ -144,6 +230,7 @@ def build_clause_context_shadow_report(
         "changed_advisories": advisory_diff["changed"],
         "coverage_changes": coverage_changes,
         "context_coverage_issues": context_issues,
+        "context_mapping_changes": context_mapping_changes,
     }
     metrics = _report_metrics(baseline_snapshot, shadow_snapshot)
     metrics.update(
@@ -170,7 +257,9 @@ def build_clause_context_shadow_report(
         if category not in observed_categories
     ]
     return {
-        "report_version": SHADOW_REPORT_VERSION,
+        "report_version": shadow_report_version_for(
+            shadow_snapshot["extraction_version"]
+        ),
         "baseline_batch_id": baseline_snapshot["batch_id"],
         "shadow_batch_id": shadow_snapshot["batch_id"],
         "baseline_status": baseline_snapshot["status"],
@@ -223,6 +312,27 @@ def build_clause_context_shadow_report(
         "shadow_clause_context_max_input_chars": (
             shadow_snapshot["clause_context_max_input_chars"]
         ),
+        "baseline_clause_context_grouping_version": (
+            baseline_snapshot.get(
+                "clause_context_grouping_version"
+            )
+            or (
+                clause_context_grouping_version_for(
+                    baseline_snapshot["extraction_version"]
+                )
+                if baseline_snapshot["extraction_version"]
+                in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
+                else ""
+            )
+        ),
+        "shadow_clause_context_grouping_version": (
+            shadow_snapshot.get(
+                "clause_context_grouping_version"
+            )
+            or clause_context_grouping_version_for(
+                shadow_snapshot["extraction_version"]
+            )
+        ),
         "model_identity_equal": True,
         "config_release_equal": True,
         "source_snapshot_sha256": shadow_snapshot[
@@ -235,12 +345,37 @@ def build_clause_context_shadow_report(
         "model_mode": shadow_snapshot["model_mode"],
         "quality_mode": shadow_snapshot["quality_mode"],
         "document_coverage": document_coverage,
+        "baseline_source_unit_coverage": (
+            baseline_source_unit_coverage
+        ),
+        "shadow_source_unit_coverage": (
+            shadow_source_unit_coverage
+        ),
+        "baseline_failure_units": baseline_failure_units,
+        "shadow_failure_units": shadow_failure_units,
+        "baseline_rule_inventory": [
+            _normalized_rule(rule)
+            for rule in sorted(
+                baseline_snapshot["rules"],
+                key=compact_json,
+            )
+        ],
+        "shadow_rule_inventory": [
+            _normalized_rule(rule)
+            for rule in sorted(
+                shadow_snapshot["rules"],
+                key=compact_json,
+            )
+        ],
         "coverage_categories": observed_categories,
         "required_coverage_categories": list(
             SHADOW_COVERAGE_CATEGORIES
         ),
         "missing_coverage_categories": missing_categories,
         "coverage_complete": not missing_categories,
+        "baseline_clause_context_audit": (
+            baseline_clause_context_audit
+        ),
         "clause_context_audit": clause_context_audit,
         "metrics": metrics,
         "cost_estimate_method": COST_ESTIMATE_METHOD,
@@ -563,6 +698,12 @@ def _database_snapshot(
     prefilter_observation_rows: Sequence[Mapping[str, Any]] = (),
     price_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
+    clause_context_grouping_version = (
+        clause_context_grouping_version_for(extraction_version)
+        if extraction_version
+        in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
+        else ""
+    )
     context_ids = {
         str(row.get("clause_context_id") or "")
         for row in observation_context_rows
@@ -608,15 +749,15 @@ def _database_snapshot(
     }
     deterministic_clause_contexts: list[dict[str, Any]] = []
     clause_context_build_error = ""
-    if (
-        extraction_version
-        == SOURCE_UNIT_EXTRACTION_VERSION_V5
-    ):
+    if clause_context_grouping_version:
         try:
             deterministic_clause_contexts = (
                 _build_deterministic_clause_contexts(
                     unit_rows=unit_rows,
                     revision_text_rows=revision_text_rows,
+                    grouping_version=(
+                        clause_context_grouping_version
+                    ),
                 )
             )
             for context in deterministic_clause_contexts:
@@ -811,6 +952,9 @@ def _database_snapshot(
             batch_row.get("rollout_policy_version") or ""
         ),
         "config_release_id": config_release_id,
+        "clause_context_grouping_version": (
+            clause_context_grouping_version
+        ),
         "clause_context_max_input_chars": int(
             batch_row.get("clause_context_max_input_chars") or 0
         ),
@@ -1023,6 +1167,9 @@ def _snapshot(
         "schema_version": str(value.get("schema_version") or ""),
         "config_release_id": str(
             value.get("config_release_id") or ""
+        ),
+        "clause_context_grouping_version": str(
+            value.get("clause_context_grouping_version") or ""
         ),
         "batch_model_id": batch_model_id,
         "main_model_ids": main_model_ids,
@@ -1279,12 +1426,197 @@ def _coverage_changes(
     return changes
 
 
+def _context_mapping_changes(
+    baseline_contexts: Sequence[Mapping[str, Any]],
+    shadow_contexts: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Describe v2-to-v3 context grouping changes as reviewable clusters."""
+
+    def normalized(
+        values: Sequence[Mapping[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
+        for value in values:
+            if not isinstance(value, Mapping):
+                continue
+            context_id = str(
+                value.get("context_id") or ""
+            ).strip()
+            if not context_id:
+                continue
+            result[context_id] = {
+                "context_id": context_id,
+                "member_unit_ids": sorted(
+                    {
+                        str(unit_id)
+                        for unit_id in value.get(
+                            "member_unit_ids"
+                        )
+                        or ()
+                        if str(unit_id)
+                    }
+                ),
+                "grouping_versions": sorted(
+                    {
+                        str(version)
+                        for version in value.get(
+                            "grouping_versions"
+                        )
+                        or ()
+                        if str(version)
+                    }
+                ),
+            }
+        return result
+
+    baseline = normalized(baseline_contexts)
+    shadow = normalized(shadow_contexts)
+    adjacency: dict[tuple[str, str], set[tuple[str, str]]] = {
+        ("baseline", context_id): set()
+        for context_id in baseline
+    }
+    adjacency.update(
+        {
+            ("shadow", context_id): set()
+            for context_id in shadow
+        }
+    )
+    for baseline_id, baseline_context in baseline.items():
+        baseline_members = set(
+            baseline_context["member_unit_ids"]
+        )
+        if not baseline_members:
+            continue
+        for shadow_id, shadow_context in shadow.items():
+            if baseline_members.intersection(
+                shadow_context["member_unit_ids"]
+            ):
+                baseline_node = ("baseline", baseline_id)
+                shadow_node = ("shadow", shadow_id)
+                adjacency[baseline_node].add(shadow_node)
+                adjacency[shadow_node].add(baseline_node)
+
+    changes: list[dict[str, Any]] = []
+    visited: set[tuple[str, str]] = set()
+    for root in sorted(adjacency):
+        if root in visited:
+            continue
+        component: list[tuple[str, str]] = []
+        pending = [root]
+        visited.add(root)
+        while pending:
+            node = pending.pop()
+            component.append(node)
+            for neighbor in sorted(adjacency[node]):
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    pending.append(neighbor)
+        baseline_ids = sorted(
+            context_id
+            for role, context_id in component
+            if role == "baseline"
+        )
+        shadow_ids = sorted(
+            context_id
+            for role, context_id in component
+            if role == "shadow"
+        )
+        baseline_member_ids = sorted(
+            {
+                unit_id
+                for context_id in baseline_ids
+                for unit_id in baseline[context_id][
+                    "member_unit_ids"
+                ]
+            }
+        )
+        shadow_member_ids = sorted(
+            {
+                unit_id
+                for context_id in shadow_ids
+                for unit_id in shadow[context_id][
+                    "member_unit_ids"
+                ]
+            }
+        )
+        if (
+            len(baseline_ids) == 1
+            and len(shadow_ids) == 1
+            and baseline_member_ids == shadow_member_ids
+        ):
+            continue
+        if not baseline_ids:
+            reason = "SHADOW_CONTEXT_ADDED"
+        elif not shadow_ids:
+            reason = "BASELINE_CONTEXT_MISSING"
+        elif len(baseline_ids) != 1 or len(shadow_ids) != 1:
+            reason = "CONTEXT_COUNT_CHANGED"
+        else:
+            reason = "CONTEXT_MEMBERSHIP_CHANGED"
+        changes.append(
+            {
+                "reason": reason,
+                "baseline_context_ids": baseline_ids,
+                "baseline_context_id": (
+                    baseline_ids[0]
+                    if len(baseline_ids) == 1
+                    else ""
+                ),
+                "shadow_context_ids": shadow_ids,
+                "shadow_context_id": (
+                    shadow_ids[0]
+                    if len(shadow_ids) == 1
+                    else ""
+                ),
+                "baseline_grouping_versions": sorted(
+                    {
+                        version
+                        for context_id in baseline_ids
+                        for version in baseline[context_id][
+                            "grouping_versions"
+                        ]
+                    }
+                ),
+                "shadow_grouping_versions": sorted(
+                    {
+                        version
+                        for context_id in shadow_ids
+                        for version in shadow[context_id][
+                            "grouping_versions"
+                        ]
+                    }
+                ),
+                "baseline_member_unit_ids": (
+                    baseline_member_ids
+                ),
+                "shadow_member_unit_ids": shadow_member_ids,
+                "added_member_unit_ids": sorted(
+                    set(shadow_member_ids)
+                    - set(baseline_member_ids)
+                ),
+                "removed_member_unit_ids": sorted(
+                    set(baseline_member_ids)
+                    - set(shadow_member_ids)
+                ),
+            }
+        )
+    changes.sort(
+        key=lambda item: (
+            item["baseline_context_ids"],
+            item["shadow_context_ids"],
+            item["reason"],
+        )
+    )
+    return changes
+
+
 def _critical_diffs(
     *,
     rule_diff: Mapping[str, Sequence[Mapping[str, Any]]],
     advisory_diff: Mapping[str, Sequence[Mapping[str, Any]]],
     coverage_changes: Sequence[Mapping[str, Any]],
     context_issues: Sequence[Mapping[str, Any]],
+    context_mapping_changes: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     diffs: list[dict[str, Any]] = []
     for key, kind in (
@@ -1309,6 +1641,13 @@ def _critical_diffs(
         diffs.append(
             {"kind": "CONTEXT_COVERAGE_INVALID", **dict(issue)}
         )
+    for change in context_mapping_changes:
+        diffs.append(
+            {
+                "kind": "CONTEXT_MEMBERSHIP_CHANGED",
+                **dict(change),
+            }
+        )
     return diffs
 
 
@@ -1331,6 +1670,7 @@ def _build_deterministic_clause_contexts(
     *,
     unit_rows: Sequence[Mapping[str, Any]],
     revision_text_rows: Sequence[Mapping[str, Any]],
+    grouping_version: str = CLAUSE_CONTEXT_GROUPING_VERSION_V2,
 ) -> list[dict[str, Any]]:
     text_by_revision = {
         str(row.get("revision_id") or ""): str(
@@ -1377,6 +1717,7 @@ def _build_deterministic_clause_contexts(
             revision_id=revision_id,
             full_text=text_by_revision[revision_id],
             units=units_by_revision[revision_id],
+            grouping_version=grouping_version,
         )
         for context in built:
             contexts.append(
@@ -1459,6 +1800,78 @@ def _document_coverage(
     return documents
 
 
+def _source_unit_coverage(
+    units: Sequence[Mapping[str, Any]],
+    coverage: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    covered_units = (
+        coverage.get("units")
+        if isinstance(coverage.get("units"), Mapping)
+        else {}
+    )
+    rows = []
+    for ordinal, unit in enumerate(units):
+        unit_id = str(unit.get("unit_id") or "")
+        coverage_value = (
+            covered_units.get(unit_id)
+            if isinstance(covered_units, Mapping)
+            else None
+        )
+        coverage_entry = (
+            coverage_value
+            if isinstance(coverage_value, Mapping)
+            else {}
+        )
+        rows.append(
+            {
+                "ordinal": ordinal,
+                "unit_id": unit_id,
+                "doc_id": str(unit.get("doc_id") or ""),
+                "source_section": str(
+                    unit.get("source_section") or ""
+                ),
+                "text_sha256": str(
+                    unit.get("text_sha256") or ""
+                ),
+                "disposition": str(
+                    coverage_entry.get("disposition")
+                    or unit.get("disposition")
+                    or ""
+                ),
+                "failure_code": str(
+                    coverage_entry.get("failure_code")
+                    or unit.get("failure_code")
+                    or ""
+                ),
+                "candidate_count": int(
+                    coverage_entry.get("candidate_count") or 0
+                ),
+            }
+        )
+    return rows
+
+
+def _failure_units(
+    coverage: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "ordinal": int(item.get("ordinal") or 0),
+            "unit_id": str(item.get("unit_id") or ""),
+            "doc_id": str(item.get("doc_id") or ""),
+            "disposition": str(
+                item.get("disposition") or ""
+            ),
+            "failure_code": str(
+                item.get("failure_code") or ""
+            ),
+        }
+        for item in coverage
+        if str(item.get("disposition") or "") == "UNSUPPORTED"
+        or str(item.get("failure_code") or "")
+    ]
+
+
 def _unit_has_article_number(
     unit: Mapping[str, Any],
 ) -> bool:
@@ -1491,6 +1904,9 @@ def _clause_context_audit(
     persisted_contexts: Sequence[Mapping[str, Any]] = (),
     build_error: str = "",
     checkpoint_context_ids: Sequence[Any] = (),
+    expected_grouping_version: str = (
+        CLAUSE_CONTEXT_GROUPING_VERSION_V2
+    ),
 ) -> dict[str, Any]:
     source_unit_ids = {
         str(unit.get("unit_id") or "")
@@ -1502,6 +1918,7 @@ def _clause_context_audit(
     issues: list[dict[str, Any]] = []
     missing_context_id_count = 0
     unknown_grouping_count = 0
+    observed_grouping_versions: set[str] = set()
     if build_error:
         issues.append(
             {
@@ -1519,7 +1936,9 @@ def _clause_context_audit(
         grouping_version = str(
             context.get("grouping_version") or ""
         )
-        if grouping_version != CLAUSE_CONTEXT_GROUPING_VERSION:
+        if grouping_version:
+            observed_grouping_versions.add(grouping_version)
+        if grouping_version != expected_grouping_version:
             unknown_grouping_count += 1
         entry = context_map.setdefault(
             context_id,
@@ -1593,6 +2012,10 @@ def _clause_context_audit(
                 {
                     "issue": "GROUPING_VERSION_INVALID",
                     "count": unknown_grouping_count,
+                    "expected": expected_grouping_version,
+                    "observed": sorted(
+                        observed_grouping_versions
+                    ),
                 }
             )
         if uncovered_unit_ids:
@@ -1659,6 +2082,12 @@ def _clause_context_audit(
     return {
         "mapping_available": mapping_available,
         "valid": not issues,
+        "expected_grouping_version": (
+            expected_grouping_version
+        ),
+        "observed_grouping_versions": sorted(
+            observed_grouping_versions
+        ),
         "context_count": len(known_context_ids),
         "source_unit_count": len(source_unit_ids),
         "covered_unit_count": len(
