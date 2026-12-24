@@ -159,27 +159,29 @@ source-units-v5 / hard-cues-v5 / 预筛 v5 / Schema v2 / 上下文上限 12000`�
 [`charter-rule-extraction-hunan-2025-v0.9.0-review.md`](charter-rule-extraction-hunan-2025-v0.9.0-review.md)；
 原 `charter-rule-extraction-hunan-2025-v0.9.0-draft/` 保留为不可变草稿。
 
-当前父子条款上下文草稿数据集：
+当前父子条款上下文正式签核数据集：
 
 ```text
-charter-rule-extraction-hunan-2025-v0.10.0-draft/
+charter-rule-extraction-hunan-2025-v0.10.0/
   cases.jsonl
   manifest.json
 ```
 
-该草稿继承 v0.9.0 的 43 条基础用例与预期结果，统一切换为
+该版本继承 v0.9.0 的 43 条基础用例与预期结果，统一切换为
 `source-unit-v6 / Prompt v15 / m8_rule_extract_units_v9@v1 /
 complete-clause-context-v3 / source-units-v5 / hard-cues-v5 /
 预筛 v5 / Schema v2 / 上下文上限 12000`，并新增 8 条用例，覆盖父子上下文、嵌套
 子项、父级隔离、编号中断、表格边界、颜色规则显式继承、模型 `UNSUPPORTED` 恢复和
 继承关系冲突失败关闭。当前共 51 条（`DEBUG=32`、`HOLDOUT=19`）。
 
-草稿保持 `owner_status=PENDING_SIGNOFF`、`immutable=true`；
+正式版本 `owner_status=SIGNED_OFF`、`immutable=true`，Francis 于 2026-12-24
+确认签署：
+
 `cases_sha256=30a8c94aedbdd9f32ae81ed73e2f698a5b7309dad0e7888f2df1a2ca9c5822c2`，
-`dataset_sha256=6bbd9985707a10c0780fc6f8c97ee5b612d66e4fa081096b0412e0c9b11cd23b`。
-fixture 评测 51/51 通过后门禁仍为 `BLOCKED_PENDING_SIGNOFF`，不能替代真实模型评测
-或人工签核。逐条说明见
-[`charter-rule-extraction-hunan-2025-v0.10.0-draft-review.md`](charter-rule-extraction-hunan-2025-v0.10.0-draft-review.md)。
+`dataset_sha256=b4e6ce609e38991e7ff4fc12ca1333d4704858e654cc9fe5201a10280eda2862`。
+fixture 评测 51/51 通过。签核说明见
+[`charter-rule-extraction-hunan-2025-v0.10.0-review.md`](charter-rule-extraction-hunan-2025-v0.10.0-review.md)；
+原 `charter-rule-extraction-hunan-2025-v0.10.0-draft/` 保留为不可变草稿。
 
 配套省份规则集映射草稿：
 
