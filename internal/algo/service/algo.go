@@ -67,13 +67,14 @@ func (s *Service) EstimateProb(ctx context.Context, req *algov1.EstimateProbRequ
 	// 注（Q1）：req.per_category_limit MVP 不消费——usecase 用 conf 默认 PerCategoryLimit=0（全量、后端不截断），
 	// 薄 service 不合并参数（Q20/DR3）。
 	res, err := s.recommend.EstimateProb(ctx, biz.UserQuery{
-		ReleaseID: req.GetReleaseId(),
-		Province:  req.GetProvince(),
-		Year:      year,
-		Category:  req.GetCategory(),
-		Batch:     req.GetBatch(),
-		Score:     float64(req.GetScore()),
-		Subjects:  req.GetSubjects(),
+		ReleaseID:                   req.GetReleaseId(),
+		Province:                    req.GetProvince(),
+		Year:                        year,
+		Category:                    req.GetCategory(),
+		Batch:                       req.GetBatch(),
+		Score:                       float64(req.GetScore()),
+		Subjects:                    req.GetSubjects(),
+		ProbabilityAlgorithmVersion: req.GetProbabilityAlgorithmVersion(),
 	}, fromPbUserProfile(req.GetProfile()))
 	if err != nil {
 		return nil, toKratosErr(err)

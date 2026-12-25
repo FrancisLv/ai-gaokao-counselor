@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	algov1 "github.com/choucisan/ai-gaokao-counselor/api/algo/v1"
 	"github.com/choucisan/ai-gaokao-counselor/internal/algo/biz"
 )
 
@@ -75,6 +76,44 @@ func TestRoundTrip_ProbEstimate(t *testing.T) {
 	}
 }
 
+func TestRoundTrip_ProbEstimate_V2BasisAndGate(t *testing.T) {
+	in := biz.ProbEstimate{
+		Probability:                 0.99,
+		Method:                      "weighted_hit",
+		DataYears:                   2,
+		Category:                    "稳",
+		ProbabilityAlgorithmVersion: "weighted-hit-v2",
+		ProbabilityParameterVersion: "weighted-hit-v2-defaults",
+		ProbabilityBasis: &biz.ProbabilityBasis{
+			RawProbability:       1,
+			Years:                []biz.ProbabilityYearBasis{{Year: 2024, HistoryPercentile: 0.55, Difference: 0.05, HitStrength: 1, TimeWeight: 1, MappingMethod: "EXACT_CODE", MappingConfidence: 1}},
+			ValidYears:           []int{2023, 2024},
+			MissingYears:         []int{2022},
+			WindowYears:          3,
+			DecayFactor:          0.7,
+			CriticalMargin:       0.002,
+			HitStrengthBandWidth: 0.02,
+			RushThreshold:        0.2,
+			StableThreshold:      0.5,
+			SafeThreshold:        0.8,
+			MinSafeGuardYears:    2,
+			MinMappingConfidence: 0.6,
+			HighConfidenceYears:  3,
+			ReportYear:           2025,
+		},
+		EstimationConfidence: "中",
+		DataQualityRisks:     []string{"MISSING_HISTORY_YEARS", "LOW_MAPPING_CONFIDENCE"},
+		StrategyTierGate: &biz.StrategyTierGate{
+			SafeTierEligible:  false,
+			SafeGuardEligible: false,
+			BlockingReasons:   []string{"LOW_MAPPING_CONFIDENCE"},
+		},
+	}
+	if got := fromPbProbEstimate(toPbProbEstimate(in)); !reflect.DeepEqual(got, in) {
+		t.Errorf("ProbEstimate v2 round-trip = %+v, want %+v", got, in)
+	}
+}
+
 func TestRoundTrip_CandidateWithProb(t *testing.T) {
 	in := biz.CandidateWithProb{
 		Candidate:    biz.Candidate{UniversityID: 7, UniversityCode: "1102", UniversityName: "清华大学", MajorGroup: "（101）", SchoolTier: "985", Province: "北京"},
@@ -142,6 +181,8 @@ func TestToPbAuditBasis(t *testing.T) {
 	in := biz.AuditBasis{
 		UserRank: 153634, UserPercentile: 0.49, SampleYears: []int{2022, 2023, 2024},
 		Method: "weighted_hit", Province: "湖南", Category: "物理类",
+		ProbabilityAlgorithmVersion: "weighted-hit-v2",
+		ProbabilityParameterVersion: "weighted-hit-v2-defaults",
 	}
 	pb := toPbAuditBasis(in)
 	if pb.GetUserRank() != 153634 || pb.GetUserPercentile() != 0.49 {
@@ -152,6 +193,38 @@ func TestToPbAuditBasis(t *testing.T) {
 	}
 	if pb.GetMethod() != "weighted_hit" || pb.GetProvince() != "湖南" || pb.GetCategory() != "物理类" {
 		t.Errorf("AuditBasis 标量字段映射错误：%+v", pb)
+	}
+	if pb.GetProbabilityAlgorithmVersion() != "weighted-hit-v2" ||
+		pb.GetProbabilityParameterVersion() != "weighted-hit-v2-defaults" {
+		t.Errorf("AuditBasis 版本字段映射错误：%+v", pb)
+	}
+}
+
+func TestFromPbDraftGroupRiskInputs_V2Gate(t *testing.T) {
+	inputs := fromPbDraftGroupRiskInputs([]*algov1.DraftGroupRiskInput{{
+		UniversityCode:              "U1",
+		MajorGroup:                  "(203)",
+		Probability:                 0.99,
+		Category:                    "稳",
+		ProbabilityAlgorithmVersion: "weighted-hit-v2",
+		StrategyTierGate: &algov1.StrategyTierGate{
+			SafeTierEligible:  false,
+			SafeGuardEligible: false,
+			BlockingReasons:   []string{"INSUFFICIENT_HISTORY_YEARS"},
+		},
+	}})
+	if len(inputs) != 1 {
+		t.Fatalf("inputs len = %d, want 1", len(inputs))
+	}
+	got := inputs[0]
+	if got.ProbabilityAlgorithmVersion != "weighted-hit-v2" ||
+		got.StrategyTierGate == nil ||
+		got.StrategyTierGate.SafeGuardEligible ||
+		!reflect.DeepEqual(
+			got.StrategyTierGate.BlockingReasons,
+			[]string{"INSUFFICIENT_HISTORY_YEARS"},
+		) {
+		t.Fatalf("DraftGroupRiskInput gate 映射错误: %+v", got)
 	}
 }
 

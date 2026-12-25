@@ -117,10 +117,54 @@ message Candidate {
 
 // ProbEstimate 概率估计结果。
 message ProbEstimate {
-  double probability = 1; // 录取概率，范围 [0.01, 0.99]
+  double probability = 1; // 历史估计概率，范围 [0.01, 0.99]
   string method = 2;      // weighted_hit（加权命中率法）
   int32 data_years = 3;   // 有效数据年数
   string category = 4;    // 冲/稳/保
+  string probability_algorithm_version = 5; // 显式版本化概率算法身份；旧默认路径为空
+  string probability_parameter_version = 6; // 显式版本化算法参数身份
+  ProbabilityBasis probability_basis = 7;   // 逐年命中强度、原始概率、窗口与阈值依据
+  string estimation_confidence = 8;         // 估计可信度：不可估计/低/中/高
+  repeated string data_quality_risks = 9;   // 独立数据质量风险代码，不混入可信度
+  StrategyTierGate strategy_tier_gate = 10; // 保档与稳拿保底证据门禁
+}
+
+// ProbabilityYearBasis 单个有效历史年份的距离感知命中依据。
+message ProbabilityYearBasis {
+  int32 year = 1;
+  double history_percentile = 2;
+  double difference = 3;     // 历史百分位 - 用户百分位
+  double hit_strength = 4;   // 连续命中强度 [0,1]
+  double time_weight = 5;    // 时效权重
+  bool critical = 6;         // 是否处于临界区间
+  string mapping_method = 7; // 跨年组身份映射方式
+  double mapping_confidence = 8;
+}
+
+// ProbabilityBasis 历史估计概率的可复算依据。
+message ProbabilityBasis {
+  double raw_probability = 1;            // 应用 1%–99% 全局边界前的加权汇总概率
+  repeated ProbabilityYearBasis years = 2; // 按历史年份降序的逐年证据
+  repeated int32 valid_years = 3;          // 有效历史年份（升序）
+  repeated int32 missing_years = 4;        // 窗口内缺失年份（升序，不插值）
+  int32 window_years = 5;
+  double decay_factor = 6;
+  double critical_margin = 7;          // 临界半命中半径
+  double hit_strength_band_width = 8;  // 命中强度从 0 到 1 的带宽
+  double rush_threshold = 9;
+  double stable_threshold = 10;
+  double safe_threshold = 11;
+  int32 min_safe_guard_years = 12;
+  double min_mapping_confidence = 13;
+  int32 high_confidence_years = 14;
+  int32 report_year = 15; // 当前报考年，用于复算缺失年份窗口
+}
+
+// StrategyTierGate 策略分档证据门禁；概率阈值仍作为独立条件应用。
+message StrategyTierGate {
+  bool safe_tier_eligible = 1;
+  bool safe_guard_eligible = 2;
+  repeated string blocking_reasons = 3;
 }
 
 // CandidateWithProb 带概率的候选（prob 模块输出）。ND2：嵌套组合。
@@ -147,7 +191,7 @@ message CandidateWithScore {
 message OptimizationReport {
   int32 rush_count = 1;   // 冲的数量
   int32 stable_count = 2; // 稳的数量
-  int32 safe_count = 3;   // 稳拿保底数（p≥SafeGuardThreshold=0.9，非分档“保”数）
+  int32 safe_count = 3;   // 稳拿保底数（p≥SafeGuardThreshold 且通过版本化证据门禁，非分档“保”数）
   bool safe_guard_ok = 4; // 保底是否达标（safe_count ≥ MinSafeCount）
   double slip_rate = 5;   // 解析式估算滑档率 = Π(1−pᵢ)（有保底时≈0）
   double expected_satisfaction = 6; // 期望满意度 = 志愿表效用分均值
@@ -167,6 +211,8 @@ message AuditBasis {
   string method = 4;               // weighted_hit
   string province = 5;
   string category = 6;
+  string probability_algorithm_version = 7; // 新算法显式身份；旧默认路径为空
+  string probability_parameter_version = 8;
 }
 
 // RejectedCandidate 被硬规则剔除的候选 + 原因。
@@ -203,6 +249,7 @@ message EstimateProbRequest {
   UserProfile     profile            = 8; // 风险偏好/兴趣/偏好城市等，用于效用排序
   int32           per_category_limit = 9; // 每档最多返回数量（默认 0=全量，后端不截断；Q1）
   string          release_id         = 10; // run 在 Submit 时绑定的不可变发布清单
+  string          probability_algorithm_version = 11; // 显式选择算法版本；空值使用服务端配置默认
 }
 message EstimateProbReply {
   // 分档候选池（院校专业组），每组含进档概率、冲稳保分类、组内专业明细。
@@ -379,6 +426,8 @@ message DraftGroupRiskInput {
   double probability = 3; // 组级录取概率 [0.01, 0.99]
   string category = 4;    // 冲/稳/保
   optional double utility_score = 5; // 缺失时无法计算期望满意度，但不影响其他风险项
+  string probability_algorithm_version = 6; // 新算法显式身份；旧输入为空
+  StrategyTierGate strategy_tier_gate = 7;  // 稳拿保底证据门禁
 }
 
 message WishlistDraftRisk {

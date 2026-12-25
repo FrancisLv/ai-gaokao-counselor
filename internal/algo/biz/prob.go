@@ -1,6 +1,9 @@
 package biz
 
-import "math"
+import (
+	"math"
+	"sort"
+)
 
 // 本文件是 §3.2 录取概率估计的 biz 纯函数层：不碰 SQL、不 import pb、不 import Kratos errors。
 // historyMap/planMap 由 data 层（AdmissionRepo）查好后注入，本层只做确定性算术。
@@ -8,15 +11,33 @@ import "math"
 
 const (
 	// methodWeightedHit 概率计算方法标注（ProbEstimate.Method，满足可审计原则）。
-	methodWeightedHit = "weighted_hit"
-	minProbability    = 0.01
-	maxProbability    = 0.99
-	oneYearCap        = 0.75
-	twoYearCap        = 0.95
-	criticalMargin    = 0.002 // 0.2 个百分点
-	criticalCredit    = 0.5
-	minPlanFactor     = 0.5
-	maxPlanFactor     = 1.5
+	methodWeightedHit                      = "weighted_hit"
+	ProbabilityAlgorithmVersionV1          = "weighted-hit-v1"
+	ProbabilityAlgorithmVersionV2          = "weighted-hit-v2"
+	ProbabilityParameterVersionV2Default   = "weighted-hit-v2-defaults"
+	EstimationConfidenceUnavailable        = "不可估计"
+	EstimationConfidenceLow                = "低"
+	EstimationConfidenceMedium             = "中"
+	EstimationConfidenceHigh               = "高"
+	DataQualityRiskMissingHistoryYears     = "MISSING_HISTORY_YEARS"
+	DataQualityRiskLowMappingConfidence    = "LOW_MAPPING_CONFIDENCE"
+	DataQualityRiskPlanNoteAnomaly         = "PLAN_NOTE_ANOMALY"
+	TierGateReasonInsufficientHistoryYears = "INSUFFICIENT_HISTORY_YEARS"
+	TierGateReasonLowMappingConfidence     = "LOW_MAPPING_CONFIDENCE"
+	criticalMargin                         = 0.002 // 0.2 个百分点
+	criticalCredit                         = 0.5
+	defaultCriticalMargin                  = criticalMargin
+	defaultHitStrengthBandWidth            = 0.02
+	defaultMinMappingConfidence            = 0.6
+	defaultMinSafeGuardYears               = 2
+	defaultHighConfidenceYears             = 3
+	percentileTolerance                    = 1e-12
+	minProbability                         = 0.01
+	maxProbability                         = 0.99
+	oneYearCap                             = 0.75
+	twoYearCap                             = 0.95
+	minPlanFactor                          = 0.5
+	maxPlanFactor                          = 1.5
 )
 
 // DeriveSchoolTier 从 university 三个布尔派生学校层次标签（§3.2 Step1 方案 B：biz 纯函数，可单测）。
@@ -37,7 +58,7 @@ func DeriveSchoolTier(is985, is211, isDualClass bool) string {
 }
 
 // calculateProbability 计算单个候选的录取概率（加权命中率法，§3.2 Step2）。
-// 用户与历史百分位相差不超过 0.1 个百分点时视为临界，记一半命中权重。
+// 用户与历史百分位相差不超过 0.2 个百分点时视为临界，记一半命中权重。
 // history 须按年份降序（index 越小越近、权重 decay^i 越高），由 data 层 ORDER BY year DESC 保证。
 func calculateProbability(userPercentile float64, history []AdmissionRecord, config RecommendConfig) float64 {
 	if len(history) == 0 {
@@ -70,8 +91,248 @@ func calculateProbability(userPercentile float64, history []AdmissionRecord, con
 	return math.Max(minProbability, math.Min(maxProbability, prob))
 }
 
+type probabilityV2Parameters struct {
+	criticalMargin       float64
+	bandWidth            float64
+	minMappingConfidence float64
+	minSafeGuardYears    int
+	highConfidenceYears  int
+	decayFactor          float64
+}
+
+func probabilityV2Params(config RecommendConfig) probabilityV2Parameters {
+	return probabilityV2Parameters{
+		criticalMargin:       f64OrDefault(config.CriticalMargin, defaultCriticalMargin),
+		bandWidth:            f64OrDefault(config.HitStrengthBandWidth, defaultHitStrengthBandWidth),
+		minMappingConfidence: f64OrDefault(config.MinMappingConfidence, defaultMinMappingConfidence),
+		minSafeGuardYears:    intOrDefault(config.MinSafeGuardYears, defaultMinSafeGuardYears),
+		highConfidenceYears:  intOrDefault(config.HighConfidenceYears, defaultHighConfidenceYears),
+		decayFactor:          f64OrDefault(config.DecayFactor, 0.7),
+	}
+}
+
+func supportedProbabilityAlgorithmVersion(version string) bool {
+	return version == "" ||
+		version == ProbabilityAlgorithmVersionV1 ||
+		version == ProbabilityAlgorithmVersionV2
+}
+
+func legacyProbabilityAlgorithmVersion(version string) bool {
+	return version == "" || version == ProbabilityAlgorithmVersionV1
+}
+
+func f64OrDefault(value, fallback float64) float64 {
+	if value == 0 {
+		return fallback
+	}
+	return value
+}
+
+func intOrDefault(value, fallback int) int {
+	if value == 0 {
+		return fallback
+	}
+	return value
+}
+
+// hitStrengthV2 将历史线相对用户百分位的领先幅度映射为连续命中强度。
+// d = 历史百分位 - 用户百分位；d >= 带宽为 1，d <= -带宽为 0，临界区间为 0.5。
+func hitStrengthV2(difference float64, params probabilityV2Parameters) float64 {
+	switch {
+	case difference >= params.bandWidth-percentileTolerance:
+		return 1
+	case difference > params.criticalMargin+percentileTolerance:
+		return criticalCredit +
+			(difference-params.criticalMargin)/
+				(params.bandWidth-params.criticalMargin)*criticalCredit
+	case difference >= -params.criticalMargin-percentileTolerance:
+		return criticalCredit
+	case difference > -params.bandWidth+percentileTolerance:
+		return (difference + params.bandWidth) /
+			(params.bandWidth - params.criticalMargin) * criticalCredit
+	default:
+		return 0
+	}
+}
+
+func estimationConfidence(dataYears int, params probabilityV2Parameters) string {
+	switch {
+	case dataYears <= 0:
+		return EstimationConfidenceUnavailable
+	case dataYears == 1:
+		return EstimationConfidenceLow
+	case dataYears < params.highConfidenceYears:
+		return EstimationConfidenceMedium
+	default:
+		return EstimationConfidenceHigh
+	}
+}
+
+func missingHistoryYears(reportYear, windowYears int, validYears []int) []int {
+	if reportYear <= 0 || windowYears <= 0 {
+		return nil
+	}
+	valid := make(map[int]struct{}, len(validYears))
+	for _, year := range validYears {
+		valid[year] = struct{}{}
+	}
+	missing := make([]int, 0, windowYears)
+	for year := reportYear - windowYears; year <= reportYear-1; year++ {
+		if _, ok := valid[year]; !ok {
+			missing = append(missing, year)
+		}
+	}
+	return missing
+}
+
+func evaluateProbabilityV2(
+	userPercentile float64,
+	history []AdmissionRecord,
+	config RecommendConfig,
+) (
+	probability float64,
+	basis *ProbabilityBasis,
+	confidence string,
+	risks []string,
+	gate *StrategyTierGate,
+) {
+	params := probabilityV2Params(config)
+	basis = &ProbabilityBasis{
+		WindowYears:          config.WindowYears,
+		DecayFactor:          params.decayFactor,
+		CriticalMargin:       params.criticalMargin,
+		HitStrengthBandWidth: params.bandWidth,
+		RushThreshold:        config.RushThreshold,
+		StableThreshold:      config.StableThreshold,
+		SafeThreshold:        config.SafeThreshold,
+		MinSafeGuardYears:    params.minSafeGuardYears,
+		MinMappingConfidence: params.minMappingConfidence,
+		HighConfidenceYears:  params.highConfidenceYears,
+		ReportYear:           config.ReportYear,
+	}
+	if len(history) == 0 {
+		confidence = EstimationConfidenceUnavailable
+		missingYears := missingHistoryYears(
+			config.ReportYear,
+			config.WindowYears,
+			nil,
+		)
+		if len(missingYears) > 0 {
+			risks = []string{DataQualityRiskMissingHistoryYears}
+		}
+		basis.MissingYears = missingYears
+		gate = &StrategyTierGate{
+			BlockingReasons: []string{TierGateReasonInsufficientHistoryYears},
+		}
+		return minProbability, basis, confidence, risks, gate
+	}
+
+	evidence := make([]ProbabilityYearBasis, 0, len(history))
+	validYears := make([]int, 0, len(history))
+	lowMappingConfidence := false
+	var sumWeight, sumWeightedStrength float64
+	for i, record := range history {
+		weight := math.Pow(params.decayFactor, float64(i))
+		difference := record.MinPercentile - userPercentile
+		strength := hitStrengthV2(difference, params)
+		critical := difference >= -params.criticalMargin-percentileTolerance &&
+			difference <= params.criticalMargin+percentileTolerance
+		sumWeight += weight
+		sumWeightedStrength += weight * strength
+		validYears = append(validYears, record.Year)
+		if record.MappingConfidence < params.minMappingConfidence {
+			lowMappingConfidence = true
+		}
+		evidence = append(evidence, ProbabilityYearBasis{
+			Year:              record.Year,
+			HistoryPercentile: record.MinPercentile,
+			Difference:        difference,
+			HitStrength:       strength,
+			TimeWeight:        weight,
+			Critical:          critical,
+			MappingMethod:     record.MappingMethod,
+			MappingConfidence: record.MappingConfidence,
+		})
+	}
+	rawProbability := 0.0
+	if sumWeight > 0 {
+		rawProbability = sumWeightedStrength / sumWeight
+	}
+	probability = math.Max(minProbability, math.Min(maxProbability, rawProbability))
+	sort.Ints(validYears)
+	missingYears := missingHistoryYears(config.ReportYear, config.WindowYears, validYears)
+	if len(missingYears) > 0 {
+		risks = append(risks, DataQualityRiskMissingHistoryYears)
+	}
+	if lowMappingConfidence {
+		risks = append(risks, DataQualityRiskLowMappingConfidence)
+	}
+	confidence = estimationConfidence(len(history), params)
+	var blockingReasons []string
+	if len(history) < params.minSafeGuardYears {
+		blockingReasons = append(blockingReasons, TierGateReasonInsufficientHistoryYears)
+	}
+	if lowMappingConfidence {
+		blockingReasons = append(blockingReasons, TierGateReasonLowMappingConfidence)
+	}
+	safeEligible := len(blockingReasons) == 0
+	gate = &StrategyTierGate{
+		SafeTierEligible:  safeEligible,
+		SafeGuardEligible: safeEligible,
+		BlockingReasons:   blockingReasons,
+	}
+	basis.RawProbability = rawProbability
+	basis.Years = evidence
+	basis.ValidYears = validYears
+	basis.MissingYears = missingYears
+	return probability, basis, confidence, risks, gate
+}
+
+func emptyHistoryProbEstimate(
+	userPercentile float64,
+	config RecommendConfig,
+) ProbEstimate {
+	probability, basis, confidence, risks, gate := evaluateProbabilityV2(
+		userPercentile,
+		nil,
+		config,
+	)
+	return ProbEstimate{
+		Probability:                 probability,
+		Method:                      methodWeightedHit,
+		DataYears:                   0,
+		ProbabilityAlgorithmVersion: ProbabilityAlgorithmVersionV2,
+		ProbabilityParameterVersion: strOr(
+			config.ProbabilityParameterVersion,
+			ProbabilityParameterVersionV2Default,
+		),
+		ProbabilityBasis:     basis,
+		EstimationConfidence: confidence,
+		DataQualityRisks:     risks,
+		StrategyTierGate:     gate,
+	}
+}
+
+func attachPlanChange(
+	candidate *Candidate,
+	key GroupKey,
+	planMap map[GroupKey]PlanChange,
+) {
+	plan, ok := planMap[key]
+	if !ok {
+		return
+	}
+	candidate.PlanCount = plan.PlanCount
+	candidate.PlanCountKnown = true
+	if plan.PrevPlanCount > 0 {
+		candidate.PreviousPlanCount = plan.PrevPlanCount
+		candidate.PreviousPlanCountKnown = true
+	}
+}
+
 // batchEstimateProb 对一批候选逐组算概率（biz 纯函数，§3.2 Step2）。
-// historyMap/planMap 由 data 层批量查好注入（避免 N+1）；无历史数据的候选跳过（新增组概率层不估）。
+// historyMap/planMap 由 data 层批量查好注入（避免 N+1）；旧算法跳过无历史候选，
+// 新算法保留不可估计记录并由分档阈值自然过滤。
 func batchEstimateProb(candidates []Candidate, userPercentile float64,
 	historyMap map[GroupKey][]AdmissionRecord, planMap map[GroupKey]PlanChange,
 	config RecommendConfig) []CandidateWithProb {
@@ -81,7 +342,15 @@ func batchEstimateProb(candidates []Candidate, userPercentile float64,
 		key := GroupKey{UniversityCode: cand.UniversityCode, MajorGroup: cand.MajorGroup}
 		hist, ok := historyMap[key]
 		if !ok || len(hist) == 0 {
-			continue // 无历史数据，跳过
+			if config.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV2 {
+				continue // 旧算法保持无历史跳过
+			}
+			attachPlanChange(&cand, key, planMap)
+			results = append(results, CandidateWithProb{
+				Candidate:    cand,
+				ProbEstimate: emptyHistoryProbEstimate(userPercentile, config),
+			})
+			continue
 		}
 		// 拷贝一份，避免下面的百分位回填 / 计划修正污染 historyMap 里的共享 slice
 		history := make([]AdmissionRecord, 0, len(hist))
@@ -91,6 +360,14 @@ func batchEstimateProb(candidates []Candidate, userPercentile float64,
 			}
 		}
 		if len(history) == 0 {
+			if config.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV2 {
+				continue
+			}
+			attachPlanChange(&cand, key, planMap)
+			results = append(results, CandidateWithProb{
+				Candidate:    cand,
+				ProbEstimate: emptyHistoryProbEstimate(userPercentile, config),
+			})
 			continue
 		}
 
@@ -103,24 +380,33 @@ func batchEstimateProb(candidates []Candidate, userPercentile float64,
 		cand.HistoryData = append([]AdmissionRecord(nil), history...)
 
 		// 计划数只作为报告风险提示；不修改历史百分位和概率数值。
-		if plan, ok := planMap[key]; ok && plan.PrevPlanCount > 0 {
-			cand.PlanCount = plan.PlanCount
-			cand.PlanCountKnown = true
-			cand.PreviousPlanCount = plan.PrevPlanCount
-			cand.PreviousPlanCountKnown = true
-		} else if plan, ok := planMap[key]; ok {
-			cand.PlanCount = plan.PlanCount
-			cand.PlanCountKnown = true
-		}
+		attachPlanChange(&cand, key, planMap)
 
-		prob := calculateProbability(userPercentile, history, config)
+		estimate := ProbEstimate{
+			Probability: calculateProbability(userPercentile, history, config),
+			Method:      methodWeightedHit,
+			DataYears:   len(history),
+		}
+		if config.ProbabilityAlgorithmVersion == ProbabilityAlgorithmVersionV2 {
+			probability, basis, confidence, risks, gate := evaluateProbabilityV2(
+				userPercentile,
+				history,
+				config,
+			)
+			estimate.Probability = probability
+			estimate.ProbabilityAlgorithmVersion = ProbabilityAlgorithmVersionV2
+			estimate.ProbabilityParameterVersion = strOr(
+				config.ProbabilityParameterVersion,
+				ProbabilityParameterVersionV2Default,
+			)
+			estimate.ProbabilityBasis = basis
+			estimate.EstimationConfidence = confidence
+			estimate.DataQualityRisks = risks
+			estimate.StrategyTierGate = gate
+		}
 		results = append(results, CandidateWithProb{
-			Candidate: cand, // 内嵌候选全部字段（UniversityName/MajorGroup/Majors 等）
-			ProbEstimate: ProbEstimate{
-				Probability: prob,
-				Method:      methodWeightedHit,
-				DataYears:   len(history),
-			},
+			Candidate:    cand, // 内嵌候选全部字段（UniversityName/MajorGroup/Majors 等）
+			ProbEstimate: estimate,
 		})
 	}
 	return results
@@ -140,7 +426,7 @@ func categorize(candidates []CandidateWithProb, config RecommendConfig) Recommen
 		case c.Probability < config.StableThreshold:
 			c.Category = CategoryRush
 			result.RushCandidates = append(result.RushCandidates, c)
-		case c.Probability < config.SafeThreshold:
+		case c.Probability < config.SafeThreshold || !safeTierEligible(c):
 			c.Category = CategoryStable
 			result.StableCandidates = append(result.StableCandidates, c)
 		default:
@@ -153,6 +439,14 @@ func categorize(candidates []CandidateWithProb, config RecommendConfig) Recommen
 	result.StableTotal = len(result.StableCandidates)
 	result.SafeTotal = len(result.SafeCandidates)
 	return result
+}
+
+func safeTierEligible(candidate CandidateWithProb) bool {
+	if candidate.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV2 {
+		return true
+	}
+	return candidate.StrategyTierGate != nil &&
+		candidate.StrategyTierGate.SafeTierEligible
 }
 
 // RecommendCandidates 概率计算 + 分档（prob 层主入口，biz 纯函数，§3.2）。

@@ -16224,3 +16224,36 @@ v6 ACTIVE policy。
   装载、草稿保留、真实状态 `NOT_RUN`、契约基线复现和 EvalRun 数据库不可变。
 - 正式数据集与审阅版内容哈希、`git diff --check` 通过；原草稿仍保持
   `PENDING_SIGNOFF`。
+
+## 498. 实现版本化历史估计概率、命中强度与可信度（#136）
+
+**日期与范围**：2026-12-25。完成父规格 #135 的 #136，只改造 `svc-algo`
+历史估计概率与稳拿保底门禁，不接正式报告的冻结/解释链路，也不切换默认生产口径。
+
+### 实现
+
+- 新增显式 `weighted-hit-v2` 与参数版本身份；`configs/algo.yaml` 和代码默认仍为
+  `weighted-hit-v1`，旧请求和旧口径保持原有二元命中及单年 75%、两年 95% 封顶。
+- v2 以 `d = 历史百分位 - 用户百分位` 计算连续命中强度：临界半径 `0.002`
+  半命中，初始带宽 `0.02` 分段线性，超过端点后饱和到 0/1；按历史降序和
+  `0.7` 时效衰减加权，缺失年份不插值，最终只做 1%–99% 全局边界。
+- `EstimateProb` 以兼容新增字段返回原始/最终概率、逐年命中强度与权重、有效/缺失
+  年份、阈值区间、估计可信度、数据质量风险、算法/参数版本和策略分档门禁。
+- 估计可信度只由有效历史年数决定（0/1/2/3 年对应不可估计/低/中/高）；缺失年份和
+  低于 `0.6` 的跨年映射置信度独立列为数据质量风险。
+- v2 单年候选或任一历史年低映射质量候选最高只进入稳档；优化器、保底补齐和草稿
+  风险摘要均不再把它们计入稳拿保底。未知算法版本在优化和草稿接口失败关闭，
+  普通“保档”与“稳拿保底”继续分开计数。
+- 同步 `docs/algorithms.md`、`docs/gap-analysis.md` 与 `GLOSSARY.md`。
+
+### 验证
+
+- `make check test` 通过：sqlc 一致性、全仓构建、vet（含 integration/wireinject）
+  和全部 Go 默认测试通过。
+- `go test -race ./internal/algo/biz ./internal/algo/service -count=1` 通过。
+- 新增公共 gRPC 往返回归，覆盖 `EstimateProb → CheckConstraints →
+  OptimizeWishlist → SummarizeWishlistDraft` 的版本、依据和门禁字段保真。
+- 新增 v2 连续命中单调性、临界边界、单/两年不再封顶、0/1/2/3 年可信度、
+  缺失年份、低映射质量门禁、配置默认选择、未知版本失败关闭及旧默认回归。
+- `make py-check py-test` 通过；未设置 `ALGO_TEST_DSN`，真实 PostgreSQL
+  integration 标签测试未运行。

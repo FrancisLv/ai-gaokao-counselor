@@ -8,13 +8,14 @@ package biz
 
 // UserQuery 用户查询（全局唯一定义，rank/prob 共用）。
 type UserQuery struct {
-	ReleaseID string   // 不可变数据发布清单；所有公开数据查询必须按此过滤
-	Province  string   // 省份：湖南
-	Year      int      // 报考年份（请求传入，如演示 2025）；窗口/计划/候选池均由此推导，见 §3.0
-	Category  string   // 科类：物理类/历史类（对应 DB category 字段，非 track）
-	Batch     string   // 批次：本科批
-	Score     float64  // 高考分数
-	Subjects  []string // 选科组合，如 ["物理", "化学", "生物"]
+	ReleaseID                   string   // 不可变数据发布清单；所有公开数据查询必须按此过滤
+	Province                    string   // 省份：湖南
+	Year                        int      // 报考年份（请求传入，如演示 2025）；窗口/计划/候选池均由此推导，见 §3.0
+	Category                    string   // 科类：物理类/历史类（对应 DB category 字段，非 track）
+	Batch                       string   // 批次：本科批
+	Score                       float64  // 高考分数
+	Subjects                    []string // 选科组合，如 ["物理", "化学", "生物"]
+	ProbabilityAlgorithmVersion string   // 显式概率算法版本；空值使用服务端配置默认
 	// 以下由 rank 模块计算后回填
 	Rank       int     // 位次
 	Percentile float64 // 百分位
@@ -150,10 +151,54 @@ const (
 
 // ProbEstimate 概率估计结果。
 type ProbEstimate struct {
-	Probability float64 // 录取概率，范围 [0.01, 0.99]
-	Method      string  // 计算方法：weighted_hit（加权命中率法）
-	DataYears   int     // 有效数据年数
-	Category    string  // 冲/稳/保（取值见 CategoryRush/CategoryStable/CategorySafe）
+	Probability                 float64           // 历史估计概率，范围 [0.01, 0.99]
+	Method                      string            // 计算方法：weighted_hit（加权命中率法）
+	DataYears                   int               // 有效数据年数
+	Category                    string            // 冲/稳/保（取值见 CategoryRush/CategoryStable/CategorySafe）
+	ProbabilityAlgorithmVersion string            // 新算法显式身份；旧默认路径为空
+	ProbabilityParameterVersion string            // 新算法参数身份
+	ProbabilityBasis            *ProbabilityBasis // 逐年命中强度、原始概率、窗口与阈值依据
+	EstimationConfidence        string            // 不可估计/低/中/高
+	DataQualityRisks            []string          // 独立数据质量风险代码
+	StrategyTierGate            *StrategyTierGate // 保档与稳拿保底证据门禁
+}
+
+// ProbabilityYearBasis 单个有效历史年份的距离感知命中依据。
+type ProbabilityYearBasis struct {
+	Year              int
+	HistoryPercentile float64
+	Difference        float64
+	HitStrength       float64
+	TimeWeight        float64
+	Critical          bool
+	MappingMethod     string
+	MappingConfidence float64
+}
+
+// ProbabilityBasis 历史估计概率的可复算依据。
+type ProbabilityBasis struct {
+	RawProbability       float64
+	Years                []ProbabilityYearBasis
+	ValidYears           []int
+	MissingYears         []int
+	WindowYears          int
+	DecayFactor          float64
+	CriticalMargin       float64
+	HitStrengthBandWidth float64
+	RushThreshold        float64
+	StableThreshold      float64
+	SafeThreshold        float64
+	MinSafeGuardYears    int
+	MinMappingConfidence float64
+	HighConfidenceYears  int
+	ReportYear           int
+}
+
+// StrategyTierGate 策略分档证据门禁；概率阈值仍作为独立条件应用。
+type StrategyTierGate struct {
+	SafeTierEligible  bool
+	SafeGuardEligible bool
+	BlockingReasons   []string
 }
 
 // CandidateWithProb 带概率的候选 = 候选 + 概率（prob 模块输出）。
@@ -194,11 +239,13 @@ type OptimizationReport struct {
 
 // DraftGroupRiskInput 是用户已选专业组的最小风险汇总输入。
 type DraftGroupRiskInput struct {
-	UniversityCode string
-	MajorGroup     string
-	Probability    float64
-	Category       string
-	UtilityScore   *float64
+	UniversityCode              string
+	MajorGroup                  string
+	Probability                 float64
+	Category                    string
+	UtilityScore                *float64
+	ProbabilityAlgorithmVersion string
+	StrategyTierGate            *StrategyTierGate
 }
 
 // WishlistDraftRisk 是专业组级志愿草稿的确定性风险摘要。
@@ -216,12 +263,14 @@ type WishlistDraftRisk struct {
 
 // AuditBasis 全局审计依据（对应 pb.AuditBasis，EstimateProbReply.basis 返回）。
 type AuditBasis struct {
-	UserRank       int     // 用户位次
-	UserPercentile float64 // 用户百分位
-	SampleYears    []int   // 概率窗口样本年份 = [报考年-W, 报考年-1]（不含报考年）
-	Method         string  // weighted_hit
-	Province       string
-	Category       string
+	UserRank                    int     // 用户位次
+	UserPercentile              float64 // 用户百分位
+	SampleYears                 []int   // 概率窗口样本年份 = [报考年-W, 报考年-1]（不含报考年）
+	Method                      string  // weighted_hit
+	Province                    string
+	Category                    string
+	ProbabilityAlgorithmVersion string // 新算法显式身份；旧默认路径为空
+	ProbabilityParameterVersion string
 }
 
 // RejectedCandidate 被硬规则剔除的候选 + 原因（对应 pb.RejectedCandidate）。
@@ -252,16 +301,24 @@ type RecommendResult struct {
 // RecommendConfig 概率估计 + 分档配置（默认值由 conf.Bootstrap.Algo 构造，见 NewRecommendUsecase）。
 type RecommendConfig struct {
 	// 筛选条件
-	WindowYears  int      // 历史窗口年数（默认 3）；概率窗口=[报考年-W, 报考年-1]，不含报考年（§3.0）
-	PreferCities []string // 偏好城市（可选）
+	WindowYears                 int      // 历史窗口年数（默认 3）；概率窗口=[报考年-W, 报考年-1]，不含报考年（§3.0）
+	ReportYear                  int      // 当前报考年，用于计算窗口内缺失年份（由 RecommendUsecase 每请求回填）
+	ProbabilityAlgorithmVersion string   // 当前请求生效的概率算法版本
+	ProbabilityParameterVersion string   // 新算法参数身份
+	PreferCities                []string // 偏好城市（可选）
 	// 注（G9/YAGNI）：原 PreferTiers/ExcludeTiers 已删除（死参）；层次偏好统一走 UserProfile.PreferredTiers（utility 调权）。
 
 	// 分档参数
-	DecayFactor     float64 // 时效衰减（默认 0.7）
-	PlanAdjust      float64 // Deprecated：兼容配置读取，当前不参与概率计算
-	RushThreshold   float64 // 冲阈值（默认 0.2）
-	StableThreshold float64 // 稳阈值（默认 0.5）
-	SafeThreshold   float64 // 保阈值（默认 0.8）
+	DecayFactor          float64 // 时效衰减（默认 0.7）
+	PlanAdjust           float64 // Deprecated：兼容配置读取，当前不参与概率计算
+	RushThreshold        float64 // 冲阈值（默认 0.2）
+	StableThreshold      float64 // 稳阈值（默认 0.5）
+	SafeThreshold        float64 // 保阈值（默认 0.8）
+	CriticalMargin       float64 // 历史线上下临界半命中半径（默认 0.002）
+	HitStrengthBandWidth float64 // 连续命中强度带宽（默认 0.02）
+	MinMappingConfidence float64 // 保档与稳拿保底的最低跨年映射置信度（默认 0.6）
+	MinSafeGuardYears    int     // 保档与稳拿保底最少有效历史年数（默认 2）
+	HighConfidenceYears  int     // 估计可信度达到“高”的有效历史年数（默认 3）
 
 	// 候选池输出控制（用于分档浏览，见 §3.6）
 	PerCategoryLimit int // 每档最多返回数量（默认 0=全量；>0 时截断，一般不用）

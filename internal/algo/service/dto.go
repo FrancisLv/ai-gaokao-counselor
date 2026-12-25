@@ -237,23 +237,170 @@ func fromPbCandidate(c *algov1.Candidate) biz.Candidate {
 // ======== ProbEstimate ========
 
 func toPbProbEstimate(p biz.ProbEstimate) *algov1.ProbEstimate {
-	return &algov1.ProbEstimate{
-		Probability: p.Probability,
-		Method:      p.Method,
-		DataYears:   i32(p.DataYears),
-		Category:    p.Category,
+	pb := &algov1.ProbEstimate{
+		Probability:                 p.Probability,
+		Method:                      p.Method,
+		DataYears:                   i32(p.DataYears),
+		Category:                    p.Category,
+		ProbabilityAlgorithmVersion: p.ProbabilityAlgorithmVersion,
+		ProbabilityParameterVersion: p.ProbabilityParameterVersion,
+		EstimationConfidence:        p.EstimationConfidence,
+		DataQualityRisks:            copyStrSlice(p.DataQualityRisks),
 	}
+	if p.ProbabilityBasis != nil {
+		pb.ProbabilityBasis = toPbProbabilityBasis(*p.ProbabilityBasis)
+	}
+	if p.StrategyTierGate != nil {
+		pb.StrategyTierGate = toPbStrategyTierGate(*p.StrategyTierGate)
+	}
+	return pb
 }
 
 func fromPbProbEstimate(p *algov1.ProbEstimate) biz.ProbEstimate {
 	if p == nil {
 		return biz.ProbEstimate{}
 	}
-	return biz.ProbEstimate{
-		Probability: p.GetProbability(),
-		Method:      p.GetMethod(),
-		DataYears:   toInt(p.GetDataYears()),
-		Category:    p.GetCategory(),
+	result := biz.ProbEstimate{
+		Probability:                 p.GetProbability(),
+		Method:                      p.GetMethod(),
+		DataYears:                   toInt(p.GetDataYears()),
+		Category:                    p.GetCategory(),
+		ProbabilityAlgorithmVersion: p.GetProbabilityAlgorithmVersion(),
+		ProbabilityParameterVersion: p.GetProbabilityParameterVersion(),
+		EstimationConfidence:        p.GetEstimationConfidence(),
+		DataQualityRisks:            copyStrSlice(p.GetDataQualityRisks()),
+	}
+	if p.GetProbabilityBasis() != nil {
+		basis := fromPbProbabilityBasis(p.GetProbabilityBasis())
+		result.ProbabilityBasis = &basis
+	}
+	if p.GetStrategyTierGate() != nil {
+		gate := fromPbStrategyTierGate(p.GetStrategyTierGate())
+		result.StrategyTierGate = &gate
+	}
+	return result
+}
+
+func toPbProbabilityYearBasis(year biz.ProbabilityYearBasis) *algov1.ProbabilityYearBasis {
+	return &algov1.ProbabilityYearBasis{
+		Year:              i32(year.Year),
+		HistoryPercentile: year.HistoryPercentile,
+		Difference:        year.Difference,
+		HitStrength:       year.HitStrength,
+		TimeWeight:        year.TimeWeight,
+		Critical:          year.Critical,
+		MappingMethod:     year.MappingMethod,
+		MappingConfidence: year.MappingConfidence,
+	}
+}
+
+func fromPbProbabilityYearBasis(year *algov1.ProbabilityYearBasis) biz.ProbabilityYearBasis {
+	if year == nil {
+		return biz.ProbabilityYearBasis{}
+	}
+	return biz.ProbabilityYearBasis{
+		Year:              toInt(year.GetYear()),
+		HistoryPercentile: year.GetHistoryPercentile(),
+		Difference:        year.GetDifference(),
+		HitStrength:       year.GetHitStrength(),
+		TimeWeight:        year.GetTimeWeight(),
+		Critical:          year.GetCritical(),
+		MappingMethod:     year.GetMappingMethod(),
+		MappingConfidence: year.GetMappingConfidence(),
+	}
+}
+
+func toPbProbabilityBasis(basis biz.ProbabilityBasis) *algov1.ProbabilityBasis {
+	pb := &algov1.ProbabilityBasis{
+		RawProbability:       basis.RawProbability,
+		WindowYears:          i32(basis.WindowYears),
+		DecayFactor:          basis.DecayFactor,
+		CriticalMargin:       basis.CriticalMargin,
+		HitStrengthBandWidth: basis.HitStrengthBandWidth,
+		RushThreshold:        basis.RushThreshold,
+		StableThreshold:      basis.StableThreshold,
+		SafeThreshold:        basis.SafeThreshold,
+		MinSafeGuardYears:    i32(basis.MinSafeGuardYears),
+		MinMappingConfidence: basis.MinMappingConfidence,
+		HighConfidenceYears:  i32(basis.HighConfidenceYears),
+		ReportYear:           i32(basis.ReportYear),
+	}
+	if len(basis.Years) > 0 {
+		pb.Years = make([]*algov1.ProbabilityYearBasis, 0, len(basis.Years))
+		for _, year := range basis.Years {
+			pb.Years = append(pb.Years, toPbProbabilityYearBasis(year))
+		}
+	}
+	if len(basis.ValidYears) > 0 {
+		pb.ValidYears = make([]int32, 0, len(basis.ValidYears))
+		for _, year := range basis.ValidYears {
+			pb.ValidYears = append(pb.ValidYears, i32(year))
+		}
+	}
+	if len(basis.MissingYears) > 0 {
+		pb.MissingYears = make([]int32, 0, len(basis.MissingYears))
+		for _, year := range basis.MissingYears {
+			pb.MissingYears = append(pb.MissingYears, i32(year))
+		}
+	}
+	return pb
+}
+
+func fromPbProbabilityBasis(basis *algov1.ProbabilityBasis) biz.ProbabilityBasis {
+	if basis == nil {
+		return biz.ProbabilityBasis{}
+	}
+	result := biz.ProbabilityBasis{
+		RawProbability:       basis.GetRawProbability(),
+		WindowYears:          toInt(basis.GetWindowYears()),
+		DecayFactor:          basis.GetDecayFactor(),
+		CriticalMargin:       basis.GetCriticalMargin(),
+		HitStrengthBandWidth: basis.GetHitStrengthBandWidth(),
+		RushThreshold:        basis.GetRushThreshold(),
+		StableThreshold:      basis.GetStableThreshold(),
+		SafeThreshold:        basis.GetSafeThreshold(),
+		MinSafeGuardYears:    toInt(basis.GetMinSafeGuardYears()),
+		MinMappingConfidence: basis.GetMinMappingConfidence(),
+		HighConfidenceYears:  toInt(basis.GetHighConfidenceYears()),
+		ReportYear:           toInt(basis.GetReportYear()),
+	}
+	if years := basis.GetYears(); len(years) > 0 {
+		result.Years = make([]biz.ProbabilityYearBasis, 0, len(years))
+		for _, year := range years {
+			result.Years = append(result.Years, fromPbProbabilityYearBasis(year))
+		}
+	}
+	if years := basis.GetValidYears(); len(years) > 0 {
+		result.ValidYears = make([]int, 0, len(years))
+		for _, year := range years {
+			result.ValidYears = append(result.ValidYears, toInt(year))
+		}
+	}
+	if years := basis.GetMissingYears(); len(years) > 0 {
+		result.MissingYears = make([]int, 0, len(years))
+		for _, year := range years {
+			result.MissingYears = append(result.MissingYears, toInt(year))
+		}
+	}
+	return result
+}
+
+func toPbStrategyTierGate(gate biz.StrategyTierGate) *algov1.StrategyTierGate {
+	return &algov1.StrategyTierGate{
+		SafeTierEligible:  gate.SafeTierEligible,
+		SafeGuardEligible: gate.SafeGuardEligible,
+		BlockingReasons:   copyStrSlice(gate.BlockingReasons),
+	}
+}
+
+func fromPbStrategyTierGate(gate *algov1.StrategyTierGate) biz.StrategyTierGate {
+	if gate == nil {
+		return biz.StrategyTierGate{}
+	}
+	return biz.StrategyTierGate{
+		SafeTierEligible:  gate.GetSafeTierEligible(),
+		SafeGuardEligible: gate.GetSafeGuardEligible(),
+		BlockingReasons:   copyStrSlice(gate.GetBlockingReasons()),
 	}
 }
 
@@ -447,14 +594,19 @@ func fromPbDraftGroupRiskInputs(
 			continue
 		}
 		item := biz.DraftGroupRiskInput{
-			UniversityCode: group.GetUniversityCode(),
-			MajorGroup:     group.GetMajorGroup(),
-			Probability:    group.GetProbability(),
-			Category:       group.GetCategory(),
+			UniversityCode:              group.GetUniversityCode(),
+			MajorGroup:                  group.GetMajorGroup(),
+			Probability:                 group.GetProbability(),
+			Category:                    group.GetCategory(),
+			ProbabilityAlgorithmVersion: group.GetProbabilityAlgorithmVersion(),
 		}
 		if group.UtilityScore != nil {
 			value := group.GetUtilityScore()
 			item.UtilityScore = &value
+		}
+		if group.GetStrategyTierGate() != nil {
+			gate := fromPbStrategyTierGate(group.GetStrategyTierGate())
+			item.StrategyTierGate = &gate
 		}
 		result = append(result, item)
 	}
@@ -483,11 +635,13 @@ func toPbWishlistDraftRisk(r biz.WishlistDraftRisk) *algov1.WishlistDraftRisk {
 
 func toPbAuditBasis(b biz.AuditBasis) *algov1.AuditBasis {
 	pb := &algov1.AuditBasis{
-		UserRank:       i32(b.UserRank),
-		UserPercentile: b.UserPercentile,
-		Method:         b.Method,
-		Province:       b.Province,
-		Category:       b.Category,
+		UserRank:                    i32(b.UserRank),
+		UserPercentile:              b.UserPercentile,
+		Method:                      b.Method,
+		Province:                    b.Province,
+		Category:                    b.Category,
+		ProbabilityAlgorithmVersion: b.ProbabilityAlgorithmVersion,
+		ProbabilityParameterVersion: b.ProbabilityParameterVersion,
 	}
 	if len(b.SampleYears) > 0 {
 		pb.SampleYears = make([]int32, 0, len(b.SampleYears))

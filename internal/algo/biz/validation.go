@@ -66,6 +66,9 @@ func validateCandidates(candidates []CandidateWithProb, requireProb bool) error 
 		if !requireProb {
 			continue
 		}
+		if !supportedProbabilityAlgorithmVersion(c.ProbabilityAlgorithmVersion) {
+			return errs.ErrInvalidCandidate
+		}
 		if !finite(c.Probability) {
 			return errs.ErrInvalidProbability
 		}
@@ -88,6 +91,10 @@ func ValidateConfig(bc *conf.Bootstrap) error {
 	o := defaultOptimizeParams(bc)
 	u := defaultUtilityConfig(bc)
 	bad := func(field string) error { return fmt.Errorf("%w: %s", errs.ErrInvalidConfig, field) }
+	if r.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV1 &&
+		r.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV2 {
+		return bad("probability_algorithm_version")
+	}
 	if r.WindowYears < 1 || r.WindowYears > 100 {
 		return bad("window_years")
 	}
@@ -99,6 +106,19 @@ func ValidateConfig(bc *conf.Bootstrap) error {
 	}
 	if !finite(r.RushThreshold) || !finite(r.StableThreshold) || !finite(r.SafeThreshold) || r.RushThreshold < .01 || r.RushThreshold >= r.StableThreshold || r.StableThreshold >= r.SafeThreshold || r.SafeThreshold > .99 {
 		return bad("thresholds")
+	}
+	if !finite(r.CriticalMargin) || r.CriticalMargin <= 0 ||
+		!finite(r.HitStrengthBandWidth) || r.HitStrengthBandWidth <= r.CriticalMargin {
+		return bad("hit_strength_band_width")
+	}
+	if !finite(r.MinMappingConfidence) || r.MinMappingConfidence <= 0 || r.MinMappingConfidence > 1 {
+		return bad("min_mapping_confidence")
+	}
+	if r.MinSafeGuardYears < 1 || r.MinSafeGuardYears > r.WindowYears {
+		return bad("min_safe_guard_years")
+	}
+	if r.HighConfidenceYears < r.MinSafeGuardYears || r.HighConfidenceYears > r.WindowYears {
+		return bad("high_confidence_years")
 	}
 	if r.PerCategoryLimit != 0 {
 		return bad("per_category_limit: 当前仅支持全量")
