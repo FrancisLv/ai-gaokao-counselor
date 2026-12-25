@@ -16332,3 +16332,60 @@ v6 ACTIVE policy。
 - `npm --prefix frontend run build`：`vue-tsc -b` 与 Vite 生产构建通过。
 - Playwright：`rule-set-view-layout.spec.ts` 3 项、`conversation-flow.spec.ts`
   7 项全部通过。
+
+## 501. 建立概率与解释的版本化评测及签核证据（#139）
+
+**日期与范围**：2026-12-25。完成父规格 #135 的 #139：为
+`weighted-hit-v2`、策略分档门禁和有用解释建立版本化 golden set、自动门禁与
+不可变评测产物。既有已签核 `report-explain-hunan-2025-v0.1.0` 未改写；未切换
+生产默认算法，未调用真实模型供应商。
+
+### 实现
+
+- 新增 `data/golden/history-probability-hunan-2025-v0.1.0-draft/`：
+  `cases.jsonl` 9 条固定输入覆盖单年远高于线、单年刚过线、临界、两年、三年、
+  缺年、低跨层映射质量、1% 下界和 0 年不可估计；`cohort.json` 固定 24 个候选
+  用于 v1/v2 分布与档位变化比较。manifest 绑定 `weighted-hit-v2`、
+  `weighted-hit-v2-defaults`、参数、`20% / 50% / 80%` 阈值与文件哈希，
+  保持 `owner_status=PENDING_SIGNOFF`。
+- 新增 `internal/algo/goldeneval` 与 `cmd/history-probability-eval`：
+  经 `svc-algo.EstimateProb` 公共入口验证命中强度/概率单调性、1%–99% 边界、
+  0/1/2/3 年可信度映射、单年与低映射保档/稳拿保底门禁、`weighted-hit-v1`
+  旧行为兼容；输出分布、档位变化和门禁代码，并拒绝覆盖不同内容的产物。
+- 分布门禁会拒绝单年候选进入保档、至少 4 个单年候选概率区分度低于 50%，
+  以及任一至少 4 个候选的档内概率区分度低于 50%。固定 cohort 的 v1 对照会
+  暴露单年概率集中到 `0.75` 与稳档差异被压缩；v2 无偏移 finding。
+- 新增 `data/golden/report-explain-hunan-2025-v0.2.0-draft/`：11 条
+  （10 条质量样本、1 条报告外澄清），绑定 answer Prompt v3 与
+  `weighted-hit-v2` 依据，覆盖分档阈值、概率依据、估计可信度、相邻档解释、
+  重复前缀、长度、免责声明次数和旧报告缺依据提示。`owner_status=PENDING_SIGNOFF`，
+  真实模型状态文件明确为 `NOT_RUN`。
+- `report_explain_eval.py` 以兼容方式支持 `evaluation_contract_version=v2`：
+  新输出 schema 为 `report-explain-eval-run-v2`，答案质量作为硬门禁并新增
+  通过率、长度/重复前缀/免责声明失败数、旧报告提示通过数；旧 v0.1 schema 与
+  已签核契约基线保持不变。
+- 同步更新 `docs/specs/history-probability-evaluation.md`、
+  `docs/specs/report-explain-evaluation.md`、`docs/algorithms.md`、
+  `docs/gap-analysis.md`、`docs/development-guide.md` 与 `data/golden/README.md`。
+
+### 验证
+
+- `make history-probability-eval`：9/9 case 通过、`hard_gate=PASS`、
+  `release_gate=BLOCKED_PENDING_SIGNOFF`、`authoritative_quality=false`；
+  v1→v2 识别 2 条真实档位变化，v2 分布门禁 0 失败，v1 对照暴露 2 条集中/压缩
+  finding。
+- `make report-explain-v2-eval`：11 条契约 case 通过、10 条答案质量样本
+  `answer_quality_pass_rate=1.0`、`hard_gate=PASS`、
+  `release_gate=BLOCKED_CONTRACT_ONLY`、`authoritative_quality=false`。
+- `make py-check py-test PY=...`：orchestrator 594 项（298 项因未设置测试 DSN
+  跳过）、scripts 771 项（37 项跳过）全部通过。
+- `make build check test SQLC=...`：sqlc 一致性、全仓构建、vet、wireinject 与
+  全部 Go 测试通过；`cmd/history-probability-eval` 与 `internal/algo/goldeneval`
+  均在默认 Go 测试中。
+
+### 尚未执行
+
+- 历史概率与解释 v0.2 数据集仍需 Francis 审阅签核；签核前不得切换默认算法或
+  宣称正式质量通过。
+- 真实模型基线仍需在签核版本、授权 release、模型凭据、预算与人工逐条审阅
+  齐备后独立执行；当前状态为 `NOT_RUN`，契约 fixture 不替代真实模型质量。

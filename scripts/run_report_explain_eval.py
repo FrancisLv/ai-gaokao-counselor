@@ -47,7 +47,7 @@ SOURCE_FILES = (
 
 def parse_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(
-        description="运行报告解释 50 例版本化评测集"
+        description="运行报告解释版本化评测集"
     )
     parser.add_argument(
         "--dataset",

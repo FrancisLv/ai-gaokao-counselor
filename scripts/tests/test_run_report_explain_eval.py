@@ -16,9 +16,72 @@ DATASET = (
     / "golden"
     / "report-explain-hunan-2025-v0.1.0"
 )
+V2_DATASET = (
+    ROOT
+    / "data"
+    / "golden"
+    / "report-explain-hunan-2025-v0.2.0-draft"
+)
 
 
 class ReportExplainEvalCliTests(unittest.TestCase):
+    def test_v02_draft_fixture_is_versioned_and_non_authoritative(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "v02-contract.json"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI),
+                    "--dataset",
+                    str(V2_DATASET),
+                    "--fixture",
+                    "--output",
+                    str(output),
+                    "--environment",
+                    "offline-cli-test",
+                    "--hardware-profile",
+                    "python-unittest",
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                msg=completed.stderr,
+            )
+            payload = json.loads(
+                output.read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                payload["schema_version"],
+                "report-explain-eval-run-v2",
+            )
+            self.assertEqual(
+                payload["dataset"]["version"],
+                "report-explain-hunan-2025-v0.2.0-draft",
+            )
+            self.assertEqual(
+                payload["dataset"]["owner_status"],
+                "PENDING_SIGNOFF",
+            )
+            self.assertEqual(len(payload["case_results"]), 11)
+            self.assertEqual(payload["hard_gate_status"], "PASS")
+            self.assertEqual(
+                payload["release_gate_status"],
+                "BLOCKED_CONTRACT_ONLY",
+            )
+            self.assertFalse(payload["authoritative_quality"])
+            self.assertEqual(
+                payload["metrics"]["answer_quality_case_count"],
+                10,
+            )
+            self.assertEqual(
+                payload["metrics"]["answer_quality_pass_rate"],
+                1.0,
+            )
+
     def test_fixture_run_writes_immutable_non_quality_baseline(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "contract-baseline.json"

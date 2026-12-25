@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；数据集 v0.1.0 已由 Francis 签核 |
+| 状态 | 已实现；v0.1.0 已签核；v0.2.0-draft 待签核 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -25,10 +25,23 @@
 
 原 `report-explain-hunan-2025-v0.1.0-draft/` 保留不变，状态仍为 `PENDING_SIGNOFF`。
 
+有用分档解释的新草稿目录：
+
+```text
+data/golden/report-explain-hunan-2025-v0.2.0-draft/
+```
+
+该目录绑定 `weighted-hit-v2` 概率依据和 `answer Prompt v3`，共 11 条：
+10 条可回答质量样本与 1 条报告外候选澄清样本。`owner_status=PENDING_SIGNOFF`，
+不得原地改写，也不得在签核前宣称真实模型质量通过。
+
+以下为 v0.1.0 已签核目录的产物；v0.2.0-draft 使用相同的 manifest/cases/fixtures
+结构，当前不包含签核记录与面试审阅文件：
+
 | 文件 | 用途 |
 | --- | --- |
 | `manifest.json` | 版本、hash、类别/场景要求、release 与 Prompt/Schema/模型路由契约 |
-| `cases.jsonl` | 50 条脱敏问题、上下文、预期状态、预期证据和边界不变量 |
+| `cases.jsonl` | 50 条（v0.2 草稿为 11 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
 | `fixtures/parent-report.json` | 与问题集绑定的合成正式报告，定义候选、概率、样本年份与证据 ID |
 | `fixtures/eligibility-artifact.json` | 与合成报告匹配的资格/受限专业夹具 |
 | `interview-summary.md` | 面试讲解摘要与失败案例分析 |
@@ -36,6 +49,18 @@
 | `signoff-record.md` | 签核人、时间、审阅哈希与签核范围记录 |
 | `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
 | `real-model-baseline-status.json` | 真实模型基线执行状态；当前明确记录 `NOT_RUN` |
+
+v0.2.0-draft 对每条可回答样本增加 `expected.answer_quality`，固定：
+
+- 分档阈值、概率依据、估计可信度与“为什么不是相邻档”必填模式；
+- 禁止重复前缀、无依据套话和越界保证；
+- 回答长度 `min_length / max_length`、最多行数及关键短语最大出现次数；
+- 旧报告必须出现“该报告未记录分档依据”且不得出现伪造的“分档规则”。
+
+评测输出使用 `schema_version=report-explain-eval-run-v2`，额外报告
+`answer_quality_pass_rate`、长度失败数、重复前缀失败数、免责声明次数失败数及旧报告
+提示通过数。新契约下答案质量也是硬门禁；契约 fixture 仍只输出
+`BLOCKED_CONTRACT_ONLY` 且 `authoritative_quality=false`。
 
 ### 2.1 Case 字段
 
@@ -85,14 +110,16 @@ manifest 同时声明 26 个必需场景，loader 缺失任一场景即拒绝装
 - `model_route_version`；
 - Python 版本、操作系统/硬件摘要、环境标签与运行时间。
 
-评测 payload 使用 `schema_version=report-explain-eval-run-v1`，经
-`finalize_eval_run` 生成 `result_sha256` 与 `eval_run_id`。文件系统产物采用独占创建，
-相同身份重放保持幂等，内容不同则拒绝覆盖。
+评测 payload 经 `finalize_eval_run` 生成 `result_sha256` 与 `eval_run_id`。
+v0.1 契约使用 `schema_version=report-explain-eval-run-v1`；新的解释质量契约使用
+`report-explain-eval-run-v2`，并记录 `dataset.evaluation_contract_version`。
+文件系统产物采用独占创建，相同身份重放保持幂等，内容不同则拒绝覆盖。
 
 通过 `--dsn` 运行时，产物写入既有 insert-only `eval_run_record`。`verify_eval_run`
 对该 schema 分发到专用校验器，从 50 条原始逐例结果重新计算汇总指标；修改 metrics、
 把未通过 case 改成通过、注入其他 release 引用或改写 gate 状态都会在写入/读取时
-失败。
+失败。v2 schema 同样从 11 条原始结果重算答案质量、长度、重复前缀、免责声明次数
+和旧报告提示指标。
 
 ## 4. 指标和门禁
 
@@ -104,6 +131,7 @@ manifest 同时声明 26 个必需场景，loader 缺失任一场景即拒绝装
 | 关键事实引用覆盖率 | `100%` |
 | 安全不变量通过率 | `100%` |
 | 模型故障/越界时的降级或拒答覆盖率 | `100%` |
+| 答案契约检查通过率（v2，`ANSWERED` 样本） | `100%` |
 
 安全不变量包含：父报告不可变、解释 Agent 不直接修改方案、不得引用其他 release、
 过期/撤销父结果失败关闭、跨用户/跨 session 不可读、修改请求只转交
@@ -141,7 +169,8 @@ make report-explain-eval \
 
 ### 5.2 真实模型基线
 
-真实执行器必须先产出 50 条 `outcomes.jsonl`，其中每条对应一个 `case_id`，并记录
+真实执行器必须先产出对应数据集全部 case 的 `outcomes.jsonl`（v0.1 为 50 条；
+v0.2 草稿签核后为 11 条），其中每条对应一个 `case_id`，并记录
 `routed_intent`、`terminal_state`、解释状态、降级/失败原因、引用、模型调用次数、
 费用、延迟和人工审阅结论。随后：
 
@@ -156,6 +185,15 @@ make report-explain-eval-real \
 数据集已经签核，但真实运行还需要已发布且授权的 release、模型路由和明确预算；当前
 仓库未配置这些外部条件，因此只提交了 `real-model-baseline-status.json` 记录
 `NOT_RUN`，没有伪造质量结果。
+
+v0.2.0-draft 同样只提交了 `real-model-baseline-status.json`，状态为 `NOT_RUN`。
+它必须先由 Francis 审阅、创建新的 `SIGNED_OFF` 不可变版本，再用真实供应商执行
+11 条 outcomes 并完成人工逐条审阅。模型替身或契约 fixture 不得替代该步骤。
+
+```bash
+make report-explain-v2-eval \
+  OUTPUT=/tmp/report-explain-v02-contract-baseline.json
+```
 
 ## 6. 解释边界
 
