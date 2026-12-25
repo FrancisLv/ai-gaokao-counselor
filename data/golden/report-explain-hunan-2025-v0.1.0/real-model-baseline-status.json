@@ -1,0 +1,41 @@
+{
+  "schema_version": "report-explain-real-baseline-status-v1",
+  "execution_mode": "REAL_MODEL",
+  "status": "NOT_RUN",
+  "dataset": {
+    "version": "report-explain-hunan-2025-v0.1.0",
+    "sha256": "f8809efcb9225eb5b28df811342b705caf5a3ca63c48400229b2c0d3fbc2fa4a",
+    "case_count": 50,
+    "owner_status": "SIGNED_OFF",
+    "signed_off_at": "2026-12-25T10:56:06+08:00",
+    "fixtures": {
+      "parent_report_sha256": "6f49af539e0fae765044f7867a773bbfa36a49a18de17d63f13b9ca1969efb05",
+      "eligibility_artifact_sha256": "7d306691474af2693b257c710a40a8fc88b8e843b9e35fce078ec7ee06ae0a41"
+    }
+  },
+  "release_id": "rel_report_explain_eval_fixture_v1",
+  "contract": {
+    "plan_prompt_key": "m5b_report_explain_plan",
+    "plan_prompt_version": "v4",
+    "answer_prompt_key": "m5b_report_explain_answer",
+    "answer_prompt_version": "v2",
+    "plan_schema_key": "m5b_report_explain_plan_v1",
+    "plan_schema_version": "v3",
+    "answer_schema_key": "m5b_report_explain_answer_v1",
+    "answer_schema_version": "v1",
+    "model_route_version": "report-explain-deepseek-v1"
+  },
+  "reason": "数据集已由 Francis 签字，但当前工作树仍未配置授权发布 release、真实模型路由密钥和明确预算，也未执行真实模型质量审阅；不得用确定性模型替身冒充真实语义质量。",
+  "required_before_run": [
+    "已发布且授权的 release 与 report_explain Prompt/Schema/模型路由",
+    "LLM Gateway 真实模型凭据和明确费用预算",
+    "50 条真实执行 outcomes.jsonl",
+    "人工逐条审阅可回答样本"
+  ],
+  "reproduction_command": "make report-explain-eval-real OUTCOMES=/path/to/outcomes.jsonl OUTPUT=/tmp/report-explain-real-baseline.json DSN=postgresql://...",
+  "claim_limits": [
+    "本文件不包含真实模型指标",
+    "真实基线不构成零幻觉保证",
+    "真实基线不替代完整 V1_FORMAL 验收"
+  ]
+}

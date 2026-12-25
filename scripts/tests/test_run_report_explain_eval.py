@@ -14,7 +14,7 @@ DATASET = (
     ROOT
     / "data"
     / "golden"
-    / "report-explain-hunan-2025-v0.1.0-draft"
+    / "report-explain-hunan-2025-v0.1.0"
 )
 
 
@@ -25,8 +25,6 @@ class ReportExplainEvalCliTests(unittest.TestCase):
             args = [
                 sys.executable,
                 str(CLI),
-                "--dataset",
-                str(DATASET),
                 "--fixture",
                 "--output",
                 str(output),
@@ -56,6 +54,10 @@ class ReportExplainEvalCliTests(unittest.TestCase):
             self.assertEqual(
                 payload["execution"]["execution_mode"],
                 "CONTRACT_STUB",
+            )
+            self.assertEqual(
+                payload["dataset"]["version"],
+                "report-explain-hunan-2025-v0.1.0",
             )
             self.assertEqual(
                 payload["hard_gate_status"],
@@ -96,7 +98,7 @@ class ReportExplainEvalCliTests(unittest.TestCase):
                 tampered.stderr.lower(),
             )
 
-    def test_outcomes_mode_evaluates_real_baseline_without_signoff(self):
+    def test_outcomes_mode_applies_hard_gate(self):
         from dataclasses import replace
 
         sys.path.insert(0, str(ROOT / "services" / "orchestrator"))

@@ -34,7 +34,7 @@ DEFAULT_DATASET = (
     ROOT
     / "data"
     / "golden"
-    / "report-explain-hunan-2025-v0.1.0-draft"
+    / "report-explain-hunan-2025-v0.1.0"
 )
 SOURCE_FILES = (
     "services/orchestrator/app/run_lifecycle/report_explain_agent.py",

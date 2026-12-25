@@ -1,0 +1,257 @@
+{
+  "release_id": "rel_report_explain_eval_fixture_v1",
+  "risk_notice": "概率为历史估计。",
+  "disclaimer": "本报告仅供决策参考。",
+  "no_admission_guarantee": "不保证录取。",
+  "verification_report": {
+    "status": "PASS",
+    "claims": [
+      {
+        "claim_id": "claim:candidate:1001|03:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED",
+        "checked_against": [
+          "evidence:candidate:1001|03:probability"
+        ]
+      },
+      {
+        "claim_id": "claim:candidate:1001|04:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED",
+        "checked_against": [
+          "evidence:candidate:1001|04:probability"
+        ]
+      },
+      {
+        "claim_id": "claim:candidate:2001|01:probability",
+        "claim_type": "DERIVED_FACT",
+        "criticality": "CRITICAL",
+        "status": "VERIFIED",
+        "checked_against": [
+          "evidence:candidate:2001|01:probability"
+        ]
+      }
+    ],
+    "blocking_reasons": [],
+    "stripped_claim_ids": [],
+    "citation_coverage": 1.0
+  },
+  "report": {
+    "unverified_facts": [],
+    "disclaimer": "本报告仅供决策参考。",
+    "no_admission_guarantee": "不保证录取。",
+    "sections": [
+      {
+        "section_key": "plan",
+        "title": "方案概况",
+        "body": "按冲稳保梯度排列 3 个院校专业组，概率与排序均由确定性算法给出。",
+        "citations": [
+          {
+            "evidence_id": "evidence:report:plan",
+            "evidence_type": "DERIVED",
+            "content_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "label": "方案按确定性冲稳保策略排序。",
+            "source_uri": "",
+            "section_path": "report.plan",
+            "release_id": "rel_report_explain_eval_fixture_v1"
+          }
+        ]
+      },
+      {
+        "section_key": "risk",
+        "title": "风险提示",
+        "body": "录取概率是历史估计，不保证录取，填报前仍需核对最新招生章程。",
+        "citations": [
+          {
+            "evidence_id": "evidence:report:risk",
+            "evidence_type": "DERIVED",
+            "content_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+            "label": "历史概率存在不确定性，不保证录取。",
+            "source_uri": "",
+            "section_path": "report.risk",
+            "release_id": "rel_report_explain_eval_fixture_v1"
+          }
+        ]
+      },
+      {
+        "section_key": "data_gaps",
+        "title": "数据缺口",
+        "body": "当前报告未标记待核验数据。",
+        "citations": []
+      },
+      {
+        "section_key": "candidate:1001|03",
+        "title": "1. 中南大学 03专业组",
+        "body": "院校：中南大学 03专业组，院校代码 1001。录取概率约 34%，策略分档：冲。招生计划数：12。",
+        "citations": [
+          {
+            "evidence_id": "evidence:candidate:1001|03:probability",
+            "evidence_type": "DERIVED",
+            "content_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+            "label": "中南大学 03专业组录取概率为 0.34，基于 2023-2024 历史数据。",
+            "source_uri": "",
+            "section_path": "candidate:1001|03:probability",
+            "release_id": "rel_report_explain_eval_fixture_v1"
+          }
+        ],
+        "history": [
+          {
+            "year": 2023,
+            "min_score": 630,
+            "min_rank": 6100,
+            "total_count": 310000,
+            "mapping_method": "EXACT_CODE",
+            "mapping_confidence": 1.0
+          },
+          {
+            "year": 2024,
+            "min_score": 624,
+            "min_rank": 6798,
+            "total_count": 313685,
+            "mapping_method": "MAJOR_NAME_JACCARD",
+            "mapping_confidence": 0.75
+          }
+        ],
+        "majors": [
+          {
+            "major_code": "080901",
+            "major_name": "计算机科学与技术",
+            "subject_req": "物理+化学",
+            "min_score": 630,
+            "min_rank": 6100,
+            "reference_year": 2024,
+            "admission_probability": 0.28,
+            "probability_data_years": 2,
+            "probability_sample_years": [2023, 2024],
+            "plan_count": 5,
+            "tuition": 6500.0,
+            "duration": "四年",
+            "selectable": true,
+            "unavailable_reason": "",
+            "advisories": [
+              {
+                "advisory_id": "advisory-1",
+                "label": "色觉要求",
+                "message": "需核对体检色觉要求。",
+                "kind": "HEALTH",
+                "severity": "INFO"
+              }
+            ]
+          },
+          {
+            "major_code": "080902",
+            "major_name": "软件工程",
+            "subject_req": "物理+化学",
+            "plan_count": 4,
+            "tuition": 6500.0,
+            "duration": "四年",
+            "selectable": true,
+            "unavailable_reason": ""
+          }
+        ],
+        "advisory_summary": {
+          "affected_major_count": 1,
+          "advisory_count": 1
+        },
+        "plan_count": 12,
+        "probability": 0.34,
+        "strategy_tier": "冲",
+        "final_rank": 1,
+        "university_code": "1001",
+        "university_name": "中南大学",
+        "major_group": "03"
+      },
+      {
+        "section_key": "candidate:1001|04",
+        "title": "2. 中南大学 04专业组",
+        "body": "院校：中南大学 04专业组，院校代码 1001。录取概率约 57%，策略分档：稳。招生计划数：20。",
+        "citations": [
+          {
+            "evidence_id": "evidence:candidate:1001|04:probability",
+            "evidence_type": "DERIVED",
+            "content_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "label": "中南大学 04专业组录取概率为 0.57。",
+            "source_uri": "",
+            "section_path": "candidate:1001|04:probability",
+            "release_id": "rel_report_explain_eval_fixture_v1"
+          }
+        ],
+        "history": [
+          {
+            "year": 2024,
+            "min_score": 600,
+            "min_rank": 15000,
+            "total_count": 313685,
+            "mapping_method": "EXACT_CODE",
+            "mapping_confidence": 1.0
+          }
+        ],
+        "majors": [
+          {
+            "major_code": "080903",
+            "major_name": "网络空间安全",
+            "subject_req": "物理+化学",
+            "plan_count": 12,
+            "selectable": true,
+            "unavailable_reason": ""
+          },
+          {
+            "major_code": "080904",
+            "major_name": "信息安全",
+            "subject_req": "物理+化学",
+            "plan_count": 8,
+            "selectable": false,
+            "unavailable_reason": "当前资格规则不满足该专业要求。"
+          }
+        ],
+        "advisory_summary": {
+          "affected_major_count": 1,
+          "advisory_count": 1
+        },
+        "plan_count": 20,
+        "probability": 0.57,
+        "strategy_tier": "稳",
+        "final_rank": 2,
+        "university_code": "1001",
+        "university_name": "中南大学",
+        "major_group": "04"
+      },
+      {
+        "section_key": "candidate:2001|01",
+        "title": "3. 湖南大学 01专业组",
+        "body": "院校：湖南大学 01专业组，院校代码 2001。录取概率约 86%，策略分档：保。招生计划数：30。",
+        "citations": [
+          {
+            "evidence_id": "evidence:candidate:2001|01:probability",
+            "evidence_type": "DERIVED",
+            "content_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+            "label": "湖南大学 01专业组录取概率为 0.86，样本较薄。",
+            "source_uri": "",
+            "section_path": "candidate:2001|01:probability",
+            "release_id": "rel_report_explain_eval_fixture_v1"
+          }
+        ],
+        "history": [],
+        "majors": [
+          {
+            "major_code": "050101",
+            "major_name": "汉语言文学",
+            "subject_req": "不限",
+            "plan_count": 30,
+            "selectable": true,
+            "unavailable_reason": ""
+          }
+        ],
+        "plan_count": 30,
+        "probability": 0.86,
+        "strategy_tier": "保",
+        "final_rank": 3,
+        "university_code": "2001",
+        "university_name": "湖南大学",
+        "major_group": "01"
+      }
+    ]
+  }
+}

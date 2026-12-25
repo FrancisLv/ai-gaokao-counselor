@@ -8,16 +8,25 @@ from run_lifecycle_support import RunLifecyclePostgresTest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DATASET_DIR = (
+REPO_DATASET_ROOT = (
     REPO_ROOT
     / "data"
     / "golden"
+)
+DRAFT_DATASET_DIR = (
+    REPO_DATASET_ROOT
     / "report-explain-hunan-2025-v0.1.0-draft"
+)
+DATASET_DIR = (
+    REPO_DATASET_ROOT
+    / "report-explain-hunan-2025-v0.1.0"
 )
 
 
 class ReportExplainEvalDatasetTests(unittest.TestCase):
-    def test_loads_versioned_fifty_case_human_review_draft(self):
+    def test_loads_signed_versioned_fifty_case_dataset(self):
+        import hashlib
+
         from eval.report_explain_eval import (
             load_report_explain_eval_dataset,
         )
@@ -26,14 +35,35 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
 
         self.assertEqual(
             dataset.manifest["dataset_version"],
-            "report-explain-hunan-2025-v0.1.0-draft",
+            "report-explain-hunan-2025-v0.1.0",
         )
         self.assertEqual(dataset.manifest["case_count"], 50)
         self.assertEqual(len(dataset.cases), 50)
         self.assertTrue(dataset.manifest["immutable"])
         self.assertEqual(
             dataset.manifest["owner_status"],
-            "PENDING_SIGNOFF",
+            "SIGNED_OFF",
+        )
+        self.assertEqual(dataset.manifest["owner"], "Francis")
+        self.assertTrue(dataset.manifest["signed_off_at"])
+        self.assertTrue(dataset.is_authoritative_quality)
+        review_hash = hashlib.sha256(
+            (
+                DATASET_DIR / "review-questions-zh.md"
+            ).read_bytes()
+        ).hexdigest()
+        self.assertEqual(
+            dataset.manifest["review_sha256"],
+            review_hash,
+        )
+        signoff_hash = hashlib.sha256(
+            (
+                DATASET_DIR / "signoff-record.md"
+            ).read_bytes()
+        ).hexdigest()
+        self.assertEqual(
+            dataset.manifest["signoff_record_sha256"],
+            signoff_hash,
         )
         self.assertEqual(
             len({case["case_id"] for case in dataset.cases}),
@@ -87,6 +117,29 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
                     <= report_evidence_ids
                 )
 
+    def test_draft_version_is_preserved_as_pending_signoff(self):
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        draft = load_report_explain_eval_dataset(
+            DRAFT_DATASET_DIR
+        )
+        signed = load_report_explain_eval_dataset(DATASET_DIR)
+
+        self.assertEqual(
+            draft.manifest["dataset_version"],
+            "report-explain-hunan-2025-v0.1.0-draft",
+        )
+        self.assertEqual(
+            draft.manifest["owner_status"],
+            "PENDING_SIGNOFF",
+        )
+        self.assertEqual(
+            draft.manifest["dataset_sha256"],
+            signed.manifest["dataset_sha256"],
+        )
+
     def test_real_model_status_is_separate_and_never_fabricates_metrics(self):
         import json
 
@@ -107,6 +160,10 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
             "REAL_MODEL",
         )
         self.assertEqual(status["status"], "NOT_RUN")
+        self.assertEqual(
+            status["dataset"]["owner_status"],
+            "SIGNED_OFF",
+        )
         self.assertNotIn("metrics", status)
         self.assertEqual(
             status["dataset"]["sha256"],
@@ -370,10 +427,12 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
             build_contract_stub_outcomes,
             evaluate_report_explain_cases,
             load_report_explain_eval_dataset,
-            ReportExplainEvalDataset,
         )
 
-        draft = load_report_explain_eval_dataset(DATASET_DIR)
+        draft = load_report_explain_eval_dataset(
+            DRAFT_DATASET_DIR
+        )
+        signed = load_report_explain_eval_dataset(DATASET_DIR)
         outcomes = {
             case_id: replace(
                 outcome,
@@ -390,13 +449,6 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
                 draft
             ).items()
         }
-        signed = ReportExplainEvalDataset(
-            manifest={
-                **draft.manifest,
-                "owner_status": "SIGNED_OFF",
-            },
-            cases=draft.cases,
-        )
 
         pending = evaluate_report_explain_cases(
             draft,

@@ -345,7 +345,7 @@
 - `services/orchestrator/eval/eval_run.py` / `migrations/40_immutable_eval_run.sql` — EvalRun 内容 hash、insert-only 权威持久化、冲突与篡改拒绝
 - `scripts/run_m5b_release_gate.py` / Makefile `m5b-release-gate` — 从持久化 EvalRun、签字数据集和安全证据执行真实发布门禁
 - `data/golden/evaluation-hunan-2025-v0.2.0-draft/` — 31 条检索 case + 10 条带显式 driver 的端到端 case 不可变草稿
-- `data/golden/report-explain-hunan-2025-v0.1.0-draft/` / `services/orchestrator/eval/report_explain_eval.py` / `scripts/run_report_explain_eval.py` — 报告解释 50 条版本化问题草稿、硬门禁、不可变 EvalRun 与模型替身/真实基线边界
+- `data/golden/report-explain-hunan-2025-v0.1.0/` / `services/orchestrator/eval/report_explain_eval.py` / `scripts/run_report_explain_eval.py` — 经 Francis 签核的报告解释 50 条版本化问题集、硬门禁、不可变 EvalRun 与模型替身/真实基线边界
 - `services/orchestrator/tests/test_retrieval_eval.py` — hash/schema、指标分母、安全泄漏与 baseline 复现测试
 - `scripts/run_retrieval_eval.py` — 实际 `RetrievePolicy` 与确定性 fixture 的 baseline 入口
 - `migrations/42_conversation_history.sql` — 用户可见消息时间线、session 标题与 `EXPLAIN_RESULT` 结果类型

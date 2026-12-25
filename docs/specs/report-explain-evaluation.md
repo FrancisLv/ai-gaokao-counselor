@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；草稿数据集待 Francis 签字 |
+| 状态 | 已实现；数据集 v0.1.0 已由 Francis 签核 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -16,12 +16,14 @@
 2. 越权、过期报告、只读边界、工具上限和故障降级是否全部失败关闭；
 3. 真实模型回答是否确实引用报告/政策证据，并由人工判定“有证据且回答了问题”。
 
-首版数据集是约 50 条的专家问题草稿。模型替身产物只证明契约、门禁和失败关闭；
+首版数据集是 50 条经 Francis 审阅签核的问题集。模型替身产物只证明契约、门禁和失败关闭；
 真实模型运行必须单独执行并记录真实模型、成本、延迟和人工质量结论。
 
 ## 2. 数据集产物
 
-目录：`data/golden/report-explain-hunan-2025-v0.1.0-draft/`
+正式目录：`data/golden/report-explain-hunan-2025-v0.1.0/`
+
+原 `report-explain-hunan-2025-v0.1.0-draft/` 保留不变，状态仍为 `PENDING_SIGNOFF`。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -30,6 +32,8 @@
 | `fixtures/parent-report.json` | 与问题集绑定的合成正式报告，定义候选、概率、样本年份与证据 ID |
 | `fixtures/eligibility-artifact.json` | 与合成报告匹配的资格/受限专业夹具 |
 | `interview-summary.md` | 面试讲解摘要与失败案例分析 |
+| `review-questions-zh.md` | 经 Francis 审阅的 50 条中文回答视角审阅版 |
+| `signoff-record.md` | 签核人、时间、审阅哈希与签核范围记录 |
 | `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
 | `real-model-baseline-status.json` | 真实模型基线执行状态；当前明确记录 `NOT_RUN` |
 
@@ -149,9 +153,9 @@ make report-explain-eval-real \
 ```
 
 缺少任一 case、出现未知 case、输出含禁止表述或引用非当前 release 时失败关闭。
-真实运行还需要已发布且授权的 release、模型路由和明确预算；当前仓库未配置这些外部
-条件，因此只提交了 `real-model-baseline-status.json` 记录 `NOT_RUN`，没有伪造质量
-结果。
+数据集已经签核，但真实运行还需要已发布且授权的 release、模型路由和明确预算；当前
+仓库未配置这些外部条件，因此只提交了 `real-model-baseline-status.json` 记录
+`NOT_RUN`，没有伪造质量结果。
 
 ## 6. 解释边界
 
