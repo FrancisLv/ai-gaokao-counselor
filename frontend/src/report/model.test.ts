@@ -194,6 +194,26 @@ describe("完整报告的概率与分档依据", () => {
     );
   });
 
+  it("主展示概率按 Math.round 取整到半值上方", () => {
+    const view = run([
+      {
+        sectionKey: "candidate:5001|（203）",
+        title: "北京工业大学（203）专业组",
+        body: "历史估计概率约 70%，策略分档：稳。",
+        citations: [],
+        history: [],
+        planCount: 18,
+        probability: 0.705,
+        historicalEstimationProbability: 0.705,
+        strategyTier: "稳",
+      },
+    ]);
+
+    const candidate = candidateSections(view)[0];
+    expect(candidate.probability).toBe("71");
+    expect(candidate.probabilityValue).toBe(71);
+  });
+
   it("旧报告保留原概率并明确提示分档依据缺失", () => {
     const view = run([
           {

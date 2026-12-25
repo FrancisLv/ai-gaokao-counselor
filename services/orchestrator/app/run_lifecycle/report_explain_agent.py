@@ -19,6 +19,7 @@ from langgraph.graph import END, StateGraph
 from api.common.v1 import common_pb2
 from api.llmgw.v1 import llmgw_pb2, llmgw_pb2_grpc
 from app.run_lifecycle.models import ReportExplanationCitationView
+from app.run_lifecycle.percent_format import format_whole_percent
 from app.run_lifecycle.report_explain_contract import (
     ALLOWED_TOOL_FOCUSES,
     ALLOWED_TOOL_NAMES,
@@ -3361,7 +3362,7 @@ def _percent_text(value: float) -> str:
 
 
 def _whole_percent_text(value: float) -> str:
-    return f"{round(value * 100)}%"
+    return format_whole_percent(value)
 
 
 def _precise_percent_text(value: float) -> str:
@@ -3380,7 +3381,7 @@ def _candidate_probability_text(section: Mapping[str, Any]) -> str:
             == "weighted-hit-v2"
             else "录取概率约 "
         )
-        return f"{prefix}{round(float(value) * 100)}%"
+        return f"{prefix}{format_whole_percent(float(value))}"
     match = re.search(
         r"录取概率约\s*(\d+)%",
         str(section.get("body") or ""),
@@ -3473,7 +3474,8 @@ def _candidate_majors_text(section: Mapping[str, Any]) -> str:
                 else ""
             )
             details.append(
-                f"专业参考概率约 {round(float(probability) * 100)}%"
+                "专业参考概率约 "
+                f"{format_whole_percent(float(probability))}"
                 f"{suffix}"
             )
         if major.get("selectable") is False:

@@ -276,6 +276,59 @@ class ReportExplanationContractTests(unittest.TestCase):
             ):
                 self.assertNotIn(forbidden, answer)
 
+    def test_whole_percent_rounding_matches_frontend_math_round(self):
+        import copy
+
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+
+        root = Path(__file__).resolve().parents[3]
+        payload = copy.deepcopy(
+            json.loads(
+                (
+                    root
+                    / "data"
+                    / "golden"
+                    / "report-explain-hunan-2025-v0.2.3-draft"
+                    / "fixtures"
+                    / "parent-report.json"
+                ).read_text(encoding="utf-8")
+            )
+        )
+        for section in payload["report"]["sections"]:
+            if section["section_key"] == "candidate:5001|（203）":
+                section["probability"] = 0.705
+                section["historical_estimation_probability"] = 0.705
+                section["probability_basis"]["raw_probability"] = 0.705
+                section["strategy_tier_basis"][
+                    "historical_estimation_probability"
+                ] = 0.705
+                break
+
+        result = asyncio.run(
+            ReportExplanationAgent(None).explain(
+                result_version=uuid4(),
+                parent_result_version=uuid4(),
+                principal_id="principal",
+                session_id=uuid4(),
+                run_id=uuid4(),
+                release_id=payload["release_id"],
+                question="为什么北京工业大学（203）专业组属于稳档？",
+                parent_payload=payload,
+                scope={
+                    "province": "湖南",
+                    "application_year": "2025",
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+                report_explain_contract_version="report-explain-v2",
+            )
+        )
+        answer = result.payload["answer"]
+        self.assertIn("历史估计概率71%", answer)
+        self.assertNotIn("历史估计概率70%", answer)
+
     def test_normalizes_supported_statuses_and_degradation(self):
         from app.run_lifecycle.report_explanation import (
             REPORT_EXPLANATION_STATUSES,

@@ -16643,3 +16643,32 @@ v6 ACTIVE policy。
   `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`、
   `authoritative_quality=false`，确认契约 fixture 未被当成真实模型质量。
 - 真实模型基线仍为 `NOT_RUN`；生产算法/解释默认路径未切换。
+
+## 508. 统一前后端整数百分比舍入
+
+**日期与范围**：2026-12-25。发现 Python 解释层使用银行家舍入、前端使用
+`Math.round`，在恰好 `x.5%` 边界上可能显示不同整数，例如 `0.705` 在后端可能显示
+70%、前端显示 71%。本轮统一为正数半值向上取整。
+
+### 实现
+
+- 新增共享 `app.run_lifecycle.percent_format`：
+  - `round_whole_percent(value) = floor(value × 100 + 0.5)`；
+  - `format_whole_percent(value)` 输出整数百分比，与前端 `Math.round` 的正数语义一致。
+- Report Explanation Agent 的 `_whole_percent_text`、候选概率文案和专业参考概率改用
+  共享格式；正式报告正文中的候选概率也改用相同实现，不再使用 Python `:.0f` 或
+  `round()` 各自舍入。
+- 前端 `Math.round` 保持不变；新增 `0.705` 概率在完整报告模型中的 `71` 断言。
+- 算法/审计数据继续保留原始浮点精度；本次只统一用户可见的整数百分比。
+
+### 验证
+
+- 新增大/半值边界测试：`0.005 → 1%`、`0.705 → 71%`、`0.715 → 72%`、
+  `0.985 → 99%`，以及解释 Agent `0.705 → 历史估计概率71%` 通过。
+- `make py-check py-test`：Python 全量离线测试通过。
+- 专用测试库 `ai_gaokao_ticket120_test`：报告生成、概率依据、报告解释和
+  EvalRun 共 46 项集成测试通过。
+- 前端 33 个测试文件、286 项通过；生产构建通过。
+- `make report-explain-v2-eval`：已签核 v0.2.3 12/12、`hard_gate=PASS`，
+  `release_gate=BLOCKED_CONTRACT_ONLY`。
+- Go 代码未改动；`git diff --check` 通过。

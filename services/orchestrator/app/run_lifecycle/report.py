@@ -33,6 +33,7 @@ from evidence.normalization import (
     text_exceeds_admission_boundary,
 )
 from app.run_lifecycle.formal import payload_sha256
+from app.run_lifecycle.percent_format import format_whole_percent
 from app.run_lifecycle.release_runtime import (
     PROBABILITY_ALGORITHM_V1,
     PROBABILITY_ALGORITHM_V2,
@@ -1144,7 +1145,7 @@ def _report_payload(
                     f"{candidate.major_group}专业组，"
                     f"院校代码 {candidate.university_code}。"
                     f"专业：{majors or '见院校专业组'}。"
-                    f"录取概率约 {probability * 100:.0f}%，"
+                    f"录取概率约 {format_whole_percent(probability)}，"
                     f"策略分档：{candidate.strategy_tier}，"
                     f"招生计划数：{candidate.plan_count}，"
                     f"专业组历史录取参考：{history_text}；"
