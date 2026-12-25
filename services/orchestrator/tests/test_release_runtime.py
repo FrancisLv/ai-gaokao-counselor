@@ -24,6 +24,7 @@ class ReleaseRuntimeConfigTests(unittest.TestCase):
 
     def test_explicit_v2_release_runtime_config_is_resolved(self):
         from app.run_lifecycle.release_runtime import (
+            CURRENT_RELEASE_RUNTIME_CONFIG,
             resolve_release_runtime_config,
         )
 
@@ -34,6 +35,11 @@ class ReleaseRuntimeConfigTests(unittest.TestCase):
                     "weighted-hit-v2-defaults"
                 ),
                 "report_explain_contract_version": "report-explain-v2",
+                "probability_parameters": (
+                    CURRENT_RELEASE_RUNTIME_CONFIG.manifest_payload()[
+                        "probability_parameters"
+                    ]
+                ),
             }
         })
 
@@ -48,6 +54,21 @@ class ReleaseRuntimeConfigTests(unittest.TestCase):
         self.assertEqual(
             config.report_explain_contract_version,
             "report-explain-v2",
+        )
+        self.assertEqual(
+            config.probability_parameters,
+            {
+                "window_years": 3,
+                "decay_factor": 0.7,
+                "critical_margin": 0.002,
+                "hit_strength_band_width": 0.02,
+                "rush_threshold": 0.2,
+                "stable_threshold": 0.5,
+                "safe_threshold": 0.8,
+                "min_mapping_confidence": 0.6,
+                "min_safe_guard_years": 2,
+                "high_confidence_years": 3,
+            },
         )
 
     def test_incomplete_or_unknown_runtime_config_fails_closed(self):
@@ -84,6 +105,40 @@ class ReleaseRuntimeConfigTests(unittest.TestCase):
                     ),
                     "report_explain_contract_version": (
                         "report-explain-v999"
+                    ),
+                }
+            },
+            {
+                "runtime_config": {
+                    "probability_algorithm_version": "weighted-hit-v2",
+                    "probability_parameter_version": (
+                        "weighted-hit-v2-defaults"
+                    ),
+                    "report_explain_contract_version": (
+                        "report-explain-v2"
+                    ),
+                    "probability_parameters": {
+                        "window_years": 3,
+                        "decay_factor": 0.7,
+                        "critical_margin": 0.002,
+                        "hit_strength_band_width": 0.02,
+                        "rush_threshold": 0.15,
+                        "stable_threshold": 0.5,
+                        "safe_threshold": 0.8,
+                        "min_mapping_confidence": 0.6,
+                        "min_safe_guard_years": 2,
+                        "high_confidence_years": 3,
+                    },
+                }
+            },
+            {
+                "runtime_config": {
+                    "probability_algorithm_version": "weighted-hit-v2",
+                    "probability_parameter_version": (
+                        "weighted-hit-v2-defaults"
+                    ),
+                    "report_explain_contract_version": (
+                        "report-explain-v2"
                     ),
                 }
             },

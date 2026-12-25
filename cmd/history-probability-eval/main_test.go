@@ -16,7 +16,7 @@ func TestRunWritesImmutableDistributionReport(t *testing.T) {
 		root,
 		"data",
 		"golden",
-		"history-probability-hunan-2025-v0.1.0-draft",
+		"history-probability-hunan-2025-v0.1.1-draft",
 	)
 	output := filepath.Join(t.TempDir(), "history-probability-eval.json")
 	args := []string{

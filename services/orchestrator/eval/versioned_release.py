@@ -9,10 +9,19 @@ from pathlib import Path
 import re
 from typing import Any, Mapping
 
-from app.run_lifecycle.release_runtime import ReleaseRuntimeConfig
+from app.run_lifecycle.release_runtime import (
+    DEFAULT_PROBABILITY_PARAMETERS,
+    PROBABILITY_ALGORITHM_V1,
+    PROBABILITY_ALGORITHM_V2,
+    PROBABILITY_PARAMETER_V2_DEFAULT,
+    ReleaseRuntimeConfig,
+    ReleaseRuntimeConfigError,
+    normalize_probability_parameters,
+)
 from app.run_lifecycle.report_explain_contract import (
     report_explain_contract_identity,
 )
+from evidence.canonical import sha256_payload
 from eval.report_explain_eval import verify_report_explain_eval_run
 
 
@@ -38,6 +47,7 @@ _REQUIRED_ALGORITHM_COVERAGE = frozenset({
     "low_mapping_quality",
     "probability_lower_bound",
     "zero_year_confidence",
+    "plan_note_anomaly",
 })
 
 
@@ -71,22 +81,12 @@ class ActivationEvidence:
     evidence_bundle_sha256: str
 
 
-def canonical_json_bytes(value: Any) -> bytes:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
-
-
 def sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
 def sha256_json(value: Any) -> str:
-    return sha256_bytes(canonical_json_bytes(value))
+    return sha256_payload(value)
 
 
 def _sha256_file(path: Path) -> str:
@@ -121,7 +121,7 @@ def _hex(value: Any, length: int, label: str) -> str:
     text = str(value or "").strip()
     pattern = _HEX_40 if length == 40 else _HEX_64
     _require(
-        bool(pattern.fullmatch(text)),
+        bool(pattern.fullmatch(text)) and set(text) != {"0"},
         f"{label} must be {length} lowercase hex characters",
     )
     return text
@@ -171,13 +171,28 @@ def validate_algorithm_golden(
         "algorithm golden primary version does not match release",
     )
     _require(
-        manifest.get("legacy_algorithm_version") == "weighted-hit-v1",
+        manifest.get("legacy_algorithm_version")
+        == PROBABILITY_ALGORITHM_V1,
         "algorithm golden legacy version must be weighted-hit-v1",
     )
     _require(
         manifest.get("probability_parameter_version")
         == runtime.probability_parameter_version,
         "algorithm golden parameter version does not match release",
+    )
+    parameters = _golden_parameters(manifest)
+    if (
+        manifest.get("probability_parameter_version")
+        == PROBABILITY_PARAMETER_V2_DEFAULT
+        and parameters != DEFAULT_PROBABILITY_PARAMETERS
+    ):
+        raise VersionedReleaseEvidenceError(
+            "default parameter version must bind default algorithm parameters"
+        )
+    _require(
+        runtime.probability_parameters is not None
+        and parameters == dict(runtime.probability_parameters),
+        "algorithm golden parameters do not match release",
     )
     required_coverage = {
         str(item)
@@ -239,6 +254,8 @@ def validate_algorithm_golden(
             "probability_parameter_version": (
                 runtime.probability_parameter_version
             ),
+            "parameters": parameters,
+            "parameters_sha256": sha256_json(parameters),
         },
     )
 
@@ -281,8 +298,17 @@ def validate_distribution_gate(
         "distribution gate parameter version does not match release",
     )
     _require(
-        report.get("legacy_algorithm_version") == "weighted-hit-v1",
+        report.get("legacy_algorithm_version")
+        == PROBABILITY_ALGORITHM_V1,
         "distribution gate legacy algorithm must be weighted-hit-v1",
+    )
+    _require(
+        report.get("thresholds") == golden.identity["parameters"],
+        "distribution gate thresholds do not match golden parameters",
+    )
+    _require(
+        report.get("worktree_dirty") is False,
+        "distribution gate worktree must be clean",
     )
     _require(
         report.get("hard_gate_status") == "PASS"
@@ -335,6 +361,11 @@ def validate_distribution_gate(
             "release_gate_status": "PASS",
             "authoritative_quality": True,
             "git_sha": git_sha,
+            "worktree_dirty": False,
+            "parameters": golden.identity["parameters"],
+            "parameters_sha256": golden.identity[
+                "parameters_sha256"
+            ],
         },
     )
 
@@ -396,9 +427,15 @@ def validate_report_explain_eval(
         isinstance(metrics, Mapping)
         and isinstance(metrics.get("answerable_case_count"), int)
         and metrics["answerable_case_count"] >= 1
+        and isinstance(
+            metrics.get("answerable_answered_case_count"),
+            int,
+        )
+        and metrics["answerable_answered_case_count"] >= 1
         and metrics.get("manual_answer_quality_reviewed_count")
         == metrics["answerable_case_count"]
-        and (metrics.get("provider_backed_answer_count") or 0) >= 1
+        and metrics.get("provider_backed_answer_count")
+        == metrics["answerable_answered_case_count"]
         and isinstance(
             metrics.get("manual_answer_quality_rate"),
             (int, float),
@@ -410,6 +447,10 @@ def validate_report_explain_eval(
     _require(
         isinstance(code_identity, Mapping),
         "report explain evaluation code_identity is missing",
+    )
+    _require(
+        code_identity.get("worktree_dirty") is False,
+        "report explain evaluation worktree must be clean",
     )
     git_sha = _hex(
         code_identity.get("git_sha"),
@@ -449,6 +490,7 @@ def validate_report_explain_eval(
             "contract": expected_contract,
             "git_sha": git_sha,
             "source_tree_sha256": source_tree_sha,
+            "worktree_dirty": False,
         },
     )
 
@@ -624,6 +666,10 @@ def validate_activation_evidence(
         runtime=runtime,
         explain_eval=explain,
     )
+    _require(
+        distribution.identity["git_sha"] == explain.identity["git_sha"],
+        "algorithm and explanation evidence git_sha must match",
+    )
     refs = (golden, distribution, explain, baseline)
     signoff = validate_human_signoff(
         human_signoff,
@@ -660,6 +706,10 @@ def build_release_manifest(
             "dataset_version": golden.identity["dataset_version"],
             "dataset_sha256": golden.identity["dataset_sha256"],
             "manifest_sha256": golden.sha256,
+            "parameters": golden.identity["parameters"],
+            "parameters_sha256": golden.identity[
+                "parameters_sha256"
+            ],
         },
         "report_explain_contract": report_explain_contract_identity(
             runtime.report_explain_contract_version
@@ -730,6 +780,10 @@ def validate_release_manifest(
             "dataset_version": golden.identity["dataset_version"],
             "dataset_sha256": golden.identity["dataset_sha256"],
             "manifest_sha256": golden.sha256,
+            "parameters": golden.identity["parameters"],
+            "parameters_sha256": golden.identity[
+                "parameters_sha256"
+            ],
         },
         "release algorithm golden identity does not match activation",
     )
@@ -742,3 +796,27 @@ def validate_release_manifest(
         and activation.release_id == release_id,
         "release_id does not match manifest or activation",
     )
+
+
+def _golden_parameters(
+    manifest: Mapping[str, Any],
+) -> dict[str, int | float]:
+    try:
+        return normalize_probability_parameters(
+            manifest.get("parameters")
+        )
+    except ReleaseRuntimeConfigError as exc:
+        raise VersionedReleaseEvidenceError(
+            "algorithm golden parameters are invalid"
+        ) from exc
+
+
+def load_algorithm_golden_parameters(
+    dataset_dir: str | Path,
+) -> dict[str, int | float]:
+    """读取并校验 golden 中实际绑定的算法参数。"""
+    manifest = _read_json(
+        Path(dataset_dir) / "manifest.json",
+        "algorithm golden manifest",
+    )
+    return _golden_parameters(manifest)

@@ -9,10 +9,13 @@
 | --- | --- | --- |
 | `probability_algorithm_version` | `weighted-hit-v1` | `weighted-hit-v2` |
 | `probability_parameter_version` | 空字符串 | `weighted-hit-v2-defaults`（或新签核参数版本） |
+| `probability_parameters` | 不出现 | 与 golden 完全一致的实际窗口、衰减、阈值和门禁参数 |
 | `report_explain_contract_version` | `report-explain-v1` | `report-explain-v2` |
 
 缺少 `runtime_config` 的历史 release 一律按旧路径解释，不补写新字段。新 release 的
-`runtime_config` 必须同时包含上述三项；任一未知或缺失都失败关闭。
+`runtime_config` 必须同时包含上述四项；任一未知或缺失都失败关闭。
+`weighted-hit-v2-defaults` 只能绑定默认参数值；任何非默认参数都必须使用新的显式参数
+版本。算法响应中携带的实际阈值必须与 release 绑定逐项一致，否则正式报告生成失败关闭。
 
 解释契约映射：
 
@@ -28,14 +31,19 @@
 
 1. **算法 golden**：已签核目录（非 `-draft`），manifest 为 `SIGNED_OFF`、
    `immutable=true`，算法/参数与目标 release 一致，文件 hash 与
-   `dataset_sha256` 可复算，覆盖 #139 要求的 9 个场景。
+   `dataset_sha256` 可复算，覆盖 #139 要求的场景以及
+   `plan_note_anomaly`，共 10 个固定场景。
 2. **分布门禁**：`history-probability-eval-run-v1` JSON，绑定同一 golden
    `dataset_version/dataset_sha256`，`hard_gate_status=PASS`、
-   `release_gate_status=PASS`、`authoritative_quality=true`，分布 finding 为零。
+   `release_gate_status=PASS`、`authoritative_quality=true`，分布 finding 为零；
+   `thresholds` 必须与 golden/release 参数一致，且 `git_sha` 非全零、
+   `worktree_dirty=false`。
 3. **真实模型解释评测**：`report-explain-eval-run-v2` JSON，
    `execution.execution_mode=REAL_MODEL`、数据集 `SIGNED_OFF`、
    `authoritative_quality=true`、release/contract 身份匹配，且已写入
-   `eval_run_record`，不是临时文件。
+   `eval_run_record`，不是临时文件；全部可回答且非降级的 `ANSWERED` 样本必须均有
+   provider-backed 执行，`git_sha` 必须非全零、工作树干净，并与分布门禁的 `git_sha`
+   完全一致。
 4. **真实模型基线状态**：
    `schema_version=report-explain-real-baseline-status-v1`、`status=COMPLETED`、
    `execution_mode=REAL_MODEL`，并引用第 3 项相同的 `eval_run_id` 与
@@ -73,12 +81,13 @@ make versioned-release-prepare \
   DSN='postgresql://...' \
   BASE_RELEASE_ID='rel_current' \
   ACTOR='Francis' \
-  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.0'
+  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.1'
 ```
 
 该命令会：
 
 - 按 manifest 内容计算新的 `release_id=rel_vp_<sha256[:24]>`；
+- 从 golden manifest 读取并固化实际阈值参数到 `runtime_config`；
 - 创建 `STAGING` release，不修改基础 release；
 - 复制适用范围、组件、政策/模型配置、规则集链接、有效规则版本及当前的省级规则
   激活记录（规则版本键重映射到新 release 的新版本号）；
@@ -111,7 +120,7 @@ make versioned-release-activate \
   DSN='postgresql://...' \
   RELEASE_ID='rel_vp_...' \
   ACTOR='Francis' \
-  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.0' \
+  ALGORITHM_GOLDEN='data/golden/history-probability-hunan-2025-v0.1.1' \
   DISTRIBUTION_GATE='/authorized/history-probability-gate.json' \
   REPORT_EXPLAIN_EVAL='/authorized/report-explain-real-baseline.json' \
   REAL_MODEL_BASELINE='/authorized/real-model-baseline-status.json' \
@@ -159,8 +168,10 @@ release：
 - `runtime_release_operation` 缺失或所选 release 非 `PUBLISHED`：
   active release 选择失败，不回退猜测；
 - golden/分布报告未签核、失败、finding 非零或身份不匹配；
+- `git_sha` 全零、工作树脏、算法分布与解释评测代码身份不一致，或实际阈值与
+  golden/release 参数不一致；
 - 解释 EvalRun 为 `CONTRACT_STUB`、`authoritative_quality=false`、缺少人工审阅、
-  未真实执行或未持久化；
+  存在任何非 provider-backed 的可回答正常回答、未真实执行或未持久化；
 - 真实基线仍为 `NOT_RUN` 或未引用同一 EvalRun；
 - 人工签核缺失、驳回或任一证据文件哈希不匹配；
 - 目标 release 缺少/篡改契约 Prompt、Schema 或模型路由；

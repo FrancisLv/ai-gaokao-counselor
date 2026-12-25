@@ -45,8 +45,9 @@ type Parameters struct {
 }
 
 type BoundaryProbe struct {
-	RushThreshold float64  `json:"rush_threshold"`
-	CaseIDs       []string `json:"case_ids"`
+	RushThreshold    float64  `json:"rush_threshold"`
+	ParameterVersion string   `json:"parameter_version,omitempty"`
+	CaseIDs          []string `json:"case_ids"`
 }
 
 type DatasetManifest struct {
@@ -80,10 +81,18 @@ type UserInput struct {
 }
 
 type CandidateInput struct {
-	UniversityCode string   `json:"university_code"`
-	UniversityName string   `json:"university_name"`
-	MajorGroup     string   `json:"major_group"`
-	SubjectReq     []string `json:"subject_req"`
+	UniversityCode string       `json:"university_code"`
+	UniversityName string       `json:"university_name"`
+	MajorGroup     string       `json:"major_group"`
+	SubjectReq     []string     `json:"subject_req"`
+	Majors         []MajorInput `json:"majors,omitempty"`
+}
+
+type MajorInput struct {
+	MajorCode  string `json:"major_code"`
+	MajorName  string `json:"major_name"`
+	SubjectReq string `json:"subject_req,omitempty"`
+	MajorNote  string `json:"major_note,omitempty"`
 }
 
 type HistoryInput struct {
@@ -213,10 +222,10 @@ type ObservedCase struct {
 }
 
 type ObservedV1 struct {
-	Included                        bool    `json:"included"`
-	HistoricalEstimationProbability float64 `json:"historical_estimation_probability"`
-	StrategyTier                    string  `json:"strategy_tier"`
-	ProbabilityAlgorithmVersion     string  `json:"probability_algorithm_version"`
+	Included                        bool     `json:"included"`
+	HistoricalEstimationProbability *float64 `json:"historical_estimation_probability,omitempty"`
+	StrategyTier                    string   `json:"strategy_tier,omitempty"`
+	ProbabilityAlgorithmVersion     string   `json:"probability_algorithm_version,omitempty"`
 }
 
 type FailureDetail struct {

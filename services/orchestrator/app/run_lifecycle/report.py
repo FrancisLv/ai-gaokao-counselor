@@ -33,6 +33,10 @@ from evidence.normalization import (
     text_exceeds_admission_boundary,
 )
 from app.run_lifecycle.formal import payload_sha256
+from app.run_lifecycle.release_runtime import (
+    PROBABILITY_ALGORITHM_V1,
+    PROBABILITY_ALGORITHM_V2,
+)
 
 
 REPORT_VERSION = "m5b-report-v1"
@@ -1643,22 +1647,34 @@ def _normalize_report_candidates(
             probability.get("estimation_confidence"),
             field="估计可信度",
         )
-        if algorithm_version == "weighted-hit-v2":
+        if algorithm_version not in {
+            "",
+            PROBABILITY_ALGORITHM_V1,
+            PROBABILITY_ALGORITHM_V2,
+        }:
+            raise ValueError("正式报告概率算法版本非法")
+        is_v2_algorithm = (
+            algorithm_version == PROBABILITY_ALGORITHM_V2
+        )
+        if is_v2_algorithm:
             if not parameter_version:
                 raise ValueError("正式报告缺少概率参数版本")
             if estimation_confidence not in {"不可估计", "低", "中", "高"}:
                 raise ValueError("正式报告估计可信度非法")
-        elif estimation_confidence:
-            raise ValueError("旧算法不应携带估计可信度")
+        else:
+            if parameter_version:
+                raise ValueError("旧算法不应携带概率参数版本")
+            if estimation_confidence:
+                raise ValueError("旧算法不应携带估计可信度")
         raw_probability_basis = probability.get("probability_basis")
         probability_basis = None
         if raw_probability_basis is not None:
             probability_basis = _normalize_probability_basis(
                 raw_probability_basis
             )
-            if algorithm_version != "weighted-hit-v2":
+            if not is_v2_algorithm:
                 raise ValueError("旧算法不应携带概率依据")
-        elif algorithm_version == "weighted-hit-v2":
+        elif is_v2_algorithm:
             raise ValueError("正式报告缺少概率依据")
         raw_strategy_tier_gate = probability.get("strategy_tier_gate")
         strategy_tier_gate = None
@@ -1666,20 +1682,20 @@ def _normalize_report_candidates(
             strategy_tier_gate = _normalize_strategy_tier_gate(
                 raw_strategy_tier_gate
             )
-            if algorithm_version != "weighted-hit-v2":
+            if not is_v2_algorithm:
                 raise ValueError("旧算法不应携带策略分档门禁")
-        elif algorithm_version == "weighted-hit-v2":
+        elif is_v2_algorithm:
             raise ValueError("正式报告缺少策略分档门禁")
         data_quality_risks = _string_list(
             probability.get("data_quality_risks", ()),
             field="数据质量风险",
         )
-        if algorithm_version != "weighted-hit-v2" and data_quality_risks:
+        if not is_v2_algorithm and data_quality_risks:
             raise ValueError("旧算法不应携带数据质量风险")
         strategy_tier = str(
             probability.get("category") or "UNKNOWN"
         )
-        if algorithm_version == "weighted-hit-v2":
+        if is_v2_algorithm:
             _validate_probability_coherence(
                 probability=probability_value,
                 strategy_tier=strategy_tier,

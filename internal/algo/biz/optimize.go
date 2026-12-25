@@ -392,19 +392,27 @@ func candidateCountsAsSafeGuard(candidate CandidateWithProb, threshold float64) 
 	if candidate.Probability < threshold {
 		return false
 	}
-	if candidate.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV2 {
-		return legacyProbabilityAlgorithmVersion(candidate.ProbabilityAlgorithmVersion)
-	}
-	return candidate.StrategyTierGate != nil &&
-		candidate.StrategyTierGate.SafeGuardEligible
+	return probabilitySafeGuardEligible(
+		candidate.ProbabilityAlgorithmVersion,
+		candidate.StrategyTierGate,
+	)
 }
 
 func draftSafeGuardEligible(group DraftGroupRiskInput) bool {
-	if group.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV2 {
-		return legacyProbabilityAlgorithmVersion(group.ProbabilityAlgorithmVersion)
+	return probabilitySafeGuardEligible(
+		group.ProbabilityAlgorithmVersion,
+		group.StrategyTierGate,
+	)
+}
+
+func probabilitySafeGuardEligible(
+	algorithmVersion string,
+	gate *StrategyTierGate,
+) bool {
+	if algorithmVersion != ProbabilityAlgorithmVersionV2 {
+		return legacyProbabilityAlgorithmVersion(algorithmVersion)
 	}
-	return group.StrategyTierGate != nil &&
-		group.StrategyTierGate.SafeGuardEligible
+	return gate != nil && gate.SafeGuardEligible
 }
 
 // lessByUtilityThenKey 全序比较器（Q24/DH2-A）：UtilityScore 降序，并列时 GroupKey{UniversityCode,MajorGroup} 升序。

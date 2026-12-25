@@ -196,6 +196,10 @@ func TestSystem_ConfigBoundaries(t *testing.T) {
 		{MinMappingConfidence: 1.1},
 		{MinSafeGuardYears: 4},
 		{HighConfidenceYears: 1},
+		{
+			ProbabilityAlgorithmVersion: ProbabilityAlgorithmVersionV2,
+			CriticalMargin:              .001,
+		},
 	} {
 		if err := ValidateConfig(&conf.Bootstrap{Algo: a}); !errors.Is(err, errs.ErrInvalidConfig) {
 			t.Errorf("非法配置未拒绝: %v %v", a, err)

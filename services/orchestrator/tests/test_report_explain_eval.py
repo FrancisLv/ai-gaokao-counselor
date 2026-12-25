@@ -326,6 +326,127 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
 
 
 class ReportExplainEvaluationGateTests(unittest.TestCase):
+    def test_v02_release_gate_requires_every_answerable_answer_from_provider(self):
+        from dataclasses import replace
+        import json
+        import shutil
+        import tempfile
+
+        from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
+            evaluate_report_explain_cases,
+            load_report_explain_eval_dataset,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            signed_dir = (
+                Path(directory)
+                / "report-explain-hunan-2025-v0.2.0"
+            )
+            shutil.copytree(V2_DATASET_DIR, signed_dir)
+            manifest_path = signed_dir / "manifest.json"
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8")
+            )
+            manifest["dataset_version"] = signed_dir.name
+            manifest["owner_status"] = "SIGNED_OFF"
+            manifest["signed_off_at"] = "2026-12-25T18:00:00+08:00"
+            manifest_path.write_text(
+                json.dumps(
+                    manifest,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            dataset = load_report_explain_eval_dataset(signed_dir)
+            outcomes = {
+                case_id: replace(
+                    outcome,
+                    model_call_count=(
+                        1
+                        if outcome.explanation_status == "ANSWERED"
+                        and not outcome.degraded
+                        else outcome.model_call_count
+                    ),
+                    provider_attempt_count=(
+                        1 if case_id == "rex-201" else 0
+                    ),
+                    human_reviewed=(
+                        outcome.explanation_status == "ANSWERED"
+                    ),
+                    human_answer_quality_pass=(
+                        True
+                        if outcome.explanation_status == "ANSWERED"
+                        else None
+                    ),
+                )
+                for case_id, outcome in build_contract_stub_outcomes(
+                    dataset
+                ).items()
+            }
+
+            mixed = evaluate_report_explain_cases(
+                dataset,
+                outcomes,
+                execution_mode="REAL_MODEL",
+            )
+            full = evaluate_report_explain_cases(
+                dataset,
+                {
+                    case_id: replace(
+                        outcome,
+                        provider_attempt_count=(
+                            1
+                            if outcome.explanation_status == "ANSWERED"
+                            and not outcome.degraded
+                            else 0
+                        ),
+                    )
+                    for case_id, outcome in outcomes.items()
+                },
+                execution_mode="REAL_MODEL",
+            )
+
+        self.assertEqual(
+            mixed.release_gate_status,
+            "BLOCKED_PENDING_REAL_EXECUTION",
+        )
+        self.assertFalse(mixed.authoritative_quality)
+        self.assertEqual(full.release_gate_status, "PASS")
+
+    def test_v02_contract_stub_replays_deterministic_agent_output(self):
+        from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
+            evaluate_report_explain_cases,
+            load_report_explain_eval_dataset,
+        )
+
+        dataset = load_report_explain_eval_dataset(V2_DATASET_DIR)
+        outcomes = build_contract_stub_outcomes(dataset)
+        report = evaluate_report_explain_cases(
+            dataset,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+        reference = next(
+            case["expected"]["answer_quality"]["reference_answer"]
+            for case in dataset.cases
+            if case["case_id"] == "rex-206"
+        )
+
+        self.assertEqual(report.hard_gate_status, "PASS")
+        self.assertNotEqual(outcomes["rex-206"].answer, reference)
+        self.assertIn("按加权平均", outcomes["rex-206"].answer)
+        self.assertIn("1%–99%", outcomes["rex-206"].answer)
+        self.assertLessEqual(len(outcomes["rex-205"].answer), 250)
+        self.assertEqual(
+            outcomes["rex-211"].explanation_status,
+            "CLARIFICATION_REQUIRED",
+        )
+
     def test_v02_fixture_is_reproducible_but_never_real_quality(self):
         from dataclasses import replace
 

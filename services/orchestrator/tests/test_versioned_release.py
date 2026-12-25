@@ -45,6 +45,7 @@ def build_isolated_release_evidence(
     *,
     release_id: str = RELEASE_ID,
     golden_dir: Path | None = None,
+    explain_git_sha: str = "b" * 40,
 ) -> dict[str, Path]:
     from app.run_lifecycle.report_explain_contract import (
         report_explain_contract_identity,
@@ -59,13 +60,13 @@ def build_isolated_release_evidence(
     runtime = _runtime()
     if golden_dir is None:
         golden_dir = (
-            root / "history-probability-hunan-2025-v0.1.0"
+            root / "history-probability-hunan-2025-v0.1.1"
         )
         shutil.copytree(
             ROOT
             / "data"
             / "golden"
-            / "history-probability-hunan-2025-v0.1.0-draft",
+            / "history-probability-hunan-2025-v0.1.1-draft",
             golden_dir,
         )
     golden_manifest_path = golden_dir / "manifest.json"
@@ -101,6 +102,7 @@ def build_isolated_release_evidence(
             "authoritative_quality": True,
             "git_sha": "b" * 40,
             "worktree_dirty": False,
+            "thresholds": golden_manifest["parameters"],
             "metrics": {
                 "failed_case_count": 0,
                 "distribution_gate_finding_count": 0,
@@ -135,6 +137,21 @@ def build_isolated_release_evidence(
     explain_manifest["owner_status"] = "SIGNED_OFF"
     explain_manifest["release_id"] = release_id
     explain_manifest["signed_off_at"] = "2026-12-25T18:00:00+08:00"
+    parent_report_path = (
+        explain_dir / explain_manifest["fixtures"]["parent_report_file"]
+    )
+    parent_report = json.loads(
+        parent_report_path.read_text(encoding="utf-8")
+    )
+    parent_report["release_id"] = release_id
+    for section in parent_report.get("report", {}).get("sections", []):
+        for citation in section.get("citations", []):
+            if isinstance(citation, dict):
+                citation["release_id"] = release_id
+    _write_json(parent_report_path, parent_report)
+    explain_manifest["fixtures"]["parent_report_sha256"] = _sha256(
+        parent_report_path
+    )
     _write_json(explain_manifest_path, explain_manifest)
     dataset = load_report_explain_eval_dataset(explain_dir)
     outcomes = build_contract_stub_outcomes(dataset)
@@ -166,7 +183,7 @@ def build_isolated_release_evidence(
         dataset,
         report,
         run_identity={
-            "git_sha": "c" * 40,
+            "git_sha": explain_git_sha,
             "source_tree_sha256": "d" * 64,
             "worktree_dirty": False,
             "release_id": release_id,
@@ -364,6 +381,37 @@ class VersionedReleaseEvidenceTests(unittest.TestCase):
                 lambda evidence: None,
                 "rel_vp_" + "f" * 24,
             ),
+            (
+                "zero_distribution_git_sha",
+                lambda evidence: mutate_json(
+                    evidence["distribution_gate"],
+                    git_sha="0" * 40,
+                ),
+                RELEASE_ID,
+            ),
+            (
+                "dirty_distribution_worktree",
+                lambda evidence: mutate_json(
+                    evidence["distribution_gate"],
+                    worktree_dirty=True,
+                ),
+                RELEASE_ID,
+            ),
+            (
+                "distribution_threshold_mismatch",
+                lambda evidence: mutate_json(
+                    evidence["distribution_gate"],
+                    thresholds={
+                        **json.loads(
+                            evidence["distribution_gate"].read_text(
+                                encoding="utf-8"
+                            )
+                        )["thresholds"],
+                        "safe_threshold": 0.81,
+                    },
+                ),
+                RELEASE_ID,
+            ),
         )
         for name, mutate, release_id in cases:
             with self.subTest(name=name):
@@ -380,6 +428,30 @@ class VersionedReleaseEvidenceTests(unittest.TestCase):
                             runtime=runtime,
                             **evidence,
                         )
+
+    def test_activation_rejects_algorithm_and_explanation_code_mismatch(
+        self,
+    ):
+        from eval.versioned_release import (
+            VersionedReleaseEvidenceError,
+            validate_activation_evidence,
+        )
+
+        runtime = _runtime()
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = build_isolated_release_evidence(
+                Path(directory),
+                explain_git_sha="c" * 40,
+            )
+            with self.assertRaisesRegex(
+                VersionedReleaseEvidenceError,
+                "git_sha",
+            ):
+                validate_activation_evidence(
+                    release_id=RELEASE_ID,
+                    runtime=runtime,
+                    **evidence,
+                )
 
     def test_release_manifest_must_match_activation_identity(self):
         from eval.versioned_release import (

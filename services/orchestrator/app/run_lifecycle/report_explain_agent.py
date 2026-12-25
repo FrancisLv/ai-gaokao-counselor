@@ -2233,10 +2233,10 @@ def _build_candidate_bundle(
     name = _candidate_university_name(section)
     group = _clean_major_group(section.get("major_group"))
     raw_group = str(section.get("major_group") or "").strip()
+    identity = _candidate_label(section)
     university_code = str(
         section.get("university_code") or ""
     ).strip()
-    identity = _candidate_label(section)
     if university_code:
         identity += f"（院校代码 {university_code}）"
     add_fact(
@@ -2490,8 +2490,6 @@ def _build_tier_explanation_skeleton(
         section.get("university_code") or ""
     ).strip()
     identity = _candidate_label(section)
-    if university_code:
-        identity += f"（院校代码 {university_code}）"
     probability = _number_or_none(section.get("probability"))
     basis = _mapping(section.get("probability_basis"))
     gate = _mapping(section.get("strategy_tier_gate"))
@@ -2748,10 +2746,10 @@ def _tier_rule_and_boundary_text(
     )
     if tier == "稳" and probability >= safe and not safe_eligible:
         return (
-            f"{rule}；该候选已高于稳档下限，但"
+            f"{rule}；"
             f"{_tier_gate_blocking_text(basis, blocking_reasons)}，"
-            "保档门禁未通过，因此不属于冲档，"
-            "也不能进入保档或计入稳拿保底。"
+            "保档门禁未通过，不属于冲档，"
+            "不能进入保档或计入稳拿保底。"
         )
     if tier == "稳":
         return (
@@ -2859,37 +2857,40 @@ def _tier_probability_basis_text(
             if window is not None
             else "："
         )
-        + f"有效{_year_values_text(valid_years)}、"
-        + f"缺失{_year_values_text(missing_years)}"
+        + f"，有效{_year_values_text(valid_years)}"
     )
+    if missing_years:
+        prefix += f"，缺失{_year_values_text(missing_years)}"
     if len(year_parts) == 1:
         prefix += "；" + year_parts[0]
         if mapping_confidences:
-            prefix += (
-                "，映射置信度"
-                + "、".join(mapping_confidences)
+            prefix += "，映射置信度" + "、".join(
+                mapping_confidences
             )
     elif year_parts:
-        prefix += (
-            "；逐年命中强度/时效权重为"
-            + "、".join(
-                f"{hit}/{weight}"
-                for hit, weight in zip(
-                    hit_strengths,
-                    time_weights,
-                )
+        prefix += "；逐年命中强度/时效权重为" + "、".join(
+            f"{hit}/{weight}"
+            for hit, weight in zip(
+                hit_strengths,
+                time_weights,
             )
         )
         if mapping_confidences:
-            prefix += (
-                "，其中低映射置信度为"
-                + "、".join(mapping_confidences)
+            prefix += "；低映射置信度" + "、".join(
+                mapping_confidences
             )
     if raw is not None:
-        prefix += f"；原始概率{_precise_percent_text(raw)}"
-        if abs(raw - probability) > 0.0005:
+        raw_text = _precise_percent_text(raw)
+        whole_text = _whole_percent_text(probability)
+        if raw <= 0.01 or raw >= 0.99:
             prefix += (
-                f"，按1%–99%边界取{_whole_percent_text(probability)}"
+                f"；按加权平均得原始概率{raw_text}"
+                f"，限制在1%–99%取{whole_text}"
+            )
+        else:
+            prefix += (
+                f"；按加权平均得原始概率{raw_text}"
+                f"，最终{whole_text}，全局边界1%–99%"
             )
     return prefix + "。"
 
@@ -2897,7 +2898,7 @@ def _tier_probability_basis_text(
 def _data_quality_risk_text(values: Sequence[str]) -> str:
     labels = {
         "MISSING_HISTORY_YEARS": "缺失历史年份",
-        "LOW_MAPPING_CONFIDENCE": "跨年专业组映射置信度偏低",
+        "LOW_MAPPING_CONFIDENCE": "跨年映射置信度不足",
         "PLAN_NOTE_ANOMALY": "招生计划备注异常",
     }
     rendered = [labels.get(value, value) for value in values]
@@ -2920,7 +2921,7 @@ def _year_values_text(years: Sequence[str]) -> str:
         return "无"
     if len(years) == 1:
         return years[0]
-    return "、".join(years[:-1]) + "和" + years[-1]
+    return "、".join(years)
 
 
 def _number_or_none(value: Any) -> float | None:
@@ -2952,7 +2953,7 @@ def _whole_percent_text(value: float) -> str:
 
 
 def _precise_percent_text(value: float) -> str:
-    text = f"{value * 100:.1f}".rstrip("0").rstrip(".")
+    text = f"{value * 100:.2f}".rstrip("0").rstrip(".")
     return f"{text}%"
 
 
@@ -3788,7 +3789,7 @@ def _render_model_answer(
             raise ReportExplainRejected(
                 "TIER_EXPLANATION_FACT_DUPLICATED"
             )
-        if not 140 <= len(body_text) <= 280:
+        if not 150 <= len(body_text) <= 250:
             raise ReportExplainRejected(
                 "TIER_EXPLANATION_LENGTH_INVALID"
             )

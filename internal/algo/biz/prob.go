@@ -3,6 +3,8 @@ package biz
 import (
 	"math"
 	"sort"
+	"strings"
+	"unicode"
 )
 
 // 本文件是 §3.2 录取概率估计的 biz 纯函数层：不碰 SQL、不 import pb、不 import Kratos errors。
@@ -188,6 +190,7 @@ func missingHistoryYears(reportYear, windowYears int, validYears []int) []int {
 func evaluateProbabilityV2(
 	userPercentile float64,
 	history []AdmissionRecord,
+	majors []MajorDetail,
 	config RecommendConfig,
 ) (
 	probability float64,
@@ -218,7 +221,10 @@ func evaluateProbabilityV2(
 			nil,
 		)
 		if len(missingYears) > 0 {
-			risks = []string{DataQualityRiskMissingHistoryYears}
+			risks = append(risks, DataQualityRiskMissingHistoryYears)
+		}
+		if planNoteAnomaly(majors) {
+			risks = append(risks, DataQualityRiskPlanNoteAnomaly)
 		}
 		basis.MissingYears = missingYears
 		gate = &StrategyTierGate{
@@ -267,6 +273,9 @@ func evaluateProbabilityV2(
 	if lowMappingConfidence {
 		risks = append(risks, DataQualityRiskLowMappingConfidence)
 	}
+	if planNoteAnomaly(majors) {
+		risks = append(risks, DataQualityRiskPlanNoteAnomaly)
+	}
 	confidence = estimationConfidence(len(history), params)
 	var blockingReasons []string
 	if len(history) < params.minSafeGuardYears {
@@ -290,11 +299,13 @@ func evaluateProbabilityV2(
 
 func emptyHistoryProbEstimate(
 	userPercentile float64,
+	majors []MajorDetail,
 	config RecommendConfig,
 ) ProbEstimate {
 	probability, basis, confidence, risks, gate := evaluateProbabilityV2(
 		userPercentile,
 		nil,
+		majors,
 		config,
 	)
 	return ProbEstimate{
@@ -348,7 +359,7 @@ func batchEstimateProb(candidates []Candidate, userPercentile float64,
 			attachPlanChange(&cand, key, planMap)
 			results = append(results, CandidateWithProb{
 				Candidate:    cand,
-				ProbEstimate: emptyHistoryProbEstimate(userPercentile, config),
+				ProbEstimate: emptyHistoryProbEstimate(userPercentile, cand.Majors, config),
 			})
 			continue
 		}
@@ -366,7 +377,7 @@ func batchEstimateProb(candidates []Candidate, userPercentile float64,
 			attachPlanChange(&cand, key, planMap)
 			results = append(results, CandidateWithProb{
 				Candidate:    cand,
-				ProbEstimate: emptyHistoryProbEstimate(userPercentile, config),
+				ProbEstimate: emptyHistoryProbEstimate(userPercentile, cand.Majors, config),
 			})
 			continue
 		}
@@ -391,6 +402,7 @@ func batchEstimateProb(candidates []Candidate, userPercentile float64,
 			probability, basis, confidence, risks, gate := evaluateProbabilityV2(
 				userPercentile,
 				history,
+				cand.Majors,
 				config,
 			)
 			estimate.Probability = probability
@@ -410,6 +422,59 @@ func batchEstimateProb(candidates []Candidate, userPercentile float64,
 		})
 	}
 	return results
+}
+
+func planNoteAnomaly(majors []MajorDetail) bool {
+	for _, major := range majors {
+		if majorNoteIsAnomalous(major.MajorNote) {
+			return true
+		}
+	}
+	return false
+}
+
+func majorNoteIsAnomalous(raw string) bool {
+	note := strings.TrimSpace(raw)
+	if note == "" {
+		return false
+	}
+	for _, character := range note {
+		if character == '\uFFFD' ||
+			(unicode.IsControl(character) && !unicode.IsSpace(character)) {
+			return true
+		}
+	}
+	if strings.Count(note, "（")+strings.Count(note, "(") !=
+		strings.Count(note, "）")+strings.Count(note, ")") {
+		return true
+	}
+	if strings.Count(note, "【") != strings.Count(note, "】") {
+		return true
+	}
+	for _, emptyPair := range []string{"（）", "()", "【】"} {
+		if strings.Contains(note, emptyPair) {
+			return true
+		}
+	}
+	for _, marker := range []string{"包含专业", "包括专业", "含专业"} {
+		index := strings.Index(note, marker)
+		if index < 0 {
+			continue
+		}
+		remainder := strings.TrimSpace(
+			strings.TrimLeft(
+				note[index+len(marker):],
+				"：:，,、 ",
+			),
+		)
+		if remainder == "" {
+			return true
+		}
+	}
+	trimmed := strings.TrimRight(note, " \t\r\n")
+	return strings.HasSuffix(trimmed, "、") ||
+		strings.HasSuffix(trimmed, "，") ||
+		strings.HasSuffix(trimmed, ",")
 }
 
 // categorize 按概率阈值分冲/稳/保（biz 纯函数，§3.2 Step3）。

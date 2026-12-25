@@ -698,7 +698,7 @@ class ConversationHistoryTests(RunLifecyclePostgresTest):
         self.assertIsNotNone(explanation)
         self.assertEqual(explanation.status, "ANSWERED")
         self.assertFalse(explanation.degraded)
-        self.assertIn("中南大学 04专业组（院校代码 1001）", explanation.answer)
+        self.assertIn("中南大学 04专业组", explanation.answer)
         self.assertIn("策略分档：稳", explanation.answer)
         self.assertIn("PASS_PARTIAL", explanation.answer)
         self.assertIn("受限专业：080904", explanation.answer)

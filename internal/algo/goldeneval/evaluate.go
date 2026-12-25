@@ -23,7 +23,16 @@ func EvaluateGoldenDataset(datasetDir string, options Options) (Report, error) {
 	}
 	options = normalizeOptions(options)
 	if options.GitSHA == "" {
-		options.GitSHA = detectGitSHA()
+		detected, detectErr := detectGitSHA()
+		if detectErr != nil {
+			return Report{}, detectErr
+		}
+		options.GitSHA = detected
+	}
+	if !validGitSHA(options.GitSHA) {
+		return Report{}, fmt.Errorf(
+			"git_sha must be a non-zero 40-character lowercase commit SHA",
+		)
 	}
 
 	caseResults := make([]CaseResult, 0, len(dataset.Cases))
@@ -157,7 +166,13 @@ func EvaluateGoldenDataset(datasetDir string, options Options) (Report, error) {
 }
 
 func evaluateCase(item GoldenCase, manifest DatasetManifest) CaseResult {
-	defaultObserved, err := runCase(item.Input, manifest, manifest.Parameters, manifest.PrimaryAlgorithmVersion)
+	defaultObserved, err := runCase(
+		item.Input,
+		manifest,
+		manifest.Parameters,
+		manifest.PrimaryAlgorithmVersion,
+		manifest.ProbabilityParameterVersion,
+	)
 	if err != nil {
 		return CaseResult{
 			CaseID:          item.CaseID,
@@ -177,14 +192,17 @@ func evaluateCase(item GoldenCase, manifest DatasetManifest) CaseResult {
 		)
 	}
 	actual := observedCaseOrAbsent(defaultObserved)
+	expectedParameterVersion := manifest.ProbabilityParameterVersion
 	if diff == "" && item.ExpectedV2.RequiresBoundaryProbe {
 		probe := manifest.Parameters
 		probe.RushThreshold = manifest.BoundaryProbe.RushThreshold
+		expectedParameterVersion = boundaryProbeParameterVersion(manifest)
 		probeObserved, probeErr := runCase(
 			item.Input,
 			manifest,
 			probe,
 			manifest.PrimaryAlgorithmVersion,
+			expectedParameterVersion,
 		)
 		if probeErr != nil {
 			diff = "boundary probe failed: " + probeErr.Error()
@@ -205,11 +223,11 @@ func evaluateCase(item GoldenCase, manifest DatasetManifest) CaseResult {
 				actual.ProbabilityAlgorithmVersion,
 				manifest.PrimaryAlgorithmVersion,
 			)
-		case actual.ProbabilityParameterVersion != manifest.ProbabilityParameterVersion:
+		case actual.ProbabilityParameterVersion != expectedParameterVersion:
 			diff = fmt.Sprintf(
 				"probability_parameter_version=%q, want %q",
 				actual.ProbabilityParameterVersion,
-				manifest.ProbabilityParameterVersion,
+				expectedParameterVersion,
 			)
 		}
 	}
@@ -219,6 +237,7 @@ func evaluateCase(item GoldenCase, manifest DatasetManifest) CaseResult {
 		manifest,
 		manifest.Parameters,
 		manifest.LegacyAlgorithmVersion,
+		"",
 	)
 	legacyDiff := ""
 	legacyPassed := false
@@ -229,11 +248,10 @@ func evaluateCase(item GoldenCase, manifest DatasetManifest) CaseResult {
 		legacyIncluded := legacy != nil
 		actualLegacy = &ObservedV1{Included: legacyIncluded}
 		if legacyIncluded {
-			actualLegacy.HistoricalEstimationProbability = legacy.HistoricalEstimationProbability
+			legacyProbability := legacy.HistoricalEstimationProbability
+			actualLegacy.HistoricalEstimationProbability = &legacyProbability
 			actualLegacy.StrategyTier = legacy.StrategyTier
 			actualLegacy.ProbabilityAlgorithmVersion = legacy.ProbabilityAlgorithmVersion
-		} else {
-			actualLegacy.HistoricalEstimationProbability = item.ExpectedV1.HistoricalEstimationProbability
 		}
 		switch {
 		case legacyIncluded != item.ExpectedV1.Included:
@@ -282,6 +300,7 @@ func runCase(
 	manifest DatasetManifest,
 	parameters Parameters,
 	algorithmVersion string,
+	parameterVersion string,
 ) (*ObservedCase, error) {
 	rank := &rankFixture{user: input.User}
 	historyKey := biz.GroupKey{
@@ -305,16 +324,19 @@ func runCase(
 			MajorGroup:      input.Candidate.MajorGroup,
 			PlanProgramType: "NORMAL",
 			SubjectReq:      append([]string(nil), input.Candidate.SubjectReq...),
+			Majors:          majorInputsToDetails(input.Candidate.Majors),
 		}},
 		history: map[biz.GroupKey][]biz.AdmissionRecord{
 			historyKey: records,
 		},
 	}
-	svc := buildService(admission, rank, manifest, parameters)
-	parameterVersion := ""
-	if algorithmVersion == manifest.PrimaryAlgorithmVersion {
-		parameterVersion = manifest.ProbabilityParameterVersion
-	}
+	svc := buildService(
+		admission,
+		rank,
+		manifest,
+		parameters,
+		parameterVersion,
+	)
 	reply, err := svc.EstimateProb(context.Background(), &algov1.EstimateProbRequest{
 		ReleaseId:                   input.ReleaseID,
 		Province:                    input.Province,
@@ -336,11 +358,28 @@ func runCase(
 	return observedFromPB(candidate), nil
 }
 
+func majorInputsToDetails(inputs []MajorInput) []biz.MajorDetail {
+	if len(inputs) == 0 {
+		return nil
+	}
+	details := make([]biz.MajorDetail, 0, len(inputs))
+	for _, item := range inputs {
+		details = append(details, biz.MajorDetail{
+			MajorCode:  item.MajorCode,
+			MajorName:  item.MajorName,
+			SubjectReq: item.SubjectReq,
+			MajorNote:  item.MajorNote,
+		})
+	}
+	return details
+}
+
 func buildService(
 	admission *admissionFixture,
 	rank *rankFixture,
 	manifest DatasetManifest,
 	parameters Parameters,
+	parameterVersion string,
 ) *service.Service {
 	algoConfig := &conf.Algo{
 		WindowYears:                 int32(parameters.WindowYears),
@@ -355,12 +394,21 @@ func buildService(
 		MinSafeGuardYears:           int32(parameters.MinSafeGuardYears),
 		HighConfidenceYears:         int32(parameters.HighConfidenceYears),
 		ProbabilityAlgorithmVersion: manifest.PrimaryAlgorithmVersion,
-		ProbabilityParameterVersion: manifest.ProbabilityParameterVersion,
+		ProbabilityParameterVersion: parameterVersion,
 	}
 	bootstrap := &conf.Bootstrap{Algo: algoConfig}
 	rankUsecase := biz.NewRankUsecase(rank)
 	recommendUsecase := biz.NewRecommendUsecase(admission, rankUsecase, bootstrap)
 	return service.NewAlgo(rankUsecase, recommendUsecase, nil, nil)
+}
+
+func boundaryProbeParameterVersion(manifest DatasetManifest) string {
+	if value := strings.TrimSpace(
+		manifest.BoundaryProbe.ParameterVersion,
+	); value != "" {
+		return value
+	}
+	return manifest.ProbabilityParameterVersion + "-boundary-probe"
 }
 
 func findReplyCandidate(
@@ -495,16 +543,32 @@ func hasFinding(findings []DistributionFinding, code string) bool {
 	return false
 }
 
-func detectGitSHA() string {
+func detectGitSHA() (string, error) {
 	output, err := exec.Command("git", "rev-parse", "HEAD").Output()
 	if err != nil {
-		return strings.Repeat("0", 40)
+		return "", fmt.Errorf("determine git_sha: %w", err)
 	}
 	value := strings.TrimSpace(string(output))
-	if len(value) != 40 {
-		return strings.Repeat("0", 40)
+	if !validGitSHA(value) {
+		return "", fmt.Errorf(
+			"git_sha %q must be a non-zero 40-character lowercase commit SHA",
+			value,
+		)
 	}
-	return value
+	return value, nil
+}
+
+func validGitSHA(value string) bool {
+	if len(value) != 40 || strings.Trim(value, "0") == "" {
+		return false
+	}
+	for _, character := range value {
+		if (character < '0' || character > '9') &&
+			(character < 'a' || character > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *rankFixture) LoadScoreRankMap(

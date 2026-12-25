@@ -421,8 +421,10 @@ expires_at
 - 结果发布必须同时校验 lease epoch、state_version、confirmed profile 和 release 有效性。
 - 正式发布必须从 `run_formal_gate_artifact` 复核资格摘要、release manifest 配置、
   Verifier 版本和 `applicable_as_of`；缺失、摘要不一致或 artifact hash 冲突均 fail closed。
-- release manifest 的 `runtime_config` 显式绑定概率算法版本、参数版本和报告解释
-  契约版本；缺少时按历史旧路径解析，存在但不完整、未知或与响应不一致时失败关闭。
+- release manifest 的 `runtime_config` 显式绑定概率算法版本、参数版本、v2 实际阈值
+  参数和报告解释契约版本；缺少时按历史旧路径解析，存在但不完整、未知、参数漂移或
+  与响应不一致时失败关闭。`weighted-hit-v1` 拒绝非空参数版本，旧路径也拒绝服务端
+  返回 v2 或未知算法身份。
 - `applicable_as_of` 固定取持久化 `run.created_at` 的日期，不取 worker 当前时钟；
   同一 run 在不同日期重建 artifact 时摘要必须稳定。
 - `V1_FORMAL` 必须在同一事务写入结果、证据包、验证报告、`run.state=SUCCEEDED`、

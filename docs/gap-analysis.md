@@ -347,8 +347,8 @@
 - `data/golden/evaluation-hunan-2025-v0.2.0-draft/` — 31 条检索 case + 10 条带显式 driver 的端到端 case 不可变草稿
 - `data/golden/report-explain-hunan-2025-v0.1.0/` / `services/orchestrator/eval/report_explain_eval.py` / `scripts/run_report_explain_eval.py` — 经 Francis 签核的报告解释 50 条版本化问题集、硬门禁、不可变 EvalRun 与模型替身/真实基线边界
 - `data/golden/report-explain-hunan-2025-v0.2.0-draft/` — 绑定 `weighted-hit-v2` 与 answer Prompt v3 的未签核有用性评测：分档阈值、概率依据、可信度、相邻档解释、重复/长度/免责声明卫生和旧报告提示；真实基线保持 `NOT_RUN`
-- `data/golden/history-probability-hunan-2025-v0.1.0-draft/` / `internal/algo/goldeneval` / `cmd/history-probability-eval` — 历史估计概率、可信度、策略门禁、单调性、1%–99% 边界、v1 兼容与 v1→v2 分布/档位变化门禁
-- `migrations/154_runtime_release_operations.sql` / `services/orchestrator/app/run_lifecycle/release_runtime.py` / `scripts/manage_versioned_release.py` — release-bound 算法/参数/解释契约、五类证据门禁、内容哈希 STAGING release、追加式 PUBLISH/ACTIVATE/ROLLBACK 与历史只读回退
+- `data/golden/history-probability-hunan-2025-v0.1.1-draft/` / `internal/algo/goldeneval` / `cmd/history-probability-eval` — 历史估计概率、可信度、策略门禁、计划备注异常、单调性、1%–99% 边界、v1 兼容与 v1→v2 分布/档位变化门禁；`v0.1.0-draft` 原样保留
+- `migrations/154_runtime_release_operations.sql` / `services/orchestrator/app/run_lifecycle/release_runtime.py` / `scripts/manage_versioned_release.py` / `scripts/versioned_release_content.py` / `scripts/versioned_release_contracts.py` / `scripts/versioned_release_cli.py` — release-bound 算法/参数/解释契约与实际阈值、五类证据门禁、全零/脏工作树/跨身份失败关闭、内容哈希 STAGING release、追加式 PUBLISH/ACTIVATE/ROLLBACK 与历史只读回退
 - `docs/adr/0119-report-explanation-uses-deterministic-basis.md` / `0120-separate-historical-probability-confidence-and-hit-strength.md` / `0121-explicit-evidence-gated-runtime-release.md` / `docs/versioned-probability-report-release-runbook.md` — 确定性解释、概率/可信度分离与证据门禁发布回滚的决策和运营流程
 - `services/orchestrator/tests/test_retrieval_eval.py` — hash/schema、指标分母、安全泄漏与 baseline 复现测试
 - `scripts/run_retrieval_eval.py` — 实际 `RetrievePolicy` 与确定性 fixture 的 baseline 入口

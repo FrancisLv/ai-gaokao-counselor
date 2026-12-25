@@ -49,25 +49,17 @@ func evaluateDistribution(dataset GoldenDataset) (DistributionReport, error) {
 	})
 
 	singleYearCount := 0
-	singleYearIncluded := 0
-	singleYearSafe := 0
-	singleYearDistinct := make(map[float64]struct{})
 	for _, candidate := range dataset.Cohort.Candidates {
 		if candidate.CohortGroup != "single_year" {
 			continue
 		}
 		singleYearCount++
-		outcome := v2ByID[candidate.CandidateID]
-		if !outcome.Included {
-			continue
-		}
-		singleYearIncluded++
-		if outcome.StrategyTier == biz.CategorySafe {
-			singleYearSafe++
-		}
-		singleYearDistinct[roundedProbability(outcome.Probability)] = struct{}{}
 	}
-	singleYearRatio := ratio(len(singleYearDistinct), singleYearIncluded)
+	singleYearIncluded, singleYearSafe, singleYearDistinct := singleYearStats(
+		dataset.Cohort.Candidates,
+		v2ByID,
+	)
+	singleYearRatio := ratio(singleYearDistinct, singleYearIncluded)
 	gateFindings := distributionFindings(
 		dataset.Cohort.Candidates,
 		v2ByID,
@@ -86,7 +78,7 @@ func evaluateDistribution(dataset GoldenDataset) (DistributionReport, error) {
 		SingleYearCandidateCount:           singleYearCount,
 		SingleYearIncludedCount:            singleYearIncluded,
 		SingleYearSafeCount:                singleYearSafe,
-		SingleYearDistinctProbabilityCount: len(singleYearDistinct),
+		SingleYearDistinctProbabilityCount: singleYearDistinct,
 		SingleYearDistinctProbabilityRatio: singleYearRatio,
 		GateFindings:                       gateFindings,
 		V1BaselineFindings:                 v1BaselineFindings,
@@ -133,6 +125,10 @@ func runCohort(
 		&rankFixture{user: cohort.User},
 		dataset.Manifest,
 		dataset.Manifest.Parameters,
+		serviceParameterVersion(
+			dataset.Manifest,
+			algorithmVersion,
+		),
 	)
 	reply, err := svc.EstimateProb(context.Background(), &algov1.EstimateProbRequest{
 		ReleaseId:                   cohort.ReleaseID,
@@ -183,6 +179,16 @@ func runCohort(
 	return outcomes, nil
 }
 
+func serviceParameterVersion(
+	manifest DatasetManifest,
+	algorithmVersion string,
+) string {
+	if algorithmVersion == manifest.PrimaryAlgorithmVersion {
+		return manifest.ProbabilityParameterVersion
+	}
+	return ""
+}
+
 func summarizeTierDistribution(
 	candidates []CohortCandidate,
 	outcomes map[string]CohortCandidateOutcome,
@@ -217,12 +223,8 @@ func distributionFindings(
 	singleYearDistinctRatio float64,
 ) []DistributionFinding {
 	findings := make([]DistributionFinding, 0)
-	appendDistinctFindings(
-		&findings,
-		baselineFindings(candidates, outcomes)...,
-	)
 	if singleYearSafe > 0 {
-		appendDistinctFindings(&findings, DistributionFinding{
+		findings = append(findings, DistributionFinding{
 			Code:    FindingSingleYearSafeConcentration,
 			Group:   "single_year",
 			Message: fmt.Sprintf("%d 个单年低可信度候选被归入保档", singleYearSafe),
@@ -232,7 +234,7 @@ func distributionFindings(
 	}
 	if singleYearIncluded >= minTierConcentrationCount &&
 		singleYearDistinctRatio < singleYearDistinctRatioFloor {
-		appendDistinctFindings(&findings, DistributionFinding{
+		findings = append(findings, DistributionFinding{
 			Code:    FindingSingleYearProbabilityCollapse,
 			Group:   "single_year",
 			Message: "大量单年候选的概率值被集中成相同数字，档内差异被抹平",
@@ -240,58 +242,24 @@ func distributionFindings(
 			Limit:   singleYearDistinctRatioFloor,
 		})
 	}
-	for _, tier := range []string{biz.CategoryRush, biz.CategoryStable, biz.CategorySafe} {
-		count := 0
-		distinct := make(map[float64]struct{})
-		for _, outcome := range outcomes {
-			if !outcome.Included || outcome.StrategyTier != tier {
-				continue
-			}
-			count++
-			distinct[roundedProbability(outcome.Probability)] = struct{}{}
-		}
-		if count >= minTierConcentrationCount {
-			distinctRatio := ratio(len(distinct), count)
-			if distinctRatio < intraTierDistinctRatioFloor {
-				appendDistinctFindings(&findings, DistributionFinding{
-					Code:    FindingIntraTierProbabilityCollapse,
-					Tier:    tier,
-					Message: fmt.Sprintf("%s档内 %d 个候选仅有 %d 个不同概率值", tier, count, len(distinct)),
-					Value:   distinctRatio,
-					Limit:   intraTierDistinctRatioFloor,
-				})
-			}
-		}
-	}
+	findings = append(findings, tierCollapseFindings(
+		tierCollapseStats(outcomes),
+	)...)
 	return findings
 }
 
-func appendDistinctFindings(
-	findings *[]DistributionFinding,
-	items ...DistributionFinding,
-) {
-	for _, item := range items {
-		duplicate := false
-		for _, existing := range *findings {
-			if existing.Code == item.Code && existing.Tier == item.Tier {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
-			*findings = append(*findings, item)
-		}
-	}
+type tierCollapseStat struct {
+	tier     string
+	count    int
+	distinct int
+	ratio    float64
 }
 
-func baselineFindings(
+func singleYearStats(
 	candidates []CohortCandidate,
 	outcomes map[string]CohortCandidateOutcome,
-) []DistributionFinding {
-	findings := make([]DistributionFinding, 0)
-	singleYearIncluded := 0
-	singleYearSafe := 0
-	distinct := make(map[float64]struct{})
+) (included int, safe int, distinct int) {
+	distinctValues := make(map[float64]struct{})
 	for _, candidate := range candidates {
 		if candidate.CohortGroup != "single_year" {
 			continue
@@ -300,56 +268,104 @@ func baselineFindings(
 		if !outcome.Included {
 			continue
 		}
-		singleYearIncluded++
+		included++
 		if outcome.StrategyTier == biz.CategorySafe {
-			singleYearSafe++
+			safe++
 		}
-		distinct[roundedProbability(outcome.Probability)] = struct{}{}
+		distinctValues[roundedProbability(outcome.Probability)] = struct{}{}
 	}
-	if singleYearSafe > 0 {
-		findings = append(findings, DistributionFinding{
-			Code:    FindingSingleYearSafeConcentration,
-			Group:   "single_year",
-			Message: fmt.Sprintf("%d 个单年候选被集中成保档", singleYearSafe),
-			Value:   float64(singleYearSafe),
-			Limit:   0,
-		})
-	}
-	if singleYearIncluded >= minTierConcentrationCount {
-		distinctRatio := ratio(len(distinct), singleYearIncluded)
-		if distinctRatio < singleYearDistinctRatioFloor {
-			findings = append(findings, DistributionFinding{
-				Code:    FindingSingleYearProbabilityCollapse,
-				Group:   "single_year",
-				Message: "单年候选概率被样本年数封顶集中到同一数值，档内差异被抹平",
-				Value:   distinctRatio,
-				Limit:   singleYearDistinctRatioFloor,
-			})
-		}
-	}
+	return included, safe, len(distinctValues)
+}
+
+func tierCollapseStats(
+	outcomes map[string]CohortCandidateOutcome,
+) []tierCollapseStat {
+	stats := make([]tierCollapseStat, 0, 3)
 	for _, tier := range []string{biz.CategoryRush, biz.CategoryStable, biz.CategorySafe} {
 		count := 0
-		tierDistinct := make(map[float64]struct{})
-		for _, outcome := range outcomes {
+		distinct := make(map[float64]struct{})
+		for _, candidateID := range sortedOutcomeIDs(outcomes) {
+			outcome := outcomes[candidateID]
 			if !outcome.Included || outcome.StrategyTier != tier {
 				continue
 			}
 			count++
-			tierDistinct[roundedProbability(outcome.Probability)] = struct{}{}
+			distinct[roundedProbability(outcome.Probability)] = struct{}{}
 		}
-		if count >= minTierConcentrationCount {
-			distinctRatio := ratio(len(tierDistinct), count)
-			if distinctRatio < intraTierDistinctRatioFloor {
-				findings = append(findings, DistributionFinding{
-					Code:    FindingIntraTierProbabilityCollapse,
-					Tier:    tier,
-					Message: fmt.Sprintf("%s档内 %d 个候选仅有 %d 个不同概率值", tier, count, len(tierDistinct)),
-					Value:   distinctRatio,
-					Limit:   intraTierDistinctRatioFloor,
-				})
-			}
+		stats = append(stats, tierCollapseStat{
+			tier:     tier,
+			count:    count,
+			distinct: len(distinct),
+			ratio:    ratio(len(distinct), count),
+		})
+	}
+	return stats
+}
+
+func sortedOutcomeIDs(
+	outcomes map[string]CohortCandidateOutcome,
+) []string {
+	ids := make([]string, 0, len(outcomes))
+	for id := range outcomes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func tierCollapseFindings(
+	stats []tierCollapseStat,
+) []DistributionFinding {
+	findings := make([]DistributionFinding, 0, len(stats))
+	for _, stat := range stats {
+		if stat.count >= minTierConcentrationCount &&
+			stat.ratio < intraTierDistinctRatioFloor {
+			findings = append(findings, DistributionFinding{
+				Code: FindingIntraTierProbabilityCollapse,
+				Tier: stat.tier,
+				Message: fmt.Sprintf(
+					"%s档内 %d 个候选仅有 %d 个不同概率值",
+					stat.tier,
+					stat.count,
+					stat.distinct,
+				),
+				Value: stat.ratio,
+				Limit: intraTierDistinctRatioFloor,
+			})
 		}
 	}
+	return findings
+}
+
+func baselineFindings(
+	candidates []CohortCandidate,
+	outcomes map[string]CohortCandidateOutcome,
+) []DistributionFinding {
+	included, safe, distinct := singleYearStats(candidates, outcomes)
+	distinctRatio := ratio(distinct, included)
+	findings := make([]DistributionFinding, 0)
+	if safe > 0 {
+		findings = append(findings, DistributionFinding{
+			Code:    FindingSingleYearSafeConcentration,
+			Group:   "single_year",
+			Message: fmt.Sprintf("%d 个单年候选被集中成保档", safe),
+			Value:   float64(safe),
+			Limit:   0,
+		})
+	}
+	if included >= minTierConcentrationCount &&
+		distinctRatio < singleYearDistinctRatioFloor {
+		findings = append(findings, DistributionFinding{
+			Code:    FindingSingleYearProbabilityCollapse,
+			Group:   "single_year",
+			Message: "单年候选概率被样本年数封顶集中到同一数值，档内差异被抹平",
+			Value:   distinctRatio,
+			Limit:   singleYearDistinctRatioFloor,
+		})
+	}
+	findings = append(findings, tierCollapseFindings(
+		tierCollapseStats(outcomes),
+	)...)
 	return findings
 }
 
@@ -364,7 +380,7 @@ func singleYearMonotonicity(
 		}
 	}
 	sort.Slice(ordered, func(i, j int) bool {
-		return ordered[i].History[0].GroupMinRank < ordered[j].History[0].GroupMinRank
+		return singleYearCandidateLess(ordered[i], ordered[j])
 	})
 	previousStrength := -1.0
 	previousProbability := -1.0
@@ -383,6 +399,29 @@ func singleYearMonotonicity(
 		previousProbability = outcome.Probability
 	}
 	return seen >= minTierConcentrationCount
+}
+
+func singleYearCandidateLess(
+	left CohortCandidate,
+	right CohortCandidate,
+) bool {
+	if len(left.History) == 0 || len(right.History) == 0 {
+		if len(left.History) != len(right.History) {
+			return len(left.History) > len(right.History)
+		}
+		return left.CandidateID < right.CandidateID
+	}
+	leftHistory := left.History[0]
+	rightHistory := right.History[0]
+	if leftHistory.GroupMinRank != rightHistory.GroupMinRank {
+		return leftHistory.GroupMinRank < rightHistory.GroupMinRank
+	}
+	if leftHistory.TotalCount != rightHistory.TotalCount {
+		// Same rank with a larger population has a lower historical
+		// percentile, therefore lower hit strength and sorts first.
+		return leftHistory.TotalCount > rightHistory.TotalCount
+	}
+	return left.CandidateID < right.CandidateID
 }
 
 func defaultProbabilityBins() []ProbabilityBin {

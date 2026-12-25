@@ -24,14 +24,14 @@ TIER_QUESTION = "为什么北京工业大学 （203）专业组属于稳档？"
 
 
 def versioned_runtime_manifest() -> dict:
+    from app.run_lifecycle.release_runtime import (
+        CURRENT_RELEASE_RUNTIME_CONFIG,
+    )
+
     return {
-        "runtime_config": {
-            "probability_algorithm_version": "weighted-hit-v2",
-            "probability_parameter_version": (
-                "weighted-hit-v2-defaults"
-            ),
-            "report_explain_contract_version": "report-explain-v2",
-        }
+        "runtime_config": (
+            CURRENT_RELEASE_RUNTIME_CONFIG.manifest_payload()
+        )
     }
 
 
@@ -309,6 +309,18 @@ class ThreeYearStableAlgoClient(BasisAwareAlgoClient):
         )
 
 
+class ThresholdDriftAlgoClient(BasisAwareAlgoClient):
+    async def EstimateProb(self, request):
+        reply = await super().EstimateProb(request)
+        for candidate in (
+            *reply.rush_candidates,
+            *reply.stable_candidates,
+            *reply.safe_candidates,
+        ):
+            candidate.prob.probability_basis.safe_threshold = 0.81
+        return reply
+
+
 class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
     @staticmethod
     def profile():
@@ -327,6 +339,32 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         return await self.seed_release(
             release_id=f"rel-vp-{uuid4().hex}",
             manifest=versioned_runtime_manifest(),
+        )
+
+    async def test_v2_release_rejects_threshold_identity_drift(self):
+        await self._seed_versioned_release()
+        completed = await self._run_formal_parent(
+            principal_id="principal-threshold-drift",
+            algo_client=ThresholdDriftAlgoClient(),
+        )
+
+        self.assertEqual(completed.state, "FAILED")
+        self.assertEqual(
+            completed.terminal_reason,
+            "VALIDATION_FAILED",
+        )
+
+    async def test_legacy_release_rejects_v2_algorithm_response(self):
+        await self.seed_release()
+        completed = await self._run_formal_parent(
+            principal_id="principal-legacy-version-drift",
+            algo_client=BasisAwareAlgoClient(),
+        )
+
+        self.assertEqual(completed.state, "FAILED")
+        self.assertEqual(
+            completed.terminal_reason,
+            "VALIDATION_FAILED",
         )
 
     async def test_formal_report_exposes_frozen_probability_basis_through_get_run(
@@ -798,6 +836,19 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         principal_id: str,
         algo_client=None,
     ):
+        completed = await self._run_formal_parent(
+            principal_id=principal_id,
+            algo_client=algo_client,
+        )
+        self.assertEqual(completed.state, "SUCCEEDED")
+        return completed
+
+    async def _run_formal_parent(
+        self,
+        *,
+        principal_id: str,
+        algo_client=None,
+    ):
         from app.run_lifecycle import (
             ConfirmProfileAnswer,
             ResumeRunCommand,
@@ -849,7 +900,6 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
             principal_id=principal_id,
         )
         await worker.stop()
-        self.assertEqual(completed.state, "SUCCEEDED")
         return completed
 
     async def _explain_tier_question(

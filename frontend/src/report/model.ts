@@ -72,6 +72,169 @@ export type CandidateTierGroup = {
   schools: CandidateSection[];
 };
 
+export type CandidateBasisRow = {
+  label: string;
+  value: string;
+};
+
+const DATA_QUALITY_RISK_LABELS: Record<string, string> = {
+  MISSING_HISTORY_YEARS: "缺失历史年份",
+  LOW_MAPPING_CONFIDENCE: "跨年映射置信度不足",
+  PLAN_NOTE_ANOMALY: "招生计划备注异常",
+};
+
+const TIER_GATE_REASON_LABELS: Record<string, string> = {
+  INSUFFICIENT_HISTORY_YEARS: "有效历史年份不足",
+  LOW_MAPPING_CONFIDENCE: "跨年映射置信度不足",
+};
+
+function formatProbability(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value)) return "—";
+  const percent = value * 100;
+  const rounded = Number(percent.toFixed(2));
+  return `${rounded}%`;
+}
+
+function yearsText(years: number[] | undefined): string {
+  return years?.length ? years.join("、") : "无";
+}
+
+export function candidateProbabilityLabel(
+  section: Pick<
+    FormalReportSection,
+    | "historicalEstimationProbability"
+    | "probabilityAlgorithmVersion"
+    | "probabilityBasis"
+    | "strategyTierBasis"
+    | "estimationConfidence"
+  >,
+): "历史估计概率" | "专业组录取概率" {
+  return section.historicalEstimationProbability !== undefined ||
+    section.probabilityAlgorithmVersion === "weighted-hit-v2" ||
+    section.probabilityBasis ||
+    section.strategyTierBasis ||
+    section.estimationConfidence
+    ? "历史估计概率"
+    : "专业组录取概率";
+}
+
+export function candidateBasisRows(
+  section: Pick<
+    FormalReportSection,
+    | "estimationConfidence"
+    | "dataQualityRisks"
+    | "probabilityAlgorithmVersion"
+    | "probabilityParameterVersion"
+    | "probabilityBasis"
+    | "strategyTierBasis"
+    | "strategyTierGate"
+  >,
+): CandidateBasisRow[] {
+  const rows: CandidateBasisRow[] = [];
+  const confidence =
+    section.estimationConfidence ??
+    section.strategyTierBasis?.estimationConfidence;
+  if (confidence) {
+    rows.push({ label: "估计可信度", value: confidence });
+  }
+  const basis = section.probabilityBasis;
+  if (basis) {
+    rows.push({
+      label: "历史窗口",
+      value: `${basis.windowYears ?? "—"}年窗口；有效${yearsText(basis.validYears)}；缺失${yearsText(basis.missingYears)}`,
+    });
+    if (basis.rawProbability !== undefined) {
+      rows.push({
+        label: "原始概率",
+        value: formatProbability(basis.rawProbability),
+      });
+    }
+    const rush =
+      basis.rushThreshold ??
+      section.strategyTierBasis?.thresholds?.rushMin;
+    const stable =
+      basis.stableThreshold ??
+      section.strategyTierBasis?.thresholds?.stableMin;
+    const safe =
+      basis.safeThreshold ??
+      section.strategyTierBasis?.thresholds?.safeMin;
+    if (
+      rush !== undefined ||
+      stable !== undefined ||
+      safe !== undefined
+    ) {
+      rows.push({
+        label: "分档阈值",
+        value: `冲 ${formatProbability(rush)} / 稳 ${formatProbability(stable)} / 保 ${formatProbability(safe)}`,
+      });
+    }
+    const years = (basis.years ?? []).map((item) => {
+      const hit =
+        item.hitStrength !== undefined
+          ? item.hitStrength.toFixed(2)
+          : "—";
+      const weight =
+        item.timeWeight !== undefined
+          ? item.timeWeight.toFixed(2)
+          : "—";
+      return `${item.year ?? "—"}年命中强度 ${hit}、时效权重 ${weight}`;
+    });
+    if (years.length) {
+      rows.push({
+        label: "逐年命中强度与权重",
+        value: years.join("；"),
+      });
+    }
+  }
+  const gate =
+    section.strategyTierGate ?? section.strategyTierBasis?.gate;
+  if (gate?.blockingReasons?.length) {
+    rows.push({
+      label: "分档门禁",
+      value: gate.blockingReasons
+        .map(
+          (reason) =>
+            TIER_GATE_REASON_LABELS[reason] ?? reason,
+        )
+        .join("、"),
+    });
+  }
+  if (section.dataQualityRisks?.length) {
+    rows.push({
+      label: "数据质量风险",
+      value: section.dataQualityRisks
+        .map(
+          (risk) => DATA_QUALITY_RISK_LABELS[risk] ?? risk,
+        )
+        .join("、"),
+    });
+  }
+  const algorithmVersion =
+    section.probabilityAlgorithmVersion ??
+    section.strategyTierBasis?.probabilityAlgorithmVersion;
+  const parameterVersion =
+    section.probabilityParameterVersion ??
+    section.strategyTierBasis?.probabilityParameterVersion;
+  if (
+    algorithmVersion === "weighted-hit-v2" ||
+    parameterVersion
+  ) {
+    rows.push({
+      label: "算法版本",
+      value: [algorithmVersion, parameterVersion]
+        .filter(Boolean)
+        .join(" / "),
+    });
+  }
+  if (!basis && !section.strategyTierBasis) {
+    rows.push({
+      label: "分档依据",
+      value: "该报告未记录分档依据",
+    });
+  }
+  return rows;
+}
+
 export function visibleMajorAdvisories(
   major: Pick<
     NonNullable<FormalReportSection["majors"]>[number],
@@ -168,23 +331,47 @@ export function candidateSections(run: RunView): CandidateSection[] {
   return (
     run.formalResult?.report.sections
       .filter((section) => section.sectionKey.startsWith("candidate:"))
-      .map((section) => ({
-        ...section,
-        probability:
-          section.body.match(/录取概率约\s*(\d+)%/)?.[1] ?? "—",
-        probabilityValue: Number(
-          section.body.match(/录取概率约\s*(\d+)%/)?.[1] ?? 101,
-        ),
-        tier:
-          (section.body.match(/策略分档：(冲|稳|保)/)?.[1] as
-            | "冲"
-            | "稳"
-            | "保"
-            | undefined) ?? "方案",
-        planCount:
-          section.body.match(/招生计划数：(\d+)/)?.[1] ?? "待核验",
-        history: historyRows(section.history),
-      })) ?? []
+      .map((section) => {
+        const bodyProbability = section.body.match(
+          /录取概率约\s*(\d+)%/,
+        )?.[1];
+        const structuredProbability =
+          section.historicalEstimationProbability ??
+          section.probability;
+        const probabilityValue =
+          structuredProbability !== undefined &&
+          Number.isFinite(structuredProbability)
+            ? Math.round(structuredProbability * 100)
+            : Number(bodyProbability ?? 101);
+        const probability =
+          structuredProbability !== undefined &&
+          Number.isFinite(structuredProbability)
+            ? String(Math.round(structuredProbability * 100))
+            : bodyProbability ?? "—";
+        const structuredTier =
+          section.strategyTier ??
+          section.strategyTierBasis?.strategyTier;
+        const tier =
+          structuredTier === "冲" ||
+          structuredTier === "稳" ||
+          structuredTier === "保"
+            ? structuredTier
+            : (section.body.match(
+                /策略分档：(冲|稳|保)/,
+              )?.[1] as CandidateTier | undefined) ?? "方案";
+        return {
+          ...section,
+          probability,
+          probabilityValue,
+          tier,
+          planCount:
+            section.planCount !== undefined
+              ? String(section.planCount)
+              : section.body.match(/招生计划数：(\d+)/)?.[1] ??
+                "待核验",
+          history: historyRows(section.history),
+        };
+      }) ?? []
   );
 }
 

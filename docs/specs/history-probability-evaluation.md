@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；数据集 `v0.1.0-draft` 待 Francis 签核 |
+| 状态 | 已实现；数据集 `v0.1.1-draft` 待 Francis 签核；`v0.1.0-draft` 保持不可变 |
 | 上游 | [spec #135](https://github.com/FrancisLv/ai-gaokao-counselor/issues/135)、[ticket #139](https://github.com/FrancisLv/ai-gaokao-counselor/issues/139) |
 | 关联 | [ADR-0028](../adr/0028-probability-tier-is-separate-from-history-depth.md)、[算法口径](../algorithms.md) |
 
@@ -22,6 +22,10 @@
 - 主算法：`weighted-hit-v2`；旧算法对照：`weighted-hit-v1`；
 - 参数身份：`weighted-hit-v2-defaults`。
 
+参数身份必须绑定实际阈值。默认参数身份不得配合非默认阈值；非默认参数配置必须使用
+显式新参数版本。运行时请求的参数版本必须与服务端配置一致，Orchestrator 还会逐项
+核对 `EstimateProb` 返回的窗口、衰减、阈值和门禁参数与 release manifest 一致。
+
 任一输入、参数或预期变化都必须创建新 dataset 版本，不得原地改写。
 
 ## 2. 不可变产物
@@ -29,7 +33,7 @@
 草稿目录：
 
 ```text
-data/golden/history-probability-hunan-2025-v0.1.0-draft/
+data/golden/history-probability-hunan-2025-v0.1.1-draft/
   manifest.json
   cases.jsonl
   cohort.json
@@ -42,7 +46,7 @@ data/golden/history-probability-hunan-2025-v0.1.0-draft/
 
 ## 3. Golden Case 覆盖
 
-`cases.jsonl` 共 9 条，固定输入与独立预期值，覆盖：
+`cases.jsonl` 共 10 条，固定输入与独立预期值，覆盖：
 
 | 覆盖项 | 关键断言 |
 | --- | --- |
@@ -55,9 +59,11 @@ data/golden/history-probability-hunan-2025-v0.1.0-draft/
 | `low_mapping_quality` | 映射置信度低于 `0.6` 独立阻断保档/稳拿保底 |
 | `probability_lower_bound` | 原始概率 0 最终只允许到 1% |
 | `zero_year_confidence` | 0 年不可估计、不伪造历史；旧算法保持跳过 |
+| `plan_note_anomaly` | 专业备注结构异常独立记为 `PLAN_NOTE_ANOMALY`，不改变可信度或分档门禁 |
 
 默认 20% 冲档下限会过滤 1% 与 0 年候选；`manifest.boundary_probe` 显式记录用 1%
-冲档下限观察边界的探针，不改变生产默认阈值口径。
+冲档下限观察边界的探针，并绑定独立参数版本
+`weighted-hit-v2-boundary-probe-rush-1pct`，不冒充生产默认参数身份。
 
 ## 4. 自动门禁
 
@@ -67,7 +73,8 @@ data/golden/history-probability-hunan-2025-v0.1.0-draft/
 2. 所有返回概率位于 `[1%, 99%]`，并实际命中 1% 与 99% 两端边界；
 3. 0/1/2/3 年有效历史分别映射为不可估计/低/中/高；
 4. 单年或低映射质量候选不能进入保档或计入稳拿保底；
-5. `weighted-hit-v1` 仍保持旧二元命中、单年 75%/两年 95% 封顶及空算法版本身份。
+5. `weighted-hit-v1` 仍保持旧二元命中、单年 75%/两年 95% 封顶及空算法版本身份；
+6. 旧算法请求拒绝非空参数版本，v2 参数版本与阈值身份不一致时失败关闭。
 
 `cases.jsonl` 同时保存 `expected_v1`，保证旧算法兼容不是另造实现。
 
@@ -94,15 +101,15 @@ v1 与 v2，输出：
 
 ```bash
 make history-probability-eval \
-  OUTPUT=/tmp/history-probability-v01-report.json
+  OUTPUT=/tmp/history-probability-v011-report.json
 ```
 
 或直接运行：
 
 ```bash
 go run ./cmd/history-probability-eval \
-  --dataset data/golden/history-probability-hunan-2025-v0.1.0-draft \
-  --output /tmp/history-probability-v01-report.json
+  --dataset data/golden/history-probability-hunan-2025-v0.1.1-draft \
+  --output /tmp/history-probability-v011-report.json
 ```
 
 输出文件独占创建；相同内容重放幂等，不同内容拒绝覆盖。常规测试不调用真实模型；
@@ -117,7 +124,7 @@ go run ./cmd/history-probability-eval \
 人工签核全部通过后，`manage_versioned_release.py activate` 才发布并切换该 release。
 
 `EstimateProbRequest` 以兼容新增字段显式携带算法与参数版本；Orchestrator 从 run
-绑定的 release manifest 传入并校验响应身份。旧 release 无 `runtime_config` 时仍
+绑定的 release manifest 传入，并校验响应算法版本、参数版本和完整阈值。旧 release 无 `runtime_config` 时仍
 请求 `weighted-hit-v1`，不会读取当前默认配置补写旧报告。发布、切换和回滚的不可变
 操作账本与证据格式见
 [release 切换 runbook](../versioned-probability-report-release-runbook.md)。

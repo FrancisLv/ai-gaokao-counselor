@@ -133,7 +133,9 @@
    2 年“中”、3 年“高”。窗口或旧年数等级变化必须同步新参数版本。
 6. 缺失年份与低映射质量独立列为数据质量风险，不改变可信度等级。跨年映射置信度
    低于 `min_mapping_confidence=0.6`（与 lineage 构建最低匹配阈值一致）时，
-   风险为 `LOW_MAPPING_CONFIDENCE`。
+   风险为 `LOW_MAPPING_CONFIDENCE`。招生计划专业备注出现未闭合/空括号、替换或控制字符、
+   残缺“包含专业”列表或悬空列表分隔符时，独立产出 `PLAN_NOTE_ANOMALY`；该风险不改变
+   历史估计概率、可信度，也不单独组成分档门禁。
 7. 策略分档仍先按概率阈值 `20% / 50% / 80%` 判断，再应用证据门禁：
    - 低于 2 个有效历史年份，或任一年跨年映射置信度低于 0.6 时，候选最高只能作为
      稳档参考，不能进入保档；
@@ -150,9 +152,9 @@ Orchestrator 不重算概率或分档，而是将同 release 的 `weighted-hit-v
 
 #### 版本化评测与切换门禁
 
-`data/golden/history-probability-hunan-2025-v0.1.0-draft/` 固定新口径的输入、算法版本、
-参数和阈值，覆盖单年远高于线/刚过线、临界、两年、三年、缺年、低映射质量、1% 边界
-和 0 年不可估计。`make history-probability-eval` 通过 `svc-algo.EstimateProb` 公共
+`data/golden/history-probability-hunan-2025-v0.1.1-draft/` 固定新口径的输入、算法版本、
+参数和阈值，覆盖单年远高于线/刚过线、临界、两年、三年、缺年、低映射质量、计划备注
+异常、1% 边界和 0 年不可估计；原 `v0.1.0-draft` 保持不变。`make history-probability-eval` 通过 `svc-algo.EstimateProb` 公共
 入口检查单调性、1%–99% 边界、可信度映射、单年保档/稳拿保底门禁和 `weighted-hit-v1`
 兼容，并用固定 cohort 输出 v1→v2 概率分布与档位变化报告。
 
@@ -163,15 +165,19 @@ Orchestrator 不重算概率或分档，而是将同 release 的 `weighted-hit-v
 [历史概率评测契约](./specs/history-probability-evaluation.md)。
 
 显式启用由一个独立的版本化 release 完成：release manifest 的 `runtime_config`
-同时固定 `probability_algorithm_version`、`probability_parameter_version` 和
-`report_explain_contract_version`。RunLifecycle 从 run 绑定的 release 读取这些值，
-在 `EstimateProbRequest` 中显式传递算法与参数版本，并拒绝响应身份与 release 不一致
-的结果。旧 release 缺少 `runtime_config` 时继续使用 `weighted-hit-v1` 与
-`report-explain-v1`。
+同时固定 `probability_algorithm_version`、`probability_parameter_version`、
+`report_explain_contract_version` 与 v2 的实际阈值参数。参数版本不是可任意覆盖的
+响应标签：`weighted-hit-v2-defaults` 只能绑定默认参数；`EstimateProb` 只接受与
+服务端当前参数配置一致的非空参数版本，响应必须携带实际阈值；RunLifecycle 再逐项
+核对响应阈值与 release manifest，漂移即失败关闭。旧算法请求携带非空参数版本也会
+被拒绝。旧 release 缺少 `runtime_config` 时继续使用 `weighted-hit-v1` 与
+`report-explain-v1`，服务端若返回 v2 或未知算法身份同样失败关闭。
 
 `manage_versioned_release.py activate` 只有在算法 golden、分布门禁、真实模型解释
 评测、真实模型基线和人工签核全部存在且身份匹配时才发布并切换；缺失、fixture、
-`PENDING_SIGNOFF`、`NOT_RUN` 或哈希不匹配都失败关闭。回滚通过追加 `ROLLBACK`
+`PENDING_SIGNOFF`、`NOT_RUN`、全零 SHA、脏工作树、算法与解释代码身份不一致、参数
+阈值不匹配或哈希不匹配都失败关闭。解释真实模型评测要求全部可回答且非降级样本均有
+provider-backed 执行，不能只凭一条真实调用混入其余 fixture。回滚通过追加 `ROLLBACK`
 记录指向旧 release，不修改历史 release、run、报告或解释。运营步骤与证据格式见
 [release 切换 runbook](./versioned-probability-report-release-runbook.md)。
 
@@ -183,7 +189,7 @@ Orchestrator 不重算概率或分档，而是将同 release 的 `weighted-hit-v
 - **估计可信度**：新口径独立返回“不可估计 / 低 / 中 / 高”，不混入概率数字
 - **概率依据**：有效/缺失年份、逐年命中强度、权重、跨年映射质量与所用参数版本
 - **数据质量风险与分档门禁**：新口径明确单年和低映射质量是否为不能进入保档/稳拿
-  保底的原因
+  保底的原因；缺年、低映射质量和计划备注异常分别展示
 - **依据**：用了几年的数据、哪种方法
 - **分档**：冲 / 稳 / 保（见下一步）
 - **2022–2024 专业组历史录取参考**：组内最低录取分和同条记录最低位次；
