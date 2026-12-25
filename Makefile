@@ -29,7 +29,7 @@ SQLC := $(CURDIR)/bin/tools/sqlc-$(SQLC_VERSION)/sqlc
 
 .PHONY: help api api-go api-py conf tidy build build-gateway build-llm-gateway build-llm-reconcile build-algo build-charter-import build-major-category-discovery charter-urls charter-manifest charter-import charter-extract charter-extract-worker major-category-discovery major-category-discovery-worker \
         test py-check account-invites m4a-acceptance-seed acceptance-eligibility-seed admission-group-lineage m4a-real-policy-import rule-extract rule-import rule-admin admin-provision admin-grant admin-revoke admin-disable admin-enable admin-reissue up down logs run-gateway run-llm-gateway run-algo run-orchestrator
-.PHONY: report-explain-eval report-explain-eval-real
+.PHONY: report-explain-eval report-explain-v2-eval report-explain-eval-real history-probability-eval
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -180,12 +180,23 @@ report-explain-eval: api-py ## 报告解释 50 例离线契约评测；不代表
 		--fixture \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-contract-baseline.json)"
 
+report-explain-v2-eval: api-py ## 报告解释 v0.2 草稿的有用性与卫生质量评测；不代表真实模型质量
+	$(PY) scripts/run_report_explain_eval.py \
+		--dataset data/golden/report-explain-hunan-2025-v0.2.0-draft \
+		--fixture \
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-v02-contract-baseline.json)"
+
 report-explain-eval-real: api-py ## 评测已授权真实模型 outcomes；需 OUTCOMES
 	@test -n "$(OUTCOMES)" || (echo '需设置 OUTCOMES'; exit 1)
 	$(PY) scripts/run_report_explain_eval.py \
 		--outcomes "$(OUTCOMES)" \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-real-baseline.json)" \
 		$(if $(DSN),--dsn "$(DSN)",)
+
+history-probability-eval: ## 运行历史估计概率 golden set、单调性/边界门禁与 v1→v2 分布报告
+	go run ./cmd/history-probability-eval \
+		--dataset data/golden/history-probability-hunan-2025-v0.1.0-draft \
+		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/history-probability-v01-report.json)"
 
 rule-set-mapping-eval: api-py ## 规则集省份映射 golden set 的离线评测
 	$(PY) scripts/run_charter_rule_set_mapping_eval.py --output /tmp/charter-rule-set-mapping-eval.json

@@ -243,7 +243,9 @@ make bench
 | `test-fuzz` | 选科语法和数字区间解析；固定种子加随机输入 |
 | `py-test` | 离线合成夹具、已有本地章程不变量、模型替身、导入/图构建；不下载模型、不入库 |
 | `report-explain-eval` | 报告解释 50 条版本化问题集的确定性契约 fixture；只证明门禁与失败关闭，不代表真实模型质量 |
+| `report-explain-v2-eval` | 报告解释 v0.2.0-draft 的阈值/概率依据/可信度/相邻档/重复与长度质量契约 fixture；不代表真实模型质量 |
 | `report-explain-eval-real` | 评测已授权真实模型逐例 outcomes 并保存不可变基线；需 `OUTCOMES`，可选 `DSN` 写入 `eval_run_record` |
+| `history-probability-eval` | 运行 `weighted-hit-v2` 版本化 golden set、单调性/边界/门禁/旧算法兼容及 v1→v2 分布档位报告 |
 | `m5b-release-gate` | 从 PostgreSQL 中的权威 EvalRun、签字 EvalDataset 和四类安全证据执行聚合发布门禁；非 PASS 返回非零 |
 | `tcp-smoke` | 临时 YAML、空闲回环端口、新构建进程、Go/Python 四 RPC 和错误详情 |
 | `perf` / `bench` | TCP 尾延迟与固定夹具/真实库 benchmark；不要与 race 同时跑 |

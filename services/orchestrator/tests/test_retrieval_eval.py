@@ -47,6 +47,35 @@ def _load_checked_in_golden_dataset(dataset_dir: Path):
     )
     if manifest.get("dataset_kind") == "PROFILE_INTAKE":
         return None
+    if manifest.get("dataset_kind") == "HISTORY_PROBABILITY":
+        cases_bytes = (dataset_dir / manifest["cases_file"]).read_bytes()
+        cohort_bytes = (
+            dataset_dir / manifest["cohort_file"]
+        ).read_bytes()
+        if hashlib.sha256(cases_bytes).hexdigest() != manifest[
+            "cases_sha256"
+        ]:
+            raise ValueError("history probability cases_sha256 mismatch")
+        if hashlib.sha256(cohort_bytes).hexdigest() != manifest[
+            "cohort_sha256"
+        ]:
+            raise ValueError("history probability cohort_sha256 mismatch")
+        combined = hashlib.sha256()
+        combined.update(cases_bytes)
+        combined.update(b"\0")
+        combined.update(cohort_bytes)
+        combined.update(b"\0")
+        if combined.hexdigest() != manifest["dataset_sha256"]:
+            raise ValueError("history probability dataset_sha256 mismatch")
+        cases = [
+            json.loads(line)
+            for line in cases_bytes.decode("utf-8").splitlines()
+            if line.strip()
+        ]
+        return "HISTORY_PROBABILITY", {
+            "manifest": manifest,
+            "case_count": len(cases),
+        }
     if (
         "required_scenarios" in manifest
         and "contract_identity" in manifest
@@ -361,6 +390,11 @@ class RetrievalDatasetTests(unittest.TestCase):
                 self.assertEqual(
                     len(dataset.cases),
                     dataset.manifest["case_count"],
+                )
+            elif kind == "HISTORY_PROBABILITY":
+                self.assertEqual(
+                    dataset["case_count"],
+                    dataset["manifest"]["case_count"],
                 )
             else:
                 self.fail(f"unhandled golden dataset kind: {kind}")

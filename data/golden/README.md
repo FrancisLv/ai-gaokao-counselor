@@ -19,6 +19,38 @@ evaluation-hunan-2025-v0.2.0-draft/
   manifest.json
 ```
 
+当前历史估计概率与策略分档评测草稿：
+
+```text
+history-probability-hunan-2025-v0.1.0-draft/
+  cases.jsonl
+  cohort.json
+  manifest.json
+```
+
+该版本绑定 `weighted-hit-v2`、`weighted-hit-v2-defaults` 与
+`20% / 50% / 80%` 阈值，覆盖单年远高于线、单年刚过线、临界、两年、三年、缺年、
+低跨年映射质量、1% 下界和 0 年不可估计；同时保存 `weighted-hit-v1` 对照及 24 个
+固定候选的 v1→v2 分布/档位变化检查。`owner_status=PENDING_SIGNOFF`，通过硬门禁也
+只输出 `BLOCKED_PENDING_SIGNOFF`，不得据此直接切换生产默认算法。完整契约见
+[历史概率评测契约](../../docs/specs/history-probability-evaluation.md)。
+
+当前报告解释有用性评测草稿：
+
+```text
+report-explain-hunan-2025-v0.2.0-draft/
+  cases.jsonl
+  fixtures/
+  manifest.json
+  real-model-baseline-status.json
+```
+
+该版本不改动已签核的 `report-explain-hunan-2025-v0.1.0/`，绑定
+`weighted-hit-v2` 与 answer Prompt v3，共 11 条（10 条质量样本、1 条澄清样本），
+覆盖分档阈值、概率依据、估计可信度、为什么不是相邻档、重复前缀、长度、免责声明
+次数和旧报告缺依据提示。`owner_status=PENDING_SIGNOFF`，真实模型基线状态为
+`NOT_RUN`；契约 fixture 不得冒充真实模型质量。
+
 当前已签字的自然语言画像语义集：
 
 ```text

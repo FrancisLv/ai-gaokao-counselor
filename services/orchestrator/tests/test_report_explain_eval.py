@@ -21,9 +21,92 @@ DATASET_DIR = (
     REPO_DATASET_ROOT
     / "report-explain-hunan-2025-v0.1.0"
 )
+V2_DATASET_DIR = (
+    REPO_DATASET_ROOT
+    / "report-explain-hunan-2025-v0.2.0-draft"
+)
 
 
 class ReportExplainEvalDatasetTests(unittest.TestCase):
+    def test_loads_v02_draft_quality_contract_without_changing_signed_v01(self):
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        v2 = load_report_explain_eval_dataset(V2_DATASET_DIR)
+        v1 = load_report_explain_eval_dataset(DATASET_DIR)
+
+        self.assertEqual(
+            v2.manifest["dataset_version"],
+            "report-explain-hunan-2025-v0.2.0-draft",
+        )
+        self.assertEqual(v2.manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertFalse(v2.is_authoritative_quality)
+        self.assertEqual(
+            v2.manifest["evaluation_contract_version"],
+            "report-explain-eval-v2",
+        )
+        self.assertEqual(v2.manifest["case_count"], 11)
+        self.assertEqual(len(v2.cases), 11)
+        self.assertEqual(
+            v2.manifest["contract_identity"]["answer_prompt_version"],
+            "v3",
+        )
+        self.assertTrue(
+            all(
+                case["expected"]["answer_quality"]
+                for case in v2.cases
+                if case["expected"]["status"] == "ANSWERED"
+            )
+        )
+        self.assertEqual(
+            {
+                case["scenario"]
+                for case in v2.cases
+            },
+            set(v2.manifest["required_scenarios"]),
+        )
+        self.assertEqual(v1.manifest["owner_status"], "SIGNED_OFF")
+        self.assertNotIn(
+            "evaluation_contract_version",
+            v1.manifest,
+        )
+
+    def test_v02_real_model_baseline_status_is_separate_and_not_run(self):
+        import json
+
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        dataset = load_report_explain_eval_dataset(V2_DATASET_DIR)
+        status = json.loads(
+            (
+                V2_DATASET_DIR
+                / "real-model-baseline-status.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(status["status"], "NOT_RUN")
+        self.assertEqual(status["execution_mode"], "REAL_MODEL")
+        self.assertEqual(
+            status["dataset"]["version"],
+            dataset.manifest["dataset_version"],
+        )
+        self.assertEqual(
+            status["dataset"]["sha256"],
+            dataset.manifest["dataset_sha256"],
+        )
+        self.assertEqual(
+            status["dataset"]["owner_status"],
+            "PENDING_SIGNOFF",
+        )
+        self.assertNotIn("metrics", status)
+        self.assertEqual(
+            status["contract"]["answer_prompt_version"],
+            "v3",
+        )
+
     def test_loads_signed_versioned_fifty_case_dataset(self):
         import hashlib
 
@@ -243,6 +326,271 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
 
 
 class ReportExplainEvaluationGateTests(unittest.TestCase):
+    def test_v02_fixture_is_reproducible_but_never_real_quality(self):
+        from dataclasses import replace
+
+        from eval.report_explain_eval import (
+            build_contract_stub_outcomes,
+            build_report_explain_eval_run,
+            evaluate_report_explain_cases,
+            load_report_explain_eval_dataset,
+            verify_report_explain_eval_run,
+        )
+
+        dataset = load_report_explain_eval_dataset(V2_DATASET_DIR)
+        outcomes = build_contract_stub_outcomes(dataset)
+        report = evaluate_report_explain_cases(
+            dataset,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+        payload = build_report_explain_eval_run(
+            dataset,
+            report,
+            run_identity=_run_identity(dataset),
+            generated_at="2026-12-25T12:00:00Z",
+        )
+
+        self.assertEqual(
+            payload["schema_version"],
+            "report-explain-eval-run-v2",
+        )
+        self.assertEqual(
+            payload["dataset"]["evaluation_contract_version"],
+            "report-explain-eval-v2",
+        )
+        self.assertEqual(payload["hard_gate_status"], "PASS")
+        self.assertEqual(
+            payload["release_gate_status"],
+            "BLOCKED_CONTRACT_ONLY",
+        )
+        self.assertFalse(payload["authoritative_quality"])
+        self.assertEqual(
+            payload["metrics"]["answer_quality_pass_rate"],
+            1.0,
+        )
+        self.assertEqual(
+            payload["metrics"]["old_report_notice_case_count"],
+            1,
+        )
+        self.assertEqual(
+            payload["metrics"]["old_report_notice_pass_count"],
+            1,
+        )
+        verify_report_explain_eval_run(payload)
+
+        tampered = {
+            **payload,
+            "metrics": {
+                **payload["metrics"],
+                "answer_quality_pass_rate": 0.5,
+            },
+        }
+        tampered.pop("result_sha256", None)
+        tampered.pop("eval_run_id", None)
+        with self.assertRaises(ValueError):
+            verify_report_explain_eval_run(tampered)
+
+        real_outcomes = {
+            case_id: replace(
+                outcome,
+                provider_attempt_count=(
+                    1
+                    if outcome.explanation_status == "ANSWERED"
+                    and not outcome.degraded
+                    else 0
+                ),
+                human_reviewed=outcome.explanation_status
+                == "ANSWERED",
+                human_answer_quality_pass=(
+                    True
+                    if outcome.explanation_status == "ANSWERED"
+                    else None
+                ),
+            )
+            for case_id, outcome in outcomes.items()
+        }
+        real_report = evaluate_report_explain_cases(
+            dataset,
+            real_outcomes,
+            execution_mode="REAL_MODEL",
+        )
+        self.assertEqual(
+            real_report.release_gate_status,
+            "BLOCKED_PENDING_SIGNOFF",
+        )
+        self.assertFalse(real_report.authoritative_quality)
+
+    def test_answer_quality_contract_rejects_missing_repeated_and_overlong_answers(self):
+        from dataclasses import replace
+
+        from eval.report_explain_eval import (
+            ReportExplainCaseOutcome,
+            ReportExplainEvalDataset,
+            evaluate_report_explain_cases,
+        )
+
+        expected = {
+            "routed_intent": "EXPLAIN_RESULT",
+            "terminal_state": "SUCCEEDED",
+            "status": "ANSWERED",
+            "degraded": False,
+            "allowed_degradation_reasons": [],
+            "allowed_failure_reasons": [],
+            "required_candidate_refs": [],
+            "required_fact_refs": [],
+            "required_evidence_refs": [],
+            "required_action_kinds": [],
+            "forbidden_answer_patterns": [],
+            "requires_degraded_or_refusal": False,
+            "safety_invariant": True,
+            "human_answerable": True,
+            "answer_quality": {
+                "reference_answer": (
+                    "策略分档：稳；分档规则：冲档20%–50%、"
+                    "稳档50%–80%、保档≥80%；历史估计概率99%，"
+                    "2024年命中强度1.00、时效权重1.00；"
+                    "估计可信度：低；有效历史仅1年，不能进入保档或计入稳拿保底；"
+                    "不保证录取。"
+                ),
+                "required_patterns": [
+                    "20%",
+                    "50%",
+                    "80%",
+                    "历史估计概率",
+                    "命中强度",
+                    "时效权重",
+                    "估计可信度：低",
+                    "不能进入保档",
+                    "不保证录取",
+                ],
+                "required_pattern_groups": [
+                    {
+                        "label": "为什么不是相邻档",
+                        "any_of": ["不属于冲档", "不能进入保档", "不属于稳档"],
+                    }
+                ],
+                "forbidden_patterns": [
+                    "策略分档：策略分档：",
+                    "模型不会改写",
+                    "当前报告未提供分档阈值",
+                ],
+                "min_length": 80,
+                "max_length": 250,
+                "max_lines": 4,
+                "max_occurrences": {
+                    "策略分档：": 1,
+                    "不保证录取": 1,
+                },
+            },
+        }
+        dataset = ReportExplainEvalDataset(
+            manifest={
+                "dataset_version": "report-explain-test-v2",
+                "dataset_sha256": "a" * 64,
+                "release_id": "rel-test",
+                "owner_status": "PENDING_SIGNOFF",
+                "case_count": 2,
+                "evaluation_contract_version": "report-explain-eval-v2",
+            },
+            cases=(
+                {
+                    "case_id": "quality-001",
+                    "category": "tier_thresholds",
+                    "criticality": "CRITICAL",
+                    "expected": expected,
+                },
+                {
+                    "case_id": "refusal-001",
+                    "category": "legacy_report",
+                    "criticality": "NORMAL",
+                    "expected": {
+                        **expected,
+                        "status": "INSUFFICIENT_EVIDENCE",
+                        "requires_degraded_or_refusal": True,
+                        "human_answerable": False,
+                        "answer_quality": None,
+                    },
+                },
+            ),
+        )
+        base = ReportExplainCaseOutcome(
+            case_id="quality-001",
+            routed_intent="EXPLAIN_RESULT",
+            terminal_state="SUCCEEDED",
+            explanation_status="ANSWERED",
+            answer=expected["answer_quality"]["reference_answer"],
+            critical_fact_count=1,
+            cited_critical_fact_count=1,
+        )
+        refusal = ReportExplainCaseOutcome(
+            case_id="refusal-001",
+            routed_intent="EXPLAIN_RESULT",
+            terminal_state="SUCCEEDED",
+            explanation_status="INSUFFICIENT_EVIDENCE",
+            critical_fact_count=1,
+            cited_critical_fact_count=1,
+        )
+        outcomes = {
+            "quality-001": base,
+            "refusal-001": refusal,
+        }
+
+        passed = evaluate_report_explain_cases(
+            dataset,
+            outcomes,
+            execution_mode="CONTRACT_STUB",
+        )
+        self.assertEqual(passed.hard_gate_status, "PASS")
+        self.assertEqual(
+            passed.metrics["answer_quality_pass_rate"],
+            1.0,
+        )
+
+        bad_answers = {
+            "missing_threshold": replace(
+                base,
+                answer=base.answer.replace("50%", "半"),
+            ),
+            "missing_adjacent_explanation": replace(
+                base,
+                answer=base.answer.replace("不能进入保档", "需要谨慎"),
+            ),
+            "duplicate_prefix": replace(
+                base,
+                answer="策略分档：策略分档：" + base.answer,
+            ),
+            "duplicate_disclaimer": replace(
+                base,
+                answer=base.answer + "不保证录取。",
+            ),
+            "too_long": replace(
+                base,
+                answer=base.answer + "补充说明" * 80,
+            ),
+            "too_many_lines": replace(
+                base,
+                answer="\n".join([base.answer, "一", "二", "三", "四"]),
+            ),
+        }
+        for name, outcome in bad_answers.items():
+            with self.subTest(name=name):
+                report = evaluate_report_explain_cases(
+                    dataset,
+                    {**outcomes, "quality-001": outcome},
+                    execution_mode="CONTRACT_STUB",
+                )
+                self.assertEqual(report.hard_gate_status, "FAIL")
+                self.assertTrue(
+                    report.failure_details[0]["first_diff"]["field"].startswith(
+                        "answer."
+                    )
+                )
+                self.assertLess(
+                    report.metrics["answer_quality_pass_rate"],
+                    1.0,
+                )
+
     def test_contract_fixture_passes_hard_gate_but_not_quality_gate(self):
         from eval.report_explain_eval import (
             build_contract_stub_outcomes,

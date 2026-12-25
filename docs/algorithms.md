@@ -148,6 +148,20 @@ Orchestrator 不重算概率或分档，而是将同 release 的 `weighted-hit-v
 正式报告快照中，并兼容透出 `GetRun` proto 字段。解释 Agent 只读取父报告中的冻结值；
 旧报告没有这些字段时明确标记“未记录分档依据”，不得使用当前算法配置补写或反推。
 
+#### 版本化评测与切换门禁
+
+`data/golden/history-probability-hunan-2025-v0.1.0-draft/` 固定新口径的输入、算法版本、
+参数和阈值，覆盖单年远高于线/刚过线、临界、两年、三年、缺年、低映射质量、1% 边界
+和 0 年不可估计。`make history-probability-eval` 通过 `svc-algo.EstimateProb` 公共
+入口检查单调性、1%–99% 边界、可信度映射、单年保档/稳拿保底门禁和 `weighted-hit-v1`
+兼容，并用固定 cohort 输出 v1→v2 概率分布与档位变化报告。
+
+门禁会拒绝单年候选进入保档，以及至少 4 个候选的组内概率区分度低于 50% 的系统性
+压缩。当前草稿尚未签核，输出保持 `BLOCKED_PENDING_SIGNOFF` 与
+`authoritative_quality=false`；签核和分布复核完成前，生产默认仍为
+`weighted-hit-v1`。完整契约见
+[历史概率评测契约](./specs/history-probability-evaluation.md)。
+
 ### 输出结果
 
 每个学校会给你：

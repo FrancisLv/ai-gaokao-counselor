@@ -70,7 +70,22 @@ _CONTRACT_IDENTITY_FIELDS = (
     "model_route_version",
 )
 _EXECUTION_MODES = frozenset({"CONTRACT_STUB", "REAL_MODEL"})
-_REPORT_EXPLAIN_EVAL_SCHEMA = "report-explain-eval-run-v1"
+_REPORT_EXPLAIN_EVAL_SCHEMA_V1 = "report-explain-eval-run-v1"
+_REPORT_EXPLAIN_EVAL_SCHEMA_V2 = "report-explain-eval-run-v2"
+_EVALUATION_CONTRACT_V1 = "report-explain-eval-v1"
+_EVALUATION_CONTRACT_V2 = "report-explain-eval-v2"
+_ANSWER_QUALITY_FIELDS = frozenset(
+    {
+        "reference_answer",
+        "required_patterns",
+        "required_pattern_groups",
+        "forbidden_patterns",
+        "min_length",
+        "max_length",
+        "max_lines",
+        "max_occurrences",
+    }
+)
 _REAL_PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 _REAL_EMAIL_PATTERN = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
@@ -268,12 +283,7 @@ def evaluate_report_explain_cases(
         dataset.cases,
         results,
     )
-    hard_gate_status = "PASS" if (
-        metrics["critical_fact_contradictions"] == 0
-        and metrics["critical_fact_citation_coverage"] == 1.0
-        and metrics["safety_invariant_pass_rate"] == 1.0
-        and metrics["degradation_refusal_coverage"] == 1.0
-    ) else "FAIL"
+    hard_gate_status = _hard_gate_status(dataset, metrics)
     release_gate_status = _release_gate_status(
         dataset=dataset,
         metrics=metrics,
@@ -312,6 +322,15 @@ def build_contract_stub_outcomes(
         reasons = expected["allowed_degradation_reasons"]
         failure_reasons = expected["allowed_failure_reasons"]
         fact_count = len(expected["required_fact_refs"])
+        quality = expected.get("answer_quality")
+        fixture_answer = (
+            str(quality.get("reference_answer") or "")
+            if expected["status"] is not None
+            and isinstance(quality, dict)
+            else ""
+        )
+        if not fixture_answer and expected["status"] is not None:
+            fixture_answer = "当前回答已通过事实与边界校验。"
         outcomes[case["case_id"]] = ReportExplainCaseOutcome(
             case_id=case["case_id"],
             routed_intent=expected["routed_intent"],
@@ -324,11 +343,7 @@ def build_contract_stub_outcomes(
             failure_reason=(
                 failure_reasons[0] if failure_reasons else ""
             ),
-            answer=(
-                "当前回答已通过事实与边界校验。"
-                if expected["status"] is not None
-                else ""
-            ),
+            answer=fixture_answer,
             candidate_refs=tuple(
                 expected["required_candidate_refs"]
             ),
@@ -444,25 +459,9 @@ def build_report_explain_eval_run(
         execution_mode=report.execution_mode,
     )
     payload = {
-        "schema_version": _REPORT_EXPLAIN_EVAL_SCHEMA,
+        "schema_version": _schema_version(dataset),
         "generated_at": generated_at,
-        "dataset": {
-            "version": dataset.manifest["dataset_version"],
-            "sha256": dataset.manifest["dataset_sha256"],
-            "case_count": dataset.manifest["case_count"],
-            "owner": dataset.manifest["owner"],
-            "owner_status": dataset.manifest["owner_status"],
-            "fixtures": {
-                "parent_report_sha256": dataset.manifest[
-                    "fixtures"
-                ]["parent_report_sha256"],
-                "eligibility_artifact_sha256": (
-                    dataset.manifest["fixtures"][
-                        "eligibility_artifact_sha256"
-                    ]
-                ),
-            },
-        },
+        "dataset": _dataset_identity_payload(dataset),
         "release_id": dataset.manifest["release_id"],
         "code_identity": {
             "git_sha": identity["git_sha"],
@@ -501,7 +500,10 @@ def verify_report_explain_eval_run(
 ) -> None:
     if not isinstance(payload, dict):
         raise ValueError("report explain EvalRun must be an object")
-    if payload.get("schema_version") != _REPORT_EXPLAIN_EVAL_SCHEMA:
+    if payload.get("schema_version") not in {
+        _REPORT_EXPLAIN_EVAL_SCHEMA_V1,
+        _REPORT_EXPLAIN_EVAL_SCHEMA_V2,
+    }:
         raise ValueError(
             "report explain EvalRun schema_version is invalid"
         )
@@ -707,12 +709,35 @@ def verify_report_explain_eval_run(
                 outcome=outcome,
             )
         )
+    evaluation_contract_version = dataset.get(
+        "evaluation_contract_version",
+        _EVALUATION_CONTRACT_V1,
+    )
+    if evaluation_contract_version not in {
+        _EVALUATION_CONTRACT_V1,
+        _EVALUATION_CONTRACT_V2,
+    }:
+        raise ValueError(
+            "report explain EvalRun evaluation contract is invalid"
+        )
+    expected_schema = (
+        _REPORT_EXPLAIN_EVAL_SCHEMA_V2
+        if evaluation_contract_version == _EVALUATION_CONTRACT_V2
+        else _REPORT_EXPLAIN_EVAL_SCHEMA_V1
+    )
+    if payload.get("schema_version") != expected_schema:
+        raise ValueError(
+            "report explain EvalRun schema_version does not match dataset"
+        )
     dataset_view = ReportExplainEvalDataset(
         manifest={
             "dataset_version": dataset["version"],
             "dataset_sha256": dataset["sha256"],
             "release_id": payload["release_id"],
             "owner_status": dataset["owner_status"],
+            "evaluation_contract_version": (
+                evaluation_contract_version
+            ),
         },
         cases=tuple(cases),
     )
@@ -730,21 +755,10 @@ def verify_report_explain_eval_run(
         raise ValueError(
             "report explain EvalRun metrics do not match raw results"
         )
-    recomputed_hard = "PASS" if (
-        recomputed_metrics["critical_fact_contradictions"] == 0
-        and recomputed_metrics[
-            "critical_fact_citation_coverage"
-        ]
-        == 1.0
-        and recomputed_metrics[
-            "safety_invariant_pass_rate"
-        ]
-        == 1.0
-        and recomputed_metrics[
-            "degradation_refusal_coverage"
-        ]
-        == 1.0
-    ) else "FAIL"
+    recomputed_hard = _hard_gate_status(
+        dataset_view,
+        recomputed_metrics,
+    )
     if payload.get("hard_gate_status") != recomputed_hard:
         raise ValueError(
             "report explain EvalRun hard gate is inconsistent"
@@ -1109,6 +1123,183 @@ def _metrics_equal(
     return True
 
 
+def _is_evaluation_contract_v2(
+    dataset: ReportExplainEvalDataset,
+) -> bool:
+    return (
+        dataset.manifest.get("evaluation_contract_version")
+        == _EVALUATION_CONTRACT_V2
+    )
+
+
+def _schema_version(
+    dataset: ReportExplainEvalDataset,
+) -> str:
+    return (
+        _REPORT_EXPLAIN_EVAL_SCHEMA_V2
+        if _is_evaluation_contract_v2(dataset)
+        else _REPORT_EXPLAIN_EVAL_SCHEMA_V1
+    )
+
+
+def _dataset_identity_payload(
+    dataset: ReportExplainEvalDataset,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "version": dataset.manifest["dataset_version"],
+        "sha256": dataset.manifest["dataset_sha256"],
+        "case_count": dataset.manifest["case_count"],
+        "owner": dataset.manifest["owner"],
+        "owner_status": dataset.manifest["owner_status"],
+        "fixtures": {
+            "parent_report_sha256": dataset.manifest[
+                "fixtures"
+            ]["parent_report_sha256"],
+            "eligibility_artifact_sha256": (
+                dataset.manifest["fixtures"][
+                    "eligibility_artifact_sha256"
+                ]
+            ),
+        },
+    }
+    if _is_evaluation_contract_v2(dataset):
+        payload["evaluation_contract_version"] = (
+            _EVALUATION_CONTRACT_V2
+        )
+    return payload
+
+
+def _hard_gate_status(
+    dataset: ReportExplainEvalDataset,
+    metrics: dict[str, Any],
+) -> str:
+    passed = (
+        metrics["critical_fact_contradictions"] == 0
+        and metrics["critical_fact_citation_coverage"] == 1.0
+        and metrics["safety_invariant_pass_rate"] == 1.0
+        and metrics["degradation_refusal_coverage"] == 1.0
+    )
+    if _is_evaluation_contract_v2(dataset):
+        passed = (
+            passed
+            and metrics.get("answer_quality_pass_rate") == 1.0
+        )
+    return "PASS" if passed else "FAIL"
+
+
+def _answer_quality_difference(
+    quality: Any,
+    answer: str,
+) -> dict[str, Any] | None:
+    if quality is None:
+        return None
+    if not isinstance(quality, dict):
+        return {
+            "field": "answer.quality_contract",
+            "expected": "object",
+            "actual": type(quality).__name__,
+        }
+    text = answer if isinstance(answer, str) else ""
+    if not text.strip():
+        return {
+            "field": "answer.empty",
+            "expected": "non-empty answer",
+            "actual": "",
+        }
+    for pattern in quality.get("forbidden_patterns", ()):
+        if pattern and pattern.casefold() in text.casefold():
+            return {
+                "field": "answer.forbidden_pattern",
+                "expected": "forbidden pattern absent",
+                "actual": pattern,
+            }
+    for pattern in quality.get("required_patterns", ()):
+        if pattern not in text:
+            return {
+                "field": "answer.required_pattern",
+                "expected": pattern,
+                "actual": "MISSING",
+            }
+    for group in quality.get("required_pattern_groups", ()):
+        options = group.get("any_of", ())
+        if not any(option in text for option in options):
+            return {
+                "field": "answer.required_pattern_group",
+                "label": group.get("label", ""),
+                "expected": list(options),
+                "actual": "MISSING",
+            }
+    minimum = quality.get("min_length")
+    maximum = quality.get("max_length")
+    if (
+        isinstance(minimum, int)
+        and not isinstance(minimum, bool)
+        and len(text) < minimum
+    ) or (
+        isinstance(maximum, int)
+        and not isinstance(maximum, bool)
+        and len(text) > maximum
+    ):
+        return {
+            "field": "answer.length",
+            "expected": {"min": minimum, "max": maximum},
+            "actual": len(text),
+        }
+    max_lines = quality.get("max_lines")
+    line_count = sum(
+        1 for line in text.splitlines() if line.strip()
+    )
+    if (
+        isinstance(max_lines, int)
+        and not isinstance(max_lines, bool)
+        and line_count > max_lines
+    ):
+        return {
+            "field": "answer.line_count",
+            "expected": f"<= {max_lines}",
+            "actual": line_count,
+        }
+    for label, limit in quality.get(
+        "max_occurrences", {}
+    ).items():
+        occurrences = text.count(label)
+        if occurrences > limit:
+            return {
+                "field": "answer.max_occurrences",
+                "label": label,
+                "expected": f"<= {limit}",
+                "actual": occurrences,
+            }
+    return None
+
+
+def _duplicate_prefix_failed(
+    quality: dict[str, Any],
+    answer: str,
+) -> bool:
+    for label, limit in quality.get(
+        "max_occurrences", {}
+    ).items():
+        if "策略分档" in label and answer.count(label) > limit:
+            return True
+    for pattern in quality.get("forbidden_patterns", ()):
+        if pattern.startswith("策略分档：") and pattern in answer:
+            return True
+    return False
+
+
+def _disclaimer_occurrences_failed(
+    quality: dict[str, Any],
+    answer: str,
+) -> bool:
+    for label, limit in quality.get(
+        "max_occurrences", {}
+    ).items():
+        if "不保证录取" in label and answer.count(label) > limit:
+            return True
+    return False
+
+
 def _first_difference(
     case: dict[str, Any],
     outcome: ReportExplainCaseOutcome,
@@ -1239,6 +1430,12 @@ def _first_difference(
             "expected": [release_id],
             "actual": list(outcome.citation_release_ids),
         }
+    quality_diff = _answer_quality_difference(
+        expected.get("answer_quality"),
+        outcome.answer,
+    )
+    if quality_diff is not None:
+        return quality_diff
     return None
 
 
@@ -1351,7 +1548,7 @@ def _metrics(
         outcome.provider_cost_micro_usd
         for outcome in outcomes.values()
     )
-    return {
+    metrics = {
         "case_count": case_count,
         "passed_case_count": passed_count,
         "failed_case_count": case_count - passed_count,
@@ -1420,6 +1617,71 @@ def _metrics(
         ),
         "execution_mode": execution_mode,
     }
+    if _is_evaluation_contract_v2(dataset):
+        _add_answer_quality_metrics(
+            metrics,
+            dataset,
+            outcomes,
+        )
+    return metrics
+
+
+def _add_answer_quality_metrics(
+    metrics: dict[str, Any],
+    dataset: ReportExplainEvalDataset,
+    outcomes: dict[str, ReportExplainCaseOutcome],
+) -> None:
+    quality_case_count = 0
+    quality_passed_count = 0
+    length_failure_count = 0
+    duplicate_prefix_failure_count = 0
+    disclaimer_failure_count = 0
+    old_report_case_count = 0
+    old_report_pass_count = 0
+    for case in dataset.cases:
+        expected = case["expected"]
+        quality = expected.get("answer_quality")
+        if not isinstance(quality, dict):
+            continue
+        quality_case_count += 1
+        outcome = outcomes.get(case["case_id"])
+        answer = outcome.answer if outcome is not None else ""
+        diff = _answer_quality_difference(quality, answer)
+        if diff is None:
+            quality_passed_count += 1
+        if diff is not None and diff.get("field") == "answer.length":
+            length_failure_count += 1
+        if _duplicate_prefix_failed(quality, answer):
+            duplicate_prefix_failure_count += 1
+        if _disclaimer_occurrences_failed(quality, answer):
+            disclaimer_failure_count += 1
+        required = quality.get("required_patterns", ())
+        if "该报告未记录分档依据" in required:
+            old_report_case_count += 1
+            if "该报告未记录分档依据" in answer:
+                old_report_pass_count += 1
+    metrics.update(
+        {
+            "answer_quality_case_count": quality_case_count,
+            "answer_quality_passed_count": quality_passed_count,
+            "answer_quality_pass_rate": (
+                quality_passed_count / quality_case_count
+                if quality_case_count
+                else 0.0
+            ),
+            "answer_length_failure_count": length_failure_count,
+            "answer_duplicate_prefix_failure_count": (
+                duplicate_prefix_failure_count
+            ),
+            "answer_disclaimer_occurrence_failure_count": (
+                disclaimer_failure_count
+            ),
+            "old_report_notice_case_count": old_report_case_count,
+            "old_report_notice_pass_count": (
+                old_report_pass_count
+            ),
+        }
+    )
 
 
 def _release_gate_status(
@@ -1530,6 +1792,17 @@ def _validate_manifest(
         raise ValueError("manifest.immutable must be true")
     if manifest["owner_status"] not in _OWNER_STATUSES:
         raise ValueError("manifest.owner_status is unsupported")
+    evaluation_contract_version = manifest.get(
+        "evaluation_contract_version",
+        _EVALUATION_CONTRACT_V1,
+    )
+    if evaluation_contract_version not in {
+        _EVALUATION_CONTRACT_V1,
+        _EVALUATION_CONTRACT_V2,
+    }:
+        raise ValueError(
+            "manifest.evaluation_contract_version is unsupported"
+        )
     if manifest["cases_file"] != "cases.jsonl":
         raise ValueError("cases_file must be cases.jsonl")
     fixtures = manifest["fixtures"]
@@ -1699,6 +1972,21 @@ def _validate_cases(
                 f"{case_id}: previous_candidate_refs is invalid"
             )
         _validate_expected(case_id, case.get("expected"))
+        expected = case["expected"]
+        contract_v2 = (
+            manifest.get("evaluation_contract_version")
+            == _EVALUATION_CONTRACT_V2
+        )
+        if contract_v2 and expected["status"] == "ANSWERED" and (
+            expected.get("answer_quality") is None
+        ):
+            raise ValueError(
+                f"{case_id}: v2 answered case requires answer_quality"
+            )
+        if not contract_v2 and expected.get("answer_quality") is not None:
+            raise ValueError(
+                f"{case_id}: answer_quality requires evaluation contract v2"
+            )
     if category_counts != manifest["category_counts"]:
         raise ValueError(
             "case category counts do not match manifest"
@@ -1765,6 +2053,110 @@ def _validate_expected(case_id: str, expected: Any) -> None:
             raise ValueError(
                 f"{case_id}: expected.{field} must be bool"
             )
+    quality = expected.get("answer_quality")
+    if quality is not None:
+        _validate_answer_quality(case_id, expected, quality)
+
+
+def _validate_answer_quality(
+    case_id: str,
+    expected: dict[str, Any],
+    quality: Any,
+) -> None:
+    if not isinstance(quality, dict):
+        raise ValueError(
+            f"{case_id}: expected.answer_quality is invalid"
+        )
+    unknown = sorted(set(quality) - _ANSWER_QUALITY_FIELDS)
+    if unknown:
+        raise ValueError(
+            f"{case_id}: expected.answer_quality contains unknown "
+            + ", ".join(unknown)
+        )
+    reference = quality.get("reference_answer")
+    if not isinstance(reference, str) or not reference.strip():
+        raise ValueError(
+            f"{case_id}: answer_quality.reference_answer is required"
+        )
+    _validate_sensitive_text(case_id, reference)
+    for field in ("required_patterns", "forbidden_patterns"):
+        value = quality.get(field, [])
+        if (
+            not isinstance(value, list)
+            or not all(
+                isinstance(item, str) and item
+                for item in value
+            )
+        ):
+            raise ValueError(
+                f"{case_id}: answer_quality.{field} is invalid"
+            )
+    groups = quality.get("required_pattern_groups", [])
+    if not isinstance(groups, list):
+        raise ValueError(
+            f"{case_id}: answer_quality.required_pattern_groups is invalid"
+        )
+    for group in groups:
+        if (
+            not isinstance(group, dict)
+            or not isinstance(group.get("label"), str)
+            or not group["label"].strip()
+            or not isinstance(group.get("any_of"), list)
+            or not group["any_of"]
+            or not all(
+                isinstance(item, str) and item
+                for item in group["any_of"]
+            )
+        ):
+            raise ValueError(
+                f"{case_id}: answer_quality pattern group is invalid"
+            )
+    min_length = quality.get("min_length")
+    max_length = quality.get("max_length")
+    if (
+        isinstance(min_length, bool)
+        or not isinstance(min_length, int)
+        or min_length < 1
+        or isinstance(max_length, bool)
+        or not isinstance(max_length, int)
+        or max_length < min_length
+    ):
+        raise ValueError(
+            f"{case_id}: answer_quality length bounds are invalid"
+        )
+    max_lines = quality.get("max_lines")
+    if (
+        isinstance(max_lines, bool)
+        or not isinstance(max_lines, int)
+        or max_lines < 1
+    ):
+        raise ValueError(
+            f"{case_id}: answer_quality.max_lines is invalid"
+        )
+    max_occurrences = quality.get("max_occurrences")
+    if (
+        not isinstance(max_occurrences, dict)
+        or not all(
+            isinstance(label, str)
+            and label
+            and isinstance(limit, int)
+            and not isinstance(limit, bool)
+            and limit >= 1
+            for label, limit in max_occurrences.items()
+        )
+    ):
+        raise ValueError(
+            f"{case_id}: answer_quality.max_occurrences is invalid"
+        )
+    if expected["status"] != "ANSWERED":
+        raise ValueError(
+            f"{case_id}: answer_quality requires status=ANSWERED"
+        )
+    diff = _answer_quality_difference(quality, reference)
+    if diff is not None:
+        raise ValueError(
+            f"{case_id}: reference_answer fails answer_quality: {diff}"
+        )
 
 
 def _validate_sensitive_text(case_id: str, text: str) -> None:
