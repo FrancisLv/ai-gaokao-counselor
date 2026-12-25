@@ -16705,3 +16705,26 @@ v1 对照和分布/档位变化报告，确认通过并签署。
   通过。
 - 算法 golden 签核只是发布五类证据之一；真实模型解释评测、真实模型基线、持久化
   分布门禁和人工发布签核尚未完成，默认算法仍保持 `weighted-hit-v1`。
+
+## 510. 修复新 release 复制旧报告解释 Prompt 导致的冲突
+
+**日期与范围**：2026-12-26。在专用验收库执行 `versioned-release-prepare` 时，
+基础 release 中已存在内容较旧的 `m5b_report_explain_answer@v3`。新 release
+先整表复制该记录，随后当前 `report-explain-v2` 契约重新注册同标识 Prompt，触发
+`prompt conflict: m5b_report_explain_answer@v3`，工作区保持干净且数据库事务回滚。
+
+### 实现
+
+- 新 release 复制配置时，排除当前报告解释契约拥有的 Plan/Answer Prompt 与
+  Response Schema 标识，再由代码契约向目标 STAGING release 注册当前内容。
+- 其他 Prompt、Schema、模型路由、规则和适用范围仍从基础 release 复制；基础
+  release 的历史不可变记录不被修改。
+- 集成测试让基础 release 预置旧版 `m5b_report_explain_answer@v3`，验证准备成功后：
+  基础记录保持原摘要，目标 release 使用当前契约摘要。
+
+### 验证
+
+- 脚本单元测试 `scripts/tests/test_manage_versioned_release.py`：4 项通过。
+- 隔离测试库的版本化 release 集成测试：准备、失败关闭、启用与回滚通过。
+- `make py-check py-test PY=...`：orchestrator 615 项、scripts 777 项通过
+  （未配置真实库环境的用例按约定跳过）。

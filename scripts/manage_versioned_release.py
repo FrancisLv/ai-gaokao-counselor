@@ -31,6 +31,7 @@ from app.run_lifecycle.release_runtime import (  # noqa: E402
 )
 from app.run_lifecycle.report_explain_contract import (  # noqa: E402
     CURRENT_REPORT_EXPLAIN_CONTRACT_VERSION,
+    report_explain_prompt_contract,
 )
 from eval.eval_run import verify_eval_run  # noqa: E402
 from eval.versioned_release import (  # noqa: E402
@@ -295,11 +296,34 @@ def prepare_versioned_release(
             )
             replayed = False
         if not replayed:
+            contract = report_explain_prompt_contract(
+                runtime.report_explain_contract_version
+            )
             copy_release_configuration(
                 conn,
                 base_release_id=base_release_id,
                 target_release_id=release_id,
                 actor=actor_value,
+                excluded_prompt_identities=(
+                    (
+                        contract.plan_prompt_key,
+                        contract.plan_prompt_version,
+                    ),
+                    (
+                        contract.answer_prompt_key,
+                        contract.answer_prompt_version,
+                    ),
+                ),
+                excluded_schema_identities=(
+                    (
+                        contract.plan_schema_key,
+                        contract.plan_schema_version,
+                    ),
+                    (
+                        contract.answer_schema_key,
+                        contract.answer_schema_version,
+                    ),
+                ),
             )
         ensure_report_explain_contract(
             conn,

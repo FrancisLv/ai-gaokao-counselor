@@ -18,6 +18,8 @@ def copy_release_configuration(
     base_release_id: str,
     target_release_id: str,
     actor: str,
+    excluded_prompt_identities: tuple[tuple[str, str], ...] = (),
+    excluded_schema_identities: tuple[tuple[str, str], ...] = (),
 ) -> None:
     statements = (
         (
@@ -170,12 +172,26 @@ def copy_release_configuration(
         ),
     )
     for table, columns in statements:
+        excluded_identities: tuple[tuple[str, str], ...] = ()
+        key_column = ""
+        version_column = ""
+        if table == "llm_prompt_template":
+            excluded_identities = excluded_prompt_identities
+            key_column = "prompt_template_key"
+            version_column = "prompt_template_version"
+        elif table == "llm_response_schema":
+            excluded_identities = excluded_schema_identities
+            key_column = "response_schema_key"
+            version_column = "response_schema_version"
         _copy_statement(
             conn,
             table=table,
             columns=columns,
             base_release_id=base_release_id,
             target_release_id=target_release_id,
+            excluded_identities=excluded_identities,
+            key_column=key_column,
+            version_column=version_column,
         )
     rule_version_mapping = _copy_published_rules(
         conn,
@@ -203,18 +219,44 @@ def _copy_statement(
     columns: tuple[str, ...],
     base_release_id: str,
     target_release_id: str,
+    excluded_identities: tuple[tuple[str, str], ...] = (),
+    key_column: str = "",
+    version_column: str = "",
 ) -> None:
     target_columns = ", ".join(columns)
     source_columns = ", ".join(columns[1:])
+    exclusion = ""
+    params: list[Any] = [target_release_id, base_release_id]
+    if excluded_identities:
+        if not key_column or not version_column:
+            raise ValueError(
+                "excluded identities require key and version columns"
+            )
+        exclusion = f"""
+          AND NOT EXISTS (
+              SELECT 1
+              FROM unnest(%s::text[], %s::text[])
+              AS excluded(excluded_key, excluded_version)
+              WHERE excluded.excluded_key = {table}.{key_column}
+                AND excluded.excluded_version = {table}.{version_column}
+          )
+        """
+        params.extend(
+            (
+                [identity[0] for identity in excluded_identities],
+                [identity[1] for identity in excluded_identities],
+            )
+        )
     conn.execute(
         f"""
         INSERT INTO {table} ({target_columns})
         SELECT %s, {source_columns}
         FROM {table}
         WHERE release_id = %s
+        {exclusion}
         ON CONFLICT DO NOTHING
         """,
-        (target_release_id, base_release_id),
+        params,
     )
 
 

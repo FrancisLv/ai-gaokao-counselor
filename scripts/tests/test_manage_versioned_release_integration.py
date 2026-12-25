@@ -73,6 +73,19 @@ class VersionedReleaseOperationIntegrationTests(
                 """,
                 (base_release_id,),
             )
+            await conn.execute(
+                """
+                INSERT INTO llm_prompt_template (
+                    release_id, prompt_template_key,
+                    prompt_template_version, system_template,
+                    user_template, template_sha256
+                ) VALUES (
+                    %s, 'm5b_report_explain_answer', 'v3',
+                    'legacy system', 'legacy user', %s
+                )
+                """,
+                (base_release_id, "a" * 64),
+            )
         finally:
             await conn.close()
         return base_release_id
@@ -119,6 +132,40 @@ class VersionedReleaseOperationIntegrationTests(
                 algorithm_golden=golden_dir,
             )
             target_release_id = prepared["release_id"]
+            conn = await self._connect()
+            try:
+                prompts = await (
+                    await conn.execute(
+                        """
+                        SELECT release_id, system_template,
+                               template_sha256
+                        FROM llm_prompt_template
+                        WHERE prompt_template_key =
+                              'm5b_report_explain_answer'
+                          AND prompt_template_version = 'v3'
+                          AND release_id = ANY(%s)
+                        ORDER BY release_id
+                        """,
+                        ([base_release_id, target_release_id],),
+                    )
+                ).fetchall()
+            finally:
+                await conn.close()
+            by_release = {
+                row["release_id"]: row for row in prompts
+            }
+            self.assertEqual(
+                by_release[base_release_id]["system_template"],
+                "legacy system",
+            )
+            self.assertEqual(
+                by_release[base_release_id]["template_sha256"],
+                "a" * 64,
+            )
+            self.assertNotEqual(
+                by_release[target_release_id]["system_template"],
+                "legacy system",
+            )
             evidence = build_isolated_release_evidence(
                 root,
                 release_id=target_release_id,
