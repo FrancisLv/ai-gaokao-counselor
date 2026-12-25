@@ -1508,6 +1508,8 @@ class FormalReportWireCompatibilityTests(unittest.TestCase):
                 "degradation_reason": 6,
                 "historical_demo": 7,
                 "data_revision_set_id": 8,
+                "probability_algorithm_versions": 9,
+                "probability_parameter_versions": 10,
             },
         )
         section_fields = {
@@ -1518,6 +1520,23 @@ class FormalReportWireCompatibilityTests(unittest.TestCase):
         self.assertEqual(section_fields["history"], 5)
         self.assertEqual(section_fields["majors"], 6)
         self.assertEqual(section_fields["university_code"], 11)
+        self.assertEqual(
+            section_fields["historical_estimation_probability"],
+            19,
+        )
+        self.assertEqual(section_fields["estimation_confidence"], 20)
+        self.assertEqual(section_fields["data_quality_risks"], 21)
+        self.assertEqual(
+            section_fields["probability_algorithm_version"],
+            22,
+        )
+        self.assertEqual(
+            section_fields["probability_parameter_version"],
+            23,
+        )
+        self.assertEqual(section_fields["probability_basis"], 24)
+        self.assertEqual(section_fields["strategy_tier_gate"], 25)
+        self.assertEqual(section_fields["strategy_tier_basis"], 26)
         major_fields = {
             field.name: field.number
             for field in pb.ReportMajor.DESCRIPTOR.fields

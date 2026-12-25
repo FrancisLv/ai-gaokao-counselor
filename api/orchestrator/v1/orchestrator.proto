@@ -671,6 +671,22 @@ message ReportMajor {
   repeated ReportEligibilityAdvisory advisories = 17;
 }
 
+message StrategyTierThresholds {
+  double rush_min = 1;   // 冲档下限
+  double stable_min = 2; // 稳档下限
+  double safe_min = 3;   // 保档下限
+}
+
+message StrategyTierBasis {
+  string strategy_tier = 1;                       // 冲/稳/保
+  double historical_estimation_probability = 2;   // 冻结后的历史估计概率
+  string estimation_confidence = 3;               // 不可估计/低/中/高
+  string probability_algorithm_version = 4;
+  string probability_parameter_version = 5;
+  StrategyTierThresholds thresholds = 6;
+  algo.v1.StrategyTierGate gate = 7;
+}
+
 message FormalReportSection {
   string section_key = 1;
   string title = 2;
@@ -690,6 +706,14 @@ message FormalReportSection {
   optional double utility_score = 16; // 草稿风险摘要的期望满意度输入；不直接作为用户主文案
   repeated ReportEligibilityAdvisory advisories = 17;
   optional ReportAdvisorySummary advisory_summary = 18;
+  optional double historical_estimation_probability = 19; // 历史估计概率（兼容旧 probability）
+  string estimation_confidence = 20;                       // 估计可信度
+  repeated string data_quality_risks = 21;                 // 独立数据质量风险代码
+  string probability_algorithm_version = 22;
+  string probability_parameter_version = 23;
+  algo.v1.ProbabilityBasis probability_basis = 24;         // release 绑定的冻结概率依据
+  algo.v1.StrategyTierGate strategy_tier_gate = 25;        // 保档/稳拿保底门禁
+  StrategyTierBasis strategy_tier_basis = 26;              // 分档依据摘要
 }
 
 message FormalEvidenceCitation {
@@ -711,6 +735,8 @@ message FormalReport {
   string degradation_reason = 6;
   HistoricalDemoView historical_demo = 7;
   string data_revision_set_id = 8;
+  repeated string probability_algorithm_versions = 9;  // 报告内候选使用的算法版本
+  repeated string probability_parameter_versions = 10; // 报告内候选使用的参数版本
 }
 
 message RunViewReply {

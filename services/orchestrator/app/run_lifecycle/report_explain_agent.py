@@ -163,6 +163,71 @@ _CONTEXT_REFERENCE_PATTERN = re.compile(
     r"刚才(?:提到|说|回答)的|上一条|前一条|"
     r"这条证据|那条证据|该证据"
 )
+_DIRECT_TIER_REASON_PATTERN = re.compile(
+    r"(?:为什么|为何|为啥).*"
+    r"(?:属于|归为|评为|分到|放在|列为|是|为|在)\s*"
+    r"(?:冲档?|稳档?|保档?|冲刺档|稳妥档|保底档)"
+)
+_TIER_ALLOWED_ORGANIZATION_PHRASES = tuple(
+    sorted(
+        (
+            "可信度与风险",
+            "该院校专业组",
+            "分档结论",
+            "分档规则",
+            "概率依据",
+            "风险提示",
+            "该专业组",
+            "该候选",
+            "主要原因",
+            "如下所示",
+            "结论",
+            "依据",
+            "原因",
+            "规则",
+            "说明",
+            "显示",
+            "如下",
+            "主要",
+            "因为",
+            "由于",
+            "所以",
+            "因此",
+            "据此",
+            "同时",
+            "并且",
+            "而且",
+            "但是",
+            "不过",
+            "其中",
+            "按照",
+            "根据",
+            "报告",
+            "属于",
+            "处于",
+            "落在",
+            "且",
+            "但",
+            "并",
+            "为",
+            "是",
+            "的",
+            "在",
+            "中",
+            "与",
+            "和",
+            "及",
+            "其",
+            "它",
+            "已",
+        ),
+        key=len,
+        reverse=True,
+    )
+)
+_TIER_ALLOWED_PUNCTUATION = re.compile(
+    r"[\s，。；：、,.!?！？()（）\[\]【】“”\"'—\-…]+"
+)
 _CONTEXT_MESSAGE_LIMIT = 4
 _CONTEXT_MESSAGE_TEXT_LIMIT = 300
 _CONTEXT_REFERENCE_LIMIT = 8
@@ -236,6 +301,7 @@ class ReportAnswerRequest:
     question: str
     facts_json: str
     conversation_context_json: str
+    answer_skeleton_json: str = "[]"
 
 
 class ReportExplanationModel(Protocol):
@@ -360,6 +426,16 @@ class ReportFactBundle:
                 _unique((*self.forbidden_names, *other.forbidden_names))
             ),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class TierExplanationSkeleton:
+    payload: dict[str, Any]
+    facts: tuple[ReportOverviewFact, ...]
+    required_fact_ids: tuple[str, ...]
+    citations: tuple[ReportExplanationCitationView, ...]
+    candidate_ref: str
+    basis_recorded: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -936,6 +1012,9 @@ class GrpcReportExplanationModel:
                     "conversation_context_json": (
                         request.conversation_context_json
                     ),
+                    "answer_skeleton_json": (
+                        request.answer_skeleton_json
+                    ),
                 },
             ),
             metadata=(("x-principal-id", request.principal_id),),
@@ -1043,6 +1122,9 @@ class ReportExplanationAgent:
             conversation_context
         )
         conversation_context_json = conversation_memory.to_json()
+        policy_question_required = _question_requires_policy_evidence(
+            question
+        )
         candidate_resolution = _resolve_candidate_question(
             question,
             parent_payload,
@@ -1062,8 +1144,20 @@ class ReportExplanationAgent:
                     resolution=candidate_resolution,
                 )
             )
-        policy_question_required = _question_requires_policy_evidence(
-            question
+        tier_skeleton = (
+            _build_tier_explanation_skeleton(
+                result_version=result_version,
+                parent_result_version=parent_result_version,
+                payload=parent_payload,
+                candidate_ref=candidate_resolution.candidate_ref,
+                eligibility_artifact=eligibility_artifact,
+            )
+            if (
+                not policy_question_required
+                and _DIRECT_TIER_REASON_PATTERN.search(question)
+                is not None
+            )
+            else None
         )
         if (
             policy_question_required
@@ -1076,6 +1170,10 @@ class ReportExplanationAgent:
                 )
             )
         if self._model is None:
+            if tier_skeleton is not None:
+                return ReportExplanationOutcome(
+                    payload=tier_skeleton.payload
+                )
             if policy_question_required:
                 return ReportExplanationOutcome(
                     payload=_policy_insufficient_evidence_payload(
@@ -1356,6 +1454,8 @@ class ReportExplanationAgent:
             state: _GraphState,
         ) -> _GraphState:
             def failed_payload(reason: str) -> dict[str, Any]:
+                if tier_skeleton is not None:
+                    return tier_skeleton.payload
                 if (
                     policy_question_required
                     or state.get("policy_search_attempted")
@@ -1411,6 +1511,21 @@ class ReportExplanationAgent:
                     )
                 }
             fact_bundle = state.get("fact_bundle")
+            if tier_skeleton is not None:
+                fact_bundle = ReportFactBundle(
+                    facts=tier_skeleton.facts,
+                    citations=tier_skeleton.citations,
+                    forbidden_names=(
+                        fact_bundle.forbidden_names
+                        if fact_bundle is not None
+                        else ()
+                    ),
+                )
+            if (
+                tier_skeleton is not None
+                and not tier_skeleton.basis_recorded
+            ):
+                return {"result_payload": tier_skeleton.payload}
             try:
                 draft = await model.answer(
                     ReportAnswerRequest(
@@ -1418,6 +1533,11 @@ class ReportExplanationAgent:
                         facts_json=(
                             fact_bundle.facts_json()
                             if fact_bundle is not None
+                            else "[]"
+                        ),
+                        answer_skeleton_json=(
+                            _tier_skeleton_json(tier_skeleton)
+                            if tier_skeleton is not None
                             else "[]"
                         ),
                     )
@@ -1438,6 +1558,7 @@ class ReportExplanationAgent:
                     extra_limitations=tuple(
                         state.get("policy_limitations", ())
                     ),
+                    tier_skeleton=tier_skeleton,
                 )
             except ReportExplainUnavailable as exc:
                 payload = failed_payload(exc.reason)
@@ -1458,6 +1579,11 @@ class ReportExplanationAgent:
 
         def route_after_tools(state: _GraphState) -> str:
             if state.get("failure_reason"):
+                return "answer"
+            if (
+                tier_skeleton is not None
+                and state.get("candidate_bundle_used")
+            ):
                 return "answer"
             if int(state.get("decision_rounds", 0)) < MAX_TOOL_ROUNDS:
                 return "plan"
@@ -2092,6 +2218,7 @@ def _build_candidate_bundle(
 
     name = _candidate_university_name(section)
     group = _clean_major_group(section.get("major_group"))
+    raw_group = str(section.get("major_group") or "").strip()
     university_code = str(
         section.get("university_code") or ""
     ).strip()
@@ -2116,6 +2243,77 @@ def _build_candidate_bundle(
         evidence_ids=candidate_evidence,
         refs=candidate_refs,
     )
+    probability_value = _number_or_none(
+        section.get("probability")
+    )
+    probability_basis = _mapping(
+        section.get("probability_basis")
+    )
+    strategy_tier_gate = _mapping(
+        section.get("strategy_tier_gate")
+    )
+    if (
+        tier
+        and probability_value is not None
+        and probability_basis
+    ):
+        add_fact(
+            "tier_rule_boundary",
+            _tier_rule_and_boundary_text(
+                tier=tier,
+                probability=probability_value,
+                basis=probability_basis,
+                gate=strategy_tier_gate,
+            ),
+            evidence_ids=candidate_evidence,
+            refs=candidate_refs,
+        )
+        add_fact(
+            "probability_basis",
+            _tier_probability_basis_text(
+                probability=probability_value,
+                basis=probability_basis,
+            ),
+            evidence_ids=candidate_evidence,
+            refs=candidate_refs,
+        )
+        confidence = str(
+            section.get("estimation_confidence") or ""
+        ).strip() or "未记录"
+        risks = _string_tuple(
+            section.get("data_quality_risks")
+        )
+        add_fact(
+            "estimation_confidence",
+            (
+                f"估计可信度：{confidence}；数据质量风险："
+                f"{_data_quality_risk_text(risks)}。"
+            ),
+            evidence_ids=candidate_evidence,
+            refs=candidate_refs,
+        )
+        algorithm_version = str(
+            section.get("probability_algorithm_version") or ""
+        ).strip()
+        parameter_version = str(
+            section.get("probability_parameter_version") or ""
+        ).strip()
+        add_fact(
+            "algorithm_versions",
+            (
+                f"概率算法版本：{algorithm_version or '未记录'}；"
+                f"参数版本：{parameter_version or '未记录'}。"
+            ),
+            evidence_ids=candidate_evidence,
+            refs=candidate_refs,
+        )
+    else:
+        add_fact(
+            "probability_basis",
+            "该报告未记录分档依据。",
+            evidence_ids=candidate_evidence,
+            refs=candidate_refs,
+        )
     rank_value = section.get("final_rank")
     rank = (
         rank_value
@@ -2153,7 +2351,7 @@ def _build_candidate_bundle(
         _candidate_eligibility_text(
             eligibility_artifact=eligibility_artifact,
             university_code=university_code,
-            major_group=group,
+            major_group=raw_group or group,
         ),
         evidence_ids=candidate_evidence,
         refs=candidate_refs,
@@ -2224,22 +2422,536 @@ def _collect_section_evidence(
     return tuple(evidence_ids)
 
 
+def _build_tier_explanation_skeleton(
+    *,
+    result_version: UUID,
+    parent_result_version: UUID,
+    payload: Mapping[str, Any],
+    candidate_ref: str,
+    eligibility_artifact: Mapping[str, Any] | None,
+) -> TierExplanationSkeleton | None:
+    report = _mapping(payload.get("report"))
+    sections = _mapping_sequence(report.get("sections"))
+    section = next(
+        (
+            item
+            for item in sections
+            if str(item.get("section_key") or "").strip()
+            == candidate_ref
+        ),
+        None,
+    )
+    if section is None:
+        return None
+    tier = _candidate_tier(section)
+    if not tier:
+        return None
+    citations: dict[str, ReportExplanationCitationView] = {}
+    candidate_evidence = _collect_section_evidence(
+        section,
+        citations,
+        limit=10,
+    )
+    risk_section = next(
+        (
+            item
+            for item in sections
+            if str(item.get("section_key") or "") == "risk"
+        ),
+        None,
+    )
+    risk_evidence = (
+        _collect_section_evidence(
+            risk_section,
+            citations,
+            limit=3,
+        )
+        if risk_section is not None
+        else ()
+    )
+    prefix = _candidate_fact_prefix(candidate_ref)
+    group = _clean_major_group(section.get("major_group"))
+    raw_group = str(section.get("major_group") or "").strip()
+    university_code = str(
+        section.get("university_code") or ""
+    ).strip()
+    identity = _candidate_label(section)
+    if university_code:
+        identity += f"（院校代码 {university_code}）"
+    probability = _number_or_none(section.get("probability"))
+    basis = _mapping(section.get("probability_basis"))
+    gate = _mapping(section.get("strategy_tier_gate"))
+    basis_recorded = (
+        probability is not None
+        and bool(basis)
+        and _number_or_none(basis.get("raw_probability")) is not None
+    )
+    confidence = str(
+        section.get("estimation_confidence") or ""
+    ).strip()
+    data_quality_risks = _string_tuple(
+        section.get("data_quality_risks")
+    )
+    eligibility = _candidate_eligibility_text(
+        eligibility_artifact=eligibility_artifact,
+        university_code=university_code,
+        major_group=raw_group or group,
+    ).rstrip("。")
+    facts: list[ReportOverviewFact] = []
+
+    def add_fact(
+        suffix: str,
+        text: str,
+        *,
+        evidence_ids: Sequence[str],
+    ) -> str:
+        fact_id = f"{prefix}.{suffix}"
+        facts.append(
+            ReportOverviewFact(
+                fact_id=fact_id,
+                text=text,
+                evidence_ids=tuple(evidence_ids),
+                candidate_refs=(candidate_ref,),
+            )
+        )
+        return fact_id
+
+    conclusion = f"{identity}的策略分档：{tier}"
+    if not basis_recorded and probability is not None:
+        conclusion += f"，历史估计概率{_whole_percent_text(probability)}"
+    conclusion_id = add_fact(
+        "tier_conclusion",
+        conclusion + "。",
+        evidence_ids=candidate_evidence,
+    )
+    block_specs: list[tuple[str, str]] = [
+        ("SUMMARY", conclusion_id),
+    ]
+    if basis_recorded:
+        block_specs.extend(
+            (
+                (
+                    "REASON",
+                    add_fact(
+                        "tier_rule_boundary",
+                        _tier_rule_and_boundary_text(
+                            tier=tier,
+                            probability=probability,
+                            basis=basis,
+                            gate=gate,
+                        ),
+                        evidence_ids=candidate_evidence,
+                    ),
+                ),
+                (
+                    "FACT",
+                    add_fact(
+                        "tier_probability_basis",
+                        _tier_probability_basis_text(
+                            probability=probability,
+                            basis=basis,
+                        ),
+                        evidence_ids=candidate_evidence,
+                    ),
+                ),
+            )
+        )
+        risk_parts = []
+        if confidence:
+            risk_parts.append(f"估计可信度：{confidence}")
+        else:
+            risk_parts.append("该报告未记录估计可信度")
+        risk_parts.append(
+            "数据质量风险："
+            + _data_quality_risk_text(data_quality_risks)
+        )
+        if not eligibility.startswith("资格核验：PASS；"):
+            risk_parts.append(eligibility)
+        risk_parts.append("历史估计概率仅供参考，不保证录取")
+        block_specs.append(
+            (
+                "FACT",
+                add_fact(
+                    "tier_confidence_risk",
+                    "；".join(risk_parts) + "。",
+                    evidence_ids=tuple(
+                        _unique(
+                            (*candidate_evidence, *risk_evidence)
+                        )
+                    ),
+                ),
+            )
+        )
+    else:
+        block_specs.append(
+            (
+                "REASON",
+                add_fact(
+                    "tier_missing_basis",
+                    (
+                        "该报告未记录分档依据，无法确认适用阈值、"
+                        "命中强度、估计可信度或为什么不是相邻档；"
+                        "不能按当前算法配置反推。"
+                    ),
+                    evidence_ids=candidate_evidence,
+                ),
+            )
+        )
+        risk_parts = []
+        if not eligibility.startswith("资格核验：PASS；"):
+            risk_parts.append(eligibility)
+        risk_parts.append("历史估计概率仅供参考，不保证录取")
+        block_specs.append(
+            (
+                "FACT",
+                add_fact(
+                    "tier_risk",
+                    "；".join(risk_parts) + "。",
+                    evidence_ids=tuple(
+                        _unique(
+                            (*candidate_evidence, *risk_evidence)
+                        )
+                    ),
+                ),
+            )
+        )
+
+    fact_map = {fact.fact_id: fact for fact in facts}
+    blocks = [
+        {
+            "kind": kind,
+            "text": fact_map[fact_id].text,
+            "fact_refs": [fact_id],
+            "evidence_ids": list(
+                fact_map[fact_id].evidence_ids
+            ),
+        }
+        for kind, fact_id in block_specs
+    ]
+    required_fact_ids = tuple(fact_id for _, fact_id in block_specs)
+    used_evidence_ids = list(
+        _unique(
+            evidence_id
+            for fact in facts
+            for evidence_id in fact.evidence_ids
+        )
+    )
+    ordered_citations = tuple(
+        citations[evidence_id]
+        for evidence_id in used_evidence_ids
+        if evidence_id in citations
+    )
+    label = _candidate_label(section)
+    suggested_followups = (
+        (
+            f"{label}的录取风险是什么？",
+            f"{label}有哪些资格限制？",
+        )
+        if label
+        else ()
+    )
+    answer = "\n".join(block["text"] for block in blocks)
+    result_payload = {
+        "result_version": str(result_version),
+        "result_kind": "EXPLAIN_RESULT",
+        "parent_result_version": str(parent_result_version),
+        "answer": answer,
+        "status": "ANSWERED",
+        "blocks": blocks,
+        "candidate_refs": [candidate_ref],
+        "fact_refs": list(required_fact_ids),
+        "citations": [
+            _citation_dict(citation)
+            for citation in ordered_citations
+        ],
+        "limitations": [],
+        "suggested_followups": list(suggested_followups),
+        "suggested_actions": [
+            {
+                "kind": "REVISE_PLAN",
+                "label": "调整当前方案",
+                "message_text": "我想调整当前方案",
+            }
+        ],
+        "degraded": False,
+        "degradation_reason": "",
+    }
+    return TierExplanationSkeleton(
+        payload=result_payload,
+        facts=tuple(facts),
+        required_fact_ids=required_fact_ids,
+        citations=ordered_citations,
+        candidate_ref=candidate_ref,
+        basis_recorded=basis_recorded,
+    )
+
+
+def _tier_skeleton_json(
+    skeleton: TierExplanationSkeleton | None,
+) -> str:
+    if skeleton is None:
+        return "[]"
+    blocks = _mapping_sequence(skeleton.payload.get("blocks"))
+    return json.dumps(
+        [
+            {
+                "kind": str(block.get("kind") or ""),
+                "fact_ids": list(
+                    _string_tuple(block.get("fact_refs"))
+                ),
+            }
+            for block in blocks
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def _tier_rule_and_boundary_text(
+    *,
+    tier: str,
+    probability: float,
+    basis: Mapping[str, Any],
+    gate: Mapping[str, Any],
+) -> str:
+    rush = _number_or_none(basis.get("rush_threshold"))
+    stable = _number_or_none(basis.get("stable_threshold"))
+    safe = _number_or_none(basis.get("safe_threshold"))
+    if rush is None or stable is None or safe is None:
+        return (
+            "分档规则：当前报告未完整记录适用概率阈值，"
+            "不能推断相邻档边界。"
+        )
+    rule = (
+        f"分档规则：冲档{_percent_text(rush)}–"
+        f"{_percent_text(stable)}、稳档{_percent_text(stable)}–"
+        f"{_percent_text(safe)}、保档≥{_percent_text(safe)}"
+    )
+    safe_eligible = gate.get("safe_tier_eligible") is True
+    blocking_reasons = _string_tuple(
+        gate.get("blocking_reasons")
+    )
+    if tier == "稳" and probability >= safe and not safe_eligible:
+        return (
+            f"{rule}；该候选已高于稳档下限，但"
+            f"{_tier_gate_blocking_text(basis, blocking_reasons)}，"
+            "保档门禁未通过，因此不属于冲档，"
+            "也不能进入保档或计入稳拿保底。"
+        )
+    if tier == "稳":
+        return (
+            f"{rule}；该候选低于保档门槛且不低于稳档门槛，"
+            "因此不属于冲档，也不能进入保档。"
+        )
+    if tier == "冲":
+        return (
+            f"{rule}；该候选未达到稳档门槛，"
+            "因此不属于稳档。"
+        )
+    if tier == "保":
+        return (
+            f"{rule}；该候选达到保档门槛并通过保档门禁，"
+            "因此不属于稳档或冲档。"
+        )
+    return f"{rule}；当前报告未记录可确认的相邻档边界。"
+
+
+def _tier_gate_blocking_text(
+    basis: Mapping[str, Any],
+    blocking_reasons: Sequence[str],
+) -> str:
+    labels = {
+        "INSUFFICIENT_HISTORY_YEARS": "有效历史年份不足",
+        "LOW_MAPPING_CONFIDENCE": "跨年映射置信度不足",
+    }
+    parts = []
+    for reason in blocking_reasons:
+        if reason == "INSUFFICIENT_HISTORY_YEARS":
+            valid_years = _mapping_sequence(basis.get("years"))
+            min_years = _positive_int_or_none(
+                basis.get("min_safe_guard_years")
+            )
+            if not valid_years and min_years is None:
+                parts.append(labels[reason])
+            else:
+                parts.append(
+                    f"有效历史仅{len(valid_years)}年"
+                    + (
+                        f"，未达到保档最低{min_years}年要求"
+                        if min_years is not None
+                        else ""
+                    )
+                )
+        else:
+            parts.append(labels.get(reason, reason))
+    return "、".join(_unique(part for part in parts if part)) or (
+        "保档证据门禁未通过"
+    )
+
+
+def _tier_probability_basis_text(
+    *,
+    probability: float,
+    basis: Mapping[str, Any],
+) -> str:
+    raw = _number_or_none(basis.get("raw_probability"))
+    window = _positive_int_or_none(basis.get("window_years"))
+    valid_years = tuple(
+        str(year)
+        for year in _mapping_years(basis.get("valid_years"))
+    )
+    missing_years = tuple(
+        str(year)
+        for year in _mapping_years(basis.get("missing_years"))
+    )
+    year_parts = []
+    hit_strengths: list[str] = []
+    time_weights: list[str] = []
+    mapping_confidences: list[str] = []
+    for item in sorted(
+        _mapping_sequence(basis.get("years")),
+        key=lambda value: _positive_int_or_none(
+            value.get("year")
+        )
+        or 0,
+    ):
+        year = _positive_int_or_none(item.get("year"))
+        if year is None:
+            continue
+        hit = _number_or_none(item.get("hit_strength"))
+        weight = _number_or_none(item.get("time_weight"))
+        if hit is None or weight is None:
+            continue
+        year_parts.append(
+            f"{year}年命中强度{hit:.2f}、时效权重{weight:.2f}"
+        )
+        hit_strengths.append(f"{hit:.2f}")
+        time_weights.append(f"{weight:.2f}")
+        mapping_confidence = _number_or_none(
+            item.get("mapping_confidence")
+        )
+        if (
+            mapping_confidence is not None
+            and mapping_confidence < 1
+        ):
+            mapping_confidences.append(
+                f"{mapping_confidence:.2f}"
+            )
+    prefix = (
+        f"历史估计概率{_whole_percent_text(probability)}"
+        + (
+            f"：{window}年窗口"
+            if window is not None
+            else "："
+        )
+        + f"有效{_year_values_text(valid_years)}、"
+        + f"缺失{_year_values_text(missing_years)}"
+    )
+    if len(year_parts) == 1:
+        prefix += "；" + year_parts[0]
+        if mapping_confidences:
+            prefix += (
+                "，映射置信度"
+                + "、".join(mapping_confidences)
+            )
+    elif year_parts:
+        prefix += (
+            "；逐年命中强度/时效权重为"
+            + "、".join(
+                f"{hit}/{weight}"
+                for hit, weight in zip(
+                    hit_strengths,
+                    time_weights,
+                )
+            )
+        )
+        if mapping_confidences:
+            prefix += (
+                "，其中低映射置信度为"
+                + "、".join(mapping_confidences)
+            )
+    if raw is not None:
+        prefix += f"；原始概率{_precise_percent_text(raw)}"
+        if abs(raw - probability) > 0.0005:
+            prefix += (
+                f"，按1%–99%边界取{_whole_percent_text(probability)}"
+            )
+    return prefix + "。"
+
+
+def _data_quality_risk_text(values: Sequence[str]) -> str:
+    labels = {
+        "MISSING_HISTORY_YEARS": "缺失历史年份",
+        "LOW_MAPPING_CONFIDENCE": "跨年专业组映射置信度偏低",
+        "PLAN_NOTE_ANOMALY": "招生计划备注异常",
+    }
+    rendered = [labels.get(value, value) for value in values]
+    return "、".join(rendered) if rendered else "无"
+
+
+def _mapping_years(value: Any) -> tuple[int, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    years = []
+    for item in value:
+        year = _positive_int_or_none(item)
+        if year is not None:
+            years.append(year)
+    return tuple(sorted(set(years)))
+
+
+def _year_values_text(years: Sequence[str]) -> str:
+    if not years:
+        return "无"
+    if len(years) == 1:
+        return years[0]
+    return "、".join(years[:-1]) + "和" + years[-1]
+
+
+def _number_or_none(value: Any) -> float | None:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    ):
+        number = float(value)
+        return number if number == number else None
+    return None
+
+
+def _positive_int_or_none(value: Any) -> int | None:
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value > 0
+    ):
+        return value
+    return None
+
+
+def _percent_text(value: float) -> str:
+    return _precise_percent_text(value)
+
+
+def _whole_percent_text(value: float) -> str:
+    return f"{round(value * 100)}%"
+
+
+def _precise_percent_text(value: float) -> str:
+    text = f"{value * 100:.1f}".rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
 def _candidate_probability_text(section: Mapping[str, Any]) -> str:
     value = section.get("probability")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return (
-            f"录取概率约 {round(float(value) * 100)}%"
-            "（历史估计，不构成录取保证）"
-        )
+        return f"录取概率约 {round(float(value) * 100)}%"
     match = re.search(
         r"录取概率约\s*(\d+)%",
         str(section.get("body") or ""),
     )
     if match is not None:
-        return (
-            f"录取概率约 {match.group(1)}%"
-            "（历史估计，不构成录取保证）"
-        )
+        return f"录取概率约 {match.group(1)}%"
     return "当前报告未提供可靠录取概率。"
 
 
@@ -2454,7 +3166,15 @@ def _mentions_major_group(question: str, group: str) -> bool:
         )
         is not None
         or re.search(
-            rf"专业组\s*{escaped}(?![0-9A-Za-z])",
+            rf"(?<![0-9A-Za-z])[（(]\s*{escaped}\s*[）)]"
+            r"\s*(?:专业)?组",
+            question,
+            re.IGNORECASE,
+        )
+        is not None
+        or re.search(
+            rf"专业组\s*(?:[（(]\s*{escaped}\s*[）)]|"
+            rf"{escaped}(?![0-9A-Za-z]))",
             question,
             re.IGNORECASE,
         )
@@ -2880,12 +3600,16 @@ def _render_model_answer(
     required_fact_prefix: str | None = None,
     require_policy_evidence: bool = False,
     extra_limitations: Sequence[str] = (),
+    tier_skeleton: TierExplanationSkeleton | None = None,
 ) -> dict[str, Any]:
     if draft.status not in _MODEL_STATUSES:
         raise ReportExplainRejected("MODEL_STATUS_INVALID")
     if require_policy_evidence and draft.status != "ANSWERED":
         raise ReportExplainRejected("POLICY_ANSWER_STATUS_INVALID")
-    if not draft.blocks or len(draft.blocks) > 6:
+    if tier_skeleton is not None and draft.status != "ANSWERED":
+        raise ReportExplainRejected("TIER_EXPLANATION_STATUS_INVALID")
+    max_blocks = 4 if tier_skeleton is not None else 6
+    if not draft.blocks or len(draft.blocks) > max_blocks:
         raise ReportExplainRejected("MODEL_SCHEMA_FAILED")
     fact_map = (
         fact_bundle.fact_map if fact_bundle is not None else {}
@@ -2898,6 +3622,7 @@ def _render_model_answer(
     )
     used_facts: list[str] = []
     used_in_blocks: list[str] = []
+    fact_occurrences: dict[str, int] = {}
 
     def render(raw: str, *, max_length: int) -> tuple[str, tuple[str, ...]]:
         text = raw.strip()
@@ -2948,6 +3673,13 @@ def _render_model_answer(
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_CONTAINS_NUMBER"
             )
+        if (
+            tier_skeleton is not None
+            and _tier_template_contains_unsupported_content(text)
+        ):
+            raise ReportExplainRejected(
+                "TIER_EXPLANATION_UNSUPPORTED_CONTENT"
+            )
         block_used: list[str] = []
 
         def replace(match: re.Match[str]) -> str:
@@ -2955,6 +3687,9 @@ def _render_model_answer(
             fact = fact_map.get(fact_id)
             if fact is None:
                 raise ReportExplainRejected("UNKNOWN_FACT_REF")
+            fact_occurrences[fact_id] = (
+                fact_occurrences.get(fact_id, 0) + 1
+            )
             if fact_id not in block_used:
                 block_used.append(fact_id)
             if fact_id not in used_facts:
@@ -2969,6 +3704,10 @@ def _render_model_answer(
         if _POSITIVE_GUARANTEE_PATTERN.search(rendered):
             raise ReportExplainRejected(
                 "MODEL_OUTPUT_GUARANTEE"
+            )
+        if "策略分档：策略分档：" in rendered:
+            raise ReportExplainRejected(
+                "MODEL_OUTPUT_DUPLICATED_FACT"
             )
         if "{{" in rendered or "}}" in rendered:
             raise ReportExplainRejected(
@@ -3005,6 +3744,40 @@ def _render_model_answer(
         )
     if not has_summary:
         raise ReportExplainRejected("MODEL_SUMMARY_REQUIRED")
+    if tier_skeleton is not None:
+        if draft.limitations:
+            raise ReportExplainRejected(
+                "TIER_EXPLANATION_LIMITATIONS_FORBIDDEN"
+            )
+        required_fact_ids = set(tier_skeleton.required_fact_ids)
+        rendered_fact_ids = set(fact_occurrences)
+        if required_fact_ids - rendered_fact_ids:
+            raise ReportExplainRejected(
+                "TIER_EXPLANATION_REQUIRED_FACT_MISSING"
+            )
+        if rendered_fact_ids - required_fact_ids:
+            raise ReportExplainRejected(
+                "TIER_EXPLANATION_FACT_NOT_ALLOWED"
+            )
+        if any(
+            count != 1 for count in fact_occurrences.values()
+        ):
+            raise ReportExplainRejected(
+                "TIER_EXPLANATION_FACT_DUPLICATED"
+            )
+        body_text = "\n".join(block["text"] for block in blocks)
+        if (
+            "策略分档：策略分档：" in body_text
+            or body_text.count("策略分档：") > 1
+            or body_text.count("不保证录取") > 1
+        ):
+            raise ReportExplainRejected(
+                "TIER_EXPLANATION_FACT_DUPLICATED"
+            )
+        if not 140 <= len(body_text) <= 280:
+            raise ReportExplainRejected(
+                "TIER_EXPLANATION_LENGTH_INVALID"
+            )
 
     limitations: list[str] = []
     if len(draft.limitations) > 4:
@@ -3038,7 +3811,7 @@ def _render_model_answer(
                 "POLICY_EVIDENCE_REQUIRED"
             )
 
-    if fact_bundle is not None:
+    if fact_bundle is not None and tier_skeleton is None:
         for fact_id in _MANDATORY_LIMITATION_FACTS:
             fact = fact_map.get(fact_id)
             if fact is None:
@@ -3047,10 +3820,11 @@ def _render_model_answer(
                 used_facts.append(fact_id)
             if fact.text not in limitations:
                 limitations.append(fact.text)
-    for limitation in extra_limitations:
-        text = str(limitation).strip()
-        if text and text not in limitations:
-            limitations.append(text)
+    if tier_skeleton is None:
+        for limitation in extra_limitations:
+            text = str(limitation).strip()
+            if text and text not in limitations:
+                limitations.append(text)
 
     candidate_refs: list[str] = []
     evidence_ids: list[str] = []
@@ -3087,6 +3861,10 @@ def _render_model_answer(
     final_answer = "\n".join(answer_lines)
     if _POSITIVE_GUARANTEE_PATTERN.search(final_answer):
         raise ReportExplainRejected("MODEL_OUTPUT_GUARANTEE")
+    if "策略分档：策略分档：" in final_answer:
+        raise ReportExplainRejected(
+            "MODEL_OUTPUT_DUPLICATED_FACT"
+        )
     return {
         "result_version": str(result_version),
         "result_kind": "EXPLAIN_RESULT",
@@ -3118,6 +3896,14 @@ def _evidence_ids_for_facts(
             if evidence_id not in evidence_ids:
                 evidence_ids.append(evidence_id)
     return evidence_ids
+
+
+def _tier_template_contains_unsupported_content(text: str) -> bool:
+    residual = _FACT_PLACEHOLDER.sub("", text)
+    for phrase in _TIER_ALLOWED_ORGANIZATION_PHRASES:
+        residual = residual.replace(phrase, "")
+    residual = _TIER_ALLOWED_PUNCTUATION.sub("", residual)
+    return bool(residual)
 
 
 def _citation_dict(

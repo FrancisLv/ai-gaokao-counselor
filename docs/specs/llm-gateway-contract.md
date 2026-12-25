@@ -606,7 +606,7 @@ message 不得拼接供应商原始正文。
 | --- | --- |
 | 角色 | `report_explain` |
 | 规划 Prompt/Schema | `m5b_report_explain_plan@v4` / `m5b_report_explain_plan_v1@v3`；提供四个白名单只读工具、候选解析结果、有限对话上下文和当前轮次 |
-| 回答 Prompt/Schema | `m5b_report_explain_answer@v2` / `m5b_report_explain_answer_v1@v1`；事实槽位只能引用报告事实或本轮已注册证据原文 |
+| 回答 Prompt/Schema | `m5b_report_explain_answer@v3` / `m5b_report_explain_answer_v1@v1`；分档问题须按确定性答案骨架逐项引用事实，模型只能做有限中文组织 |
 | 数据分类 | `PRINCIPAL_DATA`；只发送用户问题、有限近期消息、必要引用标识、最小报告事实与工具结果，不发送敏感资格或健康信息 |
 | logical call ID | 规划：`report-explain:{run_id}:plan:{round_no}`；回答：`report-explain:{run_id}:answer` |
 | 工具边界 | 仅允许 `get_report_overview`、`get_candidate_explanation_bundle`、`search_bound_policy` 与 `get_evidence_detail`；最多两轮工具决策、六次不重复调用 |

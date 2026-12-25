@@ -78,13 +78,17 @@ class ReportExplainSeedTests(unittest.TestCase):
         self.assertEqual(CONTRACT.MAX_EVIDENCE_DETAIL, 3)
         self.assertEqual(CONTRACT.PLAN_PROMPT_VERSION, "v4")
         self.assertEqual(CONTRACT.PLAN_SCHEMA_VERSION, "v3")
-        self.assertEqual(CONTRACT.ANSWER_PROMPT_VERSION, "v2")
+        self.assertEqual(CONTRACT.ANSWER_PROMPT_VERSION, "v3")
         self.assertIn(
             "conversation_context_json",
             CONTRACT.PLAN_USER,
         )
         self.assertIn(
             "conversation_context_json",
+            CONTRACT.ANSWER_USER,
+        )
+        self.assertIn(
+            "answer_skeleton_json",
             CONTRACT.ANSWER_USER,
         )
         self.assertIn(
