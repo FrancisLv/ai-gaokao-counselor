@@ -193,6 +193,101 @@ class V1AdmissionScopeDecision:
 class V1ScopeFilterResult:
     rule: dict[str, Any] | None
     removed_scope_names: tuple[str, ...] = ()
+    exclusion_reason_code: str = ""
+
+
+def normalize_v1_scope_exclusions(
+    value: Any,
+) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        reason_code = str(item.get("reason_code") or "").strip()
+        policy_version = str(
+            item.get("policy_version") or ""
+        ).strip()
+        roster_version = str(
+            item.get("art_special_major_roster_version") or ""
+        ).strip()
+        if not reason_code or not policy_version:
+            continue
+        major_names: list[str] = []
+        for raw_name in item.get("major_names") or ():
+            name = str(raw_name or "").strip()
+            if name and name not in major_names:
+                major_names.append(name)
+        if not major_names:
+            continue
+        key = (reason_code, policy_version, roster_version)
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = {
+                "major_names": major_names,
+                "reason_code": reason_code,
+                "policy_version": policy_version,
+                "art_special_major_roster_version": (
+                    roster_version
+                ),
+            }
+            continue
+        for name in major_names:
+            if name not in existing["major_names"]:
+                existing["major_names"].append(name)
+    return [
+        dict(
+            merged[key],
+            major_names=list(merged[key]["major_names"]),
+        )
+        for key in sorted(merged)
+    ]
+
+
+def canonical_v1_scope_exclusions(
+    value: Any,
+) -> list[dict[str, Any]]:
+    normalized = normalize_v1_scope_exclusions(value)
+    return [
+        {
+            **item,
+            "major_names": sorted(
+                set(item["major_names"])
+            ),
+        }
+        for item in normalized
+    ]
+
+
+def v1_scope_exclusion_records(
+    result: V1ScopeFilterResult,
+    *,
+    policy_version: str = V1_ADMISSION_SCOPE_POLICY_VERSION_V2,
+) -> list[dict[str, Any]]:
+    major_names = list(
+        dict.fromkeys(
+            name
+            for name in result.removed_scope_names
+            if str(name or "").strip()
+        )
+    )
+    if not major_names or not result.exclusion_reason_code:
+        return []
+    roster_version = (
+        ART_SPECIAL_MAJOR_ROSTER_VERSION
+        if result.exclusion_reason_code
+        == OUT_OF_V1_ART_SPECIAL
+        else ""
+    )
+    return [
+        {
+            "major_names": major_names,
+            "reason_code": result.exclusion_reason_code,
+            "policy_version": policy_version,
+            "art_special_major_roster_version": roster_version,
+        }
+    ]
 
 
 def _normalize_text(value: Any) -> str:
@@ -477,6 +572,11 @@ def filter_rule_v1_scope(
         return V1ScopeFilterResult(rule=filtered)
 
     removed: list[str] = []
+    exclusion_reason_code = (
+        OUT_OF_V1_DIRECTED_SPECIAL
+        if scope_basis == "SPECIAL_PLAN"
+        else OUT_OF_V1_ART_SPECIAL
+    )
     raw_items = filtered.get("major_scope_items")
     if isinstance(raw_items, list):
         kept_items: list[dict[str, Any]] = []
@@ -512,6 +612,9 @@ def filter_rule_v1_scope(
                 return V1ScopeFilterResult(
                     rule=None,
                     removed_scope_names=tuple(removed),
+                    exclusion_reason_code=(
+                        exclusion_reason_code if removed else ""
+                    ),
                 )
         else:
             excluded_names = {
@@ -528,11 +631,17 @@ def filter_rule_v1_scope(
                 return V1ScopeFilterResult(
                     rule=None,
                     removed_scope_names=tuple(removed),
+                    exclusion_reason_code=(
+                        exclusion_reason_code if removed else ""
+                    ),
                 )
             filtered["excluded_major_names"] = sorted(excluded_names)
         return V1ScopeFilterResult(
             rule=filtered,
             removed_scope_names=tuple(removed),
+            exclusion_reason_code=(
+                exclusion_reason_code if removed else ""
+            ),
         )
 
     if scope_basis == "SPECIAL_PLAN":
@@ -550,10 +659,16 @@ def filter_rule_v1_scope(
             return V1ScopeFilterResult(
                 rule=None,
                 removed_scope_names=tuple(removed),
+                exclusion_reason_code=(
+                    exclusion_reason_code if removed else ""
+                ),
             )
         return V1ScopeFilterResult(
             rule=filtered,
             removed_scope_names=tuple(removed),
+            exclusion_reason_code=(
+                exclusion_reason_code if removed else ""
+            ),
         )
 
     major_names = list(filtered.get("major_names") or ())
@@ -568,10 +683,16 @@ def filter_rule_v1_scope(
         return V1ScopeFilterResult(
             rule=None,
             removed_scope_names=tuple(removed),
+            exclusion_reason_code=(
+                exclusion_reason_code if removed else ""
+            ),
         )
     return V1ScopeFilterResult(
         rule=filtered,
         removed_scope_names=tuple(removed),
+        exclusion_reason_code=(
+            exclusion_reason_code if removed else ""
+        ),
     )
 
 

@@ -35,7 +35,7 @@ class RuleExtractionRunnerTests(unittest.TestCase):
         stub = FakeStub()
         context = SimpleNamespace(
             context_id="rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
-            grouping_version="complete-clause-context-v1",
+            grouping_version="complete-clause-context-v2",
             section_path="九、录取原则 > 第十三条",
             start=0,
             end=20,
@@ -128,7 +128,7 @@ class RuleExtractionRunnerTests(unittest.TestCase):
         stub = FakeStub()
         context = SimpleNamespace(
             context_id="rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
-            grouping_version="complete-clause-context-v1",
+            grouping_version="complete-clause-context-v2",
             grouping_basis="CLAUSE_GROUP",
             section_path="九、录取原则 > 第十三条",
             start=0,
@@ -222,7 +222,7 @@ class RuleExtractionRunnerTests(unittest.TestCase):
         )
         self.assertEqual(
             serialized[0]["grouping_version"],
-            "complete-clause-context-v1",
+            "complete-clause-context-v2",
         )
         self.assertEqual(
             [member["state"] for member in serialized[0]["members"]],
@@ -253,7 +253,7 @@ class RuleExtractionRunnerTests(unittest.TestCase):
         stub = FakeStub()
         context = SimpleNamespace(
             context_id="rcc_aaaaaaaaaaaaaaaaaaaaaaaa",
-            grouping_version="complete-clause-context-v1",
+            grouping_version="complete-clause-context-v2",
             grouping_basis="CLAUSE_GROUP",
             section_path="九、录取原则 > 第十三条",
             start=10,

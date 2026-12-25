@@ -12,7 +12,7 @@ DETERMINISTIC_SOFT_HEALTH_ADVISORY_DISPOSITION_SOURCE = (
 )
 
 _HARD_RESTRICTION_RE = re.compile(
-    r"不招收|不予录取|不能录取|不录取|不得录取|不得报考|"
+    r"不招收|不接收|不予录取|不能录取|不录取|不得录取|不得报考|"
     r"限招|限报|只招|仅招"
 )
 _SOFT_HEALTH_CUE_RE = re.compile(

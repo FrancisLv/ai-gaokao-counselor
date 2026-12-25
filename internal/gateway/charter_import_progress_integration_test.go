@@ -239,7 +239,7 @@ func TestPostgresCharterImportReportsPerFileExtractionProgress(
 		{
 			revisionIndex: 1,
 			totalBatches:  3,
-			totalUnits:    30,
+			totalUnits:    36,
 			completed:     3,
 			unitsPerBatch: 10,
 		},
@@ -447,8 +447,8 @@ func TestPostgresCharterImportReportsPerFileExtractionProgress(
 		completed.ProgressState != "COMPLETED" ||
 		completed.CompletedBatchCount != 3 ||
 		completed.TotalBatchCount != 3 ||
-		completed.ProcessedUnitCount != 30 ||
-		completed.TotalUnitCount != 30 ||
+		completed.ProcessedUnitCount != 36 ||
+		completed.TotalUnitCount != 36 ||
 		completed.FailureCode != "" {
 		t.Fatalf("completed progress = %#v", completed)
 	}

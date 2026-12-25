@@ -299,7 +299,7 @@ func TestDefaultCharterTextParserAnnotatesConventionalNumberingHierarchy(
 			text:     "一、学校名称：保定学院",
 			role:     "BODY",
 			article:  "",
-			sectionP: []string{"一、学校名称：保定学院"},
+			sectionP: []string{"一、学校名称"},
 		},
 		{
 			text:     "九、录取原则、规则及要求",
@@ -386,6 +386,202 @@ func TestDefaultCharterTextParserAnnotatesConventionalNumberingHierarchy(
 			sectionP: []string{
 				"九、录取原则、规则及要求",
 				"13. 航空服务艺术与管理专业报考条件",
+			},
+		},
+	}
+	for index, want := range expected {
+		block := blocks[index]
+		if block.Text != want.text ||
+			block.Role != want.role ||
+			block.ArticleLabel != want.article ||
+			fmt.Sprint(block.SectionPath) != fmt.Sprint(want.sectionP) {
+			t.Fatalf("block %d = %#v, want %#v", index, block, want)
+		}
+	}
+}
+
+func TestDefaultCharterTextParserUsesConciseConventionalSectionLabels(
+	t *testing.T,
+) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"七、学历证书：学生在学校规定期限内达到所在专业毕业要求的，"+
+				"由保定学院具印颁发本科毕业证书。\n"+
+				"八、学校基本情况\n"+
+				"保定学院是经教育部批准设立的公办全日制普通高等学校。\n"+
+				"九、录取原则、规则及要求\n"+
+				"1.学校严格执行教育部和河北省招生规定。\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	blocks := result.Structure.Blocks
+	if len(blocks) != 5 {
+		t.Fatalf("blocks = %#v", blocks)
+	}
+	expected := []struct {
+		text     string
+		role     string
+		sectionP []string
+	}{
+		{
+			text: "七、学历证书：学生在学校规定期限内达到所在专业" +
+				"毕业要求的，由保定学院具印颁发本科毕业证书。",
+			role:     "BODY",
+			sectionP: []string{"七、学历证书"},
+		},
+		{
+			text:     "八、学校基本情况",
+			role:     "CONTEXT",
+			sectionP: []string{"八、学校基本情况"},
+		},
+		{
+			text:     "保定学院是经教育部批准设立的公办全日制普通高等学校。",
+			role:     "BODY",
+			sectionP: []string{"八、学校基本情况"},
+		},
+		{
+			text:     "九、录取原则、规则及要求",
+			role:     "CONTEXT",
+			sectionP: []string{"九、录取原则、规则及要求"},
+		},
+		{
+			text: "1.学校严格执行教育部和河北省招生规定。",
+			role: "BODY",
+			sectionP: []string{
+				"九、录取原则、规则及要求",
+				"1.",
+			},
+		},
+	}
+	for index, want := range expected {
+		block := blocks[index]
+		if block.Text != want.text ||
+			block.Role != want.role ||
+			fmt.Sprint(block.SectionPath) != fmt.Sprint(want.sectionP) {
+			t.Fatalf("block %d = %#v, want %#v", index, block, want)
+		}
+	}
+}
+
+func TestDefaultCharterTextParserScopesParenthesizedConventionalSubsections(
+	t *testing.T,
+) {
+	parser := DefaultCharterTextParser{}
+	result, err := parser.Parse(
+		context.Background(),
+		"charter.txt",
+		"text/plain",
+		[]byte(
+			"十、考生体检要求\n"+
+				"录取考生体检要求要符合教育部有关指导意见。\n"+
+				"（一）患有下列疾病者，学校不予录取\n"+
+				"1.严重心脏病、心肌病、高血压病。\n"+
+				"6.结核病除下列情况外不予录取。\n"+
+				"（1）原发型肺结核已硬结稳定。\n"+
+				"（二）患有下列疾病者，学校有关专业不予录取\n"+
+				"1.轻度色觉异常（俗称色弱）不能录取。\n"+
+				"2.色觉异常II度（俗称色盲）不能录取。\n",
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Structure == nil {
+		t.Fatal("parsed structure is required")
+	}
+	blocks := result.Structure.Blocks
+	if len(blocks) != 9 {
+		t.Fatalf("blocks = %#v", blocks)
+	}
+	expected := []struct {
+		text     string
+		role     string
+		article  string
+		sectionP []string
+	}{
+		{
+			text:     "十、考生体检要求",
+			role:     "CONTEXT",
+			sectionP: []string{"十、考生体检要求"},
+		},
+		{
+			text:     "录取考生体检要求要符合教育部有关指导意见。",
+			role:     "BODY",
+			sectionP: []string{"十、考生体检要求"},
+		},
+		{
+			text: "（一）患有下列疾病者，学校不予录取",
+			role: "CONTEXT",
+			sectionP: []string{
+				"十、考生体检要求",
+				"（一）患有下列疾病者，学校不予录取",
+			},
+		},
+		{
+			text:    "1.严重心脏病、心肌病、高血压病。",
+			role:    "BODY",
+			article: "1.",
+			sectionP: []string{
+				"十、考生体检要求",
+				"（一）患有下列疾病者，学校不予录取",
+				"1.",
+			},
+		},
+		{
+			text:    "6.结核病除下列情况外不予录取。",
+			role:    "BODY",
+			article: "6.",
+			sectionP: []string{
+				"十、考生体检要求",
+				"（一）患有下列疾病者，学校不予录取",
+				"6.",
+			},
+		},
+		{
+			text:    "（1）原发型肺结核已硬结稳定。",
+			role:    "BODY",
+			article: "6.",
+			sectionP: []string{
+				"十、考生体检要求",
+				"（一）患有下列疾病者，学校不予录取",
+				"6.",
+			},
+		},
+		{
+			text: "（二）患有下列疾病者，学校有关专业不予录取",
+			role: "CONTEXT",
+			sectionP: []string{
+				"十、考生体检要求",
+				"（二）患有下列疾病者，学校有关专业不予录取",
+			},
+		},
+		{
+			text:    "1.轻度色觉异常（俗称色弱）不能录取。",
+			role:    "BODY",
+			article: "1.",
+			sectionP: []string{
+				"十、考生体检要求",
+				"（二）患有下列疾病者，学校有关专业不予录取",
+				"1.",
+			},
+		},
+		{
+			text:    "2.色觉异常II度（俗称色盲）不能录取。",
+			role:    "BODY",
+			article: "2.",
+			sectionP: []string{
+				"十、考生体检要求",
+				"（二）患有下列疾病者，学校有关专业不予录取",
+				"2.",
 			},
 		},
 	}

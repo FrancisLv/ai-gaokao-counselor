@@ -240,6 +240,42 @@ class RunCharterRulePrefilterShadowBatchTests(unittest.TestCase):
             12000,
         )
 
+    def test_accepts_non_active_v6_parent_child_shadow_policy(self) -> None:
+        selection = MODULE.validate_isolated_shadow_policy(
+            isolated_shadow_policy(
+                policy_version=(
+                    "rule_extract_2025_c4_v6_context_shadow_20261224"
+                ),
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                prefilter_prompt_version="v5",
+                prefilter_schema_version="v2",
+                clause_context_max_input_chars=12000,
+            )
+        )
+
+        self.assertEqual(
+            selection.extraction_version,
+            "source-unit-v6",
+        )
+        self.assertEqual(selection.prompt_version, "v15")
+        self.assertEqual(selection.prefilter_prompt_version, "v5")
+        self.assertEqual(selection.prefilter_schema_version, "v2")
+
+    def test_rejects_v6_shadow_with_prompt_v14(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_VERSION_PAIR_INVALID",
+        ):
+            MODULE.validate_isolated_shadow_policy(
+                isolated_shadow_policy(
+                    extraction_version="source-unit-v6",
+                    prompt_version="v14",
+                    prefilter_prompt_version="v5",
+                    prefilter_schema_version="v2",
+                )
+            )
+
     def test_rejects_v5_shadow_with_legacy_prefilter_schema(self) -> None:
         with self.assertRaisesRegex(
             ValueError,

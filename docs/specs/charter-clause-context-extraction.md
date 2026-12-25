@@ -2,9 +2,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 版本 | v1 |
-| 状态 | 代码实现：#121–#126 已完成；真实影子、签核与正式启用待部署后人工执行（2026-12-23） |
-| 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md) |
+| 版本 | v2 / v3 |
+| 状态 | v2（`source-unit-v5`）已实现并启用；v3（`source-unit-v6`）抽取链路、上下文继承闭合、审核展示、v0.10 黄金集、影子契约与 rollout/回退门禁已实现，真实证据签核与启用 #133 待完成（2026-12-24） |
+| 上游 | [ADR-0062](../adr/0062-charter-rule-extraction-seam-and-coverage-unit.md)、[ADR-0065](../adr/0065-reextract-by-source-unit-in-same-ledger.md)、[ADR-0089](../adr/0089-bounded-parallel-rule-extraction-with-batch-checkpoints.md)、[ADR-0105](../adr/0105-prefilter-repack-and-bounded-batch.md)、[ADR-0106](../adr/0106-graded-hard-cues-and-prefilter-routing.md)、[ADR-0110](../adr/0110-complete-clause-context-for-rule-extraction.md)、[ADR-0113](../adr/0113-parent-child-clause-context-v3.md) |
 | 术语来源 | [GLOSSARY.md](../../GLOSSARY.md) |
 | 关联 | [章程规则抽取效率与恢复契约](./charter-rule-extraction-efficiency.md)、[章程规则抽取评测契约](./charter-rule-extraction-evaluation.md)、[章程导入契约](./charter-import-contract.md) |
 
@@ -47,10 +47,16 @@ MUST NOT：
 完整条款上下文是一个有序来源单元集合及其原始正文范围，至少包含：
 
 - 稳定、确定性的 `context_id`；
-- `complete-clause-context-v1` 分组版本；
+- 与抽取版本绑定的分组版本：`source-unit-v5` 使用
+  `complete-clause-context-v2`，`source-unit-v6` 使用
+  `complete-clause-context-v3`；
 - `source_section` 与原文字符范围；
 - 完整条款原文；
 - 按原文顺序排列的成员来源单元及其在条款内的相对偏移；
+
+完整条款上下文以注册 Prompt 变量 `clause_contexts_json` 传入模型。它和
+`units_json` 使用同一公开材料数据边界：可以携带官方章程中的体检、语种等政策事实和
+学校招生联系方式，但仍拒绝居民身份证号、密钥及其他直接敏感内容。
 - 可选的引导语来源单元和条款标签。
 
 同一来源单元在一个抽取批次中 MUST 只属于一个完整条款上下文。上下文文本 MUST 是解析后
@@ -71,7 +77,7 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 5. 原文中已被确定性排除的专业选科表或其他非规则块不改变条款边界；其文本若位于同一条款
    的原始范围内，可以作为只读原文的一部分呈现，但不新增为规则来源单元。
 
-### 3.2 无显式条款号的引导语分组
+### 3.2 无显式条款号的引导语与叶节点章节分组
 
 解析器没有给出共享组 ID 时，满足以下条件的连续块组成一个上下文：
 
@@ -80,12 +86,35 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
    正整数开始，但同一样式的后续编号必须连续递增；
 3. 相邻预期编号子项之间允许存在无编号续行；最后一个编号项之后没有后续编号的普通段落
    保持单成员上下文，不按章节继续吸收。
+4. 在上述引导语条件不适用时，若 `source_section` 是叶节点章节（不存在以
+   `<source_section> > ` 开头的更深层章节），且该章节不是泛化的“招生章程”，则同一
+   `source_section` 下连续的普通 `PARAGRAPH` 且无编号来源单元组成一个
+   `SECTION_GROUP` 上下文。遇到表格行、编号主条款、编号子项、不同章节或带子章节的父级
+   立即停止合并。
 
-不满足上述条件的无编号段落保持独立上下文，不按“同一章节”大范围合并。
+`SECTION_GROUP` 只改变模型输入与审核页面的分组单位，来源单元仍逐行保留、逐行返回处置
+并进入覆盖账本。不满足上述条件的无编号段落保持独立上下文，不跨章节大范围合并。
+
+### 3.2.1 父子条款编号子树分组（v3）
+
+`complete-clause-context-v3` 在 v2 规则之后，额外把同一直接父级容器中的父标题、
+连续编号直属子项、嵌套子项和无编号续行合并为一个 `PARENT_CHILD_ITEMS` 上下文。
+没有父标题来源单元时，共享同一父级路径且连续编号、样式一致的子项仍合并。
+
+MUST NOT：
+
+- 把更上层的父章节标题并入已经以下级父标题为边界的上下文；
+- 合并不同父标题、不同章节、不同编号样式、编号中断或表格两侧的成员；
+- 因滚动页码、失败重试或检查点续跑而重新计算不同的 v3 上下文身份。
+
+父标题仍是普通来源单元，继续进入逐成员模型返回、覆盖账本和证据定位；只有确定性门禁
+可以产生 `LOCKED` 成员。完整算法边界见 ADR-0113。
 
 ### 3.3 上下文身份与顺序
 
-- 分组算法版本固定为 `complete-clause-context-v1`。
+- 分组算法版本由抽取版本确定：`source-unit-v5` 固定为
+  `complete-clause-context-v2`，`source-unit-v6` 固定为
+  `complete-clause-context-v3`。
 - `context_id` 必须由章程修订版、分组版本、有序成员 `unit_id` 及 Unicode code point
   偏移确定性计算，同一快照重复计算结果一致。
 - 预筛、主模型、检查点、重抽和进度都必须使用同一上下文身份；不得在不同阶段重新按不同
@@ -107,6 +136,20 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 ```
 
 这些块 MUST 形成一个完整条款上下文；原行仍分别是规则来源单元，以便逐项覆盖和重抽。
+
+### 3.5 保定学院“十三、联系方式”示例
+
+```text
+十三、联系方式
+通讯地址：河北省保定市莲池区七一东路3027号
+邮政编码：071000
+咨询电话：0312-5972065（招生办）
+……
+```
+
+重新解析后，一级标题“十三、联系方式”是 `CONTEXT` 块，不单独生成来源单元；其下方连续
+的 8 条无编号普通段落组成一个 `SECTION_GROUP` 完整条款上下文。8 条来源单元的
+`unit_id`、原文偏移、证据和覆盖记录保持不变；前端按该上下文显示为一张可展开的章节卡片。
 
 ## 4. 抽取流水线
 
@@ -173,6 +216,48 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 完整条款上下文不得成为第四个覆盖单位，也不得改变覆盖账本、候选证据组和语义身份的哈希
 输入。
 
+### 4.5 上下文级确定性体检恢复与继承闭合
+
+`source-unit-v6` 中，模型与确定性体检解析 MUST 共用同一份冻结
+`complete-clause-context-v3` 上下文，不得再按单个来源单元或完全相同的
+`source_section` 重建另一套上下文：
+
+1. 确定性体检解析从完整上下文识别体检条件，但只保留归属当前来源单元的条件；
+   父标题、兄弟单元或继承引用中的颜色词不得重复生成本条规则。
+   规则抽取按校级口径生成唯一候选，不得因招生计划包含历史类、物理类而复制同条件候选；
+   计划行只可用于审计性的 scope 覆盖，不得写回规则层级科类。
+2. 模型与确定性结果先按原有范围编译逻辑合并，再以本上下文内各来源单元的最终规则执行
+   一次上下文级继承闭合。
+3. 继承只接受当前来源单元原文中的显式引用，包括“同色弱／同色盲”等颜色条件引用、
+   `第 N 条`、`上述`、`前述`、`前条`，以及模型返回且确在本条原文出现的显式
+   `inherits_from`。不得按相邻顺序、颜色类型常识或专业名称相似度推断继承。
+   “执行上述第 N 条要求／条件／规定”只表示继承规则要求，不得把目标规则的专业范围
+   并入当前规则；只有“所列专业／列出专业”或颜色范围等明确范围引用才展开目标专业。
+   模型误写的条件继承范围项记录
+   `INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED` 后被移除，不丢弃整条规则。
+4. 闭合结果按目标规则的实际最终范围展开。新增或模型已提出的继承项保留
+   `relation=INHERITED`、`inherits_from` 和逐目标 `resolved_rule_keys`；模型已提出且
+   确定性也确认时 `proposer` 记为 `HYBRID`，仅确定性补出的记为 `DETERMINISTIC`。
+   直接项、排除项及既有提出方和证据保持不变，排除专业不进入最终 `major_names`。
+5. `major_names` MUST 与 `major_scope_items` 中的 `DIRECT` / `INHERITED` 项减去
+   `EXCLUDED` 项后的集合一致。规则证据保留当前单元的引用原文及精确偏移。
+6. 引用目标缺失、目标歧义、目标尚未解析、目标范围证据缺失、循环引用、跨上下文引用
+   无法解析，或模型的直接／继承关系与确定性闭合结果冲突时，规则 MUST 进入
+   `NEEDS_REVIEW`，不得自动批准或发布部分范围。对应阻断码为
+   `INHERITED_TARGET_MISSING`、`INHERITED_TARGET_AMBIGUOUS`、
+   `INHERITED_TARGET_UNRESOLVED`、`INHERITED_SCOPE_EVIDENCE_MISSING`、
+   `SCOPE_RELATION_CONFLICT` 与 `INHERITANCE_CYCLE`。
+7. 模型返回 `UNSUPPORTED` 但确定性体检解析可证明规则时，最终处置仍为 `RULE`，
+   `disposition_source` 标记为 `deterministic-physical-rule-v1`，并记录
+   `DETERMINISTIC_PHYSICAL_RULE_RECOVERY` 事件；模型原始 `UNSUPPORTED` 和失败码继续
+   保留在检查点。
+8. 单子项重抽仍只更新目标单元。重抽路径从同批次有效候选读取未选中兄弟规则的只读范围
+   副本参与闭合，不把兄弟候选放入返回值、不覆盖兄弟处置、候选或审核状态；兄弟范围证据
+   缺失或与引用关系不一致时同样失败关闭。
+9. 超长上下文按成员边界降级后，继承闭合仍使用拆分前的完整成员集合和规则。
+
+本节不新增数据库表结构，不修改 v5/v2 行为、历史批次、证明或 ACTIVE policy。
+
 ## 5. 批次、检查点与超长降级
 
 ### 5.1 正常批次打包
@@ -215,7 +300,8 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 
 检查点除现有来源单元身份和策略身份外，MUST 保存：
 
-- 分组版本 `complete-clause-context-v1`；
+- 与批次抽取版本一致的分组版本：v5 为 `complete-clause-context-v2`，v6 为
+  `complete-clause-context-v3`；
 - 每个完整条款上下文的 `context_id`、有序成员 `unit_id` 和原文字符范围；
 - 上下文级预筛路由结果、重试，以及完整超长降级记录（父级、片段、成员映射和失败项）；
 - 每个开放成员的最终模型处置和候选结果。
@@ -262,15 +348,34 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 
 不得仅按来源单元数推算预筛上下文数，也不得把上下文数直接当成来源单元数。
 
+### 7.3 超长上下文与降级口径
+
+评测和影子报告 MUST 区分以下四项，不得把“原文超过上限”直接计为成功降级：
+
+- `clause_context_oversized_count`：分组后原文长度超过输入上限的上下文数；
+- `clause_context_size_fallback_count`：实际产生 `CONTEXT_SIZE_FALLBACK` 片段并发送给
+  主模型的不同上下文数；
+- `clause_context_size_fallback_request_count`：按 `context_id + split_index` 去重后的
+  实际降级片段数，父级单独请求计为 `split_index=null`；
+- `clause_context_size_fallback_failure_count`：因
+  `CONTEXT_SIZE_PARENT_TOO_LARGE`、`CONTEXT_SIZE_SOURCE_UNIT_TOO_LARGE` 或
+  `CONTEXT_SIZE_UNSPLITTABLE` 失败关闭的来源单元数。
+
+父级或来源单元无法安全放入上限时，只能增加失败数，不得增加实际降级上下文数或片段数。
+
 ## 8. 版本与上线
 
 ### 8.1 版本边界
 
 - 规则来源单元文本、身份和 `source-units-v5` 枚举结果不改变。
-- 新增抽取版本 `source-unit-v5`，启用
-  `complete-clause-context-v1`。
-- 预筛 Prompt/Schema 和主模型 Prompt/Schema 均创建新版本，语义上显式区分完整条款、
-  成员单元、开放/锁定状态和只读上下文。
+- 已有抽取版本 `source-unit-v5` 保持
+  `complete-clause-context-v2 / Prompt v14 / 重抽 Prompt v14`。
+- 新增抽取版本 `source-unit-v6`，使用
+  `complete-clause-context-v3 / Prompt v15 / 重抽 Prompt v15`；两者继续复用
+  Schema `m8_rule_extract_units_v9@v1`、`source-units-v5`、`hard-cues-v5`、
+  预筛 Prompt v5 / Schema v2 和 12000 字符上限。
+- 主抽取和重抽 Prompt 创建 v15，语义上显式区分完整条款、成员单元、开放/锁定状态和
+  只读上下文；Schema v9 与预筛 Prompt v5 / Schema v2 继续复用。
 - Schema v8 保持最多 32 个来源单元的历史契约；Schema v9 不设 `units.maxItems` 硬上限，
   使完整条款上下文超过历史批大小时仍能整条请求并覆盖全部 `requested` 成员。
 - 新行为只能通过新的 rollout policy 选择；不得修改 `source-unit-v4`、当前历史批次或
@@ -282,24 +387,38 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
    的普通章程、包含表格/附件的章程。
 2. 影子比较必须确认硬规则、提醒、专业范围、原文证据和最终覆盖没有漏抽；同时记录上下文数、
    模型请求数、跨上下文拆分次数、失败率和耗时。
-3. 新模式的上下文不得跨越不同条款；保定学院第 13 条必须只形成一条完整上下文。
+3. 新模式的上下文不得跨越不同条款；保定学院第 13 条必须只形成一条完整上下文，
+   “十三、联系方式”下的连续无编号段落必须形成一个 `SECTION_GROUP` 上下文而非多个
+   `SINGLETON`。
 4. 完成真实评测、影子核对、预筛质量证明和签字流程后，才能创建 `ENABLED` policy。
-5. 回退通过创建指向 `source-unit-v4` 的新 policy 完成，不重写历史批次和证明；不提供按学校
-   单独启用的特例开关。
+5. 回退通过创建新 policy 完成：v6 可回退到新的 `source-unit-v5`，并保留新的
+   `source-unit-v4` 作为紧急降级；不重写历史批次和证明，也不提供按学校单独启用的
+   特例开关。
 
 实现约束：
 
-- 真实评测数据集版本使用 `charter-rule-extraction-hunan-2025-v0.9`，固定
+- v0.9 真实评测数据集继续固定
   `source-unit-v5 / Prompt v14 / Schema v9 / source-units-v5 / hard-cues-v5`、
   预筛 Prompt v5 / Schema v2，以及正整数
   `clause_context_max_input_chars`。真实评测脚本在调用模型前校验完整契约。
-- `scripts/run_charter_clause_context_shadow.py` 允许复用同来源快照的既有
-  `source-unit-v4` 批次，或成对运行隔离 v4/v5 批次；两种模式都核对运行前后当前
+- `v0.10.1-draft` 数据集固定 `source-unit-v6 / Prompt v15 / Schema v9 /
+  complete-clause-context-v3 / source-units-v5 / hard-cues-v5`、预筛 Prompt v5 /
+  Schema v2 和 12000 字符上限，保持 `PENDING_SIGNOFF`。真实评测仍要求先产生并签署
+  正式数据版本，不能用 fixture 或脚本化响应冒充真实证据。
+- 评测用例可通过 `evaluation_modes` 声明适用模式。fixture 可执行全部用例；真实模型
+  评测只统计声明支持 `REAL_MODEL` 的用例，并记录 `evaluation_mode`、
+  `evaluated_case_count` 与 `excluded_case_ids`。关系冲突等依赖脚本化错误响应的契约
+  用例只归 fixture，不得计入真实模型质量指标。
+- `scripts/run_charter_clause_context_shadow.py` 允许复用同来源快照的既有基线批次，
+  或成对运行隔离 `v4 → v5/v2`、`v5/v2 → v6/v3` 批次；两种模式都核对运行前后当前
   ACTIVE policy 快照不变。隔离 policy 必须是非 ACTIVE 的 `SOURCE_UNIT` 策略。
-- 影子报告版本为 `complete-clause-context-shadow-v1`，记录来源单元到完整条款上下文的
+- 影子报告版本为 `complete-clause-context-shadow-v1`（v5）或
+  `complete-clause-context-shadow-v2`（v6），记录来源单元到完整条款上下文的
   成员映射、三类章程覆盖、硬规则、资格提醒、专业范围、原文证据、逐来源单元覆盖、调用数、
-  失败率、耗时、超长降级和调用账本成本。报告只生成 `PENDING_HUMAN_REVIEW`；人工必须为
-  每个关键差异填写 `ACCEPTED` 或 `RESOLVED` 及说明，才可生成 `PASS` 签核报告。
+  失败项、耗时、超长降级和调用账本成本。v6 报告显式区分 v2/v3 分组版本，并输出
+  `context_mapping_changes` 作为可逐项签核的关键差异。报告只生成
+  `PENDING_HUMAN_REVIEW`；人工必须为每个关键差异填写 `ACCEPTED` 或 `RESOLVED`
+  及说明，才可生成 `PASS` 签核报告。
 - `source-unit-v5` 只有同时存在以下不可变证据时才可激活：
   - `SIGNED_OFF` v0.9 真实评测 `PASS`，且模型身份、DEBUG/HOLDOUT、高风险召回、证据、
     范围与单元闭合门禁均通过；
@@ -309,8 +428,21 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
     上下文审计一致；
   - 回退演练为 `PASS`，且最终 policy 显式配置 `prefilter_mode=ENABLED`、Prompt v5 /
     Schema v2 和正整数上下文上限。
-- 回退函数只创建新的 `SOURCE_UNIT / source-unit-v4` policy，不更新历史 policy、批次或
-  attestation；可复制指定旧 v4 policy 的已证明配置，或使用预筛关闭的安全默认配置。
+- `source-unit-v6` 只有同时存在以下不可变证据时才可激活：
+  - `SIGNED_OFF` 的正式 v0.10.1 真实评测 `PASS`，且固定
+    `source-unit-v6 / Prompt v15 / Schema v9 / complete-clause-context-v3`、
+    预筛 Prompt v5 / Schema v2 和 12000 字符上限；
+  - 已签核的 `complete-clause-context-shadow-v2` 覆盖 `v5/v2 → v6/v3`，基线与候选
+    上下文审计均完整、映射唯一、无失败单元且所有关键差异已处置；
+  - 与 v6/v3 绑定的上下文预筛质量证明为 `PASS`，证明链同时绑定真实评测、v2/v3
+    影子版本和双上下文审计；
+  - 回退演练为 `PASS`，最终 policy 显式登记已发布的抽取 Skill 哈希，且
+    `model_id`、预筛 v5/v2、路由和上下文上限与证明一致。
+- 回退函数只创建新的 policy，不更新历史 policy、批次或 attestation。v6 回退创建新的
+  `SOURCE_UNIT / source-unit-v5` policy，可复制指定旧 v5 policy 的已证明配置，或使用
+  预筛关闭的安全默认配置；`source-unit-v4` 紧急回退能力继续保留。
+- `source-unit-v6` 的黄金集与影子评测契约由 #131 完成，策略门禁与 v5 回退由 #132
+  完成；真实证据、人工签核和正式启用由 #133 完成。在完成前不得切进 ACTIVE policy。
 
 ## 9. 验收用例
 
@@ -334,6 +466,17 @@ canonical 正文的原始切片，不得改写、补字、删字或把子项拼�
 13. 每个来源单元在覆盖账本中仍恰有一个最终处置。
 14. 材料页和规则审核诊断同时返回上下文与来源单元双口径；预筛效率按真实调用边界展示。
 15. 旧 `source-unit-v4` 批次继续按原行为重放，不因新版本上线改变结果。
+16. v6 父标题、连续编号子项、独立分组嵌套子项和续行形成一个上下文；不同父标题、
+    编号中断、编号样式变化和表格边界保持拆开，每个来源单元恰好出现一次。
+17. v6 预筛、主模型、检查点、预筛观察与重抽共享同一 `context_id` 和
+    `complete-clause-context-v3`；超长降级仍保留原上下文身份与父级只读成员。
+18. 旧 v5/v2 的上下文身份、Prompt v14 和历史批次不因 v6 代码上线而变化。
+19. v6 同一上下文内的色弱、色盲、颜色识别异常规则由模型和同一份确定性上下文共同
+    恢复；颜色识别异常规则继承前两类最终专业并分别关联规则身份。
+20. 显式 `上述第 N 条` 与颜色条件引用可按上下文最终规则闭合；循环、歧义、冲突和
+    证据缺失均进入 `NEEDS_REVIEW`。
+21. 单子项重抽读取只读兄弟最终范围完成目标闭合，不返回或覆盖兄弟候选。
+22. 超长上下文拆分后，继承闭合仍基于拆分前的完整上下文成员集合。
 
 ## 10. 不在本规格范围内
 

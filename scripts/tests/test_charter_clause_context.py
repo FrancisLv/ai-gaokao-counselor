@@ -106,10 +106,10 @@ class CharterClauseContextTests(unittest.TestCase):
 
         self.assertEqual(len(contexts), 1)
         context = contexts[0]
-        self.assertEqual(context.context_id, "rcc_a50ff5626a698655e2a6cfa5")
+        self.assertEqual(context.context_id, "rcc_c04257059528abaf0d82376f")
         self.assertEqual(
             context.grouping_version,
-            "complete-clause-context-v1",
+            "complete-clause-context-v2",
         )
         self.assertEqual(context.grouping_basis, "LEAD_IN_ITEMS")
         self.assertEqual(context.start, 0)
@@ -293,6 +293,96 @@ class CharterClauseContextTests(unittest.TestCase):
         self.assertNotEqual(
             contexts[0].context_id,
             contexts[1].context_id,
+        )
+
+    def test_groups_unnumbered_paragraphs_in_leaf_section(self) -> None:
+        lines = (
+            "通讯地址：河北省保定市莲池区七一东路3027号",
+            "邮政编码：071000",
+            "咨询电话：0312-5972065（招生办）",
+        )
+        text = "\n".join(lines)
+        units = []
+        start = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_contact_{index + 1}",
+                    line,
+                    start=start,
+                    clause_group_id=f"rsg_contact_{index + 1}",
+                    section="十三、联系方式",
+                )
+            )
+            start += len(line) + 1
+
+        contexts = build_clause_contexts(
+            revision_id="revision-contact",
+            full_text=text,
+            units=tuple(units),
+        )
+
+        self.assertEqual(len(contexts), 1)
+        context = contexts[0]
+        self.assertEqual(
+            context.grouping_version,
+            "complete-clause-context-v2",
+        )
+        self.assertEqual(context.grouping_basis, "SECTION_GROUP")
+        self.assertEqual(context.source_section, "十三、联系方式")
+        self.assertEqual(context.text, text)
+        self.assertEqual(
+            [member.unit_id for member in context.members],
+            [unit.unit_id for unit in units],
+        )
+
+    def test_does_not_group_parent_section_paragraphs_with_children(
+        self,
+    ) -> None:
+        lines = (
+            "十、考生体检要求",
+            "录取考生体检要求要符合有关补充规定。",
+            "补充说明。",
+            "1.严重心脏病。",
+        )
+        text = "\n".join(lines)
+        units = (
+            _unit(
+                "rsu_parent_1",
+                lines[1],
+                start=len(lines[0]) + 1,
+                clause_group_id="rsg_parent_1",
+                section="十、考生体检要求",
+            ),
+            _unit(
+                "rsu_parent_2",
+                lines[2],
+                start=len(lines[0]) + len(lines[1]) + 2,
+                clause_group_id="rsg_parent_2",
+                section="十、考生体检要求",
+            ),
+            _unit(
+                "rsu_child",
+                lines[3],
+                start=len(lines[0]) + len(lines[1]) + len(lines[2]) + 3,
+                clause_group_id="rsg_child",
+                section="十、考生体检要求 > 1.",
+                unit_type="ARTICLE",
+            ),
+        )
+
+        contexts = build_clause_contexts(
+            revision_id="revision-parent-with-children",
+            full_text=text,
+            units=units,
+        )
+
+        self.assertEqual(len(contexts), 3)
+        self.assertFalse(
+            any(
+                context.grouping_basis == "SECTION_GROUP"
+                for context in contexts
+            )
         )
 
 

@@ -35,6 +35,116 @@ def plan_row(
 
 
 class CharterPhysicalRuleTests(unittest.TestCase):
+    def test_suppresses_compound_model_rule_covering_deterministic_conditions(
+        self,
+    ) -> None:
+        quote = (
+            "化学、材料类、生物科学、生物技术专业"
+            "不招收色弱、色盲考生。"
+        )
+
+        def deterministic_rule(
+            rule_key: str,
+            value: str,
+        ) -> dict:
+            return {
+                "normalized_rule": {
+                    "rule_key": rule_key,
+                    "rule_type": "PHYSICAL_RESTRICTION",
+                    "expression": {
+                        "op": "EQ",
+                        "field": "physical_exam.color_vision",
+                        "value": value,
+                    },
+                    "major_names": [
+                        "化学",
+                        "材料类",
+                        "生物科学",
+                        "生物技术",
+                    ],
+                    "evidence": [
+                        {
+                            "role": "CONDITION",
+                            "quote": quote,
+                        }
+                    ],
+                },
+                "compile_status": "VALID",
+                "source_priority": 0,
+            }
+
+        deterministic = [
+            deterministic_rule(
+                "charter_color_weak_1001_2025",
+                "COLOR_WEAK",
+            ),
+            deterministic_rule(
+                "charter_color_blind_1001_2025",
+                "COLOR_BLIND",
+            ),
+        ]
+        compound = {
+            "normalized_rule": {
+                "rule_key": "model-compound-color",
+                "rule_type": "PHYSICAL_RESTRICTION",
+                "major_names": [
+                    "化学",
+                    "材料类",
+                    "生物科学",
+                    "生物技术",
+                ],
+                "requirement": {
+                    "kind": "ALL",
+                    "requirements": [
+                        {
+                            "kind": "FORBIDDEN_VALUES",
+                            "field": "physical_exam.color_vision",
+                            "values": [
+                                "COLOR_WEAK",
+                                "COLOR_BLIND",
+                            ],
+                        },
+                        {
+                            "kind": "FORBIDDEN_VALUES",
+                            "field": (
+                                "physical_exam.color_discrimination"
+                            ),
+                            "values": ["IMPAIRED"],
+                        },
+                    ],
+                },
+                "evidence": [
+                    {
+                        "role": "CONDITION",
+                        "quote": quote,
+                    }
+                ],
+            },
+            "compile_status": "NEEDS_REVIEW",
+            "source_priority": 10,
+        }
+
+        merged = MODULE.hybridize_physical_scope_candidates(
+            [compound],
+            deterministic,
+            defer_plan_binding=True,
+        )
+        result = MODULE.suppress_conflicting_llm_physical_candidates(
+            merged,
+            deterministic,
+        )
+
+        self.assertEqual(
+            {
+                candidate["normalized_rule"]["rule_key"]
+                for candidate in result
+            },
+            {
+                "charter_color_weak_1001_2025",
+                "charter_color_blind_1001_2025",
+            },
+        )
+
     def test_hybrid_scope_merges_only_source_supported_llm_names(self) -> None:
         expression = {
             "op": "EQ",
@@ -172,6 +282,93 @@ class CharterPhysicalRuleTests(unittest.TestCase):
         self.assertIn(
             "视觉传达设计",
             result[0]["compile_reason"],
+        )
+
+    def test_hybrid_scope_rejects_split_residue_from_model_scope(self) -> None:
+        expression = {
+            "op": "EQ",
+            "field": "physical_exam.color_vision",
+            "value": "COLOR_BLIND",
+        }
+        quote = (
+            "管理科学与工程类（工程管理、大数据管理与应用）、"
+            "公共管理类（公共事业管理、行政管理）各专业。"
+        )
+        deterministic = [
+            {
+                "normalized_rule": {
+                    "rule_key": "deterministic-clean",
+                    "expression": expression,
+                    "scope": {"major_codes": ["52", "53"]},
+                    "major_names": ["工程管理", "大数据管理与应用"],
+                    "major_scope_items": [
+                        {
+                            "relation": "DIRECT",
+                            "source_name": "工程管理",
+                            "proposer": "DETERMINISTIC",
+                        },
+                        {
+                            "relation": "DIRECT",
+                            "source_name": "大数据管理与应用",
+                            "proposer": "DETERMINISTIC",
+                        },
+                    ],
+                },
+                "compile_status": "PENDING",
+            }
+        ]
+        llm = [
+            {
+                "normalized_rule": {
+                    "rule_key": "llm-malformed",
+                    "expression": expression,
+                    "scope": {"major_codes": ["52", "53"]},
+                    "major_names": [
+                        "管理科学与工程类(工程管理",
+                        "大数据管理与应用)",
+                        "公共管理类(公共事业管理",
+                        "行政管理)各",
+                    ],
+                    "major_scope_items": [
+                        {
+                            "relation": "DIRECT",
+                            "source_name": name,
+                            "proposer": "LLM",
+                            "evidence": [
+                                {
+                                    "role": "MAJOR_SCOPE",
+                                    "quote": quote,
+                                }
+                            ],
+                        }
+                        for name in (
+                            "管理科学与工程类(工程管理",
+                            "大数据管理与应用)",
+                            "公共管理类(公共事业管理",
+                            "行政管理)各",
+                        )
+                    ],
+                },
+                "compile_status": "VALID",
+            }
+        ]
+
+        result = MODULE.hybridize_physical_scope_candidates(
+            llm,
+            deterministic,
+        )
+
+        rule = result[0]["normalized_rule"]
+        self.assertEqual(
+            rule["major_names"],
+            ["工程管理", "大数据管理与应用"],
+        )
+        self.assertEqual(rule["major_scope_status"], "NEEDS_REVIEW")
+        self.assertFalse(
+            any(
+                ")" in name or "）" in name or name.endswith("各")
+                for name in rule["major_names"]
+            )
         )
 
     def test_hybrid_scope_applies_verified_exclusion_before_plan_binding(
@@ -319,6 +516,176 @@ class CharterPhysicalRuleTests(unittest.TestCase):
                 "工程管理",
                 "计算机类",
             ],
+        )
+
+    def test_parenthesized_major_class_lists_expand_without_residue(
+        self,
+    ) -> None:
+        text = (
+            "1．轻度色觉异常(俗称色弱)不能录取的专业：以颜色波长作为严格"
+            "技术标准的化学类（化学、应用化学）、化工与制药类（化学工程"
+            "与工艺）、药学类、生物科学类（生物科学）、生物工程、心理学、"
+            "应用心理学、食品科学与工程、材料化学、过程装备与控制工程、"
+            "学前教育、特殊教育各专业。\n"
+            "2．色觉异常II度(俗称色盲)不能录取的专业，除同轻度色觉异常外，"
+            "还包括美术学、绘画、艺术设计、环境设计、产品设计、视觉传达"
+            "设计、动画、博物馆学、应用物理学、地理科学、材料物理等专业。\n"
+            "3．不能准确识别红、黄、绿、兰、紫各种颜色中任何一种颜色的"
+            "导线、按键、信号灯、几何图形者不能录取的专业：除同轻度色觉"
+            "异常、色觉异常II度两类列出专业外，还包括经济学类（经济学）、"
+            "管理科学与工程类（工程管理、大数据管理与应用）、工商管理类"
+            "（文化产业管理、工商管理、会计学）、公共管理类（公共事业管理、"
+            "行政管理）各专业。不能准确在显示器上识别红、黄、绿、兰、紫各"
+            "颜色中任何一种颜色的数码、字母者不能录取到计算机科学与技术"
+            "等专业。"
+        )
+
+        weak = MODULE._line_major_names(
+            text,
+            ("色弱", "轻度色觉异常"),
+            exclude_keywords=(
+                "不能准确识别",
+                "显示器",
+                "俗称色盲",
+                "色觉异常II度",
+                "色觉异常Ⅱ度",
+            ),
+        )
+        discrimination = MODULE._line_major_names(
+            text,
+            ("不能准确识别", "不能准确在显示器上识别"),
+        )
+
+        self.assertEqual(
+            weak,
+            [
+                "化学",
+                "应用化学",
+                "化学工程与工艺",
+                "药学类",
+                "生物科学",
+                "生物工程",
+                "心理学",
+                "应用心理学",
+                "食品科学与工程",
+                "材料化学",
+                "过程装备与控制工程",
+                "学前教育",
+                "特殊教育",
+            ],
+        )
+        self.assertEqual(
+            discrimination,
+            [
+                "经济学",
+                "工程管理",
+                "大数据管理与应用",
+                "文化产业管理",
+                "工商管理",
+                "会计学",
+                "公共事业管理",
+                "行政管理",
+                "计算机科学与技术",
+            ],
+        )
+        self.assertFalse(
+            any(
+                ")" in name or "）" in name or name.endswith("各")
+                for name in (*weak, *discrimination)
+            )
+        )
+        self.assertEqual(
+            MODULE._split_major_names(
+                "还包括经济学类（包含专业:经济学）"
+            ),
+            ["经济学"],
+        )
+        self.assertEqual(
+            MODULE._split_major_names(
+                "文科试验班类（生命科学）"
+            ),
+            ["文科试验班类(生命科学)"],
+        )
+        self.assertEqual(
+            MODULE._line_major_names(
+                "报考要求如下，管理科学与工程类（工程管理，"
+                "大数据管理与应用）不招收色盲考生。",
+                ("色盲", "色觉异常II度"),
+            ),
+            ["工程管理", "大数据管理与应用"],
+        )
+
+    def test_contained_major_notes_preserve_nested_parentheses(
+        self,
+    ) -> None:
+        self.assertEqual(
+            MODULE._contained_majors(
+                {
+                    "major_name": "化学类",
+                    "major_note": (
+                        "（包含专业:化学（师范）、应用化学）"
+                    ),
+                }
+            ),
+            ["化学(师范)", "应用化学"],
+        )
+        self.assertEqual(
+            MODULE._contained_majors(
+                {
+                    "major_name": "心理学类",
+                    "major_note": (
+                        "（包含专业:心理学（师范）、应用心理学）"
+                    ),
+                }
+            ),
+            ["心理学(师范)", "应用心理学"],
+        )
+        self.assertEqual(
+            MODULE._contained_majors(
+                {
+                    "major_name": "工商管理类",
+                    "major_note": (
+                        "（包含工商管理、会计学、大数据管理与应用"
+                        "三个专业方向）"
+                    ),
+                }
+            ),
+            ["工商管理", "会计学", "大数据管理与应用"],
+        )
+
+    def test_explicit_all_major_complement_is_parenthesis_aware(
+        self,
+    ) -> None:
+        text = (
+            "学校2025年招生专业中除公共事业管理、健康服务与管理、"
+            "健康服务与管理（中外合作办学）、法学、养老服务管理、"
+            "大数据管理与应用、知识产权、运动康复、医疗保险等专业外，"
+            "其余专业均不接收色盲色弱考生就读。"
+        )
+
+        groups = MODULE.explicit_all_major_complement_groups(text)
+
+        self.assertEqual(
+            groups,
+            (
+                (
+                    "公共事业管理",
+                    "健康服务与管理",
+                    "健康服务与管理(中外合作办学)",
+                    "法学",
+                    "养老服务管理",
+                    "大数据管理与应用",
+                    "知识产权",
+                    "运动康复",
+                    "医疗保险",
+                ),
+            ),
+        )
+        self.assertEqual(
+            MODULE.explicit_all_major_complement_groups(
+                "除此以外，其他专业不作限制。"
+            ),
+            (),
         )
 
     def test_extracts_color_restrictions_with_exact_plan_major_codes(self) -> None:

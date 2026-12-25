@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run paired source-unit-v4 and source-unit-v5 isolated shadow batches."""
+"""Run paired isolated complete-clause context shadow batches."""
 from __future__ import annotations
 
 import argparse
@@ -17,13 +17,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from charter_clause_context_contract import (  # noqa: E402
-    SOURCE_UNIT_EXTRACTION_VERSION_V5,
-)
 from charter_clause_context_shadow import (  # noqa: E402
-    BASELINE_EXTRACTION_VERSION,
     build_clause_context_shadow_report,
     load_batch_shadow_snapshot,
+)
+from charter_clause_context_shadow_contract import (  # noqa: E402
+    shadow_version_pair_blockers,
 )
 from run_charter_rule_prefilter_shadow_batch import (  # noqa: E402
     ensure_active_policy_unchanged,
@@ -45,19 +44,22 @@ def validate_clause_context_shadow_policy_pair(
 ) -> None:
     baseline = validate_isolated_shadow_policy(baseline_policy)
     shadow = validate_isolated_shadow_policy(shadow_policy)
-    if (
-        baseline.extraction_version
-        != BASELINE_EXTRACTION_VERSION
-    ):
+    version_blockers = shadow_version_pair_blockers(
+        baseline_version=baseline.extraction_version,
+        shadow_version=shadow.extraction_version,
+    )
+    if "BASELINE_VERSION_INVALID" in version_blockers:
         raise ValueError(
             "CHARTER_RULE_SHADOW_BASELINE_VERSION_INVALID"
         )
-    if shadow.extraction_version != SOURCE_UNIT_EXTRACTION_VERSION_V5:
+    if version_blockers:
         raise ValueError("CHARTER_RULE_SHADOW_VERSION_PAIR_INVALID")
     if baseline.policy_version == shadow.policy_version:
         raise ValueError(
             "CHARTER_RULE_SHADOW_POLICY_PAIR_MUST_DIFFER"
         )
+    if baseline.model_id != shadow.model_id:
+        raise ValueError("CHARTER_RULE_SHADOW_MODEL_MISMATCH")
 
 
 def _summary_batch_id(
@@ -79,6 +81,23 @@ def _summary_batch_id(
             f"CHARTER_RULE_SHADOW_{role.upper()}_BATCH_ID_REQUIRED"
         )
     return batch_id
+
+
+def _require_successful_summary(
+    summary: Mapping[str, Any],
+    *,
+    role: str,
+) -> None:
+    result = summary.get("result")
+    failures = (
+        result.get("failures") or ()
+        if isinstance(result, Mapping)
+        else ()
+    )
+    if failures:
+        raise ValueError(
+            f"CHARTER_RULE_SHADOW_{role.upper()}_FAILED"
+        )
 
 
 def run_clause_context_shadow_pair(
@@ -156,6 +175,15 @@ def run_clause_context_shadow_pair(
             created_by=created_by,
         )
     )
+    if baseline_version:
+        _require_successful_summary(
+            baseline_summary,
+            role="BASELINE",
+        )
+    _require_successful_summary(
+        shadow_summary,
+        role="CANDIDATE",
+    )
 
     with connect(dsn, row_factory=dict_row) as conn:
         active_after = load_active_policy_snapshot(conn)
@@ -192,7 +220,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--baseline-policy-version")
     parser.add_argument(
         "--baseline-batch-id",
-        help="复用同来源快照的既有 source-unit-v4 批次，不再重跑 v4",
+        help="复用同来源快照的既有基线批次，不再重跑基线策略",
     )
     parser.add_argument("--shadow-policy-version", required=True)
     parser.add_argument("--created-by", required=True)

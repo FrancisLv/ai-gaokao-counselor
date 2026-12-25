@@ -10,6 +10,42 @@ import charter_rule_scope_contract as contract
 
 
 class CharterRuleScopeContractTests(unittest.TestCase):
+    def test_distinguishes_condition_and_scope_inheritance_references(
+        self,
+    ) -> None:
+        self.assertFalse(
+            contract.inherited_scope_reference_transfers_scope(
+                "上述第 1 条",
+                ("商务英语专业继续执行上述第 1 条要求。",),
+            )
+        )
+        self.assertFalse(
+            contract.inherited_scope_reference_transfers_scope(
+                "上述第 1 条",
+                ("商务英语专业执行上述第 1 条语种要求。",),
+            )
+        )
+        self.assertFalse(
+            contract.inherited_scope_reference_transfers_scope(
+                "继续执行上述第 1 条要求",
+                ("商务英语专业继续执行上述第 1 条要求。",),
+            )
+        )
+        self.assertTrue(
+            contract.inherited_scope_reference_transfers_scope(
+                "上述第 1 条",
+                ("商务英语专业执行上述第 1 条所列专业语种要求。",),
+            )
+        )
+        self.assertTrue(
+            contract.inherited_scope_reference_transfers_scope(
+                "同轻度色觉异常列出专业",
+                (
+                    "除同轻度色觉异常列出专业外，还包括地理科学。",
+                ),
+            )
+        )
+
     def test_province_aliases_are_controlled_and_canonicalized(self) -> None:
         self.assertEqual(contract.canonical_province_name("北京市"), "北京")
         self.assertEqual(contract.canonical_province_name("在京"), "北京")

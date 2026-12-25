@@ -1709,6 +1709,8 @@ func (p *PostgresAdmin) loadCharterRuleReviewTemplates(
 		           'source_major_names', to_jsonb(template.source_major_names),
 		           'special_plan_names',
 		               to_jsonb(template.special_plan_names),
+		           'v1_scope_exclusions',
+		               template.v1_scope_exclusions,
 		           'academic_unit_names',
 		               to_jsonb(template.academic_unit_names),
 		           'major_selectors', to_jsonb(template.major_selectors),
@@ -3020,6 +3022,12 @@ func reextractionRetryVersions(
 func sourceUnitReextractionVersions(
 	extractionVersion string,
 ) (promptKey, promptVersion, schemaKey, schemaVersion string) {
+	if extractionVersion == charterClauseContextExtractionVersionV6 {
+		return charterClauseContextReextractPromptKey,
+			charterClauseContextReextractPromptVersionV15,
+			charterClauseContextSchemaKey,
+			charterClauseContextSchemaVersion
+	}
 	if extractionVersion == charterClauseContextExtractionVersion {
 		return charterClauseContextReextractPromptKey,
 			charterClauseContextReextractPromptVer,

@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -150,19 +152,6 @@ func loadCharterRuleReadiness(
 		!errors.Is(err, pgx.ErrNoRows) {
 		return charterRuleReadinessFacts{}, err
 	}
-	var advisoryBindingBlockers []CharterRuleReviewBlocker
-	if options.ApprovalRequested && len(options.SelectedProvinces) > 0 {
-		advisoryBindingBlockers, err = eligibilityAdvisoryBindingBlockers(
-			ctx,
-			querier,
-			revisionID,
-			options.SelectedProvinces,
-			facts.Advisories,
-		)
-		if err != nil {
-			return charterRuleReadinessFacts{}, err
-		}
-	}
 	facts.ParseQuality, err = loadCharterParseQuality(
 		ctx,
 		querier,
@@ -202,10 +191,6 @@ func loadCharterRuleReadiness(
 		persistedEvidence,
 	)
 	facts.EvidenceBlockers = assessment.Blockers
-	facts.EvidenceBlockers = append(
-		facts.EvidenceBlockers,
-		advisoryBindingBlockers...,
-	)
 	facts.EvidenceSetSHA256 = assessment.EvidenceSetSHA256
 
 	err = querier.QueryRow(ctx, `
@@ -287,37 +272,57 @@ func loadCharterRuleReadiness(
 	}
 	jobRows.Close()
 
-	if options.ApprovalRequested {
-		provinceRows, err := querier.Query(ctx, `
-			SELECT DISTINCT plan.province
-			FROM charter_revision revision
-			JOIN enrollment_plan plan
-			  ON plan.university_id = revision.university_id
-			 AND plan.year = revision.application_year
-			WHERE revision.revision_id = $1::uuid
-			ORDER BY plan.province`,
-			revisionID,
-		)
-		if err != nil {
-			return charterRuleReadinessFacts{}, err
-		}
-		facts.AvailableProvinces = []string{}
-		for provinceRows.Next() {
-			var province string
-			if err := provinceRows.Scan(&province); err != nil {
-				provinceRows.Close()
-				return charterRuleReadinessFacts{}, err
-			}
-			facts.AvailableProvinces = append(
-				facts.AvailableProvinces,
-				province,
-			)
-		}
-		if err := provinceRows.Err(); err != nil {
+	provinceRows, err := querier.Query(ctx, `
+		SELECT DISTINCT plan.province
+		FROM charter_revision revision
+		JOIN enrollment_plan plan
+		  ON plan.university_id = revision.university_id
+		 AND plan.year = revision.application_year
+		WHERE revision.revision_id = $1::uuid
+		ORDER BY plan.province`,
+		revisionID,
+	)
+	if err != nil {
+		return charterRuleReadinessFacts{}, err
+	}
+	facts.AvailableProvinces = []string{}
+	for provinceRows.Next() {
+		var province string
+		if err := provinceRows.Scan(&province); err != nil {
 			provinceRows.Close()
 			return charterRuleReadinessFacts{}, err
 		}
+		facts.AvailableProvinces = append(
+			facts.AvailableProvinces,
+			province,
+		)
+	}
+	if err := provinceRows.Err(); err != nil {
 		provinceRows.Close()
+		return charterRuleReadinessFacts{}, err
+	}
+	provinceRows.Close()
+
+	bindingProvinces := options.SelectedProvinces
+	if len(bindingProvinces) == 0 {
+		bindingProvinces = facts.AvailableProvinces
+	}
+	if len(bindingProvinces) > 0 {
+		advisoryBindingBlockers, err :=
+			eligibilityAdvisoryBindingBlockers(
+				ctx,
+				querier,
+				revisionID,
+				bindingProvinces,
+				facts.Advisories,
+			)
+		if err != nil {
+			return charterRuleReadinessFacts{}, err
+		}
+		facts.EvidenceBlockers = append(
+			facts.EvidenceBlockers,
+			advisoryBindingBlockers...,
+		)
 	}
 	return facts, nil
 }
@@ -362,12 +367,42 @@ func eligibilityAdvisoryBindingBlockers(
 			return nil, err
 		}
 		if count == 0 {
-			// 当前省份计划中没有提醒点名的专业，按省份投影规则视为
-			// NOT_APPLICABLE；不创建绑定，也不阻断整份章程批准。
+			broad_names := []string{}
+			for _, name := range advisory.MajorNames {
+				if isBroadMajorCategoryName(name) {
+					broad_names = append(broad_names, name)
+				}
+			}
+			if len(broad_names) > 0 {
+				blockers = append(
+					blockers,
+					charterReadinessBlocker(
+						"ADVISORY_BINDING_UNRESOLVED",
+						fmt.Sprintf(
+							"资格风险提醒“%s”是宽泛专业类别，"+
+								"无法唯一绑定当前招生计划专业，"+
+								"请确认适用范围或忽略该提醒。",
+							strings.Join(broad_names, "、"),
+						),
+						charterRuleReviewStageCompletion,
+						"",
+						advisory.SourceUnitID,
+					),
+				)
+			}
+			// 当前省份计划中没有提醒点名的具体专业时仍视为
+			// NOT_APPLICABLE；宽泛专业类别不能据此推断不存在，已在上方
+			// 生成范围核对阻断。
 			continue
 		}
 	}
 	return blockers, nil
+}
+
+func isBroadMajorCategoryName(value string) bool {
+	normalized := strings.TrimSpace(value)
+	normalized = strings.TrimSuffix(normalized, "专业")
+	return strings.HasSuffix(normalized, "类")
 }
 
 func loadCharterRuleReadinessCandidates(

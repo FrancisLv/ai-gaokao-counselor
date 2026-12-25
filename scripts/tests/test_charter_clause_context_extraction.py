@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import threading
 import unittest
+from copy import deepcopy
 from dataclasses import replace
 
 from charter_rule_extraction import (
     CharterRuleExtractionExecutionContext,
     CharterRuleExtractionPolicy,
     CharterRuleExtractionRequest,
+    DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE,
     EnrollmentPlanSnapshot,
     ParsedCharter,
     RuleModelClauseContextInput,
@@ -261,11 +263,14 @@ def _request_for_units(
 def _frozen_clause_context(
     text: str,
     units: tuple[RuleSourceUnit, ...],
+    *,
+    grouping_version: str = "complete-clause-context-v2",
 ) -> RuleModelClauseContextInput:
     context = build_clause_contexts(
         revision_id="revision-clause-context",
         full_text=text,
         units=units,
+        grouping_version=grouping_version,
     )[0]
     units_by_id = {unit.unit_id: unit for unit in units}
     return RuleModelClauseContextInput(
@@ -296,6 +301,159 @@ def _frozen_clause_context(
             for member in context.members
         ),
     )
+
+
+def _subject_rule_unit_result(
+    unit: RuleSourceUnit,
+    *,
+    rule_key: str,
+    major_names: list[str],
+    scope_items: list[dict],
+    review_note: str,
+) -> dict:
+    return {
+        "unit_id": unit.unit_id,
+        "disposition": "RULE",
+        "rules": [
+            {
+                "rule_key": rule_key,
+                "rule_type": "SUBJECT_REQUIREMENT",
+                "scope_basis": "NAMED_MAJORS",
+                "major_names": major_names,
+                "major_scope_items": [
+                    {
+                        **item,
+                        "evidence": [
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text,
+                                "role": "MAJOR_SCOPE",
+                            }
+                        ],
+                    }
+                    for item in scope_items
+                ],
+                "required_profile_fields": ["foreign_language"],
+                "requirement": {
+                    "kind": "ALLOWED_VALUES",
+                    "field": "foreign_language",
+                    "values": ["英语"],
+                },
+                "reason_code": "FOREIGN_LANGUAGE_MISMATCH",
+                "evidence": [
+                    {
+                        "source_unit_id": unit.unit_id,
+                        "quote": unit.text,
+                        "role": "CONDITION",
+                    },
+                    {
+                        "source_unit_id": unit.unit_id,
+                        "quote": unit.text,
+                        "role": "MAJOR_SCOPE",
+                    },
+                ],
+            }
+        ],
+        "advisories": [],
+        "review_note": review_note,
+    }
+
+
+def _subject_reference_fixture():
+    lines = (
+        "（二）外语语种要求",
+        "1.英语专业限招英语语种考生。",
+        "2.商务英语专业执行上述第 1 条所列专业语种要求；"
+        "除翻译专业外。",
+    )
+    parent = "十、录取要求 > （二）外语语种要求"
+    units = []
+    cursor = 0
+    for index, line in enumerate(lines):
+        units.append(
+            _unit(
+                (
+                    "rsu_subject_parent"
+                    if index == 0
+                    else "rsu_subject_base"
+                    if index == 1
+                    else "rsu_subject_dependent"
+                ),
+                line,
+                start=cursor,
+                clause_group_id=f"rsg_subject_{index}",
+                section=(
+                    parent
+                    if index == 0
+                    else f"{parent} > {index}."
+                ),
+                unit_type=(
+                    "PARAGRAPH" if index == 0 else "ARTICLE"
+                ),
+            )
+        )
+        cursor += len(line) + 1
+    return "\n".join(lines), tuple(units)
+
+
+def _frozen_subject_base_candidate(text, units):
+    parent, base, dependent = units
+
+    class BaseOnlyModel:
+        def extract_units(self, request):
+            results = []
+            for unit in request.units:
+                if unit.unit_id == base.unit_id:
+                    results.append(
+                        _subject_rule_unit_result(
+                            unit,
+                            rule_key="frozen-subject-base",
+                            major_names=["英语"],
+                            scope_items=[
+                                {
+                                    "relation": "DIRECT",
+                                    "source_name": "英语",
+                                }
+                            ],
+                            review_note="冻结上下文的已审核兄弟规则。",
+                        )
+                    )
+                    continue
+                results.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "advisories": [],
+                        "review_note": (
+                            "父标题。"
+                            if unit.unit_id == parent.unit_id
+                            else "等待重抽。"
+                        ),
+                    }
+                )
+            return {"units": results}
+
+    result = resolve_extraction_version(
+        "source-unit-v6"
+    ).extractor.extract(
+        _request_for_units(
+            text,
+            units,
+            BaseOnlyModel(),
+            extraction_version="source-unit-v6",
+            prompt_version="v15",
+        )
+    )
+    if not result.succeeded:
+        raise AssertionError(result.failure)
+    candidate = next(
+        item
+        for item in result.candidates
+        if item["normalized_rule"]["rule_key"]
+        == "frozen-subject-base"
+    )
+    return deepcopy(candidate)
 
 
 class InMemoryCheckpointStore:
@@ -344,6 +502,3007 @@ class InMemoryCheckpointStore:
 
 
 class CompleteClauseContextExtractionTests(unittest.TestCase):
+    def test_v6_groups_parent_heading_with_continuous_numbered_items(
+        self,
+    ) -> None:
+        lines = (
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.轻度色觉异常（俗称色弱）不能录取的专业：化学类、"
+            "生物科学类；应用心理学、学前教育、特殊教育、体育教育等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括美术学、绘画、"
+            "地理科学等专业。",
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种"
+            "颜色的导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括投资学等专业。",
+        )
+        parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_parent_child_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_parent_child_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                max_units_per_request=2,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        request = model.requests[0]
+        self.assertEqual(len(request.clause_contexts), 1)
+        context = request.clause_contexts[0]
+        self.assertEqual(
+            context.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(context.grouping_basis, "PARENT_CHILD_ITEMS")
+        self.assertEqual(
+            [member.unit_id for member in context.members],
+            [unit.unit_id for unit in units],
+        )
+        self.assertEqual(
+            [unit.unit_id for unit in request.units],
+            [unit.unit_id for unit in units],
+        )
+        self.assertTrue(
+            all(
+                member.state == "OPEN"
+                for member in context.members
+            )
+        )
+        replay_model = ScriptedClauseContextModel()
+        replay = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                replay_model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                max_units_per_request=2,
+            )
+        )
+        self.assertTrue(replay.succeeded, replay.failure)
+        self.assertEqual(
+            replay_model.requests[0].clause_contexts[0].context_id,
+            context.context_id,
+        )
+
+    def test_v6_keeps_sibling_parent_contexts_separate_under_chapter(
+        self,
+    ) -> None:
+        chapter = "十、考生体检要求"
+        first_parent = (
+            "十、考生体检要求 > "
+            "（一）患有下列疾病者，学校不予录取"
+        )
+        second_parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        specs = (
+            (
+                "rsu_chapter",
+                chapter,
+                chapter,
+                "rsg_chapter",
+                "PARAGRAPH",
+            ),
+            (
+                "rsu_first_parent",
+                "（一）患有下列疾病者，学校不予录取",
+                first_parent,
+                "rsg_first_parent",
+                "PARAGRAPH",
+            ),
+            (
+                "rsu_first_one",
+                "1.严重心脏病。",
+                f"{first_parent} > 1.",
+                "rsg_first_one",
+                "ARTICLE",
+            ),
+            (
+                "rsu_first_two",
+                "2.结核病除下列情况外不予录取。",
+                f"{first_parent} > 2.",
+                "rsg_first_two",
+                "ARTICLE",
+            ),
+            (
+                "rsu_first_two_nested",
+                "（1）淋巴腺结核已临床治愈无症状者。",
+                f"{first_parent} > 2.",
+                "rsg_first_two",
+                "ARTICLE",
+            ),
+            (
+                "rsu_second_parent",
+                "（二）患有下列疾病者，学校有关专业不予录取",
+                second_parent,
+                "rsg_second_parent",
+                "PARAGRAPH",
+            ),
+            (
+                "rsu_second_one",
+                "1.轻度色觉异常不能录取化学类。",
+                f"{second_parent} > 1.",
+                "rsg_second_one",
+                "ARTICLE",
+            ),
+            (
+                "rsu_second_two",
+                "2.色盲不能录取化学类。",
+                f"{second_parent} > 2.",
+                "rsg_second_two",
+                "ARTICLE",
+            ),
+        )
+        units = []
+        cursor = 0
+        for unit_id, text, section, group_id, unit_type in specs:
+            units.append(
+                _unit(
+                    unit_id,
+                    text,
+                    start=cursor,
+                    clause_group_id=group_id,
+                    section=section,
+                    unit_type=unit_type,
+                )
+            )
+            cursor += len(text) + 1
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(spec[1] for spec in specs),
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        contexts_by_lead = {
+            context.lead_unit_id: context
+            for context in model.requests[0].clause_contexts
+        }
+        self.assertEqual(
+            [
+                member.unit_id
+                for member in contexts_by_lead[
+                    "rsu_first_parent"
+                ].members
+            ],
+            [
+                "rsu_first_parent",
+                "rsu_first_one",
+                "rsu_first_two",
+                "rsu_first_two_nested",
+            ],
+        )
+        self.assertEqual(
+            [
+                member.unit_id
+                for member in contexts_by_lead[
+                    "rsu_second_parent"
+                ].members
+            ],
+            [
+                "rsu_second_parent",
+                "rsu_second_one",
+                "rsu_second_two",
+            ],
+        )
+        self.assertNotIn(
+            "rsu_chapter",
+            {
+                member.unit_id
+                for context in contexts_by_lead.values()
+                if context.grouping_basis
+                == "PARENT_CHILD_ITEMS"
+                for member in context.members
+            },
+        )
+        self.assertCountEqual(
+            [
+                member.unit_id
+                for context in model.requests[0].clause_contexts
+                for member in context.members
+            ],
+            [unit.unit_id for unit in units],
+        )
+
+    def test_v6_includes_independent_nested_items_and_continuations(
+        self,
+    ) -> None:
+        parent = "十、考生体检要求 > （二）患有下列疾病者"
+        specifications = (
+            (
+                "rsu_nested_item_one",
+                "1.色弱不能录取化学类。",
+                f"{parent} > 1.",
+                "rsg_nested_item_one",
+                "ARTICLE",
+            ),
+            (
+                "rsu_nested_item_two",
+                "2.色盲不能录取化学类。",
+                f"{parent} > 2.",
+                "rsg_nested_item_two",
+                "ARTICLE",
+            ),
+            (
+                "rsu_nested_child_one",
+                "（1）美术学专业不予录取。",
+                f"{parent} > 2. > （1）",
+                "rsg_nested_child_one",
+                "ITEM",
+            ),
+            (
+                "rsu_nested_child_two",
+                "（2）绘画专业不予录取。",
+                f"{parent} > 2. > （2）",
+                "rsg_nested_child_two",
+                "ITEM",
+            ),
+            (
+                "rsu_nested_continuation",
+                "相关专业以当年招生计划为准。",
+                f"{parent} > 2.",
+                "rsg_nested_continuation",
+                "PARAGRAPH",
+            ),
+            (
+                "rsu_nested_item_three",
+                "3.颜色识别异常不能录取投资学。",
+                f"{parent} > 3.",
+                "rsg_nested_item_three",
+                "ARTICLE",
+            ),
+        )
+        units = []
+        cursor = 0
+        for unit_id, text, section, group_id, unit_type in specifications:
+            units.append(
+                _unit(
+                    unit_id,
+                    text,
+                    start=cursor,
+                    clause_group_id=group_id,
+                    section=section,
+                    unit_type=unit_type,
+                )
+            )
+            cursor += len(text) + 1
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(item[1] for item in specifications),
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        contexts = model.requests[0].clause_contexts
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0].grouping_basis, "PARENT_CHILD_ITEMS")
+        self.assertEqual(
+            [member.unit_id for member in contexts[0].members],
+            [unit.unit_id for unit in units],
+        )
+
+    def test_v6_groups_parent_heading_with_single_numbered_child(
+        self,
+    ) -> None:
+        parent = "十、考生体检要求 > （二）患有下列疾病者"
+        text = "（二）患有下列疾病者\n1.色弱不能录取化学类。"
+        units = (
+            _unit(
+                "rsu_single_parent",
+                "（二）患有下列疾病者",
+                start=0,
+                clause_group_id="rsg_single_parent",
+                section=parent,
+                unit_type="PARAGRAPH",
+            ),
+            _unit(
+                "rsu_single_child",
+                "1.色弱不能录取化学类。",
+                start=len("（二）患有下列疾病者\n"),
+                clause_group_id="rsg_single_child",
+                section=f"{parent} > 1.",
+                unit_type="ARTICLE",
+            ),
+        )
+
+        contexts = build_clause_contexts(
+            revision_id="revision-single-child",
+            full_text=text,
+            units=units,
+            grouping_version="complete-clause-context-v3",
+        )
+
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0].grouping_basis, "PARENT_CHILD_ITEMS")
+        self.assertEqual(
+            [member.unit_id for member in contexts[0].members],
+            ["rsu_single_parent", "rsu_single_child"],
+        )
+
+    def test_v6_color_rules_share_context_and_close_inherited_scopes(
+        self,
+    ) -> None:
+        lines = (
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类；应用心理学、学前教育、特殊教育、"
+            "体育教育等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括美术学、绘画、"
+            "地理科学等专业。",
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种"
+            "颜色的导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括投资学等专业。不能准确在显示器上识别红、黄、绿、"
+            "兰、紫各颜色中任何一种颜色的数码、字母者不能录取到"
+            "计算机科学与技术等专业。",
+        )
+        parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_color_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_color_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+
+        class UnsupportedColorModel:
+            def __init__(self) -> None:
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": (
+                                "NOT_RELEVANT"
+                                if unit.unit_id == "rsu_color_0"
+                                else "UNSUPPORTED"
+                            ),
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": (
+                                "父标题无独立规则。"
+                                if unit.unit_id == "rsu_color_0"
+                                else "模型认为画像字段无法表达颜色识别条件。"
+                            ),
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        model = UnsupportedColorModel()
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-v6-color-closure",
+            model_id="deepseek-flash",
+            checkpoint_store=store,
+        )
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(lines),
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        context = model.requests[0].clause_contexts[0]
+        self.assertEqual(
+            context.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            [member.unit_id for member in context.members],
+            [unit.unit_id for unit in units],
+        )
+
+        rules_by_value = {}
+        for candidate in result.candidates:
+            expression = (
+                candidate.get("normalized_rule") or {}
+            ).get("expression") or {}
+            value = str(expression.get("value") or "")
+            if value:
+                rules_by_value.setdefault(value, []).append(candidate)
+        self.assertEqual(
+            set(rules_by_value),
+            {"COLOR_WEAK", "COLOR_BLIND", "IMPAIRED"},
+        )
+        self.assertTrue(
+            all(len(items) == 1 for items in rules_by_value.values())
+        )
+        weak = rules_by_value["COLOR_WEAK"][0]
+        blind = rules_by_value["COLOR_BLIND"][0]
+        impaired = rules_by_value["IMPAIRED"][0]
+        self.assertEqual(weak["source_unit_id"], "rsu_color_1")
+        self.assertEqual(blind["source_unit_id"], "rsu_color_2")
+        self.assertEqual(impaired["source_unit_id"], "rsu_color_3")
+
+        weak_rule = weak["normalized_rule"]
+        blind_rule = blind["normalized_rule"]
+        impaired_rule = impaired["normalized_rule"]
+        weak_names = {
+            "化学类",
+            "生物科学类",
+            "应用心理学",
+            "学前教育",
+            "特殊教育",
+            "体育教育",
+        }
+        self.assertEqual(set(weak_rule["major_names"]), weak_names)
+        self.assertEqual(
+            set(blind_rule["major_names"]),
+            weak_names | {"地理科学"},
+        )
+        self.assertEqual(
+            set(impaired_rule["major_names"]),
+            weak_names
+            | {"地理科学", "投资学", "计算机科学与技术"},
+        )
+        impaired_items = {
+            item["source_name"]: item
+            for item in impaired_rule["major_scope_items"]
+        }
+        self.assertEqual(
+            impaired_items["化学类"]["relation"],
+            "INHERITED",
+        )
+        self.assertEqual(
+            impaired_items["化学类"]["resolved_rule_keys"],
+            [weak_rule["rule_key"]],
+        )
+        self.assertEqual(
+            impaired_items["地理科学"]["resolved_rule_keys"],
+            [blind_rule["rule_key"]],
+        )
+        self.assertEqual(
+            impaired_items["投资学"]["relation"],
+            "DIRECT",
+        )
+
+        outcomes = {
+            outcome.unit_id: outcome
+            for outcome in result.unit_outcomes
+        }
+        for unit_id in (
+            "rsu_color_1",
+            "rsu_color_2",
+            "rsu_color_3",
+        ):
+            outcome = outcomes[unit_id]
+            self.assertEqual(outcome.disposition, "RULE")
+            self.assertEqual(
+                outcome.disposition_source,
+                "deterministic-physical-rule-v1",
+            )
+            self.assertTrue(
+                any(
+                    event.get("kind")
+                    == "DETERMINISTIC_PHYSICAL_RULE_RECOVERY"
+                    and event.get("model_disposition")
+                    == "UNSUPPORTED"
+                    for event in outcome.normalization_events
+                )
+            )
+
+        checkpoints = store.load_batch(execution.batch_id)
+        raw_outcomes = {
+            item["unit_id"]: item
+            for checkpoint in checkpoints
+            for item in checkpoint.outcomes
+        }
+        self.assertEqual(
+            raw_outcomes["rsu_color_3"]["disposition"],
+            "UNSUPPORTED",
+        )
+        self.assertEqual(
+            raw_outcomes["rsu_color_3"]["failure_code"],
+            "RULE_MODEL_UNSUPPORTED",
+        )
+
+    def test_v6_well_formed_color_model_and_deterministic_scope_agree(
+        self,
+    ) -> None:
+        lines = (
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类；应用心理学、学前教育、特殊教育、"
+            "体育教育等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括美术学、绘画、"
+            "地理科学等专业。",
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种"
+            "颜色的导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括投资学等专业。不能准确在显示器上识别红、黄、绿、"
+            "兰、紫各颜色中任何一种颜色的数码、字母者不能录取到"
+            "计算机科学与技术等专业。",
+        )
+        parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_color_model_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_color_model_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+
+        weak_names = [
+            "化学类",
+            "生物科学类",
+            "应用心理学",
+            "学前教育",
+            "特殊教育",
+            "体育教育",
+        ]
+
+        def physical_rule(
+            unit,
+            *,
+            rule_key,
+            value,
+            reason_code,
+            items,
+        ):
+            field = (
+                "physical_exam.color_discrimination"
+                if value == "IMPAIRED"
+                else "physical_exam.color_vision"
+            )
+            return {
+                "unit_id": unit.unit_id,
+                "disposition": "RULE",
+                "rules": [
+                    {
+                        "rule_key": rule_key,
+                        "rule_type": "PHYSICAL_RESTRICTION",
+                        "scope_basis": "NAMED_MAJORS",
+                        "major_names": [
+                            name
+                            for _relation, name, _reference in items
+                        ],
+                        "major_scope_items": [
+                            {
+                                "relation": relation,
+                                "source_name": name,
+                                **(
+                                    {"inherits_from": reference}
+                                    if reference
+                                    else {}
+                                ),
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    }
+                                ],
+                            }
+                            for relation, name, reference in items
+                        ],
+                        "required_profile_fields": [field],
+                        "requirement": {
+                            "kind": "FORBIDDEN_VALUES",
+                            "field": field,
+                            "values": [value],
+                        },
+                        "reason_code": reason_code,
+                        "evidence": [
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text,
+                                "role": "CONDITION",
+                            },
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text,
+                                "role": "MAJOR_SCOPE",
+                            },
+                        ],
+                    }
+                ],
+                "advisories": [],
+                "review_note": "模型正确返回颜色规则与继承关系。",
+            }
+
+        class CorrectColorModel:
+            def extract_units(self, request):
+                results = []
+                for unit in request.units:
+                    if unit.unit_id.endswith("_0"):
+                        results.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "父标题。",
+                            }
+                        )
+                    elif unit.unit_id.endswith("_1"):
+                        results.append(
+                            physical_rule(
+                                unit,
+                                rule_key="model-color-weak",
+                                value="COLOR_WEAK",
+                                reason_code=(
+                                    "COLOR_WEAK_RESTRICTED_MAJOR"
+                                ),
+                                items=[
+                                    ("DIRECT", name, "")
+                                    for name in weak_names
+                                ],
+                            )
+                        )
+                    elif unit.unit_id.endswith("_2"):
+                        results.append(
+                            physical_rule(
+                                unit,
+                                rule_key="model-color-blind",
+                                value="COLOR_BLIND",
+                                reason_code=(
+                                    "COLOR_BLIND_RESTRICTED_MAJOR"
+                                ),
+                                items=[
+                                    (
+                                        "INHERITED",
+                                        name,
+                                        "同轻度色觉异常列出专业",
+                                    )
+                                    for name in weak_names
+                                ]
+                                + [
+                                    ("DIRECT", name, "")
+                                    for name in (
+                                        "美术学",
+                                        "绘画",
+                                        "地理科学",
+                                    )
+                                ],
+                            )
+                        )
+                    else:
+                        inherited = [
+                            (
+                                "INHERITED",
+                                name,
+                                (
+                                    "同轻度色觉异常、"
+                                    "色觉异常II度两类列出专业"
+                                ),
+                            )
+                            for name in (
+                                *weak_names,
+                                "美术学",
+                                "绘画",
+                                "地理科学",
+                            )
+                        ]
+                        results.append(
+                            physical_rule(
+                                unit,
+                                rule_key="model-color-discrimination",
+                                value="IMPAIRED",
+                                reason_code=(
+                                    "COLOR_DISCRIMINATION_"
+                                    "RESTRICTED_MAJOR"
+                                ),
+                                items=inherited
+                                + [
+                                    ("DIRECT", "投资学", ""),
+                                    (
+                                        "DIRECT",
+                                        "计算机科学与技术",
+                                        "",
+                                    ),
+                                ],
+                            )
+                        )
+                return {"units": results}
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(lines),
+                tuple(units),
+                CorrectColorModel(),
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 3)
+        by_value = {
+            candidate["normalized_rule"]["expression"]["value"]:
+            candidate
+            for candidate in result.candidates
+        }
+        self.assertEqual(
+            set(by_value),
+            {"COLOR_WEAK", "COLOR_BLIND", "IMPAIRED"},
+        )
+        for candidate in by_value.values():
+            self.assertEqual(candidate["compile_status"], "VALID")
+            self.assertFalse(candidate["requires_manual_review"])
+        blind = by_value["COLOR_BLIND"]["normalized_rule"]
+        impaired = by_value["IMPAIRED"]["normalized_rule"]
+        self.assertEqual(
+            set(blind["major_names"]),
+            set(weak_names) | {"地理科学"},
+        )
+        self.assertEqual(
+            set(impaired["major_names"]),
+            set(weak_names)
+            | {"地理科学", "投资学", "计算机科学与技术"},
+        )
+        by_name = {
+            item["source_name"]: item
+            for item in impaired["major_scope_items"]
+        }
+        self.assertEqual(
+            by_name["化学类"]["resolved_rule_keys"],
+            ["charter_color_weak_1001_2025"],
+        )
+        self.assertEqual(
+            by_name["地理科学"]["resolved_rule_keys"],
+            ["charter_color_blind_1001_2025"],
+        )
+        self.assertTrue(
+            all(
+                event.get("kind")
+                != "DETERMINISTIC_PHYSICAL_RULE_RECOVERY"
+                for outcome in result.unit_outcomes
+                for event in outcome.normalization_events
+            )
+        )
+
+    def test_v6_color_inheritance_stays_unique_with_plan_rows(
+        self,
+    ) -> None:
+        lines = (
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类；应用心理学、学前教育、"
+            "特殊教育、体育教育等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括美术学、绘画、"
+            "地理科学等专业。",
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种"
+            "颜色的导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括投资学等专业。",
+        )
+        parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_color_plan_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_color_plan_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        units = tuple(units)
+
+        class UnsupportedColorModel:
+            def extract_units(self, request):
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": (
+                                "NOT_RELEVANT"
+                                if unit.unit_id
+                                == "rsu_color_plan_0"
+                                else "UNSUPPORTED"
+                            ),
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "由确定性体检规则恢复。",
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        plan_rows = []
+        for category, rows in (
+            (
+                "历史类",
+                (
+                    ("1", "化学类"),
+                    ("3", "地理科学"),
+                    ("5", "投资学"),
+                ),
+            ),
+            (
+                "物理类",
+                (
+                    ("2", "化学类"),
+                    ("4", "地理科学"),
+                    ("6", "投资学"),
+                ),
+            ),
+        ):
+            for code, name in rows:
+                plan_rows.append(
+                    {
+                        "province": "湖南",
+                        "year": 2025,
+                        "category": category,
+                        "batch": "本科批",
+                        "major_group": "（01）",
+                        "major_code": code,
+                        "major_name": name,
+                        "major_note": "",
+                    }
+                )
+        request = _request_for_units(
+            "\n".join(lines),
+            units,
+            UnsupportedColorModel(),
+            extraction_version="source-unit-v6",
+            prompt_version="v15",
+        )
+        request = replace(
+            request,
+            plan=EnrollmentPlanSnapshot(
+                rows=tuple(plan_rows),
+                province_adapter=None,
+            ),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        by_value = {}
+        for candidate in result.candidates:
+            rule = candidate["normalized_rule"]
+            expression = rule.get("expression") or {}
+            value = str(expression.get("value") or "")
+            if value:
+                by_value.setdefault(value, []).append(candidate)
+        self.assertEqual(
+            {key: len(value) for key, value in by_value.items()},
+            {
+                "COLOR_WEAK": 1,
+                "COLOR_BLIND": 1,
+                "IMPAIRED": 1,
+            },
+            {
+                key: [
+                    candidate["normalized_rule"]["rule_key"]
+                    for candidate in value
+                ]
+                for key, value in by_value.items()
+            },
+        )
+        for candidates in by_value.values():
+            self.assertEqual(candidates[0]["compile_status"], "VALID")
+        weak_key = by_value["COLOR_WEAK"][0]["normalized_rule"][
+            "rule_key"
+        ]
+        blind_key = by_value["COLOR_BLIND"][0]["normalized_rule"][
+            "rule_key"
+        ]
+        self.assertEqual(weak_key, "charter_color_weak_1001_2025")
+        self.assertEqual(blind_key, "charter_color_blind_1001_2025")
+        impaired = by_value["IMPAIRED"][0]["normalized_rule"]
+        by_name = {
+            item["source_name"]: item
+            for item in impaired["major_scope_items"]
+        }
+        self.assertEqual(
+            set(by_name["化学类"]["resolved_rule_keys"]),
+            {weak_key},
+        )
+        self.assertEqual(
+            set(by_name["地理科学"]["resolved_rule_keys"]),
+            {blind_key},
+        )
+
+    def test_v6_closes_explicit_reference_to_final_sibling_scope(
+        self,
+    ) -> None:
+        lines = (
+            "（二）外语语种要求",
+            "1.英语专业限招英语语种考生。",
+            "2.商务英语专业也执行上述第 1 条所列专业语种要求。",
+        )
+        parent = "十、录取要求 > （二）外语语种要求"
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    (
+                        "rsu_parent"
+                        if index == 0
+                        else "rsu_base"
+                        if index == 1
+                        else "rsu_dependent"
+                    ),
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_scope_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+
+        def model_rule(unit, rule_key, major_name):
+            return {
+                "unit_id": unit.unit_id,
+                "disposition": "RULE",
+                "rules": [
+                    {
+                        "rule_key": rule_key,
+                        "rule_type": "SUBJECT_REQUIREMENT",
+                        "scope_basis": "NAMED_MAJORS",
+                        "major_names": [major_name],
+                        "major_scope_items": [
+                            {
+                                "relation": "DIRECT",
+                                "source_name": major_name,
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": unit.text,
+                                        "role": "MAJOR_SCOPE",
+                                    }
+                                ],
+                            }
+                        ],
+                        "required_profile_fields": [
+                            "foreign_language"
+                        ],
+                        "requirement": {
+                            "kind": "ALLOWED_VALUES",
+                            "field": "foreign_language",
+                            "values": ["英语"],
+                        },
+                        "reason_code": "FOREIGN_LANGUAGE_MISMATCH",
+                        "evidence": [
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text,
+                                "role": "CONDITION",
+                            },
+                            {
+                                "source_unit_id": unit.unit_id,
+                                "quote": unit.text,
+                                "role": "MAJOR_SCOPE",
+                            },
+                        ],
+                    }
+                ],
+                "review_note": "模型只列出了本条直接专业。",
+            }
+
+        class ExplicitReferenceModel:
+            def extract_units(self, request):
+                results = []
+                for unit in request.units:
+                    if unit.unit_id == "rsu_parent":
+                        results.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "父标题。",
+                            }
+                        )
+                    elif unit.unit_id == "rsu_base":
+                        results.append(
+                            model_rule(
+                                unit,
+                                "base-english-only",
+                                "英语",
+                            )
+                        )
+                    else:
+                        results.append(
+                            model_rule(
+                                unit,
+                                "business-english-inherited",
+                                "商务英语",
+                            )
+                        )
+                return {"units": results}
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(lines),
+                tuple(units),
+                ExplicitReferenceModel(),
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        rules_by_key = {
+            candidate["normalized_rule"]["rule_key"]: candidate
+            for candidate in result.candidates
+        }
+        base = rules_by_key["base-english-only"]["normalized_rule"]
+        dependent = rules_by_key[
+            "business-english-inherited"
+        ]["normalized_rule"]
+        self.assertEqual(base["major_names"], ["英语"])
+        self.assertEqual(
+            set(dependent["major_names"]),
+            {"英语", "商务英语"},
+        )
+        inherited = next(
+            item
+            for item in dependent["major_scope_items"]
+            if item["source_name"] == "英语"
+        )
+        direct = next(
+            item
+            for item in dependent["major_scope_items"]
+            if item["source_name"] == "商务英语"
+        )
+        self.assertEqual(direct["relation"], "DIRECT")
+        self.assertEqual(inherited["relation"], "INHERITED")
+        self.assertEqual(inherited["proposer"], "DETERMINISTIC")
+        self.assertEqual(
+            inherited["resolved_rule_keys"],
+            ["base-english-only"],
+        )
+        self.assertIn(
+            inherited["inherits_from"],
+            {"上述第 1 条所列专业", "前述"},
+        )
+        self.assertTrue(
+            any(
+                evidence.get("source_unit_id") == "rsu_dependent"
+                and evidence.get("quote")
+                == inherited["inherits_from"]
+                for evidence in inherited["evidence"]
+            )
+        )
+
+    def test_v6_keeps_well_formed_model_inheritance_without_duplicates(
+        self,
+    ) -> None:
+        text, units = _subject_reference_fixture()
+        parent, base, dependent = units
+
+        class CorrectInheritanceModel:
+            def extract_units(self, request):
+                results = []
+                for unit in request.units:
+                    if unit.unit_id == parent.unit_id:
+                        results.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "父标题。",
+                            }
+                        )
+                    elif unit.unit_id == base.unit_id:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="model-base-english",
+                                major_names=["英语"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "英语",
+                                    }
+                                ],
+                                review_note="模型列出直接专业。",
+                            )
+                        )
+                    else:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="model-inherited-business",
+                                major_names=["英语", "商务英语"],
+                                scope_items=[
+                                    {
+                                        "relation": "INHERITED",
+                                        "source_name": "英语",
+                                        "inherits_from": "上述第 1 条所列专业",
+                                    },
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "商务英语",
+                                    },
+                                    {
+                                        "relation": "EXCLUDED",
+                                        "source_name": "翻译",
+                                    },
+                                ],
+                                review_note="模型返回直接与继承范围。",
+                            )
+                        )
+                return {"units": results}
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                CorrectInheritanceModel(),
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        dependent = next(
+            candidate
+            for candidate in result.candidates
+            if candidate["normalized_rule"]["rule_key"]
+            == "model-inherited-business"
+        )
+        dependent_rule = dependent["normalized_rule"]
+        self.assertEqual(dependent["compile_status"], "VALID")
+        self.assertFalse(dependent["requires_manual_review"])
+        self.assertEqual(
+            set(dependent_rule["major_names"]),
+            {"英语", "商务英语"},
+        )
+        self.assertEqual(len(dependent_rule["major_scope_items"]), 3)
+        inherited = next(
+            item
+            for item in dependent_rule["major_scope_items"]
+            if item["source_name"] == "英语"
+        )
+        excluded = next(
+            item
+            for item in dependent_rule["major_scope_items"]
+            if item["source_name"] == "翻译"
+        )
+        self.assertEqual(inherited["relation"], "INHERITED")
+        self.assertEqual(inherited["proposer"], "HYBRID")
+        self.assertEqual(
+            inherited["resolved_rule_keys"],
+            ["model-base-english"],
+        )
+        self.assertTrue(
+            any(
+                evidence.get("source_unit_id")
+                == dependent["source_unit_id"]
+                and evidence.get("quote") == "上述第 1 条所列专业"
+                for evidence in inherited["evidence"]
+            )
+        )
+        self.assertTrue(
+            any(
+                evidence.get("source_unit_id")
+                == dependent["source_unit_id"]
+                and evidence.get("quote") == "上述第 1 条所列专业"
+                for evidence in dependent_rule["evidence"]
+            )
+        )
+        self.assertEqual(excluded["relation"], "EXCLUDED")
+        self.assertEqual(excluded["proposer"], "LLM")
+        self.assertTrue(excluded["evidence"])
+        self.assertNotIn("翻译", dependent_rule["major_names"])
+
+    def test_v6_rejects_model_inheritance_not_backed_by_its_reference(
+        self,
+    ) -> None:
+        lines = (
+            "（二）外语语种要求",
+            "1.英语专业限招英语语种考生。",
+            "2.商务英语专业执行上述第 1 条所列专业语种要求。",
+            "3.翻译专业限招英语语种考生。",
+        )
+        parent = "十、录取要求 > （二）外语语种要求"
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_wrong_reference_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_wrong_reference_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        units = tuple(units)
+
+        class WrongInheritanceModel:
+            def extract_units(self, request):
+                results = []
+                for unit in request.units:
+                    index = int(unit.unit_id.rsplit("_", 1)[-1])
+                    if index == 0:
+                        results.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "父标题。",
+                            }
+                        )
+                    elif index == 1:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="wrong-reference-base",
+                                major_names=["英语"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "英语",
+                                    }
+                                ],
+                                review_note="直接专业。",
+                            )
+                        )
+                    elif index == 2:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="wrong-reference-dependent",
+                                major_names=["翻译", "商务英语"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "商务英语",
+                                    },
+                                    {
+                                        "relation": "INHERITED",
+                                        "source_name": "翻译",
+                                        "inherits_from": "上述第 1 条所列专业",
+                                    },
+                                ],
+                                review_note="错误地把翻译标为继承。",
+                            )
+                        )
+                    else:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="wrong-reference-translation",
+                                major_names=["翻译"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "翻译",
+                                    }
+                                ],
+                                review_note="翻译由本条直接规定。",
+                            )
+                        )
+                return {"units": results}
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(lines),
+                units,
+                WrongInheritanceModel(),
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        dependent = next(
+            candidate
+            for candidate in result.candidates
+            if candidate["normalized_rule"]["rule_key"]
+            == "wrong-reference-dependent"
+        )
+        self.assertEqual(dependent["compile_status"], "NEEDS_REVIEW")
+        self.assertTrue(dependent["requires_manual_review"])
+        self.assertIn(
+            "SCOPE_RELATION_CONFLICT",
+            dependent["compile_reason"],
+        )
+        self.assertEqual(
+            dependent["normalized_rule"]["major_names"],
+            ["商务英语", "翻译"],
+        )
+
+    def test_v6_condition_reference_does_not_inherit_target_scope(
+        self,
+    ) -> None:
+        lines = (
+            "（二）外语语种要求",
+            "1.英语专业限招英语语种考生。",
+            "2.商务英语专业继续执行上述第 1 条要求。",
+            "3.翻译专业限招英语语种考生。",
+        )
+        parent = "十、录取要求 > （二）外语语种要求"
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_condition_ref_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_condition_ref_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        units = tuple(units)
+
+        class ConditionOnlyReferenceModel:
+            def extract_units(self, request):
+                results = []
+                for unit in request.units:
+                    index = int(unit.unit_id.rsplit("_", 1)[-1])
+                    if index == 0:
+                        results.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "父标题。",
+                            }
+                        )
+                    elif index == 1:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="condition-base-english",
+                                major_names=["英语专业"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "英语专业",
+                                    }
+                                ],
+                                review_note="英语语种规则。",
+                            )
+                        )
+                    elif index == 2:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="condition-business-english",
+                                major_names=["商务英语专业"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "商务英语专业",
+                                    },
+                                    {
+                                        "relation": "INHERITED",
+                                        "source_name": "英语专业",
+                                        "inherits_from": (
+                                            "继续执行上述第 1 条要求"
+                                        ),
+                                    },
+                                ],
+                                review_note=(
+                                    "模型误把条件继承写成专业范围继承。"
+                                ),
+                            )
+                        )
+                    else:
+                        results.append(
+                            _subject_rule_unit_result(
+                                unit,
+                                rule_key="condition-translation",
+                                major_names=["翻译专业"],
+                                scope_items=[
+                                    {
+                                        "relation": "DIRECT",
+                                        "source_name": "翻译专业",
+                                    }
+                                ],
+                                review_note="翻译语种规则。",
+                            )
+                        )
+                return {"units": results}
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(lines),
+                units,
+                ConditionOnlyReferenceModel(),
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        outcome = next(
+            item
+            for item in result.unit_outcomes
+            if item.unit_id == "rsu_condition_ref_2"
+        )
+        self.assertEqual(
+            outcome.disposition,
+            "RULE",
+            outcome.failure_message,
+        )
+        self.assertEqual(len(outcome.rules), 1, outcome)
+        self.assertEqual(
+            outcome.rules[0]["rule_key"],
+            "condition-business-english",
+            outcome.rules,
+        )
+        dependent = next(
+            (
+                candidate
+                for candidate in result.candidates
+                if candidate["normalized_rule"]["rule_key"]
+                == "condition-business-english"
+            ),
+            None,
+        )
+        self.assertIsNotNone(
+            dependent,
+            [
+                candidate["normalized_rule"]
+                for candidate in result.candidates
+            ],
+        )
+        rule = dependent["normalized_rule"]
+        self.assertEqual(dependent["compile_status"], "VALID")
+        self.assertEqual(rule["major_names"], ["商务英语"])
+        self.assertEqual(
+            [
+                item["relation"]
+                for item in rule["major_scope_items"]
+            ],
+            ["DIRECT"],
+        )
+        self.assertTrue(
+            any(
+                event.get("kind")
+                == "INHERITED_SCOPE_CONDITION_REFERENCE_DROPPED"
+                for event in outcome.normalization_events
+            )
+        )
+
+    def test_v6_unresolved_and_cyclic_inheritance_need_review(
+        self,
+    ) -> None:
+        def extract_with_direct_rules(
+            lines: tuple[str, ...],
+            rule_majors: tuple[tuple[str, str], ...],
+        ):
+            parent = "十、录取要求 > （二）外语语种要求"
+            units = []
+            cursor = 0
+            for index, line in enumerate(lines):
+                units.append(
+                    _unit(
+                        (
+                            "rsu_parent"
+                            if index == 0
+                            else f"rsu_item_{index}"
+                        ),
+                        line,
+                        start=cursor,
+                        clause_group_id=f"rsg_edge_{index}",
+                        section=(
+                            parent
+                            if index == 0
+                            else f"{parent} > {index}."
+                        ),
+                        unit_type=(
+                            "PARAGRAPH" if index == 0 else "ARTICLE"
+                        ),
+                    )
+                )
+                cursor += len(line) + 1
+
+            class DirectScopeModel:
+                def extract_units(self, request):
+                    results = []
+                    for unit in request.units:
+                        if unit.unit_id == "rsu_parent":
+                            results.append(
+                                {
+                                    "unit_id": unit.unit_id,
+                                    "disposition": "NOT_RELEVANT",
+                                    "rules": [],
+                                    "advisories": [],
+                                    "review_note": "父标题。",
+                                }
+                            )
+                            continue
+                        index = int(unit.unit_id.rsplit("_", 1)[-1])
+                        rule_key, major_name = rule_majors[index - 1]
+                        results.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "RULE",
+                                "rules": [
+                                    {
+                                        "rule_key": rule_key,
+                                        "rule_type": (
+                                            "SUBJECT_REQUIREMENT"
+                                        ),
+                                        "scope_basis": "NAMED_MAJORS",
+                                        "major_names": [major_name],
+                                        "major_scope_items": [
+                                            {
+                                                "relation": "DIRECT",
+                                                "source_name": major_name,
+                                                "evidence": [
+                                                    {
+                                                        "source_unit_id": (
+                                                            unit.unit_id
+                                                        ),
+                                                        "quote": unit.text,
+                                                        "role": (
+                                                            "MAJOR_SCOPE"
+                                                        ),
+                                                    }
+                                                ],
+                                            }
+                                        ],
+                                        "required_profile_fields": [
+                                            "foreign_language"
+                                        ],
+                                        "requirement": {
+                                            "kind": "ALLOWED_VALUES",
+                                            "field": (
+                                                "foreign_language"
+                                            ),
+                                            "values": ["英语"],
+                                        },
+                                        "reason_code": (
+                                            "FOREIGN_LANGUAGE_MISMATCH"
+                                        ),
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                                "role": "CONDITION",
+                                            },
+                                            {
+                                                "source_unit_id": (
+                                                    unit.unit_id
+                                                ),
+                                                "quote": unit.text,
+                                                "role": "MAJOR_SCOPE",
+                                            },
+                                        ],
+                                    }
+                                ],
+                                "review_note": "模型只返回直接专业。",
+                            }
+                        )
+                    return {"units": results}
+
+            result = resolve_extraction_version(
+                "source-unit-v6"
+            ).extractor.extract(
+                _request_for_units(
+                    "\n".join(lines),
+                    tuple(units),
+                    DirectScopeModel(),
+                    extraction_version="source-unit-v6",
+                    prompt_version="v15",
+                )
+            )
+            self.assertTrue(result.succeeded, result.failure)
+            return {
+                candidate["normalized_rule"]["rule_key"]: candidate
+                for candidate in result.candidates
+            }
+
+        missing = extract_with_direct_rules(
+            (
+                "（二）外语语种要求",
+                "1.英语专业限招英语语种考生，并执行上述第 9 条所列专业要求。",
+                "2.商务英语专业限招英语语种考生。",
+            ),
+            (
+                ("missing-target", "英语"),
+                ("direct-business-english", "商务英语"),
+            ),
+        )
+        self.assertEqual(
+            missing["missing-target"]["compile_status"],
+            "NEEDS_REVIEW",
+        )
+        self.assertTrue(
+            missing["missing-target"]["requires_manual_review"]
+        )
+        self.assertIn(
+            "INHERITED_TARGET_MISSING",
+            missing["missing-target"]["compile_reason"],
+        )
+
+        cyclic = extract_with_direct_rules(
+            (
+                "（二）外语语种要求",
+                "1.英语专业限招英语语种考生，并执行上述第 2 条所列专业要求。",
+                "2.商务英语专业限招英语语种考生，并执行上述第 1 条所列专业要求。",
+            ),
+            (
+                ("cycle-one", "英语"),
+                ("cycle-two", "商务英语"),
+            ),
+        )
+        for rule_key in ("cycle-one", "cycle-two"):
+            self.assertEqual(
+                cyclic[rule_key]["compile_status"],
+                "NEEDS_REVIEW",
+            )
+            self.assertTrue(
+                cyclic[rule_key]["requires_manual_review"]
+            )
+            self.assertIn(
+                "INHERITANCE_CYCLE",
+                cyclic[rule_key]["compile_reason"],
+            )
+
+    def test_v6_ambiguous_conflicting_and_cross_context_references_need_review(
+        self,
+    ) -> None:
+        def extract_case(
+            lines: tuple[str, ...],
+            responses: dict[
+                int,
+                list[tuple[str, str, str]],
+            ],
+            *,
+            parent: str,
+        ):
+            units = []
+            cursor = 0
+            for index, line in enumerate(lines):
+                units.append(
+                    _unit(
+                        (
+                            "rsu_parent"
+                            if index == 0
+                            else f"rsu_item_{index}"
+                        ),
+                        line,
+                        start=cursor,
+                        clause_group_id=f"rsg_case_{index}",
+                        section=(
+                            parent
+                            if index == 0
+                            else f"{parent} > {index}."
+                        ),
+                        unit_type=(
+                            "PARAGRAPH" if index == 0 else "ARTICLE"
+                        ),
+                    )
+                )
+                cursor += len(line) + 1
+
+            class MultiRuleModel:
+                def extract_units(self, request):
+                    result = []
+                    for unit in request.units:
+                        if unit.unit_id == "rsu_parent":
+                            result.append(
+                                {
+                                    "unit_id": unit.unit_id,
+                                    "disposition": "NOT_RELEVANT",
+                                    "rules": [],
+                                    "advisories": [],
+                                    "review_note": "父标题。",
+                                }
+                            )
+                            continue
+                        index = int(unit.unit_id.rsplit("_", 1)[-1])
+                        rules = []
+                        for rule_key, major_name, relation in responses[
+                            index
+                        ]:
+                            rules.append(
+                                {
+                                    "rule_key": rule_key,
+                                    "rule_type": "SUBJECT_REQUIREMENT",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": [major_name],
+                                    "major_scope_items": [
+                                        {
+                                            "relation": relation,
+                                            "source_name": major_name,
+                                            **(
+                                                {"inherits_from": "上述第 1 条"}
+                                                if relation == "INHERITED"
+                                                else {}
+                                            ),
+                                            "evidence": [
+                                                {
+                                                    "source_unit_id": (
+                                                        unit.unit_id
+                                                    ),
+                                                    "quote": unit.text,
+                                                    "role": "MAJOR_SCOPE",
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "required_profile_fields": [
+                                        "foreign_language"
+                                    ],
+                                    "requirement": {
+                                        "kind": "ALLOWED_VALUES",
+                                        "field": "foreign_language",
+                                        "values": ["英语"],
+                                    },
+                                    "reason_code": (
+                                        "FOREIGN_LANGUAGE_MISMATCH"
+                                    ),
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            )
+                        result.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "RULE",
+                                "rules": rules,
+                                "review_note": "模型返回直接规则。",
+                            }
+                        )
+                    return {"units": result}
+
+            extracted = resolve_extraction_version(
+                "source-unit-v6"
+            ).extractor.extract(
+                _request_for_units(
+                    "\n".join(lines),
+                    tuple(units),
+                    MultiRuleModel(),
+                    extraction_version="source-unit-v6",
+                    prompt_version="v15",
+                )
+            )
+            self.assertTrue(extracted.succeeded, extracted.failure)
+            return {
+                candidate["normalized_rule"]["rule_key"]: candidate
+                for candidate in extracted.candidates
+            }
+
+        ambiguous = extract_case(
+            (
+                "（二）外语语种要求",
+                "1.英语、翻译专业限招英语语种考生。",
+                "2.商务英语专业限招英语语种考生，并执行上述第 1 条所列专业要求。",
+            ),
+            {
+                1: [
+                    ("ambiguous-base-one", "英语", "DIRECT"),
+                    ("ambiguous-base-two", "翻译", "DIRECT"),
+                ],
+                2: [
+                    (
+                        "ambiguous-dependent",
+                        "商务英语",
+                        "DIRECT",
+                    )
+                ],
+            },
+            parent="十、录取要求 > （二）外语语种要求",
+        )
+        self.assertEqual(
+            ambiguous["ambiguous-dependent"]["compile_status"],
+            "NEEDS_REVIEW",
+        )
+        self.assertIn(
+            "INHERITED_TARGET_AMBIGUOUS",
+            ambiguous["ambiguous-dependent"]["compile_reason"],
+        )
+
+        conflict = extract_case(
+            (
+                "（二）外语语种要求",
+                "1.英语专业限招英语语种考生。",
+                "2.英语、商务英语专业执行上述第 1 条所列专业语种要求。",
+            ),
+            {
+                1: [("conflict-base", "英语", "DIRECT")],
+                2: [("conflict-dependent", "英语", "DIRECT")],
+            },
+            parent="十、录取要求 > （二）外语语种要求",
+        )
+        self.assertEqual(
+            conflict["conflict-dependent"]["compile_status"],
+            "NEEDS_REVIEW",
+        )
+        self.assertIn(
+            "SCOPE_RELATION_CONFLICT",
+            conflict["conflict-dependent"]["compile_reason"],
+        )
+
+        cross_context = extract_case(
+            (
+                "（二）外语语种要求",
+                "1.商务英语专业限招英语语种考生，并执行前述所列专业要求。",
+            ),
+            {
+                1: [
+                    (
+                        "cross-context-dependent",
+                        "商务英语",
+                        "DIRECT",
+                    )
+                ],
+            },
+            parent="十、录取要求 > （二）外语语种要求",
+        )
+        self.assertEqual(
+            cross_context["cross-context-dependent"][
+                "compile_status"
+            ],
+            "NEEDS_REVIEW",
+        )
+        self.assertIn(
+            "INHERITED_TARGET_MISSING",
+            cross_context["cross-context-dependent"][
+                "compile_reason"
+            ],
+        )
+
+    def test_v6_parent_child_stop_conditions_and_missing_heading(
+        self,
+    ) -> None:
+        def extract_contexts(
+            specs: tuple[
+                tuple[str, str, str, str],
+                ...,
+            ],
+        ):
+            units = []
+            cursor = 0
+            for unit_id, text, section, unit_type in specs:
+                units.append(
+                    _unit(
+                        unit_id,
+                        text,
+                        start=cursor,
+                        clause_group_id=f"rsg_{unit_id}",
+                        section=section,
+                        unit_type=unit_type,
+                    )
+                )
+                cursor += len(text) + 1
+            model = ScriptedClauseContextModel()
+            result = resolve_extraction_version(
+                "source-unit-v6"
+            ).extractor.extract(
+                _request_for_units(
+                    "\n".join(spec[1] for spec in specs),
+                    tuple(units),
+                    model,
+                    extraction_version="source-unit-v6",
+                    prompt_version="v15",
+                )
+            )
+            self.assertTrue(result.succeeded, result.failure)
+            self.assertEqual(len(model.requests), 1)
+            return model.requests[0].clause_contexts
+
+        without_heading = extract_contexts(
+            (
+                ("rsu_1", "1.甲条件。", "十、要求 > （二） > 1.", "ARTICLE"),
+                ("rsu_2", "2.乙条件。", "十、要求 > （二） > 2.", "ARTICLE"),
+            )
+        )
+        self.assertEqual(len(without_heading), 1)
+        self.assertEqual(
+            without_heading[0].grouping_basis,
+            "PARENT_CHILD_ITEMS",
+        )
+        self.assertEqual(
+            [member.unit_id for member in without_heading[0].members],
+            ["rsu_1", "rsu_2"],
+        )
+
+        gap = extract_contexts(
+            (
+                ("rsu_gap_1", "1.甲条件。", "十、要求 > （三） > 1.", "ARTICLE"),
+                ("rsu_gap_2", "2.乙条件。", "十、要求 > （三） > 2.", "ARTICLE"),
+                ("rsu_gap_4", "4.乙条件。", "十、要求 > （三） > 4.", "ARTICLE"),
+            )
+        )
+        self.assertEqual(
+            [
+                [member.unit_id for member in context.members]
+                for context in gap
+            ],
+            [["rsu_gap_1", "rsu_gap_2"], ["rsu_gap_4"]],
+        )
+        self.assertEqual(
+            [context.grouping_basis for context in gap],
+            ["PARENT_CHILD_ITEMS", "SINGLETON"],
+        )
+
+        mixed_style = extract_contexts(
+            (
+                ("rsu_style_1", "1.甲条件。", "十、要求 > （四） > 1.", "ARTICLE"),
+                ("rsu_style_2", "（2）乙条件。", "十、要求 > （四） > （2）", "ARTICLE"),
+            )
+        )
+        self.assertEqual(
+            [context.grouping_basis for context in mixed_style],
+            ["SINGLETON", "SINGLETON"],
+        )
+
+        table_boundary = extract_contexts(
+            (
+                ("rsu_table_1", "1.甲条件。", "十、要求 > （五） > 1.", "ARTICLE"),
+                ("rsu_table_row", "专业 | 条件", "十、要求 > （五）", "TABLE_ROW"),
+                ("rsu_table_2", "2.乙条件。", "十、要求 > （五） > 2.", "ARTICLE"),
+            )
+        )
+        self.assertNotIn(
+            "PARENT_CHILD_ITEMS",
+            {context.grouping_basis for context in table_boundary},
+        )
+        self.assertEqual(
+            [
+                member.unit_id
+                for context in table_boundary
+                for member in context.members
+                if member.unit_id == "rsu_table_row"
+            ],
+            ["rsu_table_row"],
+        )
+
+    def test_v6_prefilter_and_main_model_share_frozen_context(
+        self,
+    ) -> None:
+        lines = (
+            "（二）学校有关专业要求",
+            "1.甲条件。",
+            "2.乙条件。",
+            "3.丙条件。",
+        )
+        parent = "十、考生要求 > （二）学校有关专业要求"
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_v6_context_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_v6_context_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        main_model = ScriptedClauseContextModel()
+        prefilter_model = ScriptedContextPrefilterModel(
+            context_route_response("EXTRACT")
+        )
+        store = InMemoryCheckpointStore()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-v6-prefilter-context",
+            model_id="deepseek-flash",
+            checkpoint_store=store,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                main_model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                prefilter_mode="ENABLED",
+                prefilter_model=prefilter_model,
+                prefilter_attestation_id="prefilter-proof",
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(prefilter_model.requests), 1)
+        self.assertEqual(len(main_model.requests), 1)
+        prefilter_context = (
+            prefilter_model.requests[0].clause_contexts[0]
+        )
+        main_context = main_model.requests[0].clause_contexts[0]
+        self.assertEqual(
+            prefilter_context.context_id,
+            main_context.context_id,
+        )
+        self.assertEqual(
+            prefilter_context.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            main_context.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            [member.unit_id for member in prefilter_context.members],
+            [member.unit_id for member in main_context.members],
+        )
+        self.assertEqual(len(result.prefilter_observations), 4)
+        self.assertTrue(
+            all(
+                observation["clause_context_id"]
+                == main_context.context_id
+                and observation["clause_context_grouping_version"]
+                == "complete-clause-context-v3"
+                for observation in result.prefilter_observations
+            )
+        )
+        checkpoints = store.load_batch("batch-v6-prefilter-context")
+        self.assertEqual(len(checkpoints), 1)
+        saved_context = checkpoints[0].clause_contexts[0]
+        self.assertEqual(
+            saved_context["context_id"],
+            main_context.context_id,
+        )
+        self.assertEqual(
+            saved_context["grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertTrue(
+            all(
+                observation["clause_context_id"]
+                == main_context.context_id
+                and observation[
+                    "clause_context_grouping_version"
+                ]
+                == "complete-clause-context-v3"
+                for observation in checkpoints[0]
+                .prefilter_observations
+            )
+        )
+
+        resumed_prefilter = FailingContextPrefilterModel()
+        resumed_main = ScriptedClauseContextModel()
+        resumed = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                resumed_main,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                prefilter_mode="ENABLED",
+                prefilter_model=resumed_prefilter,
+                prefilter_attestation_id="prefilter-proof",
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(resumed.succeeded, resumed.failure)
+        self.assertEqual(resumed_prefilter.requests, [])
+        self.assertEqual(resumed_main.requests, [])
+        self.assertEqual(
+            {
+                observation["clause_context_grouping_version"]
+                for observation in resumed.prefilter_observations
+            },
+            {"complete-clause-context-v3"},
+        )
+
+    def test_v6_checkpoint_preserves_parent_child_context_identity(
+        self,
+    ) -> None:
+        lines = (
+            "（二）学校有关专业要求",
+            "1.甲条件。",
+            "2.乙条件。",
+        )
+        parent = "十、考生要求 > （二）学校有关专业要求"
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_v6_checkpoint_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_v6_checkpoint_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        store = InMemoryCheckpointStore()
+        model = ScriptedClauseContextModel()
+        execution = CharterRuleExtractionExecutionContext(
+            batch_id="batch-v6-parent-child",
+            model_id="deepseek-flash",
+            checkpoint_store=store,
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                execution=execution,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        model_context = model.requests[0].clause_contexts[0]
+        checkpoints = store.load_batch("batch-v6-parent-child")
+        self.assertEqual(len(checkpoints), 1)
+        saved_context = checkpoints[0].clause_contexts[0]
+        self.assertEqual(
+            saved_context["grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            saved_context["grouping_basis"],
+            "PARENT_CHILD_ITEMS",
+        )
+        self.assertEqual(
+            saved_context["context_id"],
+            model_context.context_id,
+        )
+        self.assertEqual(
+            [
+                member["unit_id"]
+                for member in saved_context["members"]
+            ],
+            [unit.unit_id for unit in units],
+        )
+
+    def test_v6_size_fallback_preserves_parent_child_context(
+        self,
+    ) -> None:
+        lines = (
+            "（二）学校有关专业要求",
+            "1.第一项要求需要核对身体健康情况。",
+            "2.第二项要求需要核对身体健康情况。",
+            "3.第三项要求需要核对身体健康情况。",
+        )
+        parent = "十、考生要求 > （二）学校有关专业要求"
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_v6_fallback_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_v6_fallback_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        max_input_chars = (
+            len(lines[0]) + 1 + len(lines[1])
+        )
+        model = ScriptedClauseContextModel()
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                clause_context_max_input_chars=max_input_chars,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        contexts = [
+            request.clause_contexts[0]
+            for request in model.requests
+        ]
+        self.assertEqual(len(contexts), 4)
+        self.assertEqual(
+            {context.grouping_version for context in contexts},
+            {"complete-clause-context-v3"},
+        )
+        self.assertEqual(
+            {context.context_id for context in contexts},
+            {contexts[0].context_id},
+        )
+        parent_request = model.requests[0]
+        self.assertIsNone(contexts[0].split_index)
+        self.assertEqual(
+            contexts[0].owned_member_ids,
+            ("rsu_v6_fallback_0",),
+        )
+        self.assertEqual(
+            [unit.unit_id for unit in parent_request.units],
+            ["rsu_v6_fallback_0"],
+        )
+        child_requests = model.requests[1:]
+        for request, context in zip(
+            child_requests,
+            contexts[1:],
+            strict=True,
+        ):
+            self.assertEqual(
+                context.fallback_reason,
+                "CONTEXT_SIZE_FALLBACK",
+            )
+            self.assertIn(
+                "rsu_v6_fallback_0",
+                context.parent_member_ids,
+            )
+            self.assertNotIn(
+                "rsu_v6_fallback_0",
+                [unit.unit_id for unit in request.units],
+            )
+
+    def test_v6_size_fallback_still_closes_full_context_inheritance(
+        self,
+    ) -> None:
+        lines = (
+            "（二）外语语种要求",
+            "1.英语专业限招英语语种考生。",
+            "2.商务英语专业执行上述第 1 条所列专业语种要求。",
+        )
+        parent = "十、录取要求 > （二）外语语种要求"
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    (
+                        "rsu_fallback_parent"
+                        if index == 0
+                        else f"rsu_fallback_item_{index}"
+                    ),
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_fallback_scope_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        max_input_chars = max(
+            len(lines[0]) + 1 + len(lines[1]),
+            len(lines[0]) + 1 + len(lines[2]),
+        )
+
+        class FallbackInheritanceModel:
+            def __init__(self) -> None:
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                results = []
+                for unit in request.units:
+                    if unit.unit_id == "rsu_fallback_parent":
+                        results.append(
+                            {
+                                "unit_id": unit.unit_id,
+                                "disposition": "NOT_RELEVANT",
+                                "rules": [],
+                                "advisories": [],
+                                "review_note": "父标题。",
+                            }
+                        )
+                        continue
+                    rule_key, major_name = (
+                        ("fallback-base-english", "英语")
+                        if unit.unit_id
+                        == "rsu_fallback_item_1"
+                        else (
+                            "fallback-dependent-english",
+                            "商务英语",
+                        )
+                    )
+                    results.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "RULE",
+                            "rules": [
+                                {
+                                    "rule_key": rule_key,
+                                    "rule_type": "SUBJECT_REQUIREMENT",
+                                    "scope_basis": "NAMED_MAJORS",
+                                    "major_names": [major_name],
+                                    "major_scope_items": [
+                                        {
+                                            "relation": "DIRECT",
+                                            "source_name": major_name,
+                                            "evidence": [
+                                                {
+                                                    "source_unit_id": (
+                                                        unit.unit_id
+                                                    ),
+                                                    "quote": unit.text,
+                                                    "role": "MAJOR_SCOPE",
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "required_profile_fields": [
+                                        "foreign_language"
+                                    ],
+                                    "requirement": {
+                                        "kind": "ALLOWED_VALUES",
+                                        "field": "foreign_language",
+                                        "values": ["英语"],
+                                    },
+                                    "reason_code": (
+                                        "FOREIGN_LANGUAGE_MISMATCH"
+                                    ),
+                                    "evidence": [
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": unit.text,
+                                            "role": "CONDITION",
+                                        },
+                                        {
+                                            "source_unit_id": (
+                                                unit.unit_id
+                                            ),
+                                            "quote": unit.text,
+                                            "role": "MAJOR_SCOPE",
+                                        },
+                                    ],
+                                }
+                            ],
+                            "review_note": "片段中的直接规则。",
+                        }
+                    )
+                return {"units": results}
+
+        model = FallbackInheritanceModel()
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                "\n".join(lines),
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+                clause_context_max_input_chars=max_input_chars,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertGreater(len(model.requests), 1)
+        dependent = next(
+            candidate
+            for candidate in result.candidates
+            if candidate["normalized_rule"]["rule_key"]
+            == "fallback-dependent-english"
+        )
+        self.assertEqual(
+            set(dependent["normalized_rule"]["major_names"]),
+            {"英语", "商务英语"},
+        )
+        inherited = next(
+            item
+            for item in dependent["normalized_rule"][
+                "major_scope_items"
+            ]
+            if item["source_name"] == "英语"
+        )
+        self.assertEqual(inherited["relation"], "INHERITED")
+        self.assertEqual(
+            inherited["resolved_rule_keys"],
+            ["fallback-base-english"],
+        )
+
+    def test_v6_reextraction_uses_frozen_parent_child_context(
+        self,
+    ) -> None:
+        lines = (
+            "（二）学校有关专业要求",
+            "1.甲条件。",
+            "2.乙条件。",
+        )
+        parent = "十、考生要求 > （二）学校有关专业要求"
+        text = "\n".join(lines)
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    f"rsu_v6_reextract_{index}",
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_v6_reextract_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        frozen = _frozen_clause_context(
+            text,
+            tuple(units),
+            grouping_version="complete-clause-context-v3",
+        )
+        model = ScriptedClauseContextModel()
+        request = replace(
+            _request_for_units(
+                text,
+                tuple(units),
+                model,
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            ),
+            unit_ids=("rsu_v6_reextract_2",),
+            frozen_clause_contexts=(frozen,),
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        captured = model.requests[0].clause_contexts[0]
+        self.assertEqual(
+            captured.grouping_version,
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            [member.unit_id for member in captured.members],
+            [unit.unit_id for unit in units],
+        )
+        self.assertEqual(
+            [unit.unit_id for unit in model.requests[0].units],
+            ["rsu_v6_reextract_2"],
+        )
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            ["rsu_v6_reextract_2"],
+        )
+
+    def test_v6_reextraction_uses_frozen_context_sibling_scope(
+        self,
+    ) -> None:
+        text, units = _subject_reference_fixture()
+        _parent, _base, dependent = units
+        frozen = _frozen_clause_context(
+            text,
+            units,
+            grouping_version="complete-clause-context-v3",
+        )
+        base_candidate = _frozen_subject_base_candidate(text, units)
+        original_base = deepcopy(base_candidate)
+
+        class DirectDependentModel:
+            def __init__(self) -> None:
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                return {
+                    "units": [
+                        _subject_rule_unit_result(
+                            unit,
+                            rule_key="reextracted-dependent",
+                            major_names=["商务英语"],
+                            scope_items=[
+                                {
+                                    "relation": "DIRECT",
+                                    "source_name": "商务英语",
+                                }
+                            ],
+                            review_note="模型只返回本条直接专业。",
+                        )
+                        for unit in request.units
+                    ]
+                }
+
+        model = DirectDependentModel()
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            replace(
+                _request_for_units(
+                    text,
+                    units,
+                    model,
+                    extraction_version="source-unit-v6",
+                    prompt_version="v15",
+                ),
+                unit_ids=(dependent.unit_id,),
+                frozen_clause_contexts=(frozen,),
+                frozen_clause_context_candidates=(base_candidate,),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(len(result.candidates), 1)
+        self.assertEqual(
+            [outcome.unit_id for outcome in result.unit_outcomes],
+            [dependent.unit_id],
+        )
+        rule = result.candidates[0]["normalized_rule"]
+        self.assertEqual(
+            set(rule["major_names"]),
+            {"英语", "商务英语"},
+        )
+        inherited = next(
+            item
+            for item in rule["major_scope_items"]
+            if item["source_name"] == "英语"
+        )
+        self.assertEqual(inherited["relation"], "INHERITED")
+        self.assertEqual(
+            inherited["resolved_rule_keys"],
+            ["frozen-subject-base"],
+        )
+        self.assertEqual(base_candidate, original_base)
+
+    def test_v6_reextraction_fails_closed_when_sibling_evidence_missing(
+        self,
+    ) -> None:
+        text, units = _subject_reference_fixture()
+        _parent, _base, dependent = units
+        frozen = _frozen_clause_context(
+            text,
+            units,
+            grouping_version="complete-clause-context-v3",
+        )
+        base_candidate = _frozen_subject_base_candidate(text, units)
+        base_candidate["normalized_rule"]["major_scope_items"] = []
+
+        class DirectDependentModel:
+            def extract_units(self, request):
+                return {
+                    "units": [
+                        _subject_rule_unit_result(
+                            unit,
+                            rule_key="missing-evidence-dependent",
+                            major_names=["商务英语"],
+                            scope_items=[
+                                {
+                                    "relation": "DIRECT",
+                                    "source_name": "商务英语",
+                                }
+                            ],
+                            review_note="模型只返回本条直接专业。",
+                        )
+                        for unit in request.units
+                    ]
+                }
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            replace(
+                _request_for_units(
+                    text,
+                    units,
+                    DirectDependentModel(),
+                    extraction_version="source-unit-v6",
+                    prompt_version="v15",
+                ),
+                unit_ids=(dependent.unit_id,),
+                frozen_clause_contexts=(frozen,),
+                frozen_clause_context_candidates=(base_candidate,),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate["compile_status"], "NEEDS_REVIEW")
+        self.assertTrue(candidate["requires_manual_review"])
+        self.assertIn(
+            "INHERITED_SCOPE_EVIDENCE_MISSING",
+            candidate["compile_reason"],
+        )
+
+    def test_v6_reextraction_recovers_color_rule_from_frozen_siblings(
+        self,
+    ) -> None:
+        lines = (
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括地理科学等专业。",
+        )
+        parent = (
+            "十、考生体检要求 > "
+            "（二）患有下列疾病者，学校有关专业不予录取"
+        )
+        units = []
+        cursor = 0
+        for index, line in enumerate(lines):
+            units.append(
+                _unit(
+                    (
+                        "rsu_color_reextract_parent"
+                        if index == 0
+                        else f"rsu_color_reextract_{index}"
+                    ),
+                    line,
+                    start=cursor,
+                    clause_group_id=f"rsg_color_reextract_{index}",
+                    section=(
+                        parent
+                        if index == 0
+                        else f"{parent} > {index}."
+                    ),
+                    unit_type=(
+                        "PARAGRAPH" if index == 0 else "ARTICLE"
+                    ),
+                )
+            )
+            cursor += len(line) + 1
+        units = tuple(units)
+        _parent, weak_unit, blind_unit = units
+
+        class UnsupportedColorModel:
+            def extract_units(self, request):
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": (
+                                "NOT_RELEVANT"
+                                if unit.unit_id
+                                == "rsu_color_reextract_parent"
+                                else "UNSUPPORTED"
+                            ),
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "模型未返回颜色限制。",
+                        }
+                        for unit in request.units
+                    ]
+                }
+
+        text = "\n".join(lines)
+        initial = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            _request_for_units(
+                text,
+                units,
+                UnsupportedColorModel(),
+                extraction_version="source-unit-v6",
+                prompt_version="v15",
+            )
+        )
+        self.assertTrue(initial.succeeded, initial.failure)
+        weak_candidate = deepcopy(
+            next(
+                candidate
+                for candidate in initial.candidates
+                if candidate["source_unit_id"]
+                == weak_unit.unit_id
+            )
+        )
+        frozen = _frozen_clause_context(
+            text,
+            units,
+            grouping_version="complete-clause-context-v3",
+        )
+
+        result = resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            replace(
+                _request_for_units(
+                    text,
+                    units,
+                    UnsupportedColorModel(),
+                    extraction_version="source-unit-v6",
+                    prompt_version="v15",
+                ),
+                unit_ids=(blind_unit.unit_id,),
+                frozen_clause_contexts=(frozen,),
+                frozen_clause_context_candidates=(weak_candidate,),
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(result.candidates), 1)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate["compile_status"], "VALID")
+        self.assertFalse(candidate["requires_manual_review"])
+        rule = candidate["normalized_rule"]
+        self.assertEqual(rule["expression"]["value"], "COLOR_BLIND")
+        self.assertEqual(
+            set(rule["major_names"]),
+            {"化学类", "生物科学类", "地理科学"},
+        )
+        inherited = next(
+            item
+            for item in rule["major_scope_items"]
+            if item["source_name"] == "化学类"
+        )
+        self.assertEqual(inherited["relation"], "INHERITED")
+        self.assertEqual(
+            inherited["resolved_rule_keys"],
+            [weak_candidate["normalized_rule"]["rule_key"]],
+        )
+        outcome = result.unit_outcomes[0]
+        self.assertEqual(outcome.disposition, "RULE")
+        self.assertEqual(
+            outcome.disposition_source,
+            "deterministic-physical-rule-v1",
+        )
+
+    def test_v5_structural_lead_in_failure_becomes_context_only(
+        self,
+    ) -> None:
+        lines = [
+            "5.身体健康状况要求参照有关规定执行。"
+            "患有下列疾病者，学校有关专业不予录取：",
+            "（1）第一项要求。",
+            "（2）第二项要求。",
+        ]
+        text = "\n".join(lines)
+        section = "五、录取规则及要求 > 5."
+        units = _units_from_lines(
+            lines,
+            ["rsg_health", "rsg_health", "rsg_health"],
+            section,
+            unit_types=["ARTICLE", "ARTICLE", "ARTICLE"],
+        )
+
+        class OmitLeadInModel:
+            def __init__(self) -> None:
+                self.requests = []
+
+            def extract_units(self, request):
+                self.requests.append(request)
+                return {
+                    "units": [
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "advisories": [],
+                            "review_note": "仅返回具体子项。",
+                        }
+                        for unit in request.units
+                        if not unit.text.endswith("：")
+                    ]
+                }
+
+        for concurrency in (1, 4):
+            with self.subTest(concurrency=concurrency):
+                model = OmitLeadInModel()
+                result = resolve_extraction_version(
+                    "source-unit-v5"
+                ).extractor.extract(
+                    _request_for_units(
+                        text,
+                        units,
+                        model,
+                        batch_concurrency=concurrency,
+                    )
+                )
+
+                self.assertTrue(result.succeeded, result.failure)
+                lead_in = next(
+                    outcome
+                    for outcome in result.unit_outcomes
+                    if outcome.unit_id == "rsu_1"
+                )
+                self.assertEqual(
+                    lead_in.disposition,
+                    "NOT_RELEVANT",
+                )
+                self.assertEqual(
+                    lead_in.disposition_source,
+                    DETERMINISTIC_CLAUSE_CONTEXT_LEAD_IN_DISPOSITION_SOURCE,
+                )
+                self.assertEqual(lead_in.failure_code, "")
+                self.assertTrue(
+                    any(
+                        event.get("kind") == "CLAUSE_CONTEXT_LEAD_IN"
+                        for event in lead_in.normalization_events
+                    )
+                )
+
     def test_v5_size_fallback_keeps_parent_read_only_in_child_fragments(
         self,
     ) -> None:
@@ -1166,7 +4325,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         context = model_request.clause_contexts[0]
         self.assertEqual(
             context.grouping_version,
-            "complete-clause-context-v1",
+            "complete-clause-context-v2",
         )
         self.assertEqual(context.text, text)
         self.assertEqual(
@@ -1449,7 +4608,7 @@ class CompleteClauseContextExtractionTests(unittest.TestCase):
         )
         self.assertEqual(
             saved_context["grouping_version"],
-            "complete-clause-context-v1",
+            "complete-clause-context-v2",
         )
         self.assertEqual(
             [

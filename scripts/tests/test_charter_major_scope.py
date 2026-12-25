@@ -471,6 +471,71 @@ class CharterMajorScopeTests(unittest.TestCase):
             "ALL_MAJORS_EXCEPTIONS_APPLIED",
         )
 
+    def test_explicit_all_majors_complement_uses_exact_exclusions(
+        self,
+    ) -> None:
+        rows = (
+            plan_row(code="11", name="英语"),
+            plan_row(code="12", name="健康服务与管理"),
+            plan_row(
+                code="13",
+                name="健康服务与管理（中外合作办学）",
+                note="（中外合作办学）",
+            ),
+            plan_row(
+                code="14",
+                name="计算机科学与技术（中外合作办学）",
+                note="（中外合作办学）",
+            ),
+        )
+        result = compile_major_scope(
+            scope_basis="ALL_MAJORS_EXPLICIT",
+            major_names=(),
+            excluded_major_names=(
+                "健康服务与管理（中外合作办学）",
+            ),
+            evidence=(
+                {
+                    "role": "MAJOR_SCOPE",
+                    "quote": (
+                        "除健康服务与管理（中外合作办学）等专业外，"
+                        "其余专业均不接收色盲色弱考生就读。"
+                    ),
+                },
+                {
+                    "role": "EXCEPTION",
+                    "quote": (
+                        "除健康服务与管理（中外合作办学）等专业外，"
+                        "其余专业均不接收色盲色弱考生就读。"
+                    ),
+                },
+            ),
+            allowed_contexts=(
+                {
+                    "province": "湖南",
+                    "application_year": 2025,
+                    "category": "物理类",
+                    "batch": "本科批",
+                },
+            ),
+            plan_rows=rows,
+            province_adapter=load_province_adapter("湖南", 2025),
+        )
+
+        self.assertEqual(result["status"], "ALL_MAJORS")
+        self.assertEqual(
+            [offer["major_code"] for offer in result["offers"]],
+            ["11", "12", "14"],
+        )
+        self.assertEqual(
+            result["diagnostics"][0]["code"],
+            "ALL_MAJORS_EXCEPTIONS_APPLIED",
+        )
+        self.assertEqual(
+            result["diagnostics"][0]["exception_reasons"],
+            ["健康服务与管理（中外合作办学）"],
+        )
+
     def test_partial_scope_keeps_only_majors_present_in_current_plan(self) -> None:
         result = compile_major_scope(
             scope_basis="NAMED_MAJORS",

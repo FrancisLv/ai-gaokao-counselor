@@ -156,6 +156,61 @@ func TestEligibilityAdvisoryMissingPlanMajorDoesNotBlockApproval(
 	}
 }
 
+func TestEligibilityAdvisoryBroadMajorCategoryRequiresResolution(
+	t *testing.T,
+) {
+	querier := &advisoryBindingTestQuerier{
+		rows: []pgx.Row{
+			advisoryBindingTestRow{
+				values: []any{int64(1), 2025},
+			},
+			advisoryBindingTestRow{
+				values: []any{0},
+			},
+		},
+	}
+
+	blockers, err := eligibilityAdvisoryBindingBlockers(
+		context.Background(),
+		querier,
+		"00000000-0000-0000-0000-000000000001",
+		[]string{"湖南"},
+		[]CharterEligibilityAdvisory{{
+			AdvisoryID:   "advisory-broad",
+			SourceUnitID: "rsu_aaaaaaaaaaaaaaaaaaaaaaaa",
+			ScopeBasis:   "NAMED_MAJORS",
+			MajorNames:   []string{"医学类专业"},
+			ReviewStatus: "APPROVED",
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blockers) != 1 {
+		t.Fatalf("blockers = %#v", blockers)
+	}
+	if blockers[0].Code != "ADVISORY_BINDING_UNRESOLVED" ||
+		blockers[0].Stage != charterRuleReviewStageCompletion ||
+		blockers[0].SourceUnitID != "rsu_aaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("blocker = %#v", blockers[0])
+	}
+	if !strings.Contains(blockers[0].Message, "医学类专业") {
+		t.Fatalf("message = %q", blockers[0].Message)
+	}
+}
+
+func TestBroadMajorCategoryName(t *testing.T) {
+	if !isBroadMajorCategoryName("医学类专业") {
+		t.Fatal("医学类专业 must be a broad category")
+	}
+	if !isBroadMajorCategoryName("工商管理类") {
+		t.Fatal("工商管理类 must be a broad category")
+	}
+	if isBroadMajorCategoryName("临床医学") {
+		t.Fatal("临床医学 is an exact major")
+	}
+}
+
 func TestCharterRuleReadinessRecomputesCoverageAccounting(t *testing.T) {
 	readiness := evaluateCharterRuleReadiness(charterRuleReadinessFacts{
 		ContractVersion: "SOURCE_UNIT_COVERAGE_V1",

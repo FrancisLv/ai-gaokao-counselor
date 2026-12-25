@@ -130,6 +130,7 @@ _CANDIDATE_RULE_KEYS = (
     "excluded_major_names",
     "major_scope_items",
     "major_scope_status",
+    "v1_scope_exclusions",
     "required_profile_fields",
     "evidence",
 )
@@ -149,6 +150,7 @@ _TEMPLATE_KEYS = (
     "source_scope_basis",
     "source_major_names",
     "excluded_major_selectors",
+    "v1_scope_exclusions",
     "all_majors_explicit",
     "source_scope_evidence",
 )

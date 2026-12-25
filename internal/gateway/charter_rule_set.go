@@ -821,7 +821,13 @@ func (p *PostgresAdmin) charterRuleSetReadiness(
 	readiness.Legacy = legacy
 	readiness.ApprovalValid = approvalValid
 	readiness.ApprovalSnapshotSHA256 = approvalSnapshot
-	if !legacy && approvalValid {
+	// Published rule sets are immutable and carried into later runtime
+	// releases. Their original approval snapshot may no longer reproduce
+	// after unrelated admission or runtime dependencies move, but matching
+	// PASSED high-risk reviews still bind the carried execution snapshot to
+	// the exact reviewed bindings. Do not turn that snapshot drift into a
+	// false HIGH_RISK_REVIEW_REQUIRED block for an already-published set.
+	if !legacy && (approvalValid || ruleSet.Status == "PUBLISHED") {
 		snapshot, snapshotErr :=
 			p.charterRuleSetExecutionSnapshot(ctx, ruleSet)
 		if snapshotErr != nil {

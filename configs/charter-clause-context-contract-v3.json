@@ -1,0 +1,10 @@
+{
+  "extraction_version": "source-unit-v6",
+  "grouping_version": "complete-clause-context-v3",
+  "prompt_version": "v15",
+  "schema_key": "m8_rule_extract_units_v9",
+  "schema_version": "v1",
+  "reextract_prompt_key": "m8_rule_reextract_units",
+  "reextract_prompt_version": "v15",
+  "max_input_chars_default": 12000
+}

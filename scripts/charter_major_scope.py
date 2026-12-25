@@ -170,7 +170,10 @@ def _explicit_all_majors_evidence(
     for item in evidence:
         if str(item.get("role") or "") != "MAJOR_SCOPE":
             continue
-        quote = physical._normalized_name(str(item.get("quote") or ""))
+        raw_quote = str(item.get("quote") or "")
+        if physical.explicit_all_major_complement_groups(raw_quote):
+            return True
+        quote = physical._normalized_name(raw_quote)
         match = re.search(
             r"(?:学校|本校)?(?:当年)?(?:招生)?(?:的)?"
             r"(?:所有|全部)(?:当年)?(?:招生)?专业",
@@ -211,8 +214,49 @@ def _evidence_group_ids(
 def _exception_excluded_offers(
     *,
     evidence: Sequence[Mapping[str, Any]],
+    excluded_major_names: Sequence[str],
     rows: Sequence[Mapping[str, Any]],
+    province_adapter: ProvinceAdapter,
 ) -> tuple[list[dict[str, Any]], list[str]]:
+    normalized_excluded_names = tuple(
+        dict.fromkeys(
+            name
+            for name in (
+                str(value or "").strip()
+                for value in excluded_major_names
+            )
+            if name
+        )
+    )
+    if normalized_excluded_names:
+        excluded: list[dict[str, Any]] = []
+        reasons: list[str] = []
+        for name in normalized_excluded_names:
+            matched, _match_method = _match_plan_rows(
+                name,
+                rows,
+                province_adapter,
+            )
+            if not matched:
+                continue
+            excluded.extend(_offer(row) for row in matched)
+            reasons.append(name)
+        unique = {
+            (
+                offer["province"],
+                offer["application_year"],
+                offer["category"],
+                offer["batch"],
+                offer["major_group"],
+                offer["major_code"],
+                offer["major_name"],
+            ): offer
+            for offer in excluded
+        }
+        return (
+            [unique[key] for key in sorted(unique)],
+            sorted(set(reasons)),
+        )
     quotes = [
         physical._normalized_name(str(item.get("quote") or ""))
         for item in evidence
@@ -281,6 +325,7 @@ def compile_major_scope(
     academic_unit_names: Sequence[str] = (),
     special_plan_names: Sequence[str] = (),
     applicable_provinces: Sequence[str] = (),
+    excluded_major_names: Sequence[str] = (),
     evidence: Sequence[Mapping[str, Any]],
     allowed_contexts: Sequence[Mapping[str, Any]],
     plan_rows: Sequence[Mapping[str, Any]],
@@ -528,7 +573,9 @@ def compile_major_scope(
         explicit = _explicit_all_majors_evidence(evidence)
         excluded_offers, exception_reasons = _exception_excluded_offers(
             evidence=evidence,
+            excluded_major_names=excluded_major_names,
             rows=scoped_rows,
+            province_adapter=province_adapter,
         )
         excluded_keys = {
             (
@@ -684,7 +731,9 @@ def compile_major_scope(
     )
     excluded_offers, exception_reasons = _exception_excluded_offers(
         evidence=evidence,
+        excluded_major_names=excluded_major_names,
         rows=scoped_rows,
+        province_adapter=province_adapter,
     )
     excluded_keys = {
         (

@@ -43,6 +43,7 @@ import type {
   CharterRuleReviewEvidence,
   CharterRuleReviewFeedback,
   CharterRuleReviewSourceUnit,
+  CharterV1ScopeExclusion,
 } from "../api/types";
 import OperationErrorDialog from "../components/OperationErrorDialog.vue";
 import {
@@ -71,6 +72,7 @@ import {
   ruleSetStatusLabel,
   splitCharterClauses,
   summarizeFeedbackThread,
+  v1ScopeExclusionReasonLabel,
   visibleRuleCandidates,
   clauseRuleTextSegments,
   filterRuleSourceUnits,
@@ -295,6 +297,7 @@ const clauses = computed<CharterClause[]>(() => {
       current.full_text,
       current.source_units,
       candidates.value,
+      current.clause_contexts ?? [],
     );
   }
   return groupRuleSourceUnits(
@@ -303,16 +306,49 @@ const clauses = computed<CharterClause[]>(() => {
       unitFilter.value,
       current.review_blockers,
     ),
-  ).map(sourceUnitClause);
+    current.clause_contexts ?? [],
+  ).map((group, index) =>
+    sourceUnitClause(
+      group,
+      index,
+      current.clause_contexts ?? [],
+    ),
+  );
 });
+
+function displayedContextUnitKeys(
+  contexts: CharterClauseContext[],
+): Map<string, string> {
+  const keys = new Map<string, string>();
+  for (const context of contexts) {
+    if (
+      context.members.length <= 1 ||
+      (context.grouping_basis !== "SECTION_GROUP" &&
+        context.grouping_version !==
+          "complete-clause-context-v3")
+    ) {
+      continue;
+    }
+    const key = `clause-context:${context.context_id}`;
+    for (const member of context.members) {
+      keys.set(member.unit_id, key);
+    }
+  }
+  return keys;
+}
 
 function groupRuleSourceUnits(
   units: CharterRuleReviewSourceUnit[],
+  contexts: CharterClauseContext[] = [],
 ): CharterRuleReviewSourceUnit[][] {
+  const contextKeys = displayedContextUnitKeys(contexts);
   return Array.from(
     units.reduce<Map<string, CharterRuleReviewSourceUnit[]>>(
     (items, unit) => {
-      const key = unit.clause_group_id || unit.unit_id;
+      const key =
+        contextKeys.get(unit.unit_id) ||
+        unit.clause_group_id ||
+        unit.unit_id;
       items.set(key, [...(items.get(key) ?? []), unit]);
       return items;
     },
@@ -325,6 +361,7 @@ function mergeSourceUnitsWithFullCharter(
   fullText: string,
   units: CharterRuleReviewSourceUnit[],
   ruleCandidates: CharterRuleReviewCandidate[],
+  contexts: CharterClauseContext[] = [],
 ): CharterClause[] {
   const clauses = mapCandidatesToClauses(
     splitCharterClauses(fullText),
@@ -335,8 +372,10 @@ function mergeSourceUnitsWithFullCharter(
     clauses[0].label === "完整章程" &&
     units.length > 0
   ) {
-    return groupRuleSourceUnits(units)
-      .map((group, index) => sourceUnitClause(group, index))
+    return groupRuleSourceUnits(units, contexts)
+      .map((group, index) =>
+        sourceUnitClause(group, index, contexts),
+      )
       .sort(
         (left, right) =>
           left.start - right.start || left.end - right.end,
@@ -344,8 +383,11 @@ function mergeSourceUnitsWithFullCharter(
       .map((clause, index) => ({ ...clause, index }));
   }
   const unmatched: CharterClause[] = [];
-  for (const [index, group] of groupRuleSourceUnits(units).entries()) {
-    const sourceClause = sourceUnitClause(group, index);
+  for (const [index, group] of groupRuleSourceUnits(
+    units,
+    contexts,
+  ).entries()) {
+    const sourceClause = sourceUnitClause(group, index, contexts);
     const article = articleLabelFromSection(sourceClause.sectionPath);
     const target = article
       ? clauses.find((clause) => clause.label === article)
@@ -376,6 +418,9 @@ function mergeSourceUnitsWithFullCharter(
         ...sourceClause.candidateIDs,
       ]),
     ];
+    if (sourceClause.context) {
+      target.context = sourceClause.context;
+    }
   }
   const attachmentClauses = unmatched.filter((clause) =>
     Boolean(attachmentLabelAt(fullText, clause.start)),
@@ -717,7 +762,9 @@ async function closeSampling(): Promise<void> {
 function sourceUnitClause(
   units: CharterRuleReviewSourceUnit[],
   index: number,
+  contexts: CharterClauseContext[] = [],
 ): CharterClause {
+  const context = clauseContextForUnits(units, contexts);
   const unit = units[0];
   const candidateIDs = [
     ...new Set(units.flatMap((item) => item.candidate_ids)),
@@ -747,27 +794,154 @@ function sourceUnitClause(
       ...units.map((item) => item.split_depth ?? 0),
     ),
   };
-  const section = unit.source_section.split(" > ").at(-1)?.trim() ?? "";
+  const sectionPath =
+    context?.source_section.trim() ||
+    unit.source_section.trim() ||
+    "招生章程";
+  const section = sectionPath.split(" > ").at(-1)?.trim() ?? "";
   const article = section.match(
     /第[一二三四五六七八九十百千零〇两0-9]+条/,
   )?.[0];
-  const semanticSection = section && section !== "招生章程" ? section : "";
+  const sourceText = sourceUnit.text.trim();
+  const sectionRepeatsBody =
+    Boolean(section) &&
+    (section === sourceText || sectionPath === sourceText);
+  const semanticSection =
+    !sectionRepeatsBody && section && section !== "招生章程"
+      ? section
+      : "";
   const firstLine = sourceUnit.text.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const compactHeading =
+    firstLine.match(
+      /^([一二三四五六七八九十百千零〇两0-9]+[、.．]\s*[^：:，。；\n]{1,24})[：:]/,
+    )?.[1]
+      ?.trim() ?? "";
+  const flatOrdinal =
+    firstLine.match(
+      /^([一二三四五六七八九十百千零〇两0-9]+[、.．])/,
+    )?.[1]
+      ?.trim() ?? "";
   const textLabel =
-    firstLine.length > 32 ? `${firstLine.slice(0, 32)}…` : firstLine;
+    compactHeading ||
+    (sectionRepeatsBody && flatOrdinal
+      ? flatOrdinal
+      : firstLine.length > 32
+        ? `${firstLine.slice(0, 32)}…`
+        : firstLine);
   return {
-    clauseId: units.length > 1 ? unit.clause_group_id : unit.unit_id,
+    clauseId: context
+      ? `context-${context.context_id}`
+      : units.length > 1
+        ? unit.clause_group_id
+        : unit.unit_id,
     index,
     label: article || semanticSection || textLabel || `条款 ${index + 1}`,
-    sectionPath: unit.source_section || "招生章程",
-    start: Math.min(...units.map((item) => item.start)),
-    end: Math.max(...units.map((item) => item.end)),
-    text: sourceUnit.text,
+    sectionPath,
+    start:
+      context?.start ??
+      Math.min(...units.map((item) => item.start)),
+    end:
+      context?.end ??
+      Math.max(...units.map((item) => item.end)),
+    text: context?.text ?? sourceUnit.text,
     candidateIDs,
     sourceUnitIDs: units.map((item) => item.unit_id),
     sourceUnit,
     sourceUnits: units,
+    context,
   };
+}
+
+function clauseContextForUnits(
+  units: CharterRuleReviewSourceUnit[],
+  contexts: CharterClauseContext[],
+): CharterClauseContext | undefined {
+  const unitIDs = new Set(units.map((unit) => unit.unit_id));
+  return contexts.find(
+    (context) =>
+      context.members.length > 1 &&
+      context.members.length === units.length &&
+      context.members.every((member) =>
+        unitIDs.has(member.unit_id),
+      ),
+  );
+}
+
+function isParentChildContext(clause: CharterClause): boolean {
+  return (
+    clause.context?.grouping_version ===
+      "complete-clause-context-v3" &&
+    clause.context.grouping_basis === "PARENT_CHILD_ITEMS" &&
+    (clause.sourceUnits?.length ?? 0) > 1
+  );
+}
+
+function compactClauseHeading(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replace(/[\s、，,。；;：:.．()（）\[\]{}【】《》]/g, "");
+}
+
+function isOrdinalOnlyClauseLabel(value: string): boolean {
+  const normalized = value
+    .trim()
+    .normalize("NFKC")
+    .replace(/\s+/g, "");
+  return (
+    /^(?:\d+|[一二三四五六七八九十百千零〇两]+)[、.．]$/.test(
+      normalized,
+    ) ||
+    /^[（(](?:\d+|[一二三四五六七八九十百千零〇两]+)[）)]$/.test(
+      normalized,
+    )
+  );
+}
+
+function isChineseOrdinalClauseLabel(value: string): boolean {
+  return /^[一二三四五六七八九十百千零〇两]+[、.．]/.test(
+    value.trim(),
+  );
+}
+
+function clauseDisplayLabel(clause: CharterClause): string {
+  const label = clause.label.trim();
+  const sectionPath = clause.sectionPath.trim();
+  if (
+    isOrdinalOnlyClauseLabel(label) &&
+    sectionPath.includes(">") &&
+    sectionPath !== label &&
+    sectionPath !== clause.text.trim()
+  ) {
+    return sectionPath;
+  }
+  return label;
+}
+
+function clauseSectionPathVisible(clause: CharterClause): boolean {
+  const sectionPath = clause.sectionPath.trim();
+  return Boolean(
+    sectionPath &&
+      sectionPath !== clauseDisplayLabel(clause).trim() &&
+      sectionPath !== clause.text.trim(),
+  );
+}
+
+function clauseHeadingVisible(clause: CharterClause): boolean {
+  const rawLabel = clause.label.trim();
+  const label = clauseDisplayLabel(clause).trim();
+  if (!label) return false;
+  if (
+    isOrdinalOnlyClauseLabel(rawLabel) &&
+    label === rawLabel
+  ) {
+    return false;
+  }
+  if (!isChineseOrdinalClauseLabel(label)) return true;
+  const normalizedLabel = compactClauseHeading(label);
+  if (!normalizedLabel) return false;
+  return !compactClauseHeading(clause.text).startsWith(
+    normalizedLabel,
+  );
 }
 
 async function run(
@@ -1032,6 +1206,21 @@ function activeResolutionCaseForAdvisory(
     activeResolutionCases.value.find((item) =>
       item.advisory_ids.includes(advisoryID),
     ) ?? null
+  );
+}
+
+function isBroadMajorCategoryName(value: string): boolean {
+  return value.trim().replace(/专业$/u, "").endsWith("类");
+}
+
+function canReclassifyApprovedAdvisoryAsIgnored(
+  advisory: CharterEligibilityAdvisory,
+): boolean {
+  return (
+    advisory.review_status === "APPROVED" &&
+    advisory.scope_basis !== "ALL_MAJORS_EXPLICIT" &&
+    advisory.scope_basis !== "POLICY_SCOPED" &&
+    advisory.major_names.some(isBroadMajorCategoryName)
   );
 }
 
@@ -2076,6 +2265,125 @@ function clauseSourceUnits(
   );
 }
 
+function clauseHasUnresolvedSourceUnits(
+  clause: CharterClause,
+): boolean {
+  return clauseSourceUnits(clause).some(
+    (unit) => !unit.disposition,
+  );
+}
+
+function contextMemberUnits(
+  clause: CharterClause,
+): CharterRuleReviewSourceUnit[] {
+  const units = clauseSourceUnits(clause);
+  const order = new Map(
+    (clause.context?.members ?? []).map((member, index) => [
+      member.unit_id,
+      index,
+    ]),
+  );
+  return units
+    .map((unit, index) => ({ unit, index }))
+    .sort((left, right) => {
+      const leftOrder =
+        order.get(left.unit.unit_id) ?? units.length + left.index;
+      const rightOrder =
+        order.get(right.unit.unit_id) ?? units.length + right.index;
+      return leftOrder - rightOrder;
+    })
+    .map((item) => item.unit);
+}
+
+function contextMemberTitle(
+  unit: CharterRuleReviewSourceUnit,
+): string {
+  const firstLine =
+    unit.text.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
+  return firstLine.length > 72
+    ? `${firstLine.slice(0, 72)}…`
+    : firstLine || `来源单元 ${unit.unit_id}`;
+}
+
+function contextMemberCandidateIDs(
+  clause: CharterClause,
+  unit: CharterRuleReviewSourceUnit,
+): string[] {
+  const clauseCandidateIDs = new Set(clause.candidateIDs);
+  const candidatesByEvidence = clause.candidateIDs.filter(
+    (candidateID) => {
+      const candidate = candidateByID.value.get(candidateID);
+      if (!candidate) return false;
+      return [
+        ...(candidate.evidence ?? []),
+        ...(candidate.primary_evidence ?? []),
+      ].some(
+        (evidence) => evidence.source_unit_id === unit.unit_id,
+      );
+    },
+  );
+  return [
+    ...new Set([
+      ...candidatesByEvidence,
+      ...(unit.candidate_ids ?? []).filter((candidateID) =>
+        clauseCandidateIDs.has(candidateID),
+      ),
+    ]),
+  ].filter((candidateID) => candidateByID.value.has(candidateID));
+}
+
+function contextMemberDispositionLabel(
+  unit: CharterRuleReviewSourceUnit,
+): string {
+  return (
+    {
+      RULE: "已形成规则",
+      ADVISORY: "资格风险提醒",
+      NOT_RELEVANT: "无需规则",
+      NO_RULE_EXPLAINED: "无需规则（已说明）",
+      OUT_OF_V1_SCOPE: "超出当前支持范围",
+      UNSUPPORTED: "自动抽取失败",
+      GLOBAL_HEALTH_PREREQUISITE: "全局健康前置",
+      MANUAL_EXCLUSION: "已人工排除",
+    }[unit.disposition] ?? "待处理"
+  );
+}
+
+function contextMemberDispositionTone(
+  unit: CharterRuleReviewSourceUnit,
+): "success" | "info" | "warning" | "danger" {
+  if (unit.disposition === "UNSUPPORTED") return "danger";
+  if (!unit.disposition) return "warning";
+  if (
+    unit.disposition === "RULE" ||
+    unit.disposition === "GLOBAL_HEALTH_PREREQUISITE"
+  ) {
+    return "success";
+  }
+  return "info";
+}
+
+function contextMemberEvidenceSegments(
+  clause: CharterClause,
+  unit: CharterRuleReviewSourceUnit,
+) {
+  const memberClause: CharterClause = {
+    ...clause,
+    clauseId: `${clause.clauseId}-${unit.unit_id}`,
+    label: contextMemberTitle(unit),
+    sectionPath: unit.source_section,
+    start: unit.start,
+    end: unit.end,
+    text: unit.text,
+    candidateIDs: contextMemberCandidateIDs(clause, unit),
+    sourceUnitIDs: [unit.unit_id],
+    sourceUnit: unit,
+    sourceUnits: [unit],
+    context: undefined,
+  };
+  return clauseEvidenceSegments(memberClause);
+}
+
 function looksLikeAdvisoryUnit(
   unit: CharterRuleReviewSourceUnit,
 ): boolean {
@@ -2574,6 +2882,7 @@ function candidateRulePresentation(
   const academicUnitNames = candidateAcademicUnitNames(candidate);
   const specialPlanNames = candidateSpecialPlanNames(candidate);
   const applicableProvinces = candidateApplicableProvinces(candidate);
+  const excludedNames = candidateStructuredScope(candidate).excluded;
   const scopeBasis =
     candidate.rule_template_semantic?.source_scope_basis ?? "";
   let scope = "当前规则未限定具体专业";
@@ -2587,7 +2896,9 @@ function candidateRulePresentation(
   } else if (specialPlanNames.length) {
     scope = `仅限${provinceScope}${specialPlanNames.join("、")}专业`;
   } else if (scopeBasis === "ALL_MAJORS_EXPLICIT") {
-    scope = "全部招生专业";
+    scope = excludedNames.length
+      ? "除以下专业外的全部招生专业"
+      : "全部招生专业";
   } else if (scopeBasis === "SPECIAL_PLAN") {
     scope = "特殊计划专业（计划名称待核对）";
   }
@@ -2747,6 +3058,26 @@ function candidateMajorNames(
         .filter(Boolean),
     ),
   ];
+}
+
+function candidateV1ScopeExclusions(
+  candidate: CharterRuleReviewCandidate,
+): CharterV1ScopeExclusion[] {
+  const templateExclusions =
+    candidate.rule_template_semantic?.v1_scope_exclusions;
+  if (Array.isArray(templateExclusions)) {
+    return templateExclusions;
+  }
+  try {
+    const rule = JSON.parse(candidate.normalized_rule_json) as {
+      v1_scope_exclusions?: unknown;
+    };
+    return Array.isArray(rule.v1_scope_exclusions)
+      ? (rule.v1_scope_exclusions as CharterV1ScopeExclusion[])
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 function candidateMajorScopeStatus(
@@ -2944,7 +3275,7 @@ function candidateStructuredScope(
       continue;
     }
     if (relation === "ALL_MAJORS") {
-      appendUniqueName(direct, sourceName || "全部专业");
+      appendUniqueName(direct, "全部招生专业");
       continue;
     }
     if (relation === "EXCLUDED") {
@@ -3144,6 +3475,7 @@ function clauseContextBasisLabel(basis: string): string {
     {
       CLAUSE_GROUP: "显式条款结构",
       LEAD_IN_ITEMS: "引导语与编号子项",
+      SECTION_GROUP: "同章节无编号段落",
       SINGLETON: "单一段落",
       TABLE_ROW: "表格行",
     }[basis] ?? "上下文结构"
@@ -4195,20 +4527,36 @@ function parseDiagnosticLocation(
               active: selectedClauseID === clause.clauseId,
               'has-rules': clause.candidateIDs.length,
               'source-unit': Boolean(clause.sourceUnit),
+              'parent-child-context': isParentChildContext(clause),
               'advisory-target': selectedAdvisoryClauseIDs.includes(
                 clause.clauseId,
               ),
-              unresolved: clause.sourceUnit?.disposition === '',
+              unresolved: clauseHasUnresolvedSourceUnits(clause),
               'hard-cue': clause.sourceUnit?.hard_cue,
             }"
             @click="focusClause(clause)"
           >
             <header>
-              <div>
-                <span class="clause-label">{{ clause.label }}</span>
-                <small>{{ clause.sectionPath }}</small>
+              <div
+                v-if="
+                  clauseHeadingVisible(clause) ||
+                  clauseSectionPathVisible(clause)
+                "
+              >
+                <span
+                  v-if="clauseHeadingVisible(clause)"
+                  class="clause-label"
+                >
+                  {{ clauseDisplayLabel(clause) }}
+                </span>
+                <small v-if="clauseSectionPathVisible(clause)">
+                  {{ clause.sectionPath }}
+                </small>
               </div>
-              <div class="clause-markers">
+              <div
+                v-if="!isParentChildContext(clause)"
+                class="clause-markers"
+              >
                 <button
                   v-for="candidateID in clause.candidateIDs.filter(
                     (candidateID) => candidateByID.has(candidateID),
@@ -4227,7 +4575,120 @@ function parseDiagnosticLocation(
                 </button>
               </div>
             </header>
-            <p class="charter-clause-text">
+            <details
+              v-if="isParentChildContext(clause)"
+              class="charter-context-members"
+              open
+              @click.stop
+            >
+              <summary>
+                完整条款成员（{{ contextMemberUnits(clause).length }} 个来源单元）
+              </summary>
+              <div class="charter-context-member-list">
+                <article
+                  v-for="unit in contextMemberUnits(clause)"
+                  :key="unit.unit_id"
+                  class="charter-context-member"
+                  :data-unit-id="unit.unit_id"
+                >
+                  <header>
+                    <div>
+                      <span class="clause-label">
+                        {{ contextMemberTitle(unit) }}
+                      </span>
+                      <small class="charter-context-member-path">
+                        {{ unit.source_section }}
+                      </small>
+                    </div>
+                    <div
+                      v-if="
+                        contextMemberCandidateIDs(clause, unit).length
+                      "
+                      class="clause-markers"
+                    >
+                      <button
+                        v-for="candidateID in contextMemberCandidateIDs(
+                          clause,
+                          unit,
+                        )"
+                        :key="candidateID"
+                        type="button"
+                        class="rule-marker"
+                        :class="{
+                          rejected:
+                            candidateByID.get(candidateID)
+                              ?.review_status === 'REJECTED',
+                        }"
+                        @click.stop="focusRuleCard(candidateID)"
+                      >
+                        R{{ candidateNumber(candidateID) }}
+                      </button>
+                    </div>
+                  </header>
+                  <div class="charter-context-member-meta">
+                    <span
+                      class="admin-status charter-context-member-disposition"
+                      :data-tone="
+                        contextMemberDispositionTone(unit)
+                      "
+                    >
+                      {{ contextMemberDispositionLabel(unit) }}
+                    </span>
+                    <button
+                      v-if="reextractableSourceUnits([unit]).length"
+                      type="button"
+                      class="secondary compact-button"
+                      :disabled="busy"
+                      @click.stop="openRuleReextract(clause, unit)"
+                    >
+                      {{ ruleReextractionActionLabel(clause, unit) }}
+                    </button>
+                    <button
+                      v-else-if="unit.disposition === 'UNSUPPORTED'"
+                      type="button"
+                      class="secondary compact-button"
+                      :disabled="busy"
+                      @click.stop="openExceptionResolution(unit)"
+                    >
+                      处理本项异常
+                    </button>
+                  </div>
+                  <p
+                    v-if="unit.failure_code"
+                    class="charter-context-member-failure"
+                  >
+                    {{ extractionFailureSummary(unit) }}
+                  </p>
+                  <details class="charter-context-member-evidence">
+                    <summary>查看原文证据</summary>
+                    <p class="charter-clause-text">
+                      <template
+                        v-for="(segment, segmentIndex) in contextMemberEvidenceSegments(
+                          clause,
+                          unit,
+                        )"
+                        :key="`${unit.unit_id}-evidence-${segmentIndex}`"
+                      >
+                        <mark v-if="segment.highlighted">
+                          {{ segment.text }}
+                        </mark>
+                        <template v-else>
+                          {{ segment.text }}
+                        </template>
+                      </template>
+                    </p>
+                  </details>
+                  <details
+                    v-if="extractionFailureTechnical(unit)"
+                    class="technical-details compact-details"
+                  >
+                    <summary>查看技术原因</summary>
+                    <p>{{ extractionFailureTechnical(unit) }}</p>
+                  </details>
+                </article>
+              </div>
+            </details>
+            <p v-else class="charter-clause-text">
               <template
                 v-for="(segment, index) in clauseEvidenceSegments(clause)"
                 :key="`${clause.clauseId}-${index}`"
@@ -4237,7 +4698,10 @@ function parseDiagnosticLocation(
               </template>
             </p>
             <div
-              v-if="failedSourceUnits(clause).length"
+              v-if="
+                !isParentChildContext(clause) &&
+                failedSourceUnits(clause).length
+              "
               class="charter-source-unit-failure"
             >
               <template
@@ -4309,7 +4773,10 @@ function parseDiagnosticLocation(
             </div>
             <div class="charter-clause-actions">
               <button
-                v-if="exceptionResolutionUnit(clause)"
+                v-if="
+                  !isParentChildContext(clause) &&
+                  exceptionResolutionUnit(clause)
+                "
                 type="button"
                 class="secondary compact-button"
                 :disabled="busy"
@@ -4317,18 +4784,23 @@ function parseDiagnosticLocation(
               >
                 {{ exceptionResolutionActionLabel(clause) }}
               </button>
+              <template v-if="!isParentChildContext(clause)">
+                <button
+                  v-for="unit in ruleReextractionUnits(clause)"
+                  :key="`rule-reextract-${unit.unit_id}`"
+                  type="button"
+                  class="secondary compact-button"
+                  :disabled="busy"
+                  @click.stop="openRuleReextract(clause, unit)"
+                >
+                  {{ ruleReextractionActionLabel(clause, unit) }}
+                </button>
+              </template>
               <button
-                v-for="unit in ruleReextractionUnits(clause)"
-                :key="`rule-reextract-${unit.unit_id}`"
-                type="button"
-                class="secondary compact-button"
-                :disabled="busy"
-                @click.stop="openRuleReextract(clause, unit)"
-              >
-                {{ ruleReextractionActionLabel(clause, unit) }}
-              </button>
-              <button
-                v-if="advisoryReextractionUnits(clause).length"
+                v-if="
+                  !isParentChildContext(clause) &&
+                  advisoryReextractionUnits(clause).length
+                "
                 type="button"
                 class="secondary compact-button"
                 :disabled="busy"
@@ -4671,9 +5143,51 @@ function parseDiagnosticLocation(
                     }}
                   </small>
                 </div>
+                <div
+                  v-else-if="
+                    candidateStructuredScope(candidate).excluded.length
+                  "
+                  class="charter-rule-scope-groups"
+                >
+                  <p>
+                    {{ candidateRulePresentation(candidate).scope }}
+                  </p>
+                  <div class="charter-rule-scope-group">
+                    <span>排除专业</span>
+                    <p>
+                      {{
+                        candidateStructuredScope(candidate).excluded.join(
+                          "、",
+                        )
+                      }}
+                    </p>
+                  </div>
+                </div>
                 <p v-else>
                   {{ candidateRulePresentation(candidate).scope }}
                 </p>
+                <div
+                  v-if="candidateV1ScopeExclusions(candidate).length"
+                  class="charter-rule-v1-exclusions"
+                >
+                  <div
+                    v-for="(exclusion, exclusionIndex) in candidateV1ScopeExclusions(
+                      candidate,
+                    )"
+                    :key="`${candidate.candidate_id}-v1-${exclusionIndex}`"
+                    class="charter-rule-scope-group v1-unsupported"
+                  >
+                    <span>V1 暂不支持</span>
+                    <p>{{ exclusion.major_names.join("、") }}</p>
+                    <small>
+                      {{
+                        v1ScopeExclusionReasonLabel(
+                          exclusion.reason_code,
+                        )
+                      }}
+                    </small>
+                  </div>
+                </div>
                 <small
                   v-if="
                     candidateMajorScopeStatus(candidate) ===
@@ -5278,14 +5792,24 @@ function parseDiagnosticLocation(
                     class="advisory-action-button advisory-ignore-button"
                     :disabled="
                       busy ||
-                      advisory.review_status !== 'PENDING' ||
-                      Boolean(
-                        activeResolutionCaseForAdvisory(advisory.advisory_id),
-                      )
+                      !(
+                        advisory.review_status === 'PENDING' ||
+                        canReclassifyApprovedAdvisoryAsIgnored(advisory)
+                      ) ||
+                      (advisory.review_status === 'PENDING' &&
+                        Boolean(
+                          activeResolutionCaseForAdvisory(
+                            advisory.advisory_id,
+                          ),
+                        ))
                     "
                     @click="openAdvisoryReview(advisory, 'IGNORED')"
                   >
-                    忽略提醒
+                    {{
+                      advisory.review_status === "APPROVED"
+                        ? "改为忽略提醒"
+                        : "忽略提醒"
+                    }}
                   </button>
                   <button
                     type="button"
@@ -5523,7 +6047,9 @@ function parseDiagnosticLocation(
                 advisoryDecision === "APPROVED"
                   ? "确认这条提醒？"
                   : advisoryDecision === "IGNORED"
-                    ? "忽略这条提醒？"
+                    ? advisoryUnderReview.review_status === "APPROVED"
+                      ? "改为忽略这条提醒？"
+                      : "忽略这条提醒？"
                     : "标记这条提醒为错误？"
               }}
             </h2>
@@ -5573,7 +6099,9 @@ function parseDiagnosticLocation(
             <small>
               {{
                 advisoryDecision === "IGNORED"
-                  ? "必填，请说明为什么本次选择不发布这条提醒"
+                  ? advisoryUnderReview.review_status === "APPROVED"
+                    ? "必填，请说明为什么无法绑定计划并改为忽略；关联的计划范围核对会同步关闭"
+                    : "必填，请说明为什么本次选择不发布这条提醒"
                   : "必填，请说明为什么这条提醒不应保留"
               }}
             </small>
@@ -5585,7 +6113,9 @@ function parseDiagnosticLocation(
             aria-describedby="advisory-review-note-help"
             :placeholder="
               advisoryDecision === 'IGNORED'
-                ? '请说明忽略原因；之后仍可在审核记录中追溯。'
+                ? advisoryUnderReview.review_status === 'APPROVED'
+                  ? '请说明为什么无法绑定计划并改为忽略；相关计划和案件变化会保留审计记录。'
+                  : '请说明忽略原因；之后仍可在审核记录中追溯。'
                 : '请说明提醒条件、专业范围或政策依据哪里不准确。'
             "
           />
@@ -5630,7 +6160,9 @@ function parseDiagnosticLocation(
                 : advisoryDecision === "APPROVED"
                   ? "确认提醒"
                   : advisoryDecision === "IGNORED"
-                    ? "确认忽略提醒"
+                    ? advisoryUnderReview.review_status === "APPROVED"
+                      ? "确认改为忽略"
+                      : "确认忽略提醒"
                     : "确认标记错误"
             }}
           </button>

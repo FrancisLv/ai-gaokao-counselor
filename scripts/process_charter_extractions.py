@@ -35,7 +35,6 @@ from charter_rule_extraction import (
     SOURCE_UNIT_EXTRACTION_VERSIONS,
     SOURCE_UNIT_PROMPT_KEY,
     SOURCE_UNIT_PROMPT_VERSION,
-    SOURCE_UNIT_PROMPT_VERSION_V14,
     RULE_EXTRACT_DEFAULT_MAX_OUTPUT_TOKENS,
     SOURCE_UNIT_REEXTRACT_PROMPT_KEY,
     SOURCE_UNIT_REEXTRACT_PROMPT_VERSION,
@@ -73,6 +72,8 @@ from charter_rule_checkpoint import (
 from charter_clause_context import validate_clause_context_input
 from charter_clause_context_contract import (
     CLAUSE_CONTEXT_MAX_INPUT_CHARS_DEFAULT,
+    CLAUSE_CONTEXT_GROUPING_VERSION_V3,
+    clause_context_prompt_version_for,
     clause_context_contract_matches,
     normalize_clause_context_max_input_chars,
     requires_complete_clause_contexts,
@@ -1273,7 +1274,8 @@ def persist_rule_template(
                 source_revision_id, source_chunk_id, source_sha256,
                 rule_key, rule_type, expression,
                 required_profile_fields, reason_code, major_selectors,
-                special_plan_names, academic_unit_names,
+                special_plan_names, v1_scope_exclusions,
+                academic_unit_names,
                 source_scope_basis, source_major_names,
                 excluded_major_selectors, all_majors_explicit,
                 source_scope_evidence,
@@ -1282,7 +1284,7 @@ def persist_rule_template(
                 created_by
             ) VALUES (
                 %s, %s, %s, %s::uuid, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                 %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (template_id) DO NOTHING
@@ -1301,6 +1303,7 @@ def persist_rule_template(
                 template["reason_code"],
                 template["major_names"],
                 template.get("special_plan_names") or [],
+                Jsonb(template.get("v1_scope_exclusions") or []),
                 template.get("academic_unit_names") or [],
                 template.get(
                     "source_scope_basis",
@@ -2295,7 +2298,9 @@ def process_charter_batch(
         (
             prompt_version
             or (
-                SOURCE_UNIT_PROMPT_VERSION_V14
+                clause_context_prompt_version_for(
+                    selected_extraction.extraction_version
+                )
                 if uses_complete_clause_contexts
                 else SOURCE_UNIT_PROMPT_VERSION
             )
@@ -2321,6 +2326,7 @@ def process_charter_batch(
         clause_context_contract_matches(
             prompt_version=resolved_prompt_version,
             schema_key=resolved_schema_key,
+            extraction_version=selected_extraction.extraction_version,
         )
     ):
         raise ValueError(
@@ -3070,6 +3076,7 @@ def load_rule_set_templates(
                template.required_profile_fields, template.reason_code,
                template.major_selectors, template.special_plan_names,
                template.academic_unit_names,
+               template.v1_scope_exclusions,
                template.source_scope_basis, template.source_major_names,
                template.excluded_major_selectors,
                template.all_majors_explicit,
@@ -3101,6 +3108,9 @@ def load_rule_set_templates(
             ),
             "academic_unit_names": list(
                 row["academic_unit_names"]
+            ),
+            "v1_scope_exclusions": list(
+                row["v1_scope_exclusions"] or []
             ),
             "source_scope_basis": str(row["source_scope_basis"] or ""),
             "source_major_names": list(row["source_major_names"]),
@@ -4503,6 +4513,122 @@ def load_reextraction_clause_contexts(
     )
 
 
+def reextraction_context_candidates_from_rows(
+    rows: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
+    *,
+    units: tuple[RuleSourceUnit, ...],
+    member_unit_ids: set[str],
+) -> tuple[dict[str, Any], ...]:
+    units_by_id = {unit.unit_id: unit for unit in units}
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        unit_id = str(row.get("mapped_unit_id") or "")
+        unit = units_by_id.get(unit_id)
+        normalized_rule = row.get("normalized_rule")
+        if (
+            unit is None
+            or unit_id not in member_unit_ids
+            or not isinstance(normalized_rule, Mapping)
+            or str(row.get("source_text") or "") != unit.text
+            or str(row.get("source_sha256") or "").strip()
+            != unit.text_sha256
+        ):
+            continue
+        candidate_id = str(row.get("candidate_id") or "")
+        identity = (unit_id, candidate_id)
+        if not candidate_id or identity in seen:
+            continue
+        seen.add(identity)
+        candidates.append(
+            {
+                "candidate_id": candidate_id,
+                "doc_id": row.get("doc_id"),
+                "chunk_id": row.get("chunk_id"),
+                "source_unit_id": unit_id,
+                "source_section": (
+                    str(row.get("source_section") or "")
+                    or unit.source_section
+                ),
+                "source_text": unit.text,
+                "source_sha256": unit.text_sha256,
+                "clause_classification": str(
+                    row.get("clause_classification") or ""
+                ),
+                "normalized_rule": copy.deepcopy(
+                    dict(normalized_rule)
+                ),
+                "compile_status": str(
+                    row.get("compile_status") or ""
+                ),
+                "compile_reason": str(
+                    row.get("compile_reason") or ""
+                ),
+                "requires_manual_review": bool(
+                    row.get("requires_manual_review")
+                ),
+            }
+        )
+    return tuple(candidates)
+
+
+def load_reextraction_context_candidates(
+    conn,
+    *,
+    job: Mapping[str, Any],
+    unit_set: RuleSourceUnitSet,
+    frozen_contexts: tuple[RuleModelClauseContextInput, ...],
+    excluded_unit_ids: tuple[str, ...] = (),
+) -> tuple[dict[str, Any], ...]:
+    excluded = set(excluded_unit_ids)
+    member_unit_ids = {
+        str(member.unit_id)
+        for context in frozen_contexts
+        if str(
+            getattr(context, "grouping_version", "") or ""
+        )
+        == CLAUSE_CONTEXT_GROUPING_VERSION_V3
+        for member in context.members
+        if str(member.unit_id) not in excluded
+    }
+    if not member_unit_ids:
+        return ()
+    rows = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT mapped.unit_id AS mapped_unit_id,
+                   candidate.candidate_id::text AS candidate_id,
+                   candidate.doc_id, candidate.chunk_id,
+                   candidate.source_section, candidate.source_text,
+                   candidate.source_sha256,
+                   candidate.clause_classification,
+                   candidate.normalized_rule,
+                   candidate.compile_status,
+                   candidate.compile_reason,
+                   candidate.requires_manual_review
+            FROM rule_source_unit_candidate mapped
+            JOIN rule_extraction_candidate candidate
+              ON candidate.candidate_id = mapped.candidate_id
+            WHERE mapped.batch_id = %s::uuid
+              AND mapped.active
+              AND mapped.unit_id = ANY(%s::text[])
+              AND candidate.normalized_rule IS NOT NULL
+            ORDER BY mapped.unit_id, candidate.candidate_id
+            """,
+            (
+                str(job["batch_id"]),
+                sorted(member_unit_ids),
+            ),
+        ).fetchall()
+    ]
+    return reextraction_context_candidates_from_rows(
+        rows,
+        units=unit_set.units,
+        member_unit_ids=member_unit_ids,
+    )
+
+
 def resolve_source_unit_reextraction(extraction_version: str):
     selected = resolve_extraction_version(
         str(extraction_version or SOURCE_UNIT_EXTRACTION_VERSION_V3)
@@ -4695,7 +4821,17 @@ def process_source_unit_reextraction(
 
     province_adapter = None
     binding_deferred_reason = ""
+    frozen_context_candidates: tuple[dict[str, Any], ...] = ()
     with psycopg.connect(args.dsn, row_factory=dict_row) as conn:
+        frozen_context_candidates = (
+            load_reextraction_context_candidates(
+                conn,
+                job=job,
+                unit_set=unit_set,
+                frozen_contexts=frozen_clause_contexts,
+                excluded_unit_ids=mutable_requested_unit_ids,
+            )
+        )
         shared_policy_catalog = load_active_shared_policy_catalog(conn)
         profile_fields = load_profile_fields(
             conn,
@@ -4793,6 +4929,9 @@ def process_source_unit_reextraction(
             hard_cue_inventory=cue_inventory,
             unit_ids=mutable_requested_unit_ids,
             frozen_clause_contexts=frozen_clause_contexts,
+            frozen_clause_context_candidates=(
+                frozen_context_candidates
+            ),
             shared_policy_catalog=shared_policy_catalog,
         )
     )

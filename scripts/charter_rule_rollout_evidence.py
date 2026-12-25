@@ -5,13 +5,18 @@ import re
 from typing import Any, Mapping
 
 from canonical_json import jsonable, sha256_json
-from charter_clause_context_shadow import (
-    BASELINE_EXTRACTION_VERSION,
+from charter_clause_context_shadow_contract import (
     SHADOW_COVERAGE_CATEGORIES,
     SHADOW_REPORT_VERSION,
+    SHADOW_REPORT_VERSIONS,
+    shadow_report_version_for,
+    validate_shadow_report_contract,
 )
 from charter_clause_context_contract import (
+    COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS,
+    SOURCE_UNIT_EXTRACTION_VERSION_V6,
     SOURCE_UNIT_EXTRACTION_VERSION_V5,
+    clause_context_grouping_version_for,
 )
 
 
@@ -20,6 +25,24 @@ _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 
 def _sha256_json(value: Any) -> str:
     return sha256_json(jsonable(value))
+
+
+def valid_clause_context_audit(value: Any) -> bool:
+    audit = value if isinstance(value, Mapping) else {}
+    context_count = int(audit.get("context_count") or 0)
+    source_unit_count = int(audit.get("source_unit_count") or 0)
+    covered_unit_count = int(
+        audit.get("covered_unit_count") or 0
+    )
+    return (
+        audit.get("mapping_available") is True
+        and audit.get("valid") is True
+        and context_count > 0
+        and source_unit_count > 0
+        and covered_unit_count == source_unit_count
+        and not audit.get("uncovered_unit_ids")
+        and not audit.get("duplicate_assignment_unit_ids")
+    )
 
 
 def verify_persisted_eval_attestation(
@@ -152,7 +175,7 @@ def verify_persisted_shadow_attestation(
             row.get("critical_diff_dispositions") or ()
         ),
     }
-    if report.get("report_version") != SHADOW_REPORT_VERSION:
+    if report.get("report_version") not in SHADOW_REPORT_VERSIONS:
         return result
 
     snapshot = str(row.get("source_snapshot_sha256") or "")
@@ -164,26 +187,12 @@ def verify_persisted_shadow_attestation(
         raise ValueError(
             "CHARTER_RULE_SHADOW_ATTESTATION_SOURCE_MISMATCH"
         )
-    if (
-        str(row.get("model_mode") or "")
-        != str(report.get("model_mode") or "")
+    if str(row.get("model_mode") or "") != str(
+        report.get("model_mode") or ""
     ):
         raise ValueError(
             "CHARTER_RULE_SHADOW_ATTESTATION_MODEL_MISMATCH"
         )
-    if not _HEX_64.fullmatch(
-        str(report.get("diff_sha256") or "")
-    ):
-        raise ValueError(
-            "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_HASH_INVALID"
-        )
-    if (
-        str(report.get("baseline_version") or "")
-        != BASELINE_EXTRACTION_VERSION
-        or str(report.get("shadow_version") or "")
-        != SOURCE_UNIT_EXTRACTION_VERSION_V5
-    ):
-        raise ValueError("CHARTER_RULE_SHADOW_ATTESTATION_VERSION_INVALID")
     report_dispositions = list(
         report.get("critical_diff_dispositions") or ()
     )
@@ -193,53 +202,15 @@ def verify_persisted_shadow_attestation(
         raise ValueError(
             "CHARTER_RULE_SHADOW_ATTESTATION_DISPOSITIONS_MISMATCH"
         )
+    validate_shadow_report_contract(
+        report,
+        require_signed=(
+            str(row.get("review_status") or "") == "PASS"
+        ),
+        enforce_quality_gates=False,
+        error_prefix="CHARTER_RULE_SHADOW_ATTESTATION",
+    )
     critical_diffs = list(report.get("critical_diffs") or ())
-    critical_ids = {
-        str(item.get("diff_id") or "")
-        for item in critical_diffs
-        if isinstance(item, Mapping)
-    }
-    if (
-        len(critical_ids) != len(critical_diffs)
-        or "" in critical_ids
-        or int(report.get("critical_diff_count") or -1)
-        != len(critical_diffs)
-    ):
-        raise ValueError(
-            "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_SET_INVALID"
-        )
-    if str(row.get("review_status") or "") == "PASS":
-        if str(report.get("review_status") or "") != "PASS":
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEW_NOT_SIGNED"
-            )
-        if not str(report.get("reviewed_by") or "").strip():
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEWER_MISSING"
-            )
-        if any(
-            not isinstance(item, Mapping)
-            or not str(item.get("note") or "").strip()
-            or not str(item.get("reviewed_by") or "").strip()
-            for item in report_dispositions
-        ):
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_ATTESTATION_REVIEW_METADATA_MISSING"
-            )
-        disposition_ids = {
-            str(item.get("diff_id") or "")
-            for item in report_dispositions
-            if isinstance(item, Mapping)
-            and str(item.get("decision") or "").upper()
-            in {"ACCEPTED", "RESOLVED"}
-        }
-        if (
-            len(report_dispositions) != len(critical_ids)
-            or disposition_ids != critical_ids
-        ):
-            raise ValueError(
-                "CHARTER_RULE_SHADOW_ATTESTATION_DIFF_UNREVIEWED"
-            )
     result.update(
         {
             "shadow_report_version": str(
@@ -250,6 +221,27 @@ def verify_persisted_shadow_attestation(
             ),
             "shadow_extraction_version": str(
                 report.get("shadow_version") or ""
+            ),
+            "shadow_baseline_clause_context_grouping_version": str(
+                report.get(
+                    "baseline_clause_context_grouping_version"
+                )
+                or ""
+            ),
+            "shadow_clause_context_grouping_version": str(
+                report.get(
+                    "shadow_clause_context_grouping_version"
+                )
+                or ""
+            ),
+            "shadow_baseline_prompt_version": str(
+                report.get("baseline_prompt_version") or ""
+            ),
+            "shadow_baseline_schema_key": str(
+                report.get("baseline_schema_key") or ""
+            ),
+            "shadow_baseline_schema_version": str(
+                report.get("baseline_schema_version") or ""
             ),
             "shadow_prompt_version": str(
                 report.get("shadow_prompt_version") or ""
@@ -271,6 +263,30 @@ def verify_persisted_shadow_attestation(
             ),
             "shadow_quality_mode": str(
                 report.get("quality_mode") or ""
+            ),
+            "shadow_baseline_main_model_ids": list(
+                report.get("baseline_main_model_ids") or ()
+            ),
+            "shadow_main_model_ids": list(
+                report.get("shadow_main_model_ids") or ()
+            ),
+            "shadow_baseline_prefilter_model_ids": list(
+                report.get("baseline_prefilter_model_ids") or ()
+            ),
+            "shadow_prefilter_model_ids": list(
+                report.get("shadow_prefilter_model_ids") or ()
+            ),
+            "shadow_baseline_config_release_id": str(
+                report.get("baseline_config_release_id") or ""
+            ),
+            "shadow_config_release_id": str(
+                report.get("shadow_config_release_id") or ""
+            ),
+            "shadow_clause_context_max_input_chars": int(
+                report.get(
+                    "shadow_clause_context_max_input_chars"
+                )
+                or 0
             ),
             "shadow_baseline_status": str(
                 report.get("baseline_status") or ""
@@ -295,6 +311,16 @@ def verify_persisted_shadow_attestation(
                 )
                 else {}
             ),
+            "shadow_baseline_clause_context_audit": dict(
+                report.get("baseline_clause_context_audit")
+                if isinstance(
+                    report.get(
+                        "baseline_clause_context_audit"
+                    ),
+                    Mapping,
+                )
+                else {}
+            ),
             "shadow_failure_count": int(
                 (report.get("metrics") or {}).get("failure_count")
                 or 0
@@ -315,6 +341,7 @@ def verify_persisted_prefilter_evidence(
     prompt_version: str,
     schema_version: str,
     route_version: str,
+    extraction_version: str = "",
 ) -> dict[str, Any]:
     blockers: list[str] = []
     eval_row = conn.execute(
@@ -441,6 +468,46 @@ def verify_persisted_prefilter_evidence(
         identity = {}
         prefilter_metrics = {}
 
+    resolved_extraction_version = str(
+        extraction_version or ""
+    ).strip()
+    requires_context_extraction = (
+        str(prompt_version or "") == "v5"
+        and str(schema_version or "") == "v2"
+    )
+    if eval_evidence and (
+        resolved_extraction_version or requires_context_extraction
+    ):
+        dataset_identity = eval_evidence.get("dataset_identity")
+        dataset_identity = (
+            dataset_identity
+            if isinstance(dataset_identity, Mapping)
+            else {}
+        )
+        extraction_versions = [
+            str(value)
+            for value in dataset_identity.get(
+                "extraction_versions"
+            )
+            or ()
+            if str(value).strip()
+        ]
+        if resolved_extraction_version:
+            if extraction_versions != [resolved_extraction_version]:
+                blockers.append(
+                    "PREFILTER_EVAL_EXTRACTION_VERSION_MISMATCH"
+                )
+        elif (
+            len(extraction_versions) == 1
+            and extraction_versions[0]
+            in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
+        ):
+            resolved_extraction_version = extraction_versions[0]
+        else:
+            blockers.append(
+                "PREFILTER_EVAL_EXTRACTION_VERSION_MISMATCH"
+            )
+
     if shadow_evidence:
         if shadow_evidence.get("shadow_review_status") != "PASS":
             blockers.append("PREFILTER_SHADOW_NOT_CONSISTENT")
@@ -459,11 +526,33 @@ def verify_persisted_prefilter_evidence(
             str(prompt_version or "") == "v5"
             and str(schema_version or "") == "v2"
         ):
+            expected_shadow_version = resolved_extraction_version
             if (
                 shadow_evidence.get("shadow_report_version")
-                != SHADOW_REPORT_VERSION
+                != shadow_report_version_for(
+                    expected_shadow_version
+                )
                 or shadow_evidence.get("shadow_extraction_version")
-                != SOURCE_UNIT_EXTRACTION_VERSION_V5
+                != expected_shadow_version
+            ):
+                blockers.append("PREFILTER_SHADOW_VERSION_MISMATCH")
+            if (
+                expected_shadow_version
+                == SOURCE_UNIT_EXTRACTION_VERSION_V6
+                and (
+                    shadow_evidence.get(
+                        "shadow_baseline_version"
+                    )
+                    != SOURCE_UNIT_EXTRACTION_VERSION_V5
+                    or shadow_evidence.get(
+                        "shadow_baseline_clause_context_grouping_version"
+                    )
+                    != "complete-clause-context-v2"
+                    or shadow_evidence.get(
+                        "shadow_clause_context_grouping_version"
+                    )
+                    != "complete-clause-context-v3"
+                )
             ):
                 blockers.append("PREFILTER_SHADOW_VERSION_MISMATCH")
             if (
@@ -513,23 +602,18 @@ def verify_persisted_prefilter_evidence(
                 blockers.append(
                     "PREFILTER_SHADOW_EXTRACTION_FAILED"
                 )
-            if eval_evidence:
-                identity = eval_evidence.get("dataset_identity")
-                if not isinstance(identity, Mapping):
-                    identity = {}
-                extraction_versions = [
-                    str(value)
-                    for value in identity.get(
-                        "extraction_versions"
+            if (
+                expected_shadow_version
+                == SOURCE_UNIT_EXTRACTION_VERSION_V6
+                and not valid_clause_context_audit(
+                    shadow_evidence.get(
+                        "shadow_baseline_clause_context_audit"
                     )
-                    or ()
-                ]
-                if SOURCE_UNIT_EXTRACTION_VERSION_V5 not in (
-                    extraction_versions
-                ):
-                    blockers.append(
-                        "PREFILTER_EVAL_EXTRACTION_VERSION_MISMATCH"
-                    )
+                )
+            ):
+                blockers.append(
+                    "PREFILTER_SHADOW_BASELINE_AUDIT_INVALID"
+                )
 
     snapshot = str(shadow_value.get("source_snapshot_sha256") or "")
     if not _HEX_64.fullmatch(snapshot):
@@ -551,6 +635,15 @@ def verify_persisted_prefilter_evidence(
             "prompt_version": prompt_version,
             "schema_version": schema_version,
             "route_version": route_version,
+            "extraction_version": resolved_extraction_version,
+            "clause_context_grouping_version": (
+                clause_context_grouping_version_for(
+                    resolved_extraction_version
+                )
+                if resolved_extraction_version
+                in COMPLETE_CLAUSE_CONTEXT_EXTRACTION_VERSIONS
+                else ""
+            ),
             "eval_evidence": eval_evidence,
             "shadow_evidence": shadow_evidence,
             "prefilter_identity": dict(identity),

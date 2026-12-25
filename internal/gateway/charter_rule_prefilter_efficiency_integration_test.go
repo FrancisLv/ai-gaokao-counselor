@@ -399,7 +399,7 @@ func seedPrefilterEfficiencyReview(
 				groupingVersion := ""
 				var contextTextSHA256 any
 				if observation.contextID != "" {
-					groupingVersion = "complete-clause-context-v1"
+					groupingVersion = "complete-clause-context-v2"
 					contextTextSHA256 = strings.Repeat("e", 64)
 				}
 				if _, err := pool.Exec(ctx, `

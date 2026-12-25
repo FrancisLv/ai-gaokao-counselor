@@ -31,6 +31,33 @@ class CharterRuleAdmissionTimingTests(unittest.TestCase):
         self.assertEqual(notice.scope_basis, "ALL_MAJORS_EXPLICIT")
         self.assertEqual(notice.major_names, ())
 
+    def test_all_majors_english_public_course_is_all_major_advisory(
+        self,
+    ) -> None:
+        notice = timing.detect_post_admission_language_notice(
+            "我校各专业（类）不限制语种，但只开设英语公共课。",
+            include_all_majors_public_course=True,
+        )
+
+        self.assertIsNotNone(notice)
+        assert notice is not None
+        self.assertEqual(notice.scope_basis, "ALL_MAJORS_EXPLICIT")
+        self.assertEqual(notice.major_names, ())
+
+    def test_post_admission_english_teaching_is_all_major_advisory(
+        self,
+    ) -> None:
+        notice = timing.detect_post_admission_language_notice(
+            "为了便于组织教学，考生入学后外语公共课及相关专业课程"
+            "将全部采用英语教学，请非英语语种考生慎报。",
+            include_all_majors_public_course=True,
+        )
+
+        self.assertIsNotNone(notice)
+        assert notice is not None
+        self.assertEqual(notice.scope_basis, "ALL_MAJORS_EXPLICIT")
+        self.assertEqual(notice.major_names, ())
+
     def test_admission_stage_language_limit_is_not_downgraded(
         self,
     ) -> None:

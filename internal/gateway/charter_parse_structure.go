@@ -427,6 +427,7 @@ func annotateConventionalNumberedBlocks(
 	blocks []CharterStructureBlock,
 ) {
 	sectionPath := []string{}
+	subsectionPath := []string{}
 	articleLabel := ""
 	inAppendix := false
 
@@ -441,6 +442,7 @@ func annotateConventionalNumberedBlocks(
 		); isAppendix {
 			inAppendix = true
 			sectionPath = []string{appendixLabel}
+			subsectionPath = nil
 			articleLabel = ""
 			block.SectionPath = append([]string(nil), sectionPath...)
 			block.ArticleLabel = ""
@@ -457,9 +459,36 @@ func annotateConventionalNumberedBlocks(
 		}
 		marker, hasMarker := parseCharterNumberedMarker(text)
 		if hasMarker && marker.style == charterNumberStyleChinese {
-			sectionPath = []string{text}
+			sectionPath = []string{
+				charterConventionalSectionLabel(text, marker),
+			}
+			subsectionPath = nil
 			articleLabel = ""
 			block.SectionPath = append([]string(nil), sectionPath...)
+			block.ArticleLabel = ""
+			block.Role = charterConventionalSectionRole(
+				blocks,
+				index,
+				marker.remainder,
+			)
+			continue
+		}
+		if hasMarker &&
+			marker.style == charterNumberStyleParenChinese &&
+			charterConventionalParenthesizedSubsection(
+				blocks,
+				index,
+				marker,
+				articleLabel,
+			) {
+			subsectionPath = []string{
+				charterConventionalSectionLabel(text, marker),
+			}
+			articleLabel = ""
+			block.SectionPath = append(
+				append([]string(nil), sectionPath...),
+				subsectionPath...,
+			)
 			block.ArticleLabel = ""
 			block.Role = charterConventionalSectionRole(
 				blocks,
@@ -474,14 +503,20 @@ func annotateConventionalNumberedBlocks(
 				marker.remainder,
 			)
 			block.SectionPath = append(
-				append([]string(nil), sectionPath...),
+				append(
+					append([]string(nil), sectionPath...),
+					subsectionPath...,
+				),
 				articleLabel,
 			)
 			block.ArticleLabel = articleLabel
 			block.Role = "BODY"
 			continue
 		}
-		block.SectionPath = append([]string(nil), sectionPath...)
+		block.SectionPath = append(
+			append([]string(nil), sectionPath...),
+			subsectionPath...,
+		)
 		if articleLabel != "" {
 			block.SectionPath = append(
 				block.SectionPath,
@@ -491,6 +526,50 @@ func annotateConventionalNumberedBlocks(
 		block.ArticleLabel = articleLabel
 		block.Role = "BODY"
 	}
+}
+
+func charterConventionalSectionLabel(
+	text string,
+	marker charterNumberedMarker,
+) string {
+	trimmed := strings.TrimSpace(text)
+	remainder := strings.TrimSpace(marker.remainder)
+	if colon := strings.IndexAny(remainder, "：:"); colon >= 0 {
+		heading := strings.TrimSpace(remainder[:colon])
+		if heading != "" {
+			return strings.TrimSpace(marker.marker + heading)
+		}
+	}
+	return trimmed
+}
+
+func charterConventionalParenthesizedSubsection(
+	blocks []CharterStructureBlock,
+	index int,
+	marker charterNumberedMarker,
+	articleLabel string,
+) bool {
+	if marker.style != charterNumberStyleParenChinese ||
+		strings.TrimSpace(marker.remainder) == "" {
+		return false
+	}
+	if strings.TrimSpace(articleLabel) == "" {
+		return true
+	}
+	if !charterLooksLikeArticleTitle(marker.remainder) {
+		return false
+	}
+	for nextIndex := index + 1; nextIndex < len(blocks); nextIndex++ {
+		next := strings.TrimSpace(blocks[nextIndex].Text)
+		if next == "" {
+			continue
+		}
+		nextMarker, ok := parseCharterNumberedMarker(next)
+		return ok &&
+			nextMarker.style == charterNumberStyleArabic &&
+			nextMarker.ordinal == 1
+	}
+	return false
 }
 
 func charterConventionalSectionRole(
@@ -510,12 +589,16 @@ func charterConventionalSectionRole(
 		strings.ContainsAny(trimmed, "。；;！？!?") {
 		return "BODY"
 	}
-	if index+1 < len(blocks) {
-		next := strings.TrimSpace(blocks[index+1].Text)
-		marker, ok := parseCharterNumberedMarker(next)
-		if ok && marker.style == charterNumberStyleArabic {
-			return "CONTEXT"
+	for nextIndex := index + 1; nextIndex < len(blocks); nextIndex++ {
+		next := strings.TrimSpace(blocks[nextIndex].Text)
+		if next == "" {
+			continue
 		}
+		marker, ok := parseCharterNumberedMarker(next)
+		if ok && marker.style == charterNumberStyleChinese {
+			return "BODY"
+		}
+		return "CONTEXT"
 	}
 	return "BODY"
 }

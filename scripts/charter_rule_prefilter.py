@@ -536,6 +536,7 @@ def _resolve_prefilter_activation_evidence(
     schema_version: str,
     route_version: str,
     hard_cue_inventory_version: str = "",
+    extraction_version: str = "",
 ) -> tuple[list[str], _PrefilterActivationEvidence | None]:
     resolved_attestation_id = attestation_id.strip()
     if not resolved_attestation_id:
@@ -586,6 +587,7 @@ def _resolve_prefilter_activation_evidence(
             prompt_version=prompt_version,
             schema_version=schema_version,
             route_version=route_version,
+            extraction_version=extraction_version,
         )
         blockers.extend(verification["blockers"])
         data = verification["data"]
@@ -864,6 +866,7 @@ def validate_prefilter_policy_activation(
     schema_version: str = RULE_PREFILTER_SCHEMA_VERSION,
     route_version: str = RULE_PREFILTER_ROUTE_VERSION,
     hard_cue_inventory_version: str = "",
+    extraction_version: str = "",
 ) -> dict[str, Any]:
     mode = validate_prefilter_mode(prefilter_mode)
     if mode != PREFILTER_MODE_ENABLED:
@@ -892,6 +895,7 @@ def validate_prefilter_policy_activation(
             hard_cue_inventory_version=(
                 hard_cue_inventory_version
             ),
+            extraction_version=extraction_version,
         )
     return {
         "status": "PASS" if not blockers else "BLOCKED",

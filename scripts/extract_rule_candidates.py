@@ -33,7 +33,7 @@ from charter_rule_requirements import (
 )
 from charter_rule_extraction_concurrency import validate_batch_concurrency
 from charter_clause_context_contract import (
-    CLAUSE_CONTEXT_PROMPT_VERSION,
+    CLAUSE_CONTEXT_PROMPT_VERSIONS,
     clause_context_fallback_metadata,
 )
 
@@ -374,7 +374,7 @@ def extract_source_units(
     }
     if (
         clause_contexts
-        or request.prompt_version == CLAUSE_CONTEXT_PROMPT_VERSION
+        or request.prompt_version in CLAUSE_CONTEXT_PROMPT_VERSIONS
     ):
         def serialize_context(context):
             payload = {

@@ -6,6 +6,10 @@ import sys
 import unittest
 from pathlib import Path
 
+from charter_clause_context_shadow_contract import (
+    shadow_report_contract_blockers,
+)
+
 
 SCRIPT = Path(__file__).resolve().parents[1] / "charter_clause_context_shadow.py"
 SPEC = importlib.util.spec_from_file_location(
@@ -59,17 +63,26 @@ def _snapshot(
         "status": "REVIEW_READY",
         "extraction_version": extraction_version,
         "prompt_version": (
-            "v14"
+            "v15"
+            if extraction_version == "source-unit-v6"
+            else "v14"
             if extraction_version == "source-unit-v5"
             else "v13"
         ),
         "schema_key": (
             "m8_rule_extract_units_v9"
-            if extraction_version == "source-unit-v5"
+            if extraction_version
+            in {"source-unit-v5", "source-unit-v6"}
             else "m8_rule_extract_units_v8"
         ),
         "schema_version": "v1",
+        "config_release_id": "rel-test",
+        "batch_model_id": "deepseek-flash",
+        "main_model_ids": ["deepseek-flash"],
+        "prefilter_model_ids": [],
+        "clause_context_max_input_chars": 12000,
         "model_mode": "REAL_MODEL",
+        "quality_mode": "REAL_MODEL",
         "source_snapshot_sha256": "a" * 64,
         "source_units": units,
         "rules": rules,
@@ -119,6 +132,12 @@ def _rule(quote: str = "英语专业限招英语语种考生。") -> dict:
         "rule_type": "SUBJECT_REQUIREMENT",
         "scope_basis": "NAMED_MAJORS",
         "major_names": ["英语"],
+        "major_scope_items": [
+            {
+                "relation": "DIRECT",
+                "source_name": "英语",
+            }
+        ],
         "special_plan_names": [],
         "academic_unit_names": [],
         "applicable_provinces": [],
@@ -159,6 +178,9 @@ class CharterClauseContextShadowTests(unittest.TestCase):
                 "estimated_no_prefilter_main_cost_micro_usd": 180,
             }
         )
+        baseline["metrics"]["prefilter_call_count"] = 1
+        baseline["prefilter_model_ids"] = ["deepseek-flash"]
+        shadow["prefilter_model_ids"] = ["deepseek-flash"]
 
         report = MODULE.build_clause_context_shadow_report(
             baseline=baseline,
@@ -184,6 +206,307 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         self.assertEqual(metrics["actual_cost_micro_usd"], 140)
         self.assertEqual(metrics["estimated_net_saving_micro_usd"], 40)
         self.assertEqual(len(report["diff_sha256"]), 64)
+        self.assertEqual(report["baseline_config_release_id"], "rel-test")
+        self.assertEqual(report["shadow_config_release_id"], "rel-test")
+        self.assertEqual(
+            report["baseline_main_model_ids"],
+            ["deepseek-flash"],
+        )
+        self.assertEqual(
+            report["shadow_main_model_ids"],
+            ["deepseek-flash"],
+        )
+
+    def test_compares_v5_v2_with_v6_v3_context_membership(self) -> None:
+        texts = (
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.轻度色觉异常（俗称色弱）不能录取的专业：化学类、生物科学类。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业：除同轻度色觉异常外，还包括地理科学。",
+            "3.不能准确识别颜色者不能录取的专业：除同轻度色觉异常、色觉异常II度两类列出专业外，还包括计算机科学与技术。",
+        )
+        source_units = [
+            {
+                "unit_id": f"rsu_context_{index}",
+                "doc_id": "charter:context-doc",
+                "text": text,
+                "unit_type": "ARTICLE" if index else "PARAGRAPH",
+                "source_section": (
+                    "十、体检要求 > （二）患有下列疾病者"
+                    if index == 0
+                    else f"十、体检要求 > （二）患有下列疾病者 > {index}."
+                ),
+                "disposition": "RULE",
+                "failure_code": "",
+            }
+            for index, text in enumerate(texts)
+        ]
+        baseline_contexts = [
+            {
+                "context_id": "rcc_" + str(index) * 24,
+                "grouping_version": "complete-clause-context-v2",
+                "grouping_basis": "SINGLETON",
+                "members": [{"unit_id": unit["unit_id"]}],
+            }
+            for index, unit in enumerate(source_units, start=1)
+        ]
+        shadow_contexts = [
+            {
+                "context_id": "rcc_" + "9" * 24,
+                "grouping_version": "complete-clause-context-v3",
+                "grouping_basis": "PARENT_CHILD_ITEMS",
+                "members": [
+                    {"unit_id": unit["unit_id"]}
+                    for unit in source_units
+                ],
+            }
+        ]
+        baseline = _snapshot(
+            batch_id="00000000-0000-0000-0000-000000000001",
+            extraction_version="source-unit-v5",
+            rules=[_rule()],
+            source_units=source_units,
+            clause_contexts=baseline_contexts,
+        )
+        shadow = _snapshot(
+            batch_id="00000000-0000-0000-0000-000000000002",
+            extraction_version="source-unit-v6",
+            rules=[_rule()],
+            source_units=source_units,
+            clause_contexts=shadow_contexts,
+        )
+        shadow["checkpoints"]["fallback_context_ids"] = [
+            "rcc_" + "f" * 24
+        ]
+        shadow["checkpoints"]["fallback_contexts"] = [
+            {
+                "context_id": "rcc_" + "f" * 24,
+                "fallback_reason": "CONTEXT_SIZE_FALLBACK",
+            }
+        ]
+        for snapshot in (baseline, shadow):
+            snapshot["source_units"][1]["disposition"] = "UNSUPPORTED"
+            snapshot["source_units"][1][
+                "failure_code"
+            ] = "RULE_MODEL_UNSUPPORTED"
+            snapshot["coverage"]["units"][
+                "rsu_context_1"
+            ].update(
+                {
+                    "disposition": "UNSUPPORTED",
+                    "failure_code": "RULE_MODEL_UNSUPPORTED",
+                }
+            )
+
+        report = MODULE.build_clause_context_shadow_report(
+            baseline=baseline,
+            shadow=shadow,
+        )
+
+        self.assertEqual(
+            report["report_version"],
+            "complete-clause-context-shadow-v2",
+        )
+        self.assertEqual(report["baseline_version"], "source-unit-v5")
+        self.assertEqual(report["shadow_version"], "source-unit-v6")
+        self.assertEqual(
+            report["baseline_clause_context_grouping_version"],
+            "complete-clause-context-v2",
+        )
+        self.assertEqual(
+            report["shadow_clause_context_grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertTrue(report["clause_context_audit"]["valid"])
+        self.assertTrue(
+            report["baseline_clause_context_audit"]["valid"]
+        )
+        self.assertEqual(
+            report["clause_context_audit"]["contexts"][0][
+                "member_unit_ids"
+            ],
+            [f"rsu_context_{index}" for index in range(4)],
+        )
+        changes = report["diff"]["context_mapping_changes"]
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(
+            changes[0]["reason"],
+            "CONTEXT_COUNT_CHANGED",
+        )
+        self.assertEqual(
+            changes[0]["baseline_context_ids"],
+            [context["context_id"] for context in baseline_contexts],
+        )
+        self.assertEqual(
+            changes[0]["shadow_context_ids"],
+            [shadow_contexts[0]["context_id"]],
+        )
+        self.assertEqual(
+            changes[0]["baseline_member_unit_ids"],
+            [f"rsu_context_{index}" for index in range(4)],
+        )
+        self.assertEqual(
+            changes[0]["shadow_member_unit_ids"],
+            [f"rsu_context_{index}" for index in range(4)],
+        )
+        self.assertIn(
+            "CONTEXT_MEMBERSHIP_CHANGED",
+            {
+                item["kind"] for item in report["critical_diffs"]
+            },
+        )
+        self.assertEqual(
+            report["metrics"]["size_fallback_count"],
+            1,
+        )
+        self.assertEqual(
+            report["metrics"]["failure_count"],
+            1,
+        )
+        self.assertEqual(
+            [
+                item["unit_id"]
+                for item in report["shadow_failure_units"]
+            ],
+            ["rsu_context_1"],
+        )
+        self.assertEqual(
+            len(report["shadow_source_unit_coverage"]),
+            4,
+        )
+        self.assertEqual(
+            len(report["shadow_rule_inventory"]),
+            1,
+        )
+        inventory_rule = report["shadow_rule_inventory"][0]
+        self.assertEqual(
+            inventory_rule["major_names"],
+            ["英语"],
+        )
+        self.assertTrue(inventory_rule["evidence"])
+        self.assertTrue(inventory_rule["major_scope_items"])
+        self.assertEqual(
+            shadow_report_contract_blockers(
+                report,
+                enforce_quality_gates=False,
+            ),
+            [],
+        )
+
+    def test_rejects_mismatched_model_or_config_release(self) -> None:
+        baseline = _snapshot(
+            batch_id="00000000-0000-0000-0000-000000000001",
+            extraction_version="source-unit-v4",
+            rules=[_rule()],
+        )
+        shadow = _snapshot(
+            batch_id="00000000-0000-0000-0000-000000000002",
+            extraction_version="source-unit-v5",
+            rules=[_rule()],
+            context_count=1,
+        )
+        different_release = dict(
+            shadow,
+            config_release_id="rel-other",
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_CONFIG_RELEASE_MISMATCH",
+        ):
+            MODULE.build_clause_context_shadow_report(
+                baseline=baseline,
+                shadow=different_release,
+            )
+
+        different_model = dict(
+            shadow,
+            main_model_ids=["deepseek-v4-pro"],
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_MODEL_MISMATCH",
+        ):
+            MODULE.build_clause_context_shadow_report(
+                baseline=baseline,
+                shadow=different_model,
+            )
+
+    def test_rejects_mismatched_prompt_schema_contracts(self) -> None:
+        baseline = _snapshot(
+            batch_id="00000000-0000-0000-0000-000000000001",
+            extraction_version="source-unit-v4",
+            rules=[],
+        )
+        shadow = _snapshot(
+            batch_id="00000000-0000-0000-0000-000000000002",
+            extraction_version="source-unit-v5",
+            rules=[],
+            context_count=1,
+        )
+        bad_baseline = dict(baseline, prompt_version="v12")
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_PROMPT_SCHEMA_MISMATCH",
+        ):
+            MODULE.build_clause_context_shadow_report(
+                baseline=bad_baseline,
+                shadow=shadow,
+            )
+        bad_shadow = dict(
+            shadow,
+            schema_key="m8_rule_extract_units_v8",
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "CHARTER_RULE_SHADOW_PROMPT_SCHEMA_MISMATCH",
+        ):
+            MODULE.build_clause_context_shadow_report(
+                baseline=baseline,
+                shadow=bad_shadow,
+            )
+
+    def test_body_keywords_do_not_fake_structured_coverage(self) -> None:
+        source_units = [
+            {
+                "unit_id": "rsu_a",
+                "doc_id": "charter:body-keywords",
+                "text": "第十二条提到的招生计划表仅作说明。",
+                "unit_type": "PARAGRAPH",
+                "source_section": "招生章程",
+                "disposition": "NOT_RELEVANT",
+                "failure_code": "",
+            }
+        ]
+        contexts = [
+            {
+                "context_id": "rcc_" + "1" * 24,
+                "grouping_version": "complete-clause-context-v2",
+                "members": [{"unit_id": "rsu_a"}],
+            }
+        ]
+        baseline = _snapshot(
+            batch_id="00000000-0000-0000-0000-000000000001",
+            extraction_version="source-unit-v4",
+            rules=[],
+            source_units=source_units,
+        )
+        shadow = _snapshot(
+            batch_id="00000000-0000-0000-0000-000000000002",
+            extraction_version="source-unit-v5",
+            rules=[],
+            source_units=source_units,
+            clause_contexts=contexts,
+        )
+
+        report = MODULE.build_clause_context_shadow_report(
+            baseline=baseline,
+            shadow=shadow,
+        )
+
+        self.assertEqual(
+            report["coverage_categories"],
+            ["NO_ARTICLE_NUMBER"],
+        )
+        self.assertFalse(report["coverage_complete"])
 
     def test_reports_missing_changed_evidence_and_coverage_differences(self) -> None:
         baseline = _snapshot(
@@ -299,7 +622,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
                 "doc_id": "charter:ordinary",
                 "text": "第十五条 英语专业限招英语语种考生。",
                 "unit_type": "ARTICLE",
-                "source_section": "录取规则",
+                "source_section": "第一章 录取规则 > 第十五条",
                 "disposition": "RULE",
                 "failure_code": "",
             },
@@ -316,7 +639,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         clause_contexts = [
             {
                 "context_id": "rcc_" + "1" * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [
                     {"unit_id": "rsu_a"},
                     {"unit_id": "rsu_b"},
@@ -324,12 +647,12 @@ class CharterClauseContextShadowTests(unittest.TestCase):
             },
             {
                 "context_id": "rcc_" + "2" * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [{"unit_id": "rsu_c"}],
             },
             {
                 "context_id": "rcc_" + "3" * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [{"unit_id": "rsu_d"}],
             },
         ]
@@ -397,7 +720,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
             clause_contexts=[
                 {
                     "context_id": "rcc_" + "1" * 24,
-                    "grouping_version": "complete-clause-context-v1",
+                    "grouping_version": "complete-clause-context-v2",
                     "members": [{"unit_id": "rsu_a"}],
                 }
             ],
@@ -451,6 +774,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
                 "doc_id": "charter:article",
                 "text": "第十五条 英语专业限招英语语种考生。",
                 "unit_type": "ARTICLE",
+                "source_section": "第一章 > 第十五条",
                 "disposition": "RULE",
                 "failure_code": "",
             },
@@ -459,6 +783,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
                 "doc_id": "charter:attachment",
                 "text": "附件：招生专业目录",
                 "unit_type": "TABLE_ROW",
+                "source_section": "附件",
                 "disposition": "NOT_RELEVANT",
                 "failure_code": "",
             },
@@ -466,7 +791,7 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         clause_contexts = [
             {
                 "context_id": "rcc_" + str(index) * 24,
-                "grouping_version": "complete-clause-context-v1",
+                "grouping_version": "complete-clause-context-v2",
                 "members": [{"unit_id": unit["unit_id"]}],
             }
             for index, unit in enumerate(source_units, start=1)
@@ -657,3 +982,282 @@ class CharterClauseContextShadowTests(unittest.TestCase):
         self.assertEqual(audit["context_count"], 1)
         self.assertEqual(audit["covered_unit_count"], 3)
 
+    def test_v6_database_snapshot_rebuilds_parent_child_v3_context(
+        self,
+    ) -> None:
+        parent = "（二）患有下列疾病者，学校有关专业不予录取"
+        item_one = "1.色弱不能录取化学类。"
+        item_two = "2.色盲不能录取地理科学。"
+        full_text = "\n".join((parent, item_one, item_two))
+        parent_start = full_text.index(parent)
+        item_one_start = full_text.index(item_one)
+        item_two_start = full_text.index(item_two)
+        revision_id = "00000000-0000-0000-0000-000000000031"
+        unit_rows = [
+            {
+                "unit_id": unit["unit_id"],
+                "doc_id": "charter:v6-context",
+                "revision_id": revision_id,
+                "clause_group_id": f"rsg_{unit['unit_id']}",
+                "ordinal": index,
+                "source_section": unit["source_section"],
+                "start_offset": unit["start"],
+                "end_offset": unit["end"],
+                "text_content": unit["text"],
+                "text_sha256": hashlib.sha256(
+                    unit["text"].encode("utf-8")
+                ).hexdigest(),
+                "unit_type": unit["unit_type"],
+                "unit_role": "BODY",
+                "disposition": "RULE",
+                "failure_code": "",
+            }
+            for index, unit in enumerate(
+                (
+                    {
+                        "unit_id": "rsu_parent",
+                        "text": parent,
+                        "source_section": "十、考生体检要求 > （二）患有下列疾病者，学校有关专业不予录取",
+                        "start": parent_start,
+                        "end": parent_start + len(parent),
+                        "unit_type": "PARAGRAPH",
+                    },
+                    {
+                        "unit_id": "rsu_one",
+                        "text": item_one,
+                        "source_section": "十、考生体检要求 > （二）患有下列疾病者，学校有关专业不予录取 > 1.",
+                        "start": item_one_start,
+                        "end": item_one_start + len(item_one),
+                        "unit_type": "ARTICLE",
+                    },
+                    {
+                        "unit_id": "rsu_two",
+                        "text": item_two,
+                        "source_section": "十、考生体检要求 > （二）患有下列疾病者，学校有关专业不予录取 > 2.",
+                        "start": item_two_start,
+                        "end": item_two_start + len(item_two),
+                        "unit_type": "ARTICLE",
+                    },
+                )
+            )
+        ]
+        snapshot = MODULE._database_snapshot(
+            batch_row={
+                "batch_id": "00000000-0000-0000-0000-000000000032",
+                "status": "REVIEW_READY",
+                "source_snapshot_sha256": "a" * 64,
+                "model_id": "deepseek-flash",
+                "prompt_template_version": "v15",
+                "response_schema_key": "m8_rule_extract_units_v9",
+                "response_schema_version": "v1",
+                "rollout_policy_version": "v6-shadow",
+                "clause_context_max_input_chars": 12000,
+                "created_at": None,
+                "completed_at": None,
+            },
+            extraction_version="source-unit-v6",
+            unit_rows=unit_rows,
+            rule_rows=[],
+            advisory_rows=[],
+            checkpoint_rows=[],
+            observation_context_rows=[],
+            call_rows=[],
+            revision_text_rows=[
+                {
+                    "revision_id": revision_id,
+                    "text_content": full_text,
+                }
+            ],
+        )
+
+        contexts = snapshot["checkpoints"]["clause_contexts"]
+        self.assertEqual(
+            snapshot["clause_context_grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(
+            contexts[0]["grouping_basis"],
+            "PARENT_CHILD_ITEMS",
+        )
+        self.assertEqual(
+            [
+                member["unit_id"]
+                for member in contexts[0]["members"]
+            ],
+            ["rsu_parent", "rsu_one", "rsu_two"],
+        )
+        audit = MODULE._clause_context_audit(
+            snapshot["source_units"],
+            contexts,
+            [],
+            expected_grouping_version=(
+                "complete-clause-context-v3"
+            ),
+        )
+        self.assertTrue(audit["valid"])
+
+    def test_database_snapshot_estimates_prefilter_baseline_from_ledger(
+        self,
+    ) -> None:
+        unit_rows = [
+            {
+                "unit_id": "rsu_a",
+                "doc_id": "charter:doc-1",
+                "revision_id": "00000000-0000-0000-0000-000000000010",
+                "clause_group_id": "rsg_a",
+                "ordinal": 0,
+                "source_section": "招生章程",
+                "start_offset": 0,
+                "end_offset": 6,
+                "text_content": "原始条款内容",
+                "text_sha256": "a" * 64,
+                "unit_type": "PARAGRAPH",
+                "unit_role": "BODY",
+                "disposition": "RULE",
+                "failure_code": "",
+            },
+            {
+                "unit_id": "rsu_b",
+                "doc_id": "charter:doc-1",
+                "revision_id": "00000000-0000-0000-0000-000000000010",
+                "clause_group_id": "rsg_b",
+                "ordinal": 1,
+                "source_section": "招生章程",
+                "start_offset": 7,
+                "end_offset": 13,
+                "text_content": "无关说明内容",
+                "text_sha256": "b" * 64,
+                "unit_type": "PARAGRAPH",
+                "unit_role": "BODY",
+                "disposition": "NOT_RELEVANT",
+                "failure_code": "",
+            },
+        ]
+        snapshot = MODULE._database_snapshot(
+            batch_row={
+                "batch_id": "00000000-0000-0000-0000-000000000020",
+                "status": "REVIEW_READY",
+                "source_snapshot_sha256": "a" * 64,
+                "model_id": "deepseek-flash",
+                "prompt_template_version": "v14",
+                "response_schema_key": "m8_rule_extract_units_v9",
+                "response_schema_version": "v1",
+                "rollout_policy_version": "v5-shadow",
+                "created_at": None,
+                "completed_at": None,
+            },
+            extraction_version="source-unit-v5",
+            unit_rows=unit_rows,
+            rule_rows=[],
+            advisory_rows=[],
+            checkpoint_rows=[],
+            observation_context_rows=[],
+            prefilter_observation_rows=[
+                {
+                    "unit_id": "rsu_a",
+                    "effective_route": "EXTRACT",
+                    "safe_skip_eligible": False,
+                },
+                {
+                    "unit_id": "rsu_b",
+                    "effective_route": "SAFE_SKIP",
+                    "safe_skip_eligible": True,
+                },
+            ],
+            call_rows=[
+                {
+                    "config_release_id": "rel-test",
+                    "role": "rule_prefilter",
+                    "model_id": "deepseek-flash",
+                    "call_count": 2,
+                    "input_tokens": 500,
+                    "output_tokens": 100,
+                    "missing_token_count": 0,
+                    "actual_cost_micro_usd": 100,
+                    "missing_cost_count": 0,
+                },
+                {
+                    "config_release_id": "rel-test",
+                    "role": "rule_extract",
+                    "model_id": "deepseek-flash",
+                    "call_count": 1,
+                    "input_tokens": 1000,
+                    "output_tokens": 500,
+                    "missing_token_count": 0,
+                    "actual_cost_micro_usd": 1500,
+                    "missing_cost_count": 0,
+                },
+            ],
+            price_rows=[
+                {
+                    "role": "rule_extract",
+                    "model_id": "deepseek-flash",
+                    "price_table_version": "price-v1",
+                    "input_micro_usd_per_million_tokens": 1_000_000,
+                    "output_micro_usd_per_million_tokens": 1_000_000,
+                }
+            ],
+            revision_text_rows=[
+                {
+                    "revision_id": "00000000-0000-0000-0000-000000000010",
+                    "text_content": "原始条款内容\n无关说明内容",
+                }
+            ],
+        )
+
+        metrics = snapshot["metrics"]
+        self.assertEqual(metrics["prefilter_call_count"], 2)
+        self.assertEqual(metrics["main_model_call_count"], 1)
+        self.assertEqual(
+            metrics["estimated_no_prefilter_main_cost_micro_usd"],
+            3000,
+        )
+        self.assertEqual(
+            metrics["estimated_net_saving_micro_usd"],
+            1400,
+        )
+        self.assertEqual(metrics["cost_estimate_status"], "AVAILABLE")
+        self.assertEqual(snapshot["config_release_id"], "rel-test")
+        self.assertEqual(
+            snapshot["main_model_ids"],
+            ["deepseek-flash"],
+        )
+
+    def test_database_snapshot_marks_cost_estimate_unavailable_without_prices(
+        self,
+    ) -> None:
+        snapshot = MODULE._database_snapshot(
+            batch_row={
+                "batch_id": "00000000-0000-0000-0000-000000000020",
+                "status": "REVIEW_READY",
+                "source_snapshot_sha256": "a" * 64,
+                "model_id": "deepseek-flash",
+                "prompt_template_version": "v14",
+                "response_schema_key": "m8_rule_extract_units_v9",
+                "response_schema_version": "v1",
+                "rollout_policy_version": "v5-shadow",
+                "created_at": None,
+                "completed_at": None,
+            },
+            extraction_version="source-unit-v5",
+            unit_rows=[],
+            rule_rows=[],
+            advisory_rows=[],
+            checkpoint_rows=[],
+            observation_context_rows=[],
+            prefilter_observation_rows=[],
+            call_rows=[],
+            price_rows=[],
+            revision_text_rows=[],
+        )
+
+        self.assertIsNone(
+            snapshot["metrics"][
+                "estimated_no_prefilter_main_cost_micro_usd"
+            ]
+        )
+        self.assertEqual(
+            snapshot["metrics"]["cost_estimate_status"],
+            "UNAVAILABLE",
+        )

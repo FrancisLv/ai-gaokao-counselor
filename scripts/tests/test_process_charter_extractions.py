@@ -123,7 +123,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         )
         context_row = {
             "context_id": "rcc_frozen_context",
-            "grouping_version": "complete-clause-context-v1",
+            "grouping_version": "complete-clause-context-v2",
             "grouping_basis": "CLAUSE_GROUP",
             "section_path": "九、录取原则",
             "start": 0,
@@ -181,6 +181,128 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         )
         self.assertEqual(contexts[0].text, text)
 
+    def test_reextraction_loads_read_only_context_sibling_candidates(
+        self,
+    ) -> None:
+        title = "（二）外语语种要求"
+        base = "1.英语专业限招英语语种考生。"
+        dependent = "2.商务英语专业执行上述第 1 条要求。"
+        text = f"{title}\n{base}\n{dependent}"
+        units = tuple(
+            MODULE.RuleSourceUnit(
+                unit_id=unit_id,
+                clause_group_id=f"rsg_{unit_id}",
+                source_section="十、录取要求",
+                start=offset,
+                end=offset + len(value),
+                text=value,
+                text_sha256=MODULE.sha256_text(value),
+                unit_type="ARTICLE",
+                unit_role="BODY",
+            )
+            for unit_id, value, offset in (
+                ("rsu_title", title, 0),
+                ("rsu_base", base, len(title) + 1),
+                (
+                    "rsu_dependent",
+                    dependent,
+                    len(title) + 1 + len(base) + 1,
+                ),
+            )
+        )
+        contexts = (
+            SimpleNamespace(
+                grouping_version="complete-clause-context-v3",
+                members=tuple(
+                    SimpleNamespace(unit_id=unit.unit_id)
+                    for unit in units
+                )
+            ),
+        )
+        normalized_rule = {
+            "rule_key": "base-english",
+            "major_names": ["英语"],
+            "major_scope_items": [],
+        }
+        rows = [
+            {
+                "mapped_unit_id": "rsu_dependent",
+                "candidate_id": "candidate-target",
+                "source_text": dependent,
+                "source_sha256": MODULE.sha256_text(dependent),
+                "normalized_rule": {"rule_key": "target"},
+            },
+            {
+                "mapped_unit_id": "rsu_base",
+                "candidate_id": "candidate-base",
+                "doc_id": "charter:revision",
+                "chunk_id": None,
+                "source_section": "十、录取要求 > 1.",
+                "source_text": base,
+                "source_sha256": MODULE.sha256_text(base),
+                "clause_classification": "HARD_REQUIREMENT",
+                "normalized_rule": normalized_rule,
+                "compile_status": "VALID",
+                "compile_reason": "",
+                "requires_manual_review": False,
+            },
+            {
+                "mapped_unit_id": "rsu_base",
+                "candidate_id": "candidate-base",
+                "source_text": base,
+                "source_sha256": MODULE.sha256_text(base),
+                "normalized_rule": normalized_rule,
+            },
+            {
+                "mapped_unit_id": "rsu_title",
+                "candidate_id": "candidate-evidence-mapping",
+                "source_text": base,
+                "source_sha256": MODULE.sha256_text(base),
+                "normalized_rule": {"rule_key": "evidence-mapping"},
+            },
+        ]
+
+        class FakeConnection:
+            def __init__(self) -> None:
+                self.params = None
+
+            def execute(self, _query, params):
+                self.params = params
+                return SimpleNamespace(
+                    fetchall=lambda: rows
+                )
+
+        conn = FakeConnection()
+        candidates = MODULE.load_reextraction_context_candidates(
+            conn,
+            job={"batch_id": "batch-reextract"},
+            unit_set=MODULE.RuleSourceUnitSet(
+                revision_id="revision",
+                unitization_version="source-units-v5",
+                units=units,
+            ),
+            frozen_contexts=contexts,
+            excluded_unit_ids=("rsu_dependent",),
+        )
+
+        self.assertEqual(
+            conn.params[1],
+            ["rsu_base", "rsu_title"],
+        )
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(
+            candidates[0]["source_unit_id"],
+            "rsu_base",
+        )
+        self.assertEqual(
+            candidates[0]["normalized_rule"]["rule_key"],
+            "base-english",
+        )
+        candidates[0]["normalized_rule"]["major_names"].append(
+            "翻译"
+        )
+        self.assertEqual(normalized_rule["major_names"], ["英语"])
+
     def test_reextraction_selects_frozen_fallback_segment_by_owner(
         self,
     ) -> None:
@@ -226,7 +348,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         segment_text = f"{title}\n{item}"
         segment_row = {
             "context_id": "rcc_fallback_context",
-            "grouping_version": "complete-clause-context-v1",
+            "grouping_version": "complete-clause-context-v2",
             "grouping_basis": "LEAD_IN_ITEMS",
             "section_path": "九、录取原则",
             "start": 0,
@@ -267,7 +389,7 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         }
         parent_row = {
             "context_id": "rcc_fallback_context",
-            "grouping_version": "complete-clause-context-v1",
+            "grouping_version": "complete-clause-context-v2",
             "grouping_basis": "LEAD_IN_ITEMS",
             "section_path": "九、录取原则",
             "start": 0,
@@ -2341,6 +2463,125 @@ class CharterExtractionWorkerTests(unittest.TestCase):
         self.assertEqual(
             find_resumable.call_args.kwargs["prompt_version"],
             "v14",
+        )
+        self.assertEqual(
+            find_resumable.call_args.kwargs["schema_key"],
+            "m8_rule_extract_units_v9",
+        )
+
+    def test_worker_defaults_v6_to_parent_child_context_contract(
+        self,
+    ) -> None:
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def commit(self):
+                return None
+
+        class FakeExtractor:
+            def __init__(self):
+                self.requests = []
+
+            def extract(self, request):
+                self.requests.append(request)
+                return SimpleNamespace(interrupted=True)
+
+        extractor = FakeExtractor()
+        selected = SimpleNamespace(
+            extraction_version="source-unit-v6",
+            extractor=extractor,
+        )
+        item = {
+            "import_id": "charter_import_bbbbbbbbbbbbbbbb",
+            "item_index": 0,
+            "revision_id": "00000000-0000-0000-0000-000000000002",
+            "text_content": "第一章 总则\n第一条 学校地址为长沙市。",
+        }
+        find_resumable = Mock(
+            return_value=(
+                "existing-v6-batch",
+                "existing-session",
+                "existing-run",
+            )
+        )
+        with (
+            patch.object(
+                MODULE.psycopg,
+                "connect",
+                return_value=FakeConnection(),
+            ),
+            patch.object(
+                MODULE,
+                "resolve_extraction_version",
+                return_value=selected,
+            ),
+            patch.object(
+                MODULE,
+                "load_profile_fields",
+                return_value={"field": {"value_type": "STRING"}},
+            ),
+            patch.object(
+                MODULE,
+                "load_published_extraction_skill",
+                return_value="规则抽取 Skill v1",
+            ),
+            patch.object(
+                MODULE,
+                "_province_adapter_for_prepared",
+                return_value=(None, ""),
+            ),
+            patch.object(
+                MODULE,
+                "load_candidate_plan",
+                return_value=([], ""),
+            ),
+            patch.object(
+                MODULE,
+                "find_resumable_extraction_batch",
+                find_resumable,
+            ),
+            patch.object(
+                MODULE,
+                "PostgresRuleExtractionProgressReporter",
+                return_value=Mock(),
+            ),
+        ):
+            result = MODULE.process_charter_batch(
+                "postgresql://test",
+                [item],
+                stub=object(),
+                config_release_id="config-release",
+                created_by="worker",
+                model_id="deepseek-flash",
+                extraction_version="source-unit-v6",
+                rollout_policy_version="policy-v6",
+                prefilter_mode="SHADOW",
+            )
+
+        self.assertTrue(result["interrupted"])
+        self.assertEqual(len(extractor.requests), 1)
+        policy = extractor.requests[0].policy
+        self.assertEqual(policy.version, "source-unit-v6")
+        self.assertEqual(policy.prompt_version, "v15")
+        self.assertEqual(
+            policy.schema_key,
+            "m8_rule_extract_units_v9",
+        )
+        self.assertEqual(policy.schema_version, "v1")
+        self.assertEqual(policy.prefilter_mode, "SHADOW")
+        self.assertEqual(policy.prefilter_prompt_version, "v5")
+        self.assertEqual(policy.prefilter_schema_version, "v2")
+        self.assertEqual(
+            policy.clause_context_max_input_chars,
+            12000,
+        )
+        self.assertEqual(
+            find_resumable.call_args.kwargs["prompt_version"],
+            "v15",
         )
         self.assertEqual(
             find_resumable.call_args.kwargs["schema_key"],

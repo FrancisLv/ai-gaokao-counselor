@@ -27,6 +27,8 @@ import {
   summarizeMajorScope,
   summarizeFeedbackThread,
   splitCharterClauses,
+  v1ScopeExcludedMajorNames,
+  v1ScopeExclusionReasonLabel,
   visibleRuleCandidates,
 } from "./charterRuleReviewModel";
 
@@ -41,6 +43,25 @@ describe("charter rule review model", () => {
     expect(advisoryScopeLabel("NAMED_MAJORS", ["农学", "园艺"])).toBe(
       "适用范围：农学、园艺",
     );
+  });
+
+  it("labels V1 scope exclusions separately from rule scope", () => {
+    const exclusions = [
+      {
+        major_names: ["美术学", "绘画"],
+        reason_code: "ART_SPECIAL_ADMISSION_OUT_OF_V1",
+        policy_version: "v1-admission-scope-v2",
+      },
+    ];
+    expect(v1ScopeExcludedMajorNames(exclusions)).toEqual([
+      "美术学",
+      "绘画",
+    ]);
+    expect(
+      v1ScopeExclusionReasonLabel(
+        "ART_SPECIAL_ADMISSION_OUT_OF_V1",
+      ),
+    ).toBe("艺术类特殊招生，V1 暂不支持，不生成执行规则");
   });
 
   it("shows policy clause paths in reviewer-facing Chinese", () => {

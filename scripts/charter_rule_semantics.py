@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from charter_rule_v1_scope import canonical_v1_scope_exclusions
 from charter_rule_source_units import RuleSourceUnit
 from canonical_json import compact_json, sha256_json
 
@@ -102,6 +103,46 @@ def canonical_expression(value: Any) -> Any:
     return normalized
 
 
+def rule_identity_signature(
+    rule: Mapping[str, Any],
+) -> tuple[Any, ...]:
+    """Return the shared semantic signature used by eval and shadow diffs."""
+    expression = rule.get("expression")
+    if expression is None:
+        expression = rule.get("normalized_expression")
+    return (
+        str(rule.get("rule_type") or ""),
+        sha256_json(canonical_expression(expression)),
+        str(rule.get("scope_basis") or "UNKNOWN"),
+        tuple(
+            sorted(
+                str(name) for name in rule.get("major_names") or ()
+            )
+        ),
+        tuple(
+            sorted(
+                str(name)
+                for name in rule.get("special_plan_names") or ()
+            )
+        ),
+        tuple(
+            sorted(
+                str(name)
+                for name in rule.get("academic_unit_names") or ()
+            )
+        ),
+        tuple(
+            sorted(
+                str(province)
+                for province in rule.get(
+                    "applicable_provinces"
+                )
+                or ()
+            )
+        ),
+    )
+
+
 def canonical_major_scope(
     candidate: Mapping[str, Any],
     *,
@@ -109,7 +150,7 @@ def canonical_major_scope(
 ) -> dict[str, Any]:
     template = candidate.get("rule_template_semantic")
     if isinstance(template, Mapping):
-        return {
+        canonical_scope = {
             "scope_basis": str(template.get("scope_basis") or ""),
             "major_names": _sorted_normalized_strings(
                 template.get("major_names")
@@ -136,6 +177,12 @@ def canonical_major_scope(
                 template.get("excluded_provinces")
             ),
         }
+        exclusions = canonical_v1_scope_exclusions(
+            template.get("v1_scope_exclusions")
+        )
+        if exclusions:
+            canonical_scope["v1_scope_exclusions"] = exclusions
+        return canonical_scope
     if identity_version in {
         SEMANTIC_RULES_VERSION_V2,
         SEMANTIC_RULES_VERSION_V3,
@@ -149,7 +196,7 @@ def canonical_major_scope(
         scope = rule.get("scope")
         scope = scope if isinstance(scope, Mapping) else {}
         scope_basis = str(rule.get("scope_basis") or "").strip()
-        return {
+        canonical_scope = {
             "scope_basis": scope_basis,
             "major_names": _sorted_normalized_strings(
                 rule.get("major_names")
@@ -177,6 +224,12 @@ def canonical_major_scope(
             ),
             "province": str(scope.get("province") or "").strip(),
         }
+        exclusions = canonical_v1_scope_exclusions(
+            rule.get("v1_scope_exclusions")
+        )
+        if exclusions:
+            canonical_scope["v1_scope_exclusions"] = exclusions
+        return canonical_scope
     compilation = candidate.get("scope_compilation")
     if not isinstance(compilation, Mapping):
         raise ValueError("SEMANTIC_SCOPE_COMPILATION_MISSING")

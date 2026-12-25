@@ -1200,6 +1200,13 @@ export interface AdminCharterRuleSetViewMajorGroup {
   majors: AdminCharterRuleSetViewOffer[];
 }
 
+export interface CharterV1ScopeExclusion {
+  major_names: string[];
+  reason_code: string;
+  policy_version: string;
+  art_special_major_roster_version?: string;
+}
+
 export interface AdminCharterRuleSetRuleView {
   rule_id: string;
   template_id?: string;
@@ -1213,6 +1220,7 @@ export interface AdminCharterRuleSetRuleView {
   major_selectors: string[];
   academic_unit_names?: string[];
   special_plan_names?: string[];
+  v1_scope_exclusions?: CharterV1ScopeExclusion[];
   applicability_mode?: string;
   applicable_provinces?: string[];
   major_codes: string[];
@@ -1307,6 +1315,7 @@ export interface AdminCharterRuleSetNonExecutableView {
   academic_unit_names?: string[];
   unresolved_academic_unit_names?: string[];
   special_plan_names?: string[];
+  v1_scope_exclusions?: CharterV1ScopeExclusion[];
   applicability_mode?: string;
   applicable_provinces?: string[];
   special_plan_match_status?: string;
@@ -1653,6 +1662,7 @@ export interface CharterRuleReviewCandidate {
     source_major_names?: string[];
     academic_unit_names?: string[];
     special_plan_names?: string[];
+    v1_scope_exclusions?: CharterV1ScopeExclusion[];
     all_majors_explicit?: boolean;
   } | null;
   scope_compilation?: CharterMajorScopeCompilation | null;
@@ -1788,6 +1798,7 @@ export interface CharterClauseContext {
   grouping_basis:
     | "CLAUSE_GROUP"
     | "LEAD_IN_ITEMS"
+    | "SECTION_GROUP"
     | "SINGLETON"
     | "TABLE_ROW"
     | string;

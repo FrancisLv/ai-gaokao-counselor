@@ -1050,8 +1050,16 @@ func (p *PostgresCharterImports) populateCharterExtractionProgress(
 		       COALESCE(progress.last_failure_code, ''),
 		       COALESCE(plan.total_batches, 0),
 		       COALESCE(plan.total_units, 0),
-		       COALESCE(checkpoint.completed_batches, 0),
-		       COALESCE(checkpoint.processed_units, 0),
+		       CASE
+		           WHEN resolved.status = 'REVIEW_READY' THEN
+		               COALESCE(plan.total_batches, 0)
+		           ELSE COALESCE(checkpoint.completed_batches, 0)
+		       END,
+		       CASE
+		           WHEN resolved.status = 'REVIEW_READY' THEN
+		               COALESCE(plan.total_units, 0)
+		           ELSE COALESCE(checkpoint.processed_units, 0)
+		       END,
 		       COALESCE(content_failure.content_failure_count, 0),
 		       COALESCE(content_failure.content_failure_code, '')
 		FROM resolved

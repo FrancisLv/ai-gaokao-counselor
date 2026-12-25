@@ -80,11 +80,13 @@ func TestRuleRolesAllowPolicyFactsInPublicDocumentPromptVariables(t *testing.T) 
 			Content: "抽取这段官方招生材料中的资格要求。",
 		}},
 		PromptVariables: map[string]string{
-			"source_text":      "本条规定新生入学后的复查程序。",
-			"context_text":     "色觉异常考生不得报考相关专业。",
-			"candidate_plan":   "物理类|本科批|01|080901|计算机科学与技术|色盲色弱限报",
-			"units_json":       `[{"unit_id":"rsu_1","text":"色盲考生不得报考计算机科学与技术。"}]`,
-			"feedback_context": "审核员反馈：漏掉了色弱限制。",
+			"source_text":    "本条规定新生入学后的复查程序。",
+			"context_text":   "色觉异常考生不得报考相关专业。",
+			"candidate_plan": "物理类|本科批|01|080901|计算机科学与技术|色盲色弱限报",
+			"units_json":     `[{"unit_id":"rsu_1","text":"色盲考生不得报考计算机科学与技术。"}]`,
+			"clause_contexts_json": `[{"context_id":"rcc_1","text":` +
+				`"十三、联系方式：咨询电话 0731-88872222，邮箱 admissions@example.edu.cn。"}]`,
+			"feedback_context":    "审核员反馈：漏掉了色弱限制。",
 			"validation_feedback": "字段提示：色觉异常必须在 inherits_from 中包含“同”等原文承接词。",
 		},
 		TraceID: "trace-rule-extract-context",
@@ -108,6 +110,18 @@ func TestRuleRolesAllowPolicyFactsInPublicDocumentPromptVariables(t *testing.T) 
 	if err := rejectUnsafeInput(request); err == nil {
 		t.Fatal("公开材料规则单元仍应拒绝居民身份证号")
 	}
+
+	request.PromptVariables["units_json"] = `[]`
+	request.PromptVariables["clause_contexts_json"] = `[{"context_id":"rcc_1",` +
+		`"text":"十三、联系方式：咨询邮箱 admissions@example.edu.cn。"}]`
+	if err := rejectUnsafeInput(request); err != nil {
+		t.Fatalf("公开章程完整条款上下文中的招生联系方式被拒绝: %v", err)
+	}
+	request.PromptVariables["clause_contexts_json"] = `[{"context_id":"rcc_1",` +
+		`"text":"身份证 11010519491231002X"}]`
+	if err := rejectUnsafeInput(request); err == nil {
+		t.Fatal("公开章程完整条款上下文仍应拒绝居民身份证号")
+	}
 }
 
 func TestRulePrefilterAllowsPublicCharterFactsButRejectsIdentifiers(
@@ -125,6 +139,8 @@ func TestRulePrefilterAllowsPublicCharterFactsButRejectsIdentifiers(
 			"application_year": "2025",
 			"units_json": `[{"unit_id":"rsu_1",` +
 				`"text":"色盲、色弱考生不得报考相关专业。"}]`,
+			"clause_contexts_json": `[{"context_id":"rcc_1",` +
+				`"text":"十三、联系方式：咨询电话 0731-88872222。"}]`,
 		},
 		TraceID: "trace-rule-prefilter",
 	}
@@ -136,6 +152,17 @@ func TestRulePrefilterAllowsPublicCharterFactsButRejectsIdentifiers(
 		`"text":"身份证 11010519491231002X"}]`
 	if err := rejectUnsafeInput(request); err == nil {
 		t.Fatal("rule_prefilter 仍应拒绝居民身份证号")
+	}
+	request.PromptVariables["units_json"] = `[]`
+	request.PromptVariables["clause_contexts_json"] = `[{"context_id":"rcc_1",` +
+		`"text":"十三、联系方式：咨询邮箱 admissions@example.edu.cn。"}]`
+	if err := rejectUnsafeInput(request); err != nil {
+		t.Fatalf("rule_prefilter 完整条款上下文中的招生联系方式被拒绝: %v", err)
+	}
+	request.PromptVariables["clause_contexts_json"] = `[{"context_id":"rcc_1",` +
+		`"text":"身份证 11010519491231002X"}]`
+	if err := rejectUnsafeInput(request); err == nil {
+		t.Fatal("rule_prefilter 完整条款上下文仍应拒绝居民身份证号")
 	}
 }
 

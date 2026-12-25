@@ -42,50 +42,305 @@ def _exact_source_substring(text: str, expected: str) -> str:
     return ""
 
 
-def _split_major_names(value: str) -> list[str]:
-    value = re.sub(
-        r"^.*?(?:还包括|还包含|包含)",
-        "",
-        value.strip(),
-        count=1,
-    )
-    value = re.split(r"[。；;]", value, maxsplit=1)[0].strip()
-    names: list[str] = []
-    for item in re.split(r"[、，,]", value):
-        name = _normalized_name(item).strip("。；;，,：: ")
-        name = re.sub(r"^(?:[0-9]+[.、]|[（(][0-9一二三四五六七八九十]+[）)])", "", name)
-        name = re.sub(
-            r"(?:类)?专业$",
-            lambda match: "类" if "类" in match.group(0) else "",
-            name,
-        )
-        name = re.sub(r"等$", "", name)
-        name = re.sub(r"^到", "", name)
-        name = name.strip("。；;，,：: ")
-        if not name or name == "等":
+_MAJOR_ITEM_PREFIX_RE = re.compile(
+    r"^(?:[0-9]+[.、]|[（(][0-9一二三四五六七八九十]+[）)])"
+)
+_NON_MEMBER_QUALIFIER_RE = re.compile(
+    r"^(?:师范|非师范|中外合作办学|中外合作|艺术专业|"
+    r"定向(?:就业)?|公费师范(?:生)?|优师计划|预科?)$"
+)
+_MAJOR_SCOPE_FORBIDDEN_MARKERS = (
+    "不能",
+    "考生",
+    "颜色",
+    "显示器",
+    "录取",
+    "识别",
+    "数码",
+    "字母",
+    "导线",
+    "按键",
+    "信号灯",
+    "几何图形",
+    "上述",
+    "还包括",
+)
+
+
+def _balanced_major_brackets(value: str) -> bool:
+    round_depth = 0
+    square_depth = 0
+    for character in value:
+        if character == "(":
+            round_depth += 1
+        elif character == ")":
+            round_depth -= 1
+            if round_depth < 0:
+                return False
+        elif character == "[":
+            square_depth += 1
+        elif character == "]":
+            square_depth -= 1
+            if square_depth < 0:
+                return False
+    return round_depth == 0 and square_depth == 0
+
+
+def _split_top_level_major_items(
+    value: str,
+    *,
+    delimiters: str = "、，,；;",
+) -> list[str]:
+    normalized = _normalized_name(value)
+    items: list[str] = []
+    current: list[str] = []
+    round_depth = 0
+    square_depth = 0
+    for character in normalized:
+        if character == "(":
+            round_depth += 1
+        elif character == ")" and round_depth > 0:
+            round_depth -= 1
+        elif character == "[":
+            square_depth += 1
+        elif character == "]" and square_depth > 0:
+            square_depth -= 1
+        if (
+            character in delimiters
+            and round_depth == 0
+            and square_depth == 0
+        ):
+            item = "".join(current).strip()
+            if item:
+                items.append(item)
+            current = []
             continue
-        if any(
-            marker in name
-            for marker in (
-                "不能",
-                "考生",
-                "颜色",
-                "显示器",
-                "录取",
-                "识别",
-                "数码",
-                "字母",
-                "导线",
-                "按键",
-                "信号灯",
-                "几何图形",
-                "上述",
-                "还包括",
+        current.append(character)
+    item = "".join(current).strip()
+    if item:
+        items.append(item)
+    return items
+
+
+def _clean_major_selector(value: str) -> str:
+    name = _normalized_name(value).strip("。；;，,：: ")
+    name = _MAJOR_ITEM_PREFIX_RE.sub("", name).strip()
+    name = re.sub(r"^包含(?:专业)?[：:]?", "", name).strip()
+    if name.endswith("类专业"):
+        name = name[:-2]
+    elif name.endswith(("等专业", "各专业")):
+        name = name[:-3]
+    elif name.endswith("专业"):
+        name = name[:-2]
+    if name.endswith(("等", "各")):
+        name = name[:-1]
+    name = re.sub(r"^到", "", name)
+    return name.strip("。；;，,：: ")
+
+
+def _packed_class_members(name: str) -> list[str]:
+    """Return members from ``某类（甲、乙）`` without considering qualifiers."""
+    if not name.endswith(")") or not _balanced_major_brackets(name):
+        return []
+    depth = 0
+    opening = -1
+    for index in range(len(name) - 1, -1, -1):
+        character = name[index]
+        if character == ")":
+            depth += 1
+        elif character == "(":
+            depth -= 1
+            if depth == 0:
+                opening = index
+                break
+    if opening <= 0 or not name[:opening].endswith("类"):
+        return []
+    if re.search(
+        r"(?:试验班|实验班|书院)类?$",
+        name[:opening],
+    ):
+        return []
+    inner = name[opening + 1 : -1]
+    members: list[str] = []
+    for raw_member in _split_top_level_major_items(inner):
+        member = _clean_major_selector(raw_member)
+        if (
+            not member
+            or _NON_MEMBER_QUALIFIER_RE.fullmatch(member)
+            or any(
+                marker in member
+                for marker in _MAJOR_SCOPE_FORBIDDEN_MARKERS
             )
         ):
             continue
-        names.append(name)
+        if member not in members:
+            members.append(member)
+    return members
+
+
+def _strip_top_level_scope_intro(value: str) -> str:
+    normalized = _normalized_name(value)
+    round_depth = 0
+    square_depth = 0
+    markers = ("还包括", "还包含", "包含")
+    for index, character in enumerate(normalized):
+        if character == "(":
+            round_depth += 1
+            continue
+        if character == ")" and round_depth > 0:
+            round_depth -= 1
+            continue
+        if character == "[":
+            square_depth += 1
+            continue
+        if character == "]" and square_depth > 0:
+            square_depth -= 1
+            continue
+        if round_depth or square_depth:
+            continue
+        for marker in markers:
+            if normalized.startswith(marker, index):
+                return normalized[index + len(marker) :]
+    return normalized
+
+
+def _split_major_names(value: str) -> list[str]:
+    value = _strip_top_level_scope_intro(value.strip())
+    value = re.split(r"。", value, maxsplit=1)[0].strip()
+    names: list[str] = []
+    pending = _split_top_level_major_items(value)
+    while pending:
+        item = pending.pop(0)
+        name = _clean_major_selector(item)
+        if not name or name == "等":
+            continue
+        if not _balanced_major_brackets(name):
+            continue
+        members = _packed_class_members(name)
+        if members:
+            pending[0:0] = members
+            continue
+        if any(
+            marker in name
+            for marker in _MAJOR_SCOPE_FORBIDDEN_MARKERS
+        ):
+            continue
+        if name not in names:
+            names.append(name)
     return list(dict.fromkeys(names))
+
+
+def _major_selector_is_well_formed(value: str) -> bool:
+    name = _normalized_name(value).strip("。；;，,：: ")
+    if not name or name in {"等", "各"}:
+        return False
+    if not _balanced_major_brackets(name):
+        return False
+    if name.endswith(("等", "各")):
+        return False
+    if any(
+        marker in name
+        for marker in _MAJOR_SCOPE_FORBIDDEN_MARKERS
+    ):
+        return False
+    return len(_split_top_level_major_items(name)) == 1
+
+
+def _parse_explicit_all_major_complement(
+    text: str,
+    start: int,
+) -> tuple[tuple[str, ...], int] | None:
+    round_depth = 0
+    square_depth = 0
+    cursor = start + 1
+    while cursor < len(text):
+        character = text[cursor]
+        if character == "(":
+            round_depth += 1
+        elif character == ")":
+            if round_depth > 0:
+                round_depth -= 1
+        elif character == "[":
+            square_depth += 1
+        elif character == "]":
+            if square_depth > 0:
+                square_depth -= 1
+        if (
+            character in "。；;"
+            and round_depth == 0
+            and square_depth == 0
+        ):
+            return None
+        if (
+            character == "外"
+            and round_depth == 0
+            and square_depth == 0
+        ):
+            excluded_text = text[start + 1 : cursor]
+            if "专业" not in excluded_text:
+                return None
+            after = cursor + 1
+            while (
+                after < len(text)
+                and text[after] in "，, \t"
+            ):
+                after += 1
+            universal = re.match(
+                r"(?:其余|其他|其它)(?:各|所有|全部)?"
+                r"(?:招生)?专业",
+                text[after:],
+            )
+            if universal is None:
+                return None
+            if excluded_text.endswith("以"):
+                excluded_text = excluded_text[:-1]
+            exclusions = tuple(_split_major_names(excluded_text))
+            if not exclusions:
+                return None
+            return exclusions, after + universal.end()
+        cursor += 1
+    return None
+
+
+def explicit_all_major_complement_groups(
+    text: str,
+) -> tuple[tuple[str, ...], ...]:
+    normalized = _normalized_name(str(text or ""))
+    if "除" not in normalized:
+        return ()
+    groups: list[tuple[str, ...]] = []
+    round_depth = 0
+    square_depth = 0
+    index = 0
+    while index < len(normalized):
+        character = normalized[index]
+        if character == "(":
+            round_depth += 1
+        elif character == ")":
+            if round_depth > 0:
+                round_depth -= 1
+        elif character == "[":
+            square_depth += 1
+        elif character == "]":
+            if square_depth > 0:
+                square_depth -= 1
+        if (
+            character == "除"
+            and round_depth == 0
+            and square_depth == 0
+        ):
+            parsed = _parse_explicit_all_major_complement(
+                normalized,
+                index,
+            )
+            if parsed is not None:
+                exclusions, end = parsed
+                if exclusions not in groups:
+                    groups.append(exclusions)
+                index = end
+                continue
+        index += 1
+    return tuple(groups)
 
 
 def _line_major_names(
@@ -114,13 +369,13 @@ def _line_major_names(
         patterns = (
             r"(?:不能录取的专业|不予录取的专业)"
             r"[：:，,]\s*(?:包含|还包括|还包含)?\s*"
-            r"(?!除)([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"(?!除)([^。]+?)(?:等专业)?(?=[。]|$)",
             r"(?:不能录取|不予录取)(?!的专业|到)"
             r"[：:，,]?\s*(?:包含|还包括|还包含)?\s*"
-            r"(?!除)([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"(?!除)([^。]+?)(?:等专业)?(?=[。]|$)",
             r"(?:还包括|还包含|包含)[：:]?\s*"
-            r"([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
-            r"不能录取到([^。；;]+?)(?:等专业)?(?=[。；;]|$)",
+            r"([^。]+?)(?:等专业)?(?=[。]|$)",
+            r"不能录取到([^。]+?)(?:等专业)?(?=[。]|$)",
         )
         for pattern in patterns:
             for marker in re.finditer(pattern, line):
@@ -133,10 +388,13 @@ def _line_major_names(
                 r"([^。；;]+?)(?:专业)?(?:不招收|不录取)",
                 line,
             ):
-                raw_names = re.split(
-                    r"[，,]",
+                comma_parts = _split_top_level_major_items(
                     marker.group(1),
-                )[-1]
+                    delimiters="，,",
+                )
+                raw_names = (
+                    comma_parts[-1] if comma_parts else ""
+                )
                 names.extend(_split_major_names(raw_names))
     return list(dict.fromkeys(names))
 
@@ -153,12 +411,25 @@ def _logical_rule_lines(text: str) -> list[str]:
             if segment.strip()
         ]
         for segment in segments:
+            previous = lines[-1] if lines else ""
+            continues_named_scope = bool(
+                re.search(
+                    r"(?:不能录取的专业|不予录取的专业)\s*[：:]",
+                    previous,
+                )
+                and not _starts_separate_clause(segment)
+            )
             if (
                 lines
-                and lines[-1].endswith(("专业；", "专业;"))
-                and re.match(
-                    r"^(?:除|还包括|还包含)",
-                    segment,
+                and (
+                    (
+                        lines[-1].endswith(("专业；", "专业;"))
+                        and re.match(
+                            r"^(?:除|还包括|还包含)",
+                            segment,
+                        )
+                    )
+                    or continues_named_scope
                 )
             ):
                 lines[-1] += segment
@@ -272,6 +543,26 @@ def _color_scope_inheritance(
     )
 
 
+def primary_color_condition_values(text: str) -> tuple[str, ...]:
+    """Return color conditions owned by this unit, excluding references."""
+    without_inheritance = re.sub(
+        r"除[^。；;]{1,180}?外",
+        "",
+        str(text or ""),
+    )
+    values = []
+    if re.search(r"色弱|轻度色觉异常", without_inheritance):
+        values.append("COLOR_WEAK")
+    if re.search(
+        r"色盲|色觉异常II度|色觉异常Ⅱ度",
+        without_inheritance,
+    ):
+        values.append("COLOR_BLIND")
+    if re.search(r"不能准确识别|显示器", without_inheritance):
+        values.append("IMPAIRED")
+    return tuple(values)
+
+
 def _plan_aliases(row: dict[str, Any]) -> set[str]:
     name = _normalized_name(str(row.get("major_name") or ""))
     note = _normalized_name(str(row.get("major_note") or ""))
@@ -287,21 +578,39 @@ def _plan_aliases(row: dict[str, Any]) -> set[str]:
 
 def _contained_majors(row: dict[str, Any]) -> list[str]:
     note = _normalized_name(str(row.get("major_note") or ""))
-    contained = re.search(
-        r"包含(?:专业)?[：:]?([^）)]*)",
-        note,
-    )
-    if not contained:
+    marker = re.search(r"包含(?:专业)?[：:]?", note)
+    if marker is None:
         return []
-    return [
-        re.sub(
+    start = marker.end()
+    round_depth = 0
+    square_depth = 0
+    content_end = len(note)
+    for index in range(start, len(note)):
+        character = note[index]
+        if character == "(":
+            round_depth += 1
+        elif character == ")":
+            if round_depth == 0 and square_depth == 0:
+                content_end = index
+                break
+            round_depth -= 1
+        elif character == "[":
+            square_depth += 1
+        elif character == "]":
+            square_depth -= 1
+    names: list[str] = []
+    for raw_item in _split_top_level_major_items(
+        note[start:content_end]
+    ):
+        name = _clean_major_selector(raw_item)
+        name = re.sub(
             r"(?:[一二三四五六七八九十0-9]+个)?专业方向$",
             "",
-            alias,
+            name,
         )
-        for item in re.split(r"[、，,]", contained.group(1))
-        if (alias := _normalized_name(item))
-    ]
+        if name and name not in names:
+            names.append(name)
+    return names
 
 
 def _matched_plan_rows(
@@ -483,6 +792,8 @@ def hybridize_physical_scope_candidates(
     province_adapter: ProvinceAdapter | None = None,
     inheritance_targets: list[dict[str, Any]] | None = None,
     defer_plan_binding: bool = False,
+    defer_inherited_scope_resolution: bool = False,
+    suppress_plan_category_variants: bool = False,
 ) -> list[dict[str, Any]]:
     def expression_key(candidate: Mapping[str, Any]) -> str:
         rule = candidate.get("normalized_rule")
@@ -579,6 +890,11 @@ def hybridize_physical_scope_candidates(
     ) -> bool:
         relation = str(item.get("relation") or "")
         source_name = str(item.get("source_name") or "")
+        if (
+            relation != "ALL_MAJORS"
+            and not _major_selector_is_well_formed(source_name)
+        ):
+            return False
         if relation == "INHERITED":
             if not str(item.get("inherits_from") or "").strip():
                 return False
@@ -698,29 +1014,30 @@ def hybridize_physical_scope_candidates(
             *llm_by_identity,
         }
         unresolved_inherited: list[str] = []
-        for item in [
-            *deterministic_items,
-            *valid_llm_items,
-        ]:
-            if item["relation"] != "INHERITED":
-                continue
-            normalized_name = _normalized_name(
-                str(item["source_name"])
-            )
-            direct_keys = direct_rule_keys_by_name.get(
-                normalized_name,
-                set(),
-            )
-            direct_key_count = sum(
-                1
-                for identity in all_names_by_identity
-                if identity[0] == "DIRECT"
-                and identity[1] == normalized_name
-            )
-            if len(direct_keys) != 1 and direct_key_count != 1:
-                unresolved_inherited.append(
+        if not defer_inherited_scope_resolution:
+            for item in [
+                *deterministic_items,
+                *valid_llm_items,
+            ]:
+                if item["relation"] != "INHERITED":
+                    continue
+                normalized_name = _normalized_name(
                     str(item["source_name"])
                 )
+                direct_keys = direct_rule_keys_by_name.get(
+                    normalized_name,
+                    set(),
+                )
+                direct_key_count = sum(
+                    1
+                    for identity in all_names_by_identity
+                    if identity[0] == "DIRECT"
+                    and identity[1] == normalized_name
+                )
+                if len(direct_keys) != 1 and direct_key_count != 1:
+                    unresolved_inherited.append(
+                        str(item["source_name"])
+                    )
 
         if invalid_llm_items or relation_conflicts or unresolved_inherited:
             status = "NEEDS_REVIEW"
@@ -775,7 +1092,10 @@ def hybridize_physical_scope_candidates(
                     if isinstance(item, Mapping)
                 }.values()
             ]
-            if item["relation"] == "INHERITED":
+            if (
+                item["relation"] == "INHERITED"
+                and not defer_inherited_scope_resolution
+            ):
                 resolved_keys = sorted(
                     direct_rule_keys_by_name.get(
                         _normalized_name(str(item["source_name"])),
@@ -892,20 +1212,23 @@ def hybridize_physical_scope_candidates(
         }
         for candidate in deterministic_candidates:
             final_candidates.append(candidate)
-        for category in sorted(set(codes_by_category) - existing_categories):
-            clone = json.loads(json.dumps(canonical))
-            rule = clone.get("normalized_rule")
-            if not isinstance(rule, dict):
-                continue
-            scope = rule.setdefault("scope", {})
-            scope["category"] = category
-            rule["rule_key"] = (
-                "physical_hybrid_"
-                + hashlib.sha256(
-                    f"{key}\0{category}".encode("utf-8")
-                ).hexdigest()[:24]
-            )
-            final_candidates.append(clone)
+        if not suppress_plan_category_variants:
+            for category in sorted(
+                set(codes_by_category) - existing_categories
+            ):
+                clone = json.loads(json.dumps(canonical))
+                rule = clone.get("normalized_rule")
+                if not isinstance(rule, dict):
+                    continue
+                scope = rule.setdefault("scope", {})
+                scope["category"] = category
+                rule["rule_key"] = (
+                    "physical_hybrid_"
+                    + hashlib.sha256(
+                        f"{key}\0{category}".encode("utf-8")
+                    ).hexdigest()[:24]
+                )
+                final_candidates.append(clone)
 
         for candidate in final_candidates:
             rule = candidate.get("normalized_rule")
@@ -919,7 +1242,11 @@ def hybridize_physical_scope_candidates(
             )
             if plan_rows is not None:
                 codes = codes_by_category.get(category, [])
-                if codes and isinstance(scope, dict):
+                if (
+                    not suppress_plan_category_variants
+                    and codes
+                    and isinstance(scope, dict)
+                ):
                     scope["major_codes"] = codes
             elif not invalid_llm_items:
                 existing_codes = [
@@ -1043,6 +1370,27 @@ def _physical_condition_signature(
 ) -> tuple[str, tuple[str, ...]] | None:
     if "kind" in value:
         kind = str(value.get("kind") or "")
+        if kind in {"ALL", "ANY"}:
+            requirements = value.get("requirements")
+            if not isinstance(requirements, list) or not requirements:
+                return None
+            children: list[str] = []
+            for requirement in requirements:
+                if not isinstance(requirement, Mapping):
+                    return None
+                child = _physical_condition_signature(requirement)
+                if child is None:
+                    return None
+                field, values = child
+                children.append(
+                    field + "=" + ",".join(values)
+                )
+            if kind == "ANY":
+                children.sort()
+            return (
+                kind + "(" + "&".join(children) + ")",
+                (),
+            )
         if kind in {"ALLOWED_VALUES", "FORBIDDEN_VALUES"}:
             field = str(value.get("field") or "")
             raw_values = value.get("values")

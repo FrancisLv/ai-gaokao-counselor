@@ -94,6 +94,30 @@ DATASET_V08_DRAFT = (
     / "golden"
     / "charter-rule-extraction-hunan-2025-v0.8.0-draft"
 )
+DATASET_V09 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.9.0"
+)
+DATASET_V010_DRAFT = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.10.0-draft"
+)
+DATASET_V0101_DRAFT = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.10.1-draft"
+)
+DATASET_V0101 = (
+    ROOT
+    / "data"
+    / "golden"
+    / "charter-rule-extraction-hunan-2025-v0.10.1"
+)
 SHADOW_SCRIPT = ROOT / "scripts" / "charter_rule_extraction_shadow.py"
 SHADOW_SNAPSHOT = (
     ROOT
@@ -1470,6 +1494,622 @@ class CharterRuleExtractionEvalDatasetTests(unittest.TestCase):
         self.assertEqual(
             report["source_snapshot"]["source_baseline"],
             "data/golden/baselines/retrieval-hunan-2025-v0.4.0-draft.vector.real-pending-signoff.json",
+        )
+
+    def test_v010_draft_inherits_v09_and_remains_immutable(
+        self,
+    ) -> None:
+        signed_v09 = MODULE.load_dataset(DATASET_V09)
+        draft_v010 = MODULE.load_dataset(DATASET_V010_DRAFT)
+        manifest = draft_v010.manifest
+
+        self.assertEqual(
+            signed_v09.dataset_sha256,
+            "b90f75e5520688e11ee939ae3a7e2c5af8b9624a3ea372f1fe5f5b7e628e4779",
+        )
+        self.assertEqual(
+            signed_v09.cases_sha256,
+            "75675e15c1e4615b0702c85a6d747c81adec48286acac453799f82bab4e63c94",
+        )
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.10.0-draft",
+        )
+        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertTrue(manifest["immutable"])
+        self.assertNotEqual(
+            draft_v010.dataset_sha256,
+            signed_v09.dataset_sha256,
+        )
+        self.assertNotEqual(
+            draft_v010.cases_sha256,
+            signed_v09.cases_sha256,
+        )
+        self.assertEqual(manifest["case_count"], 51)
+        self.assertEqual(manifest["document_count"], 51)
+        self.assertEqual(
+            manifest["extraction_versions"],
+            ["source-unit-v6"],
+        )
+        self.assertEqual(manifest["prompt_version"], "v15")
+        self.assertEqual(
+            manifest["clause_context_grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(
+            manifest["clause_context_max_input_chars"],
+            12000,
+        )
+        self.assertEqual(
+            manifest["prefilter_prompt_version"],
+            "v5",
+        )
+        self.assertEqual(
+            manifest["prefilter_schema_version"],
+            "v2",
+        )
+        self.assertEqual(
+            manifest["required_coverage_tags"][-8:],
+            [
+                "parent_child_context",
+                "nested_parent_child_items",
+                "sibling_parent_isolation",
+                "numbering_gap_stop",
+                "table_context_boundary",
+                "explicit_color_rule_inheritance",
+                "model_unsupported_deterministic_recovery",
+                "scope_relationship_conflict",
+            ],
+        )
+        self.assertEqual(
+            {
+                partition: sum(
+                    value == partition
+                    for value in manifest[
+                        "case_partitions"
+                    ].values()
+                )
+                for partition in ("DEBUG", "HOLDOUT")
+            },
+            {"DEBUG": 32, "HOLDOUT": 19},
+        )
+        self.assertTrue(
+            all(
+                case["extraction_version"] == "source-unit-v6"
+                and case["prompt_version"] == "v15"
+                for case in draft_v010.cases
+            )
+        )
+
+        signed_by_id = {
+            case["case_id"]: case for case in signed_v09.cases
+        }
+        draft_by_id = {
+            case["case_id"]: case for case in draft_v010.cases
+        }
+        self.assertTrue(set(signed_by_id) <= set(draft_by_id))
+        for case_id, signed_case in signed_by_id.items():
+            inherited = dict(draft_by_id[case_id])
+            inherited.pop("extraction_version")
+            inherited.pop("prompt_version")
+            original = dict(signed_case)
+            original.pop("extraction_version")
+            original.pop("prompt_version")
+            self.assertEqual(inherited, original, msg=case_id)
+
+    def test_v0101_draft_separates_fixture_conflict_from_real_case(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V0101_DRAFT)
+        manifest = dataset.manifest
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.10.1-draft",
+        )
+        self.assertEqual(manifest["owner_status"], "PENDING_SIGNOFF")
+        self.assertTrue(manifest["immutable"])
+        self.assertEqual(manifest["case_count"], 52)
+        self.assertEqual(manifest["document_count"], 52)
+        self.assertEqual(
+            {
+                partition: sum(
+                    value == partition
+                    for value in manifest[
+                        "case_partitions"
+                    ].values()
+                )
+                for partition in ("DEBUG", "HOLDOUT")
+            },
+            {"DEBUG": 33, "HOLDOUT": 19},
+        )
+        by_id = {
+            case["case_id"]: case for case in dataset.cases
+        }
+        conflict = by_id["context-052-inheritance-conflict"]
+        condition = by_id["context-053-condition-reference"]
+        self.assertEqual(
+            conflict["evaluation_modes"],
+            ["FIXTURE"],
+        )
+        self.assertIn(
+            "上述第 1 条所列专业",
+            conflict["source_text"],
+        )
+        self.assertEqual(
+            condition["evaluation_modes"],
+            ["FIXTURE", "REAL_MODEL"],
+        )
+        self.assertEqual(
+            [
+                rule["major_names"]
+                for rule in condition["expected_rules"]
+            ],
+            [["英语"], ["商务英语"], ["翻译"]],
+        )
+
+        fixture_report = MODULE.evaluate_dataset(dataset)
+        self.assertEqual(fixture_report["gate_status"], "BLOCKED_PENDING_SIGNOFF")
+        self.assertEqual(fixture_report["failed_case_ids"], [])
+        self.assertEqual(
+            fixture_report["evaluated_case_count"],
+            52,
+        )
+        self.assertEqual(
+            fixture_report["metrics"]["unit_closure_rate"],
+            1.0,
+        )
+
+        real_report = MODULE.evaluate_dataset(
+            dataset,
+            evaluation_mode="REAL_MODEL",
+        )
+        self.assertEqual(
+            real_report["gate_status"],
+            "BLOCKED_PENDING_SIGNOFF",
+        )
+        self.assertEqual(real_report["failed_case_ids"], [])
+        self.assertEqual(
+            real_report["excluded_case_ids"],
+            ["context-052-inheritance-conflict"],
+        )
+        self.assertEqual(
+            real_report["evaluated_case_count"],
+            51,
+        )
+        self.assertEqual(
+            real_report["partition_case_counts"],
+            {"DEBUG": 32, "HOLDOUT": 19},
+        )
+        self.assertIn(
+            "context-053-condition-reference",
+            {
+                result["case_id"]
+                for result in real_report["case_results"]
+            },
+        )
+
+    def test_v0101_signed_dataset_passes_fixture_and_real_modes(
+        self,
+    ) -> None:
+        dataset = MODULE.load_dataset(DATASET_V0101)
+        manifest = dataset.manifest
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "charter-rule-extraction-hunan-2025-v0.10.1",
+        )
+        self.assertEqual(manifest["owner_status"], "SIGNED_OFF")
+        self.assertTrue(manifest["immutable"])
+        self.assertEqual(manifest["case_count"], 52)
+        self.assertEqual(
+            dataset.cases_sha256,
+            "289fa3e106526d44129c6027d44cd839fc1182d01d1867042f7d80ffd10bc576",
+        )
+        self.assertEqual(
+            dataset.dataset_sha256,
+            "c8dcedd5f7205636d803b07298a8ad25135d843dea4abb24b0dc6c7303ce2b57",
+        )
+
+        fixture_report = MODULE.evaluate_dataset(dataset)
+        self.assertEqual(fixture_report["gate_status"], "PASS")
+        self.assertEqual(fixture_report["failed_case_ids"], [])
+        self.assertEqual(fixture_report["evaluated_case_count"], 52)
+        self.assertEqual(
+            fixture_report["partition_case_counts"],
+            {"DEBUG": 33, "HOLDOUT": 19},
+        )
+
+        real_report = MODULE.evaluate_dataset(
+            dataset,
+            evaluation_mode="REAL_MODEL",
+        )
+        self.assertEqual(real_report["gate_status"], "PASS")
+        self.assertEqual(real_report["failed_case_ids"], [])
+        self.assertEqual(real_report["evaluated_case_count"], 51)
+        self.assertEqual(
+            real_report["excluded_case_ids"],
+            ["context-052-inheritance-conflict"],
+        )
+        self.assertEqual(
+            real_report["partition_case_counts"],
+            {"DEBUG": 32, "HOLDOUT": 19},
+        )
+        self.assertEqual(real_report["metrics"]["hard_recall"], 1.0)
+        self.assertEqual(real_report["metrics"]["unit_closure_rate"], 1.0)
+
+    def test_evaluation_mode_filters_scripted_only_cases(self) -> None:
+        dataset = MODULE.load_dataset(DATASET_V010_DRAFT)
+        cases = [dict(case) for case in dataset.cases]
+        fixture_only_id = str(cases[0]["case_id"])
+        real_model_id = str(cases[1]["case_id"])
+        cases[0]["evaluation_modes"] = ["FIXTURE"]
+        cases[1]["evaluation_modes"] = [
+            "FIXTURE",
+            "REAL_MODEL",
+        ]
+
+        report = MODULE.evaluate_dataset(
+            replace(dataset, cases=tuple(cases)),
+            evaluation_mode="REAL_MODEL",
+        )
+
+        self.assertEqual(
+            report["evaluation_mode"],
+            "REAL_MODEL",
+        )
+        self.assertEqual(
+            report["excluded_case_ids"],
+            [fixture_only_id],
+        )
+        self.assertEqual(
+            report["evaluated_case_count"],
+            len(cases) - 1,
+        )
+        self.assertEqual(
+            report["case_results"][0]["case_id"],
+            real_model_id,
+        )
+        self.assertNotIn(
+            fixture_only_id,
+            {
+                result["case_id"]
+                for result in report["case_results"]
+            },
+        )
+
+    def test_v010_records_and_checks_parent_child_context_mapping(
+        self,
+    ) -> None:
+        lines = (
+            "十、体检要求",
+            "（二）患有下列疾病者，学校有关专业不予录取",
+            "1.英语专业限招英语语种考生。",
+            "2.商务英语专业限招英语语种考生。",
+        )
+        source_text = "\n".join(lines)
+        cursor = 0
+        blocks = []
+        sections = (
+            ("十、体检要求",),
+            ("十、体检要求", "（二）患有下列疾病者，学校有关专业不予录取"),
+            (
+                "十、体检要求",
+                "（二）患有下列疾病者，学校有关专业不予录取",
+                "1.",
+            ),
+            (
+                "十、体检要求",
+                "（二）患有下列疾病者，学校有关专业不予录取",
+                "2.",
+            ),
+        )
+        for index, (line, section_path) in enumerate(
+            zip(lines, sections, strict=True)
+        ):
+            start = cursor
+            end = start + len(line)
+            cursor = end + 1
+            block = {
+                "block_id": f"ctx-block-{index}",
+                "ordinal": index,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "text": line,
+                "start_utf8": len(source_text[:start].encode("utf-8")),
+                "end_utf8": len(source_text[:end].encode("utf-8")),
+                "section_path": list(section_path),
+            }
+            if index >= 2:
+                block["article_label"] = f"{index - 1}."
+            blocks.append(block)
+        case = {
+            "case_id": "context-parent-child",
+            "document_id": "context-parent-child-document",
+            "source_text": source_text,
+            "parse_structure": {
+                "quality_policy_version": "parsed-structure-v1",
+                "diagnostics": [],
+                "blocks": blocks,
+            },
+            "expected_unit_count": 4,
+            "expected_units": [
+                {
+                    "text_contains": "（二）患有下列疾病者",
+                    "disposition": "NOT_RELEVANT",
+                },
+                {
+                    "text_contains": "英语专业限招",
+                    "disposition": "NOT_RELEVANT",
+                },
+            ],
+            "expected_rules": [],
+            "scripted_model_responses": {
+                "default": {
+                    "disposition": "NOT_RELEVANT",
+                    "rules": [],
+                    "review_note": "测试父子上下文。",
+                }
+            },
+            "expected_clause_context_count": 2,
+            "expected_clause_contexts": [
+                {
+                    "grouping_version": "complete-clause-context-v3",
+                    "grouping_basis": "PARENT_CHILD_ITEMS",
+                    "member_text_contains": [
+                        "（二）患有下列疾病者",
+                        "1.英语专业限招",
+                        "2.商务英语专业限招",
+                    ],
+                }
+            ],
+            "criticality": "NORMAL",
+            "extraction_version": "source-unit-v6",
+            "prompt_version": "v15",
+            "schema_version": "v1",
+        }
+        manifest = {
+            "dataset_version": (
+                "charter-rule-extraction-hunan-2025-v0.10.0-draft"
+            ),
+            "evaluation_stage": "SCHOOL_LEVEL_RULE_EXTRACTION",
+            "extraction_versions": ["source-unit-v6"],
+            "prompt_version": "v15",
+            "schema_key": "m8_rule_extract_units_v9",
+            "schema_version": "v1",
+            "unitization_version": "source-units-v5",
+            "hard_cue_inventory_version": "hard-cues-v5",
+            "clause_context_grouping_version": (
+                "complete-clause-context-v3"
+            ),
+            "clause_context_max_input_chars": 12000,
+        }
+
+        result = MODULE._evaluate_case(case, manifest)
+
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(
+            result["clause_context_grouping_version"],
+            "complete-clause-context-v3",
+        )
+        self.assertEqual(result["clause_context_count"], 2)
+        self.assertEqual(
+            result["clause_contexts"][0]["grouping_basis"],
+            "SINGLETON",
+        )
+        self.assertEqual(
+            [
+                member["text"]
+                for member in result["clause_contexts"][1]["members"]
+            ],
+            list(lines[1:]),
+        )
+
+        mismatch = json.loads(json.dumps(case))
+        mismatch["expected_clause_contexts"][0][
+            "member_text_contains"
+        ] = [
+            "（二）患有下列疾病者",
+            "2.商务英语专业限招",
+            "1.英语专业限招",
+        ]
+        mismatch_result = MODULE._evaluate_case(mismatch, manifest)
+        self.assertIn(
+            "CLAUSE_CONTEXT_MISMATCH",
+            {
+                failure["kind"]
+                for failure in mismatch_result["failures"]
+            },
+        )
+
+    def test_v010_reports_actual_context_size_fallback_routing(
+        self,
+    ) -> None:
+        parent = "（二）患有下列疾病者，学校有关专业不予录取"
+        lines = (
+            parent,
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括地理科学。",
+        )
+        source_text = "\n".join(lines)
+        cursor = 0
+        blocks = []
+        sections = (
+            ("十、考生体检要求", parent),
+            ("十、考生体检要求", parent, "1."),
+            ("十、考生体检要求", parent, "2."),
+        )
+        for index, (line, section_path) in enumerate(
+            zip(lines, sections, strict=True)
+        ):
+            start = cursor
+            end = start + len(line)
+            cursor = end + 1
+            block = {
+                "block_id": f"fallback-block-{index}",
+                "ordinal": index,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "text": line,
+                "start_utf8": len(source_text[:start].encode("utf-8")),
+                "end_utf8": len(source_text[:end].encode("utf-8")),
+                "section_path": list(section_path),
+            }
+            if index > 0:
+                block["article_label"] = f"{index}."
+            blocks.append(block)
+        case = {
+            "case_id": "context-fallback-failure",
+            "document_id": "context-fallback-failure-document",
+            "source_text": source_text,
+            "parse_structure": {
+                "quality_policy_version": "parsed-structure-v1",
+                "diagnostics": [],
+                "blocks": blocks,
+            },
+            "expected_unit_count": 3,
+            "expected_units": [],
+            "expected_rules": [],
+            "scripted_model_responses": {
+                "default": {
+                    "disposition": "NOT_RELEVANT",
+                    "rules": [],
+                    "review_note": "测试 fallback 报告。",
+                }
+            },
+            "criticality": "NORMAL",
+            "extraction_version": "source-unit-v6",
+            "prompt_version": "v15",
+            "schema_version": "v1",
+        }
+        manifest = {
+            "dataset_version": (
+                "charter-rule-extraction-hunan-2025-v0.10.0-draft"
+            ),
+            "evaluation_stage": "SCHOOL_LEVEL_RULE_EXTRACTION",
+            "extraction_versions": ["source-unit-v6"],
+            "prompt_version": "v15",
+            "schema_key": "m8_rule_extract_units_v9",
+            "schema_version": "v1",
+            "unitization_version": "source-units-v5",
+            "hard_cue_inventory_version": "hard-cues-v5",
+            "clause_context_grouping_version": (
+                "complete-clause-context-v3"
+            ),
+            "clause_context_max_input_chars": 20,
+        }
+
+        result = MODULE._evaluate_case(case, manifest)
+
+        self.assertEqual(result["clause_context_count"], 1)
+        self.assertEqual(
+            result["clause_context_size_fallback_count"],
+            0,
+        )
+        self.assertEqual(
+            result["clause_context_size_fallback_request_count"],
+            0,
+        )
+        self.assertEqual(
+            result["clause_context_size_fallback_failure_count"],
+            3,
+        )
+
+    def test_v010_counts_actual_fallback_segments_and_requests(
+        self,
+    ) -> None:
+        parent = "（二）患有下列疾病者，学校有关专业不予录取"
+        lines = (
+            parent,
+            "1.英语专业限招英语语种考生，并且须完成学校组织的英语口试。",
+            "2.商务英语专业限招英语语种考生，并且须完成学校组织的英语口试。",
+        )
+        source_text = "\n".join(lines)
+        cursor = 0
+        blocks = []
+        sections = (
+            ("十、考生体检要求", parent),
+            ("十、考生体检要求", parent, "1."),
+            ("十、考生体检要求", parent, "2."),
+        )
+        for index, (line, section_path) in enumerate(
+            zip(lines, sections, strict=True)
+        ):
+            start = cursor
+            end = start + len(line)
+            cursor = end + 1
+            block = {
+                "block_id": f"fallback-split-block-{index}",
+                "ordinal": index,
+                "kind": "PARAGRAPH",
+                "role": "BODY",
+                "text": line,
+                "start_utf8": len(source_text[:start].encode("utf-8")),
+                "end_utf8": len(source_text[:end].encode("utf-8")),
+                "section_path": list(section_path),
+            }
+            if index > 0:
+                block["article_label"] = f"{index}."
+            blocks.append(block)
+        case = {
+            "case_id": "context-fallback-split",
+            "document_id": "context-fallback-split-document",
+            "source_text": source_text,
+            "parse_structure": {
+                "quality_policy_version": "parsed-structure-v1",
+                "diagnostics": [],
+                "blocks": blocks,
+            },
+            "expected_unit_count": 3,
+            "expected_units": [],
+            "expected_rules": [],
+            "scripted_model_responses": {
+                "default": {
+                    "disposition": "NOT_RELEVANT",
+                    "rules": [],
+                    "review_note": "测试实际 fallback 片段。",
+                }
+            },
+            "criticality": "NORMAL",
+            "extraction_version": "source-unit-v6",
+            "prompt_version": "v15",
+            "schema_version": "v1",
+        }
+        manifest = {
+            "dataset_version": (
+                "charter-rule-extraction-hunan-2025-v0.10.0-draft"
+            ),
+            "evaluation_stage": "SCHOOL_LEVEL_RULE_EXTRACTION",
+            "extraction_versions": ["source-unit-v6"],
+            "prompt_version": "v15",
+            "schema_key": "m8_rule_extract_units_v9",
+            "schema_version": "v1",
+            "unitization_version": "source-units-v5",
+            "hard_cue_inventory_version": "hard-cues-v5",
+            "clause_context_grouping_version": (
+                "complete-clause-context-v3"
+            ),
+            "clause_context_max_input_chars": 60,
+        }
+
+        result = MODULE._evaluate_case(case, manifest)
+
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(result["clause_context_count"], 1)
+        self.assertEqual(result["clause_context_oversized_count"], 1)
+        self.assertEqual(
+            result["clause_context_size_fallback_count"],
+            1,
+        )
+        self.assertEqual(
+            result["clause_context_size_fallback_request_count"],
+            3,
+        )
+        self.assertEqual(
+            result["clause_context_size_fallback_failure_count"],
+            0,
         )
 
 

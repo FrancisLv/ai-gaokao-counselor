@@ -36,6 +36,7 @@ var directIdentifierPatterns = append(
 var publicDocumentPromptVariableKeys = map[string]struct{}{
 	"application_year":        {},
 	"candidate_plan":          {},
+	"clause_contexts_json":    {},
 	"context_text":            {},
 	"document_type":           {},
 	"extraction_skill":        {},

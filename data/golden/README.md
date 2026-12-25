@@ -138,6 +138,85 @@ hard-cues-v5 / 预筛 Prompt v4`。正式版本
 [`charter-rule-extraction-hunan-2025-v0.8.0-review.md`](charter-rule-extraction-hunan-2025-v0.8.0-review.md)。
 原 `charter-rule-extraction-hunan-2025-v0.8.0-draft/` 保留为不可变未签核草稿。
 
+当前完整条款上下文正式签核数据集：
+
+```text
+charter-rule-extraction-hunan-2025-v0.9.0/
+  cases.jsonl
+  manifest.json
+```
+
+该版本继承 v0.8.0 的 43 条用例与预期结果，切换为
+`source-unit-v5 / Prompt v14 / m8_rule_extract_units_v9@v1 /
+source-units-v5 / hard-cues-v5 / 预筛 v5 / Schema v2 / 上下文上限 12000`。
+正式版本 `owner_status=SIGNED_OFF`、`immutable=true`，Francis 于 2026-12-24
+完成签署；`cases_sha256=75675e15c1e4615b0702c85a6d747c81adec48286acac453799f82bab4e63c94`，
+`dataset_sha256=b90f75e5520688e11ee939ae3a7e2c5af8b9624a3ea372f1fe5f5b7e628e4779`。
+已在 `rel_charter_extract_2025_v31` 上完成真实评测：43/43 通过、`gate_status=PASS`、
+`authoritative_quality=true`，不可变评测证明为
+`chre_eval_2b4ba7a951c4b0244627ebb2`。`source-unit-v5` 已按完整证据链激活，
+预筛证明为 `chre_prefilter_5489bcb69209a2cf0546cd31`。签核说明见
+[`charter-rule-extraction-hunan-2025-v0.9.0-review.md`](charter-rule-extraction-hunan-2025-v0.9.0-review.md)；
+原 `charter-rule-extraction-hunan-2025-v0.9.0-draft/` 保留为不可变草稿。
+
+父子条款上下文 v0.10.0 历史签核数据集：
+
+```text
+charter-rule-extraction-hunan-2025-v0.10.0/
+  cases.jsonl
+  manifest.json
+```
+
+该版本继承 v0.9.0 的 43 条基础用例与预期结果，统一切换为
+`source-unit-v6 / Prompt v15 / m8_rule_extract_units_v9@v1 /
+complete-clause-context-v3 / source-units-v5 / hard-cues-v5 /
+预筛 v5 / Schema v2 / 上下文上限 12000`，并新增 8 条用例，覆盖父子上下文、嵌套
+子项、父级隔离、编号中断、表格边界、颜色规则显式继承、模型 `UNSUPPORTED` 恢复和
+继承关系冲突失败关闭。当前共 51 条（`DEBUG=32`、`HOLDOUT=19`）。
+
+正式版本 `owner_status=SIGNED_OFF`、`immutable=true`，Francis 于 2026-12-24
+确认签署：
+
+`cases_sha256=30a8c94aedbdd9f32ae81ed73e2f698a5b7309dad0e7888f2df1a2ca9c5822c2`，
+`dataset_sha256=b4e6ce609e38991e7ff4fc12ca1333d4704858e654cc9fe5201a10280eda2862`。
+fixture 评测 51/51 通过。签核说明见
+[`charter-rule-extraction-hunan-2025-v0.10.0-review.md`](charter-rule-extraction-hunan-2025-v0.10.0-review.md)；
+原 `charter-rule-extraction-hunan-2025-v0.10.0-draft/` 保留为不可变草稿。
+
+当前父子条款上下文正式签核数据集：
+
+```text
+charter-rule-extraction-hunan-2025-v0.10.1/
+  cases.jsonl
+  manifest.json
+```
+
+v0.10.1 不修改已签署的 v0.10.0，而是将 `context-052-inheritance-conflict`
+保留为 fixture-only 契约用例，并新增 `context-053-condition-reference` 验证
+“执行上述条款要求”只继承条件、不继承目标专业范围。正式版本共 52 条
+（`DEBUG=33`、`HOLDOUT=19`），真实模型评测排除 1 条 fixture-only 用例后为
+51 条（`DEBUG=32`、`HOLDOUT=19`）。
+
+正式版本 `owner_status=SIGNED_OFF`、`immutable=true`，Francis 于
+2026-12-24T15:26:56+08:00 确认签署：
+
+`cases_sha256=289fa3e106526d44129c6027d44cd839fc1182d01d1867042f7d80ffd10bc576`，
+`dataset_sha256=c8dcedd5f7205636d803b07298a8ad25135d843dea4abb24b0dc6c7303ce2b57`。
+签核说明见
+[`charter-rule-extraction-hunan-2025-v0.10.1-review.md`](charter-rule-extraction-hunan-2025-v0.10.1-review.md)。
+
+原草稿保持不变：
+
+```text
+charter-rule-extraction-hunan-2025-v0.10.1-draft/
+  cases.jsonl
+  manifest.json
+```
+
+- `owner_status=PENDING_SIGNOFF`
+- `dataset_sha256=00ab1d1bfe6c6093373de2645cb1096da345b0c6e27958e70e70a8822bf87e2e`
+- `cases_sha256` 与正式版本一致
+
 配套省份规则集映射草稿：
 
 ```text

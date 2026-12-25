@@ -1,5 +1,6 @@
 {
   "extraction_version": "source-unit-v5",
+  "grouping_version": "complete-clause-context-v2",
   "prompt_version": "v14",
   "schema_key": "m8_rule_extract_units_v9",
   "schema_version": "v1",

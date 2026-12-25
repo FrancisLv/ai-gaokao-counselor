@@ -31,6 +31,8 @@ import {
   humanizeReviewMessage,
   ruleSetStatusLabel,
   sampleStatusLabel,
+  v1ScopeExcludedMajorNames,
+  v1ScopeExclusionReasonLabel,
 } from "./charterRuleReviewModel";
 import { explainRule } from "./ruleExplanation";
 import { highlightRuleEvidence } from "./ruleEvidence";
@@ -142,6 +144,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     sourceText: string;
     matchedOfferCount: number;
     matchedGroups: Set<string>;
+    v1ExcludedNames: Set<string>;
     reasons: Set<string>;
     actionItem?: AdminCharterRuleSetNonExecutableView;
   };
@@ -164,6 +167,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     sourceText?: string;
     matchedOffers?: number;
     matchedGroups?: string[];
+    v1ExcludedNames?: string[];
     reason?: string;
     actionItem?: AdminCharterRuleSetNonExecutableView;
   }): void => {
@@ -183,6 +187,7 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         matchedGroups: new Set(
           (input.matchedGroups ?? []).filter(Boolean),
         ),
+        v1ExcludedNames: new Set(input.v1ExcludedNames ?? []),
         reasons: new Set(
           input.reason ? [input.reason] : [],
         ),
@@ -228,6 +233,9 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         existing.actionItem = input.actionItem;
       }
     }
+    for (const name of input.v1ExcludedNames ?? []) {
+      if (name) existing.v1ExcludedNames.add(name);
+    }
     if (
       existing.scopeSummary === "未限定具体专业" &&
       input.scopeSummary !== "未限定具体专业"
@@ -259,6 +267,9 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       matchedGroups: rule.matched_offers.map(
         (offer) => offer.major_group,
       ),
+      v1ExcludedNames: v1ScopeExcludedMajorNames(
+        rule.v1_scope_exclusions,
+      ),
     });
   }
   for (const item of current.blocked) {
@@ -277,6 +288,9 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       }),
       sourceSection: item.source_section ?? "",
       sourceText: item.source_text ?? "",
+      v1ExcludedNames: v1ScopeExcludedMajorNames(
+        item.v1_scope_exclusions,
+      ),
       reason: item.reason,
     });
   }
@@ -297,6 +311,9 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         }),
         sourceSection: item.source_section ?? "",
         sourceText: item.source_text ?? "",
+        v1ExcludedNames: v1ScopeExcludedMajorNames(
+          item.v1_scope_exclusions,
+        ),
         reason: item.reason,
         actionItem: item,
       });
@@ -318,6 +335,9 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
         }),
         sourceSection: item.source_section ?? "",
         sourceText: item.source_text ?? "",
+        v1ExcludedNames: v1ScopeExcludedMajorNames(
+          item.v1_scope_exclusions,
+        ),
         reason: item.reason,
       });
     }
@@ -338,6 +358,9 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
       }),
       sourceSection: item.source_section ?? "",
       sourceText: item.source_text ?? "",
+      v1ExcludedNames: v1ScopeExcludedMajorNames(
+        item.v1_scope_exclusions,
+      ),
       reason: item.reason,
     });
   }
@@ -348,6 +371,11 @@ const extractedRuleStatusRows = computed<ExtractedRuleStatusRow[]>(() => {
     }
     if (row.matchedGroups.size > 0) {
       parts.push(`${row.matchedGroups.size} 个专业组`);
+    }
+    if (row.v1ExcludedNames.size > 0) {
+      parts.push(
+        `V1 暂不支持：${Array.from(row.v1ExcludedNames).join("、")}`,
+      );
     }
     if (row.reasons.size > 0) {
       parts.push(Array.from(row.reasons).join("；"));
@@ -1831,7 +1859,7 @@ function formatTime(value: string | null): string {
             </section>
             <section class="rule-set-major-groups">
               <div>
-                <small>规则原文点名专业</small>
+                <small>V1 可执行专业</small>
                 <div class="rule-major-chips">
                   <span
                     v-for="major in ruleGroup.representative.major_selectors"
@@ -1864,6 +1892,36 @@ function formatTime(value: string | null): string {
                   >
                     当前计划全部专业
                   </span>
+                </div>
+              </div>
+              <div
+                v-if="
+                  ruleGroup.representative.v1_scope_exclusions?.length
+                "
+                class="rule-set-v1-exclusions"
+              >
+                <small>V1 暂不支持（未生成执行规则）</small>
+                <div
+                  v-for="(exclusion, exclusionIndex) in ruleGroup
+                    .representative.v1_scope_exclusions"
+                  :key="`v1-exclusion:${ruleGroup.key}:${exclusionIndex}`"
+                >
+                  <div class="rule-major-chips">
+                    <span
+                      v-for="major in exclusion.major_names"
+                      :key="`v1-major:${major}`"
+                      class="major-chip warning"
+                    >
+                      {{ major }}
+                    </span>
+                  </div>
+                  <p>
+                    {{
+                      v1ScopeExclusionReasonLabel(
+                        exclusion.reason_code,
+                      )
+                    }}
+                  </p>
                 </div>
               </div>
             </section>

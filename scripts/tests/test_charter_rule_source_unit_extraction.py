@@ -542,6 +542,456 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         )
         self.assertEqual(result.candidates, ())
 
+    def test_conventional_serious_disease_group_reconciles_model_unsupported(
+        self,
+    ) -> None:
+        intro = (
+            "录取考生体检要求要符合教育部《普通高等学校招生体检工作"
+            "指导意见》及相关补充规定。"
+        )
+        heading = "（一）患有下列疾病者，学校不予录取"
+        items = (
+            "1.严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。",
+            "2.重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。",
+            "3.严重的血液、内分泌及代谢系统疾病、风湿性疾病。",
+            "4.重症或难治性癫痫或其他神经系统疾病;严重精神病未治愈、"
+            "精神活性物质滥用和依赖。",
+            "5.慢性肝炎病人并且肝功能不正常者"
+            "（肝炎病原携带者但肝功能正常者除外）。",
+            "6.结核病除下列情况外不予录取。",
+        )
+        exceptions = (
+            "（1）原发型肺结核、浸润性肺结核已硬结稳定；"
+            "结核型胸膜炎已治愈或治愈后遗有胸膜肥厚者；",
+            "（2）一切肺外结核（肾结核、骨结核、腹膜结核等等）、"
+            "血行播散型肺结核治愈后一年以上未复发，经二级以上医院"
+            "（或结核病防治所）专科检查无变化者；",
+            "（3）淋巴腺结核已临床治愈无症状者。",
+        )
+        top = "十、考生体检要求"
+        text = "\n".join((top, intro, heading, *items, *exceptions))
+
+        def block(
+            block_id: str,
+            ordinal: int,
+            value: str,
+            section: list[str],
+            *,
+            role: str = "BODY",
+            article: str = "",
+        ) -> dict:
+            start = text.index(value)
+            return {
+                "block_id": block_id,
+                "ordinal": ordinal,
+                "kind": "PARAGRAPH",
+                "role": role,
+                "section_path": section,
+                "article_label": article,
+                "text": value,
+                "start_utf8": len(text[:start].encode("utf-8")),
+                "end_utf8": len(
+                    text[: start + len(value)].encode("utf-8")
+                ),
+                "text_sha256": MODULE.sha256_text(value),
+                "locator": {},
+            }
+
+        blocks = [
+            block(
+                "pblk_top",
+                0,
+                top,
+                ["十、考生体检要求"],
+                role="CONTEXT",
+            ),
+            block(
+                "pblk_intro",
+                1,
+                intro,
+                ["十、考生体检要求"],
+            ),
+            block(
+                "pblk_disease_heading",
+                2,
+                heading,
+                [
+                    "十、考生体检要求",
+                    "（一）患有下列疾病者，学校不予录取",
+                ],
+                role="CONTEXT",
+            ),
+        ]
+        for index, item in enumerate(items, start=1):
+            blocks.append(
+                block(
+                    f"pblk_disease_{index}",
+                    len(blocks),
+                    item,
+                    [
+                        "十、考生体检要求",
+                        "（一）患有下列疾病者，学校不予录取",
+                        f"{index}.",
+                    ],
+                    article=f"{index}.",
+                )
+            )
+        for index, exception in enumerate(exceptions, start=1):
+            blocks.append(
+                block(
+                    f"pblk_exception_{index}",
+                    len(blocks),
+                    exception,
+                    [
+                        "十、考生体检要求",
+                        "（一）患有下列疾病者，学校不予录取",
+                        "6.",
+                    ],
+                    article="6.",
+                )
+            )
+        parse_structure = {
+            "schema_version": "parsed-structure-v1",
+            "format": "TXT",
+            "parser": {"name": "charter-txt", "version": "8"},
+            "quality_policy_version": "charter-parse-quality-v1",
+            "canonical_text_sha256": MODULE.sha256_text(text),
+            "blocks": blocks,
+            "furniture": [],
+            "diagnostics": [],
+            "quality_status": "PASS",
+        }
+
+        unsupported_texts = {
+            intro,
+            heading,
+            *items,
+            *exceptions,
+        }
+
+        def respond(request):
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": (
+                            "UNSUPPORTED"
+                            if unit.text in unsupported_texts
+                            else "NOT_RELEVANT"
+                        ),
+                        "rules": [],
+                        "review_note": (
+                            "原文属于硬性健康资格限制，但受控画像字段"
+                            "无法表达疾病情况。"
+                            if unit.text in unsupported_texts
+                            else "不形成普通规则。"
+                        ),
+                    }
+                    for unit in request.units
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        request = replace(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v4",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V13,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY,
+                parse_structure=parse_structure,
+                parse_structure_sha256="f" * 64,
+            ),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertTrue(model.requests)
+        self.assertEqual(result.candidates, ())
+        sent_texts = {
+            unit.text
+            for model_request in model.requests
+            for unit in model_request.units
+        }
+        self.assertNotIn(intro, sent_texts)
+        self.assertNotIn(heading, sent_texts)
+        self.assertFalse(
+            any(
+                outcome.disposition == "UNSUPPORTED"
+                for outcome in result.unit_outcomes
+            )
+        )
+        structural_outcomes = {
+            unit.text: outcome
+            for unit, outcome in zip(
+                result.source_units.units,
+                result.unit_outcomes,
+                strict=True,
+            )
+            if unit.text in {intro, heading}
+        }
+        self.assertEqual(
+            {
+                text: outcome.disposition
+                for text, outcome in structural_outcomes.items()
+            },
+            {
+                intro: "NOT_RELEVANT",
+                heading: "NOT_RELEVANT",
+            },
+        )
+        grouped = [
+            (unit, outcome)
+            for unit, outcome in zip(
+                result.source_units.units,
+                result.unit_outcomes,
+                strict=True,
+            )
+            if unit.text in items or unit.text in exceptions
+        ]
+        self.assertEqual(len(grouped), len(items) + len(exceptions))
+        self.assertTrue(
+            all(
+                outcome.disposition == "GLOBAL_HEALTH_PREREQUISITE"
+                for _, outcome in grouped
+            )
+        )
+        prerequisites = [
+            outcome.global_health_prerequisites[0]
+            for _, outcome in grouped
+        ]
+        self.assertEqual(
+            {item["prerequisite_key"] for item in prerequisites},
+            {prerequisites[0]["prerequisite_key"]},
+        )
+        self.assertEqual(
+            prerequisites[0]["review_status"],
+            "PENDING_REVIEW",
+        )
+        self.assertEqual(
+            prerequisites[0]["match_error_code"],
+            "GLOBAL_HEALTH_POLICY_TEXT_MISMATCH",
+        )
+        not_relevant_model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "NOT_RELEVANT",
+                        "rules": [],
+                        "review_note": "模型判断不属于规则。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+        not_relevant_result = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor.extract(
+            replace(request, rule_model=not_relevant_model)
+        )
+        self.assertTrue(
+            not_relevant_result.succeeded,
+            not_relevant_result.failure,
+        )
+        self.assertFalse(
+            any(
+                outcome.disposition
+                == "GLOBAL_HEALTH_PREREQUISITE"
+                for outcome in not_relevant_result.unit_outcomes
+            )
+        )
+
+    def test_standalone_global_health_policy_reference_is_not_closed(
+        self,
+    ) -> None:
+        intro = (
+            "录取考生体检要求要符合教育部《普通高等学校招生体检工作"
+            "指导意见》及相关补充规定。"
+        )
+        text = f"十、考生体检要求\n{intro}"
+        model = ScriptedUnitModel(
+            lambda request: {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "UNSUPPORTED",
+                        "rules": [],
+                        "review_note": "缺少具体疾病清单，需人工确认。",
+                    }
+                    for unit in request.units
+                ]
+            }
+        )
+        request = replace(
+            source_unit_request(text, model),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v2"
+        ).extractor.extract(request)
+
+        self.assertTrue(result.succeeded, result.failure)
+        sent_texts = {
+            unit.text
+            for model_request in model.requests
+            for unit in model_request.units
+        }
+        self.assertIn(intro, sent_texts)
+        intro_outcome = next(
+            outcome
+            for unit, outcome in zip(
+                result.source_units.units,
+                result.unit_outcomes,
+                strict=True,
+            )
+            if unit.text == intro
+        )
+        self.assertEqual(
+            intro_outcome.disposition,
+            "UNSUPPORTED",
+        )
+
+    def test_model_unsupported_health_structure_is_reconciled(
+        self,
+    ) -> None:
+        top = "十、考生体检要求"
+        intro = (
+            "录取考生体检要求要符合教育部《普通高等学校招生体检工作"
+            "指导意见》及相关补充规定。"
+        )
+        heading = "（一）患有下列疾病者，学校不予录取"
+        items = (
+            "1.严重心脏病（先天性心脏病经手术治愈，或房室间隔缺损"
+            "分流量少，动脉导管未闭返流血量少，经二级以上医院专科检查"
+            "确定无需手术者除外）、心肌病、高血压病。",
+            "2.重症支气管扩张、哮喘，恶性肿瘤、慢性肾炎、尿毒症。",
+        )
+        text = "\n".join((top, intro, heading, *items))
+
+        def unit(unit_id: str, section: str, value: str):
+            start = text.index(value)
+            return MODULE.RuleSourceUnit(
+                unit_id=unit_id,
+                clause_group_id=f"group_{unit_id}",
+                source_section=section,
+                start=start,
+                end=start + len(value),
+                text=value,
+                text_sha256=MODULE.sha256_text(value),
+                unit_type="ARTICLE",
+            )
+
+        subsection = f"{top} > {heading}"
+        units = (
+            unit("unit_intro", top, intro),
+            unit("unit_heading", subsection, heading),
+            unit("unit_item_1", f"{subsection} > 1.", items[0]),
+            unit("unit_item_2", f"{subsection} > 2.", items[1]),
+        )
+        request = replace(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(lambda request: self.fail("不应调用模型")),
+            ),
+            shared_policy_catalog=(
+                MODULE.load_shared_policy_catalog_from_asset(
+                    Path(__file__).resolve().parents[2]
+                    / "data"
+                    / "policies"
+                    / "national-physical-exam-guidance-2003.json"
+                )
+            ),
+        )
+        extractor = MODULE.resolve_extraction_version(
+            "source-unit-v4"
+        ).extractor
+
+        outcomes, candidates = (
+            extractor._reconcile_model_global_health_scope_outcomes(
+                request=request,
+                units=units,
+                outcomes=[],
+                candidates=[],
+                scoped_outcomes={},
+                original_outcomes={},
+                model_unsupported_unit_ids={
+                    item.unit_id for item in units
+                },
+            )
+        )
+
+        by_id = {outcome.unit_id: outcome for outcome in outcomes}
+        self.assertEqual(candidates, [])
+        self.assertEqual(
+            by_id["unit_intro"].disposition,
+            "NOT_RELEVANT",
+        )
+        self.assertEqual(
+            by_id["unit_heading"].disposition,
+            "NOT_RELEVANT",
+        )
+        self.assertEqual(
+            by_id["unit_item_1"].disposition,
+            "GLOBAL_HEALTH_PREREQUISITE",
+        )
+        self.assertEqual(
+            by_id["unit_item_2"].disposition,
+            "GLOBAL_HEALTH_PREREQUISITE",
+        )
+        self.assertEqual(
+            by_id["unit_item_1"].global_health_prerequisites[0][
+                "prerequisite_key"
+            ],
+            by_id["unit_item_2"].global_health_prerequisites[0][
+                "prerequisite_key"
+            ],
+        )
+
+    def test_professional_health_section_does_not_trigger_global_gate(
+        self,
+    ) -> None:
+        catalog = MODULE.load_shared_policy_catalog_from_asset(
+            Path(__file__).resolve().parents[2]
+            / "data"
+            / "policies"
+            / "national-physical-exam-guidance-2003.json"
+        )
+        match = MODULE.match_global_health_prerequisite_group(
+            (
+                "录取考生体检要求要符合教育部《普通高等学校招生体检"
+                "工作指导意见》及相关补充规定。",
+                "（二）患有下列疾病者，学校有关专业不予录取",
+                "1.轻度色觉异常（俗称色弱）不能录取的专业："
+                "化学类、生物科学类。",
+                "2.色觉异常II度（俗称色盲）不能录取的专业："
+                "美术学、绘画。",
+            ),
+            catalog,
+        )
+        self.assertFalse(match.detected)
+
     def test_incomplete_policy_name_keeps_whole_clause_group_pending_review(
         self,
     ) -> None:
@@ -3792,6 +4242,69 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertIsNone(advisory["audience_field"])
         self.assertEqual(result.candidates, ())
 
+    def test_v5_all_category_health_advisory_accepts_explicit_scope(
+        self,
+    ) -> None:
+        quote = (
+            "各类专业的体检要求严格遵照《普通高等学校招生体检工作"
+            "指导意见》等有关要求执行。"
+        )
+        text = "第五条 " + quote + "\n"
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": quote,
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "全校体检政策提醒。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v5",
+                prompt_version="v14",
+                schema_key="m8_rule_extract_units_v9",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(
+            advisory["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
+
     def test_school_wide_language_advisory_accepts_explicit_school_scope(
         self,
     ) -> None:
@@ -3847,6 +4360,139 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         self.assertEqual(
             [item["role"] for item in advisory["evidence"]],
             ["CONDITION", "MAJOR_SCOPE"],
+        )
+
+    def test_my_school_public_language_advisory_accepts_explicit_scope(
+        self,
+    ) -> None:
+        quote = "我校公共外语为英语，非英语语种考生谨慎报考。"
+        text = (
+            "第十五条 英语专业只招收外语语种为英语的考生。"
+            + quote
+            + "\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "LANGUAGE",
+                                "condition_text": quote,
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "全校公共外语提醒。",
+                    }
+                ]
+            }
+
+        model = ScriptedUnitModel(respond)
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                model,
+                extraction_version="source-unit-v5",
+                prompt_version="v14",
+                schema_key="m8_rule_extract_units_v9",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertEqual(len(model.requests), 1)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(
+            advisory["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
+        )
+
+    def test_non_foreign_major_language_teaching_accepts_explicit_scope(
+        self,
+    ) -> None:
+        quote = (
+            "本校非外语语言类专业大学外语教学原则上只提供英语教学"
+            "（不含中外合作办学招生专业）。"
+        )
+        text = (
+            "第十五条 英语、翻译专业仅招收英语语种考生，"
+            + quote
+            + "\n"
+        )
+
+        def respond(request):
+            unit = request.units[0]
+            return {
+                "units": [
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "ADVISORY",
+                        "rules": [],
+                        "advisories": [
+                            {
+                                "kind": "LANGUAGE",
+                                "condition_text": quote,
+                                "scope_basis": "ALL_MAJORS_EXPLICIT",
+                                "major_names": [],
+                                "audience_field": None,
+                                "audience_values": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "CONDITION",
+                                    },
+                                    {
+                                        "source_unit_id": unit.unit_id,
+                                        "quote": quote,
+                                        "role": "MAJOR_SCOPE",
+                                    },
+                                ],
+                            }
+                        ],
+                        "review_note": "全校大学外语教学提醒。",
+                    }
+                ]
+            }
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v5",
+                prompt_version="v14",
+                schema_key="m8_rule_extract_units_v9",
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        advisory = result.unit_outcomes[0].advisories[0]
+        self.assertEqual(
+            advisory["scope_basis"],
+            "ALL_MAJORS_EXPLICIT",
         )
 
     def test_evidence_quote_disambiguates_complete_list_items(self) -> None:
@@ -6862,6 +7508,137 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             ["71", "72", "73"],
         )
 
+    def test_numbered_color_siblings_inherit_complete_prior_scopes(
+        self,
+    ) -> None:
+        texts = (
+            "1.轻度色觉异常（俗称色弱）不能录取的专业："
+            "化学类、生物科学类；应用心理学、学前教育、特殊教育、"
+            "体育教育等专业。",
+            "2.色觉异常II度（俗称色盲）不能录取的专业："
+            "除同轻度色觉异常列出专业外，还包括美术学、绘画、"
+            "地理科学等专业。",
+            "3.不能准确识别红、黄、绿、兰、紫各种颜色中任何一种"
+            "颜色的导线、按键、信号灯、几何图形者不能录取的专业："
+            "除同轻度色觉异常、色觉异常II度两类列出专业外，"
+            "还包括投资学等专业。不能准确在显示器上识别红、黄、绿、"
+            "兰、紫各颜色中任何一种颜色的数码、字母者不能录取到"
+            "计算机科学与技术等专业。",
+        )
+        parent = "十、考生体检要求 > （二）患有下列疾病者，学校有关专业不予录取"
+        units = []
+        cursor = 0
+        for index, text in enumerate(texts, start=1):
+            start = cursor
+            end = start + len(text)
+            cursor = end + 1
+            units.append(
+                MODULE.RuleSourceUnit(
+                    unit_id=f"rsu_color_{index}",
+                    clause_group_id=f"rsg_color_{index}",
+                    source_section=f"{parent} > {index}.",
+                    start=start,
+                    end=end,
+                    text=text,
+                    text_sha256=MODULE.sha256_text(text),
+                    unit_type="PARAGRAPH",
+                )
+            )
+        request = source_unit_request(
+            "\n".join(texts),
+            ScriptedUnitModel(
+                lambda _request: self.fail("model must not be called")
+            ),
+            extraction_version="source-unit-v5",
+            prompt_version="v14",
+            schema_key="m8_rule_extract_units_v9",
+        )
+        request = replace(
+            request,
+            plan=MODULE.EnrollmentPlanSnapshot(
+                rows=(),
+                province_adapter=None,
+            ),
+        )
+        extractor = MODULE.resolve_extraction_version(
+            "source-unit-v5"
+        ).extractor
+        deterministic = [
+            candidate
+            for unit in units
+            for candidate in extractor._deterministic_physical_candidates(
+                request,
+                unit,
+                tuple(units),
+            )
+        ]
+        by_value = {
+            candidate["normalized_rule"]["expression"][
+                "value"
+            ]: candidate["normalized_rule"]
+            for candidate in deterministic
+        }
+        self.assertEqual(
+            by_value["COLOR_WEAK"]["major_names"],
+            [
+                "化学类",
+                "生物科学类",
+                "应用心理学",
+                "学前教育",
+                "特殊教育",
+                "体育教育",
+            ],
+        )
+        discriminated = next(
+            candidate
+            for candidate in deterministic
+            if candidate["normalized_rule"]["expression"]["value"]
+            == "IMPAIRED"
+        )
+        merged = MODULE.physical.hybridize_physical_scope_candidates(
+            [],
+            [discriminated],
+            plan_rows=None,
+            province_adapter=None,
+            inheritance_targets=deterministic,
+            defer_plan_binding=True,
+        )
+        self.assertEqual(len(merged), 1)
+        scope_items = merged[0]["normalized_rule"]["major_scope_items"]
+        direct = {
+            item["source_name"]
+            for item in scope_items
+            if item["relation"] == "DIRECT"
+        }
+        inherited = {
+            item["source_name"]: item
+            for item in scope_items
+            if item["relation"] == "INHERITED"
+        }
+        self.assertEqual(
+            direct,
+            {"投资学", "计算机科学与技术"},
+        )
+        self.assertTrue(
+            {
+                "化学类",
+                "生物科学类",
+                "应用心理学",
+                "学前教育",
+                "特殊教育",
+                "体育教育",
+                "地理科学",
+            }.issubset(inherited)
+        )
+        self.assertEqual(
+            inherited["化学类"]["resolved_rule_keys"],
+            [by_value["COLOR_WEAK"]["rule_key"]],
+        )
+        self.assertEqual(
+            inherited["地理科学"]["resolved_rule_keys"],
+            [by_value["COLOR_BLIND"]["rule_key"]],
+        )
+
     def test_hybrid_scope_validates_llm_proposal_and_resolves_inheritance(
         self,
     ) -> None:
@@ -9383,11 +10160,43 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
         rule = result.candidates[0]["normalized_rule"]
         self.assertEqual(rule["major_names"], ["软件工程"])
         self.assertEqual(
+            rule["v1_scope_exclusions"],
+            [
+                {
+                    "major_names": ["视觉传达设计"],
+                    "reason_code": (
+                        MODULE.OUT_OF_V1_ART_SPECIAL
+                    ),
+                    "policy_version": (
+                        MODULE.V1_ADMISSION_SCOPE_POLICY_VERSION_V2
+                    ),
+                    "art_special_major_roster_version": (
+                        MODULE.ART_SPECIAL_MAJOR_ROSTER_VERSION
+                    ),
+                }
+            ],
+        )
+        self.assertEqual(rule["excluded_major_names"], [])
+        self.assertEqual(
             [
                 item["source_name"]
                 for item in rule["major_scope_items"]
             ],
             ["软件工程"],
+        )
+        template = next(
+            item
+            for item in result.rule_templates
+            if item["template_id"]
+            == result.candidates[0]["rule_template_id"]
+        )
+        self.assertEqual(
+            template["v1_scope_exclusions"],
+            rule["v1_scope_exclusions"],
+        )
+        self.assertEqual(
+            template["excluded_major_selectors"],
+            [],
         )
         rule_outcome = next(
             outcome
@@ -9406,6 +10215,12 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 "removed_scope_names"
             ],
             ["视觉传达设计"],
+        )
+        self.assertEqual(
+            rule_outcome.normalization_events[-1][
+                "reason_code"
+            ],
+            MODULE.OUT_OF_V1_ART_SPECIAL,
         )
 
     def test_v4_post_admission_language_notices_skip_model(
@@ -9466,6 +10281,48 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
                 self.assertEqual(
                     outcome.disposition_source,
                     MODULE.POST_ADMISSION_LANGUAGE_ADVISORY_DISPOSITION_SOURCE,
+                )
+
+    def test_v5_all_majors_english_public_course_skips_model(
+        self,
+    ) -> None:
+        for text in (
+            "第三十四条 我校各专业（类）不限制语种，"
+            "但只开设英语公共课。",
+            "第十七条 为了便于组织教学，考生入学后外语公共课及"
+            "相关专业课程将全部采用英语教学，请非英语语种考生慎报。",
+        ):
+            with self.subTest(text=text[:20]):
+                model = ScriptedUnitModel(
+                    lambda _request: self.fail(
+                        "v5 全校英语教学提醒不应调用主模型"
+                    )
+                )
+
+                result = MODULE.resolve_extraction_version(
+                    "source-unit-v5"
+                ).extractor.extract(
+                    source_unit_request(
+                        text,
+                        model,
+                        extraction_version="source-unit-v5",
+                        prompt_version="v14",
+                        schema_key="m8_rule_extract_units_v9",
+                    )
+                )
+
+                self.assertTrue(result.succeeded, result.failure)
+                self.assertEqual(model.requests, [])
+                self.assertEqual(len(result.unit_outcomes), 1)
+                outcome = result.unit_outcomes[0]
+                self.assertEqual(outcome.disposition, "ADVISORY")
+                self.assertEqual(
+                    outcome.disposition_source,
+                    MODULE.POST_ADMISSION_LANGUAGE_ADVISORY_DISPOSITION_SOURCE,
+                )
+                self.assertEqual(
+                    outcome.advisories[0]["scope_basis"],
+                    "ALL_MAJORS_EXPLICIT",
                 )
 
     def test_v4_article_nineteen_keeps_five_advisories_without_rules(
@@ -9560,6 +10417,256 @@ class SourceUnitCharterRuleExtractionTests(unittest.TestCase):
             ],
             [["师范专业"], ["师范类专业"], []],
         )
+
+    def test_anhui_medical_explicit_all_major_complement_is_normalized(
+        self,
+    ) -> None:
+        article = (
+            "第十六条 学校2025年招生专业中除公共事业管理、"
+            "健康服务与管理、健康服务与管理（中外合作办学）、"
+            "法学、养老服务管理、大数据管理与应用、知识产权、"
+            "运动康复、医疗保险等专业外，其余专业均不接收"
+            "色盲色弱考生就读。听力受限、斜视、嗅觉迟钝、"
+            "口吃等需慎报医学类专业，其它体检项目参照"
+            "《普通高等学校招生体检工作指导意见》"
+            "（教学〔2003〕3号）及有关补充规定执行。"
+            "新生入学后，将进行体检复查。"
+        )
+        text = f"{article}\n"
+        model_excluded_major_names = [
+            "公共事业管理",
+            "健康服务与管理",
+            "健康服务与管理（中外合作办学）",
+            "法学",
+            "养老服务管理",
+            "大数据管理与应用",
+            "知识产权",
+            "运动康复",
+            "医疗保险",
+        ]
+        excluded_major_names = [
+            "公共事业管理",
+            "健康服务与管理",
+            "健康服务与管理(中外合作办学)",
+            "法学",
+            "养老服务管理",
+            "大数据管理与应用",
+            "知识产权",
+            "运动康复",
+            "医疗保险",
+        ]
+        condition_quote = (
+            "除公共事业管理、健康服务与管理、"
+            "健康服务与管理（中外合作办学）、法学、养老服务管理、"
+            "大数据管理与应用、知识产权、运动康复、医疗保险等"
+            "专业外，其余专业均不接收色盲色弱考生就读。"
+        )
+        advisory_quote = (
+            "听力受限、斜视、嗅觉迟钝、口吃等需慎报医学类专业"
+        )
+
+        def respond(request):
+            source_unit = next(
+                unit
+                for unit in request.units
+                if "色盲色弱" in unit.text
+            )
+            self.assertIn(condition_quote, source_unit.text)
+            self.assertIn(advisory_quote, source_unit.text)
+            outputs = []
+            for unit in request.units:
+                if unit.unit_id != source_unit.unit_id:
+                    outputs.append(
+                        {
+                            "unit_id": unit.unit_id,
+                            "disposition": "NOT_RELEVANT",
+                            "rules": [],
+                            "review_note": "非体检规则正文。",
+                        }
+                    )
+                    continue
+                outputs.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "disposition": "RULE",
+                        "rules": [
+                            {
+                                "rule_key": "anhui-color-restriction",
+                                "rule_type": "PHYSICAL_RESTRICTION",
+                                "scope_basis": "NAMED_MAJORS",
+                                "major_names": model_excluded_major_names,
+                                "major_scope_items": [
+                                    {
+                                        "relation": "EXCLUDED",
+                                        "source_name": major_name,
+                                        "evidence": [
+                                            {
+                                                "source_unit_id": (
+                                                    source_unit.unit_id
+                                                ),
+                                                "quote": condition_quote,
+                                            }
+                                        ],
+                                    }
+                                    for major_name in (
+                                        model_excluded_major_names
+                                    )
+                                ],
+                                "required_profile_fields": [
+                                    "physical_exam.color_vision",
+                                    "physical_exam.color_discrimination",
+                                ],
+                                "requirement": {
+                                    "kind": "ANY",
+                                    "requirements": [
+                                        {
+                                            "kind": "FORBIDDEN_VALUES",
+                                            "field": (
+                                                "physical_exam."
+                                                "color_vision"
+                                            ),
+                                            "values": [
+                                                "COLOR_WEAK",
+                                                "COLOR_BLIND",
+                                            ],
+                                        },
+                                        {
+                                            "kind": "FORBIDDEN_VALUES",
+                                            "field": (
+                                                "physical_exam."
+                                                "color_discrimination"
+                                            ),
+                                            "values": ["IMPAIRED"],
+                                        },
+                                    ],
+                                },
+                                "reason_code": "COLOR_VISION_RESTRICTED",
+                                "evidence": [
+                                    {
+                                        "source_unit_id": (
+                                            source_unit.unit_id
+                                        ),
+                                        "quote": condition_quote,
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "advisories": [
+                            {
+                                "kind": "HEALTH",
+                                "condition_text": advisory_quote,
+                                "scope_basis": "POLICY_SCOPED",
+                                "major_names": [],
+                                "evidence": [
+                                    {
+                                        "source_unit_id": (
+                                            source_unit.unit_id
+                                        ),
+                                        "quote": advisory_quote,
+                                        "role": "CONDITION",
+                                    }
+                                ],
+                            }
+                        ],
+                        "review_note": "色盲色弱硬限制与慎报医学提醒。",
+                    }
+                )
+            return {"units": outputs}
+
+        result = MODULE.resolve_extraction_version(
+            "source-unit-v6"
+        ).extractor.extract(
+            source_unit_request(
+                text,
+                ScriptedUnitModel(respond),
+                extraction_version="source-unit-v6",
+                prompt_version=MODULE.SOURCE_UNIT_PROMPT_VERSION_V15,
+                schema_key=MODULE.SOURCE_UNIT_SCHEMA_KEY_V9,
+            )
+        )
+
+        self.assertTrue(result.succeeded, result.failure)
+        self.assertNotIn(
+            "UNSUPPORTED",
+            {outcome.disposition for outcome in result.unit_outcomes},
+        )
+        candidates = [
+            candidate
+            for candidate in result.candidates
+            if candidate["normalized_rule"]["rule_type"]
+            == "PHYSICAL_RESTRICTION"
+        ]
+        self.assertEqual(len(candidates), 2)
+        self.assertEqual(
+            {
+                candidate["normalized_rule"]["requirement"]["values"][0]
+                for candidate in candidates
+            },
+            {"COLOR_WEAK", "COLOR_BLIND"},
+        )
+        for candidate in candidates:
+            self.assertEqual(
+                candidate["compile_status"],
+                "VALID",
+                msg=json.dumps(candidate, ensure_ascii=False, indent=2),
+            )
+            rule = candidate["normalized_rule"]
+            self.assertEqual(rule["scope_basis"], "ALL_MAJORS_EXPLICIT")
+            self.assertEqual(rule["major_names"], [])
+            self.assertEqual(
+                rule["excluded_major_names"],
+                excluded_major_names,
+            )
+            self.assertEqual(
+                [
+                    item["relation"]
+                    for item in rule["major_scope_items"]
+                ],
+                ["ALL_MAJORS", *(["EXCLUDED"] * 9)],
+            )
+            self.assertEqual(
+                rule["required_profile_fields"],
+                ["physical_exam.color_vision"],
+            )
+            self.assertNotIn(
+                "physical_exam.color_discrimination",
+                json.dumps(rule["requirement"], ensure_ascii=False),
+            )
+            template = next(
+                item
+                for item in result.rule_templates
+                if item["template_id"]
+                == candidate["rule_template_id"]
+            )
+            self.assertEqual(
+                template["excluded_major_selectors"],
+                sorted(
+                    {
+                        "EXCEPTION_MAJOR:"
+                        + MODULE.physical._normalized_name(name)
+                        for name in excluded_major_names
+                    }
+                ),
+            )
+            self.assertNotIn(
+                "EXCEPTION_MARKER:中外合作办学",
+                template["excluded_major_selectors"],
+            )
+            self.assertNotIn(
+                "EXCEPTION_MAJOR:医疗保险等",
+                template["excluded_major_selectors"],
+            )
+
+        advisories = [
+            advisory
+            for outcome in result.unit_outcomes
+            for advisory in outcome.advisories
+            if advisory["kind"] == "HEALTH"
+        ]
+        self.assertEqual(len(advisories), 1)
+        self.assertEqual(advisories[0]["scope_basis"], "NAMED_MAJORS")
+        self.assertEqual(advisories[0]["major_names"], ["医学类专业"])
 
     def test_v3_preserves_previous_directed_scope_behavior(self) -> None:
         text = (
