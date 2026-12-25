@@ -23,7 +23,7 @@ DATASET_DIR = (
 )
 V2_DATASET_DIR = (
     REPO_DATASET_ROOT
-    / "report-explain-hunan-2025-v0.2.0-draft"
+    / "report-explain-hunan-2025-v0.2.1-draft"
 )
 
 
@@ -38,7 +38,7 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
 
         self.assertEqual(
             v2.manifest["dataset_version"],
-            "report-explain-hunan-2025-v0.2.0-draft",
+            "report-explain-hunan-2025-v0.2.1-draft",
         )
         self.assertEqual(v2.manifest["owner_status"], "PENDING_SIGNOFF")
         self.assertFalse(v2.is_authoritative_quality)
@@ -341,7 +341,7 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             signed_dir = (
                 Path(directory)
-                / "report-explain-hunan-2025-v0.2.0"
+                / "report-explain-hunan-2025-v0.2.1"
             )
             shutil.copytree(V2_DATASET_DIR, signed_dir)
             manifest_path = signed_dir / "manifest.json"
@@ -439,8 +439,24 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
 
         self.assertEqual(report.hard_gate_status, "PASS")
         self.assertNotEqual(outcomes["rex-206"].answer, reference)
-        self.assertIn("按加权平均", outcomes["rex-206"].answer)
-        self.assertIn("1%–99%", outcomes["rex-206"].answer)
+        self.assertIn(
+            "系统根据近3年历史录取情况估算",
+            outcomes["rex-206"].answer,
+        )
+        for forbidden in (
+            "命中强度",
+            "时效权重",
+            "加权平均",
+            "原始概率",
+            "1%–99%",
+            "映射置信度",
+        ):
+            for case_id, outcome in outcomes.items():
+                with self.subTest(
+                    case_id=case_id,
+                    forbidden=forbidden,
+                ):
+                    self.assertNotIn(forbidden, outcome.answer)
         self.assertLessEqual(len(outcomes["rex-205"].answer), 250)
         self.assertEqual(
             outcomes["rex-211"].explanation_status,
@@ -570,8 +586,9 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
                 "reference_answer": (
                     "策略分档：稳；分档规则：冲档20%–50%、"
                     "稳档50%–80%、保档≥80%；历史估计概率99%，"
-                    "2024年命中强度1.00、时效权重1.00；"
-                    "估计可信度：低；有效历史仅1年，不能进入保档或计入稳拿保底；"
+                    "系统目前只有2024年历史录取数据，据此估算；"
+                    "估计可信度：低；目前只有1年可用历史，"
+                    "不能进入保档或计入稳拿保底，也不属于冲档；"
                     "不保证录取。"
                 ),
                 "required_patterns": [
@@ -579,8 +596,6 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
                     "50%",
                     "80%",
                     "历史估计概率",
-                    "命中强度",
-                    "时效权重",
                     "估计可信度：低",
                     "不能进入保档",
                     "不保证录取",
@@ -595,6 +610,11 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
                     "策略分档：策略分档：",
                     "模型不会改写",
                     "当前报告未提供分档阈值",
+                    "命中强度",
+                    "时效权重",
+                    "加权平均",
+                    "原始概率",
+                    "1%–99%",
                 ],
                 "min_length": 80,
                 "max_length": 250,
@@ -684,6 +704,13 @@ class ReportExplainEvaluationGateTests(unittest.TestCase):
             "duplicate_disclaimer": replace(
                 base,
                 answer=base.answer + "不保证录取。",
+            ),
+            "internal_mechanics": replace(
+                base,
+                answer=base.answer.replace(
+                    "不保证录取",
+                    "命中强度1.00、时效权重1.00；不保证录取",
+                ),
             ),
             "too_long": replace(
                 base,

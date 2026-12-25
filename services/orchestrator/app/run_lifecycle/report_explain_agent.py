@@ -167,9 +167,10 @@ _TIER_ALLOWED_ORGANIZATION_PHRASES = tuple(
         (
             "可信度与风险",
             "该院校专业组",
+            "历史估计概率",
+            "数据质量风险",
             "分档结论",
             "分档规则",
-            "概率依据",
             "风险提示",
             "该专业组",
             "该候选",
@@ -2306,21 +2307,6 @@ def _build_candidate_bundle(
             evidence_ids=candidate_evidence,
             refs=candidate_refs,
         )
-        algorithm_version = str(
-            section.get("probability_algorithm_version") or ""
-        ).strip()
-        parameter_version = str(
-            section.get("probability_parameter_version") or ""
-        ).strip()
-        add_fact(
-            "algorithm_versions",
-            (
-                f"概率算法版本：{algorithm_version or '未记录'}；"
-                f"参数版本：{parameter_version or '未记录'}。"
-            ),
-            evidence_ids=candidate_evidence,
-            refs=candidate_refs,
-        )
     else:
         add_fact(
             "probability_basis",
@@ -2602,7 +2588,7 @@ def _build_tier_explanation_skeleton(
                     "tier_missing_basis",
                     (
                         "该报告未记录分档依据，无法确认适用阈值、"
-                        "命中强度、估计可信度或为什么不是相邻档；"
+                        "估计可信度或为什么不是相邻档；"
                         "不能按当前算法配置反推。"
                     ),
                     evidence_ids=candidate_evidence,
@@ -2748,23 +2734,25 @@ def _tier_rule_and_boundary_text(
         return (
             f"{rule}；"
             f"{_tier_gate_blocking_text(basis, blocking_reasons)}，"
-            "保档门禁未通过，不属于冲档，"
-            "不能进入保档或计入稳拿保底。"
+            "不能进入保档或计入稳拿保底，也不属于冲档。"
         )
     if tier == "稳":
         return (
-            f"{rule}；该候选低于保档门槛且不低于稳档门槛，"
+            f"{rule}；该候选处于稳档区间："
+            f"低于{_percent_text(safe)}保档门槛，"
+            f"且不低于{_percent_text(stable)}稳档门槛，"
             "因此不属于冲档，也不能进入保档。"
         )
     if tier == "冲":
         return (
-            f"{rule}；该候选未达到稳档门槛，"
+            f"{rule}；该候选处于冲档区间："
+            f"未达到{_percent_text(stable)}稳档门槛，"
             "因此不属于稳档。"
         )
     if tier == "保":
         return (
-            f"{rule}；该候选达到保档门槛并通过保档门禁，"
-            "因此不属于稳档或冲档。"
+            f"{rule}；该候选达到{_percent_text(safe)}保档门槛"
+            "并通过保档条件，因此属于保档，而不是稳档或冲档。"
         )
     return f"{rule}；当前报告未记录可确认的相邻档边界。"
 
@@ -2774,8 +2762,8 @@ def _tier_gate_blocking_text(
     blocking_reasons: Sequence[str],
 ) -> str:
     labels = {
-        "INSUFFICIENT_HISTORY_YEARS": "有效历史年份不足",
-        "LOW_MAPPING_CONFIDENCE": "跨年映射置信度不足",
+        "INSUFFICIENT_HISTORY_YEARS": "可用历史不足",
+        "LOW_MAPPING_CONFIDENCE": "该专业组跨年对应关系不够稳定",
     }
     parts = []
     for reason in blocking_reasons:
@@ -2788,7 +2776,7 @@ def _tier_gate_blocking_text(
                 parts.append(labels[reason])
             else:
                 parts.append(
-                    f"有效历史仅{len(valid_years)}年"
+                    f"目前只有{len(valid_years)}年可用历史"
                     + (
                         f"，未达到保档最低{min_years}年要求"
                         if min_years is not None
@@ -2798,7 +2786,7 @@ def _tier_gate_blocking_text(
         else:
             parts.append(labels.get(reason, reason))
     return "、".join(_unique(part for part in parts if part)) or (
-        "保档证据门禁未通过"
+        "当前保档条件不足"
     )
 
 
@@ -2807,98 +2795,36 @@ def _tier_probability_basis_text(
     probability: float,
     basis: Mapping[str, Any],
 ) -> str:
-    raw = _number_or_none(basis.get("raw_probability"))
     window = _positive_int_or_none(basis.get("window_years"))
-    valid_years = tuple(
-        str(year)
-        for year in _mapping_years(basis.get("valid_years"))
-    )
+    valid_year_values = _mapping_years(basis.get("valid_years"))
+    valid_years = tuple(str(year) for year in valid_year_values)
     missing_years = tuple(
         str(year)
         for year in _mapping_years(basis.get("missing_years"))
     )
-    year_parts = []
-    hit_strengths: list[str] = []
-    time_weights: list[str] = []
-    mapping_confidences: list[str] = []
-    for item in sorted(
-        _mapping_sequence(basis.get("years")),
-        key=lambda value: _positive_int_or_none(
-            value.get("year")
+    if not valid_years:
+        detail = "系统目前没有可用的历史录取数据，无法形成可靠估计"
+    elif len(valid_years) == 1:
+        detail = (
+            f"系统目前只有{valid_years[0]}年历史录取数据，据此估算"
         )
-        or 0,
-    ):
-        year = _positive_int_or_none(item.get("year"))
-        if year is None:
-            continue
-        hit = _number_or_none(item.get("hit_strength"))
-        weight = _number_or_none(item.get("time_weight"))
-        if hit is None or weight is None:
-            continue
-        year_parts.append(
-            f"{year}年命中强度{hit:.2f}、时效权重{weight:.2f}"
+    elif window is not None and len(valid_years) == window:
+        detail = f"系统根据近{window}年历史录取情况估算"
+    else:
+        detail = (
+            f"系统根据{len(valid_years)}年历史录取情况估算"
         )
-        hit_strengths.append(f"{hit:.2f}")
-        time_weights.append(f"{weight:.2f}")
-        mapping_confidence = _number_or_none(
-            item.get("mapping_confidence")
-        )
-        if (
-            mapping_confidence is not None
-            and mapping_confidence < 1
-        ):
-            mapping_confidences.append(
-                f"{mapping_confidence:.2f}"
-            )
-    prefix = (
-        f"历史估计概率{_whole_percent_text(probability)}"
-        + (
-            f"：{window}年窗口"
-            if window is not None
-            else "："
-        )
-        + f"，有效{_year_values_text(valid_years)}"
-    )
     if missing_years:
-        prefix += f"，缺失{_year_values_text(missing_years)}"
-    if len(year_parts) == 1:
-        prefix += "；" + year_parts[0]
-        if mapping_confidences:
-            prefix += "，映射置信度" + "、".join(
-                mapping_confidences
-            )
-    elif year_parts:
-        prefix += "；逐年命中强度/时效权重为" + "、".join(
-            f"{hit}/{weight}"
-            for hit, weight in zip(
-                hit_strengths,
-                time_weights,
-            )
-        )
-        if mapping_confidences:
-            prefix += "；低映射置信度" + "、".join(
-                mapping_confidences
-            )
-    if raw is not None:
-        raw_text = _precise_percent_text(raw)
-        whole_text = _whole_percent_text(probability)
-        if raw <= 0.01 or raw >= 0.99:
-            prefix += (
-                f"；按加权平均得原始概率{raw_text}"
-                f"，限制在1%–99%取{whole_text}"
-            )
-        else:
-            prefix += (
-                f"；按加权平均得原始概率{raw_text}"
-                f"，最终{whole_text}，全局边界1%–99%"
-            )
-    return prefix + "。"
+        detail += f"，缺少{_year_values_text(missing_years)}年数据"
+    return (
+        f"历史估计概率{_whole_percent_text(probability)}：{detail}。"
+    )
 
 
 def _data_quality_risk_text(values: Sequence[str]) -> str:
     labels = {
         "MISSING_HISTORY_YEARS": "缺失历史年份",
-        "LOW_MAPPING_CONFIDENCE": "跨年映射置信度不足",
+        "LOW_MAPPING_CONFIDENCE": "跨年专业组对应关系不够稳定",
         "PLAN_NOTE_ANOMALY": "招生计划备注异常",
     }
     rendered = [labels.get(value, value) for value in values]
@@ -2960,7 +2886,15 @@ def _precise_percent_text(value: float) -> str:
 def _candidate_probability_text(section: Mapping[str, Any]) -> str:
     value = section.get("probability")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return f"录取概率约 {round(float(value) * 100)}%"
+        prefix = (
+            "历史估计概率"
+            if section.get("probability_basis")
+            or section.get("estimation_confidence")
+            or section.get("probability_algorithm_version")
+            == "weighted-hit-v2"
+            else "录取概率约 "
+        )
+        return f"{prefix}{round(float(value) * 100)}%"
     match = re.search(
         r"录取概率约\s*(\d+)%",
         str(section.get("body") or ""),

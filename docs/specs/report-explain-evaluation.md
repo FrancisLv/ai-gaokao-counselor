@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0 已签核；v0.2.0-draft 待签核 |
+| 状态 | 已实现；v0.1.0 已签核；v0.2.1-draft 待签核 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -28,17 +28,19 @@
 有用分档解释的新草稿目录：
 
 ```text
-data/golden/report-explain-hunan-2025-v0.2.0-draft/
+data/golden/report-explain-hunan-2025-v0.2.1-draft/
 ```
 
 该目录绑定 `weighted-hit-v2` 概率依据和 `answer Prompt v3`，共 11 条：
 10 条可回答质量样本与 1 条报告外候选澄清样本。`owner_status=PENDING_SIGNOFF`，
-不得原地改写，也不得在签核前宣称真实模型质量通过。
+不得原地改写，也不得在签核前宣称真实模型质量通过。原
+`report-explain-hunan-2025-v0.2.0-draft/` 保持不可变。
 
 `CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
-`reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺“加权平均”
-或 1%–99% 边界、重复前缀、长度越界和旧报告提示缺失。契约回放仍只输出
-`BLOCKED_CONTRACT_ONLY`，不证明真实模型质量。
+`reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺历史估计
+概率、缺相邻档原因、重复前缀、长度越界和旧报告提示缺失，也能拦住面向用户回答中
+泄露命中强度、时效权重、加权平均、原始概率、1%–99% 边界或映射置信度等内部术语。
+契约回放仍只输出 `BLOCKED_CONTRACT_ONLY`，不证明真实模型质量。
 
 Prompt/Schema 通过 release manifest 的 `report_explain_contract_version` 显式绑定：
 旧路径 `report-explain-v1` 使用 answer Prompt `v2`，新路径
@@ -49,26 +51,29 @@ Answer Schema `v1` 保持各自已发布身份。运行时只按父报告绑定 
 身份全部匹配时才可用于显式切换；详见
 [release 切换 runbook](../versioned-probability-report-release-runbook.md)。
 
-以下为 v0.1.0 已签核目录的产物；v0.2.0-draft 使用相同的 manifest/cases/fixtures
-结构，当前不包含签核记录与面试审阅文件：
+以下为 v0.1.0 已签核目录的产物；v0.2.1-draft 使用相同的 manifest/cases/fixtures
+结构，当前包含 11 条中文审阅稿，但不包含签核记录与面试讲解摘要：
 
 | 文件 | 用途 |
 | --- | --- |
 | `manifest.json` | 版本、hash、类别/场景要求、release 与 Prompt/Schema/模型路由契约 |
-| `cases.jsonl` | 50 条（v0.2 草稿为 11 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
+| `cases.jsonl` | 50 条（v0.2.1 草稿为 11 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
 | `fixtures/parent-report.json` | 与问题集绑定的合成正式报告，定义候选、概率、样本年份与证据 ID |
 | `fixtures/eligibility-artifact.json` | 与合成报告匹配的资格/受限专业夹具 |
 | `interview-summary.md` | 面试讲解摘要与失败案例分析 |
-| `review-questions-zh.md` | 经 Francis 审阅的 50 条中文回答视角审阅版 |
+| `review-questions-zh.md` | 中文回答视角审阅版（v0.1.0 为 50 条，v0.2.1 为 11 条） |
 | `signoff-record.md` | 签核人、时间、审阅哈希与签核范围记录 |
 | `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
 | `real-model-baseline-status.json` | 真实模型基线执行状态；当前明确记录 `NOT_RUN` |
 
-v0.2.0-draft 对每条可回答样本增加 `expected.answer_quality`，固定：
+v0.2.1-draft 对每条可回答样本增加 `expected.answer_quality`，固定：
 
-- 分档阈值、概率依据、估计可信度与“为什么不是相邻档”必填模式；
+- 面向用户只说明历史估计概率、冲稳保阈值、估计可信度、数据质量风险与“为什么不是
+  相邻档”；完整命中强度、时效权重、原始概率和全局边界保留在内部概率依据中，不进入
+  回答正文；
 - 禁止重复前缀、无依据套话和越界保证；
-- 回答长度 `min_length / max_length`、最多行数及关键短语最大出现次数；
+- 正常回答约 120–250 字、最多 4 行及关键短语最大出现次数；旧报告提示保持约
+  60–250 字；
 - 旧报告必须出现“该报告未记录分档依据”且不得出现伪造的“分档规则”。
 
 评测输出使用 `schema_version=report-explain-eval-run-v2`，额外报告
@@ -204,19 +209,21 @@ make report-explain-eval-real \
 仓库未配置这些外部条件，因此只提交了 `real-model-baseline-status.json` 记录
 `NOT_RUN`，没有伪造质量结果。
 
-v0.2.0-draft 同样只提交了 `real-model-baseline-status.json`，状态为 `NOT_RUN`。
+v0.2.1-draft 同样只提交了 `real-model-baseline-status.json`，状态为 `NOT_RUN`。
 它必须先由 Francis 审阅、创建新的 `SIGNED_OFF` 不可变版本，再用真实供应商执行
 11 条 outcomes 并完成人工逐条审阅。模型替身或契约 fixture 不得替代该步骤。
 
 ```bash
 make report-explain-v2-eval \
-  OUTPUT=/tmp/report-explain-v02-contract-baseline.json
+  OUTPUT=/tmp/report-explain-v021-contract-baseline.json
 ```
 
 ## 6. 解释边界
 
 - 模型替身基线不是质量基线，不能用来宣称真实准确率、延迟或成本；
 - 真实基线不是“零幻觉保证”，也不等于完整 `V1_FORMAL`；
+- 面向用户的分档解释不展开内部概率公式；命中强度、时效权重、原始概率和全局边界
+  仍冻结在报告审计数据与“查看分档依据”中，用于复算和审计，不作为回答正文；
 - 完整报告页读取新结构化字段展示历史估计概率、估计可信度、概率/分档依据、数据质量
   风险和算法版本；旧报告继续显示原概率，并明确提示“该报告未记录分档依据”。
 - 评测问题全部是合成/脱敏示例，不包含真实考生联系方式、健康信息或生产报告内容；

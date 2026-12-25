@@ -16501,3 +16501,44 @@ v6 ACTIVE policy。
 
 - 正式算法/解释 golden 仍未人工签核，真实模型基线仍为 `NOT_RUN`；默认路径没有切换，
   未执行生产 release 发布/回滚。
+
+## 504. 优化面向用户的分档解释表达
+
+**日期与范围**：2026-12-25。验收审阅报告解释稿时，Francis 指出：
+“为什么属于某档”的回答不需要向用户展开命中强度、时效权重、加权平均、原始概率或
+全局边界，用户只需要知道系统给出的历史估计概率、冲 / 稳 / 保规则、可信度、数据
+质量风险和为什么不是相邻档。
+
+### 实现
+
+- 新增 ADR-0122，明确内部完整 `概率依据` 继续冻结在报告和审计数据中，但用户可见的
+  分档解释不展开概率公式。ADR-0119 中的确定性依据原则不变，只细化对外表达层级。
+- 确定性分档答案骨架改为：
+  - 给出历史估计概率和冲 / 稳 / 保阈值；
+  - 用简单语言说明为什么属于当前档、为什么不是相邻档；
+  - 说明估计可信度、缺失年份或跨年对应关系不够稳定；
+  - 对“怎么算出来的”只说明系统根据近年历史录取情况估算，不展开公式。
+- 删除候选解释 facts 中的算法/参数版本；低映射风险文案从内部“映射置信度不足”改为
+  “跨年专业组对应关系不够稳定”；回答不再出现命中强度、时效权重、加权平均、原始
+  概率、1%–99% 边界或内部数值。
+- Answer Prompt v3 增加禁止展开内部概率机制的边界。正常分档回答长度调整为
+  `120–250` 字，避免为了凑 150 字重复概率或加入废话；旧报告提示保持 `60–250` 字。
+- 新增不可变 `data/golden/report-explain-hunan-2025-v0.2.1-draft/` 11 条评测集及
+  中文审阅稿；原 `v0.2.0-draft` 保持不变。Golden 增加内部机制术语禁用断言。
+- 同步更新 Report Explanation 契约、算法说明、release runbook、data/golden README、
+  gap-analysis 与相关测试。
+
+### 验证
+
+- `make report-explain-v2-eval PY=...`：v0.2.1 11/11 通过、答案质量
+  `10/10`、`hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`。
+- `test_report_explanation_contract`、`test_report_explain_eval`、
+  `test_report_explain_model_adapter`、`test_run_report_explain_eval` 通过；
+  直接分档回答不含任何内部概率计算术语。
+- `make py-check py-test`：orchestrator 与 scripts 全量离线测试通过；scripts 777 项
+  通过、39 项按环境跳过。
+- 专用测试库 `ai_gaokao_ticket120_test`：报告解释、报告依据和版本化 release
+  33 项集成测试全部通过。
+- `make build check test`：sqlc 一致性、全仓构建、vet、wireinject 与全部 Go 单测
+  通过；`git diff --check` 通过。
+- 真实模型基线仍为 `NOT_RUN`，未据 fixture 宣称真实模型质量。

@@ -20,7 +20,7 @@ V2_DATASET = (
     ROOT
     / "data"
     / "golden"
-    / "report-explain-hunan-2025-v0.2.0-draft"
+    / "report-explain-hunan-2025-v0.2.1-draft"
 )
 
 
@@ -60,7 +60,7 @@ class ReportExplainEvalCliTests(unittest.TestCase):
             )
             self.assertEqual(
                 payload["dataset"]["version"],
-                "report-explain-hunan-2025-v0.2.0-draft",
+                "report-explain-hunan-2025-v0.2.1-draft",
             )
             self.assertEqual(
                 payload["dataset"]["owner_status"],

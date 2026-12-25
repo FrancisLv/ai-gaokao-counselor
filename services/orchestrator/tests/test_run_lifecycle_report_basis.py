@@ -108,8 +108,8 @@ def _limited_reorganization_answer(request):
     prefixes = (
         "分档结论：",
         "分档规则：",
-        "概率依据：",
-        "风险提示：",
+        "说明：",
+        "可信度与风险：",
     )
     return ReportAnswerDraft(
         status="ANSWERED",
@@ -601,8 +601,14 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertIn("80%", explanation.answer)
         self.assertIn("99%", explanation.answer)
         self.assertIn("2024", explanation.answer)
-        self.assertIn("命中强度", explanation.answer)
-        self.assertIn("100%", explanation.answer)
+        self.assertIn(
+            "系统目前只有2024年历史录取数据",
+            explanation.answer,
+        )
+        self.assertNotIn("命中强度", explanation.answer)
+        self.assertNotIn("时效权重", explanation.answer)
+        self.assertNotIn("原始概率", explanation.answer)
+        self.assertNotIn("1%–99%", explanation.answer)
         self.assertIn("缺失", explanation.answer)
         self.assertIn("2022", explanation.answer)
         self.assertIn("2023", explanation.answer)
@@ -746,8 +752,10 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertFalse(explanation.degraded)
         self.assertTrue(explanation.answer.startswith("分档结论："))
         self.assertIn("分档规则：", explanation.answer)
-        self.assertIn("概率依据：", explanation.answer)
-        self.assertIn("风险提示：", explanation.answer)
+        self.assertIn("说明：", explanation.answer)
+        self.assertIn("可信度与风险：", explanation.answer)
+        self.assertNotIn("概率依据：", explanation.answer)
+        self.assertNotIn("命中强度", explanation.answer)
         self.assertIn("20%", explanation.answer)
         self.assertIn("历史估计概率99%", explanation.answer)
         self.assertIn("不保证录取", explanation.answer)
@@ -823,7 +831,13 @@ class FormalReportBasisLifecycleTests(RunLifecyclePostgresTest):
         self.assertIsNotNone(explanation)
         self.assertEqual(explanation.status, "ANSWERED")
         self.assertFalse(explanation.degraded)
-        self.assertIn("逐年命中强度/时效权重为", explanation.answer)
+        self.assertIn(
+            "系统根据近3年历史录取情况估算",
+            explanation.answer,
+        )
+        self.assertNotIn("命中强度", explanation.answer)
+        self.assertNotIn("时效权重", explanation.answer)
+        self.assertNotIn("加权平均", explanation.answer)
         self.assertIn("估计可信度：高", explanation.answer)
         self.assertIn("数据质量风险：无", explanation.answer)
         self.assertGreaterEqual(len(explanation.answer), 150)

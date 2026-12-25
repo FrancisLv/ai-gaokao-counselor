@@ -39,7 +39,7 @@ class ReportExplanationContractTests(unittest.TestCase):
                 root
                 / "data"
                 / "golden"
-                / "report-explain-hunan-2025-v0.2.0-draft"
+                / "report-explain-hunan-2025-v0.2.1-draft"
                 / "fixtures"
                 / "parent-report.json"
             ).read_text(encoding="utf-8")
@@ -89,6 +89,78 @@ class ReportExplanationContractTests(unittest.TestCase):
                 for fact_id in current.payload.get("fact_refs", ())
             )
         )
+
+    def test_tier_explanation_omits_internal_probability_mechanics(self):
+        from app.run_lifecycle.report_explain_agent import (
+            ReportExplanationAgent,
+        )
+
+        root = Path(__file__).resolve().parents[3]
+        payload = json.loads(
+            (
+                root
+                / "data"
+                / "golden"
+                / "report-explain-hunan-2025-v0.2.1-draft"
+                / "fixtures"
+                / "parent-report.json"
+            ).read_text(encoding="utf-8")
+        )
+        cases = (
+            (
+                "为什么北京工业大学（203）专业组属于稳档？",
+                "北京工业大学",
+            ),
+            (
+                "为什么南京大学01专业组历史估计概率99%仍只属于稳档？",
+                "南京大学",
+            ),
+        )
+        for question, university in cases:
+            with self.subTest(university=university):
+                result = asyncio.run(
+                    ReportExplanationAgent(None).explain(
+                        result_version=uuid4(),
+                        parent_result_version=uuid4(),
+                        principal_id="principal",
+                        session_id=uuid4(),
+                        run_id=uuid4(),
+                        release_id=payload["release_id"],
+                        question=question,
+                        parent_payload=payload,
+                        scope={
+                            "province": "湖南",
+                            "application_year": "2025",
+                            "category": "物理类",
+                            "batch": "本科批",
+                        },
+                        report_explain_contract_version=(
+                            "report-explain-v2"
+                        ),
+                    )
+                )
+                answer = result.payload["answer"]
+
+                self.assertIn("冲档20%–50%", answer)
+                self.assertIn("稳档50%–80%", answer)
+                self.assertIn("保档≥80%", answer)
+                self.assertIn("历史估计概率99%", answer)
+                self.assertIn("估计可信度", answer)
+                self.assertIn("不保证录取", answer)
+                for forbidden in (
+                    "命中强度",
+                    "时效权重",
+                    "加权平均",
+                    "原始概率",
+                    "1%–99%",
+                    "映射置信度",
+                    "0.59",
+                ):
+                    self.assertNotIn(forbidden, answer)
+                self.assertEqual(
+                    answer.count("冲档20%–50%"),
+                    1,
+                )
 
     def test_normalizes_supported_statuses_and_degradation(self):
         from app.run_lifecycle.report_explanation import (
