@@ -727,6 +727,9 @@ describe("conversation-first plan flow", () => {
     expect(wrapper.text()).toContain("2023");
     expect(wrapper.text()).toContain("暂无数据");
     expect(wrapper.text()).toContain("仅 1 年有效历史，样本有限");
+    expect(wrapper.text()).toContain("历史估计概率");
+    expect(wrapper.text()).toContain("估计可信度未记录");
+    expect(wrapper.text()).toContain("该报告未记录分档依据");
     expect(wrapper.findAll(".preview-tier")).toHaveLength(3);
     expect(wrapper.text()).toContain("冲刺");
     expect(wrapper.text()).toContain("稳妥");
@@ -739,6 +742,96 @@ describe("conversation-first plan flow", () => {
       "/reports/run-formal",
     );
     expect(reportLink.attributes("target")).toBe("_blank");
+    wrapper.unmount();
+  });
+
+  it("单年低可信度高概率候选保持稳档并展示限制原因", async () => {
+    history.replaceState({}, "", "/?run=run-formal");
+    const run = formalRunView();
+    const candidate = run.formalResult.report.sections[1];
+    candidate.body =
+      "院校：北京工业大学（203）专业组。录取概率约 99%，策略分档：保，招生计划数：18，样本年份为 2024。";
+    Object.assign(candidate, {
+      historicalEstimationProbability: 0.99,
+      strategyTier: "稳",
+      estimationConfidence: "低",
+      dataQualityRisks: ["MISSING_HISTORY_YEARS"],
+      probabilityAlgorithmVersion: "weighted-hit-v2",
+      probabilityParameterVersion: "weighted-hit-v2-defaults",
+      probabilityBasis: {
+        rawProbability: 1,
+        years: [
+          {
+            year: 2024,
+            historyPercentile: 0.1,
+            difference: 0.08,
+            hitStrength: 1,
+            timeWeight: 1,
+            critical: false,
+            mappingMethod: "EXACT_CODE",
+            mappingConfidence: 1,
+          },
+        ],
+        validYears: [2024],
+        missingYears: [2022, 2023],
+        windowYears: 3,
+        decayFactor: 0.7,
+        criticalMargin: 0.002,
+        hitStrengthBandWidth: 0.02,
+        rushThreshold: 0.2,
+        stableThreshold: 0.5,
+        safeThreshold: 0.8,
+        minSafeGuardYears: 2,
+        minMappingConfidence: 0.8,
+        highConfidenceYears: 3,
+        reportYear: 2025,
+      },
+      strategyTierGate: {
+        safeTierEligible: false,
+        safeGuardEligible: false,
+        blockingReasons: ["INSUFFICIENT_HISTORY_YEARS"],
+      },
+      strategyTierBasis: {
+        strategyTier: "稳",
+        historicalEstimationProbability: 0.99,
+        estimationConfidence: "低",
+        probabilityAlgorithmVersion: "weighted-hit-v2",
+        probabilityParameterVersion: "weighted-hit-v2-defaults",
+        thresholds: {
+          rushMin: 0.2,
+          stableMin: 0.5,
+          safeMin: 0.8,
+        },
+        gate: {
+          safeTierEligible: false,
+          safeGuardEligible: false,
+          blockingReasons: ["INSUFFICIENT_HISTORY_YEARS"],
+        },
+      },
+    });
+    vi.stubGlobal("fetch", routeFetch({ run }));
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const tiers = wrapper.findAll(".preview-tier");
+    const stableTier = tiers.find((tier) =>
+      tier.get(".preview-tier-heading").text().includes("稳妥"),
+    );
+    const safeTier = tiers.find((tier) =>
+      tier.get(".preview-tier-heading").text().includes("保底"),
+    );
+    expect(stableTier).toBeDefined();
+    expect(safeTier).toBeDefined();
+    expect(stableTier!.text()).toContain(
+      "中南大学 03专业组",
+    );
+    expect(stableTier!.text()).toContain("历史估计概率99%");
+    expect(stableTier!.text()).toContain("估计可信度低");
+    expect(stableTier!.text()).toContain("最高仅作为稳档参考");
+    expect(stableTier!.text()).toContain("查看分档依据");
+    expect(stableTier!.text()).toContain("weighted-hit-v2");
+    expect(safeTier!.text()).not.toContain("中南大学");
+    expect(wrapper.text()).not.toContain("稳拿保底");
     wrapper.unmount();
   });
 

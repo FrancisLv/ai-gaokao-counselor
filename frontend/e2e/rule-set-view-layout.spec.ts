@@ -123,6 +123,7 @@ for (const width of [1024, 1280, 1600]) {
               },
             ],
             not_applicable: [],
+            unsupported_special_plans: [],
             blocked: [],
           }),
         });

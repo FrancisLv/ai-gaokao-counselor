@@ -27,15 +27,81 @@ const statusLabels: Record<ReportExplanationStatus, string> = {
 const statusLabel = computed(
   () => statusLabels[props.explanation.status] ?? "报告解释",
 );
-const blocks = computed(() => props.explanation.blocks ?? []);
 const citations = computed(() => props.explanation.citations ?? []);
-const limitations = computed(() => props.explanation.limitations ?? []);
 const suggestedFollowups = computed(
   () => props.explanation.suggestedFollowups ?? [],
 );
 const suggestedActions = computed(
   () => props.explanation.suggestedActions ?? [],
 );
+
+const disclaimerMarkers = ["不保证录取", "不构成录取保证"];
+
+function normalizeExplanationText(text: string | undefined): string {
+  return String(text ?? "")
+    .trim()
+    .replace(/[ \t]+/gu, " ")
+    .replace(/(策略分档：)\s*(?:策略分档：\s*)+/gu, "$1")
+    .replace(/(录取概率约)\s*(?:录取概率约\s*)+/gu, "$1")
+    .replace(/(历史估计概率)\s*(?:历史估计概率\s*)+/gu, "$1");
+}
+
+function compactText(text: string): string {
+  return text.replace(/[\s，。；：,.!?！？、]/gu, "");
+}
+
+function hasDisclaimer(text: string): boolean {
+  return disclaimerMarkers.some((marker) => text.includes(marker));
+}
+
+const blocks = computed<ReportExplanationBlock[]>(() => {
+  const rendered: ReportExplanationBlock[] = [];
+  const seen = new Set<string>();
+  for (const block of props.explanation.blocks ?? []) {
+    const text = normalizeExplanationText(block.text);
+    const key = compactText(text);
+    if (!text || seen.has(key)) continue;
+    seen.add(key);
+    rendered.push({ ...block, text });
+  }
+  if (!rendered.length) {
+    const answer = normalizeExplanationText(props.explanation.answer);
+    if (answer) {
+      rendered.push({
+        kind: "SUMMARY",
+        text: answer,
+        factRefs: [],
+        evidenceIds: [],
+      });
+    }
+  }
+  return rendered;
+});
+
+const limitations = computed(() => {
+  const visible: string[] = [];
+  const seen = new Set<string>();
+  const renderedBlocks = blocks.value.map((block) => block.text);
+  const blockHasDisclaimer = renderedBlocks.some(hasDisclaimer);
+  for (const rawLimitation of props.explanation.limitations ?? []) {
+    const text = normalizeExplanationText(rawLimitation);
+    const key = compactText(text);
+    if (!text || seen.has(key)) continue;
+    if (
+      renderedBlocks.some((block) =>
+        compactText(block).includes(key),
+      )
+    ) {
+      continue;
+    }
+    if (blockHasDisclaimer && hasDisclaimer(text)) {
+      continue;
+    }
+    seen.add(key);
+    visible.push(text);
+  }
+  return visible;
+});
 
 function blockLabel(kind: ReportExplanationBlock["kind"]): string {
   switch (kind) {
