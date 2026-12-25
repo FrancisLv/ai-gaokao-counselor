@@ -141,7 +141,8 @@ function hasCandidateBasis(candidate: CandidatePreview): boolean {
       candidate.probabilityParameterVersion ||
       candidateAlgorithmVersion(candidate) ||
       candidateParameterVersion(candidate) ||
-      Array.isArray(candidate.dataQualityRisks),
+      (Array.isArray(candidate.dataQualityRisks) &&
+        candidate.dataQualityRisks.length > 0),
   );
 }
 

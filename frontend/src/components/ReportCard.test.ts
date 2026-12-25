@@ -226,6 +226,60 @@ describe("ReportCard", () => {
     expect(wrapper.find("details.candidate-basis").exists()).toBe(false);
   });
 
+  it("旧报告收到空数组和空字符串字段时仍提示没有分档依据", () => {
+    const legacyCandidate = {
+      sectionKey: "candidate:1002|（102）",
+      title: "2. 北京工业大学（102）专业组",
+      probability: "75",
+      probabilityValue: 75,
+      tier: "稳" as const,
+      planCount: "20",
+      estimationConfidence: "",
+      dataQualityRisks: [],
+      probabilityAlgorithmVersion: "",
+      probabilityParameterVersion: "",
+      history: [
+        {
+          year: 2024,
+          minScore: 620,
+          minRank: 11707,
+        },
+      ],
+    };
+    const wrapper = mount(ReportCard, {
+      props: {
+        reportRun: reportRun(),
+        tierGroups: [
+          {
+            tier: "冲",
+            label: "冲刺",
+            className: "rush",
+            total: 0,
+            schools: [],
+          },
+          {
+            tier: "稳",
+            label: "稳妥",
+            className: "stable",
+            total: 1,
+            schools: [legacyCandidate],
+          },
+          {
+            tier: "保",
+            label: "保底",
+            className: "safe",
+            total: 0,
+            schools: [],
+          },
+        ],
+        formalVersions: [],
+      },
+    });
+
+    expect(wrapper.text()).toContain("该报告未记录分档依据");
+    expect(wrapper.find("details.candidate-basis").exists()).toBe(false);
+  });
+
   it("新增字段只返回部分内容时安全降级且页面不崩溃", () => {
     const partialCandidate = {
       ...stableCandidate(),
