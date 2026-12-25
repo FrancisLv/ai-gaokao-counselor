@@ -16257,3 +16257,46 @@ v6 ACTIVE policy。
   缺失年份、低映射质量门禁、配置默认选择、未知版本失败关闭及旧默认回归。
 - `make py-check py-test` 通过；未设置 `ALGO_TEST_DSN`，真实 PostgreSQL
   integration 标签测试未运行。
+
+## 499. 正式报告冻结确定性依据并生成分档解释（#137）
+
+**日期与范围**：2026-12-25。完成父规格 #135 的 #137：正式报告冻结 v2 概率与分档
+依据，报告解释对高频“为什么属于某档”问题生成确定性答案骨架，并由模型在事实槽位内
+做有限中文组织。默认概率算法仍为 `weighted-hit-v1`，不重算或改写历史报告。
+
+### 实现
+
+- `api/orchestrator/v1/orchestrator.proto` 以新字段编号兼容扩展
+  `FormalReportSection` 与 `FormalReport`：`GetRun` 透出历史估计概率、估计可信度、
+  数据质量风险、概率依据、策略分档门禁/依据及概率算法/参数版本。
+- `report.py` 只规范化、校验并冻结 `EstimateProb` 返回的事实，不重算概率或分档；
+  v2 报告要求依据、可信度、门禁、参数版本和有效年份一致，异常数据在发布前失败关闭。
+  旧报告未记录的字段在解释中保持缺失，不用当前算法配置补写。
+- 报告解释 Agent 的候选解析兼容 `203专业组`、`（203）专业组`、`专业组（203）`
+  等写法；同校多组时仍只在专业组编号唯一匹配后继续。
+- 对直接询问“为什么属于冲/稳/保”的候选问题，deterministic 代码构造最多四条、
+  150–250 字的完整骨架，覆盖结论、适用阈值、历史估计概率依据、可信度与数据质量、
+  为什么不是相邻档以及“不保证录取/不能计入稳拿保底”等必要风险。
+- 回答 Prompt 升级为 `m5b_report_explain_answer@v3` 并加入
+  `answer_skeleton_json`。模型只能引用骨架事实并插入中性组织词；漏项、重复事实、
+  自创原因、直接写数字/身份/档位、超四条或字数越界时拒绝发布并回退完整骨架，
+  不再退化为泛化降级文案。
+- 同步 `docs/specs/run-lifecycle.md`、`docs/algorithms.md`、
+  `docs/gap-analysis.md` 与 `docs/specs/llm-gateway-contract.md`。已签核的
+  `report-explain-hunan-2025-v0.1.0` 仍绑定旧 `answer@v2`，不原地改写；该 Prompt
+  新版本的真实模型质量需后续独立版本化评测签核。
+
+### 验证
+
+- 新增 `test_run_lifecycle_report_basis.py` 8 项，经 `RunLifecycle` 公共入口与真实
+  PostgreSQL 验证：v2 报告冻结并通过真实 gRPC `GetRun` 透出、旧报告保留原概率/分档
+  并明确缺少依据、多专业组解析、模型合法有限重排、漏项/自创原因/模型失败回退完整
+  骨架，以及 1 年与 3 年场景均不超过四条和 250 字。
+- 真实 PostgreSQL 回归：`test_run_lifecycle_report` 17 项、
+  `test_run_lifecycle_algorithm_preview` 8 项（1 项因未配置真实 algo 地址跳过）、
+  `test_run_lifecycle_conversation` 55 项、`test_run_lifecycle_formal` 14 项均通过；
+  既有只读、父结果绑定、不可变发布和越权门禁保持通过。
+- `make py-check py-test PY=/Users/francis/miniconda3/envs/ai-gaokao-counselor/bin/python3`
+  通过：orchestrator 590 项（298 项需测试 DSN 跳过）、scripts 770 项（37 项跳过）。
+- `make build check test` 通过：sqlc 一致性、全仓构建、vet（含 integration/wireinject）
+  和全部 Go 默认测试通过。

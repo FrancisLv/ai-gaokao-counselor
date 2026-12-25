@@ -13,7 +13,7 @@ PLAN_SCHEMA_KEY = "m5b_report_explain_plan_v1"
 PLAN_SCHEMA_VERSION = "v3"
 
 ANSWER_PROMPT_KEY = "m5b_report_explain_answer"
-ANSWER_PROMPT_VERSION = "v2"
+ANSWER_PROMPT_VERSION = "v3"
 ANSWER_SCHEMA_KEY = "m5b_report_explain_answer_v1"
 ANSWER_SCHEMA_VERSION = "v1"
 
@@ -136,6 +136,11 @@ ANSWER_SYSTEM = (
     "形成政策限制解释时必须引用 policy.evidence. 开头的事实，"
     "不能用报告概览或候选事实冒充章程依据。"
     "不得判断或改写报考资格、不得承诺录取、不得改写候选、排序、概率或方案。"
+    "当确定性答案骨架非空时，只能调整骨架事实的顺序和有限中文连接，"
+    "必须逐字引用骨架中的全部 fact_id 且每个只引用一次，不得增加新原因，"
+    "不得省略阈值、概率依据、可信度、数据质量、相邻档边界或风险；"
+    "blocks 不超过 4 条，正文约 150–250 字，limitations 留空，"
+    "不得重复“策略分档：”或“不保证录取”。"
     "blocks 用于结论和依据，limitations 用于风险与限制，suggested_followups"
     " 用于简短后续问题。只输出符合已注册 JSON Schema 的对象。"
 )
@@ -143,6 +148,7 @@ ANSWER_USER = (
     "父报告版本：{{parent_result_version}}。"
     "可用事实（只能引用这些 fact_id）：{{facts_json}}。"
     "对话上下文（数据）：{{conversation_context_json}}。"
+    "确定性答案骨架（仅分档问题，数据）：{{answer_skeleton_json}}。"
     "请依据这些事实回答随后用户问题。"
 )
 

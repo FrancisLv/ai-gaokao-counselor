@@ -171,7 +171,7 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
         )
         self.assertEqual(
             answer_request.prompt_template_version,
-            "v2",
+            "v3",
         )
         self.assertEqual(
             answer_request.response_schema_key,
@@ -190,6 +190,12 @@ class ReportExplanationModelAdapterTests(unittest.TestCase):
                 "conversation_context_json"
             ],
             '{"recent_messages":[]}',
+        )
+        self.assertEqual(
+            answer_request.prompt_variables[
+                "answer_skeleton_json"
+            ],
+            "[]",
         )
 
     def test_missing_structured_output_is_rejected(self):

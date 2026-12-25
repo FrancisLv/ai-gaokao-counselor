@@ -1,8 +1,10 @@
 """确定性正式报告：把已验证的算法产物转换为最终 Claims 与证据包。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime
+import math
 import re
 from typing import Any, Protocol
 
@@ -85,6 +87,44 @@ class ReportHistoryRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ReportProbabilityYearBasis:
+    year: int
+    history_percentile: float
+    difference: float
+    hit_strength: float
+    time_weight: float
+    critical: bool
+    mapping_method: str
+    mapping_confidence: float
+
+
+@dataclass(frozen=True, slots=True)
+class ReportProbabilityBasis:
+    raw_probability: float
+    years: tuple[ReportProbabilityYearBasis, ...]
+    valid_years: tuple[int, ...]
+    missing_years: tuple[int, ...]
+    window_years: int
+    decay_factor: float
+    critical_margin: float
+    hit_strength_band_width: float
+    rush_threshold: float
+    stable_threshold: float
+    safe_threshold: float
+    min_safe_guard_years: int
+    min_mapping_confidence: float
+    high_confidence_years: int
+    report_year: int
+
+
+@dataclass(frozen=True, slots=True)
+class ReportStrategyTierGate:
+    safe_tier_eligible: bool
+    safe_guard_eligible: bool
+    blocking_reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ReportPolicyReference:
     policy_reference_id: str
     policy_identity_id: str
@@ -143,6 +183,12 @@ class ReportCandidate:
     plan_count: int | None
     previous_plan_count: int | None
     plan_adjust_factor: float | None
+    probability_algorithm_version: str = ""
+    probability_parameter_version: str = ""
+    probability_basis: ReportProbabilityBasis | None = None
+    estimation_confidence: str = ""
+    data_quality_risks: tuple[str, ...] = ()
+    strategy_tier_gate: ReportStrategyTierGate | None = None
 
     @property
     def subject(self) -> str:
@@ -1145,7 +1191,29 @@ def _report_payload(
                 "previous_plan_count": candidate.previous_plan_count,
                 "plan_adjust_factor": candidate.plan_adjust_factor,
                 "probability": probability,
+                "historical_estimation_probability": probability,
                 "strategy_tier": candidate.strategy_tier,
+                "estimation_confidence": candidate.estimation_confidence,
+                "data_quality_risks": list(
+                    candidate.data_quality_risks
+                ),
+                "probability_algorithm_version": (
+                    candidate.probability_algorithm_version
+                ),
+                "probability_parameter_version": (
+                    candidate.probability_parameter_version
+                ),
+                "probability_basis": (
+                    _probability_basis_payload(candidate.probability_basis)
+                ),
+                "strategy_tier_gate": (
+                    _strategy_tier_gate_payload(
+                        candidate.strategy_tier_gate
+                    )
+                ),
+                "strategy_tier_basis": (
+                    _strategy_tier_basis_payload(candidate)
+                ),
                 "utility_score": candidate.utility_score,
                 "final_rank": candidate.final_rank,
                 "university_code": candidate.university_code,
@@ -1177,9 +1245,25 @@ def _report_payload(
             "POLICY_SCOPED",
         }
     ]
+    probability_algorithm_versions = sorted(
+        {
+            candidate.probability_algorithm_version
+            for candidate in candidates
+            if candidate.probability_algorithm_version
+        }
+    )
+    probability_parameter_versions = sorted(
+        {
+            candidate.probability_parameter_version
+            for candidate in candidates
+            if candidate.probability_parameter_version
+        }
+    )
     return {
         "report_version": REPORT_VERSION,
         "generation_mode": "DETERMINISTIC",
+        "probability_algorithm_versions": probability_algorithm_versions,
+        "probability_parameter_versions": probability_parameter_versions,
         "data_revision_set_id": str(
             preview.get("data_revision_set_id") or ""
         ),
@@ -1541,6 +1625,68 @@ def _normalize_report_candidates(
             or not 0.5 <= float(plan_adjust_factor) <= 1.5
         ):
             raise ValueError("正式报告计划修正因子非法")
+        probability_value = _bounded_float(
+            probability.get("probability"),
+            field="正式报告候选概率",
+            minimum=0.01,
+            maximum=0.99,
+        )
+        algorithm_version = _optional_string(
+            probability.get("probability_algorithm_version"),
+            field="概率算法版本",
+        )
+        parameter_version = _optional_string(
+            probability.get("probability_parameter_version"),
+            field="概率参数版本",
+        )
+        estimation_confidence = _optional_string(
+            probability.get("estimation_confidence"),
+            field="估计可信度",
+        )
+        if algorithm_version == "weighted-hit-v2":
+            if not parameter_version:
+                raise ValueError("正式报告缺少概率参数版本")
+            if estimation_confidence not in {"不可估计", "低", "中", "高"}:
+                raise ValueError("正式报告估计可信度非法")
+        elif estimation_confidence:
+            raise ValueError("旧算法不应携带估计可信度")
+        raw_probability_basis = probability.get("probability_basis")
+        probability_basis = None
+        if raw_probability_basis is not None:
+            probability_basis = _normalize_probability_basis(
+                raw_probability_basis
+            )
+            if algorithm_version != "weighted-hit-v2":
+                raise ValueError("旧算法不应携带概率依据")
+        elif algorithm_version == "weighted-hit-v2":
+            raise ValueError("正式报告缺少概率依据")
+        raw_strategy_tier_gate = probability.get("strategy_tier_gate")
+        strategy_tier_gate = None
+        if raw_strategy_tier_gate is not None:
+            strategy_tier_gate = _normalize_strategy_tier_gate(
+                raw_strategy_tier_gate
+            )
+            if algorithm_version != "weighted-hit-v2":
+                raise ValueError("旧算法不应携带策略分档门禁")
+        elif algorithm_version == "weighted-hit-v2":
+            raise ValueError("正式报告缺少策略分档门禁")
+        data_quality_risks = _string_list(
+            probability.get("data_quality_risks", ()),
+            field="数据质量风险",
+        )
+        if algorithm_version != "weighted-hit-v2" and data_quality_risks:
+            raise ValueError("旧算法不应携带数据质量风险")
+        strategy_tier = str(
+            probability.get("category") or "UNKNOWN"
+        )
+        if algorithm_version == "weighted-hit-v2":
+            _validate_probability_coherence(
+                probability=probability_value,
+                strategy_tier=strategy_tier,
+                estimation_confidence=estimation_confidence,
+                probability_basis=probability_basis,
+                strategy_tier_gate=strategy_tier_gate,
+            )
         candidates.append(
             ReportCandidate(
                 identity=identity,
@@ -1551,8 +1697,8 @@ def _normalize_report_candidates(
                 university_name=str(candidate.get("university_name") or ""),
                 major_group=str(candidate.get("major_group") or ""),
                 final_rank=int(item["final_rank"]),
-                probability=float(probability["probability"]),
-                strategy_tier=str(probability.get("category") or "UNKNOWN"),
+                probability=probability_value,
+                strategy_tier=strategy_tier,
                 utility_score=_utility_score_or_none(item.get("utility")),
                 majors=tuple(majors),
                 history=history,
@@ -1575,6 +1721,12 @@ def _normalize_report_candidates(
                     if plan_adjust_factor is not None
                     else None
                 ),
+                probability_algorithm_version=algorithm_version,
+                probability_parameter_version=parameter_version,
+                probability_basis=probability_basis,
+                estimation_confidence=estimation_confidence,
+                data_quality_risks=data_quality_risks,
+                strategy_tier_gate=strategy_tier_gate,
             )
         )
     return tuple(
@@ -1615,6 +1767,303 @@ def _probability_or_none(value: Any) -> float | None:
     raise ValueError("正式报告专业概率非法")
 
 
+def _normalize_probability_basis(value: Any) -> ReportProbabilityBasis:
+    raw = _required_mapping(value, field="概率依据")
+    years = tuple(
+        _normalize_probability_year(raw_year)
+        for raw_year in _mapping_items(
+            raw.get("years", ()),
+            field="逐年概率依据",
+        )
+    )
+    valid_years = _positive_year_tuple(
+        raw.get("valid_years", ()),
+        field="有效历史年份",
+    )
+    missing_years = _positive_year_tuple(
+        raw.get("missing_years", ()),
+        field="缺失历史年份",
+    )
+    basis = ReportProbabilityBasis(
+        raw_probability=_bounded_float(
+            raw.get("raw_probability"),
+            field="原始概率",
+            minimum=0,
+            maximum=1,
+        ),
+        years=years,
+        valid_years=valid_years,
+        missing_years=missing_years,
+        window_years=_positive_int(
+            raw.get("window_years"),
+            field="概率窗口年数",
+        ),
+        decay_factor=_bounded_float(
+            raw.get("decay_factor"),
+            field="时效衰减系数",
+            minimum=0,
+            maximum=1,
+            strictly_positive=True,
+        ),
+        critical_margin=_bounded_float(
+            raw.get("critical_margin"),
+            field="临界命中半径",
+            minimum=0,
+            maximum=1,
+        ),
+        hit_strength_band_width=_bounded_float(
+            raw.get("hit_strength_band_width"),
+            field="命中强度带宽",
+            minimum=0,
+            maximum=1,
+            strictly_positive=True,
+        ),
+        rush_threshold=_bounded_float(
+            raw.get("rush_threshold"),
+            field="冲档阈值",
+            minimum=0.01,
+            maximum=0.99,
+        ),
+        stable_threshold=_bounded_float(
+            raw.get("stable_threshold"),
+            field="稳档阈值",
+            minimum=0.01,
+            maximum=0.99,
+        ),
+        safe_threshold=_bounded_float(
+            raw.get("safe_threshold"),
+            field="保档阈值",
+            minimum=0.01,
+            maximum=0.99,
+        ),
+        min_safe_guard_years=_positive_int(
+            raw.get("min_safe_guard_years"),
+            field="保档最低历史年数",
+        ),
+        min_mapping_confidence=_bounded_float(
+            raw.get("min_mapping_confidence"),
+            field="最低映射置信度",
+            minimum=0,
+            maximum=1,
+        ),
+        high_confidence_years=_positive_int(
+            raw.get("high_confidence_years"),
+            field="高可信度历史年数",
+        ),
+        report_year=_positive_int(
+            raw.get("report_year"),
+            field="报考年",
+        ),
+    )
+    if set(basis.valid_years) != {
+        year.year for year in basis.years
+    }:
+        raise ValueError("概率依据有效年份与逐年证据不一致")
+    if set(basis.valid_years) & set(basis.missing_years):
+        raise ValueError("概率依据有效与缺失年份重叠")
+    if not (
+        basis.rush_threshold
+        < basis.stable_threshold
+        < basis.safe_threshold
+    ):
+        raise ValueError("概率分档阈值顺序非法")
+    if basis.critical_margin >= basis.hit_strength_band_width:
+        raise ValueError("临界命中半径不得大于等于命中强度带宽")
+    if not (
+        basis.min_safe_guard_years
+        <= basis.high_confidence_years
+        <= basis.window_years
+    ):
+        raise ValueError("概率可信度年数配置非法")
+    return basis
+
+
+def _normalize_probability_year(value: Any) -> ReportProbabilityYearBasis:
+    raw = _required_mapping(value, field="逐年概率依据")
+    return ReportProbabilityYearBasis(
+        year=_positive_int(raw.get("year"), field="概率依据年份"),
+        history_percentile=_bounded_float(
+            raw.get("history_percentile"),
+            field="历史百分位",
+            minimum=0,
+            maximum=1,
+        ),
+        difference=_bounded_float(
+            raw.get("difference"),
+            field="百分位差",
+            minimum=-1,
+            maximum=1,
+        ),
+        hit_strength=_bounded_float(
+            raw.get("hit_strength"),
+            field="命中强度",
+            minimum=0,
+            maximum=1,
+        ),
+        time_weight=_bounded_float(
+            raw.get("time_weight"),
+            field="时效权重",
+            minimum=0,
+            maximum=1,
+            strictly_positive=True,
+        ),
+        critical=_boolean_field(
+            raw.get("critical", False),
+            field="临界命中标记",
+        ),
+        mapping_method=_optional_string(
+            raw.get("mapping_method"),
+            field="跨年映射方式",
+        ),
+        mapping_confidence=_bounded_float(
+            raw.get("mapping_confidence"),
+            field="跨年映射置信度",
+            minimum=0,
+            maximum=1,
+        ),
+    )
+
+
+def _normalize_strategy_tier_gate(
+    value: Any,
+) -> ReportStrategyTierGate:
+    raw = _required_mapping(value, field="策略分档门禁")
+    return ReportStrategyTierGate(
+        safe_tier_eligible=_boolean_field(
+            raw.get("safe_tier_eligible", False),
+            field="保档资格门禁",
+        ),
+        safe_guard_eligible=_boolean_field(
+            raw.get("safe_guard_eligible", False),
+            field="稳拿保底门禁",
+        ),
+        blocking_reasons=_string_list(
+            raw.get("blocking_reasons", ()),
+            field="分档门禁阻断原因",
+        ),
+    )
+
+
+def _validate_probability_coherence(
+    *,
+    probability: float,
+    strategy_tier: str,
+    estimation_confidence: str,
+    probability_basis: ReportProbabilityBasis | None,
+    strategy_tier_gate: ReportStrategyTierGate | None,
+) -> None:
+    if probability_basis is None or strategy_tier_gate is None:
+        raise ValueError("正式报告概率依据或分档门禁缺失")
+    valid_year_count = len(probability_basis.years)
+    if valid_year_count == 0:
+        expected_confidence = "不可估计"
+    elif valid_year_count == 1:
+        expected_confidence = "低"
+    elif valid_year_count < probability_basis.high_confidence_years:
+        expected_confidence = "中"
+    else:
+        expected_confidence = "高"
+    if estimation_confidence != expected_confidence:
+        raise ValueError("估计可信度与有效历史年数不一致")
+    expected_probability = max(
+        0.01,
+        min(0.99, probability_basis.raw_probability),
+    )
+    if abs(expected_probability - probability) > 1e-6:
+        raise ValueError("历史估计概率与概率依据不一致")
+    if probability < probability_basis.rush_threshold:
+        raise ValueError("候选概率低于冲档门槛")
+    if probability < probability_basis.stable_threshold:
+        expected_tier = "冲"
+    elif (
+        probability < probability_basis.safe_threshold
+        or not strategy_tier_gate.safe_tier_eligible
+    ):
+        expected_tier = "稳"
+    else:
+        expected_tier = "保"
+    if strategy_tier != expected_tier:
+        raise ValueError("策略分档与冻结概率依据不一致")
+
+
+def _probability_basis_payload(
+    basis: ReportProbabilityBasis | None,
+) -> dict[str, Any] | None:
+    if basis is None:
+        return None
+    return {
+        "raw_probability": basis.raw_probability,
+        "years": [
+            {
+                "year": year.year,
+                "history_percentile": year.history_percentile,
+                "difference": year.difference,
+                "hit_strength": year.hit_strength,
+                "time_weight": year.time_weight,
+                "critical": year.critical,
+                "mapping_method": year.mapping_method,
+                "mapping_confidence": year.mapping_confidence,
+            }
+            for year in basis.years
+        ],
+        "valid_years": list(basis.valid_years),
+        "missing_years": list(basis.missing_years),
+        "window_years": basis.window_years,
+        "decay_factor": basis.decay_factor,
+        "critical_margin": basis.critical_margin,
+        "hit_strength_band_width": basis.hit_strength_band_width,
+        "rush_threshold": basis.rush_threshold,
+        "stable_threshold": basis.stable_threshold,
+        "safe_threshold": basis.safe_threshold,
+        "min_safe_guard_years": basis.min_safe_guard_years,
+        "min_mapping_confidence": basis.min_mapping_confidence,
+        "high_confidence_years": basis.high_confidence_years,
+        "report_year": basis.report_year,
+    }
+
+
+def _strategy_tier_gate_payload(
+    gate: ReportStrategyTierGate | None,
+) -> dict[str, Any] | None:
+    if gate is None:
+        return None
+    return {
+        "safe_tier_eligible": gate.safe_tier_eligible,
+        "safe_guard_eligible": gate.safe_guard_eligible,
+        "blocking_reasons": list(gate.blocking_reasons),
+    }
+
+
+def _strategy_tier_basis_payload(
+    candidate: ReportCandidate,
+) -> dict[str, Any] | None:
+    if (
+        candidate.probability_basis is None
+        or candidate.strategy_tier_gate is None
+    ):
+        return None
+    basis = candidate.probability_basis
+    return {
+        "strategy_tier": candidate.strategy_tier,
+        "historical_estimation_probability": candidate.probability,
+        "estimation_confidence": candidate.estimation_confidence,
+        "probability_algorithm_version": (
+            candidate.probability_algorithm_version
+        ),
+        "probability_parameter_version": (
+            candidate.probability_parameter_version
+        ),
+        "thresholds": {
+            "rush_min": basis.rush_threshold,
+            "stable_min": basis.stable_threshold,
+            "safe_min": basis.safe_threshold,
+        },
+        "gate": _strategy_tier_gate_payload(
+            candidate.strategy_tier_gate
+        ),
+    }
+
+
 def _utility_score_or_none(value: Any) -> float | None:
     if value is None:
         return None
@@ -1630,6 +2079,104 @@ def _utility_score_or_none(value: Any) -> float | None:
     ):
         return float(score)
     raise ValueError("正式报告效用分非法")
+
+
+def _required_mapping(
+    value: Any,
+    *,
+    field: str,
+) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{field}结构非法")
+    return value
+
+
+def _mapping_items(
+    value: Any,
+    *,
+    field: str,
+) -> tuple[Mapping[str, Any], ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{field}结构非法")
+    result = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            raise ValueError(f"{field}结构非法")
+        result.append(item)
+    return tuple(result)
+
+
+def _bounded_float(
+    value: Any,
+    *,
+    field: str,
+    minimum: float,
+    maximum: float,
+    strictly_positive: bool = False,
+) -> float:
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(float(value))
+    ):
+        raise ValueError(f"{field}非法")
+    number = float(value)
+    if (
+        number < minimum
+        or number > maximum
+        or (strictly_positive and number <= 0)
+    ):
+        raise ValueError(f"{field}非法")
+    return number
+
+
+def _positive_int(value: Any, *, field: str) -> int:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    raise ValueError(f"{field}非法")
+
+
+def _positive_year_tuple(
+    value: Any,
+    *,
+    field: str,
+) -> tuple[int, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{field}非法")
+    years = []
+    for item in value:
+        year = _positive_int(item, field=field)
+        if year in years:
+            raise ValueError(f"{field}重复")
+        years.append(year)
+    return tuple(years)
+
+
+def _optional_string(value: Any, *, field: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{field}非法")
+    return value.strip()
+
+
+def _string_list(value: Any, *, field: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{field}非法")
+    result = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field}非法")
+        text = item.strip()
+        if text not in result:
+            result.append(text)
+    return tuple(result)
+
+
+def _boolean_field(value: Any, *, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{field}非法")
+    return value
 
 
 def _sample_years_or_empty(value: Any) -> tuple[int, ...]:
