@@ -20,17 +20,39 @@ func f64Or(v float64, def float64) float64 {
 	return v
 }
 
+func strOr(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
 // defaultRecommendConfig 从 bc.Algo 构造概率/分档默认配置（RecommendUsecase 持有）。
 func defaultRecommendConfig(bc *conf.Bootstrap) RecommendConfig {
 	a := bc.GetAlgo()
+	algorithmVersion := strOr(
+		a.GetProbabilityAlgorithmVersion(),
+		ProbabilityAlgorithmVersionV1,
+	)
+	parameterVersion := strOr(
+		a.GetProbabilityParameterVersion(),
+		ProbabilityParameterVersionV2Default,
+	)
 	return RecommendConfig{
-		WindowYears:      i32Or(a.GetWindowYears(), 3),
-		DecayFactor:      f64Or(a.GetDecayFactor(), 0.7),
-		PlanAdjust:       f64Or(a.GetPlanAdjust(), 0.5),
-		RushThreshold:    f64Or(a.GetRushThreshold(), 0.2),
-		StableThreshold:  f64Or(a.GetStableThreshold(), 0.5),
-		SafeThreshold:    f64Or(a.GetSafeThreshold(), 0.8),
-		PerCategoryLimit: int(a.GetPerCategoryLimit()), // 0=全量（合法值，不兜底）
+		WindowYears:                 i32Or(a.GetWindowYears(), 3),
+		ProbabilityAlgorithmVersion: algorithmVersion,
+		ProbabilityParameterVersion: parameterVersion,
+		DecayFactor:                 f64Or(a.GetDecayFactor(), 0.7),
+		PlanAdjust:                  f64Or(a.GetPlanAdjust(), 0.5),
+		RushThreshold:               f64Or(a.GetRushThreshold(), 0.2),
+		StableThreshold:             f64Or(a.GetStableThreshold(), 0.5),
+		SafeThreshold:               f64Or(a.GetSafeThreshold(), 0.8),
+		CriticalMargin:              f64Or(a.GetCriticalMargin(), defaultCriticalMargin),
+		HitStrengthBandWidth:        f64Or(a.GetHitStrengthBandWidth(), defaultHitStrengthBandWidth),
+		MinMappingConfidence:        f64Or(a.GetMinMappingConfidence(), defaultMinMappingConfidence),
+		MinSafeGuardYears:           i32Or(a.GetMinSafeGuardYears(), defaultMinSafeGuardYears),
+		HighConfidenceYears:         i32Or(a.GetHighConfidenceYears(), defaultHighConfidenceYears),
+		PerCategoryLimit:            int(a.GetPerCategoryLimit()), // 0=全量（合法值，不兜底）
 		// PreferCities 是每请求用户偏好（UserProfile），不在此静态构造。
 	}
 }

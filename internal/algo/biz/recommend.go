@@ -59,6 +59,23 @@ func (u *RecommendUsecase) EstimateProb(ctx context.Context, q UserQuery, profil
 		batch = batchUndergrad // MVP 固定本科批
 	}
 	cfg := u.defaultCfg // 值拷贝；per-request 偏好覆盖（如 PreferCities）在此叠加，MVP 分档不消费城市偏好
+	requestedAlgorithm := q.ProbabilityAlgorithmVersion
+	if requestedAlgorithm == "" {
+		requestedAlgorithm = cfg.ProbabilityAlgorithmVersion
+	}
+	switch requestedAlgorithm {
+	case "", ProbabilityAlgorithmVersionV1:
+		cfg.ProbabilityAlgorithmVersion = ProbabilityAlgorithmVersionV1
+		cfg.ProbabilityParameterVersion = ""
+	case ProbabilityAlgorithmVersionV2:
+		cfg.ProbabilityAlgorithmVersion = ProbabilityAlgorithmVersionV2
+		if cfg.ProbabilityParameterVersion == "" {
+			cfg.ProbabilityParameterVersion = ProbabilityParameterVersionV2Default
+		}
+	default:
+		return RecommendResult{}, errs.ErrInvalidQuery
+	}
+	cfg.ReportYear = q.Year
 
 	// a. 分数 → 位次/百分位（复用 RankUsecase，同一百分位口径，保证用户侧与候选侧可比）
 	rankRes, err := u.rank.Convert(ctx, RankQuery{
@@ -113,6 +130,10 @@ func (u *RecommendUsecase) EstimateProb(ctx context.Context, q UserQuery, profil
 		Method:         methodWeightedHit,
 		Province:       q.Province,
 		Category:       q.Category,
+	}
+	if cfg.ProbabilityAlgorithmVersion == ProbabilityAlgorithmVersionV2 {
+		res.Basis.ProbabilityAlgorithmVersion = cfg.ProbabilityAlgorithmVersion
+		res.Basis.ProbabilityParameterVersion = cfg.ProbabilityParameterVersion
 	}
 	return res, nil
 }

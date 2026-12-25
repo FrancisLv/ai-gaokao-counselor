@@ -185,6 +185,7 @@ func SummarizeWishlistDraft(
 	utilityCount := 0
 	for _, group := range groups {
 		if group.UniversityCode == "" || group.MajorGroup == "" ||
+			!supportedProbabilityAlgorithmVersion(group.ProbabilityAlgorithmVersion) ||
 			!finite(group.Probability) ||
 			group.Probability < 0.01 ||
 			group.Probability > 0.99 {
@@ -209,7 +210,9 @@ func SummarizeWishlistDraft(
 			return WishlistDraftRisk{}, errs.ErrInvalidCandidate
 		}
 		if group.Probability >= threshold {
-			summary.SafeGuardCount++
+			if draftSafeGuardEligible(group) {
+				summary.SafeGuardCount++
+			}
 		}
 		if group.UtilityScore != nil {
 			score := *group.UtilityScore
@@ -309,7 +312,7 @@ func selectByRatio(candidates []CandidateWithScore, ratio RatioConfig, limit int
 func buildSafePool(candidates []CandidateWithScore, selected map[GroupKey]struct{}, threshold float64) []CandidateWithScore {
 	pool := make([]CandidateWithScore, 0)
 	for _, c := range candidates {
-		if c.Probability < threshold {
+		if !candidateCountsAsSafeGuard(c.CandidateWithProb, threshold) {
 			continue
 		}
 		if _, ok := selected[groupKeyOf(c)]; ok {
@@ -331,7 +334,7 @@ func buildSafePool(candidates []CandidateWithScore, selected map[GroupKey]struct
 func checkSafeGuard(wishlist *[]CandidateWithScore, safePool []CandidateWithScore, minSafe int, threshold float64, limit int) OptimizationReport {
 	safeGuard := 0
 	for _, c := range *wishlist {
-		if c.Probability >= threshold {
+		if candidateCountsAsSafeGuard(c.CandidateWithProb, threshold) {
 			safeGuard++
 		}
 	}
@@ -346,7 +349,10 @@ func checkSafeGuard(wishlist *[]CandidateWithScore, safePool []CandidateWithScor
 		} else {
 			replace := -1
 			for i := len(*wishlist) - 1; i >= 0; i-- {
-				if (*wishlist)[i].Probability < threshold {
+				if !candidateCountsAsSafeGuard(
+					(*wishlist)[i].CandidateWithProb,
+					threshold,
+				) {
 					replace = i
 					break
 				}
@@ -380,6 +386,25 @@ func checkSafeGuard(wishlist *[]CandidateWithScore, safePool []CandidateWithScor
 		SlipRate:             slipRate,
 		ExpectedSatisfaction: expSat,
 	}
+}
+
+func candidateCountsAsSafeGuard(candidate CandidateWithProb, threshold float64) bool {
+	if candidate.Probability < threshold {
+		return false
+	}
+	if candidate.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV2 {
+		return legacyProbabilityAlgorithmVersion(candidate.ProbabilityAlgorithmVersion)
+	}
+	return candidate.StrategyTierGate != nil &&
+		candidate.StrategyTierGate.SafeGuardEligible
+}
+
+func draftSafeGuardEligible(group DraftGroupRiskInput) bool {
+	if group.ProbabilityAlgorithmVersion != ProbabilityAlgorithmVersionV2 {
+		return legacyProbabilityAlgorithmVersion(group.ProbabilityAlgorithmVersion)
+	}
+	return group.StrategyTierGate != nil &&
+		group.StrategyTierGate.SafeGuardEligible
 }
 
 // lessByUtilityThenKey 全序比较器（Q24/DH2-A）：UtilityScore 降序，并列时 GroupKey{UniversityCode,MajorGroup} 升序。

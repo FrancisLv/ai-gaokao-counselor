@@ -54,4 +54,11 @@ message Algo {
     double strength = 4;
   }
   UtilityWeights utility_weights = 12; // 默认各 0.25（Q19：缺失维兜底 0.25，不强制 Σ=1）
+  string probability_algorithm_version = 13; // 默认 weighted-hit-v1；新口径显式选择 weighted-hit-v2
+  string probability_parameter_version = 14; // 新算法参数版本身份；空时由算法版本生成默认身份
+  double critical_margin = 15;               // 默认 0.002（历史线上下 0.2 个百分点）
+  double hit_strength_band_width = 16;        // 默认 0.02（2 个百分点线性带宽）
+  double min_mapping_confidence = 17;         // 默认 0.6，低于此值阻断保档与稳拿保底
+  int32 min_safe_guard_years = 18;            // 默认 2，进入保档/稳拿保底的最少有效历史年数
+  int32 high_confidence_years = 19;           // 默认 3，估计可信度达到“高”的有效历史年数
 }

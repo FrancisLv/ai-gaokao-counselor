@@ -190,6 +190,12 @@ func TestSystem_ConfigBoundaries(t *testing.T) {
 		{PlanAdjust: -1}, {PlanAdjust: 1.1}, {RushThreshold: .9}, {SafeThreshold: 1},
 		{MaxWishlistSize: -1}, {MaxWishlistSize: 1001}, {MinSafeCount: -1}, {MinSafeCount: 46},
 		{SafeGuardThreshold: .7}, {SafeGuardThreshold: 1}, {PerCategoryLimit: 1},
+		{ProbabilityAlgorithmVersion: "weighted-hit-v999"},
+		{CriticalMargin: -.001},
+		{HitStrengthBandWidth: .001},
+		{MinMappingConfidence: 1.1},
+		{MinSafeGuardYears: 4},
+		{HighConfidenceYears: 1},
 	} {
 		if err := ValidateConfig(&conf.Bootstrap{Algo: a}); !errors.Is(err, errs.ErrInvalidConfig) {
 			t.Errorf("非法配置未拒绝: %v %v", a, err)
@@ -200,6 +206,17 @@ func TestSystem_ConfigBoundaries(t *testing.T) {
 	}
 	if err := validateSubjects([]string{"历史", " 政治 ", "地理"}, "历史类"); err != nil {
 		t.Fatal(err)
+	}
+	if err := ValidateConfig(&conf.Bootstrap{Algo: &conf.Algo{
+		ProbabilityAlgorithmVersion: ProbabilityAlgorithmVersionV2,
+		ProbabilityParameterVersion: "weighted-hit-v2-pilot",
+		CriticalMargin:              .001,
+		HitStrengthBandWidth:        .01,
+		MinMappingConfidence:        .7,
+		MinSafeGuardYears:           2,
+		HighConfidenceYears:         2,
+	}}); err != nil {
+		t.Fatalf("合法 v2 配置被拒绝: %v", err)
 	}
 }
 
