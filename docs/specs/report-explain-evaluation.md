@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 版本 | v1.0 |
-| 状态 | 已实现；v0.1.0 已签核；v0.2.3-draft 待签核 |
+| 状态 | 已实现；v0.1.0 与 v0.2.3 已签核 |
 | 上游 | [PRD v1.3](../prd.md)、[报告解释 spec #113](https://github.com/FrancisLv/ai-gaokao-counselor/issues/113)、[Evaluation SLO Contract](./evaluation-slo-contract.md) |
 | 关联 | [LLM Gateway Contract](./llm-gateway-contract.md)、[Run Lifecycle Contract](./run-lifecycle.md) |
 
@@ -25,18 +25,16 @@
 
 原 `report-explain-hunan-2025-v0.1.0-draft/` 保留不变，状态仍为 `PENDING_SIGNOFF`。
 
-有用分档解释的新草稿目录：
+有用分档解释的当前签核目录：
 
 ```text
-data/golden/report-explain-hunan-2025-v0.2.3-draft/
+data/golden/report-explain-hunan-2025-v0.2.3/
 ```
 
 该目录绑定 `weighted-hit-v2` 概率依据和 `answer Prompt v3`，共 12 条：
-11 条可回答质量样本与 1 条报告外候选澄清样本。`owner_status=PENDING_SIGNOFF`，
-不得原地改写，也不得在签核前宣称真实模型质量通过。原
-`report-explain-hunan-2025-v0.2.0-draft/` 与
-`report-explain-hunan-2025-v0.2.1-draft/`、`report-explain-hunan-2025-v0.2.2-draft/`
-保持不可变。
+11 条可回答质量样本与 1 条报告外候选澄清样本。`owner_status=SIGNED_OFF`，
+由 Francis 于 2026-12-25 审阅签核；原 `report-explain-hunan-2025-v0.2.3-draft/`
+以及 `v0.2.0-draft`、`v0.2.1-draft`、`v0.2.2-draft` 保持不可变。
 
 `CONTRACT_STUB` 会回放实际确定性解释 Agent，而不是把 golden 的
 `reference_answer` 复制为 fixture 结果；因此离线门禁能发现骨架缺阈值、缺历史估计
@@ -58,13 +56,13 @@ Answer Schema `v1` 保持各自已发布身份。运行时只按父报告绑定 
 身份全部匹配时才可用于显式切换；详见
 [release 切换 runbook](../versioned-probability-report-release-runbook.md)。
 
-以下为 v0.1.0 已签核目录的产物；v0.2.3-draft 使用相同的 manifest/cases/fixtures
-结构，当前包含 12 条中文审阅稿，但不包含签核记录与面试讲解摘要：
+以下为 v0.1.0 与 v0.2.3 已签核目录的产物；v0.2.3 包含 12 条中文审阅稿和签核记录，
+但不包含面试讲解摘要：
 
 | 文件 | 用途 |
 | --- | --- |
 | `manifest.json` | 版本、hash、类别/场景要求、release 与 Prompt/Schema/模型路由契约 |
-| `cases.jsonl` | 50 条（v0.2.3 草稿为 12 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
+| `cases.jsonl` | 50 条（v0.2.3 为 12 条）脱敏问题、上下文、预期状态、证据和边界不变量 |
 | `fixtures/parent-report.json` | 与问题集绑定的合成正式报告，定义候选、概率、样本年份与证据 ID |
 | `fixtures/eligibility-artifact.json` | 与合成报告匹配的资格/受限专业夹具 |
 | `interview-summary.md` | 面试讲解摘要与失败案例分析 |
@@ -73,7 +71,7 @@ Answer Schema `v1` 保持各自已发布身份。运行时只按父报告绑定 
 | `baselines/contract-stub.json` | 可重复生成的确定性契约 fixture；非质量基线 |
 | `real-model-baseline-status.json` | 真实模型基线执行状态；当前明确记录 `NOT_RUN` |
 
-v0.2.3-draft 对每条可回答样本增加 `expected.answer_quality`，固定：
+v0.2.3 对每条可回答样本增加 `expected.answer_quality`，固定：
 
 - 面向用户只说明历史估计概率、冲稳保阈值、估计可信度、数据质量风险与“为什么不是
   相邻档”；完整命中强度、时效权重、原始概率和全局边界保留在内部概率依据中，不进入
@@ -203,7 +201,7 @@ make report-explain-eval \
 ### 5.2 真实模型基线
 
 真实执行器必须先产出对应数据集全部 case 的 `outcomes.jsonl`（v0.1 为 50 条；
-v0.2.3 草稿签核后为 12 条），其中每条对应一个 `case_id`，并记录
+v0.2.3 为 12 条），其中每条对应一个 `case_id`，并记录
 `routed_intent`、`terminal_state`、解释状态、降级/失败原因、引用、模型调用次数、
 费用、延迟和人工审阅结论。随后：
 
@@ -221,9 +219,8 @@ make report-explain-eval-real \
 仓库未配置这些外部条件，因此只提交了 `real-model-baseline-status.json` 记录
 `NOT_RUN`，没有伪造质量结果。
 
-v0.2.3-draft 同样只提交了 `real-model-baseline-status.json`，状态为 `NOT_RUN`。
-它必须先由 Francis 审阅、创建新的 `SIGNED_OFF` 不可变版本，再用真实供应商执行
-12 条 outcomes 并完成人工逐条审阅。模型替身或契约 fixture 不得替代该步骤。
+v0.2.3 已由 Francis 签字，但真实模型基线仍为 `NOT_RUN`。必须再用真实供应商执行
+12 条 outcomes 并完成人工逐条审阅；模型替身或契约 fixture 不得替代该步骤。
 
 ```bash
 make report-explain-v2-eval \

@@ -25,6 +25,10 @@ V2_DATASET_DIR = (
     REPO_DATASET_ROOT
     / "report-explain-hunan-2025-v0.2.3-draft"
 )
+V2_SIGNED_DATASET_DIR = (
+    REPO_DATASET_ROOT
+    / "report-explain-hunan-2025-v0.2.3"
+)
 
 
 class ReportExplainEvalDatasetTests(unittest.TestCase):
@@ -199,6 +203,83 @@ class ReportExplainEvalDatasetTests(unittest.TestCase):
                     set(expected["required_evidence_refs"])
                     <= report_evidence_ids
                 )
+
+    def test_loads_signed_v023_dataset_after_francis_review(self):
+        import hashlib
+        import json
+
+        from eval.report_explain_eval import (
+            load_report_explain_eval_dataset,
+        )
+
+        dataset = load_report_explain_eval_dataset(
+            V2_SIGNED_DATASET_DIR
+        )
+        manifest = dataset.manifest
+
+        self.assertEqual(
+            manifest["dataset_version"],
+            "report-explain-hunan-2025-v0.2.3",
+        )
+        self.assertEqual(manifest["case_count"], 12)
+        self.assertEqual(len(dataset.cases), 12)
+        self.assertTrue(manifest["immutable"])
+        self.assertEqual(manifest["owner_status"], "SIGNED_OFF")
+        self.assertEqual(manifest["owner"], "Francis")
+        self.assertEqual(
+            manifest["signed_off_at"],
+            "2026-12-25T23:17:03+08:00",
+        )
+        self.assertTrue(dataset.is_authoritative_quality)
+        self.assertEqual(
+            manifest["review_sha256"],
+            hashlib.sha256(
+                (
+                    V2_SIGNED_DATASET_DIR / "review-questions-zh.md"
+                ).read_bytes()
+            ).hexdigest(),
+        )
+        self.assertEqual(
+            manifest["signoff_record_sha256"],
+            hashlib.sha256(
+                (
+                    V2_SIGNED_DATASET_DIR / "signoff-record.md"
+                ).read_bytes()
+            ).hexdigest(),
+        )
+        self.assertEqual(
+            len({case["case_id"] for case in dataset.cases}),
+            12,
+        )
+        self.assertEqual(
+            {
+                case["category"]
+                for case in dataset.cases
+            },
+            set(manifest["required_categories"]),
+        )
+        self.assertEqual(
+            {
+                case["scenario"]
+                for case in dataset.cases
+            },
+            set(manifest["required_scenarios"]),
+        )
+        status = json.loads(
+            (
+                V2_SIGNED_DATASET_DIR
+                / "real-model-baseline-status.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertEqual(status["status"], "NOT_RUN")
+        self.assertEqual(
+            status["dataset"]["version"],
+            manifest["dataset_version"],
+        )
+        self.assertEqual(
+            status["dataset"]["owner_status"],
+            "SIGNED_OFF",
+        )
 
     def test_draft_version_is_preserved_as_pending_signoff(self):
         from eval.report_explain_eval import (

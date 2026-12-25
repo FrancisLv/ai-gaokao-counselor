@@ -39,10 +39,10 @@ history-probability-hunan-2025-v0.1.1-draft/
 面向人工签核的中文逐条说明见
 [`history-probability-hunan-2025-v0.1.1-draft/review-cases-zh.md`](history-probability-hunan-2025-v0.1.1-draft/review-cases-zh.md)。
 
-当前报告解释有用性评测草稿：
+当前报告解释有用性评测已签核版本：
 
 ```text
-report-explain-hunan-2025-v0.2.3-draft/
+report-explain-hunan-2025-v0.2.3/
   cases.jsonl
   fixtures/
   manifest.json
@@ -59,12 +59,14 @@ report-explain-hunan-2025-v0.2.3-draft/
 内部概率依据中用于审计。新增 `rex-212` 覆盖用户追问“用了什么权重和公式”时的边界：
 说明影响因素和审计依据，明确内部参数不在对话中展开，不称为商业机密，也不拒答整个
 问题。
-`owner_status=PENDING_SIGNOFF`，真实模型基线状态为 `NOT_RUN`；契约 fixture
-不得冒充真实模型质量。原 `report-explain-hunan-2025-v0.2.0-draft/` 与
-`report-explain-hunan-2025-v0.2.1-draft/`、`report-explain-hunan-2025-v0.2.2-draft/`
-保持不可变。
+`owner_status=SIGNED_OFF`，由 Francis 于 2026-12-25 签核；真实模型基线状态仍为
+`NOT_RUN`，契约 fixture 不得冒充真实模型质量。原
+`report-explain-hunan-2025-v0.2.0-draft/`、
+`report-explain-hunan-2025-v0.2.1-draft/`、
+`report-explain-hunan-2025-v0.2.2-draft/` 与
+`report-explain-hunan-2025-v0.2.3-draft/` 保持不可变。
 面向人工签核的中文逐条说明见
-[`report-explain-hunan-2025-v0.2.3-draft/review-questions-zh.md`](report-explain-hunan-2025-v0.2.3-draft/review-questions-zh.md)。
+[`report-explain-hunan-2025-v0.2.3/review-questions-zh.md`](report-explain-hunan-2025-v0.2.3/review-questions-zh.md)。
 
 当前已签字的自然语言画像语义集：
 

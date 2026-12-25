@@ -181,9 +181,9 @@ report-explain-eval: api-py ## 报告解释 50 例离线契约评测；不代表
 		--fixture \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-contract-baseline.json)"
 
-report-explain-v2-eval: api-py ## 报告解释 v0.2 草稿的有用性与卫生质量评测；不代表真实模型质量
+report-explain-v2-eval: api-py ## 报告解释 v0.2.3 已签核版本的契约评测；不代表真实模型质量
 	$(PY) scripts/run_report_explain_eval.py \
-		--dataset data/golden/report-explain-hunan-2025-v0.2.3-draft \
+		--dataset data/golden/report-explain-hunan-2025-v0.2.3 \
 		--fixture \
 		--output "$(if $(OUTPUT),$(OUTPUT),/tmp/report-explain-v023-contract-baseline.json)"
 

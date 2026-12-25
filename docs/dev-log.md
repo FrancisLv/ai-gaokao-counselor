@@ -16543,41 +16543,6 @@ v6 ACTIVE policy。
   通过；`git diff --check` 通过。
 - 真实模型基线仍为 `NOT_RUN`，未据 fixture 宣称真实模型质量。
 
-## 506. 追问权重与公式时的解释边界
-
-**日期与范围**：2026-12-25。讨论并确认：用户追问历史估计概率的权重和公式时，不得
-称为“商业机密”，也不得拒答整个问题；应先说明影响因素和审计边界，再明确内部计算
-参数不在对话中展开。新增 `v0.2.3-draft` 场景固定该口径。
-
-### 实现
-
-- 新增确定性问题重点 `INTERNAL_PARAMETER_BOUNDARY`：
-  - 说明历史估计概率由系统根据近 3 年历史录取情况估算；
-  - 说明主要影响因素为可用历史年份、与当前位次的差距、跨年对应关系稳定性；
-  - 明确“具体权重、公式等内部计算参数不在对话中展开”；
-  - 说明当前报告已固化该版本的数据、可信度和分档判断依据，用于复核与审计；
-  - 不称“商业机密”，不拒答，不泄露具体权重、公式或原始概率。
-- Answer Prompt v3 增加相同边界。模型改写仍必须保留 focus 事实并放在结论之后，
-  越界或漏项时回退确定性骨架。
-- 新增 `report-explain-hunan-2025-v0.2.3-draft/` 的 `rex-212`
-  `internal_parameter_boundary` 场景；案例总数 12（11 条可回答、1 条澄清）。
-  `v0.2.0`～`v0.2.2` 均保持不变。
-- 同步更新 Report Explanation 契约、ADR-0122、golden README、gap-analysis 与测试。
-
-### 验证
-
-- `make report-explain-v2-eval`：v0.2.3 12/12 通过、答案质量 `11/11`、
-  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`。
-- 契约测试确认追问权重/公式时：不出现“商业机密 / 商业秘密 / 无法回答 / 不能回答”，
-  不泄露具体内部参数，同时说明影响因素与复核审计边界。
-- 专用测试库 `ai_gaokao_ticket120_test`：报告解释、报告依据和版本化 release
-  33 项集成测试全部通过。
-- `make py-check py-test`：orchestrator 与 scripts 全量离线测试通过；scripts 777 项
-  通过、39 项按环境跳过。
-- `make build check test`：sqlc 一致性、全仓构建、vet、wireinject 与全部 Go 单测
-  通过；`git diff --check` 通过。
-- 真实模型基线仍为 `NOT_RUN`，未据 fixture 宣称真实模型质量。
-
 ## 505. 分档解释按用户问题重点组织
 
 **日期与范围**：2026-12-25。验收指出，虽然 v0.2.1 已去掉公式和权重，但“可信度
@@ -16614,3 +16579,67 @@ v6 ACTIVE policy。
 - `make build check test`：sqlc 一致性、全仓构建、vet、wireinject 与全部 Go 单测
   通过；`git diff --check` 通过。
 - 真实模型基线仍为 `NOT_RUN`，未据 fixture 宣称真实模型质量。
+
+## 506. 追问权重与公式时的解释边界
+
+**日期与范围**：2026-12-25。讨论并确认：用户追问历史估计概率的权重和公式时，不得
+称为“商业机密”，也不得拒答整个问题；应先说明影响因素和审计边界，再明确内部计算
+参数不在对话中展开。新增 `v0.2.3-draft` 场景固定该口径。
+
+### 实现
+
+- 新增确定性问题重点 `INTERNAL_PARAMETER_BOUNDARY`：
+  - 说明历史估计概率由系统根据近 3 年历史录取情况估算；
+  - 说明主要影响因素为可用历史年份、与当前位次的差距、跨年对应关系稳定性；
+  - 明确“具体权重、公式等内部计算参数不在对话中展开”；
+  - 说明当前报告已固化该版本的数据、可信度和分档判断依据，用于复核与审计；
+  - 不称“商业机密”，不拒答，不泄露具体权重、公式或原始概率。
+- Answer Prompt v3 增加相同边界。模型改写仍必须保留 focus 事实并放在结论之后，
+  越界或漏项时回退确定性骨架。
+- 新增 `report-explain-hunan-2025-v0.2.3-draft/` 的 `rex-212`
+  `internal_parameter_boundary` 场景；案例总数 12（11 条可回答、1 条澄清）。
+  `v0.2.0`～`v0.2.2` 均保持不变。
+- 同步更新 Report Explanation 契约、ADR-0122、golden README、gap-analysis 与测试。
+
+### 验证
+
+- `make report-explain-v2-eval`：v0.2.3 12/12 通过、答案质量 `11/11`、
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`。
+- 契约测试确认追问权重/公式时：不出现“商业机密 / 商业秘密 / 无法回答 / 不能回答”，
+  不泄露具体内部参数，同时说明影响因素与复核审计边界。
+- 专用测试库 `ai_gaokao_ticket120_test`：报告解释、报告依据和版本化 release
+  33 项集成测试全部通过。
+- `make py-check py-test`：orchestrator 与 scripts 全量离线测试通过；scripts 777 项
+  通过、39 项按环境跳过。
+- `make build check test`：sqlc 一致性、全仓构建、vet、wireinject 与全部 Go 单测
+  通过；`git diff --check` 通过。
+- 真实模型基线仍为 `NOT_RUN`，未据 fixture 宣称真实模型质量。
+
+## 507. 签核报告解释评测集 v0.2.3
+
+**日期与范围**：2026-12-25。Francis 已审阅 `report-explain-hunan-2025-v0.2.3-draft`
+的 12 条问题、问题重点组织、内部参数边界与边界条件，确认通过并签署。
+
+### 产物
+
+- 新增不可变签字目录 `data/golden/report-explain-hunan-2025-v0.2.3/`：
+  - `owner_status=SIGNED_OFF`、`signed_off_at=2026-12-25T23:17:03+08:00`；
+  - `dataset_sha256`：
+    `1ce64e55da916ee10cc28459c0be106203fbf9858630f7183f8fb34d22f3a078`；
+  - `review-questions-zh.md` SHA-256：
+    `bacf27f633665766421134d3c7f61b2031449c37e9d637e5ad219d28525560ef`；
+  - `signoff-record.md` SHA-256：
+    `16d26757d6c58e2e97f570eabd571ceef5beacb044c16ffa6b2641735d1bd757`。
+- 原 `v0.2.0-draft`、`v0.2.1-draft`、`v0.2.2-draft`、`v0.2.3-draft` 全部保留不变。
+- 已签核目录的 `real-model-baseline-status.json` 仍为 `NOT_RUN`：数据内容已签字，
+  但尚无授权发布 release、真实模型凭据/预算、12 条真实 outcomes 和人工逐条审阅。
+- Makefile 的 `report-explain-v2-eval` 切到已签核 `v0.2.3`；Report Explanation 契约、
+  golden README 与 gap-analysis 同步更新。
+
+### 验证
+
+- 已签核 manifest、review hash、signoff hash、release_id 和数据装载校验通过。
+- `make report-explain-v2-eval`：已签核 v0.2.3 12/12、答案质量 `11/11`、
+  `hard_gate=PASS`、`release_gate=BLOCKED_CONTRACT_ONLY`、
+  `authoritative_quality=false`，确认契约 fixture 未被当成真实模型质量。
+- 真实模型基线仍为 `NOT_RUN`；生产算法/解释默认路径未切换。
