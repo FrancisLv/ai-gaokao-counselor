@@ -16190,3 +16190,37 @@ v6 ACTIVE policy。
 - 只读回放安徽医科大学湖南启用：4 个同 release 规则集全部
   `ReadyForActivation=true`，启用计划包含 12 个规则版本和 4 个执行快照，最终事务保护
   校验返回成功；未在验证阶段提交激活记录。
+
+## 497. 报告解释评测集 v0.1.0 正式签核
+
+**日期与范围**：2026-12-25。Francis 审阅 50 条中文回答视角问题后确认无问题并签署
+数据集。本次只完成数据、默认入口与文档签核，不执行真实模型评测、不生成真实质量
+基线、不修改业务代码或数据库。
+
+### 签核内容
+
+- 按仓库惯例保留原 `report-explain-hunan-2025-v0.1.0-draft` 不变，新建正式不可变版本
+  `data/golden/report-explain-hunan-2025-v0.1.0/`。
+- 正式 manifest：`owner=Francis`、`owner_status=SIGNED_OFF`、
+  `signed_off_at=2026-12-25T10:56:06+08:00`。
+- 50 条问题、fixture 与哈希均未修改：
+  - `cases_sha256` / `dataset_sha256 = f8809efcb9225eb5b28df811342b705caf5a3ca63c48400229b2c0d3fbc2fa4a`
+  - `review_sha256 = b880077ef147d97fe8ce8484d1211d3a6af107a05d869f710e210129e416e9e5`
+  - `signoff_record_sha256 = 8555c945dc1bf5182de2bf81e62a80a0044b00f149a3638efc4c5a1655aef499`
+- 新增 `signoff-record.md`，记录签核人、时间、审阅文件哈希和签核范围。
+- `scripts/run_report_explain_eval.py` 默认数据集切换到正式版本；正式契约基线在签核
+  提交 `28b12ec` 上生成：`eval_run_id=eval_45c668c3b9e2a3e4ea771148b7f245d7fde80044435530fdd9f015aa279cfd4f`，
+  `hard_gate_status=PASS`，`release_gate_status=BLOCKED_CONTRACT_ONLY`，
+  `worktree_dirty=false`。
+- `real-model-baseline-status.json` 更新为正式数据集 `SIGNED_OFF`，真实模型状态仍为
+  `NOT_RUN`：当前环境未配置授权真实模型 key、发布 release、费用预算和真实质量人工
+  审阅，不能用契约 fixture 冒充真实语义质量。
+
+### 验证
+
+- `make py-check py-test`：orchestrator 582 项通过（290 项离线跳过），scripts 770 项
+  通过（37 项跳过）。
+- 独立测试库 `ai_gaokao_ticket120_test`：正式报告解释评测 11 项通过，覆盖签署版本
+  装载、草稿保留、真实状态 `NOT_RUN`、契约基线复现和 EvalRun 数据库不可变。
+- 正式数据集与审阅版内容哈希、`git diff --check` 通过；原草稿仍保持
+  `PENDING_SIGNOFF`。
